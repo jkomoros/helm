@@ -11,7 +11,7 @@ own features.
 
 v0 is the "move-in" milestone: small and solid enough to run real Claude
 sessions in. It does not yet do Codex or Gemini, an agent-to-agent bus, a PR and
-CI panel, or supervised self-update.
+CI panel, or rollback of a self-update that goes wrong.
 
 The design is worth revisiting when any of these stops being true:
 
@@ -147,6 +147,33 @@ process.
 `scripts/backup.ts` as its own process on a timer; that reads the database file
 directly, read-only, and runs git.
 
+### Feedback, and how helm changes itself
+
+**Feedback** in the page sends a message about helm to the orchestrator: one
+long-lived session, pinned at the top of the sidebar, that works on this
+checkout. The first feedback starts it. It is an ordinary session in every other
+way, so it can be opened, talked to and interrupted; archive it to retire it,
+and the next feedback starts a fresh one. `src/host/orchestrator.ts` holds its
+standing instructions.
+
+It works in a linked worktree and lands commits on the checkout helm serves.
+Deploying is helm's part (`src/deploy.ts`), because the orchestrator is a child
+of the process that has to restart. When the orchestrator ends a turn and the
+checkout's commit is not the one running, helm:
+
+1. runs `deno task check` and `deno task test`, then starts the new code on a
+   spare port against a copy of the database;
+2. on a failure, keeps running the old code and sends the output to the
+   orchestrator;
+3. otherwise waits until no session is working or waiting on an answer, and
+   exits. launchd starts it again on the new code and open pages reload, keeping
+   what was typed in them.
+
+Each step leaves a line in the orchestrator's transcript. Without the launchd
+agent nothing would start helm again, so there it stops after the checks and
+says to restart by hand. A commit you land yourself is deployed the same way,
+when the orchestrator next ends a turn.
+
 ### What makes a helm session behave like `claude` in a terminal
 
 Set in `claude-driver.ts`: the `claude_code` system prompt preset;
@@ -201,6 +228,14 @@ What v0 enforces in its own code, and what it leaves to the provider.
 
 **Not done yet**
 
+- **The orchestrator changes the code that enforces all of this.** It runs in
+  the default mode like any session, and what it lands goes live without a human
+  reading it. Its instructions say to ask before loosening who can reach helm or
+  what an agent may do, but that is an instruction, not enforcement. The checks
+  before a deploy prove that new code starts, not that it is right, and nothing
+  rolls back a change that starts and then misbehaves: use git, then restart.
+- A deploy waits for turns, not for work a session left running in the
+  background after its turn ended. That work ends with the restart.
 - **An agent helm runs can reach helm.** This is the weakest part. helm's
   sessions run as the same macOS user as helm, unsandboxed by default, so a
   command an agent is allowed to run can read `data/local-key`, or, once

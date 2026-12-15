@@ -50,6 +50,8 @@ export interface SessionContext {
   /** Paths outside `cwd` the sandbox lets commands write to. */
   sandboxWritePaths?: string[];
   title?: string;
+  /** Standing instructions, added to the provider's own system prompt. */
+  instructions?: string;
 }
 
 export interface PromptInput {

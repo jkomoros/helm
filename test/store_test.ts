@@ -172,3 +172,33 @@ Deno.test("a file from before models were kept gains them from its log", () => {
     Deno.removeSync(dir, { recursive: true });
   }
 });
+
+Deno.test("a database from before roles opens, and can be copied", async () => {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-test-" });
+  try {
+    const path = `${dir}/helm.db`;
+    const old = new DatabaseSync(path);
+    old.exec(`CREATE TABLE sessions (
+      id TEXT PRIMARY KEY, provider TEXT NOT NULL, title TEXT NOT NULL,
+      cwd TEXT NOT NULL, repo_root TEXT NOT NULL, profile TEXT NOT NULL,
+      mode TEXT NOT NULL, sandbox INTEGER NOT NULL, status TEXT NOT NULL,
+      status_detail TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+      archived INTEGER NOT NULL DEFAULT 0, last_seq INTEGER NOT NULL DEFAULT 0,
+      provider_started INTEGER NOT NULL DEFAULT 0,
+      sandbox_write_paths TEXT NOT NULL DEFAULT '[]');
+      INSERT INTO sessions (id, provider, title, cwd, repo_root, profile, mode,
+        sandbox, status, created_at, updated_at)
+      VALUES ('s', 'claude', 't', '/w', '/w', '~/.claude', 'auto', 0, 'idle',
+        '2026', '2026');`);
+    old.close();
+    const store = new Store(path);
+    assertEquals(store.session("s")?.role, null);
+    await store.copyTo(`${dir}/copy.db`);
+    store.close();
+    const copy = new Store(`${dir}/copy.db`);
+    assertEquals(copy.listSessions().map((s) => s.id), ["s"]);
+    copy.close();
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});

@@ -154,9 +154,13 @@ export function resolveConfig(
   };
 }
 
+/** The config file in use, whether or not it exists. */
+export function configPath(projectDir: string): string {
+  return Deno.env.get("HELM_CONFIG") ?? join(projectDir, "helm.config.json");
+}
+
 export function loadConfig(projectDir: string): HelmConfig {
-  const path = Deno.env.get("HELM_CONFIG") ??
-    join(projectDir, "helm.config.json");
+  const path = configPath(projectDir);
   let raw: Record<string, unknown> = {};
   if (existsSync(path)) {
     const parsed = JSON.parse(Deno.readTextFileSync(path));

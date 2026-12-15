@@ -10,6 +10,20 @@ export function processStartVersion(startedAt = new Date()): string {
   return `local-${startedAt.toISOString()}`;
 }
 
+/** The full commit a checkout is at, or null when git cannot say. */
+export function headCommit(projectDir: string): string | null {
+  try {
+    const { success, stdout } = new Deno.Command("git", {
+      args: ["-C", projectDir, "rev-parse", "HEAD"],
+      stdout: "piped",
+      stderr: "null",
+    }).outputSync();
+    return success && new TextDecoder().decode(stdout).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The checkout's commit plus the process start time. The start time is part
  * of it because `deno task dev` restarts onto uncommitted edits, which the
@@ -17,15 +31,6 @@ export function processStartVersion(startedAt = new Date()): string {
  */
 export function resolveVersion(projectDir: string, startedAt = new Date()) {
   const local = processStartVersion(startedAt);
-  try {
-    const { success, stdout } = new Deno.Command("git", {
-      args: ["-C", projectDir, "rev-parse", "--short", "HEAD"],
-      stdout: "piped",
-      stderr: "null",
-    }).outputSync();
-    const commit = new TextDecoder().decode(stdout).trim();
-    return success && commit ? `${commit}-${local}` : local;
-  } catch {
-    return local;
-  }
+  const commit = headCommit(projectDir);
+  return commit ? `${commit.slice(0, 7)}-${local}` : local;
 }

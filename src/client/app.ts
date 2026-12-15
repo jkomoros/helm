@@ -35,6 +35,8 @@ const WINDOW_LABEL: Record<string, string> = {
   seven_day_sonnet: "Weekly Sonnet",
 };
 
+const DRAFTS_STORE = "helm.drafts";
+
 /** The last two segments of a path, which is what tells two apart. */
 function shortPath(path: string): string {
   const parts = path.split("/").filter(Boolean);
@@ -81,6 +83,12 @@ export class HelmApp extends LitElement {
   #renaming = false;
   #focusComposer = false;
   #busy = new Set<string>();
+  #showFeedback = false;
+  /** Kept when the panel closes, so a stray Escape loses nothing. */
+  #feedbackText = "";
+  /** The orchestrator session, just after feedback was sent to it. */
+  #sentTo: string | null = null;
+  #sentTimer: ReturnType<typeof setTimeout> | undefined;
   #error: string | null = null;
   #errorTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -101,7 +109,8 @@ export class HelmApp extends LitElement {
     });
     addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
-      if (this.#subagent) this.#subagent = null;
+      if (this.#showFeedback) this.#showFeedback = false;
+      else if (this.#subagent) this.#subagent = null;
       else if (this.#showNew && this.#sessions.size > 0) this.#showNew = false;
       else return;
       this.requestUpdate();
@@ -122,9 +131,11 @@ export class HelmApp extends LitElement {
           'meta[name="helm-version"]',
         )?.content;
         if (mine && mine !== message.version.replace(/[^\w.:+-]/g, "")) {
+          this.#saveDrafts();
           location.reload();
           return;
         }
+        const first = !this.#loaded;
         this.#loaded = true;
         this.#user = message.user;
         this.#description = message.description;
@@ -138,6 +149,7 @@ export class HelmApp extends LitElement {
         }
         this.#limits = message.limits;
         this.#route(true);
+        if (first) this.#restoreDrafts();
         break;
       }
       case "session":
@@ -338,6 +350,158 @@ export class HelmApp extends LitElement {
     }
   }
 
+  /**
+   * helm reloads its pages whenever it deploys, which is no moment the person
+   * typing chose. What they had typed goes across.
+   */
+  #saveDrafts(): void {
+    const value = (selector: string) =>
+      this.querySelector<HTMLTextAreaElement | HTMLInputElement>(selector)
+        ?.value ?? "";
+    try {
+      sessionStorage.setItem(
+        DRAFTS_STORE,
+        JSON.stringify({
+          message: value(".composer textarea"),
+          showNew: this.#showNew,
+          cwd: value(".new-session [name=cwd]"),
+          prompt: value(".new-session [name=prompt]"),
+          showFeedback: this.#showFeedback,
+          feedback: this.#feedbackText,
+        }),
+      );
+    } catch {
+      // Storage is unavailable; the reload matters more.
+    }
+  }
+
+  #restoreDrafts(): void {
+    let drafts: Record<string, unknown>;
+    try {
+      const saved = sessionStorage.getItem(DRAFTS_STORE);
+      if (!saved) return;
+      sessionStorage.removeItem(DRAFTS_STORE);
+      drafts = JSON.parse(saved);
+    } catch {
+      return;
+    }
+    if (drafts.showNew === true && !this.#currentId) this.#showNew = true;
+    this.#showFeedback = drafts.showFeedback === true;
+    this.#feedbackText = String(drafts.feedback ?? "");
+    this.requestUpdate();
+    this.updateComplete.then(() => {
+      const fill = (selector: string, text: unknown) => {
+        const box = this.querySelector<HTMLTextAreaElement>(selector);
+        if (!box || typeof text !== "string" || !text) return;
+        box.value = text;
+        if (box.matches(".composer textarea")) this.#autosize(box);
+      };
+      fill(".composer textarea", drafts.message);
+      fill(".new-session [name=cwd]", drafts.cwd);
+      fill(".new-session [name=prompt]", drafts.prompt);
+    });
+  }
+
+  // Feedback
+
+  #openFeedback(): void {
+    this.#showFeedback = true;
+    this.requestUpdate();
+    this.updateComplete.then(() =>
+      this.querySelector<HTMLTextAreaElement>(".feedback textarea")?.focus()
+    );
+  }
+
+  /** What the page is showing, for whoever reads the feedback. */
+  #pageDescription(): string {
+    const session = this.#currentId
+      ? this.#sessions.get(this.#currentId)
+      : undefined;
+    const showing = session
+      ? `session ${session.id}`
+      : this.#showNew
+      ? "the new session form"
+      : "the session list";
+    return `${showing}, ${innerWidth}×${innerHeight}${
+      coarsePointer ? " touch" : ""
+    }`;
+  }
+
+  async #sendFeedback(): Promise<void> {
+    const text = this.#feedbackText;
+    if (!text.trim() || this.#busy.has("feedback")) return;
+    const receipt = await this.#command({
+      kind: "feedback",
+      text,
+      page: this.#pageDescription(),
+    }, "feedback");
+    // On a failure the panel stays open with the text in it.
+    if (receipt.status !== "succeeded") return;
+    this.#feedbackText = "";
+    this.#showFeedback = false;
+    this.#sentTo = receipt.sessionId;
+    clearTimeout(this.#sentTimer);
+    this.#sentTimer = setTimeout(() => {
+      this.#sentTo = null;
+      this.requestUpdate();
+    }, 6000);
+    this.requestUpdate();
+  }
+
+  #feedbackPanel(): TemplateResult {
+    const close = () => {
+      this.#showFeedback = false;
+      this.requestUpdate();
+    };
+    const busy = this.#busy.has("feedback");
+    return html`
+      <div class="overlay feedback-overlay" @click="${(event: Event) => {
+        if (event.target === event.currentTarget) close();
+      }}">
+        <form
+          class="feedback"
+          role="dialog"
+          aria-label="Feedback on helm"
+          @submit="${(event: Event) => {
+            event.preventDefault();
+            this.#sendFeedback();
+          }}"
+        >
+          <h1>Feedback on helm</h1>
+          <p>
+            Goes to the orchestrator, a session that changes helm and
+            redeploys it.
+          </p>
+          <textarea
+            rows="4"
+            placeholder="What should be different?"
+            ?disabled="${busy}"
+            .value="${this.#feedbackText}"
+            @input="${(event: Event) => {
+              this.#feedbackText =
+                (event.currentTarget as HTMLTextAreaElement).value;
+            }}"
+            @keydown="${(event: KeyboardEvent) => {
+              if (
+                event.key === "Enter" && !event.shiftKey &&
+                !event.isComposing && !coarsePointer
+              ) {
+                event.preventDefault();
+                this.#sendFeedback();
+              }
+            }}"
+          ></textarea>
+          <div class="feedback-actions">
+            <button type="button" @click="${close}">Cancel</button>
+            <button class="primary" ?disabled="${busy}">
+              ${busy ? "Sending…" : "Send"}
+            </button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
   #autosize(box: HTMLTextAreaElement): void {
     box.style.height = "auto";
     box.style.height = `${Math.min(box.scrollHeight, 240)}px`;
@@ -392,11 +556,13 @@ export class HelmApp extends LitElement {
   #sidebar(): TemplateResult {
     const groups = new Map<string, SessionRecord[]>();
     const archived: SessionRecord[] = [];
+    const orchestrators: SessionRecord[] = [];
     const sessions = [...this.#sessions.values()].sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt)
     );
     for (const session of sessions) {
       if (session.archived) archived.push(session);
+      else if (session.role === "orchestrator") orchestrators.push(session);
       else {
         groups.set(session.repoRoot, [
           ...(groups.get(session.repoRoot) ?? []),
@@ -440,6 +606,10 @@ export class HelmApp extends LitElement {
             title="${this.#connected ? "Connected" : "Reconnecting"}"
           >${this.#connected ? "" : "reconnecting…"}</span>
           <button
+            title="Say what should change about helm"
+            @click="${this.#openFeedback}"
+          >Feedback</button>
+          <button
             class="primary"
             @click="${() => {
               this.#showNew = true;
@@ -449,6 +619,9 @@ export class HelmApp extends LitElement {
           >New session</button>
         </header>
         <div class="groups">
+          ${orchestrators.length > 0
+            ? html`<section class="pinned">${orchestrators.map(row)}</section>`
+            : nothing}
           ${[...groups].map(([root, list]) =>
             html`
               <section>
@@ -922,6 +1095,13 @@ export class HelmApp extends LitElement {
                 archived: !session.archived,
               })}"
             >${session.archived ? "Unarchive" : "Archive"}</button>
+            ${session.role === "orchestrator" ? nothing : html`
+              <button
+                class="plain"
+                title="Say what should change about helm"
+                @click="${this.#openFeedback}"
+              >Feedback</button>
+            `}
           </div>
         </div>
         ${session.statusDetail
@@ -1041,6 +1221,15 @@ export class HelmApp extends LitElement {
                 : "Connecting…"}
             </main>
           `}
+        ${this.#showFeedback ? this.#feedbackPanel() : nothing}
+        ${this.#sentTo && !this.#error
+          ? html`
+            <div class="toast sent" role="status">
+              Sent to the orchestrator.
+              <a href="#/s/${this.#sentTo}">Open</a>
+            </div>
+          `
+          : nothing}
         ${this.#error
           ? html`<div class="toast" role="alert">${this.#error}</div>`
           : nothing}

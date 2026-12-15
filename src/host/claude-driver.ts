@@ -78,6 +78,9 @@ const STRIPPED_ENV = [
   /^CLAUDE_CONFIG_DIR$/,
   /^CLAUDE_KEEP_ALIVE$/,
   /^AI_AGENT$/,
+  // How helm knows launchd will restart it. A helm an agent starts to try a
+  // change must not believe that of itself.
+  /^XPC_SERVICE_NAME$/,
   /^ANTHROPIC_API_KEY$/,
   /^ANTHROPIC_AUTH_TOKEN$/,
 ];
@@ -405,7 +408,11 @@ export class ClaudeDriver implements AgentDriver {
     return {
       cwd: context.cwd,
       // Claude Code's own system prompt, not the SDK's bare default.
-      systemPrompt: { type: "preset", preset: "claude_code" },
+      systemPrompt: {
+        type: "preset",
+        preset: "claude_code",
+        ...(context.instructions ? { append: context.instructions } : {}),
+      },
       // User, project and local settings: CLAUDE.md, hooks, skills, MCP
       // servers, sub-agents and permission rules all load as in the CLI.
       settingSources: ["user", "project", "local"],

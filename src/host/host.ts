@@ -17,12 +17,14 @@ import type {
   SessionContext,
 } from "./driver.ts";
 import { normalizeClaudeEvent } from "./normalize.ts";
+import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import type { NewEvent, Store } from "./store.ts";
 import type {
   AnswerHeldActCommand,
   Command,
   EventPage,
   EventRecord,
+  FeedbackCommand,
   HeldAct,
   HostApi,
   HostDescription,
@@ -32,6 +34,7 @@ import type {
   ProfileLimit,
   Receipt,
   SessionRecord,
+  SessionRole,
   SessionStatus,
   StartCommand,
 } from "./types.ts";
@@ -42,6 +45,8 @@ export interface HostConfig {
   defaultMode: string;
   defaultSandbox: boolean;
   idleReleaseMinutes: number;
+  /** helm's own checkout, where the orchestrator session works. */
+  helmDir?: string;
 }
 
 export interface RepoInfo {
@@ -85,6 +90,7 @@ const MODE_DESCRIPTIONS: Record<string, Omit<ModeDescription, "id">> = {
 const TEXT_PREVIEW = 400;
 const TITLE_LENGTH = 60;
 const RECENT_DIRECTORIES = 12;
+const ORCHESTRATOR_TITLE = "helm orchestrator";
 
 class CommandError extends Error {
   constructor(readonly code: string, message: string) {
@@ -321,6 +327,11 @@ export class AgentHost implements HostApi {
     return () => this.#listeners.delete(listener);
   }
 
+  /** Puts a line of helm's own in a session's transcript. */
+  note(sessionId: string, text: string): void {
+    this.#append(sessionId, helmEvent("helm.note", "system", text, { text }));
+  }
+
   #notify(notification: HostNotification): void {
     for (const listener of this.#listeners) {
       try {
@@ -336,6 +347,8 @@ export class AgentHost implements HostApi {
   async execute(command: Command): Promise<Receipt> {
     const sessionId = command.kind === "start"
       ? this.#newId()
+      : command.kind === "feedback"
+      ? this.#store.orchestrator()?.id ?? this.#newId()
       : command.sessionId;
     if (!this.#store.recordCommand(command, sessionId)) {
       // A command sent twice (a page resending after its connection
@@ -368,7 +381,10 @@ export class AgentHost implements HostApi {
     // and an answer to a held act are for the turn that is running now, so
     // they do not wait behind it.
     const immediate = command.kind === "interrupt" ||
-      command.kind === "answer-held-act" || command.kind === "start";
+      command.kind === "answer-held-act" || command.kind === "start" ||
+      // The feedback that starts the orchestrator creates its session before
+      // anything else can run, so a second one finds it.
+      (command.kind === "feedback" && !this.#store.session(sessionId));
     const run = async () => await this.#run(command, sessionId);
     const outcome = immediate ? run() : this.#enqueue(sessionId, run);
     try {
@@ -418,6 +434,8 @@ export class AgentHost implements HostApi {
         return this.#startSession(command, sessionId);
       case "prompt":
         return this.#prompt(sessionId, command.text, command.issuedBy);
+      case "feedback":
+        return this.#feedback(command, sessionId);
       case "interrupt":
         return this.#interrupt(sessionId, command.issuedBy);
       case "rename":
@@ -510,12 +528,50 @@ export class AgentHost implements HostApi {
       sandbox: session.sandbox,
       sandboxWritePaths: resume?.sandboxWritePaths ?? [],
       title: session.title,
+      instructions: session.role === "orchestrator" && this.#config.helmDir
+        ? orchestratorInstructions(this.#config.helmDir)
+        : undefined,
     };
+  }
+
+  async #feedback(
+    command: FeedbackCommand,
+    sessionId: string,
+  ): Promise<Record<string, unknown>> {
+    const { helmDir } = this.#config;
+    if (!helmDir) {
+      throw new CommandError(
+        "no-orchestrator",
+        "This helm does not know its own checkout.",
+      );
+    }
+    if (!command.text.trim()) {
+      throw new CommandError("empty-prompt", "Write some feedback.");
+    }
+    const prompt = feedbackPrompt(command.text.trim(), command.page);
+    if (this.#store.session(sessionId)) {
+      return await this.#prompt(sessionId, prompt, command.issuedBy);
+    }
+    return await this.#startSession(
+      {
+        id: command.id,
+        issuedBy: command.issuedBy,
+        kind: "start",
+        cwd: helmDir,
+        prompt,
+        title: ORCHESTRATOR_TITLE,
+        // helm is already running this checkout's code.
+        trustDirectory: true,
+      },
+      sessionId,
+      "orchestrator",
+    );
   }
 
   async #startSession(
     command: StartCommand,
     sessionId: string,
+    role: SessionRole | null = null,
   ): Promise<Record<string, unknown>> {
     const prompt = command.prompt.trim();
     if (!prompt) throw new CommandError("empty-prompt", "Write a prompt.");
@@ -562,6 +618,7 @@ export class AgentHost implements HostApi {
       // A worktree's commits land in the primary checkout's `.git`, outside
       // the session's directory, so the sandbox has to be told to allow it.
       sandboxWritePaths: repo.externalGitDir ? [repo.externalGitDir] : [],
+      role,
     });
     this.#append(
       sessionId,

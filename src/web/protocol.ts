@@ -131,6 +131,13 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         text: text(raw.text, "text", MAX_TEXT),
       };
+    case "feedback":
+      return {
+        ...base,
+        kind: "feedback",
+        text: text(raw.text, "text", MAX_TEXT),
+        page: optionalText(raw.page, "page", 500),
+      };
     case "interrupt":
       return { ...base, kind: "interrupt", sessionId: sessionId() };
     case "rename":

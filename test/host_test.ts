@@ -17,7 +17,10 @@ interface Rig {
   start(prompt?: string): Promise<string>;
 }
 
-async function rig(store = new Store(":memory:")): Promise<Rig> {
+async function rig(
+  store = new Store(":memory:"),
+  helmDir?: string,
+): Promise<Rig> {
   const driver = new FakeDriver();
   let next = 0;
   const host = new AgentHost({
@@ -29,6 +32,7 @@ async function rig(store = new Store(":memory:")): Promise<Rig> {
       defaultMode: "auto",
       defaultSandbox: true,
       idleReleaseMinutes: 0,
+      helmDir,
     },
     newId: () => `id-${++next}`,
     resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: "/repo/.git" }),
@@ -604,5 +608,51 @@ Deno.test("a session starts on the model chosen for it, if offered", async () =>
   const refused = await start("s3", "other-vendor", "~/.claude-second");
   assertEquals(refused.error?.code, "model-not-offered");
   assertEquals(host.listSessions().length, 2);
+  await host.stop();
+});
+
+Deno.test("feedback starts one orchestrator and then keeps using it", async () => {
+  const { host, driver, store } = await rig(undefined, cwd);
+  const send = (id: string, text: string, page?: string) =>
+    host.execute({ id, kind: "feedback", issuedBy: "local", text, page });
+  // Two at once: the second finds the session the first is starting.
+  const [first, second] = await Promise.all([
+    send("f1", "bigger buttons", "the session list"),
+    send("f2", "and a search box"),
+  ]);
+  assertEquals([first.status, second.status], ["succeeded", "succeeded"]);
+  assertEquals(first.sessionId, second.sessionId);
+  const [started, prompted] = driver.calls;
+  assert(started.method === "startSession" && prompted.method === "prompt");
+  assertEquals(started.input.cwd, realCwd);
+  assert(started.input.text.startsWith("bigger buttons"));
+  assert(started.input.text.includes("the session list"));
+  assert(started.input.instructions!.includes(cwd));
+  // A resume carries the standing instructions too.
+  assert(prompted.options.resume.instructions!.includes(cwd));
+  assertEquals(prompted.input.text, "and a search box");
+  assertEquals(host.listSessions().map((s) => s.role), ["orchestrator"]);
+
+  // Archiving retires it.
+  await host.execute({
+    id: "a1",
+    kind: "archive",
+    issuedBy: "local",
+    sessionId: first.sessionId!,
+    archived: true,
+  });
+  const third = await send("f3", "start over");
+  assert(third.sessionId !== first.sessionId);
+  assertEquals(store.orchestrator()?.id, third.sessionId);
+  await host.stop();
+});
+
+Deno.test("an ordinary session has no role and no standing instructions", async () => {
+  const { host, driver, start } = await rig(undefined, cwd);
+  await start();
+  const call = driver.calls[0];
+  assert(call.method === "startSession");
+  assertEquals(call.input.instructions, undefined);
+  assertEquals(host.listSessions()[0].role, null);
   await host.stop();
 });

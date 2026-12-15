@@ -376,6 +376,9 @@ export class Transcript {
       case "helm.interrupt":
         note("Interrupted");
         return;
+      case "helm.note":
+        note(event.text ?? "");
+        return;
       case "helm.mode":
         note(event.text ?? "Permission mode changed");
         return;

@@ -5,6 +5,7 @@
  */
 
 import {
+  backup,
   DatabaseSync,
   type SQLInputValue,
   type StatementSync,
@@ -20,6 +21,7 @@ import type {
   Receipt,
   ReceiptStatus,
   SessionRecord,
+  SessionRole,
   SessionStatus,
 } from "./types.ts";
 
@@ -42,7 +44,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- Whether the provider has reported the session, so it can be resumed.
   provider_started INTEGER NOT NULL DEFAULT 0,
   sandbox_write_paths TEXT NOT NULL DEFAULT '[]',
-  model TEXT
+  model TEXT,
+  role TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -116,6 +119,7 @@ export interface NewSession {
   model?: string | null;
   sandbox: boolean;
   sandboxWritePaths: string[];
+  role?: SessionRole | null;
 }
 
 export type NewEvent = Omit<EventRecord, "seq" | "ts" | "sessionId">;
@@ -199,6 +203,7 @@ function sessionFromRow(row: Row): SessionRecord {
     archived: row.archived === 1,
     lastSeq: row.last_seq as number,
     heldCount: row.held_count as number,
+    role: row.role as SessionRole | null,
   };
 }
 
@@ -221,21 +226,33 @@ export class Store {
 
   /** Brings a file made by an earlier helm up to `SCHEMA`. */
   #migrate(): void {
-    const columns = this.#db.prepare("PRAGMA table_info(sessions)").all();
-    if (columns.some((column) => column.name === "model")) return;
-    this.#transaction(() => {
-      this.#db.exec("ALTER TABLE sessions ADD COLUMN model TEXT");
-      // The log already says which model each session last ran.
-      this.#db.exec(`UPDATE sessions SET model = (
-        SELECT json_extract(e.native, '$.model') FROM events e
-        WHERE e.session_id = sessions.id AND e.kind = 'system.init'
-        ORDER BY e.seq DESC LIMIT 1
-      )`);
-    });
+    const columns = new Set(
+      this.#db.prepare("PRAGMA table_info(sessions)").all()
+        .map((column) => column.name),
+    );
+    if (!columns.has("model")) {
+      this.#transaction(() => {
+        this.#db.exec("ALTER TABLE sessions ADD COLUMN model TEXT");
+        // The log already says which model each session last ran.
+        this.#db.exec(`UPDATE sessions SET model = (
+          SELECT json_extract(e.native, '$.model') FROM events e
+          WHERE e.session_id = sessions.id AND e.kind = 'system.init'
+          ORDER BY e.seq DESC LIMIT 1
+        )`);
+      });
+    }
+    if (!columns.has("role")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN role TEXT");
+    }
   }
 
   close(): void {
     this.#db.close();
+  }
+
+  /** Writes a consistent copy of the whole database to a new file. */
+  async copyTo(path: string): Promise<void> {
+    await backup(this.#db, path);
   }
 
   #timestamp(): string {
@@ -282,8 +299,9 @@ export class Store {
     const now = this.#timestamp();
     this.#run(
       `INSERT INTO sessions (id, provider, title, cwd, repo_root, profile, mode,
-         model, sandbox, status, created_at, updated_at, sandbox_write_paths)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
+         model, sandbox, status, created_at, updated_at, sandbox_write_paths,
+         role)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?)`,
       session.id,
       session.provider,
       session.title,
@@ -296,6 +314,7 @@ export class Store {
       now,
       now,
       JSON.stringify(session.sandboxWritePaths),
+      session.role ?? null,
     );
     return this.session(session.id)!;
   }
@@ -304,6 +323,16 @@ export class Store {
     const row = this.#get(
       `SELECT ${SESSION_COLUMNS} FROM sessions s WHERE s.id = ?`,
       id,
+    );
+    return row && sessionFromRow(row);
+  }
+
+  /** The orchestrator session in use, if there is one. */
+  orchestrator(): SessionRecord | undefined {
+    const row = this.#get(
+      `SELECT ${SESSION_COLUMNS} FROM sessions s
+       WHERE s.role = 'orchestrator' AND s.archived = 0
+       ORDER BY s.created_at DESC LIMIT 1`,
     );
     return row && sessionFromRow(row);
   }

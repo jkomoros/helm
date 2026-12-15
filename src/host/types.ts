@@ -14,6 +14,13 @@ export type ProviderId = "claude";
  */
 export type SessionStatus = "working" | "waiting" | "idle" | "error";
 
+/**
+ * `orchestrator`: the session that works on helm itself and receives feedback.
+ * At most one that is not archived is in use; archiving it retires it, and the
+ * next feedback starts a fresh one.
+ */
+export type SessionRole = "orchestrator";
+
 export interface SessionRecord {
   /** Also the provider's native session id: helm chooses it at creation. */
   id: string;
@@ -39,6 +46,8 @@ export interface SessionRecord {
   lastSeq: number;
   /** Held acts still waiting for an answer. */
   heldCount: number;
+  /** Null for an ordinary session. */
+  role: SessionRole | null;
 }
 
 export type EventSource = "provider" | "helm";
@@ -121,6 +130,17 @@ export interface PromptCommand extends CommandBase {
   text: string;
 }
 
+/**
+ * Something the human said about helm itself. It goes to the orchestrator
+ * session, which is started if there is none.
+ */
+export interface FeedbackCommand extends CommandBase {
+  kind: "feedback";
+  text: string;
+  /** What the page was showing, as the page describes it. */
+  page?: string;
+}
+
 export interface InterruptCommand extends CommandBase {
   kind: "interrupt";
   sessionId: string;
@@ -167,6 +187,7 @@ export interface AnswerHeldActCommand extends CommandBase {
 export type Command =
   | StartCommand
   | PromptCommand
+  | FeedbackCommand
   | InterruptCommand
   | RenameCommand
   | SetModeCommand

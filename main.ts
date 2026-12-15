@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { scheduleBackups } from "./src/backup/schedule.ts";
 import { loadConfig } from "./src/config.ts";
 import { ClaudeDriver } from "./src/host/claude-driver.ts";
+import { Deployer, isSupervised, preflightCheckout } from "./src/deploy.ts";
 import { AgentHost } from "./src/host/host.ts";
 import { Store } from "./src/host/store.ts";
-import { resolveVersion } from "./src/version.ts";
+import { headCommit, resolveVersion } from "./src/version.ts";
 import { loadLocalKey } from "./src/web/auth.ts";
 import { bundleClient } from "./src/web/bundle.ts";
 import { serve } from "./src/web/server.ts";
@@ -16,6 +17,8 @@ import { serve } from "./src/web/server.ts";
 const projectDir = import.meta.dirname!;
 const config = loadConfig(projectDir);
 const version = resolveVersion(projectDir);
+// Read before anything slow, so a commit that lands during startup is noticed.
+const running = headCommit(projectDir);
 
 Deno.mkdirSync(config.dataDir, { recursive: true });
 const store = new Store(join(config.dataDir, "helm.db"));
@@ -25,7 +28,7 @@ const host = new AgentHost({
     executable: config.claudeExecutable,
     allowBypassPermissions: config.allowBypassPermissions,
   }),
-  config,
+  config: { ...config, helmDir: projectDir },
 });
 await host.start();
 
@@ -52,10 +55,25 @@ if (config.backupRemote) {
   scheduleBackups(projectDir, config.backupIntervalMinutes);
 }
 
+const deployer = new Deployer({
+  host,
+  running,
+  supervised: isSupervised(),
+  head: () => headCommit(projectDir),
+  preflight: () =>
+    preflightCheckout({
+      projectDir,
+      copyDatabase: (path) => store.copyTo(path),
+    }),
+  // launchd starts helm again when it exits.
+  restart: () => void stop(),
+});
+
 let stopping = false;
 async function stop() {
   if (stopping) return;
   stopping = true;
+  deployer.stop();
   await server.stop();
   await host.stop();
   store.close();

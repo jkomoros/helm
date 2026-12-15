@@ -119,7 +119,12 @@ Deno.test("the driver asks the SDK for Claude Code parity", async () => {
   const driver = new ClaudeDriver({
     executable: "/bin/claude",
     allowBypassPermissions: false,
-    baseEnv: { PATH: "/bin", ANTHROPIC_API_KEY: "sk-nope", CLAUDECODE: "1" },
+    baseEnv: {
+      PATH: "/bin",
+      ANTHROPIC_API_KEY: "sk-nope",
+      CLAUDECODE: "1",
+      XPC_SERVICE_NAME: "dev.helm.server",
+    },
     query: sdk.query,
   });
   await driver.start(collector().callbacks);
@@ -131,6 +136,10 @@ Deno.test("the driver asks the SDK for Claude Code parity", async () => {
   });
   const options = sdk.opened[0].options;
   assertEquals(options.systemPrompt, { type: "preset", preset: "claude_code" });
+  assertEquals(
+    (options.env as Record<string, string>).XPC_SERVICE_NAME,
+    undefined,
+  );
   assertEquals(options.settingSources, ["user", "project", "local"]);
   assertEquals(options.sessionId, "s1");
   assertEquals(options.resume, undefined);

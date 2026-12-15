@@ -46,6 +46,7 @@ import {
 } from "./menu.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
+import { Sounds } from "./sounds.ts";
 import {
   contextGauge,
   contextRemaining,
@@ -217,6 +218,7 @@ export class HelmApp extends LitElement {
   #feedbackAbout: string | null = null;
   #notice: string | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  #sounds = new Sounds(() => this.#currentId, () => this.requestUpdate());
 
   constructor() {
     super();
@@ -276,6 +278,33 @@ export class HelmApp extends LitElement {
     return this;
   }
 
+  #soundButton(): TemplateResult {
+    const on = this.#sounds.enabled;
+    return html`
+      <button
+        class="sound-toggle ${on ? "on" : "off"}"
+        aria-pressed="${on}"
+        title="${on
+          ? "Sounds on: a chime when a session finishes or needs you, unless you are watching it. Click to mute."
+          : "Sounds off. Click for a chime when a session finishes or needs you."}"
+        @click="${() => this.#sounds.toggle()}"
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+          <path d="M2 6h3l4-3v10l-4-3H2z" fill="currentColor" />
+          ${on
+            ? html`
+              <path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.6a6 6 0 0 1 0 8.8" fill="none"
+                stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
+            `
+            : html`
+              <path d="M11 6l4 4M15 6l-4 4" stroke="currentColor" stroke-width="1.4"
+                stroke-linecap="round" />
+            `}
+        </svg>
+      </button>
+    `;
+  }
+
   // State from the server
 
   #onMessage(message: ServerMessage): void {
@@ -315,6 +344,12 @@ export class HelmApp extends LitElement {
         break;
       case "session": {
         const before = this.#sessions.get(message.session.id)?.status;
+        // Live, unlike the statuses `hello` hands over: these may chime.
+        this.#sounds.observe(
+          message.session.id,
+          before,
+          message.session.status,
+        );
         this.#sessions.set(message.session.id, message.session);
         // A turn that ended may have opened or pushed to a pull request.
         if (
@@ -1208,6 +1243,7 @@ export class HelmApp extends LitElement {
             class="link ${this.#connected ? "up" : "down"}"
             title="${this.#connected ? "Connected" : "Reconnecting"}"
           >${this.#connected ? "" : "reconnecting…"}</span>
+          ${this.#soundButton()}
           <button
             title="Say what should change about helm"
             @click="${() => this.#openFeedback()}"

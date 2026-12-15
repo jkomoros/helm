@@ -48,6 +48,28 @@ export interface DraftBlock {
   name: string;
   /** The Codex item it is part of. */
   item?: string;
+  /** Its place in the Claude message it is part of. */
+  index?: number;
+}
+
+/**
+ * What a Claude streaming delta builds, from the delta alone: a page that
+ * joins mid-stream may not hold the start of the block it belongs to.
+ */
+function deltaType(delta: Record<string, unknown>): DraftBlock["type"] | null {
+  switch (delta.type) {
+    case "text_delta":
+      return "text";
+    case "thinking_delta":
+    case "signature_delta":
+      return "thinking";
+    case "input_json_delta":
+      return "tool";
+  }
+  if (typeof delta.text === "string") return "text";
+  if (typeof delta.thinking === "string") return "thinking";
+  if (typeof delta.partial_json === "string") return "tool";
+  return null;
 }
 
 /** The scope of the main thread; a sub-agent's scope is its tool-use id. */
@@ -310,20 +332,31 @@ export class Transcript {
     if (event.type === "content_block_start" && isRecord(event.content_block)) {
       const block = event.content_block;
       draft.push({
-        type: block.type === "thinking"
+        type: block.type === "thinking" || block.type === "redacted_thinking"
           ? "thinking"
-          : block.type === "tool_use"
+          : block.type === "tool_use" || block.type === "server_tool_use"
           ? "tool"
           : "text",
         text: typeof block.text === "string" ? block.text : "",
         name: typeof block.name === "string" ? block.name : "",
+        index: typeof event.index === "number" ? event.index : undefined,
       });
     } else if (event.type === "content_block_delta" && isRecord(event.delta)) {
-      if (draft.length === 0) {
-        draft.push({ type: "text", text: "", name: "" });
-      }
-      const block = draft[draft.length - 1];
       const delta = event.delta;
+      const type = deltaType(delta);
+      if (!type) return;
+      const index = typeof event.index === "number" ? event.index : undefined;
+      let block = draft[draft.length - 1];
+      // A delta whose block's start this page never got begins a block of
+      // its own kind, so thinking or a tool's input never reads as chat.
+      if (
+        !block || block.type !== type ||
+        (index !== undefined && block.index !== undefined &&
+          block.index !== index)
+      ) {
+        block = { type, text: "", name: "", index };
+        draft.push(block);
+      }
       if (typeof delta.text === "string") block.text += delta.text;
       if (typeof delta.thinking === "string") block.text += delta.thinking;
       if (typeof delta.partial_json === "string") {

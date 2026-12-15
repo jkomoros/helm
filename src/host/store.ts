@@ -228,8 +228,6 @@ function sessionFromRow(row: Row): StoredSession {
 }
 
 const SUPERSEDING = new Set<string>(DELTA_SUPERSEDING_KINDS);
-const supersedingKinds = DELTA_SUPERSEDING_KINDS.map((kind) => `'${kind}'`)
-  .join(", ");
 
 export class Store {
   #db: DatabaseSync;
@@ -531,30 +529,22 @@ export class Store {
       );
       // The complete message replaces the streaming deltas that built it.
       // They are drafts no reader is sent again, so they go, rather than
-      // keep every token of every session forever.
+      // keep every token of every session forever. Only its own thread's:
+      // a sub-agent finishing a message must not take the start of the
+      // message the main thread is still streaming, or a page opening now
+      // would get that message's deltas without the block they belong to.
       if (SUPERSEDING.has(record.kind)) {
         this.#run(
-          "DELETE FROM events WHERE session_id = ? AND kind = ? AND seq < ?",
+          `DELETE FROM events WHERE session_id = ? AND kind = ? AND seq < ?
+             AND parent_tool_use_id IS ?`,
           sessionId,
           DELTA_KIND,
           record.seq,
+          record.parentToolUseId,
         );
       }
       return record;
     });
-  }
-
-  /**
-   * The sequence number at or below which streaming deltas have been replaced
-   * by the complete message they were building.
-   */
-  #deltaFloor(sessionId: string): number {
-    const row = this.#get(
-      `SELECT max(seq) AS floor FROM events
-       WHERE session_id = ? AND kind IN (${supersedingKinds})`,
-      sessionId,
-    );
-    return (row?.floor as number | null) ?? 0;
   }
 
   /** Events after `afterSeq`, oldest first, at most `limit` of them. */
@@ -564,13 +554,10 @@ export class Store {
     limit = Number.MAX_SAFE_INTEGER,
   ): EventRecord[] {
     return this.#all(
-      `SELECT * FROM events
-       WHERE session_id = ? AND seq > ? AND (kind != ? OR seq > ?)
+      `SELECT * FROM events WHERE session_id = ? AND seq > ?
        ORDER BY seq LIMIT ?`,
       sessionId,
       afterSeq,
-      DELTA_KIND,
-      this.#deltaFloor(sessionId),
       limit,
     ).map(eventFromRow);
   }
@@ -583,11 +570,9 @@ export class Store {
   eventsTail(sessionId: string, limit: number): EventPage {
     const page = this.#page(sessionId, Number.MAX_SAFE_INTEGER, limit);
     const live = this.#all(
-      `SELECT * FROM events WHERE session_id = ? AND kind = ? AND seq > ?
-       ORDER BY seq`,
+      `SELECT * FROM events WHERE session_id = ? AND kind = ? ORDER BY seq`,
       sessionId,
       DELTA_KIND,
-      this.#deltaFloor(sessionId),
     ).map(eventFromRow);
     if (live.length === 0) return page;
     return {

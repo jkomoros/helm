@@ -42,7 +42,7 @@ Deno.test("streaming text is a draft until the complete message replaces it", ()
   );
   transcript.add(events.slice(0, 2), true);
   assertEquals(transcript.draft(MAIN_SCOPE), [
-    { type: "text", text: "Hello", name: "" },
+    { type: "text", text: "Hello", name: "", index: 0 },
   ]);
   assertEquals(transcript.items(MAIN_SCOPE), []);
   transcript.add(events.slice(2), true);
@@ -126,6 +126,72 @@ Deno.test("an older page is placed before what is already held", () => {
   transcript.add(events.slice(0, 2));
   assertEquals(transcript.firstSeq, 1);
   assertEquals(transcript.items(MAIN_SCOPE).map((item) => item.seq), [1, 2, 3]);
+});
+
+Deno.test("a page joining mid-thinking shows the thinking chip, not chat text", () => {
+  const transcript = new Transcript();
+  // The block's start is not in what the page got: only its deltas.
+  transcript.add(log(
+    claudeEvents.thinkingDelta("Let me look at "),
+    claudeEvents.thinkingDelta("the model."),
+  ));
+  assertEquals(
+    transcript.draft(MAIN_SCOPE).map(({ type }) => type),
+    ["thinking"],
+  );
+});
+
+Deno.test("a page joining mid tool input shows a pending tool, not chat text", () => {
+  const transcript = new Transcript();
+  transcript.add(log(
+    claudeEvents.inputDelta('{"command": "ls', 1),
+    claudeEvents.inputDelta(' -la"}', 1),
+  ));
+  assertEquals(
+    transcript.draft(MAIN_SCOPE).map(({ type }) => type),
+    ["tool"],
+  );
+  // The next block begins: a new chip, not more of the last one.
+  transcript.add(
+    log(
+      claudeEvents.stream({ type: "content_block_stop", index: 1 }),
+      claudeEvents.stream({
+        type: "content_block_start",
+        index: 2,
+        content_block: { type: "text", text: "" },
+      }),
+      claudeEvents.stream({
+        type: "content_block_delta",
+        index: 2,
+        delta: { type: "text_delta", text: "Done." },
+      }),
+    ).map((e) => ({ ...e, seq: e.seq + 2 })),
+  );
+  assertEquals(
+    transcript.draft(MAIN_SCOPE).map(({ type, text }) => ({ type, text })),
+    [{ type: "tool", text: '{"command": "ls -la"}' }, {
+      type: "text",
+      text: "Done.",
+    }],
+  );
+});
+
+Deno.test("a delta of another kind than its block's start does not join it", () => {
+  const transcript = new Transcript();
+  transcript.add(log(
+    claudeEvents.stream({
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "thinking", thinking: "" },
+    }),
+    claudeEvents.thinkingDelta("hmm"),
+    // The thinking block's stop and the tool's start went missing.
+    claudeEvents.inputDelta('{"a"', 1),
+  ));
+  assertEquals(
+    transcript.draft(MAIN_SCOPE).map(({ type }) => type),
+    ["thinking", "tool"],
+  );
 });
 
 Deno.test("2,000 events build once and are not rebuilt by a streaming delta", () => {

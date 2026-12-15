@@ -258,6 +258,34 @@ export const claudeEvents = {
       delta: { type: "text_delta", text },
     },
   }),
+  /** Any other streaming event: a block's start or stop, a message's. */
+  stream: (event: Record<string, unknown>, parent: string | null = null) => ({
+    type: "stream_event",
+    parent_tool_use_id: parent,
+    event,
+  }),
+  thinkingDelta: (
+    thinking: string,
+    index = 0,
+    parent: string | null = null,
+  ) => ({
+    type: "stream_event",
+    parent_tool_use_id: parent,
+    event: {
+      type: "content_block_delta",
+      index,
+      delta: { type: "thinking_delta", thinking },
+    },
+  }),
+  inputDelta: (json: string, index = 0, parent: string | null = null) => ({
+    type: "stream_event",
+    parent_tool_use_id: parent,
+    event: {
+      type: "content_block_delta",
+      index,
+      delta: { type: "input_json_delta", partial_json: json },
+    },
+  }),
   assistant: (text: string, parent: string | null = null) => ({
     type: "assistant",
     parent_tool_use_id: parent,

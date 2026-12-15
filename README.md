@@ -132,7 +132,8 @@ Two halves with a narrow boundary between them, in one process for now.
   per-session sequence number, so a page asks for "everything after N". Each
   event keeps the provider's event verbatim beside a small normalized view
   (kind, role, text, tool). The one thing ever removed is a streaming delta,
-  once the complete message it was building is in the log.
+  once the complete message it was building is in the log; a sub-agent's message
+  removes only its own thread's deltas.
 - `driver.ts`: the provider boundary. It follows the shape of the lib agent
   connector's `AgentDriver`, plus a callback for streamed events and one for
   permission requests, named as that connector's streaming sketch names them.

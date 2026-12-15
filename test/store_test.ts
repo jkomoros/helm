@@ -88,6 +88,31 @@ Deno.test("catch-up leaves out deltas a complete message replaced", () => {
   store.close();
 });
 
+Deno.test("a sub-agent's message leaves the main thread's streaming deltas", () => {
+  const store = newStore();
+  const child = (kind: string): NewEvent => ({
+    ...event(kind),
+    parentToolUseId: "t1",
+  });
+  store.appendEvent("a", event("user")); // 1
+  store.appendEvent("a", event("delta")); // 2: the main thread's block starts
+  store.appendEvent("a", event("delta")); // 3
+  store.appendEvent("a", child("delta")); // 4
+  store.appendEvent("a", child("assistant")); // 5: a sub-agent's message
+  store.appendEvent("a", event("delta")); // 6
+  // The main thread's block keeps its start; the sub-agent's deltas go.
+  assertEquals(store.eventsTail("a", 1).events.map((e) => e.seq), [
+    2,
+    3,
+    5,
+    6,
+  ]);
+  assertEquals(store.eventsAfter("a", 0).map((e) => e.seq), [1, 2, 3, 5, 6]);
+  store.appendEvent("a", event("assistant")); // 7
+  assertEquals(store.eventsAfter("a", 0).map((e) => e.seq), [1, 5, 7]);
+  store.close();
+});
+
 Deno.test("tail and older pages walk the log backwards", () => {
   const store = newStore();
   for (let i = 1; i <= 10; i++) store.appendEvent("a", event("user"));

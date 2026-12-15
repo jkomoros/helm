@@ -6,12 +6,12 @@ The user runs several Claude Code sessions at once in the Claude desktop app. Th
 app can only run Claude, can only be used at the Mac it runs on, and cannot be
 changed from inside. helm is his own harness for the same work: one web page
 that lists every running agent session, reachable from any device on the
-tailnet, which can later interleave Claude with Codex and Gemini and grow its
+tailnet, which interleaves Claude with Codex (and later Gemini) and grows its
 own features.
 
-v0 is the "move-in" milestone: small and solid enough to run real Claude
-sessions in. It does not yet do Codex or Gemini, an agent-to-agent bus, a PR and
-CI panel, or rollback of a self-update that goes wrong.
+v0 is the "move-in" milestone: small and solid enough to run real Claude and
+Codex sessions in. It does not yet do Gemini, an agent-to-agent bus, a PR and CI
+panel, or rollback of a self-update that goes wrong.
 
 The design is worth revisiting when any of these stops being true:
 
@@ -20,10 +20,10 @@ The design is worth revisiting when any of these stops being true:
   needs real per-user authority and a host that is not in the web server's
   process.
 - **The vendor's binary does the work.** helm drives the installed, unmodified
-  Claude Code through the Claude Agent SDK, on the subscription login already on
-  the machine. If a vendor's terms or interface change, the driver changes; helm
-  must never read credential files, call the vendor API itself, or use an API
-  key.
+  Claude Code through the Claude Agent SDK, and the installed Codex CLI through
+  `codex app-server`, each on the subscription login already on the machine. If
+  a vendor's terms or interface change, the driver changes; helm must never read
+  credential files, call the vendor API itself, or use an API key.
 - **The provider's permission system is the enforcement.** helm records and
   relays permission decisions; it does not decide what is dangerous. See
   [Permissions debt](#permissions-debt).
@@ -33,7 +33,9 @@ The design is worth revisiting when any of these stops being true:
 ## Run it
 
 Needs [Deno](https://deno.com) 2.9 or later and a logged-in Claude Code
-(`claude` on this machine).
+(`claude` on this machine). Codex is offered too wherever a logged-in Codex CLI
+(`codex`) is installed; helm looks for it in the usual places, on PATH and under
+nvm, or takes `codexExecutable` from the config.
 
 ```sh
 deno task dev     # serve on http://127.0.0.1:4780, restart on a source change
@@ -122,14 +124,30 @@ Two halves with a narrow boundary between them, in one process for now.
 - `driver.ts`: the provider boundary. It follows the shape of the lib agent
   connector's `AgentDriver`, plus a callback for streamed events and one for
   permission requests, named as that connector's streaming sketch names them.
+  The host addresses every session by helm's own id; a provider that picks its
+  own id returns it, and the host keeps it beside helm's to resume by.
 - `claude-driver.ts`: the Claude Agent SDK driver. One long-lived `query()` in
   streaming-input mode per active session, so a message can be sent mid-turn.
   Sessions resume by id after a restart or an idle release. The models a session
   can start on or switch to are the ones Claude Code lists for its profile; helm
   keeps no list of its own. A new session is started on a named model, preset to
   the one Claude Code calls its default, so the form shows what will run.
+- `codex-driver.ts`: the Codex driver. It speaks JSON-RPC over stdio to
+  `codex app-server`, the interface Codex's own IDE extension uses: one
+  app-server process per active session, so releasing an idle session frees
+  exactly its process. A session is a Codex thread (`thread/start`, then
+  `thread/resume` by the thread id Codex chose), each message a turn
+  (`turn/start`, or `turn/steer` while one runs), and Stop is `turn/interrupt`.
+  The models offered are the ones `model/list` returns for the profile, with the
+  profile's configured model (else Codex's default) preselected; models Codex
+  hides from its own picker are left out. Every notification is stored verbatim,
+  and `normalize.ts` gives each its small normalized view under the same kinds
+  Claude's use (`delta`, `assistant`, `tool_use`, `tool_result`, `result`), so
+  status, the log's delta clean-up and the transcript work alike.
 - `host.ts`: turns commands into driver calls and receipts, provider events into
-  log entries and session status, and permission requests into held acts.
+  log entries and session status, and permission requests into held acts. It
+  holds one driver per provider and routes each session to its own. The
+  orchestrator always runs on Claude.
 
 **The web half** (`src/web/`, `src/client/`) talks to the host through `HostApi`
 (`src/host/types.ts`) only: describe, list, execute a command, read events,
@@ -210,6 +228,17 @@ installed binary as `pathToClaudeCodeExecutable`; and the session's profile as
 `~/.claude-work`), each its own login with its own rate limits, which the
 sidebar shows as the provider reports them.
 
+### And like `codex` in a terminal
+
+Set in `codex-driver.ts`: `codex app-server` started in the session's directory,
+so Codex loads its own `config.toml`, `AGENTS.md`, MCP servers and rules as the
+CLI does there; the session's profile as `CODEX_HOME` (left unset for
+`~/.codex`, Codex's own default); and the mode's sandbox and approval policy on
+`thread/start` and `thread/resume`. Codex profiles are `~/.codex` and any
+`~/.codex-*` directory Codex has used (or `codexProfiles` in the config). Codex
+reports its usage windows (weekly, on a Pro plan) after each turn, and the
+sidebar shows them under the profile beside Claude's.
+
 ## Permissions debt
 
 What v0 enforces in its own code, and what it leaves to the provider.
@@ -219,14 +248,17 @@ What v0 enforces in its own code, and what it leaves to the provider.
 - Who may connect: a page on this Mac that holds the local key, or an
   allowlisted Tailscale login. Everything a connected page can do, any allowed
   login can do.
-- Trusting a directory: the first session in a repository helm has not used
-  needs a confirmation, because that repository's own Claude settings, hooks and
-  MCP servers will load and can run commands without asking. Claude Code asks
-  the same in a terminal; the SDK does not, so helm does.
-- Which modes can be asked for: `bypassPermissions` is refused unless
+- Trusting a directory: the first session of each provider in a repository helm
+  has not run that provider in needs a confirmation, because that repository's
+  own settings, hooks, instructions and MCP servers will load and can run
+  commands without asking. Claude Code and Codex ask the same in a terminal;
+  their programmatic interfaces do not, so helm does. Trusting a directory for
+  one provider does not trust it for the other.
+- Which modes can be asked for: Claude's `bypassPermissions` and Codex's "Full
+  access" (no sandbox, approval policy `never`) are both refused unless
   `allowBypassPermissions` is set in the config file. Nothing in the UI sets it.
 - Which profiles a session may use: only those listed (or discovered) in the
-  config.
+  config, and only the session's own provider's.
 - Held acts: every permission request the provider makes is stored before it is
   shown, and stays pending until a human answers or the provider withdraws it.
   An answer names the digest of the act the page displayed; a mismatch releases
@@ -234,8 +266,19 @@ What v0 enforces in its own code, and what it leaves to the provider.
   input, not anything the page sent back; the one addition is answers to an
   `AskUserQuestion`, limited to the questions asked. The card shows the whole
   input, never a summary. Requests and outcomes are in the session's event log.
+- Codex's approval requests are held acts the same way: running a command,
+  applying a file change (the card shows the change itself, from the item Codex
+  announced), extra permissions, and an MCP server's request to the user. "Allow
+  once" answers `accept` (or grants the requested permissions for the turn
+  only), "Deny" answers `decline`. helm never answers `acceptForSession`, never
+  applies the exec-policy or network amendments Codex proposes, and never grants
+  for the session. A request Codex withdraws (an interrupted turn) is withdrawn
+  in helm and not answered again. Codex's other requests to the client, which
+  are not about an act, are refused.
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
-  session's environment, so it can only run on the profile's own login.
+  Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
+  every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,
+  so each can only run on the profile's own login.
 
 **Left to the provider**
 
@@ -251,6 +294,19 @@ What v0 enforces in its own code, and what it leaves to the provider.
   without asking (2026-12-15, Claude Code 2.1.348).
 - What a sub-agent may do. Its permission requests become held acts like any
   other; its mode is the session's.
+- For Codex, whether an act needs approval at all is its sandbox's call. In
+  "Auto" (workspace-write) edits inside the workspace and commands that stay in
+  the sandbox (no network, no writes outside the workspace) run unasked; in
+  "Read only", commands that only read do. Codex asks only to go outside the
+  sandbox. Its own exec-policy rules, including ones saved from "always allow"
+  in the CLI, and an `approvals_reviewer` of `auto_review` in its config, can
+  let an act through without helm hearing of it.
+- Confinement, for Codex: its own sandbox (Seatbelt on macOS), chosen by the
+  mode. helm's sandbox switch does not apply to Codex and is not shown. A mode
+  change reloads the thread in the new mode, so it takes effect from the next
+  turn: a turn already running keeps the mode it started in.
+- An MCP server's form request to the user, allowed, is answered with an empty
+  form: helm has no form of its own to fill in yet.
 
 **Not done yet**
 
@@ -281,7 +337,7 @@ What v0 enforces in its own code, and what it leaves to the provider.
   let acts through without a held act.
 
 - Only "allow once" and "deny". The provider's "always allow" suggestions are
-  not offered.
+  not offered, from Claude or from Codex.
 - No policy of helm's own: no per-directory rules, no limits on what a remote
   login may approve, no second factor for a dangerous act, no expiry on a held
   act.

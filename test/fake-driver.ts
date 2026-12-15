@@ -222,6 +222,7 @@ export class FakeDriver implements AgentDriver {
     toolName: string,
     input: Record<string, unknown>,
     toolUseId = "toolu_1",
+    extra: { title?: string; agentId?: string } = {},
   ): Promise<PermissionDecision> {
     const controller = new AbortController();
     this.#asks.set(id, [...(this.#asks.get(id) ?? []), controller]);
@@ -230,6 +231,7 @@ export class FakeDriver implements AgentDriver {
       nativeSessionId: id,
       tool: toolName,
       input,
+      ...extra,
       native: { toolName, input },
     }, controller.signal);
   }

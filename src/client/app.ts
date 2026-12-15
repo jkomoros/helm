@@ -5,7 +5,6 @@
 
 import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
-import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type {
   HeldAct,
   HostDescription,
@@ -36,7 +35,6 @@ import {
   splitPulls,
 } from "./details.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
-import { renderMarkdown } from "./markdown.ts";
 import { Tab } from "./tab.ts";
 import {
   type MenuItem,
@@ -44,6 +42,8 @@ import {
   sessionMenu,
   subagentMenu,
 } from "./menu.ts";
+import { needsText, sessionNeeds } from "./held-model.ts";
+import { heldCard, needsView } from "./held-view.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { Sounds } from "./sounds.ts";
@@ -158,6 +158,8 @@ export class HelmApp extends LitElement {
   #description: HostDescription | null = null;
   #sessions = new Map<string, SessionRecord>();
   #held = new Map<string, HeldAct[]>();
+  /** Folded parts of held acts' cards the human opened. */
+  #expandedHeld = new Set<string>();
   #limits: ProfileLimit[] = [];
   #currentId: string | null = null;
   #transcript: Transcript | null = null;
@@ -1115,12 +1117,16 @@ export class HelmApp extends LitElement {
     const groups = new Map<string, SessionRecord[]>();
     const archived: SessionRecord[] = [];
     const orchestrators: SessionRecord[] = [];
+    // Every session waiting on an answer, wherever it would otherwise be.
+    const needsYou: SessionRecord[] = [];
     const sessions = [...this.#sessions.values()].sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt)
     );
     for (const session of sessions) {
-      if (session.archived) archived.push(session);
-      else if (session.role === "orchestrator") orchestrators.push(session);
+      if (session.role === "orchestrator" && !session.archived) {
+        orchestrators.push(session);
+      } else if (this.#heldCount(session) > 0) needsYou.push(session);
+      else if (session.archived) archived.push(session);
       else {
         groups.set(session.repoRoot, [
           ...(groups.get(session.repoRoot) ?? []),
@@ -1129,17 +1135,21 @@ export class HelmApp extends LitElement {
       }
     }
     const row = (session: SessionRecord) => {
-      const held = this.#held.get(session.id)?.length ?? session.heldCount;
+      const held = this.#heldCount(session);
+      const needs = this.#needs(session);
       const where = session.cwd === session.repoRoot
         ? ""
         : baseName(session.cwd);
-      const meta = [
-        STATUS_LABEL[session.status],
+      const details = [
         serviceAndModel(
           session,
           this.#description?.models[session.profile] ?? [],
         ),
         ...(where ? [where] : []),
+      ];
+      const meta = [
+        needs ? needsText(needs) : STATUS_LABEL[session.status],
+        ...details,
       ].join(" · ");
       const { nodes, hidden, showing } = this.#railOf(session);
       const gauge = contextGauge(session.context);
@@ -1197,7 +1207,11 @@ export class HelmApp extends LitElement {
                   ></span>
                   <span class="session-title">
                     ${session.title}
-                    <span class="session-meta" title="${meta}">${meta}</span>
+                    <span class="session-meta" title="${meta}">${needs
+                      ? html`<span class="needs">${needsView(needs)}</span>${
+                        ["", ...details].join(" · ")
+                      }`
+                      : meta}</span>
                   </span>
                   ${gauge && gauge.level !== "ok"
                     ? html`<span class="context-hot ${gauge.level}" title="${gauge.title}">${gauge.percent}%</span>`
@@ -1261,6 +1275,14 @@ export class HelmApp extends LitElement {
         <div class="groups">
           ${orchestrators.length > 0
             ? html`<section class="pinned">${orchestrators.map(row)}</section>`
+            : nothing}
+          ${needsYou.length > 0
+            ? html`
+              <section class="needs-you">
+                <h2>Needs you</h2>
+                ${needsYou.map(row)}
+              </section>
+            `
             : nothing}
           ${[...groups].map(([root, list]) =>
             html`
@@ -1898,123 +1920,38 @@ export class HelmApp extends LitElement {
     `;
   }
 
-  #heldCard(act: HeldAct): TemplateResult {
-    const busy = this.#busy.has(act.id);
-    const answer = (decision: "allow" | "deny") => (event: Event) =>
-      this.#answer(
-        act,
-        decision,
-        (event.currentTarget as Element).closest(".held")!,
-      );
-    const questions = act.toolName === "AskUserQuestion" &&
-        Array.isArray(act.input.questions)
-      ? act.input.questions as {
-        question: string;
-        header?: string;
-        multiSelect?: boolean;
-        options?: { label: string; description?: string }[];
-      }[]
-      : null;
-    const plan = act.toolName === "ExitPlanMode" &&
-        typeof act.input.plan === "string"
-      ? act.input.plan
-      : null;
-    return html`
-      <div class="held">
-        <div class="held-head">
-          <strong>${questions
-            ? "Claude is asking"
-            : plan
-            ? "Plan ready for approval"
-            : `Permission needed: ${act.toolName}`}</strong>
-          ${act.agentId ? html`<span class="badge">sub-agent</span>` : nothing}
-        </div>
-        ${questions
-          ? questions.map((question, index) =>
-            html`
-              <fieldset class="question" data-question="${question.question}">
-                <legend>${question.question}</legend>
-                ${(question.options ?? []).map((option) =>
-                  html`
-                    <label class="check">
-                      <input
-                        type="${question.multiSelect ? "checkbox" : "radio"}"
-                        name="q${act.id}-${index}"
-                        data-draft="held:${act.id}:${index}:${option.label}"
-                        value="${option.label}"
-                      >
-                      <span>${option.label}
-                        <small>${option.description ?? ""}</small></span>
-                    </label>
-                  `
-                )}
-                <input
-                  class="other"
-                  data-draft="held:${act.id}:${index}:other text"
-                  placeholder="Something else…"
-                >
-              </fieldset>
-            `
-          )
-          : plan
-          ? html`<div class="md held-plan">${
-            unsafeHTML(renderMarkdown(plan))
-          }</div>`
-          : html`
-            ${act.reason
-              ? html`<div class="held-reason">${act.reason}</div>`
-              : nothing}
-            ${this.#heldInput(act)}
-          `}
-        <div class="held-actions">
-          <input
-            class="held-note"
-            data-draft="held:${act.id}:note"
-            placeholder="Note to the agent (optional)"
-            autocomplete="off"
-          >
-          <button ?disabled="${busy}" @click="${answer("deny")}">Deny</button>
-          <button class="primary" ?disabled="${busy}" @click="${answer(
-            "allow",
-          )}">
-            ${questions ? "Answer" : plan ? "Approve plan" : "Allow once"}
-          </button>
-        </div>
-      </div>
-    `;
+  /** How many of a session's acts wait on an answer. */
+  #heldCount(session: SessionRecord): number {
+    return this.#held.get(session.id)?.length ?? session.heldCount;
   }
 
-  /**
-   * Everything an answer releases, in full: a human who allows an act has
-   * to have been shown all of it, not a first line or the agent's own
-   * description of it.
-   */
-  #heldInput(act: HeldAct): TemplateResult {
-    const { command, ...rest } = act.input;
-    // Claude's Bash and Codex's Shell both ask to run a command line.
-    const shell = (act.toolName === "Bash" || act.toolName === "Shell") &&
-      typeof command === "string";
-    const lines = shell ? command.split("\n").length : 0;
-    return html`
-      ${shell
-        ? html`
-          <div class="held-label">
-            Command${lines > 1 ? ` (${lines} lines)` : ""}
-          </div>
-          <pre class="held-input">${command}</pre>
-        `
-        : nothing}
-      ${!shell || Object.keys(rest).length > 0
-        ? html`
-          <div class="held-label">${shell ? "Other input" : "Input"}</div>
-          <pre class="held-input">${JSON.stringify(
-            shell ? rest : act.input,
-            null,
-            2,
-          )}</pre>
-        `
-        : nothing}
-    `;
+  /** What a session waits on the human for, in a few words, if anything. */
+  #needs(session: SessionRecord) {
+    const acts = this.#held.get(session.id) ?? [];
+    if (acts.length > 0) return sessionNeeds(acts);
+    // Counted by the host, not yet sent to this page.
+    return session.heldCount > 0
+      ? { text: "answer a request", more: session.heldCount - 1 }
+      : null;
+  }
+
+  #heldCard(act: HeldAct): TemplateResult {
+    return heldCard(act, {
+      busy: this.#busy.has(act.id),
+      expanded: this.#expandedHeld,
+      toggle: (key) => {
+        if (!this.#expandedHeld.delete(key)) this.#expandedHeld.add(key);
+        this.requestUpdate();
+      },
+      answer: (decision, card) => this.#answer(act, decision, card),
+    });
+  }
+
+  /** Brings a session's first held act into view, and gives it focus. */
+  #showHeld(): void {
+    const card = this.querySelector<HTMLElement>(".held");
+    card?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    card?.focus({ preventScroll: true });
   }
 
   #startRename(): void {
@@ -2206,6 +2143,7 @@ export class HelmApp extends LitElement {
       ? provider.label
       : session.provider;
     const held = this.#held.get(session.id) ?? [];
+    const needs = this.#needs(session);
     const active = session.status === "working" || session.status === "waiting";
     const command = (command: NewCommand) => () => this.#command(command);
     const rename = (event: Event) => {
@@ -2256,7 +2194,15 @@ export class HelmApp extends LitElement {
             `}
           <div class="session-facts">
             <span class="dot ${session.status}"></span>
-            <span>${STATUS_LABEL[session.status]}</span>
+            ${needs
+              ? html`
+                <button
+                  class="plain needs"
+                  title="Show what it is asking"
+                  @click="${this.#showHeld}"
+                >${needsView(needs)}</button>
+              `
+              : html`<span>${STATUS_LABEL[session.status]}</span>`}
             ${this.#contextView(session)}
             <span class="path" title="${session.cwd}">${shortPath(
               session.cwd,
@@ -2327,7 +2273,11 @@ export class HelmApp extends LitElement {
           class="transcript"
           .working="${session.status === "working"}"
         ></helm-transcript>
-        ${held.map((act) => this.#heldCard(act))}
+        ${held.length > 0
+          ? html`<div class="held-list">${
+            held.map((act) => this.#heldCard(act))
+          }</div>`
+          : nothing}
         <div class="composer">
           <textarea
             rows="1"
@@ -2364,7 +2314,8 @@ export class HelmApp extends LitElement {
   #detailsView(session: SessionRecord): TemplateResult {
     const details = this.#details.get(session.id);
     const checking = this.#detailsPending.has(session.id);
-    const held = this.#held.get(session.id)?.length ?? session.heldCount;
+    const held = this.#heldCount(session);
+    const needs = this.#needs(session);
     const tree = subagentTree(session.subagents);
     const running = runningIn(tree);
     const { live, done } = splitPulls(details);
@@ -2409,7 +2360,13 @@ export class HelmApp extends LitElement {
           <h3>Status</h3>
           <p class="details-status">
             <span class="dot ${session.status}"></span>
-            ${STATUS_LABEL[session.status]}
+            ${needs
+              ? html`
+                <button class="plain needs" @click="${this.#showHeld}">
+                  ${needsView(needs)}
+                </button>
+              `
+              : STATUS_LABEL[session.status]}
             ${held > 0
               ? html`<span class="held-count" title="Held acts">${held}</span>`
               : nothing}

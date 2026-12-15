@@ -9,6 +9,7 @@ import type {
   EventRecord,
   HeldAct,
   HostDescription,
+  ModelDescription,
   ProfileLimit,
   Receipt,
   SessionRecord,
@@ -27,6 +28,7 @@ export type ServerMessage =
   | { type: "session"; session: SessionRecord }
   | { type: "held"; sessionId: string; held: HeldAct[] }
   | { type: "limits"; limits: ProfileLimit[] }
+  | { type: "models"; profile: string; models: ModelDescription[] }
   /** One live event of the session this socket has open. */
   | { type: "event"; event: EventRecord }
   /**
@@ -143,6 +145,13 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         kind: "set-mode",
         sessionId: sessionId(),
         mode: text(raw.mode, "mode", 50),
+      };
+    case "set-model":
+      return {
+        ...base,
+        kind: "set-model",
+        sessionId: sessionId(),
+        model: text(raw.model, "model", 200),
       };
     case "archive":
       if (typeof raw.archived !== "boolean") {

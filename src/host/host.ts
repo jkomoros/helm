@@ -28,6 +28,7 @@ import type {
   HostDescription,
   HostNotification,
   ModeDescription,
+  ModelDescription,
   ProfileLimit,
   Receipt,
   SessionRecord,
@@ -221,6 +222,8 @@ export class AgentHost implements HostApi {
   /** Sessions whose provider reports turn state itself. */
   #reportsState = new Set<string>();
   #providerVersion: string | null = null;
+  /** What each profile's provider last said it offers. */
+  #models = new Map<string, ModelDescription[]>();
   #stopped = false;
 
   constructor(options: HostOptions) {
@@ -255,6 +258,7 @@ export class AgentHost implements HostApi {
         this.#onPermissionRequest(request, signal),
       onSessionClosed: (id, error) => this.#onSessionClosed(id, error),
     });
+    for (const profile of this.#config.profiles) this.#refreshModels(profile);
   }
 
   async stop(): Promise<void> {
@@ -278,6 +282,7 @@ export class AgentHost implements HostApi {
       defaultMode: modes.includes(this.#config.defaultMode)
         ? this.#config.defaultMode
         : modes[0],
+      models: Object.fromEntries(this.#models),
       defaultSandbox: this.#config.defaultSandbox,
       recentDirectories: this.#store.recentDirectories(RECENT_DIRECTORIES),
     };
@@ -419,6 +424,8 @@ export class AgentHost implements HostApi {
         return this.#rename(sessionId, command.title);
       case "set-mode":
         return this.#setMode(sessionId, command.mode, command.issuedBy);
+      case "set-model":
+        return this.#setModel(sessionId, command.model, command.issuedBy);
       case "archive": {
         this.#requireSession(sessionId);
         this.#updateSession(sessionId, { archived: command.archived }, false);
@@ -452,16 +459,39 @@ export class AgentHost implements HostApi {
     );
   }
 
+  /**
+   * The default profile is the provider's own default directory, which it
+   * finds without being told; naming it changes how it stores state.
+   */
+  #configDir(profile: string): string | undefined {
+    return profile === "~/.claude" ? undefined : expandHome(profile);
+  }
+
+  /**
+   * Asks a profile's provider which models it offers: when helm starts, and
+   * again with each new provider process, which may be a newer binary.
+   */
+  async #refreshModels(profile: string): Promise<void> {
+    try {
+      const models = await this.#driver.listModels(this.#configDir(profile));
+      if (
+        JSON.stringify(models) === JSON.stringify(this.#models.get(profile))
+      ) return;
+      this.#models.set(profile, models);
+      this.#notify({ type: "models", profile, models });
+    } catch (error) {
+      if (this.#stopped) return;
+      console.error(`helm: listing the models of ${profile} failed`, error);
+    }
+  }
+
   #context(session: SessionRecord): SessionContext {
     const resume = this.#store.sessionResumeState(session.id);
     return {
       cwd: session.cwd,
-      // The default profile is the provider's own default directory, which
-      // it finds without being told; naming it changes how it stores state.
-      configDir: session.profile === "~/.claude"
-        ? undefined
-        : expandHome(session.profile),
+      configDir: this.#configDir(session.profile),
       mode: session.mode,
+      ...(session.model ? { model: session.model } : {}),
       sandbox: session.sandbox,
       sandboxWritePaths: resume?.sandboxWritePaths ?? [],
       title: session.title,
@@ -530,6 +560,7 @@ export class AgentHost implements HostApi {
       this.#fail(sessionId, result.error?.message ?? "Could not start.");
     }
     this.#requireSucceeded(result);
+    this.#refreshModels(profile);
     return { sessionId };
   }
 
@@ -549,7 +580,8 @@ export class AgentHost implements HostApi {
     }
     if (session.status !== "waiting") this.#setStatus(sessionId, "working");
     const context = this.#context(session);
-    const known = this.#driver.isLive(sessionId) ||
+    const live = this.#driver.isLive(sessionId);
+    const known = live ||
       this.#store.sessionResumeState(sessionId)?.providerStarted;
     // A session the provider never reported has nothing to resume: its first
     // start failed, so this prompt starts it.
@@ -560,6 +592,7 @@ export class AgentHost implements HostApi {
       this.#fail(sessionId, result.error?.message ?? "Could not deliver.");
     }
     this.#requireSucceeded(result);
+    if (!live) this.#refreshModels(session.profile);
     return {};
   }
 
@@ -604,6 +637,32 @@ export class AgentHost implements HostApi {
       sessionId,
       helmEvent("helm.mode", "system", `Permission mode: ${mode}`, {
         mode,
+        issuedBy,
+      }),
+    );
+    return {};
+  }
+
+  async #setModel(
+    sessionId: string,
+    id: string,
+    issuedBy: string,
+  ): Promise<Record<string, unknown>> {
+    const { profile } = this.#requireSession(sessionId);
+    if (!this.#models.has(profile)) await this.#refreshModels(profile);
+    const model = this.#models.get(profile)?.find((model) => model.id === id);
+    if (!model) {
+      throw new CommandError(
+        "model-not-offered",
+        `Model ${id} is not offered for ${profile}.`,
+      );
+    }
+    this.#requireSucceeded(await this.#driver.setModel(sessionId, id));
+    this.#updateSession(sessionId, { model: id }, false);
+    this.#append(
+      sessionId,
+      helmEvent("helm.model", "system", `Model: ${model.label}`, {
+        model: id,
         issuedBy,
       }),
     );
@@ -787,6 +846,11 @@ export class AgentHost implements HostApi {
     if (view.kind === "system.init") {
       if (typeof event.claude_code_version === "string") {
         this.#providerVersion = event.claude_code_version;
+      }
+      // The model this turn runs, which a `/model` in a prompt or the
+      // provider's settings can change without helm being asked.
+      if (typeof event.model === "string" && event.model !== session.model) {
+        this.#updateSession(sessionId, { model: event.model }, false);
       }
     }
     // The provider says which mode it is really in, which can differ from

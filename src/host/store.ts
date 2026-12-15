@@ -41,7 +41,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   last_seq INTEGER NOT NULL DEFAULT 0,
   -- Whether the provider has reported the session, so it can be resumed.
   provider_started INTEGER NOT NULL DEFAULT 0,
-  sandbox_write_paths TEXT NOT NULL DEFAULT '[]'
+  sandbox_write_paths TEXT NOT NULL DEFAULT '[]',
+  model TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -187,6 +188,7 @@ function sessionFromRow(row: Row): SessionRecord {
     repoRoot: row.repo_root as string,
     profile: row.profile as string,
     mode: row.mode as string,
+    model: row.model as string | null,
     sandbox: row.sandbox === 1,
     status: row.status as SessionStatus,
     statusDetail: row.status_detail as string | null,
@@ -212,6 +214,22 @@ export class Store {
     this.#now = now;
     this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     this.#db.exec(SCHEMA);
+    this.#migrate();
+  }
+
+  /** Brings a file made by an earlier helm up to `SCHEMA`. */
+  #migrate(): void {
+    const columns = this.#db.prepare("PRAGMA table_info(sessions)").all();
+    if (columns.some((column) => column.name === "model")) return;
+    this.#transaction(() => {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN model TEXT");
+      // The log already says which model each session last ran.
+      this.#db.exec(`UPDATE sessions SET model = (
+        SELECT json_extract(e.native, '$.model') FROM events e
+        WHERE e.session_id = sessions.id AND e.kind = 'system.init'
+        ORDER BY e.seq DESC LIMIT 1
+      )`);
+    });
   }
 
   close(): void {
@@ -312,7 +330,7 @@ export class Store {
     changes: Partial<
       Pick<
         SessionRecord,
-        "title" | "mode" | "status" | "statusDetail" | "archived"
+        "title" | "mode" | "model" | "status" | "statusDetail" | "archived"
       > & { providerStarted: boolean }
     >,
     { touch = true } = {},
@@ -320,6 +338,7 @@ export class Store {
     const columns: [string, SQLInputValue][] = [];
     if (changes.title !== undefined) columns.push(["title", changes.title]);
     if (changes.mode !== undefined) columns.push(["mode", changes.mode]);
+    if (changes.model !== undefined) columns.push(["model", changes.model]);
     if (changes.status !== undefined) columns.push(["status", changes.status]);
     if (changes.statusDetail !== undefined) {
       columns.push(["status_detail", changes.statusDetail]);

@@ -10,6 +10,7 @@
  * so a prompt can be delivered while a turn is running.
  */
 
+import { tmpdir } from "node:os";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type {
   AgentDriver,
@@ -21,11 +22,24 @@ import type {
   SourceDescriptor,
   StartInput,
 } from "./driver.ts";
+import type { ModelDescription } from "./types.ts";
+
+/** The part of the SDK's `ModelInfo` this driver uses. */
+export interface SdkModel {
+  value: string;
+  resolvedModel?: string;
+  displayName: string;
+  description: string;
+  /** Sent by the binary but not in the SDK's types: an older model. */
+  overflow?: boolean;
+}
 
 /** The part of the SDK's `Query` this driver uses. */
 export interface SdkQuery extends AsyncIterable<unknown> {
   interrupt(): Promise<void>;
   setPermissionMode(mode: string): Promise<void>;
+  setModel(model: string): Promise<void>;
+  supportedModels(): Promise<SdkModel[]>;
   close(): void;
 }
 
@@ -111,6 +125,7 @@ class InputQueue<T> implements AsyncIterable<T> {
 }
 
 interface LiveSession {
+  configDir: string | undefined;
   input: InputQueue<unknown>;
   query: SdkQuery;
   /** Set when helm itself ends the operation, so its end is not an error. */
@@ -138,6 +153,8 @@ export class ClaudeDriver implements AgentDriver {
   #query: QueryFunction;
   #callbacks: DriverCallbacks | null = null;
   #live = new Map<string, LiveSession>();
+  /** Queries opened only to ask a question, never sent a prompt. */
+  #probes = new Set<SdkQuery>();
 
   constructor(options: ClaudeDriverOptions) {
     this.#options = options;
@@ -150,6 +167,7 @@ export class ClaudeDriver implements AgentDriver {
         startSession: true,
         cancel: true,
         setMode: true,
+        setModel: true,
         modes: options.allowBypassPermissions
           ? [...CLAUDE_MODES, BYPASS_MODE]
           : [...CLAUDE_MODES],
@@ -165,6 +183,7 @@ export class ClaudeDriver implements AgentDriver {
   }
 
   async stop(): Promise<void> {
+    for (const probe of this.#probes) probe.close();
     const live = [...this.#live.values()];
     for (const session of live) {
       session.closing = true;
@@ -247,6 +266,74 @@ export class ClaudeDriver implements AgentDriver {
     }
   }
 
+  async setModel(
+    nativeSessionId: string,
+    model: string,
+  ): Promise<CommandExecutionResult> {
+    const live = this.#live.get(nativeSessionId);
+    if (!live || live.closing) {
+      return { status: "succeeded", result: { live: false } };
+    }
+    try {
+      await live.query.setModel(model);
+      return { status: "succeeded", result: { live: true } };
+    } catch (error) {
+      return failed("set-model-failed", error);
+    }
+  }
+
+  async listModels(
+    configDir: string | undefined,
+  ): Promise<ModelDescription[]> {
+    const live = [...this.#live.values()].find((session) =>
+      session.configDir === configDir && !session.closing
+    );
+    const models = live
+      ? await live.query.supportedModels()
+      : await this.#probeModels(configDir);
+    return models
+      // `default` is left out because it names no one model: on a live
+      // session it is the plan's default, on a resume the one in the user's
+      // settings (Claude Code 2.1.348).
+      .filter((model) => model.value !== "default")
+      .map((model) => ({
+        id: model.value,
+        resolved: model.resolvedModel ?? null,
+        label: model.displayName,
+        description: model.description,
+        secondary: model.overflow === true,
+      }));
+  }
+
+  /**
+   * Asks the binary with no session open. It answers from its start-up
+   * handshake; no prompt is sent, and no settings load, so no hook runs.
+   */
+  async #probeModels(configDir: string | undefined): Promise<SdkModel[]> {
+    const input = new InputQueue<unknown>();
+    const probe = this.#query({
+      prompt: input,
+      options: {
+        cwd: tmpdir(),
+        settingSources: [],
+        persistSession: false,
+        pathToClaudeCodeExecutable: this.#options.executable,
+        env: providerEnv(
+          this.#options.baseEnv ?? Deno.env.toObject(),
+          configDir,
+        ),
+      },
+    });
+    this.#probes.add(probe);
+    try {
+      return await probe.supportedModels();
+    } finally {
+      this.#probes.delete(probe);
+      input.end();
+      probe.close();
+    }
+  }
+
   async release(nativeSessionId: string): Promise<void> {
     const live = this.#live.get(nativeSessionId);
     if (!live) return;
@@ -283,6 +370,7 @@ export class ClaudeDriver implements AgentDriver {
       return failed("spawn-failed", error);
     }
     const live: LiveSession = {
+      configDir: context.configDir,
       input,
       query,
       closing: false,
@@ -322,6 +410,7 @@ export class ClaudeDriver implements AgentDriver {
         context.configDir,
       ),
       permissionMode: context.mode,
+      ...(context.model ? { model: context.model } : {}),
       ...(context.mode === BYPASS_MODE
         ? { allowDangerouslySkipPermissions: true }
         : {}),

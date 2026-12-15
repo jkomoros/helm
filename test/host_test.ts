@@ -505,3 +505,72 @@ Deno.test("a mode the provider reports but helm does not offer is not kept", asy
   assertEquals(host.listSessions()[0].mode, "plan");
   await host.stop();
 });
+
+Deno.test("a session is renamed, and an empty name is refused", async () => {
+  const { host, start } = await rig();
+  const id = await start();
+  const rename = (title: string) =>
+    host.execute({
+      id: `rename-${title}`,
+      kind: "rename",
+      issuedBy: "local",
+      sessionId: id,
+      title,
+    });
+  assertEquals((await rename("  Better name ")).status, "succeeded");
+  assertEquals(host.listSessions()[0].title, "Better name");
+  assertEquals((await rename("  ")).error?.code, "empty-title");
+  assertEquals(host.listSessions()[0].title, "Better name");
+});
+
+Deno.test("a session switches model, and is resumed on the one it last had", async () => {
+  const { host, driver, start, notifications } = await rig();
+  const id = await start();
+  const command = (id: string, model: string, sessionId: string) =>
+    host.execute({
+      id,
+      kind: "set-model",
+      issuedBy: "local",
+      sessionId,
+      model,
+    });
+  assertEquals(host.listSessions()[0].model, null);
+  driver.emit(id, claudeEvents.init());
+  assertEquals(host.listSessions()[0].model, "fake-large-1");
+
+  const refused = await command("m1", "other-vendor", id);
+  assertEquals(refused.error?.code, "model-not-offered");
+  assertEquals(driver.calls.some((call) => call.method === "setModel"), false);
+
+  assertEquals((await command("m2", "small", id)).status, "succeeded");
+  assertEquals(driver.calls.at(-1), { method: "setModel", id, model: "small" });
+  assertEquals(host.listSessions()[0].model, "small");
+  const logged = host.eventsAfter(id, 0).at(-1)!;
+  assertEquals([logged.kind, logged.text], ["helm.model", "Model: Small 1"]);
+
+  const resume = async (commandId: string) => {
+    driver.close(id);
+    await host.execute({
+      id: commandId,
+      kind: "prompt",
+      issuedBy: "local",
+      sessionId: id,
+      text: "go on",
+    });
+    const call = driver.calls.at(-1)!;
+    assert(call.method === "prompt");
+    return call.options.resume.model;
+  };
+  assertEquals(await resume("p1"), "small");
+  // A `/model` typed as a prompt: helm hears of it only from the provider.
+  driver.emit(id, claudeEvents.init("auto", "fake-large-1"));
+  assertEquals(await resume("p2"), "fake-large-1");
+
+  // A newer binary's list reaches open pages.
+  driver.models = driver.models.slice(0, 1);
+  await resume("p3");
+  const changed = notifications.filter((n) => n.type === "models").at(-1);
+  assert(changed?.type === "models");
+  assertEquals(changed.models.map((model) => model.id), ["large"]);
+  assertEquals(host.describe().models["~/.claude"].length, 1);
+});

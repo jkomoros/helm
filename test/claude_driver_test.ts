@@ -14,6 +14,8 @@ function fakeSdk() {
     received: string[];
     interrupts: number;
     modes: string[];
+    models: string[];
+    closed: boolean;
     fail: (error: Error) => void;
   }[] = [];
   const query: QueryFunction = ({ prompt, options }) => {
@@ -25,6 +27,8 @@ function fakeSdk() {
       received: [] as string[],
       interrupts: 0,
       modes: [] as string[],
+      models: [] as string[],
+      closed: false,
       fail,
     };
     opened.push(record);
@@ -48,7 +52,29 @@ function fakeSdk() {
         record.modes.push(mode);
         return Promise.resolve();
       },
-      close: () => {},
+      setModel: (model) => {
+        record.models.push(model);
+        return model === "gone"
+          ? Promise.reject(new Error("Model 'gone' not found"))
+          : Promise.resolve();
+      },
+      supportedModels: () =>
+        Promise.resolve([
+          { value: "default", displayName: "Default", description: "" },
+          {
+            value: "small",
+            resolvedModel: "claude-small-1",
+            displayName: "Small 1",
+            description: "Quick",
+          },
+          {
+            value: "old",
+            displayName: "Old",
+            description: "",
+            overflow: true,
+          },
+        ]),
+      close: () => void (record.closed = true),
     };
     return sdkQuery;
   };
@@ -267,4 +293,72 @@ Deno.test("bypass is refused unless the config allows it", async () => {
   assertEquals((await allowing.startSession("s1", bypass)).status, "succeeded");
   assert(sdk.opened[0].options.allowDangerouslySkipPermissions === true);
   await allowing.stop();
+});
+
+Deno.test("the model is switched live, and named when a session is resumed", async () => {
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "/bin/claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(collector().callbacks);
+  await driver.startSession("s1", { ...context, text: "hi" });
+  assertEquals("model" in sdk.opened[0].options, false);
+  assertEquals((await driver.setModel("s1", "small")).status, "succeeded");
+  assertEquals(sdk.opened[0].models, ["small"]);
+  const refused = await driver.setModel("s1", "gone");
+  assertEquals(refused.status, "failed");
+  assertEquals(refused.error?.message, "Model 'gone' not found");
+  await driver.release("s1");
+  assertEquals((await driver.setModel("s1", "small")).result, { live: false });
+  await driver.prompt("s1", { text: "again" }, {
+    resume: { ...context, model: "small" },
+  });
+  assertEquals(sdk.opened[1].options.model, "small");
+  await driver.stop();
+});
+
+Deno.test("models are listed without a prompt, reusing the profile's live session", async () => {
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "/bin/claude",
+    allowBypassPermissions: false,
+    baseEnv: { ANTHROPIC_API_KEY: "sk-nope" },
+    query: sdk.query,
+  });
+  await driver.start(collector().callbacks);
+  const models = await driver.listModels("/home/.claude-second");
+  assertEquals(models, [
+    {
+      id: "small",
+      resolved: "claude-small-1",
+      label: "Small 1",
+      description: "Quick",
+      secondary: false,
+    },
+    {
+      id: "old",
+      resolved: null,
+      label: "Old",
+      description: "",
+      secondary: true,
+    },
+  ]);
+  const probe = sdk.opened[0];
+  assertEquals(probe.received, []);
+  assertEquals(probe.closed, true);
+  assertEquals(probe.options.settingSources, []);
+  const env = probe.options.env as Record<string, string>;
+  assertEquals(env.CLAUDE_CONFIG_DIR, "/home/.claude-second");
+  assertEquals(env.ANTHROPIC_API_KEY, undefined);
+
+  await driver.startSession("s1", { ...context, text: "hi" });
+  await driver.listModels(undefined);
+  assertEquals(sdk.opened.length, 2);
+  // Another profile is another login, so it is asked for itself.
+  await driver.listModels("/home/.claude-second");
+  assertEquals(sdk.opened.length, 3);
+  await driver.stop();
 });

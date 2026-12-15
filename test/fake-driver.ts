@@ -8,12 +8,14 @@ import type {
   SourceDescriptor,
   StartInput,
 } from "../src/host/driver.ts";
+import type { ModelDescription } from "../src/host/types.ts";
 
 export type FakeCall =
   | { method: "startSession"; id: string; input: StartInput }
   | { method: "prompt"; id: string; input: PromptInput; options: PromptOptions }
   | { method: "cancel"; id: string }
   | { method: "setMode"; id: string; mode: string }
+  | { method: "setModel"; id: string; model: string }
   | { method: "release"; id: string };
 
 /**
@@ -30,6 +32,7 @@ export class FakeDriver implements AgentDriver {
       startSession: true,
       cancel: true,
       setMode: true,
+      setModel: true,
       modes: ["auto", "acceptEdits", "default", "plan"],
       sandbox: true,
       midTurnInput: true,
@@ -37,6 +40,22 @@ export class FakeDriver implements AgentDriver {
   };
   calls: FakeCall[] = [];
   live = new Set<string>();
+  models: ModelDescription[] = [
+    {
+      id: "large",
+      resolved: "fake-large-1",
+      label: "Large 1",
+      description: "",
+      secondary: false,
+    },
+    {
+      id: "small",
+      resolved: "fake-small-1",
+      label: "Small 1",
+      description: "",
+      secondary: false,
+    },
+  ];
   /** When set, the next start or prompt fails with this message. */
   failNext: string | null = null;
   #callbacks: DriverCallbacks | null = null;
@@ -91,6 +110,15 @@ export class FakeDriver implements AgentDriver {
     return Promise.resolve({ status: "succeeded" });
   }
 
+  setModel(id: string, model: string): Promise<CommandExecutionResult> {
+    this.calls.push({ method: "setModel", id, model });
+    return Promise.resolve({ status: "succeeded" });
+  }
+
+  listModels(): Promise<ModelDescription[]> {
+    return Promise.resolve(this.models);
+  }
+
   release(id: string): Promise<void> {
     this.calls.push({ method: "release", id });
     this.close(id);
@@ -128,10 +156,11 @@ export class FakeDriver implements AgentDriver {
 }
 
 export const claudeEvents = {
-  init: (mode = "auto") => ({
+  init: (mode = "auto", model = "fake-large-1") => ({
     type: "system",
     subtype: "init",
     permissionMode: mode,
+    model,
     claude_code_version: "9.9.9",
   }),
   delta: (text: string, parent: string | null = null) => ({

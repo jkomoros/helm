@@ -297,6 +297,9 @@ export class Transcript {
         if (!text) return;
         // helm already shows its own line for an interruption it asked for.
         if (text.startsWith("[Request interrupted by user")) return;
+        // Likewise for a model it switched. (The reply to a `/model` typed as
+        // a prompt is an assistant message, and stays.)
+        if (text.startsWith("<local-command-stdout>Set model to")) return;
         if (scope === MAIN_SCOPE) note(text);
         else push({ type: "user", key: `${seq}`, seq, text, by: null });
         return;
@@ -375,6 +378,9 @@ export class Transcript {
         return;
       case "helm.mode":
         note(event.text ?? "Permission mode changed");
+        return;
+      case "helm.model":
+        note(event.text ?? "Model changed");
         return;
       case "helm.error":
         note(event.text ?? "Error", "error");

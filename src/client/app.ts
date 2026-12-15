@@ -8,6 +8,7 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type {
   HeldAct,
   HostDescription,
+  ModelDescription,
   ProfileLimit,
   Receipt,
   SessionRecord,
@@ -143,6 +144,11 @@ export class HelmApp extends LitElement {
         break;
       case "limits":
         this.#limits = message.limits;
+        break;
+      case "models":
+        if (this.#description) {
+          this.#description.models[message.profile] = message.models;
+        }
         break;
       case "event":
         if (message.event.sessionId !== this.#currentId) return;
@@ -702,12 +708,70 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  #startRename(): void {
+    this.#renaming = true;
+    this.requestUpdate();
+    this.updateComplete.then(() =>
+      this.querySelector<HTMLInputElement>(".rename")?.select()
+    );
+  }
+
+  #modelSelect(session: SessionRecord): TemplateResult {
+    const models = this.#description?.models[session.profile] ?? [];
+    // The provider reports a full model id; a choice made here may be the
+    // shorter name it lists that model under.
+    const current = models.find((model) => model.id === session.model) ??
+      models.find((model) => model.resolved === session.model);
+    const option = (model: ModelDescription) =>
+      html`
+        <option
+          value="${model.id}"
+          .selected="${model === current}"
+          title="${model.description}"
+        >${model.label}</option>
+      `;
+    const secondary = models.filter((model) => model.secondary);
+    return html`
+      <select
+        title="Model"
+        aria-label="Model"
+        ?disabled="${models.length === 0}"
+        @change="${async (event: Event) => {
+          const select = event.currentTarget as HTMLSelectElement;
+          const receipt = await this.#command({
+            kind: "set-model",
+            sessionId: session.id,
+            model: select.value,
+          });
+          // A refused change must not leave the refused model showing.
+          if (receipt.status !== "succeeded" && select.isConnected) {
+            select.value = current?.id ?? "";
+          }
+        }}"
+      >
+        ${current ? nothing : html`
+          <option value="" .selected="${true}" disabled>
+            ${session.model ?? "Model"}
+          </option>
+        `}
+        ${models.filter((model) => !model.secondary).map(option)}
+        ${secondary.length > 0
+          ? html`<optgroup label="More models">${
+            secondary.map(option)
+          }</optgroup>`
+          : nothing}
+      </select>
+    `;
+  }
+
   #sessionView(session: SessionRecord): TemplateResult {
     const description = this.#description;
     const held = this.#held.get(session.id) ?? [];
     const active = session.status === "working" || session.status === "waiting";
     const command = (command: NewCommand) => () => this.#command(command);
     const rename = (event: Event) => {
+      // Taking the field off the page blurs it too, after Escape gave up.
+      if (!this.#renaming) return;
       const input = event.currentTarget as HTMLInputElement;
       this.#renaming = false;
       const title = input.value.trim();
@@ -724,6 +788,8 @@ export class HelmApp extends LitElement {
             ? html`
               <input
                 class="rename"
+                aria-label="Session name"
+                maxlength="200"
                 .value="${session.title}"
                 @blur="${rename}"
                 @keydown="${(event: KeyboardEvent) => {
@@ -740,14 +806,11 @@ export class HelmApp extends LitElement {
             : html`
               <h1
                 title="Rename"
-                @click="${() => {
-                  this.#renaming = true;
-                  this.requestUpdate();
-                  this.updateComplete.then(() =>
-                    this.querySelector<HTMLInputElement>(".rename")?.select()
-                  );
-                }}"
+                @click="${this.#startRename}"
               >${session.title}</h1>
+              <button class="plain" @click="${this.#startRename}">
+                Rename
+              </button>
             `}
           <div class="session-facts">
             <span class="dot ${session.status}"></span>
@@ -757,6 +820,7 @@ export class HelmApp extends LitElement {
             )}</span>
             <span title="Profile">${session.profile}</span>
             <span>${session.sandbox ? "sandboxed" : "no sandbox"}</span>
+            ${this.#modelSelect(session)}
             <select
               title="Permission mode"
               @change="${(event: Event) =>

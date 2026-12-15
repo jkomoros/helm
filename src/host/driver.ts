@@ -15,11 +15,14 @@
  * session, so it has no inventory to read back yet.
  */
 
+import type { ModelDescription } from "./types.ts";
+
 export interface DriverCapabilities {
   prompt: boolean;
   startSession: boolean;
   cancel: boolean;
   setMode: boolean;
+  setModel: boolean;
   /** The provider's permission modes this driver accepts. */
   modes: string[];
   /** Whether the provider can confine a session's commands itself. */
@@ -41,6 +44,8 @@ export interface SessionContext {
   /** The provider's configuration directory, for a non-default profile. */
   configDir?: string;
   mode: string;
+  /** Left out, the provider chooses, or keeps a resumed session's own. */
+  model?: string;
   sandbox: boolean;
   /** Paths outside `cwd` the sandbox lets commands write to. */
   sandboxWritePaths?: string[];
@@ -143,6 +148,16 @@ export interface AgentDriver {
     nativeSessionId: string,
     mode: string,
   ): Promise<CommandExecutionResult>;
+  /**
+   * Changes the model a live session uses from its next response on. With
+   * nothing live, the model in the next prompt's `resume` context applies.
+   */
+  setModel(
+    nativeSessionId: string,
+    model: string,
+  ): Promise<CommandExecutionResult>;
+  /** The models a profile's login may use. Spends no quota. */
+  listModels(configDir: string | undefined): Promise<ModelDescription[]>;
   /**
    * Lets the provider operation behind an idle session end, to free its
    * process. The session stays resumable; `onSessionClosed` follows.

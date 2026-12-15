@@ -24,6 +24,11 @@ export interface SessionRecord {
   repoRoot: string;
   profile: string;
   mode: string;
+  /**
+   * The model last chosen here or reported by the provider, whichever is
+   * newer. Null until either has happened.
+   */
+  model: string | null;
   sandbox: boolean;
   status: SessionStatus;
   statusDetail: string | null;
@@ -131,6 +136,13 @@ export interface SetModeCommand extends CommandBase {
   mode: string;
 }
 
+export interface SetModelCommand extends CommandBase {
+  kind: "set-model";
+  sessionId: string;
+  /** The `id` of a model offered for the session's profile. */
+  model: string;
+}
+
 export interface ArchiveCommand extends CommandBase {
   kind: "archive";
   sessionId: string;
@@ -156,6 +168,7 @@ export type Command =
   | InterruptCommand
   | RenameCommand
   | SetModeCommand
+  | SetModelCommand
   | ArchiveCommand
   | AnswerHeldActCommand;
 
@@ -195,12 +208,25 @@ export interface ModeDescription {
   description: string;
 }
 
+export interface ModelDescription {
+  /** What the provider is told to select it. */
+  id: string;
+  /** The full model id `id` stands for, as the provider reports it. */
+  resolved: string | null;
+  label: string;
+  description: string;
+  /** The provider lists it apart from its main choices. */
+  secondary: boolean;
+}
+
 export interface HostDescription {
   providers: { id: ProviderId; version: string | null }[];
   profiles: string[];
   defaultProfile: string;
   modes: ModeDescription[];
   defaultMode: string;
+  /** The models each profile's login may use, once its provider has said. */
+  models: Record<string, ModelDescription[]>;
   defaultSandbox: boolean;
   /** Directories offered for a new session, most recently used first. */
   recentDirectories: string[];
@@ -210,7 +236,8 @@ export type HostNotification =
   | { type: "session"; session: SessionRecord }
   | { type: "event"; event: EventRecord }
   | { type: "held"; sessionId: string; held: HeldAct[] }
-  | { type: "limits"; limits: ProfileLimit[] };
+  | { type: "limits"; limits: ProfileLimit[] }
+  | { type: "models"; profile: string; models: ModelDescription[] };
 
 export interface EventPage {
   events: EventRecord[];

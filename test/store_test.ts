@@ -1,3 +1,4 @@
+import { DatabaseSync } from "node:sqlite";
 import { assertEquals, assertThrows } from "@std/assert";
 import { Store } from "../src/host/store.ts";
 import type { NewEvent } from "../src/host/store.ts";
@@ -133,4 +134,41 @@ Deno.test("in-flight receipts become unknown on recovery", () => {
   assertEquals(store.receipt("c1")!.status, "unknown");
   assertEquals(store.receipt("c2")!.status, "succeeded");
   store.close();
+});
+
+Deno.test("a file from before models were kept gains them from its log", () => {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-test-" });
+  const path = `${dir}/helm.db`;
+  try {
+    const before = new Store(path);
+    for (const id of ["ran", "never-ran"]) {
+      before.createSession({
+        id,
+        provider: "claude",
+        title: id,
+        cwd: "/tmp",
+        repoRoot: "/tmp",
+        profile: "~/.claude",
+        mode: "auto",
+        sandbox: true,
+        sandboxWritePaths: [],
+      });
+    }
+    for (const model of ["first", "last"]) {
+      before.appendEvent("ran", { ...event("system.init"), native: { model } });
+    }
+    before.close();
+    const db = new DatabaseSync(path);
+    db.exec("ALTER TABLE sessions DROP COLUMN model");
+    db.close();
+
+    // Opened twice: the second finds nothing left to do.
+    new Store(path).close();
+    const after = new Store(path);
+    assertEquals(after.session("ran")?.model, "last");
+    assertEquals(after.session("never-ran")?.model, null);
+    after.close();
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
 });

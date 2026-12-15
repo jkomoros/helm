@@ -145,3 +145,26 @@ Deno.test("2,000 events build once and are not rebuilt by a streaming delta", ()
   );
   assert(transcript.items(MAIN_SCOPE) === items);
 });
+
+Deno.test("a model switch is noted once, in helm's words", () => {
+  const transcript = new Transcript();
+  const echo = {
+    type: "user",
+    parent_tool_use_id: null,
+    message: {
+      role: "user",
+      content:
+        "<local-command-stdout>Set model to `small-1`</local-command-stdout>",
+    },
+  };
+  const switched: EventRecord = {
+    ...prompt("Model: Small 1"),
+    seq: 2,
+    kind: "helm.model",
+    role: "system",
+  };
+  transcript.add([...log(echo), switched]);
+  const items = transcript.items(MAIN_SCOPE);
+  assertEquals(items.length, 1);
+  assertEquals("text" in items[0] && items[0].text, "Model: Small 1");
+});

@@ -19,6 +19,7 @@ import { Connection, type NewCommand } from "./connection.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
+import { offeredModel, serviceAndModel } from "./session-model.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 
@@ -733,6 +734,14 @@ export class HelmApp extends LitElement {
       const where = session.cwd === session.repoRoot
         ? ""
         : baseName(session.cwd);
+      const meta = [
+        STATUS_LABEL[session.status],
+        serviceAndModel(
+          session,
+          this.#description?.models[session.profile] ?? [],
+        ),
+        ...(where ? [where] : []),
+      ].join(" · ");
       return html`
         <a
           class="session-row ${session.id === this.#currentId ? "current" : ""}"
@@ -744,14 +753,11 @@ export class HelmApp extends LitElement {
           ></span>
           <span class="session-title">
             ${session.title}
-            <span class="session-meta">
-              ${STATUS_LABEL[session.status]}${where ? ` · ${where}` : ""}
-            </span>
+            <span class="session-meta" title="${meta}">${meta}</span>
           </span>
           ${held > 0
             ? html`<span class="held-count" title="Held acts">${held}</span>`
             : nothing}
-          <span class="badge">${session.provider}</span>
         </a>
       `;
     };
@@ -1132,10 +1138,7 @@ export class HelmApp extends LitElement {
 
   #modelSelect(session: SessionRecord): TemplateResult {
     const models = this.#description?.models[session.profile] ?? [];
-    // The provider reports a full model id; a choice made here may be the
-    // shorter name it lists that model under.
-    const current = models.find((model) => model.id === session.model) ??
-      models.find((model) => model.resolved === session.model);
+    const current = offeredModel(session, models);
     const option = (model: ModelDescription) =>
       html`
         <option

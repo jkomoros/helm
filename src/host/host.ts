@@ -16,6 +16,7 @@ import {
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { expandHome } from "../config.ts";
 import { saveAttachments } from "./attachments.ts";
+import { aboutContext, type ContextFold, foldContext } from "./context.ts";
 import { actDigest } from "./digest.ts";
 import {
   FILE_LIMITS,
@@ -400,6 +401,8 @@ export class AgentHost implements HostApi {
   #codexThreadParents = new Map<string, string>();
   /** What each session has running, folded from its log when first asked. */
   #activity = new Map<string, SessionActivity>();
+  /** How full each session's context is, folded from its log when first asked. */
+  #contextUse = new Map<string, ContextFold>();
   /** What a restart cut off running, by session, until it is resumed. */
   #cutOff = new Map<string, string[]>();
   /** What each profile's provider last said it offers. */
@@ -624,6 +627,18 @@ export class AgentHost implements HostApi {
     return activity;
   }
 
+  #contextOf(session: StoredSession): ContextFold {
+    let context = this.#contextUse.get(session.id);
+    if (!context || context.provider !== session.provider) {
+      context = foldContext(
+        session.provider,
+        this.#store.contextEvents(session.id),
+      );
+      this.#contextUse.set(session.id, context);
+    }
+    return context;
+  }
+
   /** A session as pages and the deployer see it. */
   #report(session: StoredSession): SessionRecord {
     const activity = this.#activityOf(session);
@@ -631,6 +646,7 @@ export class AgentHost implements HostApi {
       ...session,
       running: activity.running(),
       subagents: activity.subagents(),
+      context: this.#contextOf(session).summary(),
     };
   }
 
@@ -1911,6 +1927,8 @@ export class AgentHost implements HostApi {
     const record = this.#store.appendEvent(sessionId, event);
     this.#notify({ type: "event", event: record });
     // Only a fold already made is kept up; one made later reads the log.
+    const contextChanged = aboutContext(record) &&
+      this.#contextUse.get(sessionId)?.apply(record) === true;
     if (aboutActivity(record) && this.#activity.get(sessionId)?.apply(record)) {
       const session = this.#store.session(sessionId);
       if (session?.status === "idle" || session?.status === "listening") {
@@ -1924,6 +1942,9 @@ export class AgentHost implements HostApi {
             : session.statusDetail,
         );
       }
+      const now = this.#store.session(sessionId);
+      if (now) this.#notify({ type: "session", session: this.#report(now) });
+    } else if (contextChanged) {
       const now = this.#store.session(sessionId);
       if (now) this.#notify({ type: "session", session: this.#report(now) });
     }

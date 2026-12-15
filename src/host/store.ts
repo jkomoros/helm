@@ -10,6 +10,13 @@ import {
   type SQLInputValue,
   type StatementSync,
 } from "node:sqlite";
+import {
+  CLAUDE_COMPACT_KIND,
+  CLAUDE_USAGE_KIND,
+  CLAUDE_WINDOW_KIND,
+  CODEX_ITEM_KIND,
+  CODEX_USAGE_KIND,
+} from "./context.ts";
 import { DELTA_KIND, DELTA_SUPERSEDING_KINDS } from "./normalize.ts";
 import {
   type Command,
@@ -610,6 +617,42 @@ export class Store {
       sessionId,
       ...kinds,
       ...toolNames,
+    ).map(eventFromRow);
+  }
+
+  /**
+   * In order, what the host folds to see how full a session's context is:
+   * the newest call each provider reports usage on, and every event that
+   * says a window, a compaction or a move. Only the session's own thread's.
+   */
+  contextEvents(sessionId: string): EventRecord[] {
+    const newest = (kind: string, condition: string) =>
+      `seq = (SELECT seq FROM events WHERE session_id = ?1 AND kind = '${kind}'
+        AND parent_tool_use_id IS NULL AND ${condition}
+        ORDER BY seq DESC LIMIT 1)`;
+    return this.#all(
+      `SELECT * FROM events WHERE session_id = ?1 AND (
+         kind = '${MOVED_KIND}'
+         OR (parent_tool_use_id IS NULL AND (
+           kind IN ('${CLAUDE_WINDOW_KIND}', '${CLAUDE_COMPACT_KIND}')
+           OR (kind = '${CODEX_ITEM_KIND}'
+             AND instr(native, 'contextCompaction') > 0
+             AND json_extract(native, '$.params.item.type')
+               = 'contextCompaction')))
+         OR ${
+        newest(
+          CLAUDE_USAGE_KIND,
+          `json_extract(native, '$.message.model') != '<synthetic>'
+           AND coalesce(json_extract(native, '$.message.usage.input_tokens'), 0)
+             + coalesce(json_extract(native,
+               '$.message.usage.cache_read_input_tokens'), 0)
+             + coalesce(json_extract(native,
+               '$.message.usage.cache_creation_input_tokens'), 0) > 0`,
+        )
+      }
+         OR ${newest(CODEX_USAGE_KIND, "1")}
+       ) ORDER BY seq`,
+      sessionId,
     ).map(eventFromRow);
   }
 

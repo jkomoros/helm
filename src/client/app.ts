@@ -27,7 +27,11 @@ import { Connection, type NewCommand } from "./connection.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
-import { offeredModel, serviceAndModel } from "./session-model.ts";
+import {
+  contextGauge,
+  offeredModel,
+  serviceAndModel,
+} from "./session-model.ts";
 import {
   RailState,
   runningIn,
@@ -916,6 +920,7 @@ export class HelmApp extends LitElement {
         ...(where ? [where] : []),
       ].join(" · ");
       const tree = subagentTree(session.subagents);
+      const gauge = contextGauge(session.context);
       return html`
         <div class="session-entry">
           <div class="rail-line">
@@ -935,6 +940,9 @@ export class HelmApp extends LitElement {
                 ${session.title}
                 <span class="session-meta" title="${meta}">${meta}</span>
               </span>
+              ${gauge && gauge.level !== "ok"
+                ? html`<span class="context-hot ${gauge.level}" title="${gauge.title}">${gauge.percent}%</span>`
+                : nothing}
               ${held > 0
                 ? html`<span class="held-count" title="Held acts">${held}</span>`
                 : nothing}
@@ -1130,6 +1138,23 @@ export class HelmApp extends LitElement {
           </div>
         `
       )}
+    `;
+  }
+
+  /** How full the session's context window is, for its header. */
+  #contextView(session: SessionRecord): TemplateResult | typeof nothing {
+    const gauge = contextGauge(session.context);
+    if (!gauge) return nothing;
+    return html`
+      <span class="context-gauge ${gauge.level}" title="${gauge.title}">
+        ${gauge.percent === null ? nothing : html`
+          <span class="meter" role="meter" aria-label="Context used"
+            aria-valuenow="${gauge.percent}" aria-valuemin="0"
+            aria-valuemax="100"><span style="width:${gauge
+              .percent}%"></span></span>
+        `}
+        <span>${gauge.label}</span>
+      </span>
     `;
   }
 
@@ -1706,6 +1731,7 @@ export class HelmApp extends LitElement {
           <div class="session-facts">
             <span class="dot ${session.status}"></span>
             <span>${STATUS_LABEL[session.status]}</span>
+            ${this.#contextView(session)}
             <span class="path" title="${session.cwd}">${shortPath(
               session.cwd,
             )}</span>

@@ -1,6 +1,10 @@
 /** Which model a session is on, as the page names it. */
 
-import type { ModelDescription, SessionRecord } from "../host/types.ts";
+import type {
+  ContextUsage,
+  ModelDescription,
+  SessionRecord,
+} from "../host/types.ts";
 
 /**
  * The offered model a session is on, if it is listed. The provider reports a
@@ -28,4 +32,73 @@ export function serviceAndModel(
   return id.startsWith(`${session.provider}-`)
     ? id
     : `${session.provider} ${id}`;
+}
+
+/** From here a context's fill is a warning. */
+export const CONTEXT_WARN = 80;
+/** From here it is nearly full. */
+export const CONTEXT_FULL = 95;
+
+/** How the page shows a session's context use. */
+export interface ContextGauge {
+  /** Whole percent of the window used, when both figures are known. */
+  percent: number | null;
+  level: "ok" | "warn" | "full";
+  /** The words beside the bar. */
+  label: string;
+  /** The hover title, with the exact figures. */
+  title: string;
+}
+
+function tokens(count: number): string {
+  return count.toLocaleString("en-US");
+}
+
+/** A short count, such as `81k` or `1.2M`. */
+function shortTokens(count: number): string {
+  if (count >= 1_000_000) {
+    return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}M`;
+  }
+  return count >= 1000 ? `${Math.round(count / 1000)}k` : String(count);
+}
+
+/** The gauge for a session's context use; null when nothing is known. */
+export function contextGauge(
+  context: ContextUsage | null,
+): ContextGauge | null {
+  if (!context) return null;
+  const { tokens: used, window } = context;
+  if (used === null) {
+    return {
+      percent: null,
+      level: "ok",
+      label: "context compacted",
+      title: window === null
+        ? "Compacted. How much it left is known after the agent's next call."
+        : `Compacted. How much of the ${
+          tokens(window)
+        }-token window it left is known after the agent's next call.`,
+    };
+  }
+  if (window === null) {
+    return {
+      percent: null,
+      level: "ok",
+      label: `${shortTokens(used)} context`,
+      title: `${
+        tokens(used)
+      } tokens in context. The window's size is known when the turn ends.`,
+    };
+  }
+  const percent = Math.min(100, Math.round((used / window) * 100));
+  return {
+    percent,
+    level: percent >= CONTEXT_FULL
+      ? "full"
+      : percent >= CONTEXT_WARN
+      ? "warn"
+      : "ok",
+    label: `${percent}% context`,
+    title: `${tokens(used)} of ${tokens(window)} tokens in context`,
+  };
 }

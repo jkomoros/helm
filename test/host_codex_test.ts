@@ -288,3 +288,17 @@ Deno.test("Codex is refused where it is not installed", async () => {
   assertEquals((await start()).error?.code, "provider-not-offered");
   await host.stop();
 });
+
+Deno.test("a Codex session's context use reaches its record, its own thread's only", async () => {
+  const { host, codex, start } = await rig();
+  const id = (await start()).sessionId!;
+  const thread = `thread-${id}`;
+  codex.emit(id, codexEvents.threadStarted(thread));
+  codex.emit(id, codexEvents.turnStarted(thread));
+  codex.emit(id, codexEvents.tokenUsage(thread, 50_000, 258_400));
+  codex.emit(id, codexEvents.tokenUsage("child", 200_000, 258_400));
+  const context = host.listSessions()[0].context;
+  assertEquals(context?.tokens, 50_000);
+  assertEquals(context?.window, 258_400);
+  await host.stop();
+});

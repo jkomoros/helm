@@ -213,6 +213,19 @@ and Agent calls, and Codex's collaboration calls and the sub-agent threads they
 start. It sends the result with each session, so the sidebar needs no session's
 events. Which rows are open is kept in the tab.
 
+**How full the context is.** A session's header shows how much of its model's
+context window its own thread used on its newest call ("62% context"; hover for
+the exact tokens), in the warning colour from 80% and the error colour from 95%,
+so compaction can be seen coming; the sidebar row shows the figure from 80%.
+Compaction itself is Claude Code's and Codex's, not helm's. The host folds it
+from the log (`src/host/context.ts`): for Claude, input plus cache read and
+cache written of the newest main-thread assistant message, against the window
+the turn's `result` reports for that model in `modelUsage` (unknown, and said to
+be, until the first turn ends); for Codex, the last call's tokens and the window
+from `thread/tokenUsage/updated`. A compaction drops it to what Claude says it
+left, or to unknown until the next call; a move leaves it unknown until the new
+agent's first call.
+
 ### Updating
 
 helm watches the commit of the checkout it serves (`src/deploy.ts`). When that

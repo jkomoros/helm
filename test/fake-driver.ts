@@ -271,6 +271,48 @@ export const claudeEvents = {
     subtype: "success",
     result: text,
   }),
+  /** An assistant message with the usage of the call that made it. */
+  call: (
+    text: string,
+    usage: { input: number; cacheRead: number; cacheWrite: number },
+    parent: string | null = null,
+    model = "fake-large-1",
+  ) => ({
+    type: "assistant",
+    parent_tool_use_id: parent,
+    message: {
+      model,
+      role: "assistant",
+      content: [{ type: "text", text }],
+      usage: {
+        input_tokens: usage.input,
+        cache_read_input_tokens: usage.cacheRead,
+        cache_creation_input_tokens: usage.cacheWrite,
+        output_tokens: 12,
+      },
+    },
+  }),
+  /** A turn's end that reports each model's context window. */
+  resultWithWindows: (windows: Record<string, number>) => ({
+    type: "result",
+    subtype: "success",
+    result: "done",
+    modelUsage: Object.fromEntries(
+      Object.entries(windows).map(([model, contextWindow]) => [
+        model,
+        { inputTokens: 1, outputTokens: 1, contextWindow },
+      ]),
+    ),
+  }),
+  compactBoundary: (preTokens: number, postTokens?: number) => ({
+    type: "system",
+    subtype: "compact_boundary",
+    compact_metadata: {
+      trigger: "auto",
+      pre_tokens: preTokens,
+      ...(postTokens === undefined ? {} : { post_tokens: postTokens }),
+    },
+  }),
   stateChanged: (state: "running" | "idle") => ({
     type: "system",
     subtype: "session_state_changed",
@@ -298,6 +340,29 @@ export const claudeEvents = {
 
 /** Codex app-server notifications, as its driver hands them on. */
 export const codexEvents = {
+  /** The thread's token usage: the last call's and the model's window. */
+  tokenUsage: (thread: string, last: number, window: number | null) => {
+    const breakdown = (total: number) => ({
+      totalTokens: total,
+      inputTokens: total - 100,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      outputTokens: 100,
+      reasoningOutputTokens: 0,
+    });
+    return {
+      method: "thread/tokenUsage/updated",
+      params: {
+        threadId: thread,
+        turnId: "turn-1",
+        tokenUsage: {
+          total: breakdown(last * 3),
+          last: breakdown(last),
+          modelContextWindow: window,
+        },
+      },
+    };
+  },
   threadStarted: (
     id: string,
     model = "gpt-fake",

@@ -449,6 +449,53 @@ pre code {
   background: var(--error);
 }
 
+.context-gauge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-gauge .meter {
+  width: 44px;
+}
+
+.context-gauge .meter span {
+  background: var(--muted);
+}
+
+.context-gauge.warn {
+  color: var(--waiting);
+}
+
+.context-gauge.full {
+  color: var(--error);
+}
+
+.context-gauge.warn .meter span {
+  background: var(--waiting);
+}
+
+.context-gauge.full .meter span {
+  background: var(--error);
+}
+
+.context-hot {
+  flex: none;
+  font-size: 11.5px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.context-hot.warn {
+  color: var(--waiting);
+}
+
+.context-hot.full {
+  color: var(--error);
+}
+
 /* Main pane */
 
 .pane {

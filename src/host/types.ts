@@ -51,6 +51,20 @@ export interface SubagentSummary {
   seq: number;
 }
 
+/**
+ * How full a session's context window is, as its provider last reported:
+ * the tokens of the newest call its own thread made (a sub-agent's are its
+ * own), against the model's window.
+ */
+export interface ContextUsage {
+  /** Null just after a compaction that did not say what it left. */
+  tokens: number | null;
+  /** The window as the provider reports it; null until it has. */
+  window: number | null;
+  /** When the provider reported it. */
+  updatedAt: string;
+}
+
 /** A session as the store keeps it. */
 export interface StoredSession {
   /**
@@ -98,6 +112,8 @@ export interface SessionRecord extends StoredSession {
   running: string[];
   /** Its sub-agents, oldest first, the newest when there are many. */
   subagents: SubagentSummary[];
+  /** Null until its agent has made a call it reported usage for. */
+  context: ContextUsage | null;
 }
 
 /** The kind of the event that records a session's move. */

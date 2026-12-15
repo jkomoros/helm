@@ -1022,3 +1022,48 @@ Deno.test("a resumed agent is told which permission request was dropped", async 
     await shutDown(second);
   });
 });
+
+Deno.test("a session's context use reaches its record, and survives a restart", async () => {
+  const path = Deno.makeTempFileSync({ suffix: ".db" });
+  try {
+    const first = await rig(new Store(path));
+    const id = await first.start();
+    first.driver.emit(id, claudeEvents.init());
+    const usage = { input: 2, cacheRead: 120_000, cacheWrite: 4_000 };
+    first.driver.emit(id, claudeEvents.call("thinking", usage));
+    assertEquals(first.host.listSessions()[0].context?.tokens, 124_002);
+    assertEquals(first.host.listSessions()[0].context?.window, null);
+    // A sub-agent's call, newer and larger, is in a context of its own.
+    first.driver.emit(
+      id,
+      claudeEvents.call("sub", { ...usage, cacheRead: 900_000 }, "toolu_a"),
+    );
+    first.notifications.length = 0;
+    first.driver.emit(
+      id,
+      claudeEvents.resultWithWindows({ "fake-large-1": 200_000 }),
+    );
+    const context = first.host.listSessions()[0].context;
+    assertEquals(context?.tokens, 124_002);
+    assertEquals(context?.window, 200_000);
+    // Pages hear of it with the session.
+    assert(
+      first.notifications.some((n) =>
+        n.type === "session" && n.session.context?.window === 200_000
+      ),
+    );
+    first.driver.emit(id, claudeEvents.compactBoundary(124_002, 9_000));
+    assertEquals(first.host.listSessions()[0].context?.tokens, 9_000);
+    await first.host.stop();
+    first.store.close();
+
+    const second = await rig(new Store(path));
+    const after = second.host.listSessions()[0].context;
+    assertEquals(after?.tokens, 9_000);
+    assertEquals(after?.window, 200_000);
+    await second.host.stop();
+    second.store.close();
+  } finally {
+    Deno.removeSync(path);
+  }
+});

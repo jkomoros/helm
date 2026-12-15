@@ -1,0 +1,847 @@
+/**
+ * The agent host: owns the provider driver and the event log, and is the only
+ * thing that writes either. The web server reaches it through `HostApi` and
+ * nothing else, so it can later move into its own process and keep sessions
+ * alive while the web server restarts.
+ */
+
+import { statSync } from "node:fs";
+import { basename, dirname, isAbsolute } from "node:path";
+import { expandHome } from "../config.ts";
+import { actDigest } from "./digest.ts";
+import type {
+  AgentDriver,
+  CommandExecutionResult,
+  PermissionDecision,
+  PermissionRequest,
+  SessionContext,
+} from "./driver.ts";
+import { normalizeClaudeEvent } from "./normalize.ts";
+import type { NewEvent, Store } from "./store.ts";
+import type {
+  AnswerHeldActCommand,
+  Command,
+  EventPage,
+  EventRecord,
+  HeldAct,
+  HostApi,
+  HostDescription,
+  HostNotification,
+  ModeDescription,
+  ProfileLimit,
+  Receipt,
+  SessionRecord,
+  SessionStatus,
+  StartCommand,
+} from "./types.ts";
+
+export interface HostConfig {
+  profiles: string[];
+  defaultProfile: string;
+  defaultMode: string;
+  defaultSandbox: boolean;
+  idleReleaseMinutes: number;
+}
+
+export interface RepoInfo {
+  /** The primary checkout the directory belongs to, or the directory. */
+  repoRoot: string;
+  /** The repository's shared `.git` directory, when it is outside `cwd`. */
+  externalGitDir: string | null;
+}
+
+export interface HostOptions {
+  store: Store;
+  driver: AgentDriver;
+  config: HostConfig;
+  newId?: () => string;
+  resolveRepo?: (cwd: string) => RepoInfo;
+}
+
+const MODE_DESCRIPTIONS: Record<string, Omit<ModeDescription, "id">> = {
+  auto: {
+    label: "Auto",
+    description: "A classifier approves routine acts and asks about the rest.",
+  },
+  acceptEdits: {
+    label: "Accept edits",
+    description: "File edits go ahead; other acts ask first.",
+  },
+  default: {
+    label: "Ask",
+    description: "Asks before edits and commands your settings don't allow.",
+  },
+  plan: {
+    label: "Plan",
+    description: "Reads and plans; changes nothing until you approve a plan.",
+  },
+  bypassPermissions: {
+    label: "Bypass",
+    description: "Asks for nothing. Enabled by this machine's helm config.",
+  },
+};
+
+const TEXT_PREVIEW = 400;
+const TITLE_LENGTH = 60;
+const RECENT_DIRECTORIES = 12;
+
+class CommandError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+  }
+}
+
+function preview(text: string): string {
+  return text.length > TEXT_PREVIEW ? `${text.slice(0, TEXT_PREVIEW)}…` : text;
+}
+
+function titleFrom(prompt: string): string {
+  const line = prompt.trim().split("\n")[0].trim();
+  if (!line) return "New session";
+  return line.length > TITLE_LENGTH ? `${line.slice(0, TITLE_LENGTH)}…` : line;
+}
+
+/** Finds the checkout a directory belongs to by asking git. */
+export function resolveRepoWithGit(cwd: string): RepoInfo {
+  try {
+    const { success, stdout } = new Deno.Command("git", {
+      args: [
+        "-C",
+        cwd,
+        "rev-parse",
+        "--path-format=absolute",
+        "--git-common-dir",
+        "--show-toplevel",
+      ],
+      stdout: "piped",
+      stderr: "null",
+    }).outputSync();
+    if (!success) return { repoRoot: cwd, externalGitDir: null };
+    const [commonDir, toplevel] = new TextDecoder().decode(stdout).trim()
+      .split("\n");
+    if (!commonDir || !toplevel) return { repoRoot: cwd, externalGitDir: null };
+    // In a linked worktree the common directory is the primary checkout's
+    // `.git`, so its parent names the repository the worktree belongs to.
+    const repoRoot = basename(commonDir) === ".git"
+      ? dirname(commonDir)
+      : toplevel;
+    const inside = commonDir === toplevel ||
+      commonDir.startsWith(`${toplevel}/`);
+    return { repoRoot, externalGitDir: inside ? null : commonDir };
+  } catch {
+    return { repoRoot: cwd, externalGitDir: null };
+  }
+}
+
+function helmEvent(
+  kind: string,
+  role: EventRecord["role"],
+  text: string | null,
+  native: Record<string, unknown>,
+  toolName: string | null = null,
+  toolUseId: string | null = null,
+): NewEvent {
+  return {
+    source: "helm",
+    kind,
+    role,
+    text: text === null ? null : preview(text),
+    toolName,
+    toolUseId,
+    parentToolUseId: null,
+    native,
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export class AgentHost implements HostApi {
+  #store: Store;
+  #driver: AgentDriver;
+  #config: HostConfig;
+  #newId: () => string;
+  #resolveRepo: (cwd: string) => RepoInfo;
+  #listeners = new Set<(notification: HostNotification) => void>();
+  /** The provider's pending permission promises, by held act id. */
+  #waiters = new Map<string, (decision: PermissionDecision) => void>();
+  /** Per-session tails of the ordered command queue. */
+  #chains = new Map<string, Promise<unknown>>();
+  #idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Sessions whose provider reports turn state itself. */
+  #reportsState = new Set<string>();
+  #providerVersion: string | null = null;
+  #stopped = false;
+
+  constructor(options: HostOptions) {
+    this.#store = options.store;
+    this.#driver = options.driver;
+    this.#config = options.config;
+    this.#newId = options.newId ?? (() => crypto.randomUUID());
+    this.#resolveRepo = options.resolveRepo ?? resolveRepoWithGit;
+  }
+
+  /**
+   * Settles what a previous process left open, then starts the driver.
+   * Whatever was in flight then is unknowable now, and is recorded as such.
+   */
+  async start(): Promise<void> {
+    this.#store.recoverInFlightReceipts();
+    for (const act of this.#store.pendingHeldActs()) {
+      this.#settleHeldAct(act.id, "orphaned", null, null);
+    }
+    for (const session of this.#store.listSessions()) {
+      if (session.status === "working" || session.status === "waiting") {
+        this.#store.updateSession(session.id, {
+          status: "idle",
+          statusDetail: "helm restarted while this session was working. " +
+            "Send a message to resume it.",
+        }, { touch: false });
+      }
+    }
+    await this.#driver.start({
+      onEvent: (id, event) => this.#onProviderEvent(id, event),
+      onPermissionRequest: (id, request) =>
+        this.#onPermissionRequest(id, request),
+      onSessionClosed: (id, error) => this.#onSessionClosed(id, error),
+    });
+  }
+
+  async stop(): Promise<void> {
+    this.#stopped = true;
+    for (const timer of this.#idleTimers.values()) clearTimeout(timer);
+    this.#idleTimers.clear();
+    await this.#driver.stop();
+    this.#listeners.clear();
+  }
+
+  describe(): HostDescription {
+    const modes = this.#driver.source.capabilities.modes;
+    return {
+      providers: [{ id: "claude", version: this.#providerVersion }],
+      profiles: this.#config.profiles,
+      defaultProfile: this.#config.defaultProfile,
+      modes: modes.map((id) => ({
+        id,
+        ...(MODE_DESCRIPTIONS[id] ?? { label: id, description: "" }),
+      })),
+      defaultMode: modes.includes(this.#config.defaultMode)
+        ? this.#config.defaultMode
+        : modes[0],
+      defaultSandbox: this.#config.defaultSandbox,
+      recentDirectories: this.#store.recentDirectories(RECENT_DIRECTORIES),
+    };
+  }
+
+  listSessions(): SessionRecord[] {
+    return this.#store.listSessions();
+  }
+
+  eventsAfter(sessionId: string, afterSeq: number): EventRecord[] {
+    return this.#store.eventsAfter(sessionId, afterSeq);
+  }
+
+  eventsTail(sessionId: string, limit: number): EventPage {
+    return this.#store.eventsTail(sessionId, limit);
+  }
+
+  eventsBefore(sessionId: string, beforeSeq: number, limit: number): EventPage {
+    return this.#store.eventsBefore(sessionId, beforeSeq, limit);
+  }
+
+  pendingHeldActs(): HeldAct[] {
+    return this.#store.pendingHeldActs();
+  }
+
+  limits(): ProfileLimit[] {
+    return this.#store.limits();
+  }
+
+  subscribe(listener: (notification: HostNotification) => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  #notify(notification: HostNotification): void {
+    for (const listener of this.#listeners) {
+      try {
+        listener(notification);
+      } catch (error) {
+        console.error("helm: a host listener threw", error);
+      }
+    }
+  }
+
+  // Commands
+
+  async execute(command: Command): Promise<Receipt> {
+    const sessionId = command.kind === "start"
+      ? this.#newId()
+      : command.sessionId;
+    if (!this.#store.recordCommand(command, sessionId)) {
+      return this.#store.receipt(command.id) ?? this.#store.writeReceipt({
+        commandId: command.id,
+        sessionId,
+        status: "unknown",
+      });
+    }
+    // Written before the provider is touched: if helm dies during the call,
+    // the next start finds this claim and marks it unknown.
+    this.#store.writeReceipt({
+      commandId: command.id,
+      sessionId,
+      status: "in-flight",
+    });
+    // Commands for one session run in the order they arrived. An interrupt
+    // and an answer to a held act are for the turn that is running now, so
+    // they do not wait behind it.
+    const immediate = command.kind === "interrupt" ||
+      command.kind === "answer-held-act" || command.kind === "start";
+    const run = async () => await this.#run(command, sessionId);
+    let outcome: Promise<Record<string, unknown>>;
+    if (immediate) {
+      outcome = run();
+    } else {
+      const tail = this.#chains.get(sessionId) ?? Promise.resolve();
+      outcome = tail.then(run, run);
+      const settled = outcome.catch(() => {});
+      this.#chains.set(sessionId, settled);
+      settled.then(() => {
+        if (this.#chains.get(sessionId) === settled) {
+          this.#chains.delete(sessionId);
+        }
+      });
+    }
+    try {
+      const result = await outcome;
+      return this.#store.writeReceipt({
+        commandId: command.id,
+        sessionId,
+        status: "succeeded",
+        result,
+      });
+    } catch (error) {
+      const known = error instanceof CommandError;
+      if (!known) console.error("helm: command failed", command.kind, error);
+      return this.#store.writeReceipt({
+        commandId: command.id,
+        sessionId,
+        status: "failed",
+        error: {
+          code: known ? error.code : "internal",
+          message: error instanceof Error ? error.message : String(error),
+        },
+      });
+    }
+  }
+
+  #run(
+    command: Command,
+    sessionId: string,
+  ): Promise<Record<string, unknown>> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    switch (command.kind) {
+      case "start":
+        return this.#startSession(command, sessionId);
+      case "prompt":
+        return this.#prompt(sessionId, command.text, command.issuedBy);
+      case "interrupt":
+        return this.#interrupt(sessionId, command.issuedBy);
+      case "rename":
+        return this.#rename(sessionId, command.title);
+      case "set-mode":
+        return this.#setMode(sessionId, command.mode, command.issuedBy);
+      case "archive": {
+        this.#requireSession(sessionId);
+        this.#updateSession(sessionId, { archived: command.archived }, false);
+        return Promise.resolve({});
+      }
+      case "answer-held-act":
+        return this.#answerHeldAct(command);
+    }
+  }
+
+  #requireSession(sessionId: string): SessionRecord {
+    const session = this.#store.session(sessionId);
+    if (!session) throw new CommandError("no-session", "No such session.");
+    return session;
+  }
+
+  #requireMode(mode: string): void {
+    if (!this.#driver.source.capabilities.modes.includes(mode)) {
+      throw new CommandError(
+        "mode-not-offered",
+        `Permission mode ${mode} is not offered on this machine.`,
+      );
+    }
+  }
+
+  #requireSucceeded(result: CommandExecutionResult): void {
+    if (result.status === "succeeded") return;
+    throw new CommandError(
+      result.error?.code ?? result.status,
+      result.error?.message ?? "The provider did not accept the command.",
+    );
+  }
+
+  #context(session: SessionRecord): SessionContext {
+    const resume = this.#store.sessionResumeState(session.id);
+    return {
+      cwd: session.cwd,
+      // The default profile is the provider's own default directory, which
+      // it finds without being told; naming it changes how it stores state.
+      configDir: session.profile === "~/.claude"
+        ? undefined
+        : expandHome(session.profile),
+      mode: session.mode,
+      sandbox: session.sandbox,
+      sandboxWritePaths: resume?.sandboxWritePaths ?? [],
+      title: session.title,
+    };
+  }
+
+  async #startSession(
+    command: StartCommand,
+    sessionId: string,
+  ): Promise<Record<string, unknown>> {
+    const prompt = command.prompt.trim();
+    if (!prompt) throw new CommandError("empty-prompt", "Write a prompt.");
+    const cwd = expandHome(command.cwd.trim());
+    if (!isAbsolute(cwd)) {
+      throw new CommandError("bad-directory", "Give an absolute directory.");
+    }
+    let real: string;
+    try {
+      real = Deno.realPathSync(cwd);
+      if (!statSync(real).isDirectory()) throw new Error("not a directory");
+    } catch {
+      throw new CommandError("bad-directory", `${cwd} is not a directory.`);
+    }
+    const profile = command.profile ?? this.#config.defaultProfile;
+    if (!this.#config.profiles.includes(profile)) {
+      throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
+    }
+    const mode = command.mode ?? this.describe().defaultMode;
+    this.#requireMode(mode);
+    const repo = this.#resolveRepo(real);
+    const session = this.#store.createSession({
+      id: sessionId,
+      provider: "claude",
+      title: command.title?.trim() || titleFrom(prompt),
+      cwd: real,
+      repoRoot: repo.repoRoot,
+      profile,
+      mode,
+      sandbox: command.sandbox ?? this.#config.defaultSandbox,
+      // A worktree's commits land in the primary checkout's `.git`, outside
+      // the session's directory, so the sandbox has to be told to allow it.
+      sandboxWritePaths: repo.externalGitDir ? [repo.externalGitDir] : [],
+    });
+    this.#append(
+      sessionId,
+      helmEvent("helm.prompt", "user", prompt, {
+        text: prompt,
+        issuedBy: command.issuedBy,
+      }),
+    );
+    this.#setStatus(sessionId, "working");
+    const result = await this.#driver.startSession(sessionId, {
+      ...this.#context(session),
+      text: prompt,
+    });
+    if (result.status !== "succeeded") {
+      this.#fail(sessionId, result.error?.message ?? "Could not start.");
+    }
+    this.#requireSucceeded(result);
+    return { sessionId };
+  }
+
+  async #prompt(
+    sessionId: string,
+    text: string,
+    issuedBy: string,
+  ): Promise<Record<string, unknown>> {
+    const session = this.#requireSession(sessionId);
+    if (!text.trim()) throw new CommandError("empty-prompt", "Write a prompt.");
+    this.#append(
+      sessionId,
+      helmEvent("helm.prompt", "user", text, { text, issuedBy }),
+    );
+    if (session.archived) {
+      this.#updateSession(sessionId, { archived: false }, false);
+    }
+    if (session.status !== "waiting") this.#setStatus(sessionId, "working");
+    const context = this.#context(session);
+    const known = this.#driver.isLive(sessionId) ||
+      this.#store.sessionResumeState(sessionId)?.providerStarted;
+    // A session the provider never reported has nothing to resume: its first
+    // start failed, so this prompt starts it.
+    const result = known
+      ? await this.#driver.prompt(sessionId, { text }, { resume: context })
+      : await this.#driver.startSession(sessionId, { ...context, text });
+    if (result.status !== "succeeded") {
+      this.#fail(sessionId, result.error?.message ?? "Could not deliver.");
+    }
+    this.#requireSucceeded(result);
+    return {};
+  }
+
+  async #interrupt(
+    sessionId: string,
+    issuedBy: string,
+  ): Promise<Record<string, unknown>> {
+    this.#requireSession(sessionId);
+    this.#append(
+      sessionId,
+      helmEvent("helm.interrupt", "system", "Interrupted", { issuedBy }),
+    );
+    const result = await this.#driver.cancel(sessionId);
+    this.#requireSucceeded(result);
+    if (!this.#driver.isLive(sessionId)) this.#setStatus(sessionId, "idle");
+    return result.result ?? {};
+  }
+
+  #rename(
+    sessionId: string,
+    title: string,
+  ): Promise<Record<string, unknown>> {
+    this.#requireSession(sessionId);
+    const trimmed = title.trim().slice(0, 200);
+    if (!trimmed) throw new CommandError("empty-title", "Give a title.");
+    // helm's own title only. The provider keeps its own name for the
+    // session, which v0 does not change.
+    this.#updateSession(sessionId, { title: trimmed }, false);
+    return Promise.resolve({});
+  }
+
+  async #setMode(
+    sessionId: string,
+    mode: string,
+    issuedBy: string,
+  ): Promise<Record<string, unknown>> {
+    this.#requireSession(sessionId);
+    this.#requireMode(mode);
+    this.#requireSucceeded(await this.#driver.setMode(sessionId, mode));
+    this.#updateSession(sessionId, { mode }, false);
+    this.#append(
+      sessionId,
+      helmEvent("helm.mode", "system", `Permission mode: ${mode}`, {
+        mode,
+        issuedBy,
+      }),
+    );
+    return {};
+  }
+
+  // Held acts
+
+  #answerHeldAct(
+    command: AnswerHeldActCommand,
+  ): Promise<Record<string, unknown>> {
+    const act = this.#store.heldAct(command.heldActId);
+    if (!act || act.sessionId !== command.sessionId) {
+      throw new CommandError("no-held-act", "No such held act.");
+    }
+    // The answer names the act the human saw. If it names anything else,
+    // nothing is released.
+    if (act.digest !== command.digest) {
+      throw new CommandError(
+        "digest-mismatch",
+        "The answer is for a different act than the one being held.",
+      );
+    }
+    if (act.status !== "pending") {
+      throw new CommandError(
+        "not-pending",
+        `This act was already ${act.status}.`,
+      );
+    }
+    const waiter = this.#waiters.get(act.id);
+    if (!waiter) {
+      this.#settleHeldAct(act.id, "orphaned", null, null);
+      throw new CommandError(
+        "orphaned",
+        "The provider is no longer waiting for this answer.",
+      );
+    }
+    const note = command.note?.trim() || null;
+    const allowed = command.decision === "allow";
+    this.#settleHeldAct(
+      act.id,
+      allowed ? "allowed" : "denied",
+      command.issuedBy,
+      note,
+    );
+    if (allowed) {
+      // The stored input is what was digested and shown, so it is what runs.
+      waiter({
+        behavior: "allow",
+        input: command.answers
+          ? { ...act.input, answers: command.answers }
+          : act.input,
+      });
+      // The provider's allow carries no message, so a note on an allow goes
+      // to the agent as an ordinary message, which it reads mid-turn.
+      if (note) {
+        return this.#prompt(
+          act.sessionId,
+          `Note on the ${act.toolName} call I just approved: ${note}`,
+          command.issuedBy,
+        );
+      }
+    } else {
+      waiter({
+        behavior: "deny",
+        message: note
+          ? `The user denied this action and said: ${note}`
+          : "The user denied this action.",
+      });
+    }
+    return Promise.resolve({});
+  }
+
+  #onPermissionRequest(
+    sessionId: string,
+    request: PermissionRequest,
+  ): Promise<PermissionDecision> {
+    const withdrawn: PermissionDecision = {
+      behavior: "deny",
+      message: "The request was withdrawn before it was answered.",
+    };
+    if (request.signal.aborted || !this.#store.session(sessionId)) {
+      return Promise.resolve(withdrawn);
+    }
+    const act = this.#store.createHeldAct({
+      id: this.#newId(),
+      sessionId,
+      toolName: request.toolName,
+      input: request.input,
+      digest: actDigest(request.toolName, request.input),
+      toolUseId: request.toolUseId,
+      agentId: request.agentId,
+      reason: request.reason,
+    });
+    this.#append(
+      sessionId,
+      helmEvent(
+        "helm.held_act",
+        "system",
+        request.reason ?? `Waiting for permission: ${request.toolName}`,
+        { heldAct: act },
+        act.toolName,
+        act.toolUseId,
+      ),
+    );
+    return new Promise<PermissionDecision>((resolve) => {
+      this.#waiters.set(act.id, resolve);
+      this.#heldChanged(sessionId);
+      request.signal.addEventListener("abort", () => {
+        if (!this.#waiters.has(act.id)) return;
+        this.#settleHeldAct(act.id, "cancelled", null, null);
+        resolve(withdrawn);
+      }, { once: true });
+    });
+  }
+
+  /** Records a held act's outcome, in its row and in the event log. */
+  #settleHeldAct(
+    id: string,
+    status: Exclude<HeldAct["status"], "pending">,
+    resolvedBy: string | null,
+    note: string | null,
+  ): void {
+    const act = this.#store.resolveHeldAct(id, status, resolvedBy, note);
+    this.#waiters.delete(id);
+    if (!act) return;
+    this.#append(
+      act.sessionId,
+      helmEvent(
+        "helm.held_act_resolved",
+        "system",
+        `${act.toolName}: ${status}${note ? ` (${note})` : ""}`,
+        { heldAct: act },
+        act.toolName,
+        act.toolUseId,
+      ),
+    );
+    this.#heldChanged(act.sessionId);
+  }
+
+  #heldChanged(sessionId: string): void {
+    const held = this.#store.pendingHeldActs(sessionId);
+    this.#notify({ type: "held", sessionId, held });
+    const session = this.#store.session(sessionId);
+    if (!session) return;
+    if (held.length > 0) {
+      this.#setStatus(sessionId, "waiting");
+    } else if (session.status === "waiting") {
+      this.#setStatus(
+        sessionId,
+        this.#driver.isLive(sessionId) ? "working" : "idle",
+      );
+    } else {
+      // The count shown in the session list changed even if the status did
+      // not.
+      this.#notify({ type: "session", session });
+    }
+  }
+
+  // Driver callbacks
+
+  #onProviderEvent(sessionId: string, event: unknown): void {
+    const session = this.#store.session(sessionId);
+    if (!session) return;
+    const view = normalizeClaudeEvent(event);
+    this.#append(sessionId, { source: "provider", ...view, native: event });
+    const resume = this.#store.sessionResumeState(sessionId);
+    if (resume && !resume.providerStarted) {
+      this.#store.updateSession(sessionId, { providerStarted: true }, {
+        touch: false,
+      });
+    }
+    if (!isRecord(event)) return;
+    if (view.kind === "system.init") {
+      if (typeof event.claude_code_version === "string") {
+        this.#providerVersion = event.claude_code_version;
+      }
+    }
+    // The provider says which mode it is really in, which can differ from
+    // what was asked for (a plan approved, a mode its settings refuse).
+    if (
+      (view.kind === "system.init" || view.kind === "system.status") &&
+      typeof event.permissionMode === "string" &&
+      event.permissionMode !== session.mode
+    ) {
+      this.#updateSession(sessionId, { mode: event.permissionMode }, false);
+    }
+    if (view.kind === "rate_limit") this.#recordLimits(session, event);
+    this.#trackStatus(session, view.kind, event);
+  }
+
+  #trackStatus(
+    session: SessionRecord,
+    kind: string,
+    event: Record<string, unknown>,
+  ): void {
+    const held = session.heldCount > 0;
+    if (kind === "system.session_state_changed") {
+      this.#reportsState.add(session.id);
+      if (event.state === "idle") this.#setStatus(session.id, "idle");
+      if (event.state === "running" && !held) {
+        this.#setStatus(session.id, "working");
+      }
+      return;
+    }
+    if (this.#reportsState.has(session.id)) return;
+    // Without the provider's own signal: a result ends the turn, and output
+    // from the main thread means one is running.
+    if (kind === "result") {
+      this.#setStatus(session.id, "idle");
+    } else if (
+      !held && event.parent_tool_use_id == null &&
+      (kind === "delta" || kind === "assistant" || kind === "system.init")
+    ) {
+      this.#setStatus(session.id, "working");
+    }
+  }
+
+  #recordLimits(session: SessionRecord, event: Record<string, unknown>): void {
+    const info = event.rate_limit_info;
+    if (!isRecord(info)) return;
+    const write = (window: string, data: Record<string, unknown>) => {
+      this.#store.writeLimit({
+        profile: session.profile,
+        window,
+        status: typeof data.status === "string" ? data.status : "unknown",
+        utilization: typeof data.utilization === "number"
+          ? data.utilization
+          : null,
+        resetsAt: typeof data.resetsAt === "number" ? data.resetsAt : null,
+      });
+    };
+    if (typeof info.rateLimitType === "string") write(info.rateLimitType, info);
+    // Newer binaries also report every window at once.
+    if (isRecord(info.unifiedWindows)) {
+      for (const [window, data] of Object.entries(info.unifiedWindows)) {
+        if (isRecord(data)) write(window, data);
+      }
+    }
+    this.#notify({ type: "limits", limits: this.#store.limits() });
+  }
+
+  #onSessionClosed(sessionId: string, error?: string): void {
+    this.#reportsState.delete(sessionId);
+    if (!this.#store.session(sessionId)) return;
+    for (const act of this.#store.pendingHeldActs(sessionId)) {
+      const waiter = this.#waiters.get(act.id);
+      this.#settleHeldAct(act.id, "cancelled", null, null);
+      waiter?.({ behavior: "deny", message: "The session ended." });
+    }
+    if (error) {
+      this.#fail(sessionId, error);
+    } else if (!this.#stopped) {
+      this.#setStatus(sessionId, "idle");
+    }
+  }
+
+  // Shared
+
+  #append(sessionId: string, event: NewEvent): EventRecord {
+    const record = this.#store.appendEvent(sessionId, event);
+    this.#notify({ type: "event", event: record });
+    return record;
+  }
+
+  #updateSession(
+    sessionId: string,
+    changes: Parameters<Store["updateSession"]>[1],
+    touch: boolean,
+  ): void {
+    const session = this.#store.updateSession(sessionId, changes, { touch });
+    if (session) this.#notify({ type: "session", session });
+  }
+
+  #fail(sessionId: string, message: string): void {
+    this.#append(
+      sessionId,
+      helmEvent("helm.error", "system", message, { message }),
+    );
+    this.#setStatus(sessionId, "error", message);
+  }
+
+  #setStatus(
+    sessionId: string,
+    status: SessionStatus,
+    detail: string | null = null,
+  ): void {
+    const session = this.#store.session(sessionId);
+    if (!session) return;
+    this.#scheduleRelease(sessionId, status);
+    if (session.status === status && session.statusDetail === detail) return;
+    this.#updateSession(sessionId, { status, statusDetail: detail }, true);
+  }
+
+  /**
+   * An idle session keeps a provider process alive. After a while helm lets
+   * it exit; the session is resumed by its next prompt.
+   */
+  #scheduleRelease(sessionId: string, status: SessionStatus): void {
+    const existing = this.#idleTimers.get(sessionId);
+    if (existing !== undefined) clearTimeout(existing);
+    this.#idleTimers.delete(sessionId);
+    const minutes = this.#config.idleReleaseMinutes;
+    if (status !== "idle" || minutes <= 0 || this.#stopped) return;
+    const timer = setTimeout(() => {
+      this.#idleTimers.delete(sessionId);
+      if (this.#store.session(sessionId)?.status !== "idle") return;
+      this.#driver.release(sessionId).catch((error) =>
+        console.error("helm: releasing an idle session failed", error)
+      );
+    }, minutes * 60_000);
+    // An idle timer must not keep the process from exiting.
+    if (typeof timer === "object") timer.unref();
+    else Deno.unrefTimer(timer);
+    this.#idleTimers.set(sessionId, timer);
+  }
+}

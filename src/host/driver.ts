@@ -1,0 +1,132 @@
+/**
+ * The provider boundary. It follows the shape of the lib agent connector's
+ * `AgentDriver` (`connectors/agents/connector/src/types.ts`), which helm will
+ * later share drivers with, extended with the two things a live harness needs
+ * and a batch collector does not: a callback for every streamed provider event
+ * and a callback that asks the human for permission.
+ *
+ * Left out of v0, and present on the lib interface: `listSessions`,
+ * `readSession` and `setConfigOption`. helm's own event log is its record of a
+ * session, so it has no inventory to read back yet.
+ */
+
+export interface DriverCapabilities {
+  prompt: boolean;
+  startSession: boolean;
+  cancel: boolean;
+  setMode: boolean;
+  /** The provider's permission modes this driver accepts. */
+  modes: string[];
+  /** Whether the provider can confine a session's commands itself. */
+  sandbox: boolean;
+}
+
+export interface SourceDescriptor {
+  id: string;
+  driver: "claude-agent-sdk" | "fake";
+  version?: string;
+  capabilities: DriverCapabilities;
+}
+
+/** Where and how a session runs; the same for its start and every resume. */
+export interface SessionContext {
+  cwd: string;
+  /** The provider's configuration directory, for a non-default profile. */
+  configDir?: string;
+  mode: string;
+  sandbox: boolean;
+  /** Paths outside `cwd` the sandbox lets commands write to. */
+  sandboxWritePaths?: string[];
+  title?: string;
+}
+
+export interface PromptInput {
+  text: string;
+}
+
+export interface StartInput extends PromptInput, SessionContext {}
+
+export interface PromptOptions {
+  /**
+   * The session's context, for a prompt to a session this driver process has
+   * no live provider operation for: the driver resumes it from this.
+   */
+  resume: SessionContext;
+}
+
+export interface CommandExecutionResult {
+  status: "succeeded" | "failed" | "unsupported";
+  result?: Record<string, unknown>;
+  error?: { code: string; message: string; retryable: boolean };
+}
+
+export interface PermissionRequest {
+  toolName: string;
+  input: Record<string, unknown>;
+  toolUseId: string | null;
+  agentId: string | null;
+  reason: string | null;
+  /** Aborts when the provider withdraws the request. */
+  signal: AbortSignal;
+}
+
+export type PermissionDecision =
+  | { behavior: "allow"; input: Record<string, unknown> }
+  | { behavior: "deny"; message: string };
+
+/** What a driver reports to its host. */
+export interface DriverCallbacks {
+  /** One provider event, verbatim, in the order the provider emitted it. */
+  onEvent(nativeSessionId: string, event: unknown): void;
+  /**
+   * The provider wants permission for an act. The promise may stay pending
+   * for as long as the human takes; nothing times it out.
+   */
+  onPermissionRequest(
+    nativeSessionId: string,
+    request: PermissionRequest,
+  ): Promise<PermissionDecision>;
+  /**
+   * The provider operation behind a session ended. With `error`, it ended
+   * abnormally. Either way the session can be resumed by the next prompt.
+   */
+  onSessionClosed(nativeSessionId: string, error?: string): void;
+}
+
+export interface AgentDriver {
+  readonly source: SourceDescriptor;
+  start(callbacks: DriverCallbacks, signal?: AbortSignal): Promise<void>;
+  stop(): Promise<void>;
+  /**
+   * Starts a session whose provider identity is `nativeSessionId`, chosen by
+   * the caller, and delivers `input.text` as its first prompt. Resolves once
+   * the provider operation exists; the turn's outcome arrives as events.
+   */
+  startSession(
+    nativeSessionId: string,
+    input: StartInput,
+  ): Promise<CommandExecutionResult>;
+  /**
+   * Delivers a prompt, resuming the session first when nothing live backs it.
+   * A prompt sent while a turn is running is queued by the provider. Resolves
+   * once delivered, not once answered.
+   */
+  prompt(
+    nativeSessionId: string,
+    input: PromptInput,
+    options: PromptOptions,
+  ): Promise<CommandExecutionResult>;
+  /** Interrupts the running turn, if any. */
+  cancel(nativeSessionId: string): Promise<CommandExecutionResult>;
+  setMode(
+    nativeSessionId: string,
+    mode: string,
+  ): Promise<CommandExecutionResult>;
+  /**
+   * Lets the provider operation behind an idle session end, to free its
+   * process. The session stays resumable; `onSessionClosed` follows.
+   */
+  release(nativeSessionId: string): Promise<void>;
+  /** Whether a provider operation is live for the session. */
+  isLive(nativeSessionId: string): boolean;
+}

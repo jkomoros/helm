@@ -1,0 +1,411 @@
+/**
+ * Drives Claude through the Claude Agent SDK, which runs the installed,
+ * unmodified Claude Code binary and uses the login already on this machine.
+ *
+ * helm never reads a credential file, never sets an API key and never talks
+ * to the Anthropic API itself: the only thing it tells the binary about
+ * identity is which configuration directory (profile) to use.
+ *
+ * One long-lived `query()` in streaming-input mode backs each active session,
+ * so a prompt can be delivered while a turn is running.
+ */
+
+import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import type {
+  AgentDriver,
+  CommandExecutionResult,
+  DriverCallbacks,
+  PromptInput,
+  PromptOptions,
+  SessionContext,
+  SourceDescriptor,
+  StartInput,
+} from "./driver.ts";
+
+/** The part of the SDK's `Query` this driver uses. */
+export interface SdkQuery extends AsyncIterable<unknown> {
+  interrupt(): Promise<void>;
+  setPermissionMode(mode: string): Promise<void>;
+  close(): void;
+}
+
+/** The SDK's `query()`, narrowed so a test can stand in for it. */
+export type QueryFunction = (params: {
+  prompt: AsyncIterable<unknown>;
+  options: Record<string, unknown>;
+}) => SdkQuery;
+
+export interface ClaudeDriverOptions {
+  /** The installed Claude Code binary. */
+  executable: string;
+  /** Whether `bypassPermissions` may be used at all. */
+  allowBypassPermissions: boolean;
+  /** The environment provider processes start from. */
+  baseEnv?: Record<string, string>;
+  query?: QueryFunction;
+}
+
+/** The modes helm offers, in the order the UI lists them. */
+export const CLAUDE_MODES = ["auto", "acceptEdits", "default", "plan"];
+export const BYPASS_MODE = "bypassPermissions";
+
+/**
+ * Variables that must not leak from helm's own environment into a provider
+ * process. helm is often started from inside a Claude Code session, whose
+ * variables would make the child believe it is a nested part of that session.
+ * The two credential variables are dropped so a session can only ever run on
+ * the profile's subscription login, never on an API key.
+ */
+const STRIPPED_ENV = [
+  /^CLAUDECODE$/,
+  /^CLAUDE_CODE_/,
+  /^CLAUDE_PID$/,
+  /^CLAUDE_EFFORT$/,
+  /^CLAUDE_CONFIG_DIR$/,
+  /^CLAUDE_KEEP_ALIVE$/,
+  /^AI_AGENT$/,
+  /^ANTHROPIC_API_KEY$/,
+  /^ANTHROPIC_AUTH_TOKEN$/,
+];
+
+export function providerEnv(
+  base: Record<string, string>,
+  configDir: string | undefined,
+): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const [name, value] of Object.entries(base)) {
+    if (!STRIPPED_ENV.some((pattern) => pattern.test(name))) env[name] = value;
+  }
+  if (configDir) env.CLAUDE_CONFIG_DIR = configDir;
+  env.CLAUDE_AGENT_SDK_CLIENT_APP = "helm/0.1.0";
+  // Asks the binary for `session_state_changed`, its own signal that a turn
+  // is over, which is more exact than inferring it from `result`.
+  env.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS = "1";
+  return env;
+}
+
+/** An async iterable fed by `push`, ended by `end`. */
+class InputQueue<T> implements AsyncIterable<T> {
+  #items: T[] = [];
+  #wake: (() => void) | null = null;
+  #ended = false;
+
+  push(item: T): void {
+    this.#items.push(item);
+    this.#wake?.();
+  }
+
+  end(): void {
+    this.#ended = true;
+    this.#wake?.();
+  }
+
+  async *[Symbol.asyncIterator](): AsyncGenerator<T> {
+    while (true) {
+      while (this.#items.length > 0) yield this.#items.shift()!;
+      if (this.#ended) return;
+      await new Promise<void>((resolve) => (this.#wake = resolve));
+      this.#wake = null;
+    }
+  }
+}
+
+interface LiveSession {
+  input: InputQueue<unknown>;
+  query: SdkQuery;
+  /** Set when helm itself ends the operation, so its end is not an error. */
+  closing: boolean;
+  stderr: string[];
+  pump: Promise<void>;
+}
+
+const STDERR_LINES_KEPT = 20;
+
+function failed(code: string, error: unknown): CommandExecutionResult {
+  return {
+    status: "failed",
+    error: {
+      code,
+      message: error instanceof Error ? error.message : String(error),
+      retryable: false,
+    },
+  };
+}
+
+export class ClaudeDriver implements AgentDriver {
+  readonly source: SourceDescriptor;
+  #options: ClaudeDriverOptions;
+  #query: QueryFunction;
+  #callbacks: DriverCallbacks | null = null;
+  #live = new Map<string, LiveSession>();
+
+  constructor(options: ClaudeDriverOptions) {
+    this.#options = options;
+    this.#query = options.query ?? (sdkQuery as unknown as QueryFunction);
+    this.source = {
+      id: "claude",
+      driver: "claude-agent-sdk",
+      capabilities: {
+        prompt: true,
+        startSession: true,
+        cancel: true,
+        setMode: true,
+        modes: options.allowBypassPermissions
+          ? [...CLAUDE_MODES, BYPASS_MODE]
+          : [...CLAUDE_MODES],
+        sandbox: true,
+      },
+    };
+  }
+
+  start(callbacks: DriverCallbacks): Promise<void> {
+    this.#callbacks = callbacks;
+    return Promise.resolve();
+  }
+
+  async stop(): Promise<void> {
+    const live = [...this.#live.values()];
+    for (const session of live) {
+      session.closing = true;
+      session.input.end();
+      try {
+        session.query.close();
+      } catch {
+        // Already gone.
+      }
+    }
+    await Promise.allSettled(live.map((session) => session.pump));
+  }
+
+  isLive(nativeSessionId: string): boolean {
+    return this.#live.has(nativeSessionId);
+  }
+
+  startSession(
+    nativeSessionId: string,
+    input: StartInput,
+  ): Promise<CommandExecutionResult> {
+    if (this.#live.has(nativeSessionId)) {
+      return Promise.resolve(
+        failed("already-started", "The session is already running."),
+      );
+    }
+    return Promise.resolve(
+      this.#open(nativeSessionId, input, false, input.text),
+    );
+  }
+
+  prompt(
+    nativeSessionId: string,
+    input: PromptInput,
+    options: PromptOptions,
+  ): Promise<CommandExecutionResult> {
+    const live = this.#live.get(nativeSessionId);
+    if (live && !live.closing) {
+      live.input.push(userMessage(nativeSessionId, input.text));
+      return Promise.resolve({ status: "succeeded" });
+    }
+    const resumed = live
+      // The operation is ending; resume once it has, so two never share a
+      // session.
+      ? live.pump.then(() =>
+        this.#open(nativeSessionId, options.resume, true, input.text)
+      )
+      : Promise.resolve(
+        this.#open(nativeSessionId, options.resume, true, input.text),
+      );
+    return resumed;
+  }
+
+  async cancel(nativeSessionId: string): Promise<CommandExecutionResult> {
+    const live = this.#live.get(nativeSessionId);
+    if (!live) return { status: "succeeded", result: { live: false } };
+    try {
+      await live.query.interrupt();
+      return { status: "succeeded", result: { live: true } };
+    } catch (error) {
+      return failed("interrupt-failed", error);
+    }
+  }
+
+  async setMode(
+    nativeSessionId: string,
+    mode: string,
+  ): Promise<CommandExecutionResult> {
+    if (!this.source.capabilities.modes.includes(mode)) {
+      return failed("mode-not-offered", `Mode ${mode} is not offered.`);
+    }
+    const live = this.#live.get(nativeSessionId);
+    // With nothing live, the mode takes effect when the session is resumed.
+    if (!live) return { status: "succeeded", result: { live: false } };
+    try {
+      await live.query.setPermissionMode(mode);
+      return { status: "succeeded", result: { live: true } };
+    } catch (error) {
+      return failed("set-mode-failed", error);
+    }
+  }
+
+  async release(nativeSessionId: string): Promise<void> {
+    const live = this.#live.get(nativeSessionId);
+    if (!live) return;
+    live.closing = true;
+    live.input.end();
+    try {
+      live.query.close();
+    } catch {
+      // Already gone.
+    }
+    await live.pump;
+  }
+
+  #open(
+    id: string,
+    context: SessionContext,
+    resume: boolean,
+    firstPrompt: string,
+  ): CommandExecutionResult {
+    const callbacks = this.#callbacks;
+    if (!callbacks) return failed("not-started", "The driver is not started.");
+    if (!this.source.capabilities.modes.includes(context.mode)) {
+      return failed("mode-not-offered", `Mode ${context.mode} is not offered.`);
+    }
+    const input = new InputQueue<unknown>();
+    const stderr: string[] = [];
+    let query: SdkQuery;
+    try {
+      query = this.#query({
+        prompt: input,
+        options: this.#sdkOptions(id, context, resume, callbacks, stderr),
+      });
+    } catch (error) {
+      return failed("spawn-failed", error);
+    }
+    const live: LiveSession = {
+      input,
+      query,
+      closing: false,
+      stderr,
+      pump: Promise.resolve(),
+    };
+    this.#live.set(id, live);
+    live.pump = this.#pump(id, live, callbacks);
+    input.push(userMessage(id, firstPrompt));
+    return { status: "succeeded", result: { resumed: resume } };
+  }
+
+  /**
+   * The options that make a helm session behave like one started from the
+   * `claude` command in the same directory.
+   */
+  #sdkOptions(
+    id: string,
+    context: SessionContext,
+    resume: boolean,
+    callbacks: DriverCallbacks,
+    stderr: string[],
+  ): Record<string, unknown> {
+    return {
+      cwd: context.cwd,
+      // Claude Code's own system prompt, not the SDK's bare default.
+      systemPrompt: { type: "preset", preset: "claude_code" },
+      // User, project and local settings: CLAUDE.md, hooks, skills, MCP
+      // servers, sub-agents and permission rules all load as in the CLI.
+      settingSources: ["user", "project", "local"],
+      includePartialMessages: true,
+      // Sub-agent messages arrive in full, tagged with the parent tool use.
+      forwardSubagentText: true,
+      pathToClaudeCodeExecutable: this.#options.executable,
+      env: providerEnv(
+        this.#options.baseEnv ?? Deno.env.toObject(),
+        context.configDir,
+      ),
+      permissionMode: context.mode,
+      ...(context.mode === BYPASS_MODE
+        ? { allowDangerouslySkipPermissions: true }
+        : {}),
+      sandbox: context.sandbox
+        ? {
+          enabled: true,
+          autoAllowBashIfSandboxed: true,
+          ...(context.sandboxWritePaths?.length
+            ? { filesystem: { allowWrite: context.sandboxWritePaths } }
+            : {}),
+        }
+        : { enabled: false },
+      ...(resume ? { resume: id } : {
+        sessionId: id,
+        ...(context.title ? { title: context.title } : {}),
+      }),
+      stderr: (data: string) => {
+        stderr.push(data.trimEnd());
+        if (stderr.length > STDERR_LINES_KEPT) stderr.shift();
+      },
+      canUseTool: async (
+        toolName: string,
+        toolInput: Record<string, unknown>,
+        ask: {
+          signal: AbortSignal;
+          toolUseID?: string;
+          agentID?: string;
+          title?: string;
+          decisionReason?: string;
+          description?: string;
+        },
+      ) => {
+        const decision = await callbacks.onPermissionRequest(id, {
+          toolName,
+          input: toolInput,
+          toolUseId: ask.toolUseID ?? null,
+          agentId: ask.agentID ?? null,
+          reason: ask.title ?? ask.decisionReason ?? ask.description ?? null,
+          signal: ask.signal,
+        });
+        return decision.behavior === "allow"
+          ? {
+            behavior: "allow",
+            updatedInput: decision.input,
+            decisionClassification: "user_temporary",
+          }
+          : {
+            behavior: "deny",
+            message: decision.message,
+            decisionClassification: "user_reject",
+          };
+      },
+    };
+  }
+
+  async #pump(
+    id: string,
+    live: LiveSession,
+    callbacks: DriverCallbacks,
+  ): Promise<void> {
+    let error: string | undefined;
+    try {
+      for await (const event of live.query) callbacks.onEvent(id, event);
+    } catch (thrown) {
+      if (!live.closing) {
+        const message = thrown instanceof Error
+          ? thrown.message
+          : String(thrown);
+        const detail = live.stderr.filter(Boolean).slice(-5).join("\n");
+        error = detail ? `${message}\n${detail}` : message;
+      }
+    } finally {
+      live.input.end();
+      if (this.#live.get(id) === live) this.#live.delete(id);
+    }
+    callbacks.onSessionClosed(id, error);
+  }
+}
+
+function userMessage(sessionId: string, text: string) {
+  return {
+    type: "user",
+    message: { role: "user", content: text },
+    parent_tool_use_id: null,
+    session_id: sessionId,
+    origin: { kind: "human" },
+  };
+}

@@ -1,0 +1,266 @@
+import { assert, assertEquals } from "@std/assert";
+import {
+  ClaudeDriver,
+  providerEnv,
+  type QueryFunction,
+  type SdkQuery,
+} from "../src/host/claude-driver.ts";
+import type { PermissionRequest } from "../src/host/driver.ts";
+
+/** Stands in for the SDK's `query()`: echoes each prompt as a turn. */
+function fakeSdk() {
+  const opened: {
+    options: Record<string, unknown>;
+    received: string[];
+    interrupts: number;
+    modes: string[];
+    fail: (error: Error) => void;
+  }[] = [];
+  const query: QueryFunction = ({ prompt, options }) => {
+    let fail: (error: Error) => void = () => {};
+    const failure = new Promise<never>((_, reject) => (fail = reject));
+    failure.catch(() => {});
+    const record = {
+      options,
+      received: [] as string[],
+      interrupts: 0,
+      modes: [] as string[],
+      fail,
+    };
+    opened.push(record);
+    const input = prompt[Symbol.asyncIterator]();
+    const sdkQuery: SdkQuery = {
+      async *[Symbol.asyncIterator]() {
+        while (true) {
+          const next = await Promise.race([input.next(), failure]);
+          if (next.done) return;
+          const message = next.value as { message: { content: string } };
+          record.received.push(message.message.content);
+          yield { type: "system", subtype: "init" };
+          yield { type: "result", result: `echo ${message.message.content}` };
+        }
+      },
+      interrupt: () => {
+        record.interrupts++;
+        return Promise.resolve();
+      },
+      setPermissionMode: (mode) => {
+        record.modes.push(mode);
+        return Promise.resolve();
+      },
+      close: () => {},
+    };
+    return sdkQuery;
+  };
+  return { query, opened };
+}
+
+function collector() {
+  const events: [string, unknown][] = [];
+  const closed: [string, string | undefined][] = [];
+  const requests: PermissionRequest[] = [];
+  return {
+    events,
+    closed,
+    requests,
+    callbacks: {
+      onEvent: (id: string, event: unknown) => void events.push([id, event]),
+      onPermissionRequest: (_id: string, request: PermissionRequest) => {
+        requests.push(request);
+        return Promise.resolve(
+          { behavior: "allow", input: { command: "approved" } } as const,
+        );
+      },
+      onSessionClosed: (id: string, error?: string) =>
+        void closed.push([id, error]),
+    },
+  };
+}
+
+const context = { cwd: "/work", mode: "auto", sandbox: true };
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+Deno.test("the driver asks the SDK for Claude Code parity", async () => {
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "/bin/claude",
+    allowBypassPermissions: false,
+    baseEnv: { PATH: "/bin", ANTHROPIC_API_KEY: "sk-nope", CLAUDECODE: "1" },
+    query: sdk.query,
+  });
+  await driver.start(collector().callbacks);
+  await driver.startSession("s1", {
+    ...context,
+    text: "hi",
+    configDir: "/home/.claude-second",
+    sandboxWritePaths: ["/repo/.git"],
+  });
+  const options = sdk.opened[0].options;
+  assertEquals(options.systemPrompt, { type: "preset", preset: "claude_code" });
+  assertEquals(options.settingSources, ["user", "project", "local"]);
+  assertEquals(options.sessionId, "s1");
+  assertEquals(options.resume, undefined);
+  assertEquals(options.permissionMode, "auto");
+  assertEquals(options.allowDangerouslySkipPermissions, undefined);
+  assertEquals(options.pathToClaudeCodeExecutable, "/bin/claude");
+  assertEquals(options.sandbox, {
+    enabled: true,
+    autoAllowBashIfSandboxed: true,
+    filesystem: { allowWrite: ["/repo/.git"] },
+  });
+  const env = options.env as Record<string, string>;
+  assertEquals(env.CLAUDE_CONFIG_DIR, "/home/.claude-second");
+  assertEquals(env.ANTHROPIC_API_KEY, undefined);
+  assertEquals(env.CLAUDECODE, undefined);
+  assertEquals(env.PATH, "/bin");
+  await driver.stop();
+});
+
+Deno.test("no credential or parent-session variable reaches the provider", () => {
+  const env = providerEnv({
+    HOME: "/Users/a",
+    ANTHROPIC_API_KEY: "k",
+    ANTHROPIC_AUTH_TOKEN: "t",
+    CLAUDE_CODE_SESSION_ID: "x",
+    CLAUDE_CODE_ENTRYPOINT: "cli",
+    CLAUDE_CONFIG_DIR: "/somewhere/else",
+    AI_AGENT: "claude",
+  }, undefined);
+  assertEquals(Object.keys(env).sort(), [
+    "CLAUDE_AGENT_SDK_CLIENT_APP",
+    "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS",
+    "HOME",
+  ]);
+});
+
+Deno.test("prompts reach one long-lived query, and events come back in order", async () => {
+  const sdk = fakeSdk();
+  const seen = collector();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(seen.callbacks);
+  await driver.startSession("s1", { ...context, text: "one" });
+  await driver.prompt("s1", { text: "two" }, { resume: context });
+  await tick();
+  assertEquals(sdk.opened.length, 1);
+  assertEquals(sdk.opened[0].received, ["one", "two"]);
+  assertEquals(
+    seen.events.map(([, e]) => (e as { result?: string }).result).filter(
+      Boolean,
+    ),
+    ["echo one", "echo two"],
+  );
+  assertEquals((await driver.cancel("s1")).status, "succeeded");
+  assertEquals(sdk.opened[0].interrupts, 1);
+  await driver.setMode("s1", "plan");
+  assertEquals(sdk.opened[0].modes, ["plan"]);
+  await driver.stop();
+  assertEquals(seen.closed, [["s1", undefined]]);
+});
+
+Deno.test("a released session is resumed by id on its next prompt", async () => {
+  const sdk = fakeSdk();
+  const seen = collector();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(seen.callbacks);
+  await driver.startSession("s1", { ...context, text: "one" });
+  await tick();
+  await driver.release("s1");
+  assertEquals(driver.isLive("s1"), false);
+  assertEquals(seen.closed, [["s1", undefined]]);
+  await driver.prompt("s1", { text: "two" }, {
+    resume: { ...context, mode: "plan" },
+  });
+  assertEquals(sdk.opened.length, 2);
+  assertEquals(sdk.opened[1].options.resume, "s1");
+  assertEquals(sdk.opened[1].options.sessionId, undefined);
+  assertEquals(sdk.opened[1].options.permissionMode, "plan");
+  await driver.stop();
+});
+
+Deno.test("a provider that dies reports the error and can be resumed", async () => {
+  const sdk = fakeSdk();
+  const seen = collector();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(seen.callbacks);
+  await driver.startSession("s1", { ...context, text: "one" });
+  await tick();
+  sdk.opened[0].fail(new Error("Claude Code process exited with code 1"));
+  await tick();
+  assertEquals(seen.closed, [["s1", "Claude Code process exited with code 1"]]);
+  assertEquals(driver.isLive("s1"), false);
+  await driver.stop();
+});
+
+Deno.test("permission requests cross the boundary and the answer's input runs", async () => {
+  const sdk = fakeSdk();
+  const seen = collector();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(seen.callbacks);
+  await driver.startSession("s1", { ...context, text: "one" });
+  const canUseTool = sdk.opened[0].options.canUseTool as (
+    name: string,
+    input: Record<string, unknown>,
+    options: Record<string, unknown>,
+  ) => Promise<Record<string, unknown>>;
+  const result = await canUseTool("Bash", { command: "asked" }, {
+    signal: new AbortController().signal,
+    toolUseID: "toolu_9",
+    agentID: "agent_1",
+    title: "Claude wants to run asked",
+  });
+  assertEquals(seen.requests[0].toolName, "Bash");
+  assertEquals(seen.requests[0].toolUseId, "toolu_9");
+  assertEquals(seen.requests[0].agentId, "agent_1");
+  assertEquals(seen.requests[0].reason, "Claude wants to run asked");
+  assertEquals(result.behavior, "allow");
+  assertEquals(result.updatedInput, { command: "approved" });
+  await driver.stop();
+});
+
+Deno.test("bypass is refused unless the config allows it", async () => {
+  const sdk = fakeSdk();
+  const refusing = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await refusing.start(collector().callbacks);
+  const bypass = { ...context, mode: "bypassPermissions", text: "x" };
+  assertEquals((await refusing.startSession("s1", bypass)).status, "failed");
+  assertEquals(
+    (await refusing.setMode("s1", "bypassPermissions")).status,
+    "failed",
+  );
+  assertEquals(sdk.opened.length, 0);
+  const allowing = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: true,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await allowing.start(collector().callbacks);
+  assertEquals((await allowing.startSession("s1", bypass)).status, "succeeded");
+  assert(sdk.opened[0].options.allowDangerouslySkipPermissions === true);
+  await allowing.stop();
+});

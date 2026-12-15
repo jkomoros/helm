@@ -1,0 +1,410 @@
+import { assert, assertEquals } from "@std/assert";
+import { actDigest, canonicalJson } from "../src/host/digest.ts";
+import { AgentHost } from "../src/host/host.ts";
+import { Store } from "../src/host/store.ts";
+import type { HostNotification, Receipt } from "../src/host/types.ts";
+import { claudeEvents, FakeDriver } from "./fake-driver.ts";
+
+const cwd = Deno.makeTempDirSync({ prefix: "helm-test-" });
+const realCwd = Deno.realPathSync(cwd);
+globalThis.addEventListener("unload", () => Deno.removeSync(cwd));
+
+interface Rig {
+  host: AgentHost;
+  driver: FakeDriver;
+  store: Store;
+  notifications: HostNotification[];
+  start(prompt?: string): Promise<string>;
+}
+
+async function rig(store = new Store(":memory:")): Promise<Rig> {
+  const driver = new FakeDriver();
+  let next = 0;
+  const host = new AgentHost({
+    store,
+    driver,
+    config: {
+      profiles: ["~/.claude", "~/.claude-second"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: true,
+      idleReleaseMinutes: 0,
+    },
+    newId: () => `id-${++next}`,
+    resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: "/repo/.git" }),
+  });
+  await host.start();
+  const notifications: HostNotification[] = [];
+  host.subscribe((notification) => notifications.push(notification));
+  let commands = 0;
+  return {
+    host,
+    driver,
+    store,
+    notifications,
+    async start(prompt = "hello") {
+      const receipt = await host.execute({
+        id: `start-${++commands}`,
+        kind: "start",
+        issuedBy: "local",
+        cwd,
+        prompt,
+      });
+      assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+      return receipt.sessionId!;
+    },
+  };
+}
+
+Deno.test("start creates a session and hands the driver its context", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start("fix the bug\nplease");
+  const session = host.listSessions()[0];
+  assertEquals(session.id, id);
+  assertEquals(session.title, "fix the bug");
+  assertEquals(session.status, "working");
+  assertEquals(session.mode, "auto");
+  assertEquals(session.sandbox, true);
+  const call = driver.calls[0];
+  assert(call.method === "startSession");
+  assertEquals(call.input.cwd, realCwd);
+  // The default profile is left for the provider to find by itself.
+  assertEquals(call.input.configDir, undefined);
+  assertEquals(call.input.sandboxWritePaths, ["/repo/.git"]);
+  assertEquals(host.eventsAfter(id, 0).map((e) => e.kind), ["helm.prompt"]);
+  await host.stop();
+});
+
+Deno.test("start refuses a bad directory, profile or mode", async () => {
+  const { host, driver } = await rig();
+  const base = { kind: "start", issuedBy: "local", prompt: "hi" } as const;
+  const receipts = [
+    await host.execute({ ...base, id: "1", cwd: "/no/such/dir" }),
+    await host.execute({ ...base, id: "2", cwd: "relative" }),
+    await host.execute({ ...base, id: "3", cwd, profile: "~/.other" }),
+    await host.execute({ ...base, id: "4", cwd, mode: "bypassPermissions" }),
+    await host.execute({ ...base, id: "5", cwd, prompt: "  " }),
+  ];
+  assertEquals(receipts.map((r) => r.error?.code), [
+    "bad-directory",
+    "bad-directory",
+    "bad-profile",
+    "mode-not-offered",
+    "empty-prompt",
+  ]);
+  assertEquals(driver.calls, []);
+  assertEquals(host.listSessions(), []);
+  await host.stop();
+});
+
+Deno.test("provider events are logged verbatim, in order, and move status", async () => {
+  const { host, driver, start, notifications } = await rig();
+  const id = await start();
+  const native = [
+    claudeEvents.init(),
+    claudeEvents.delta("Hel"),
+    claudeEvents.delta("lo"),
+    claudeEvents.assistant("Hello"),
+    claudeEvents.result("Hello"),
+  ];
+  for (const event of native) driver.emit(id, event);
+  const all = host.eventsTail(id, 100).events;
+  assertEquals(all.map((e) => e.seq), [1, 2, 5, 6]);
+  assertEquals(all.map((e) => e.kind), [
+    "helm.prompt",
+    "system.init",
+    "assistant",
+    "result",
+  ]);
+  assertEquals(all[2].native, native[3]);
+  assertEquals(all[2].text, "Hello");
+  assertEquals(host.listSessions()[0].status, "idle");
+  // Live subscribers saw every event, deltas included, with no seq skipped.
+  const seqs = notifications.flatMap((n) =>
+    n.type === "event" ? [n.event.seq] : []
+  );
+  assertEquals(seqs, [1, 2, 3, 4, 5, 6]);
+  assertEquals(host.describe().providers[0].version, "9.9.9");
+  await host.stop();
+});
+
+Deno.test("a repeated command id is executed once", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  const command = {
+    id: "p1",
+    kind: "prompt",
+    issuedBy: "local",
+    sessionId: id,
+    text: "again",
+  } as const;
+  const first = await host.execute(command);
+  const second = await host.execute(command);
+  assertEquals(first.status, "succeeded");
+  assertEquals(second.status, "succeeded");
+  assertEquals(driver.calls.filter((c) => c.method === "prompt").length, 1);
+  await host.stop();
+});
+
+Deno.test("a prompt to a session that never started starts it", async () => {
+  const { host, driver } = await rig();
+  driver.failNext = "boom";
+  const failed = await host.execute({
+    id: "s",
+    kind: "start",
+    issuedBy: "local",
+    cwd,
+    prompt: "hi",
+  });
+  assertEquals(failed.status, "failed");
+  const id = failed.sessionId!;
+  assertEquals(host.listSessions()[0].status, "error");
+  const retry = await host.execute({
+    id: "p",
+    kind: "prompt",
+    issuedBy: "local",
+    sessionId: id,
+    text: "retry",
+  });
+  assertEquals(retry.status, "succeeded");
+  assertEquals(driver.calls.map((c) => c.method), [
+    "startSession",
+    "startSession",
+  ]);
+  await host.stop();
+});
+
+Deno.test("a prompt to a session with no live provider resumes it", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  driver.emit(id, claudeEvents.init());
+  driver.emit(id, claudeEvents.result());
+  driver.close(id);
+  await host.execute({
+    id: "p",
+    kind: "prompt",
+    issuedBy: "local",
+    sessionId: id,
+    text: "more",
+  });
+  const call = driver.calls.at(-1)!;
+  assert(call.method === "prompt");
+  assertEquals(call.options.resume.cwd, realCwd);
+  assertEquals(call.options.resume.mode, "auto");
+  await host.stop();
+});
+
+Deno.test("a held act waits, is counted, and an allow releases the stored input", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  const input = { command: "rm -rf build", description: "clean" };
+  const decision = driver.ask(id, "Bash", input);
+  const [act] = host.pendingHeldActs();
+  assertEquals(act.toolName, "Bash");
+  assertEquals(act.input, input);
+  assertEquals(act.digest, actDigest("Bash", input));
+  assertEquals(host.listSessions()[0].status, "waiting");
+  assertEquals(host.listSessions()[0].heldCount, 1);
+  const receipt = await host.execute({
+    id: "a1",
+    kind: "answer-held-act",
+    issuedBy: "alice@example.com",
+    sessionId: id,
+    heldActId: act.id,
+    digest: act.digest,
+    decision: "allow",
+  });
+  assertEquals(receipt.status, "succeeded");
+  assertEquals(await decision, { behavior: "allow", input });
+  assertEquals(host.pendingHeldActs(), []);
+  assertEquals(host.listSessions()[0].status, "working");
+  const kinds = host.eventsAfter(id, 0).map((e) => e.kind);
+  assertEquals(kinds, [
+    "helm.prompt",
+    "helm.held_act",
+    "helm.held_act_resolved",
+  ]);
+  const resolved = host.eventsAfter(id, 2)[0].native as {
+    heldAct: { status: string; resolvedBy: string };
+  };
+  assertEquals(resolved.heldAct.status, "allowed");
+  assertEquals(resolved.heldAct.resolvedBy, "alice@example.com");
+  await host.stop();
+});
+
+Deno.test("an answer with the wrong digest releases nothing", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  let settled = false;
+  const decision = driver.ask(id, "Bash", { command: "ls" });
+  decision.then(() => (settled = true));
+  const [act] = host.pendingHeldActs();
+  const answer = (commandId: string, digest: string, heldActId = act.id) =>
+    host.execute({
+      id: commandId,
+      kind: "answer-held-act",
+      issuedBy: "local",
+      sessionId: id,
+      heldActId,
+      digest,
+      decision: "allow",
+    });
+  const wrong = await answer("a1", actDigest("Bash", { command: "ls -la" }));
+  assertEquals(wrong.error?.code, "digest-mismatch");
+  assertEquals(
+    (await answer("a2", act.digest, "other")).error?.code,
+    "no-held-act",
+  );
+  await Promise.resolve();
+  assertEquals(settled, false);
+  assertEquals(host.pendingHeldActs().length, 1);
+  // The right digest still works, and only once.
+  assertEquals((await answer("a3", act.digest)).status, "succeeded");
+  assertEquals((await answer("a4", act.digest)).error?.code, "not-pending");
+  assertEquals((await decision).behavior, "allow");
+  await host.stop();
+});
+
+Deno.test("a deny carries the note to the agent", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  const decision = driver.ask(id, "Write", { file_path: "/etc/hosts" });
+  const [act] = host.pendingHeldActs();
+  await host.execute({
+    id: "a1",
+    kind: "answer-held-act",
+    issuedBy: "local",
+    sessionId: id,
+    heldActId: act.id,
+    digest: act.digest,
+    decision: "deny",
+    note: "use a temp file",
+  });
+  assertEquals(await decision, {
+    behavior: "deny",
+    message: "The user denied this action and said: use a temp file",
+  });
+  assertEquals(host.pendingHeldActs(), []);
+  await host.stop();
+});
+
+Deno.test("an interrupt withdraws held acts instead of leaving them pending", async () => {
+  const { host, driver, start, store } = await rig();
+  const id = await start();
+  const decision = driver.ask(id, "Bash", { command: "sleep 100" });
+  const [act] = host.pendingHeldActs();
+  await host.execute({
+    id: "i",
+    kind: "interrupt",
+    issuedBy: "local",
+    sessionId: id,
+  });
+  assertEquals((await decision).behavior, "deny");
+  assertEquals(store.heldAct(act.id)!.status, "cancelled");
+  assertEquals(host.listSessions()[0].heldCount, 0);
+  await host.stop();
+});
+
+Deno.test("held acts and in-flight commands left by a dead process are settled at start", async () => {
+  const path = Deno.makeTempFileSync({ suffix: ".db" });
+  try {
+    const first = await rig(new Store(path));
+    const id = await first.start();
+    first.driver.emit(id, claudeEvents.init());
+    first.driver.ask(id, "Bash", { command: "ls" });
+    const [act] = first.host.pendingHeldActs();
+    first.store.writeReceipt({
+      commandId: "lost",
+      sessionId: id,
+      status: "in-flight",
+    });
+    // The process dies here: nothing is stopped or resolved.
+    first.store.close();
+
+    const second = await rig(new Store(path));
+    assertEquals(second.host.pendingHeldActs(), []);
+    assertEquals(second.store.heldAct(act.id)!.status, "orphaned");
+    assertEquals(second.store.receipt("lost")!.status, "unknown");
+    const session = second.host.listSessions()[0];
+    assertEquals(session.status, "idle");
+    assertEquals(session.heldCount, 0);
+    // Answering the orphan fails, and the log survived with its numbering.
+    const late: Receipt = await second.host.execute({
+      id: "late",
+      kind: "answer-held-act",
+      issuedBy: "local",
+      sessionId: id,
+      heldActId: act.id,
+      digest: act.digest,
+      decision: "allow",
+    });
+    assertEquals(late.error?.code, "not-pending");
+    const events = second.host.eventsAfter(id, 0);
+    assertEquals(events.map((e) => e.seq), [1, 2, 3, 4]);
+    assertEquals(events.at(-1)!.kind, "helm.held_act_resolved");
+    // The next prompt resumes the session by id.
+    await second.host.execute({
+      id: "p",
+      kind: "prompt",
+      issuedBy: "local",
+      sessionId: id,
+      text: "carry on",
+    });
+    assertEquals(second.driver.calls.map((c) => c.method), ["prompt"]);
+    await second.host.stop();
+    second.store.close();
+  } finally {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try {
+        Deno.removeSync(path + suffix);
+      } catch { /* not created */ }
+    }
+  }
+});
+
+Deno.test("a provider that ends abnormally leaves an error and no held acts", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  const decision = driver.ask(id, "Bash", { command: "ls" });
+  driver.close(id, "process exited with code 1");
+  assertEquals((await decision).behavior, "deny");
+  const session = host.listSessions()[0];
+  assertEquals(session.status, "error");
+  assertEquals(session.statusDetail, "process exited with code 1");
+  assertEquals(session.heldCount, 0);
+  await host.stop();
+});
+
+Deno.test("rate limits are kept per profile and the provider's mode is tracked", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  driver.emit(id, claudeEvents.init("plan"));
+  driver.emit(id, claudeEvents.rateLimit("five_hour", 0.42, 1800000000));
+  driver.emit(id, claudeEvents.rateLimit("five_hour", 0.5, 1800000000));
+  assertEquals(host.listSessions()[0].mode, "plan");
+  const limits = host.limits();
+  assertEquals(limits.length, 1);
+  assertEquals(limits[0].profile, "~/.claude");
+  assertEquals(limits[0].window, "five_hour");
+  assertEquals(limits[0].utilization, 0.5);
+  await host.stop();
+});
+
+Deno.test("canonical JSON ignores key order, so equal inputs share a digest", () => {
+  assertEquals(
+    canonicalJson({ b: [1, { d: 1, c: 2 }], a: "x" }),
+    '{"a":"x","b":[1,{"c":2,"d":1}]}',
+  );
+  assertEquals(
+    actDigest("Bash", { command: "ls", timeout: 5 }),
+    actDigest("Bash", { timeout: 5, command: "ls" }),
+  );
+  assert(
+    actDigest("Bash", { command: "ls" }) !==
+      actDigest("Bash", { command: "ls " }),
+  );
+  assert(
+    actDigest("Bash", { command: "ls" }) !==
+      actDigest("Read", { command: "ls" }),
+  );
+});

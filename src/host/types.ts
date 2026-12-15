@@ -54,8 +54,9 @@ export interface SubagentSummary {
 /** A session as the store keeps it. */
 export interface StoredSession {
   /**
-   * helm's own id. Claude is told to use it as its session id; Codex assigns
-   * a thread id of its own, which helm keeps beside it.
+   * helm's own id. Claude is told to use it as its session id, until the
+   * session is moved; Codex assigns a thread id of its own. helm keeps
+   * either beside this one.
    */
   id: string;
   provider: ProviderId;
@@ -97,6 +98,39 @@ export interface SessionRecord extends StoredSession {
   running: string[];
   /** Its sub-agents, oldest first, the newest when there are many. */
   subagents: SubagentSummary[];
+}
+
+/** The kind of the event that records a session's move. */
+export const MOVED_KIND = "helm.moved";
+
+/** Where a session runs, or ran before it was moved. */
+export interface SessionPlace {
+  provider: ProviderId;
+  profile: string;
+  /** The login the profile was signed in to then, as far as helm knew. */
+  account: ProfileAccount | null;
+  mode: string;
+  model: string | null;
+  /**
+   * The id the provider knows the session by there, by which its own record
+   * of it can be found again. Null where it had not said, and for a Claude
+   * session never moved, which goes by helm's id.
+   */
+  providerSessionId: string | null;
+}
+
+/** The `native` of a `helm.moved` event. */
+export interface MovedEvent {
+  from: SessionPlace;
+  to: SessionPlace;
+  issuedBy: string;
+  /** Whether a turn was running, and was cut off by the move. */
+  interrupted: boolean;
+  /**
+   * What the agent in the new place is given to go on. `record`: helm's own
+   * record of the session, rendered from this log.
+   */
+  carry: "record";
 }
 
 export type EventSource = "provider" | "helm";
@@ -233,6 +267,30 @@ export interface ArchiveCommand extends CommandBase {
   archived: boolean;
 }
 
+/**
+ * Moves a session to another account: another profile of its provider, or a
+ * profile of another provider. It stays the same helm session, with the same
+ * log. See `handoff.ts` for what the agent there is given to go on.
+ */
+export interface MoveCommand extends CommandBase {
+  kind: "move";
+  sessionId: string;
+  /** Left out, the session's own provider. */
+  provider?: ProviderId;
+  /** One of that provider's profiles. */
+  profile: string;
+  /**
+   * The `id` of a model offered for the profile. Left out, the session's own
+   * model where the profile offers it, else the provider's choice.
+   */
+  model?: string;
+  /**
+   * As for `start`: the human has agreed to let a provider that has not
+   * worked in the session's directory under helm before work there.
+   */
+  trustDirectory?: boolean;
+}
+
 export interface AnswerHeldActCommand extends CommandBase {
   kind: "answer-held-act";
   sessionId: string;
@@ -255,6 +313,7 @@ export type Command =
   | SetModeCommand
   | SetModelCommand
   | ArchiveCommand
+  | MoveCommand
   | AnswerHeldActCommand;
 
 /**

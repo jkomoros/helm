@@ -14,11 +14,12 @@
  * the fold counts everything running at that point as stopped.
  */
 
-import type {
-  EventRecord,
-  ProviderId,
-  SubagentState,
-  SubagentSummary,
+import {
+  type EventRecord,
+  MOVED_KIND,
+  type ProviderId,
+  type SubagentState,
+  type SubagentSummary,
 } from "./types.ts";
 
 /** helm's own record that a session's running work ended with its process. */
@@ -54,6 +55,7 @@ export const ACTIVITY_KINDS = [
   "thread/status/changed",
   "thread/closed",
   TASKS_STOPPED_KIND,
+  MOVED_KIND,
 ];
 
 /** Tool names whose calls and results the fold reads. */
@@ -152,14 +154,28 @@ export class SessionActivity {
   /** Folds one event in. True when what the session reports has changed. */
   apply(event: ActivityEvent): boolean {
     const before = this.#version;
-    if (event.kind === TASKS_STOPPED_KIND) {
+    // A move ends the process the session ran in, like any other end of it.
+    if (event.kind === TASKS_STOPPED_KIND || event.kind === MOVED_KIND) {
       this.#stopAll();
-    } else if (this.#provider === "codex") {
+    } else if (this.#providerOf(event) === "codex") {
       this.#applyCodex(event);
     } else {
       this.#applyClaude(event);
     }
     return this.#version !== before;
+  }
+
+  /**
+   * Whose event it is. A session that was moved has events of more than one
+   * provider in its log, so the event's own shape says: Codex's notifications
+   * have a `method`, Claude's messages a `type`.
+   */
+  #providerOf(event: ActivityEvent): ProviderId {
+    if (isRecord(event.native)) {
+      if (typeof event.native.method === "string") return "codex";
+      if (typeof event.native.type === "string") return "claude";
+    }
+    return this.#provider;
   }
 
   #set(item: { state: SubagentState }, state: SubagentState): void {

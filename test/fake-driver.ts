@@ -79,6 +79,7 @@ export class FakeDriver implements AgentDriver {
           : ["auto", "acceptEdits", "default", "plan"],
         sandbox: provider === "claude",
         midTurnInput: true,
+        callerSessionId: provider === "claude",
       },
     };
   }

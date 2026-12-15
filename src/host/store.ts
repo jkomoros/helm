@@ -11,18 +11,19 @@ import {
   type StatementSync,
 } from "node:sqlite";
 import { DELTA_KIND, DELTA_SUPERSEDING_KINDS } from "./normalize.ts";
-import type {
-  Command,
-  EventPage,
-  EventRecord,
-  HeldAct,
-  HeldActStatus,
-  ProfileLimit,
-  Receipt,
-  ReceiptStatus,
-  SessionRole,
-  SessionStatus,
-  StoredSession,
+import {
+  type Command,
+  type EventPage,
+  type EventRecord,
+  type HeldAct,
+  type HeldActStatus,
+  MOVED_KIND,
+  type ProfileLimit,
+  type Receipt,
+  type ReceiptStatus,
+  type SessionRole,
+  type SessionStatus,
+  type StoredSession,
 } from "./types.ts";
 
 const SCHEMA = `
@@ -46,8 +47,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   sandbox_write_paths TEXT NOT NULL DEFAULT '[]',
   model TEXT,
   role TEXT,
-  -- The provider's own id for the session, when it chooses one (a Codex
-  -- thread id). Null for Claude, which takes helm's id as its own.
+  -- The provider's id for the session where it is not helm's: one the
+  -- provider chose (a Codex thread id), or one helm chose for a session moved
+  -- to Claude. Null for a Claude session that was never moved, which goes by
+  -- helm's id.
   provider_session_id TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
@@ -379,8 +382,16 @@ export class Store {
     changes: Partial<
       Pick<
         StoredSession,
-        "title" | "mode" | "model" | "status" | "statusDetail" | "archived"
-      > & { providerStarted: boolean; providerSessionId: string }
+        | "title"
+        | "mode"
+        | "model"
+        | "status"
+        | "statusDetail"
+        | "archived"
+        | "provider"
+        | "profile"
+        | "sandbox"
+      > & { providerStarted: boolean; providerSessionId: string | null }
     >,
     { touch = true } = {},
   ): StoredSession | undefined {
@@ -394,6 +405,15 @@ export class Store {
     }
     if (changes.archived !== undefined) {
       columns.push(["archived", changes.archived ? 1 : 0]);
+    }
+    if (changes.provider !== undefined) {
+      columns.push(["provider", changes.provider]);
+    }
+    if (changes.profile !== undefined) {
+      columns.push(["profile", changes.profile]);
+    }
+    if (changes.sandbox !== undefined) {
+      columns.push(["sandbox", changes.sandbox ? 1 : 0]);
     }
     if (changes.providerStarted !== undefined) {
       columns.push(["provider_started", changes.providerStarted ? 1 : 0]);
@@ -420,11 +440,33 @@ export class Store {
    * says nothing about the other.
    */
   repoKnown(repoRoot: string, provider: StoredSession["provider"]): boolean {
+    if (
+      this.#get(
+        "SELECT 1 FROM sessions WHERE repo_root = ? AND provider = ? LIMIT 1",
+        repoRoot,
+        provider,
+      )
+    ) return true;
+    // A session that has since moved to another provider ran here too.
     return this.#get(
-      "SELECT 1 FROM sessions WHERE repo_root = ? AND provider = ? LIMIT 1",
+      `SELECT 1 FROM sessions s JOIN events e ON e.session_id = s.id
+       WHERE s.repo_root = ? AND e.kind = ?
+         AND json_extract(e.native, '$.from.provider') = ? LIMIT 1`,
       repoRoot,
+      MOVED_KIND,
       provider,
     ) !== undefined;
+  }
+
+  /** The newest event of a kind in a session's log. */
+  lastEventOfKind(sessionId: string, kind: string): EventRecord | undefined {
+    const row = this.#get(
+      `SELECT * FROM events WHERE session_id = ? AND kind = ?
+       ORDER BY seq DESC LIMIT 1`,
+      sessionId,
+      kind,
+    );
+    return row && eventFromRow(row);
   }
 
   /** Directories sessions have run in, most recently used first. */

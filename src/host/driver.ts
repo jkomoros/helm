@@ -29,6 +29,11 @@ export interface DriverCapabilities {
   sandbox: boolean;
   /** Whether `prompt()` can reach a running turn. */
   midTurnInput: boolean;
+  /**
+   * Whether the provider takes a new session's id from the caller (Claude)
+   * and does not choose its own (Codex).
+   */
+  callerSessionId: boolean;
 }
 
 export interface SourceDescriptor {
@@ -42,8 +47,11 @@ export interface SourceDescriptor {
 export interface SessionContext {
   cwd: string;
   /**
-   * The provider's own id for the session, when it chooses one (a Codex
-   * thread id) and has reported it. A resume goes by it.
+   * The provider's id for the session, where it is not the host's: one the
+   * provider chose and reported (a Codex thread id), or one the host chose
+   * for a provider that takes its id from the caller, because the host's own
+   * is already used there (a session that was moved). A resume goes by it,
+   * and a provider that takes its id from the caller starts under it.
    */
   providerSessionId?: string;
   /** The provider's configuration directory, for a non-default profile. */
@@ -144,8 +152,9 @@ export interface AgentDriver {
   /**
    * Starts a session the host knows as `nativeSessionId`, and delivers
    * `input.text` as its first prompt. A provider that takes its session id
-   * from the caller (Claude) uses this one; one that chooses its own (Codex)
-   * returns that as `providerSessionId`. Either way the driver keeps
+   * from the caller (Claude) uses this one, or `input.providerSessionId` when
+   * given; one that chooses its own (Codex) returns that as
+   * `providerSessionId`. Either way the driver keeps
    * addressing the session by `nativeSessionId`. Resolves once the provider
    * operation exists; the turn's outcome arrives as events.
    */

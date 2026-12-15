@@ -1515,6 +1515,135 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /** A profile as a choice: its name, who it is signed in as, how used. */
+  #profileLabel(profile: string): string {
+    const hottest = this.#limits
+      .filter((limit) =>
+        limit.profile === profile && limit.window in WINDOW_LABEL &&
+        limit.utilization !== null
+      )
+      .sort((a, b) => b.utilization! - a.utilization!)[0];
+    return [
+      profile,
+      this.#accountLabel(profile),
+      hottest &&
+      `${WINDOW_LABEL[hottest.window]} ${
+        Math.round(hottest.utilization! * 100)
+      }%`,
+    ].filter(Boolean).join(" · ");
+  }
+
+  /**
+   * The account a session runs on, as a choice among every profile of every
+   * provider: choosing another moves the session there.
+   */
+  #accountSelect(session: SessionRecord): TemplateResult {
+    const providers = this.#description?.providers ?? [];
+    const value = (provider: string, profile: string) =>
+      `${provider} ${profile}`;
+    const current = value(session.provider, session.profile);
+    const listed = providers.some((provider) =>
+      provider.id === session.provider &&
+      provider.profiles.includes(session.profile)
+    );
+    const options = (provider: ProviderDescription) =>
+      provider.profiles.map((profile) =>
+        html`
+          <option
+            value="${value(provider.id, profile)}"
+            .selected="${value(provider.id, profile) === current}"
+          >${this.#profileLabel(profile)}</option>
+        `
+      );
+    return html`
+      <select
+        class="account-select"
+        title="${this.#accountTitle(session.profile) +
+          "\nChoose another to move this session there."}"
+        aria-label="Account"
+        ?disabled="${this.#busy.has(`move:${session.id}`)}"
+        @change="${(event: Event) =>
+          this.#move(
+            session,
+            event.currentTarget as HTMLSelectElement,
+            current,
+          )}"
+      >
+                    ${listed ? nothing : html`
+                      <option value="${current}" .selected="${true}" disabled>
+                        ${this.#profileLabel(session.profile)}
+                      </option>
+                    `}
+                    ${providers.length === 1
+                      ? options(providers[0])
+                      : providers.map((provider) =>
+                        html`
+                          <optgroup label="${provider.label}">${options(
+                            provider,
+                          )}</optgroup>
+                        `
+                      )}
+                  </select>
+    `;
+  }
+
+  async #move(
+    session: SessionRecord,
+    select: HTMLSelectElement,
+    current: string,
+  ): Promise<void> {
+    const [id, ...rest] = select.value.split(" ");
+    const profile = rest.join(" ");
+    const provider = this.#providerOf(id);
+    const back = () => {
+      if (select.isConnected) select.value = current;
+    };
+    if (!provider || provider.id !== id) return back();
+    const across = provider.id !== session.provider;
+    const active = session.status === "working" || session.status === "waiting";
+    const agreed = confirm(
+      `Move “${session.title}” to ${provider.label} on ${
+        this.#profileLabel(profile)
+      }?\n\n` +
+        "The agent there starts fresh, from helm's record of the session so " +
+        "far. It does not have the memory of the one here." +
+        (across
+          ? ` The permission mode becomes the nearest one ${provider.label} ` +
+            "has."
+          : "") +
+        "\n\n" +
+        (active
+          ? "This session is working. The turn is cut off, with anything " +
+            "running in the background, and carried on there at once."
+          : session.running.length > 0
+          ? "What this session has running in the background is stopped. " +
+            "Nothing is spent there until you send a message."
+          : "Nothing is spent there until you send a message."),
+    );
+    if (!agreed) return back();
+    const command: NewCommand = {
+      kind: "move",
+      sessionId: session.id,
+      provider: provider.id,
+      profile,
+    };
+    const busy = `move:${session.id}`;
+    let receipt = await this.#command(command, busy, "untrusted-directory");
+    if (receipt.error?.code === "untrusted-directory") {
+      // The question a provider asks in a terminal before it first works in
+      // a directory.
+      const trusted = confirm(
+        `${receipt.error.message}\n\n${provider.label} will load that ` +
+          "directory's own instructions, settings, hooks and MCP servers. " +
+          "They can run commands on this Mac without asking. Move only a " +
+          "session whose directory you trust.",
+      );
+      if (!trusted) return back();
+      receipt = await this.#command({ ...command, trustDirectory: true }, busy);
+    }
+    if (receipt.status !== "succeeded") back();
+  }
+
   #sessionView(session: SessionRecord): TemplateResult {
     const provider = this.#providerOf(session.provider);
     const modes = provider?.id === session.provider ? provider.modes : [];
@@ -1576,8 +1705,7 @@ export class HelmApp extends LitElement {
             <span class="path" title="${session.cwd}">${shortPath(
               session.cwd,
             )}</span>
-            <span title="${this.#accountTitle(session.profile)}">${session
-              .profile}${this.#accountView(session.profile)}</span>
+            ${this.#accountSelect(session)}
             ${provider?.sandbox === false
               ? nothing
               : html`<span>${

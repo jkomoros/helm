@@ -183,6 +183,27 @@ Deno.test("no credential or parent-session variable reaches the provider", () =>
   ]);
 });
 
+Deno.test("a session helm gave another id starts and resumes under that id", async () => {
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(collector().callbacks);
+  const moved = { ...context, providerSessionId: "p1" };
+  await driver.startSession("s1", { ...moved, text: "one" });
+  assertEquals(sdk.opened[0].options.sessionId, "p1");
+  // helm goes on knowing it by its own id.
+  assert(driver.isLive("s1"));
+  await driver.release("s1");
+  await driver.prompt("s1", { text: "two" }, { resume: moved });
+  assertEquals(sdk.opened[1].options.resume, "p1");
+  assertEquals(sdk.opened[1].options.sessionId, undefined);
+  await driver.stop();
+});
+
 Deno.test("prompts reach one long-lived query, and events come back in order", async () => {
   const sdk = fakeSdk();
   const seen = collector();

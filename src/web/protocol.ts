@@ -241,6 +241,16 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         archived: raw.archived,
       };
+    case "move":
+      return {
+        ...base,
+        kind: "move",
+        sessionId: sessionId(),
+        provider: provider(raw.provider),
+        profile: text(raw.profile, "profile"),
+        model: optionalText(raw.model, "model", 200),
+        trustDirectory: raw.trustDirectory === true,
+      };
     case "answer-held-act": {
       if (raw.decision !== "allow" && raw.decision !== "deny") {
         throw new Error("decision must be allow or deny");

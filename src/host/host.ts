@@ -6,11 +6,23 @@
  * alive while the web server restarts.
  */
 
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { expandHome } from "../config.ts";
 import { saveAttachments } from "./attachments.ts";
 import { actDigest } from "./digest.ts";
+import {
+  FILE_LIMITS,
+  handoffPrompt,
+  placeName,
+  renderRecord,
+} from "./handoff.ts";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -28,28 +40,32 @@ import {
   type SessionActivity,
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
-import type {
-  AnswerHeldActCommand,
-  Command,
-  EventPage,
-  EventRecord,
-  FeedbackCommand,
-  HeldAct,
-  HostApi,
-  HostDescription,
-  HostNotification,
-  ModeDescription,
-  ModelDescription,
-  ProfileAccount,
-  ProfileLimit,
-  ProviderDescription,
-  ProviderId,
-  Receipt,
-  SessionRecord,
-  SessionRole,
-  SessionStatus,
-  StartCommand,
-  StoredSession,
+import {
+  type AnswerHeldActCommand,
+  type Command,
+  type EventPage,
+  type EventRecord,
+  type FeedbackCommand,
+  type HeldAct,
+  type HostApi,
+  type HostDescription,
+  type HostNotification,
+  type ModeDescription,
+  type ModelDescription,
+  type MoveCommand,
+  MOVED_KIND,
+  type MovedEvent,
+  type ProfileAccount,
+  type ProfileLimit,
+  type ProviderDescription,
+  type ProviderId,
+  type Receipt,
+  type SessionPlace,
+  type SessionRecord,
+  type SessionRole,
+  type SessionStatus,
+  type StartCommand,
+  type StoredSession,
 } from "./types.ts";
 
 export interface HostConfig {
@@ -156,6 +172,8 @@ const ORCHESTRATOR_TITLE = "helm orchestrator";
 const RESUME_LOOKBACK = 200;
 /** Resumes in a row with no word from the agent before helm leaves it be. */
 const MAX_FRUITLESS_RESUMES = 2;
+/** More events than a session's log holds. */
+const WHOLE_LOG = 1_000_000_000;
 const ACTIVITY_KIND_SET = new Set(ACTIVITY_KINDS);
 const ACTIVITY_TOOL_SET = new Set(ACTIVITY_TOOLS);
 
@@ -506,17 +524,10 @@ export class AgentHost implements HostApi {
       helmEvent("helm.resumed", "system", "helm restarted; continuing", {}),
     );
     this.#setStatus(sessionId, "working");
-    const context = this.#context(session);
-    const driver = this.#driverFor(session.provider);
-    const result = started
-      ? await driver.prompt(sessionId, {
-        text: resumeText(as, unanswered, cutOff),
-      }, { resume: context })
-      : await driver.startSession(sessionId, {
-        ...context,
-        text: unanswered.join("\n\n"),
-      });
-    this.#keepProviderSessionId(sessionId, result);
+    const result = await this.#deliver(
+      session,
+      started ? resumeText(as, unanswered, cutOff) : unanswered.join("\n\n"),
+    );
     if (result.status !== "succeeded") {
       this.#fail(sessionId, result.error?.message ?? "Could not resume.");
     }
@@ -765,6 +776,8 @@ export class AgentHost implements HostApi {
         this.#updateSession(sessionId, { archived: command.archived }, false);
         return Promise.resolve({});
       }
+      case "move":
+        return this.#move(command, sessionId);
       case "answer-held-act":
         return this.#answerHeldAct(command);
     }
@@ -1066,23 +1079,236 @@ export class AgentHost implements HostApi {
       this.#updateSession(sessionId, { archived: false }, false);
     }
     if (session.status !== "waiting") this.#setStatus(sessionId, "working");
-    const context = this.#context(session);
-    const driver = this.#driverFor(session.provider);
-    const live = driver.isLive(sessionId);
-    const known = live ||
-      this.#store.sessionResumeState(sessionId)?.providerStarted;
-    // A session the provider never reported has nothing to resume: its first
-    // start failed, so this prompt starts it.
-    const result = known
-      ? await driver.prompt(sessionId, { text }, { resume: context })
-      : await driver.startSession(sessionId, { ...context, text });
-    this.#keepProviderSessionId(sessionId, result);
+    const live = this.#driverFor(session.provider).isLive(sessionId);
+    const result = await this.#deliver(session, text);
     if (result.status !== "succeeded") {
       this.#fail(sessionId, result.error?.message ?? "Could not deliver.");
     }
     this.#requireSucceeded(result);
     if (!live) this.#refreshModels(session.provider, session.profile);
     return {};
+  }
+
+  /**
+   * Gets a message to a session's agent: into its live operation, or by
+   * resuming it, or, where its provider has nothing of it to resume, by
+   * starting it. That last is a session whose first start failed, or one
+   * that was moved and has not run in its new place yet; the agent of a
+   * moved session is told what came before.
+   */
+  async #deliver(
+    session: StoredSession,
+    text: string,
+  ): Promise<CommandExecutionResult> {
+    const driver = this.#driverFor(session.provider);
+    const context = this.#context(session);
+    const known = driver.isLive(session.id) ||
+      this.#store.sessionResumeState(session.id)?.providerStarted;
+    const result = known
+      ? await driver.prompt(session.id, { text }, { resume: context })
+      : await driver.startSession(session.id, {
+        ...context,
+        text: this.#withHandoff(session, text),
+      });
+    this.#keepProviderSessionId(session.id, result);
+    return result;
+  }
+
+  /**
+   * The first prompt of a session's agent, which for a session that was
+   * moved here begins with helm's record of it. The record is made again
+   * from the log each time, so a start that failed loses nothing.
+   */
+  #withHandoff(session: StoredSession, text: string): string {
+    const moved = this.#store.lastEventOfKind(session.id, MOVED_KIND);
+    if (!moved) return text;
+    const { from, to, interrupted } = moved.native as MovedEvent;
+    const events = this.#store.eventsBefore(
+      session.id,
+      moved.seq,
+      WHOLE_LOG,
+    ).events;
+    return handoffPrompt({
+      from,
+      to,
+      record: renderRecord(events),
+      recordPath: this.#writeRecord(session.id, moved.seq, events),
+      interrupted,
+      text,
+    });
+  }
+
+  /**
+   * Keeps the whole record of a moved session where its agent can read it,
+   * since the prompt holds a shortened one. Null when it cannot be kept.
+   */
+  #writeRecord(
+    sessionId: string,
+    seq: number,
+    events: EventRecord[],
+  ): string | null {
+    const { dataDir } = this.#config;
+    if (!dataDir) return null;
+    try {
+      const dir = join(dataDir, "handoffs", sessionId);
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const path = join(dir, `${seq}.md`);
+      writeFileSync(path, `${renderRecord(events, FILE_LIMITS).text}\n`, {
+        mode: 0o600,
+      });
+      return path;
+    } catch (error) {
+      console.error("helm: keeping a session's record failed", error);
+      return null;
+    }
+  }
+
+  /**
+   * The mode a session moved to another provider starts in there: the
+   * nearest of that provider's modes that asks at least as often. A mode
+   * that asks for nothing is never arrived at by moving.
+   */
+  #modeAcross(from: StoredSession, to: ProviderId): string {
+    const offered = this.#driverFor(to).source.capabilities.modes;
+    const wanted = to === "codex"
+      ? (from.mode === "plan" || from.mode === "default" ? "read-only" : "auto")
+      : from.mode === "read-only"
+      ? "default"
+      : this.#config.defaultMode === "bypassPermissions"
+      ? "auto"
+      : this.#config.defaultMode;
+    return offered.includes(wanted) ? wanted : offered[0];
+  }
+
+  #place(session: StoredSession): SessionPlace {
+    return {
+      provider: session.provider,
+      profile: session.profile,
+      account: this.#accounts.get(session.profile) ?? null,
+      mode: session.mode,
+      model: session.model,
+      providerSessionId:
+        this.#store.sessionResumeState(session.id)?.providerSessionId ?? null,
+    };
+  }
+
+  /**
+   * Moves a session to another profile of its provider, or to another
+   * provider. It stays one session with one log. What ran in the old place
+   * is ended; the agent in the new place starts fresh, from helm's record of
+   * the session (`handoff.ts`), when the next message is sent. Nothing is
+   * asked of the account being left, and nothing is spent on the new one
+   * until then, unless a turn was running: that is carried on at once.
+   */
+  async #move(
+    command: MoveCommand,
+    sessionId: string,
+  ): Promise<Record<string, unknown>> {
+    const session = this.#requireSession(sessionId);
+    const provider = command.provider ?? session.provider;
+    const driver = this.#driverFor(provider);
+    const { profile } = command;
+    if (!this.#profiles(provider).includes(profile)) {
+      throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
+    }
+    const across = provider !== session.provider;
+    if (!across && profile === session.profile) {
+      throw new CommandError(
+        "already-there",
+        `This session already runs on ${profile}.`,
+      );
+    }
+    if (across && session.role === "orchestrator") {
+      throw new CommandError(
+        "orchestrator-provider",
+        "The orchestrator always runs on Claude.",
+      );
+    }
+    // As for a start: a provider loads a directory's own settings and hooks
+    // without asking, so its first time in one needs a yes.
+    if (
+      across && !command.trustDirectory &&
+      !this.#store.repoKnown(session.repoRoot, provider)
+    ) {
+      throw new CommandError(
+        "untrusted-directory",
+        `No ${
+          PROVIDER_LABELS[provider]
+        } session has run in ${session.repoRoot} before.`,
+      );
+    }
+    const mode = across ? this.#modeAcross(session, provider) : session.mode;
+    this.#requireMode(provider, mode);
+    let model: string | null;
+    if (command.model) {
+      model = (await this.#requireModel(provider, profile, command.model)).id;
+    } else if (across) {
+      model = null;
+    } else {
+      // The session's own model, unless the new login is known not to offer
+      // it: then the provider chooses, and reports what it chose.
+      const offered = this.#models.get(profile);
+      model = !offered || offered.some((each) =>
+          each.id === session.model || each.resolved === session.model
+        )
+        ? session.model
+        : null;
+    }
+
+    const interrupted = session.status === "working" ||
+      session.status === "waiting";
+    // Ends the turn, open permission requests and background work with it.
+    await this.#drivers.get(session.provider)?.release(sessionId);
+
+    const from = this.#place(session);
+    // The provider being left may no longer be offered here at all.
+    const hadSwitch = this.#drivers.get(session.provider)?.source.capabilities
+      .sandbox === true;
+    const moved = this.#store.updateSession(sessionId, {
+      provider,
+      profile,
+      mode,
+      model,
+      // A provider without helm's sandbox switch confines by its mode.
+      sandbox: driver.source.capabilities.sandbox &&
+        (hadSwitch ? session.sandbox : this.#config.defaultSandbox),
+      providerStarted: false,
+      // The agent here is a new session to its provider. helm's own id may
+      // be taken there already, by this session's earlier time on it.
+      providerSessionId: driver.source.capabilities.callerSessionId
+        ? this.#newId()
+        : null,
+    })!;
+    const to = this.#place(moved);
+    const event: MovedEvent = {
+      from,
+      to,
+      issuedBy: command.issuedBy,
+      interrupted,
+      carry: "record",
+    };
+    this.#append(
+      sessionId,
+      helmEvent(
+        MOVED_KIND,
+        "system",
+        `Moved from ${placeName(from)} to ${placeName(to)}`,
+        { ...event },
+      ),
+    );
+    this.#notify({ type: "session", session: this.#report(moved) });
+    this.#refreshModels(provider, profile);
+    if (!interrupted) {
+      this.#setStatus(sessionId, "idle");
+      return { continued: false };
+    }
+    this.#setStatus(sessionId, "working");
+    const result = await this.#deliver(moved, "");
+    if (result.status !== "succeeded") {
+      this.#fail(sessionId, result.error?.message ?? "Could not continue.");
+    }
+    this.#requireSucceeded(result);
+    return { continued: true };
   }
 
   async #interrupt(

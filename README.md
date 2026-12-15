@@ -164,6 +164,10 @@ Two halves with a narrow boundary between them, in one process for now.
   words from Haiku (one tool-less query on the Claude login, a little quota;
   `nameSessions: false` turns it off), unless the human has renamed it first.
 
+- `handoff.ts`: what a session's agent is given to go on after the session is
+  moved to another account. See
+  [Moving a session](#moving-a-session-to-another-account).
+
 **The web half** (`src/web/`, `src/client/`) talks to the host through `HostApi`
 (`src/host/types.ts`) only: describe, list, execute a command, read events,
 subscribe. That interface is the seam along which the host can move to its own
@@ -282,6 +286,52 @@ CLI does there; the session's profile as `CODEX_HOME` (left unset for
 reports its usage windows (weekly, on a Pro plan) after each turn, and the
 sidebar shows them under the profile beside Claude's.
 
+### Moving a session to another account
+
+The account in a session's header is a choice: pick another profile, of the same
+provider or the other, and the session moves there (the `move` command). It
+stays one helm session with one log, so the transcript, the title and the place
+in the sidebar do not change; a line in the transcript records the move.
+
+What changes is the agent. Each login keeps its own record of a conversation,
+and neither provider has an interface that hands one to another login, so the
+agent in the new place is a new session to its provider. helm starts it from its
+own record of the session, rendered from the event log (`src/host/handoff.ts`):
+everything the user and the agent said, and each act the agent took with the
+start of its result, up to about 40,000 tokens. A longer record keeps the first
+request and the newest work. The whole of it is written to `handoffs/` in the
+data directory and the agent is told where, so it can read what the prompt left
+out. The earlier agent's thinking is not carried.
+
+- **It asks nothing of the account being left.** No summary is requested from
+  the old agent, so a session can be moved off an account that has run out.
+- **It spends nothing until the session is spoken to.** The record goes with the
+  next message. A session moved in mid-turn is the exception: the turn is cut
+  off, with any background work and open permission request, and the new agent
+  is told to carry on at once.
+- **The same move crosses providers.** The mode becomes the nearest one the
+  other provider has that asks at least as often (Claude's Ask and Plan become
+  Codex's Read only), never one that asks for nothing; the model is the
+  provider's choice until one is picked. A provider's first time in the
+  session's repository needs the same confirmation as a new session there. The
+  orchestrator may change account but not provider.
+- **Moving back is another move.** The agent there starts from the record again;
+  it does not pick up the transcript its provider kept from before.
+
+Where this should grow:
+
+- A carry with more in it than the record. `MovedEvent.carry` names what the new
+  agent was given, and `record` is its one value. If a provider gains a way to
+  resume a transcript under another login, that is a second value for moves
+  within that provider. The Agent SDK's `sessionStore` is not that way: its
+  resume copies the profile's credentials file into a temporary configuration
+  directory (0.3.347).
+- Returning to an account the session has run on. Each move records the
+  provider's session id on both sides, so a return could resume that session and
+  tell it only what happened since.
+- Choosing the account. The picker shows each profile's fullest usage window;
+  helm does not yet suggest, or make, a move when a limit is reached.
+
 ## Permissions debt
 
 What v0 enforces in its own code, and what it leaves to the provider.
@@ -301,7 +351,8 @@ What v0 enforces in its own code, and what it leaves to the provider.
   access" (no sandbox, approval policy `never`) are both refused unless
   `allowBypassPermissions` is set in the config file. Nothing in the UI sets it.
 - Which profiles a session may use: only those listed (or discovered) in the
-  config, and only the session's own provider's.
+  config, and only the session's own provider's. A move obeys the same list, and
+  asks before a provider first works in the session's repository.
 - Held acts: every permission request the provider makes is stored before it is
   shown, and stays pending until a human answers or the provider withdraws it.
   An answer names the digest of the act the page displayed; a mismatch releases

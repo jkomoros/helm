@@ -454,6 +454,7 @@ export class CodexDriver implements AgentDriver {
         // The mode carries the sandbox; there is no separate switch.
         sandbox: false,
         midTurnInput: true,
+        callerSessionId: false,
       },
     };
   }

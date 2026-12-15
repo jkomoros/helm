@@ -140,6 +140,8 @@ class InputQueue<T> implements AsyncIterable<T> {
 }
 
 interface LiveSession {
+  /** The id Claude Code knows the session by. */
+  sdkSessionId: string;
   configDir: string | undefined;
   input: InputQueue<unknown>;
   query: SdkQuery;
@@ -221,6 +223,7 @@ export class ClaudeDriver implements AgentDriver {
           : [...CLAUDE_MODES],
         sandbox: true,
         midTurnInput: true,
+        callerSessionId: true,
       },
     };
   }
@@ -270,7 +273,7 @@ export class ClaudeDriver implements AgentDriver {
   ): Promise<CommandExecutionResult> {
     const live = this.#live.get(nativeSessionId);
     if (live && !live.closing) {
-      live.input.push(userMessage(nativeSessionId, input.text));
+      live.input.push(userMessage(live.sdkSessionId, input.text));
       return Promise.resolve({ status: "succeeded" });
     }
     const resumed = live
@@ -445,16 +448,26 @@ export class ClaudeDriver implements AgentDriver {
     }
     const input = new InputQueue<unknown>();
     const stderr: string[] = [];
+    // helm's id, unless the session has run under it somewhere before.
+    const sdkSessionId = context.providerSessionId ?? id;
     let query: SdkQuery;
     try {
       query = this.#query({
         prompt: input,
-        options: this.#sdkOptions(id, context, resume, callbacks, stderr),
+        options: this.#sdkOptions(
+          id,
+          sdkSessionId,
+          context,
+          resume,
+          callbacks,
+          stderr,
+        ),
       });
     } catch (error) {
       return failed("spawn-failed", error);
     }
     const live: LiveSession = {
+      sdkSessionId,
       configDir: context.configDir,
       input,
       query,
@@ -464,7 +477,7 @@ export class ClaudeDriver implements AgentDriver {
     };
     this.#live.set(id, live);
     live.pump = this.#pump(id, live, callbacks);
-    input.push(userMessage(id, firstPrompt));
+    input.push(userMessage(sdkSessionId, firstPrompt));
     return { status: "succeeded", result: { resumed: resume } };
   }
 
@@ -474,6 +487,7 @@ export class ClaudeDriver implements AgentDriver {
    */
   #sdkOptions(
     id: string,
+    sdkSessionId: string,
     context: SessionContext,
     resume: boolean,
     callbacks: DriverCallbacks,
@@ -512,8 +526,8 @@ export class ClaudeDriver implements AgentDriver {
             : {}),
         }
         : { enabled: false },
-      ...(resume ? { resume: id } : {
-        sessionId: id,
+      ...(resume ? { resume: sdkSessionId } : {
+        sessionId: sdkSessionId,
         ...(context.title ? { title: context.title } : {}),
       }),
       stderr: (data: string) => {

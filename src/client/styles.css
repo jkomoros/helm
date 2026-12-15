@@ -512,6 +512,11 @@ pre code {
   font-size: 12.5px;
 }
 
+.session-facts .account-select {
+  max-width: 300px;
+  text-overflow: ellipsis;
+}
+
 .path {
   max-width: 260px;
   overflow: hidden;

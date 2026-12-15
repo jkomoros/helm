@@ -45,7 +45,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   provider_started INTEGER NOT NULL DEFAULT 0,
   sandbox_write_paths TEXT NOT NULL DEFAULT '[]',
   model TEXT,
-  role TEXT
+  role TEXT,
+  -- The provider's own id for the session, when it chooses one (a Codex
+  -- thread id). Null for Claude, which takes helm's id as its own.
+  provider_session_id TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -244,6 +247,12 @@ export class Store {
     if (!columns.has("role")) {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN role TEXT");
     }
+    // Every session before it was Claude's, which has no id of its own.
+    if (!columns.has("provider_session_id")) {
+      this.#db.exec(
+        "ALTER TABLE sessions ADD COLUMN provider_session_id TEXT",
+      );
+    }
   }
 
   close(): void {
@@ -346,14 +355,22 @@ export class Store {
   /** What the driver needs to resume a session that `SessionRecord` omits. */
   sessionResumeState(
     id: string,
-  ): { providerStarted: boolean; sandboxWritePaths: string[] } | undefined {
+  ):
+    | {
+      providerStarted: boolean;
+      sandboxWritePaths: string[];
+      providerSessionId: string | null;
+    }
+    | undefined {
     const row = this.#get(
-      "SELECT provider_started, sandbox_write_paths FROM sessions WHERE id = ?",
+      `SELECT provider_started, sandbox_write_paths, provider_session_id
+       FROM sessions WHERE id = ?`,
       id,
     );
     return row && {
       providerStarted: row.provider_started === 1,
       sandboxWritePaths: JSON.parse(row.sandbox_write_paths as string),
+      providerSessionId: row.provider_session_id as string | null,
     };
   }
 
@@ -363,7 +380,7 @@ export class Store {
       Pick<
         SessionRecord,
         "title" | "mode" | "model" | "status" | "statusDetail" | "archived"
-      > & { providerStarted: boolean }
+      > & { providerStarted: boolean; providerSessionId: string }
     >,
     { touch = true } = {},
   ): SessionRecord | undefined {
@@ -381,6 +398,9 @@ export class Store {
     if (changes.providerStarted !== undefined) {
       columns.push(["provider_started", changes.providerStarted ? 1 : 0]);
     }
+    if (changes.providerSessionId !== undefined) {
+      columns.push(["provider_session_id", changes.providerSessionId]);
+    }
     if (touch) columns.push(["updated_at", this.#timestamp()]);
     if (columns.length > 0) {
       this.#run(
@@ -394,11 +414,16 @@ export class Store {
     return this.session(id);
   }
 
-  /** Whether any session has run in this repository. */
-  repoKnown(repoRoot: string): boolean {
+  /**
+   * Whether a session of this provider has run in this repository. Each
+   * provider loads its own things from a directory, so trusting one with it
+   * says nothing about the other.
+   */
+  repoKnown(repoRoot: string, provider: SessionRecord["provider"]): boolean {
     return this.#get(
-      "SELECT 1 FROM sessions WHERE repo_root = ? LIMIT 1",
+      "SELECT 1 FROM sessions WHERE repo_root = ? AND provider = ? LIMIT 1",
       repoRoot,
+      provider,
     ) !== undefined;
   }
 

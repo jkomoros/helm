@@ -33,7 +33,7 @@ export interface DriverCapabilities {
 
 export interface SourceDescriptor {
   id: string;
-  driver: "claude-agent-sdk" | "fake";
+  driver: "claude-agent-sdk" | "codex-app-server" | "fake";
   version?: string;
   capabilities: DriverCapabilities;
 }
@@ -41,6 +41,11 @@ export interface SourceDescriptor {
 /** Where and how a session runs; the same for its start and every resume. */
 export interface SessionContext {
   cwd: string;
+  /**
+   * The provider's own id for the session, when it chooses one (a Codex
+   * thread id) and has reported it. A resume goes by it.
+   */
+  providerSessionId?: string;
   /** The provider's configuration directory, for a non-default profile. */
   configDir?: string;
   mode: string;
@@ -70,6 +75,11 @@ export interface PromptOptions {
 
 export interface CommandExecutionResult {
   status: "succeeded" | "failed" | "unsupported";
+  /**
+   * The id the provider gave the session, from a provider that chooses its
+   * own. The host keeps it, to resume by.
+   */
+  providerSessionId?: string;
   result?: Record<string, unknown>;
   error?: { code: string; message: string; retryable: boolean };
 }
@@ -77,6 +87,7 @@ export interface CommandExecutionResult {
 export interface PermissionRequest {
   /** Stable for the life of the request: the provider's tool-use id. */
   id: string;
+  /** The id the host knows the session by. */
   nativeSessionId: string;
   /** What wants to run: the tool name. */
   tool: string;
@@ -94,6 +105,11 @@ export interface PermissionDecision {
   outcome: "allow" | "deny";
   /** Shown to the agent on a denial. */
   message?: string;
+  /**
+   * What the human wrote with a denial, for a provider whose answer cannot
+   * carry a message (Codex): the driver passes it on some other way.
+   */
+  note?: string;
   /**
    * Provider-shaped fields merged into the response. For Claude an allow
    * carries `updatedInput`, the input that runs.
@@ -126,9 +142,12 @@ export interface AgentDriver {
   start(callbacks: DriverCallbacks, signal?: AbortSignal): Promise<void>;
   stop(): Promise<void>;
   /**
-   * Starts a session whose provider identity is `nativeSessionId`, chosen by
-   * the caller, and delivers `input.text` as its first prompt. Resolves once
-   * the provider operation exists; the turn's outcome arrives as events.
+   * Starts a session the host knows as `nativeSessionId`, and delivers
+   * `input.text` as its first prompt. A provider that takes its session id
+   * from the caller (Claude) uses this one; one that chooses its own (Codex)
+   * returns that as `providerSessionId`. Either way the driver keeps
+   * addressing the session by `nativeSessionId`. Resolves once the provider
+   * operation exists; the turn's outcome arrives as events.
    */
   startSession(
     nativeSessionId: string,

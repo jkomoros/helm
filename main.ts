@@ -30,10 +30,12 @@ Deno.mkdirSync(config.dataDir, { recursive: true });
 const store = new Store(join(config.dataDir, "helm.db"));
 const host = new AgentHost({
   store,
-  driver: new ClaudeDriver({
-    executable: config.claudeExecutable,
-    allowBypassPermissions: config.allowBypassPermissions,
-  }),
+  drivers: [
+    new ClaudeDriver({
+      executable: config.claudeExecutable,
+      allowBypassPermissions: config.allowBypassPermissions,
+    }),
+  ],
   config: {
     ...config,
     helmDir: projectDir,

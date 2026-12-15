@@ -11,6 +11,8 @@ import type {
   HostDescription,
   ModelDescription,
   ProfileLimit,
+  ProviderDescription,
+  ProviderId,
   Receipt,
   SessionRecord,
 } from "../host/types.ts";
@@ -112,6 +114,8 @@ export class HelmApp extends LitElement {
   #loadingOlder = false;
   #subagent: { id: string; title: string } | null = null;
   #showNew = false;
+  /** The provider chosen in the new-session form, whose choices it offers. */
+  #newProvider: ProviderId | null = null;
   /** The profile chosen in the new-session form, whose models it offers. */
   #newProfile: string | null = null;
   #showArchived = false;
@@ -147,7 +151,11 @@ export class HelmApp extends LitElement {
       this.#showArchived = this.#restoring.showArchived;
       this.#showFeedback = this.#restoring.showFeedback;
     }
-    const profile = this.#drafts.get("new:profile");
+    const provider = this.#drafts.get("new:provider");
+    if (provider === "claude" || provider === "codex") {
+      this.#newProvider = provider;
+    }
+    const profile = this.#drafts.get(`new:profile:${provider ?? "claude"}`);
     if (typeof profile === "string") this.#newProfile = profile;
     // A change of a select or a radio button may come without an input event.
     for (const type of ["input", "change"]) {
@@ -509,10 +517,12 @@ export class HelmApp extends LitElement {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
     const data = new FormData(form);
+    const provider = this.#providerOf(String(data.get("provider") ?? ""));
     const command: NewCommand = {
       kind: "start",
       cwd: String(data.get("cwd") ?? ""),
       prompt: String(data.get("prompt") ?? ""),
+      provider: provider?.id,
       profile: String(data.get("profile") ?? "") || undefined,
       mode: String(data.get("mode") ?? "") || undefined,
       model: String(data.get("model") ?? "") || undefined,
@@ -520,13 +530,14 @@ export class HelmApp extends LitElement {
     };
     let receipt = await this.#command(command, "start", "untrusted-directory");
     if (receipt.error?.code === "untrusted-directory") {
-      // The question Claude Code asks in a terminal before it first works
-      // in a directory.
+      // The question Claude Code and Codex ask in a terminal before they
+      // first work in a directory.
       const trusted = confirm(
-        `${receipt.error.message}\n\nClaude Code will load that ` +
-          "directory's own instructions, settings, hooks and MCP servers. " +
-          "They can run commands on this Mac without asking. Start only " +
-          "in a directory you trust.",
+        `${receipt.error.message}\n\n${
+          provider?.id === "codex" ? "Codex" : "Claude Code"
+        } will load that directory's own instructions, settings, hooks and ` +
+          "MCP servers. They can run commands on this Mac without asking. " +
+          "Start only in a directory you trust.",
       );
       if (!trusted) return;
       receipt = await this.#command(
@@ -537,6 +548,7 @@ export class HelmApp extends LitElement {
     // A session that failed to start still exists, with the error in it.
     if (receipt.sessionId && this.#sessions.has(receipt.sessionId)) {
       form.reset();
+      this.#newProvider = null;
       this.#newProfile = null;
       this.#drafts.clear("new:");
       this.#showNew = false;
@@ -954,7 +966,16 @@ export class HelmApp extends LitElement {
    * The model a new session starts on, named outright so what is shown is
    * what runs. Until the profile's models are known, the provider chooses.
    */
-  #newModelSelect(profile: string): TemplateResult {
+  /** A provider this helm offers, by id; the first when the id is none. */
+  #providerOf(id: string | null | undefined): ProviderDescription | undefined {
+    const providers = this.#description?.providers ?? [];
+    return providers.find((provider) => provider.id === id) ?? providers[0];
+  }
+
+  #newModelSelect(
+    provider: ProviderDescription,
+    profile: string,
+  ): TemplateResult {
     const models = this.#description?.models[profile] ?? [];
     const chosen = models.find((model) => model.default) ??
       models.find((model) => !model.secondary);
@@ -973,7 +994,9 @@ export class HelmApp extends LitElement {
       html`
         <select name="model" data-draft="new:model:${profile}">
           ${models.length === 0
-            ? html`<option value="">Claude Code's default</option>`
+            ? html`<option value="">${
+              provider.id === "codex" ? "Codex's" : "Claude Code's"
+            } default</option>`
             : nothing}
           ${models.filter((model) => !model.secondary).map(option)}
           ${secondary.length > 0
@@ -988,8 +1011,12 @@ export class HelmApp extends LitElement {
 
   #newSession(): TemplateResult {
     const description = this.#description;
-    if (!description) return html`<main class="pane"></main>`;
-    const profile = this.#newProfile ?? description.defaultProfile;
+    const provider = this.#providerOf(this.#newProvider);
+    if (!description || !provider) return html`<main class="pane"></main>`;
+    const profile = this.#newProfile &&
+        provider.profiles.includes(this.#newProfile)
+      ? this.#newProfile
+      : provider.defaultProfile;
     return html`
       <main class="pane">
         <form class="new-session" @submit="${this.#start}">
@@ -1024,56 +1051,97 @@ export class HelmApp extends LitElement {
               )}
             </datalist>
           </label>
-          <div class="row">
-            <label>
-              Profile
-              <select
-                name="profile"
-                data-draft="new:profile"
-                @change="${(event: Event) => {
-                  this.#newProfile =
-                    (event.currentTarget as HTMLSelectElement).value;
-                  this.requestUpdate();
-                }}"
-              >
-                ${description.profiles.map((each) =>
-                  html`
-                    <option
-                      value="${each}"
-                      ?selected="${each === profile}"
-                    >${each}</option>
-                  `
-                )}
-              </select>
-            </label>
-            <label>
-              Model
-              ${this.#newModelSelect(profile)}
-            </label>
-            <label>
-              Permissions
-              <select name="mode" data-draft="new:mode">
-                ${description.modes.map((mode) =>
-                  html`
-                    <option
-                      value="${mode.id}"
-                      ?selected="${mode.id === description.defaultMode}"
-                      title="${mode.description}"
-                    >${mode.label}</option>
-                  `
-                )}
-              </select>
-            </label>
-          </div>
-          <label class="check">
-            <input
-              type="checkbox"
-              name="sandbox"
-              data-draft="new:sandbox"
-              ?checked="${description.defaultSandbox}"
-            >
-            Sandbox commands (Claude Code's own sandbox)
-          </label>
+          ${description.providers.length > 1
+            ? html`
+              <label>
+                Agent
+                <select
+                  name="provider"
+                  data-draft="new:provider"
+                  @change="${(event: Event) => {
+                    const id = (event.currentTarget as HTMLSelectElement).value;
+                    this.#newProvider = this.#providerOf(id)?.id ?? null;
+                    const saved = this.#drafts.get(`new:profile:${id}`);
+                    this.#newProfile = typeof saved === "string" ? saved : null;
+                    this.requestUpdate();
+                  }}"
+                >
+                  ${description.providers.map((each) =>
+                    html`
+                      <option
+                        value="${each.id}"
+                        ?selected="${each.id === provider.id}"
+                      >${each.label}</option>
+                    `
+                  )}
+                </select>
+              </label>
+            `
+            : html`<input type="hidden" name="provider" value="${provider.id}">`}
+          ${keyed(
+            provider.id,
+            html`
+              <div class="row">
+                <label>
+                  Profile
+                  <select
+                    name="profile"
+                    data-draft="new:profile:${provider.id}"
+                    @change="${(event: Event) => {
+                      this.#newProfile =
+                        (event.currentTarget as HTMLSelectElement).value;
+                      this.requestUpdate();
+                    }}"
+                  >
+                    ${provider.profiles.map((each) =>
+                      html`
+                        <option
+                          value="${each}"
+                          ?selected="${each === profile}"
+                        >${each}</option>
+                      `
+                    )}
+                  </select>
+                </label>
+                <label>
+                  Model
+                  ${this.#newModelSelect(provider, profile)}
+                </label>
+                <label>
+                  Permissions
+                  <select name="mode" data-draft="new:mode:${provider.id}">
+                    ${provider.modes.map((mode) =>
+                      html`
+                        <option
+                          value="${mode.id}"
+                          ?selected="${mode.id === provider.defaultMode}"
+                          title="${mode.description}"
+                        >${mode.label}</option>
+                      `
+                    )}
+                  </select>
+                </label>
+              </div>
+              ${provider.sandbox
+                ? html`
+                  <label class="check">
+                    <input
+                      type="checkbox"
+                      name="sandbox"
+                      data-draft="new:sandbox"
+                      ?checked="${description.defaultSandbox}"
+                    >
+                    Sandbox commands (Claude Code's own sandbox)
+                  </label>
+                `
+                : html`
+                  <p class="hint">
+                    Codex runs commands in its own sandbox, set by the
+                    permission mode.
+                  </p>
+                `}
+            `,
+          )}
           <label>
             First prompt
             <textarea
@@ -1195,7 +1263,9 @@ export class HelmApp extends LitElement {
    */
   #heldInput(act: HeldAct): TemplateResult {
     const { command, ...rest } = act.input;
-    const shell = act.toolName === "Bash" && typeof command === "string";
+    // Claude's Bash and Codex's Shell both ask to run a command line.
+    const shell = (act.toolName === "Bash" || act.toolName === "Shell") &&
+      typeof command === "string";
     const lines = shell ? command.split("\n").length : 0;
     return html`
       ${shell
@@ -1273,7 +1343,11 @@ export class HelmApp extends LitElement {
   }
 
   #sessionView(session: SessionRecord): TemplateResult {
-    const description = this.#description;
+    const provider = this.#providerOf(session.provider);
+    const modes = provider?.id === session.provider ? provider.modes : [];
+    const label = provider?.id === session.provider
+      ? provider.label
+      : session.provider;
     const held = this.#held.get(session.id) ?? [];
     const active = session.status === "working" || session.status === "waiting";
     const command = (command: NewCommand) => () => this.#command(command);
@@ -1330,7 +1404,11 @@ export class HelmApp extends LitElement {
               session.cwd,
             )}</span>
             <span title="Profile">${session.profile}</span>
-            <span>${session.sandbox ? "sandboxed" : "no sandbox"}</span>
+            ${provider?.sandbox === false
+              ? nothing
+              : html`<span>${
+                session.sandbox ? "sandboxed" : "no sandbox"
+              }</span>`}
             ${this.#modelSelect(session)}
             <select
               title="Permission mode"
@@ -1341,7 +1419,7 @@ export class HelmApp extends LitElement {
                   mode: (event.currentTarget as HTMLSelectElement).value,
                 })}"
             >
-              ${(description?.modes ?? []).map((mode) =>
+              ${modes.map((mode) =>
                 html`
                   <option
                     value="${mode.id}"
@@ -1350,7 +1428,7 @@ export class HelmApp extends LitElement {
                   >${mode.label}</option>
                 `
               )}
-              ${description?.modes.some((mode) => mode.id === session.mode)
+              ${modes.some((mode) => mode.id === session.mode)
                 ? nothing
                 : html`<option selected disabled>${session.mode}</option>`}
             </select>
@@ -1389,8 +1467,8 @@ export class HelmApp extends LitElement {
             rows="1"
             data-draft="message:${session.id}"
             placeholder="${active
-              ? "Message Claude while it works…"
-              : "Message Claude…"}"
+              ? `Message ${label} while it works…`
+              : `Message ${label}…`}"
             @input="${(event: Event) =>
               this.#autosize(event.currentTarget as HTMLTextAreaElement)}"
             @keydown="${this.#composerKey}"

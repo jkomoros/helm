@@ -4,16 +4,18 @@
  * pushes everything else. Nothing polls.
  */
 
-import type {
-  AttachedFile,
-  Command,
-  EventRecord,
-  HeldAct,
-  HostDescription,
-  ModelDescription,
-  ProfileLimit,
-  Receipt,
-  SessionRecord,
+import {
+  type AttachedFile,
+  type Command,
+  type EventRecord,
+  type HeldAct,
+  type HostDescription,
+  type ModelDescription,
+  type ProfileLimit,
+  PROVIDER_IDS,
+  type ProviderId,
+  type Receipt,
+  type SessionRecord,
 } from "../host/types.ts";
 
 /** New code in the checkout that could be running instead. */
@@ -152,6 +154,14 @@ function attachedFiles(value: unknown): AttachedFile[] | undefined {
   });
 }
 
+function provider(value: unknown): ProviderId | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!PROVIDER_IDS.includes(value as ProviderId)) {
+    throw new Error(`provider must be one of ${PROVIDER_IDS.join(", ")}`);
+  }
+  return value as ProviderId;
+}
+
 function parseCommand(raw: unknown, issuedBy: string): Command {
   if (!isRecord(raw)) throw new Error("command must be an object");
   const id = text(raw.id, "command.id", 100);
@@ -168,6 +178,7 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         kind: "start",
         cwd: text(raw.cwd, "cwd", 4096),
         prompt: text(raw.prompt, "prompt", MAX_TEXT),
+        provider: provider(raw.provider),
         profile: optionalText(raw.profile, "profile"),
         mode: optionalText(raw.mode, "mode", 50),
         model: optionalText(raw.model, "model", 200),

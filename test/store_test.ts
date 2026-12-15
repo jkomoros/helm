@@ -193,11 +193,46 @@ Deno.test("a database from before roles opens, and can be copied", async () => {
     old.close();
     const store = new Store(path);
     assertEquals(store.session("s")?.role, null);
+    // Claude sessions from before Codex have no provider id of their own.
+    assertEquals(store.sessionResumeState("s")?.providerSessionId, null);
     await store.copyTo(`${dir}/copy.db`);
     store.close();
     const copy = new Store(`${dir}/copy.db`);
     assertEquals(copy.listSessions().map((s) => s.id), ["s"]);
     copy.close();
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
+
+Deno.test("a Codex thread id is kept beside helm's id, and survives a reopen", () => {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-test-" });
+  try {
+    const path = `${dir}/helm.db`;
+    const store = new Store(path);
+    store.createSession({
+      id: "helm-id",
+      provider: "codex",
+      title: "t",
+      cwd: "/w",
+      repoRoot: "/w",
+      profile: "~/.codex",
+      mode: "auto",
+      sandbox: false,
+      sandboxWritePaths: [],
+    });
+    store.updateSession("helm-id", { providerSessionId: "thread-1" });
+    store.close();
+    const reopened = new Store(path);
+    assertEquals(reopened.session("helm-id")?.provider, "codex");
+    assertEquals(
+      reopened.sessionResumeState("helm-id")?.providerSessionId,
+      "thread-1",
+    );
+    // Trust is per provider: Codex has worked in /w, Claude has not.
+    assertEquals(reopened.repoKnown("/w", "codex"), true);
+    assertEquals(reopened.repoKnown("/w", "claude"), false);
+    reopened.close();
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }

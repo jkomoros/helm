@@ -24,3 +24,10 @@ Deno.test("a session's service is named even when its model id is not", () => {
   assertEquals(name("opus", []), "claude opus");
   assertEquals(name(null), "claude");
 });
+
+Deno.test("a Codex session is named by its service and the model it reported", () => {
+  const codex = (model: string | null) =>
+    serviceAndModel({ provider: "codex", model }, []);
+  assertEquals(codex("gpt-6-astra"), "codex gpt-6-astra");
+  assertEquals(codex(null), "codex");
+});

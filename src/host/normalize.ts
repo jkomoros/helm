@@ -124,3 +124,154 @@ export function normalizeClaudeEvent(event: unknown): NormalizedView {
       return view;
   }
 }
+
+/** Codex notifications that stream part of an item still being written. */
+const CODEX_DELTAS = new Set([
+  "item/agentMessage/delta",
+  "item/reasoning/summaryTextDelta",
+  "item/reasoning/textDelta",
+  "item/plan/delta",
+  "item/commandExecution/outputDelta",
+  "item/fileChange/outputDelta",
+]);
+
+/** Codex items that are the agent talking or thinking, not acting. */
+const CODEX_SPEECH = new Set(["agentMessage", "reasoning", "plan"]);
+
+/** Codex items that are neither speech nor an act. */
+const CODEX_QUIET = new Set([
+  "userMessage",
+  "hookPrompt",
+  "contextCompaction",
+  "enteredReviewMode",
+  "exitedReviewMode",
+]);
+
+/** What the page calls an act a Codex item stands for. */
+export function codexToolName(item: Record<string, unknown>): string {
+  switch (item.type) {
+    case "commandExecution":
+      return "Shell";
+    case "fileChange":
+      return "Edit";
+    case "mcpToolCall":
+      return `${String(item.server ?? "mcp")}.${String(item.tool ?? "tool")}`;
+    case "dynamicToolCall":
+    case "collabAgentToolCall":
+      return String(item.tool ?? item.type);
+    case "webSearch":
+      return "WebSearch";
+    case "imageView":
+      return "ViewImage";
+    default:
+      return String(item.type ?? "tool");
+  }
+}
+
+/**
+ * Normalizes one Codex app-server notification, `{ method, params }`.
+ * Kinds that mean the same as Claude's share their names, so the host's turn
+ * tracking and the log's delta clean-up work for both: `delta`, `assistant`
+ * (a finished message or reasoning), `tool_use` and `tool_result` (an act
+ * starting and finishing), `result` (the turn's end), `user`, `rate_limit`.
+ * Anything else keeps its method as its kind.
+ */
+export function normalizeCodexEvent(event: unknown): NormalizedView {
+  const view: NormalizedView = {
+    kind: "unknown",
+    role: "unknown",
+    text: null,
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+  };
+  if (!isRecord(event) || typeof event.method !== "string") return view;
+  const method = event.method;
+  const params = isRecord(event.params) ? event.params : {};
+  view.kind = method;
+  view.role = "system";
+  if (CODEX_DELTAS.has(method)) {
+    view.kind = DELTA_KIND;
+    view.role = "assistant";
+    view.toolUseId = typeof params.itemId === "string" ? params.itemId : null;
+    return view;
+  }
+  if (method === "item/started" || method === "item/completed") {
+    const item = isRecord(params.item) ? params.item : {};
+    const type = String(item.type ?? "");
+    const id = typeof item.id === "string" ? item.id : null;
+    if (type === "userMessage") {
+      if (method === "item/started") return view;
+      view.kind = "user";
+      view.role = "user";
+      const content = Array.isArray(item.content) ? item.content : [];
+      const text = content.filter(isRecord)
+        .filter((part) => part.type === "text" && typeof part.text === "string")
+        .map((part) => part.text as string).join("\n");
+      view.text = text ? preview(text) : null;
+      return view;
+    }
+    if (CODEX_QUIET.has(type)) return view;
+    if (CODEX_SPEECH.has(type)) {
+      if (method === "item/started") return view;
+      view.kind = "assistant";
+      view.role = "assistant";
+      const text = typeof item.text === "string"
+        ? item.text
+        : Array.isArray(item.summary)
+        ? item.summary.join("\n")
+        : "";
+      view.text = text ? preview(text) : null;
+      return view;
+    }
+    view.kind = method === "item/started" ? "tool_use" : "tool_result";
+    view.role = method === "item/started" ? "assistant" : "tool";
+    view.toolName = codexToolName(item);
+    view.toolUseId = id;
+    if (method === "item/started" && typeof item.command === "string") {
+      view.text = preview(item.command);
+    }
+    if (
+      method === "item/completed" && typeof item.aggregatedOutput === "string"
+    ) {
+      view.text = preview(item.aggregatedOutput);
+    }
+    return view;
+  }
+  switch (method) {
+    case "turn/completed": {
+      const turn = isRecord(params.turn) ? params.turn : {};
+      const error = isRecord(turn.error) ? turn.error : null;
+      view.kind = "result";
+      view.text = typeof error?.message === "string"
+        ? preview(error.message)
+        : typeof turn.status === "string"
+        ? turn.status
+        : null;
+      return view;
+    }
+    case "error": {
+      const error = isRecord(params.error) ? params.error : {};
+      view.kind = "error";
+      view.text = typeof error.message === "string"
+        ? preview(error.message)
+        : null;
+      return view;
+    }
+    case "account/rateLimits/updated":
+      view.kind = "rate_limit";
+      return view;
+    default:
+      return view;
+  }
+}
+
+/** Normalizes one event of the given provider. */
+export function normalizeEvent(
+  provider: "claude" | "codex",
+  event: unknown,
+): NormalizedView {
+  return provider === "codex"
+    ? normalizeCodexEvent(event)
+    : normalizeClaudeEvent(event);
+}

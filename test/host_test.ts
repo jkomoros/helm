@@ -27,7 +27,7 @@ async function rig(
   let next = 0;
   const host = new AgentHost({
     store,
-    driver,
+    drivers: [driver],
     config: {
       profiles: ["~/.claude", "~/.claude-second"],
       defaultProfile: "~/.claude",
@@ -301,6 +301,7 @@ Deno.test("a deny carries the note to the agent", async () => {
   assertEquals(await decision, {
     outcome: "deny",
     message: "The user denied this action and said: use a temp file",
+    note: "use a temp file",
   });
   assertEquals(host.pendingHeldActs(), []);
   await host.stop();

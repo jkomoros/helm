@@ -39,6 +39,8 @@ export interface DraftBlock {
   type: "text" | "thinking" | "tool";
   text: string;
   name: string;
+  /** The Codex item it is part of. */
+  item?: string;
 }
 
 /** The scope of the main thread; a sub-agent's scope is its tool-use id. */
@@ -65,6 +67,78 @@ function resultText(content: unknown): string {
   ).join("\n");
 }
 
+/**
+ * A Codex app-server notification, `{ method, params }`. Claude's events
+ * have a `type` and never a `method`, so the shape says whose an event is.
+ */
+function codexParams(native: unknown): Record<string, unknown> | null {
+  if (!isRecord(native) || typeof native.method !== "string") return null;
+  return isRecord(native.params) ? native.params : {};
+}
+
+function codexItem(native: unknown): Record<string, unknown> | null {
+  const params = codexParams(native);
+  return params && isRecord(params.item) ? params.item : null;
+}
+
+/** Fields of a Codex item that are its outcome or bookkeeping, not its ask. */
+const CODEX_ITEM_STATE = new Set([
+  "type",
+  "id",
+  "status",
+  "aggregatedOutput",
+  "exitCode",
+  "durationMs",
+  "processId",
+  "result",
+  "error",
+  "contentItems",
+  "success",
+  "agentsStates",
+]);
+
+/** What a Codex act was asked to do, as its tool call's input. */
+function codexInput(item: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(item).filter(([key, value]) =>
+      !CODEX_ITEM_STATE.has(key) && value !== null && value !== undefined
+    ),
+  );
+}
+
+/** How a finished Codex act came out. */
+function codexResult(item: Record<string, unknown>, seq: number): ToolResult {
+  const failed = item.status === "failed" || item.status === "declined" ||
+    (typeof item.exitCode === "number" && item.exitCode !== 0);
+  let text: string;
+  if (item.type === "commandExecution") {
+    text = typeof item.aggregatedOutput === "string"
+      ? item.aggregatedOutput
+      : "";
+    if (typeof item.exitCode === "number" && item.exitCode !== 0) {
+      text += `${text ? "\n" : ""}[exit code ${item.exitCode}]`;
+    }
+  } else if (item.type === "fileChange" && Array.isArray(item.changes)) {
+    text = item.changes.filter(isRecord).map((change) =>
+      `${String(change.path)}\n${String(change.diff ?? "")}`
+    ).join("\n");
+  } else if (isRecord(item.error) && typeof item.error.message === "string") {
+    text = item.error.message;
+  } else if (isRecord(item.result) && Array.isArray(item.result.content)) {
+    text = resultText(item.result.content);
+  } else {
+    text = JSON.stringify(
+      Object.fromEntries(
+        Object.entries(item).filter(([key]) => !["type", "id"].includes(key)),
+      ),
+      null,
+      2,
+    );
+  }
+  if (item.status === "declined" && !text) text = "Declined";
+  return { seq, text, isError: failed };
+}
+
 function duration(ms: unknown): string {
   if (typeof ms !== "number") return "";
   const seconds = Math.round(ms / 1000);
@@ -88,6 +162,7 @@ export function toolSummary(
   let summary: string;
   switch (name) {
     case "Bash":
+    case "Shell":
       summary = pick("command");
       break;
     case "Read":
@@ -95,7 +170,12 @@ export function toolSummary(
     case "Edit":
     case "MultiEdit":
     case "NotebookEdit":
-      summary = pick("file_path", "notebook_path");
+      // Codex's edits name each file they change.
+      summary = pick("file_path", "notebook_path") ||
+        (Array.isArray(input.changes)
+          ? input.changes.filter(isRecord).map((change) => change.path)
+            .filter((path) => typeof path === "string").join(", ")
+          : "");
       break;
     case "Grep":
     case "Glob":
@@ -168,7 +248,13 @@ export class Transcript {
         // The complete message replaces what was streaming.
         this.#drafts.delete(scope);
       }
-      if (event.kind === "tool_result") {
+      const finished = event.kind === "tool_result"
+        ? codexItem(event.native)
+        : null;
+      if (finished && typeof finished.id === "string") {
+        this.#results.set(finished.id, codexResult(finished, event.seq));
+        this.#itemsByScope.delete(scope);
+      } else if (event.kind === "tool_result") {
         for (const block of blocks(event.native)) {
           if (
             block.type === "tool_result" &&
@@ -198,6 +284,15 @@ export class Transcript {
   }
 
   #applyDelta(scope: string, native: unknown): void {
+    const codex = codexParams(native);
+    if (codex) {
+      this.#applyCodexDelta(
+        scope,
+        String((native as { method: string }).method),
+        codex,
+      );
+      return;
+    }
     if (!isRecord(native) || !isRecord(native.event)) return;
     const event = native.event;
     if (event.type === "message_start") {
@@ -230,6 +325,33 @@ export class Transcript {
     } else {
       return;
     }
+    this.#drafts.set(scope, draft);
+  }
+
+  /**
+   * A Codex item streams as deltas naming the item. A command's output is
+   * not drafted: its call shows as running until the output arrives whole.
+   */
+  #applyCodexDelta(
+    scope: string,
+    method: string,
+    params: Record<string, unknown>,
+  ): void {
+    const type = method === "item/agentMessage/delta" ||
+        method === "item/plan/delta"
+      ? "text"
+      : method.startsWith("item/reasoning/")
+      ? "thinking"
+      : null;
+    if (!type || typeof params.delta !== "string") return;
+    const item = String(params.itemId ?? "");
+    const draft = this.#drafts.get(scope) ?? [];
+    let block = draft[draft.length - 1];
+    if (!block || block.item !== item || block.type !== type) {
+      block = { type, text: "", name: "", item };
+      draft.push(block);
+    }
+    block.text += params.delta;
     this.#drafts.set(scope, draft);
   }
 
@@ -305,6 +427,22 @@ export class Transcript {
         return;
       }
       case "assistant": {
+        const item = codexItem(native);
+        if (item) {
+          const key = `${seq}`;
+          if (item.type === "reasoning") {
+            const parts = [
+              ...(Array.isArray(item.summary) ? item.summary : []),
+              ...(Array.isArray(item.content) ? item.content : []),
+            ].filter((part) => typeof part === "string" && part.trim());
+            if (parts.length > 0) {
+              push({ type: "thinking", key, seq, text: parts.join("\n\n") });
+            }
+          } else if (typeof item.text === "string" && item.text.trim()) {
+            push({ type: "text", key, seq, text: item.text });
+          }
+          return;
+        }
         blocks(native).forEach((block, index) => {
           const key = `${seq}.${index}`;
           if (block.type === "text" && typeof block.text === "string") {
@@ -336,7 +474,60 @@ export class Transcript {
         });
         return;
       }
+      case "tool_use": {
+        // Only Codex's acts have a kind of their own; Claude's are in its
+        // assistant messages.
+        const item = codexItem(native);
+        if (!item || typeof item.id !== "string") return;
+        const result = this.#results.get(item.id) ?? null;
+        const childCount = this.childCount(item.id);
+        push({
+          type: "tool",
+          key: `${seq}`,
+          seq,
+          id: item.id,
+          name: event.toolName ?? String(item.type ?? "tool"),
+          input: codexInput(item),
+          result,
+          childCount,
+        }, `${result?.seq ?? 0}:${childCount}`);
+        return;
+      }
+      case "error": {
+        const params = codexParams(native);
+        if (!params) return;
+        const error = isRecord(params.error) ? params.error : {};
+        const message = typeof error.message === "string"
+          ? error.message
+          : "Codex reported an error";
+        // A retry is Codex coping; the turn's end says if it did not.
+        if (params.willRetry === true) note(`${message} (retrying)`);
+        else note(message, "error");
+        return;
+      }
+      case "item/completed":
+        if (codexItem(native)?.type === "contextCompaction") {
+          note("Earlier conversation was compacted");
+        }
+        return;
       case "result": {
+        const codex = codexParams(native);
+        if (codex) {
+          const turn = isRecord(codex.turn) ? codex.turn : {};
+          const took = duration(turn.durationMs);
+          if (turn.status === "interrupted") {
+            note("Turn stopped");
+          } else if (turn.status === "failed") {
+            const error = isRecord(turn.error) ? turn.error : {};
+            note(
+              `Turn ended: ${String(error.message ?? "failed")}`,
+              "error",
+            );
+          } else if (scope === MAIN_SCOPE) {
+            note(took ? `Done in ${took}` : "Done");
+          }
+          return;
+        }
         if (!isRecord(native)) return;
         const took = duration(native.duration_ms);
         if (native.is_error === true || native.subtype !== "success") {

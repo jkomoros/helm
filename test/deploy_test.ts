@@ -18,7 +18,7 @@ async function rig(
   const driver = new FakeDriver();
   const host = new AgentHost({
     store,
-    driver,
+    drivers: [driver],
     config: {
       profiles: ["~/.claude"],
       defaultProfile: "~/.claude",

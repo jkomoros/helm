@@ -788,6 +788,12 @@ pre code {
   gap: 12px;
 }
 
+.new-session .hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
 .new-session button.primary {
   align-self: flex-start;
   padding: 8px 22px;

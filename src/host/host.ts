@@ -1,6 +1,7 @@
 /**
- * The agent host: owns the provider driver and the event log, and is the only
- * thing that writes either. The web server reaches it through `HostApi` and
+ * The agent host: owns the provider drivers and the event log, and is the
+ * only thing that writes either. Each session belongs to one provider, and
+ * everything about it goes to that provider's driver. The web server reaches it through `HostApi` and
  * nothing else, so it can later move into its own process and keep sessions
  * alive while the web server restarts.
  */
@@ -17,7 +18,7 @@ import type {
   PermissionRequest,
   SessionContext,
 } from "./driver.ts";
-import { normalizeClaudeEvent } from "./normalize.ts";
+import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import type { NewEvent, Store } from "./store.ts";
 import type {
@@ -33,6 +34,8 @@ import type {
   ModeDescription,
   ModelDescription,
   ProfileLimit,
+  ProviderDescription,
+  ProviderId,
   Receipt,
   SessionRecord,
   SessionRole,
@@ -41,9 +44,13 @@ import type {
 } from "./types.ts";
 
 export interface HostConfig {
+  /** Claude's profiles, default profile and default mode. */
   profiles: string[];
   defaultProfile: string;
   defaultMode: string;
+  /** Codex's profiles. Left out, `~/.codex` alone. */
+  codexProfiles?: string[];
+  defaultCodexProfile?: string;
   defaultSandbox: boolean;
   idleReleaseMinutes: number;
   /** Where files sent with feedback are kept. Without it they are refused. */
@@ -67,11 +74,42 @@ export interface RepoInfo {
 
 export interface HostOptions {
   store: Store;
-  driver: AgentDriver;
+  /** One per provider offered, in the order the page lists them. */
+  drivers: AgentDriver[];
   config: HostConfig;
   newId?: () => string;
   resolveRepo?: (cwd: string) => RepoInfo;
 }
+
+const PROVIDER_LABELS: Record<ProviderId, string> = {
+  claude: "Claude",
+  codex: "Codex",
+};
+
+/** The provider's own default directory, which it finds without being told. */
+const DEFAULT_CONFIG_DIRS: Record<ProviderId, string> = {
+  claude: "~/.claude",
+  codex: "~/.codex",
+};
+
+/** Codex's own presets, under the names its CLI gives them. */
+const CODEX_MODE_DESCRIPTIONS: Record<string, Omit<ModeDescription, "id">> = {
+  "read-only": {
+    label: "Read only",
+    description:
+      "Reads files; asks before any edit, and before a command leaves the read-only sandbox.",
+  },
+  auto: {
+    label: "Auto",
+    description:
+      "Edits and runs commands inside the workspace sandbox; asks before going outside it.",
+  },
+  "full-access": {
+    label: "Full access",
+    description:
+      "No sandbox, and asks for nothing. Enabled by this machine's helm config.",
+  },
+};
 
 const MODE_DESCRIPTIONS: Record<string, Omit<ModeDescription, "id">> = {
   auto: {
@@ -240,7 +278,7 @@ function questionAnswers(
 
 export class AgentHost implements HostApi {
   #store: Store;
-  #driver: AgentDriver;
+  #drivers = new Map<ProviderId, AgentDriver>();
   #config: HostConfig;
   #newId: () => string;
   #resolveRepo: (cwd: string) => RepoInfo;
@@ -254,14 +292,21 @@ export class AgentHost implements HostApi {
   #idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Sessions whose provider reports turn state itself. */
   #reportsState = new Set<string>();
-  #providerVersion: string | null = null;
+  #providerVersions = new Map<ProviderId, string>();
+  /**
+   * The Codex collaboration call that started each sub-agent thread, so the
+   * sub-agent's events can be shown under it.
+   */
+  #codexThreadParents = new Map<string, string>();
   /** What each profile's provider last said it offers. */
   #models = new Map<string, ModelDescription[]>();
   #stopped = false;
 
   constructor(options: HostOptions) {
     this.#store = options.store;
-    this.#driver = options.driver;
+    for (const driver of options.drivers) {
+      this.#drivers.set(driver.source.id as ProviderId, driver);
+    }
     this.#config = options.config;
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#resolveRepo = options.resolveRepo ?? resolveRepoWithGit;
@@ -287,12 +332,14 @@ export class AgentHost implements HostApi {
         }, { touch: false });
       }
     }
-    await this.#driver.start({
-      onEvent: (id, event) => this.#onProviderEvent(id, event),
-      onPermissionRequest: (request, signal) =>
-        this.#onPermissionRequest(request, signal),
-      onSessionClosed: (id, error) => this.#onSessionClosed(id, error),
-    });
+    for (const driver of this.#drivers.values()) {
+      await driver.start({
+        onEvent: (id, event) => this.#onProviderEvent(id, event),
+        onPermissionRequest: (request, signal) =>
+          this.#onPermissionRequest(request, signal),
+        onSessionClosed: (id, error) => this.#onSessionClosed(id, error),
+      });
+    }
     if (!this.#config.resumeInterrupted) return;
     for (const id of interrupted) {
       // In the session's queue, so a message from a page comes after it.
@@ -300,7 +347,11 @@ export class AgentHost implements HostApi {
         console.error("helm: resuming a session failed", id, error)
       );
     }
-    for (const profile of this.#config.profiles) this.#refreshModels(profile);
+    for (const provider of this.#drivers.keys()) {
+      for (const profile of this.#profiles(provider)) {
+        this.#refreshModels(provider, profile);
+      }
+    }
   }
 
   /** Continues a turn that the previous helm process was cut off in. */
@@ -329,14 +380,16 @@ export class AgentHost implements HostApi {
     );
     this.#setStatus(sessionId, "working");
     const context = this.#context(session);
+    const driver = this.#driverFor(session.provider);
     const result = this.#store.sessionResumeState(sessionId)?.providerStarted
-      ? await this.#driver.prompt(sessionId, { text: resumeText(unanswered) }, {
+      ? await driver.prompt(sessionId, { text: resumeText(unanswered) }, {
         resume: context,
       })
-      : await this.#driver.startSession(sessionId, {
+      : await driver.startSession(sessionId, {
         ...context,
         text: unanswered.join("\n\n"),
       });
+    this.#keepProviderSessionId(sessionId, result);
     if (result.status !== "succeeded") {
       this.#fail(sessionId, result.error?.message ?? "Could not resume.");
     }
@@ -346,27 +399,58 @@ export class AgentHost implements HostApi {
     this.#stopped = true;
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
     this.#idleTimers.clear();
-    await this.#driver.stop();
+    await Promise.all(
+      [...this.#drivers.values()].map((driver) => driver.stop()),
+    );
     this.#listeners.clear();
   }
 
   describe(): HostDescription {
-    const modes = this.#driver.source.capabilities.modes;
     return {
-      providers: [{ id: "claude", version: this.#providerVersion }],
-      profiles: this.#config.profiles,
-      defaultProfile: this.#config.defaultProfile,
-      modes: modes.map((id) => ({
-        id,
-        ...(MODE_DESCRIPTIONS[id] ?? { label: id, description: "" }),
-      })),
-      defaultMode: modes.includes(this.#config.defaultMode)
-        ? this.#config.defaultMode
-        : modes[0],
+      providers: [...this.#drivers.keys()].map((id) => this.#describe(id)),
       models: Object.fromEntries(this.#models),
       defaultSandbox: this.#config.defaultSandbox,
       recentDirectories: this.#store.recentDirectories(RECENT_DIRECTORIES),
     };
+  }
+
+  #describe(provider: ProviderId): ProviderDescription {
+    const driver = this.#driverFor(provider);
+    const modes = driver.source.capabilities.modes;
+    const descriptions = provider === "codex"
+      ? CODEX_MODE_DESCRIPTIONS
+      : MODE_DESCRIPTIONS;
+    return {
+      id: provider,
+      label: PROVIDER_LABELS[provider],
+      version: this.#providerVersions.get(provider) ?? null,
+      profiles: this.#profiles(provider),
+      defaultProfile: this.#defaultProfile(provider),
+      modes: modes.map((id) => ({
+        id,
+        ...(descriptions[id] ?? { label: id, description: "" }),
+      })),
+      defaultMode: this.#defaultMode(provider),
+      sandbox: driver.source.capabilities.sandbox,
+    };
+  }
+
+  #profiles(provider: ProviderId): string[] {
+    return provider === "codex"
+      ? this.#config.codexProfiles ?? [DEFAULT_CONFIG_DIRS.codex]
+      : this.#config.profiles;
+  }
+
+  #defaultProfile(provider: ProviderId): string {
+    return provider === "codex"
+      ? this.#config.defaultCodexProfile ?? this.#profiles("codex")[0]
+      : this.#config.defaultProfile;
+  }
+
+  #defaultMode(provider: ProviderId): string {
+    const modes = this.#driverFor(provider).source.capabilities.modes;
+    const wanted = provider === "codex" ? "auto" : this.#config.defaultMode;
+    return modes.includes(wanted) ? wanted : modes[0];
   }
 
   listSessions(): SessionRecord[] {
@@ -542,8 +626,21 @@ export class AgentHost implements HostApi {
     return session;
   }
 
-  #requireMode(mode: string): void {
-    if (!this.#driver.source.capabilities.modes.includes(mode)) {
+  #driverFor(provider: ProviderId): AgentDriver {
+    const driver = this.#drivers.get(provider);
+    if (!driver) {
+      throw new CommandError(
+        "provider-not-offered",
+        `${
+          PROVIDER_LABELS[provider] ?? provider
+        } is not offered on this machine.`,
+      );
+    }
+    return driver;
+  }
+
+  #requireMode(provider: ProviderId, mode: string): void {
+    if (!this.#driverFor(provider).source.capabilities.modes.includes(mode)) {
       throw new CommandError(
         "mode-not-offered",
         `Permission mode ${mode} is not offered on this machine.`,
@@ -552,10 +649,13 @@ export class AgentHost implements HostApi {
   }
 
   async #requireModel(
+    provider: ProviderId,
     profile: string,
     id: string,
   ): Promise<ModelDescription> {
-    if (!this.#models.has(profile)) await this.#refreshModels(profile);
+    if (!this.#models.has(profile)) {
+      await this.#refreshModels(provider, profile);
+    }
     const model = this.#models.get(profile)?.find((model) => model.id === id);
     if (!model) {
       throw new CommandError(
@@ -578,17 +678,21 @@ export class AgentHost implements HostApi {
    * The default profile is the provider's own default directory, which it
    * finds without being told; naming it changes how it stores state.
    */
-  #configDir(profile: string): string | undefined {
-    return profile === "~/.claude" ? undefined : expandHome(profile);
+  #configDir(provider: ProviderId, profile: string): string | undefined {
+    return profile === DEFAULT_CONFIG_DIRS[provider]
+      ? undefined
+      : expandHome(profile);
   }
 
   /**
    * Asks a profile's provider which models it offers: when helm starts, and
    * again with each new provider process, which may be a newer binary.
    */
-  async #refreshModels(profile: string): Promise<void> {
+  async #refreshModels(provider: ProviderId, profile: string): Promise<void> {
     try {
-      const models = await this.#driver.listModels(this.#configDir(profile));
+      const models = await this.#driverFor(provider).listModels(
+        this.#configDir(provider, profile),
+      );
       if (
         JSON.stringify(models) === JSON.stringify(this.#models.get(profile))
       ) return;
@@ -604,7 +708,10 @@ export class AgentHost implements HostApi {
     const resume = this.#store.sessionResumeState(session.id);
     return {
       cwd: session.cwd,
-      configDir: this.#configDir(session.profile),
+      ...(resume?.providerSessionId
+        ? { providerSessionId: resume.providerSessionId }
+        : {}),
+      configDir: this.#configDir(session.provider, session.profile),
       mode: session.mode,
       ...(session.model ? { model: session.model } : {}),
       sandbox: session.sandbox,
@@ -649,6 +756,9 @@ export class AgentHost implements HostApi {
         kind: "start",
         cwd: helmDir,
         prompt,
+        // The orchestrator works on helm itself, with the instructions and
+        // tools that work assumes.
+        provider: "claude",
         title: ORCHESTRATOR_TITLE,
         // helm is already running this checkout's code.
         trustDirectory: true,
@@ -676,20 +786,26 @@ export class AgentHost implements HostApi {
     } catch {
       throw new CommandError("bad-directory", `${cwd} is not a directory.`);
     }
-    const profile = command.profile ?? this.#config.defaultProfile;
-    if (!this.#config.profiles.includes(profile)) {
+    const provider = command.provider ?? "claude";
+    const driver = this.#driverFor(provider);
+    const profile = command.profile ?? this.#defaultProfile(provider);
+    if (!this.#profiles(provider).includes(profile)) {
       throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
     }
-    const mode = command.mode ?? this.describe().defaultMode;
-    this.#requireMode(mode);
+    const mode = command.mode ?? this.#defaultMode(provider);
+    this.#requireMode(provider, mode);
     const model = command.model
-      ? (await this.#requireModel(profile, command.model)).id
+      ? (await this.#requireModel(provider, profile, command.model)).id
       : null;
     const repo = this.#resolveRepo(real);
-    // Claude Code asks before it first works in a directory, because the
-    // directory's own settings, hooks and MCP servers run without asking.
-    // The SDK has no such prompt, so helm asks in its place.
-    if (!command.trustDirectory && !this.#store.repoKnown(repo.repoRoot)) {
+    // Claude Code and Codex both ask before they first work in a directory,
+    // because the directory's own instructions, settings and hooks load
+    // without asking. Their programmatic interfaces do not, so helm asks in
+    // their place, once per provider.
+    if (
+      !command.trustDirectory &&
+      !this.#store.repoKnown(repo.repoRoot, provider)
+    ) {
       throw new CommandError(
         "untrusted-directory",
         `No session has run in ${repo.repoRoot} before.`,
@@ -697,14 +813,16 @@ export class AgentHost implements HostApi {
     }
     const session = this.#store.createSession({
       id: sessionId,
-      provider: "claude",
+      provider,
       title: command.title?.trim() || titleFrom(prompt),
       cwd: real,
       repoRoot: repo.repoRoot,
       profile,
       mode,
       model,
-      sandbox: command.sandbox ?? this.#config.defaultSandbox,
+      // A provider without helm's sandbox switch confines by its mode.
+      sandbox: driver.source.capabilities.sandbox &&
+        (command.sandbox ?? this.#config.defaultSandbox),
       // A worktree's commits land in the primary checkout's `.git`, outside
       // the session's directory, so the sandbox has to be told to allow it.
       sandboxWritePaths: repo.externalGitDir ? [repo.externalGitDir] : [],
@@ -718,16 +836,31 @@ export class AgentHost implements HostApi {
       }),
     );
     this.#setStatus(sessionId, "working");
-    const result = await this.#driver.startSession(sessionId, {
+    const result = await driver.startSession(sessionId, {
       ...this.#context(session),
       text: prompt,
     });
+    this.#keepProviderSessionId(sessionId, result);
     if (result.status !== "succeeded") {
       this.#fail(sessionId, result.error?.message ?? "Could not start.");
     }
     this.#requireSucceeded(result);
-    this.#refreshModels(profile);
+    this.#refreshModels(provider, profile);
     return { sessionId };
+  }
+
+  /** Records the id a provider that chooses its own gave the session. */
+  #keepProviderSessionId(
+    sessionId: string,
+    result: CommandExecutionResult,
+  ): void {
+    if (!result.providerSessionId) return;
+    const known = this.#store.sessionResumeState(sessionId)?.providerSessionId;
+    if (known === result.providerSessionId) return;
+    this.#store.updateSession(sessionId, {
+      providerSessionId: result.providerSessionId,
+      providerStarted: true,
+    }, { touch: false });
   }
 
   async #prompt(
@@ -746,19 +879,21 @@ export class AgentHost implements HostApi {
     }
     if (session.status !== "waiting") this.#setStatus(sessionId, "working");
     const context = this.#context(session);
-    const live = this.#driver.isLive(sessionId);
+    const driver = this.#driverFor(session.provider);
+    const live = driver.isLive(sessionId);
     const known = live ||
       this.#store.sessionResumeState(sessionId)?.providerStarted;
     // A session the provider never reported has nothing to resume: its first
     // start failed, so this prompt starts it.
     const result = known
-      ? await this.#driver.prompt(sessionId, { text }, { resume: context })
-      : await this.#driver.startSession(sessionId, { ...context, text });
+      ? await driver.prompt(sessionId, { text }, { resume: context })
+      : await driver.startSession(sessionId, { ...context, text });
+    this.#keepProviderSessionId(sessionId, result);
     if (result.status !== "succeeded") {
       this.#fail(sessionId, result.error?.message ?? "Could not deliver.");
     }
     this.#requireSucceeded(result);
-    if (!live) this.#refreshModels(session.profile);
+    if (!live) this.#refreshModels(session.provider, session.profile);
     return {};
   }
 
@@ -766,14 +901,15 @@ export class AgentHost implements HostApi {
     sessionId: string,
     issuedBy: string,
   ): Promise<Record<string, unknown>> {
-    this.#requireSession(sessionId);
+    const session = this.#requireSession(sessionId);
+    const driver = this.#driverFor(session.provider);
     this.#append(
       sessionId,
       helmEvent("helm.interrupt", "system", "Interrupted", { issuedBy }),
     );
-    const result = await this.#driver.cancel(sessionId);
+    const result = await driver.cancel(sessionId);
     this.#requireSucceeded(result);
-    if (!this.#driver.isLive(sessionId)) this.#setStatus(sessionId, "idle");
+    if (!driver.isLive(sessionId)) this.#setStatus(sessionId, "idle");
     return result.result ?? {};
   }
 
@@ -795,9 +931,11 @@ export class AgentHost implements HostApi {
     mode: string,
     issuedBy: string,
   ): Promise<Record<string, unknown>> {
-    this.#requireSession(sessionId);
-    this.#requireMode(mode);
-    this.#requireSucceeded(await this.#driver.setMode(sessionId, mode));
+    const { provider } = this.#requireSession(sessionId);
+    this.#requireMode(provider, mode);
+    this.#requireSucceeded(
+      await this.#driverFor(provider).setMode(sessionId, mode),
+    );
     this.#updateSession(sessionId, { mode }, false);
     this.#append(
       sessionId,
@@ -814,9 +952,11 @@ export class AgentHost implements HostApi {
     id: string,
     issuedBy: string,
   ): Promise<Record<string, unknown>> {
-    const { profile } = this.#requireSession(sessionId);
-    const model = await this.#requireModel(profile, id);
-    this.#requireSucceeded(await this.#driver.setModel(sessionId, id));
+    const { provider, profile } = this.#requireSession(sessionId);
+    const model = await this.#requireModel(provider, profile, id);
+    this.#requireSucceeded(
+      await this.#driverFor(provider).setModel(sessionId, id),
+    );
     this.#updateSession(sessionId, { model: id }, false);
     this.#append(
       sessionId,
@@ -896,6 +1036,7 @@ export class AgentHost implements HostApi {
         message: note
           ? `The user denied this action and said: ${note}`
           : "The user denied this action.",
+        ...(note ? { note } : {}),
       });
     }
     return Promise.resolve({});
@@ -979,7 +1120,9 @@ export class AgentHost implements HostApi {
     } else if (session.status === "waiting") {
       this.#setStatus(
         sessionId,
-        this.#driver.isLive(sessionId) ? "working" : "idle",
+        this.#drivers.get(session.provider)?.isLive(sessionId)
+          ? "working"
+          : "idle",
       );
     } else {
       // The count shown in the session list changed even if the status did
@@ -993,7 +1136,10 @@ export class AgentHost implements HostApi {
   #onProviderEvent(sessionId: string, event: unknown): void {
     const session = this.#store.session(sessionId);
     if (!session) return;
-    const view = normalizeClaudeEvent(event);
+    const view = normalizeEvent(session.provider, event);
+    if (session.provider === "codex") {
+      this.#placeCodexEvent(session, view, event);
+    }
     this.#append(sessionId, { source: "provider", ...view, native: event });
     const resume = this.#store.sessionResumeState(sessionId);
     if (resume && !resume.providerStarted) {
@@ -1002,9 +1148,23 @@ export class AgentHost implements HostApi {
       });
     }
     if (!isRecord(event)) return;
+    if (session.provider === "codex") {
+      this.#onCodexEvent(session, view, event);
+    } else {
+      this.#onClaudeEvent(session, view, event);
+    }
+    this.#trackStatus(session, view, event);
+  }
+
+  #onClaudeEvent(
+    session: SessionRecord,
+    view: NormalizedView,
+    event: Record<string, unknown>,
+  ): void {
+    const sessionId = session.id;
     if (view.kind === "system.init") {
       if (typeof event.claude_code_version === "string") {
-        this.#providerVersion = event.claude_code_version;
+        this.#providerVersions.set("claude", event.claude_code_version);
       }
       // The model this turn runs, which a `/model` in a prompt or the
       // provider's settings can change without helm being asked.
@@ -1020,19 +1180,91 @@ export class AgentHost implements HostApi {
       event.permissionMode !== session.mode &&
       // A mode helm does not offer (one the provider's own settings chose)
       // is not recorded: the session could not be resumed in it.
-      this.#driver.source.capabilities.modes.includes(event.permissionMode)
+      this.#driverFor("claude").source.capabilities.modes.includes(
+        event.permissionMode,
+      )
     ) {
       this.#updateSession(sessionId, { mode: event.permissionMode }, false);
     }
     if (view.kind === "rate_limit") this.#recordLimits(session, event);
-    this.#trackStatus(session, view.kind, event);
+  }
+
+  /**
+   * Puts a Codex sub-agent's events under the call that started it. Each
+   * sub-agent has a thread of its own, and its notifications name it.
+   */
+  #placeCodexEvent(
+    session: SessionRecord,
+    view: NormalizedView,
+    event: unknown,
+  ): void {
+    if (!isRecord(event) || !isRecord(event.params)) return;
+    const params = event.params;
+    const item = isRecord(params.item) ? params.item : null;
+    if (
+      item?.type === "collabAgentToolCall" && typeof item.id === "string" &&
+      Array.isArray(item.receiverThreadIds)
+    ) {
+      for (const thread of item.receiverThreadIds) {
+        if (typeof thread === "string") {
+          this.#codexThreadParents.set(thread, item.id);
+        }
+      }
+    }
+    const own = this.#store.sessionResumeState(session.id)?.providerSessionId;
+    const thread = typeof params.threadId === "string" ? params.threadId : null;
+    if (own && thread && thread !== own) {
+      view.parentToolUseId = this.#codexThreadParents.get(thread) ?? thread;
+    }
+  }
+
+  #onCodexEvent(
+    session: SessionRecord,
+    view: NormalizedView,
+    event: Record<string, unknown>,
+  ): void {
+    const params = isRecord(event.params) ? event.params : {};
+    if (event.method === "thread/started" && isRecord(params.thread)) {
+      const thread = params.thread;
+      // A sub-agent's thread names its parent; the session's own does not.
+      if (thread.parentThreadId != null) return;
+      if (typeof thread.cliVersion === "string") {
+        this.#providerVersions.set("codex", thread.cliVersion);
+      }
+      if (typeof thread.model === "string" && thread.model !== session.model) {
+        this.#updateSession(session.id, { model: thread.model }, false);
+      }
+      if (
+        typeof thread.id === "string" &&
+        !this.#store.sessionResumeState(session.id)?.providerSessionId
+      ) {
+        this.#store.updateSession(session.id, {
+          providerSessionId: thread.id,
+        }, { touch: false });
+      }
+    }
+    if (
+      event.method === "thread/settings/updated" &&
+      view.parentToolUseId === null &&
+      isRecord(params.threadSettings) &&
+      typeof params.threadSettings.model === "string" &&
+      params.threadSettings.model !== session.model
+    ) {
+      this.#updateSession(session.id, {
+        model: params.threadSettings.model,
+      }, false);
+    }
+    if (view.kind === "rate_limit" && isRecord(params.rateLimits)) {
+      this.#recordCodexLimits(session, params.rateLimits);
+    }
   }
 
   #trackStatus(
     session: SessionRecord,
-    kind: string,
+    view: NormalizedView,
     event: Record<string, unknown>,
   ): void {
+    const { kind } = view;
     const held = session.heldCount > 0;
     if (kind === "system.session_state_changed") {
       this.#reportsState.add(session.id);
@@ -1043,13 +1275,16 @@ export class AgentHost implements HostApi {
       return;
     }
     if (this.#reportsState.has(session.id)) return;
+    // A sub-agent's turn ending is not the session's.
+    if (view.parentToolUseId !== null) return;
     // Without the provider's own signal: a result ends the turn, and output
     // from the main thread means one is running.
     if (kind === "result") {
       this.#setStatus(session.id, "idle");
     } else if (
-      !held && event.parent_tool_use_id == null &&
-      (kind === "delta" || kind === "assistant" || kind === "system.init")
+      !held &&
+      (kind === "delta" || kind === "assistant" || kind === "system.init" ||
+        kind === "tool_use" || kind === "turn/started")
     ) {
       this.#setStatus(session.id, "working");
     }
@@ -1077,6 +1312,42 @@ export class AgentHost implements HostApi {
       }
     }
     this.#notify({ type: "limits", limits: this.#store.limits() });
+  }
+
+  /**
+   * Codex reports a primary and a secondary window per limit, each by its
+   * length. They are named as Claude's are, so the page labels both alike.
+   * An update may be partial; a window it leaves out is not cleared.
+   */
+  #recordCodexLimits(
+    session: SessionRecord,
+    snapshot: Record<string, unknown>,
+  ): void {
+    const limit = typeof snapshot.limitId === "string" &&
+        snapshot.limitId !== "codex"
+      ? `${snapshot.limitId}_`
+      : "";
+    const status = snapshot.rateLimitReachedType ? "rejected" : "allowed";
+    let wrote = false;
+    for (const key of ["primary", "secondary"]) {
+      const data = snapshot[key];
+      if (!isRecord(data) || typeof data.usedPercent !== "number") continue;
+      const minutes = data.windowDurationMins;
+      const window = minutes === 300
+        ? "five_hour"
+        : minutes === 10080
+        ? "seven_day"
+        : `${String(minutes ?? key)}_minutes`;
+      this.#store.writeLimit({
+        profile: session.profile,
+        window: `${limit}${window}`,
+        status,
+        utilization: data.usedPercent / 100,
+        resetsAt: typeof data.resetsAt === "number" ? data.resetsAt : null,
+      });
+      wrote = true;
+    }
+    if (wrote) this.#notify({ type: "limits", limits: this.#store.limits() });
   }
 
   #onSessionClosed(sessionId: string, error?: string): void {
@@ -1146,8 +1417,9 @@ export class AgentHost implements HostApi {
     if (status !== "idle" || minutes <= 0 || this.#stopped) return;
     const timer = setTimeout(() => {
       this.#idleTimers.delete(sessionId);
-      if (this.#store.session(sessionId)?.status !== "idle") return;
-      this.#driver.release(sessionId).catch((error) =>
+      const session = this.#store.session(sessionId);
+      if (session?.status !== "idle") return;
+      this.#drivers.get(session.provider)?.release(sessionId).catch((error) =>
         console.error("helm: releasing an idle session failed", error)
       );
     }, minutes * 60_000);

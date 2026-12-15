@@ -13,7 +13,7 @@ async function rig() {
   const driver = new FakeDriver();
   const host = new AgentHost({
     store,
-    driver,
+    drivers: [driver],
     config: {
       profiles: ["~/.claude"],
       defaultProfile: "~/.claude",
@@ -261,7 +261,7 @@ Deno.test("with a local key, this machine's socket must present it", async () =>
   const store = new Store(":memory:");
   const host = new AgentHost({
     store,
-    driver: new FakeDriver(),
+    drivers: [new FakeDriver()],
     config: {
       profiles: ["~/.claude"],
       defaultProfile: "~/.claude",

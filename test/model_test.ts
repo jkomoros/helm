@@ -1,8 +1,11 @@
 import { assert, assertEquals } from "@std/assert";
-import { normalizeClaudeEvent } from "../src/host/normalize.ts";
+import {
+  normalizeClaudeEvent,
+  normalizeCodexEvent,
+} from "../src/host/normalize.ts";
 import type { EventRecord } from "../src/host/types.ts";
 import { MAIN_SCOPE, toolSummary, Transcript } from "../src/client/model.ts";
-import { claudeEvents } from "./fake-driver.ts";
+import { claudeEvents, codexEvents } from "./fake-driver.ts";
 
 /** Numbers provider events the way the host's log does. */
 function log(...natives: unknown[]): EventRecord[] {
@@ -167,4 +170,158 @@ Deno.test("a model switch is noted once, in helm's words", () => {
   const items = transcript.items(MAIN_SCOPE);
   assertEquals(items.length, 1);
   assertEquals("text" in items[0] && items[0].text, "Model: Small 1");
+});
+
+/** Numbers Codex notifications the way the host's log does. */
+function codexLog(...natives: unknown[]): EventRecord[] {
+  return natives.map((native, index) => ({
+    sessionId: "s",
+    seq: index + 1,
+    ts: "2026-01-01T00:00:00.000Z",
+    source: "provider",
+    ...normalizeCodexEvent(native),
+    native,
+  }));
+}
+
+Deno.test("a Codex turn reads as text, thinking, tool calls and its end", () => {
+  const t = "thread-1";
+  const transcript = new Transcript();
+  transcript.add(codexLog(
+    codexEvents.item(t, "started", {
+      type: "userMessage",
+      id: "u1",
+      content: [{ type: "text", text: "hi" }],
+    }),
+    codexEvents.item(t, "completed", {
+      type: "userMessage",
+      id: "u1",
+      content: [{ type: "text", text: "hi" }],
+    }),
+    codexEvents.reasoning(t, "r1", ["Looking at the files"]),
+    codexEvents.command(t, "started", "c1", "ls -la"),
+    codexEvents.command(t, "completed", "c1", "ls -la", "a\nb\n", 0),
+    codexEvents.command(t, "started", "c2", "false"),
+    codexEvents.command(t, "completed", "c2", "false", "", 1),
+    codexEvents.fileChange(t, "started", "p1", "/work/a.ts"),
+    codexEvents.fileChange(t, "completed", "p1", "/work/a.ts", "declined"),
+    codexEvents.message(t, "m1", "All **done**."),
+    codexEvents.turnCompleted(t),
+  ));
+  const items = transcript.items(MAIN_SCOPE);
+  // The user's own words are helm's prompt event, not repeated here.
+  assertEquals(items.map((item) => item.type), [
+    "thinking",
+    "tool",
+    "tool",
+    "tool",
+    "text",
+    "note",
+  ]);
+  const [thinking, ls, fails, edit, text, done] = items;
+  assert(thinking.type === "thinking");
+  assertEquals(thinking.text, "Looking at the files");
+  assert(ls.type === "tool" && fails.type === "tool" && edit.type === "tool");
+  assertEquals(ls.name, "Shell");
+  assertEquals(toolSummary(ls.name, ls.input), "ls -la");
+  assertEquals(ls.input, { command: "ls -la", cwd: "/work" });
+  assertEquals(ls.result, { seq: 5, text: "a\nb\n", isError: false });
+  assertEquals(fails.result?.isError, true);
+  assertEquals(fails.result?.text, "[exit code 1]");
+  assertEquals(edit.name, "Edit");
+  assertEquals(toolSummary(edit.name, edit.input), "/work/a.ts");
+  assertEquals(edit.result?.isError, true);
+  assert(text.type === "text");
+  assertEquals(text.text, "All **done**.");
+  assert(done.type === "note");
+  assertEquals(done.text, "Done in 3s");
+});
+
+Deno.test("a Codex message streams as a draft until the item completes", () => {
+  const t = "thread-1";
+  const transcript = new Transcript();
+  const events = codexLog(
+    codexEvents.reasoningDelta(t, "r1", "Hmm"),
+    codexEvents.delta(t, "m1", "Hel"),
+    codexEvents.delta(t, "m1", "lo"),
+    {
+      method: "item/commandExecution/outputDelta",
+      params: { threadId: t, itemId: "c1", delta: "noise" },
+    },
+    codexEvents.message(t, "m1", "Hello"),
+  );
+  transcript.add(events.slice(0, 4), true);
+  assertEquals(
+    transcript.draft(MAIN_SCOPE).map(({ type, text }) => ({ type, text })),
+    [{ type: "thinking", text: "Hmm" }, { type: "text", text: "Hello" }],
+  );
+  transcript.add(events.slice(4), true);
+  assertEquals(transcript.draft(MAIN_SCOPE), []);
+  assertEquals(transcript.items(MAIN_SCOPE).map((item) => item.type), [
+    "text",
+  ]);
+});
+
+Deno.test("a Codex turn that fails, stops or retries says so", () => {
+  const t = "thread-1";
+  const notes = (...natives: unknown[]) => {
+    const transcript = new Transcript();
+    transcript.add(codexLog(...natives));
+    return transcript.items(MAIN_SCOPE).map((item) =>
+      item.type === "note" ? [item.tone, item.text] : item.type
+    );
+  };
+  assertEquals(notes(codexEvents.turnCompleted(t, "interrupted")), [
+    ["muted", "Turn stopped"],
+  ]);
+  assertEquals(
+    notes(
+      codexEvents.error(t, "stream disconnected", true),
+      codexEvents.error(t, "usage limit reached"),
+      codexEvents.turnCompleted(t, "failed", "usage limit reached"),
+    ),
+    [
+      ["muted", "stream disconnected (retrying)"],
+      ["error", "usage limit reached"],
+      ["error", "Turn ended: usage limit reached"],
+    ],
+  );
+  assertEquals(
+    notes(codexEvents.item(t, "completed", {
+      type: "contextCompaction",
+      id: "x",
+    })),
+    [["muted", "Earlier conversation was compacted"]],
+  );
+});
+
+Deno.test("Codex notifications normalize to the kinds Claude's share", () => {
+  const t = "thread-1";
+  const kinds = [
+    codexEvents.delta(t, "m1", "x"),
+    codexEvents.message(t, "m1", "x"),
+    codexEvents.reasoning(t, "r1", ["y"]),
+    codexEvents.command(t, "started", "c1", "ls"),
+    codexEvents.command(t, "completed", "c1", "ls", "out", 0),
+    codexEvents.turnCompleted(t),
+    codexEvents.rateLimits(5),
+    codexEvents.error(t, "bad"),
+    codexEvents.turnStarted(t),
+    { method: "mcpServer/startupStatus/updated", params: {} },
+  ].map((event) => {
+    const view = normalizeCodexEvent(event);
+    return [view.kind, view.role, view.toolName, view.toolUseId, view.text];
+  });
+  assertEquals(kinds, [
+    ["delta", "assistant", null, "m1", null],
+    ["assistant", "assistant", null, null, "x"],
+    ["assistant", "assistant", null, null, "y"],
+    ["tool_use", "assistant", "Shell", "c1", "ls"],
+    ["tool_result", "tool", "Shell", "c1", "out"],
+    ["result", "system", null, null, "completed"],
+    ["rate_limit", "system", null, null, null],
+    ["error", "system", null, null, "bad"],
+    ["turn/started", "system", null, null, null],
+    ["mcpServer/startupStatus/updated", "system", null, null, null],
+  ]);
 });

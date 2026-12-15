@@ -21,23 +21,12 @@ export type FakeCall =
 /**
  * A provider that does only what a test tells it to: it records the calls it
  * receives, and the test plays the provider's side through `emit`, `ask` and
- * `close`.
+ * `close`. As `codex` it has Codex's modes and no sandbox switch, and, like
+ * Codex, names each session it starts with an id of its own.
  */
 export class FakeDriver implements AgentDriver {
-  readonly source: SourceDescriptor = {
-    id: "claude",
-    driver: "fake",
-    capabilities: {
-      prompt: true,
-      startSession: true,
-      cancel: true,
-      setMode: true,
-      setModel: true,
-      modes: ["auto", "acceptEdits", "default", "plan"],
-      sandbox: true,
-      midTurnInput: true,
-    },
-  };
+  readonly source: SourceDescriptor;
+  readonly provider: "claude" | "codex";
   calls: FakeCall[] = [];
   live = new Set<string>();
   models: ModelDescription[] = [
@@ -62,6 +51,26 @@ export class FakeDriver implements AgentDriver {
   failNext: string | null = null;
   #callbacks: DriverCallbacks | null = null;
   #asks = new Map<string, AbortController[]>();
+
+  constructor(provider: "claude" | "codex" = "claude") {
+    this.provider = provider;
+    this.source = {
+      id: provider,
+      driver: "fake",
+      capabilities: {
+        prompt: true,
+        startSession: true,
+        cancel: true,
+        setMode: true,
+        setModel: true,
+        modes: provider === "codex"
+          ? ["read-only", "auto"]
+          : ["auto", "acceptEdits", "default", "plan"],
+        sandbox: provider === "claude",
+        midTurnInput: true,
+      },
+    };
+  }
 
   start(callbacks: DriverCallbacks): Promise<void> {
     this.#callbacks = callbacks;
@@ -92,7 +101,11 @@ export class FakeDriver implements AgentDriver {
 
   startSession(id: string, input: StartInput) {
     this.calls.push({ method: "startSession", id, input });
-    return Promise.resolve(this.#deliver(id));
+    const result = this.#deliver(id);
+    if (this.provider === "codex" && result.status === "succeeded") {
+      result.providerSessionId = `thread-${id}`;
+    }
+    return Promise.resolve(result);
   }
 
   prompt(id: string, input: PromptInput, options: PromptOptions) {
@@ -207,6 +220,129 @@ export const claudeEvents = {
       rateLimitType: window,
       utilization,
       resetsAt,
+    },
+  }),
+};
+
+/** Codex app-server notifications, as its driver hands them on. */
+export const codexEvents = {
+  threadStarted: (
+    id: string,
+    model = "gpt-fake",
+    parent: string | null = null,
+  ) => ({
+    method: "thread/started",
+    params: {
+      thread: { id, model, cliVersion: "0.99.0", parentThreadId: parent },
+    },
+  }),
+  turnStarted: (thread: string, turn = "turn-1") => ({
+    method: "turn/started",
+    params: { threadId: thread, turn: { id: turn, status: "inProgress" } },
+  }),
+  turnCompleted: (
+    thread: string,
+    status = "completed",
+    error: string | null = null,
+  ) => ({
+    method: "turn/completed",
+    params: {
+      threadId: thread,
+      turn: {
+        id: "turn-1",
+        status,
+        error: error ? { message: error } : null,
+        durationMs: 2815,
+      },
+    },
+  }),
+  delta: (thread: string, item: string, delta: string) => ({
+    method: "item/agentMessage/delta",
+    params: { threadId: thread, turnId: "turn-1", itemId: item, delta },
+  }),
+  reasoningDelta: (thread: string, item: string, delta: string) => ({
+    method: "item/reasoning/summaryTextDelta",
+    params: { threadId: thread, turnId: "turn-1", itemId: item, delta },
+  }),
+  item: (
+    thread: string,
+    phase: "started" | "completed",
+    item: Record<string, unknown>,
+  ) => ({
+    method: `item/${phase}`,
+    params: { threadId: thread, turnId: "turn-1", item },
+  }),
+  message: (thread: string, id: string, text: string) =>
+    codexEvents.item(thread, "completed", {
+      type: "agentMessage",
+      id,
+      text,
+      phase: "final_answer",
+    }),
+  reasoning: (thread: string, id: string, summary: string[]) =>
+    codexEvents.item(thread, "completed", {
+      type: "reasoning",
+      id,
+      summary,
+      content: [],
+    }),
+  command: (
+    thread: string,
+    phase: "started" | "completed",
+    id: string,
+    command: string,
+    output: string | null = null,
+    exitCode: number | null = null,
+  ) =>
+    codexEvents.item(thread, phase, {
+      type: "commandExecution",
+      id,
+      command,
+      cwd: "/work",
+      status: phase === "started" ? "inProgress" : "completed",
+      aggregatedOutput: output,
+      exitCode,
+      durationMs: phase === "started" ? null : 12,
+    }),
+  fileChange: (
+    thread: string,
+    phase: "started" | "completed",
+    id: string,
+    path: string,
+    status = "completed",
+  ) =>
+    codexEvents.item(thread, phase, {
+      type: "fileChange",
+      id,
+      changes: [{
+        path,
+        kind: { type: "update", move_path: null },
+        diff: "+x",
+      }],
+      status: phase === "started" ? "inProgress" : status,
+    }),
+  error: (thread: string, message: string, willRetry = false) => ({
+    method: "error",
+    params: {
+      threadId: thread,
+      turnId: "turn-1",
+      willRetry,
+      error: { message },
+    },
+  }),
+  rateLimits: (
+    usedPercent: number,
+    minutes = 10080,
+    resetsAt = 1797887925,
+  ) => ({
+    method: "account/rateLimits/updated",
+    params: {
+      rateLimits: {
+        limitId: "codex",
+        primary: { usedPercent, windowDurationMins: minutes, resetsAt },
+        secondary: null,
+        rateLimitReachedType: null,
+      },
     },
   }),
 };

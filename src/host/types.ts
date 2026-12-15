@@ -5,7 +5,9 @@
  * socket and outlive web server restarts.
  */
 
-export type ProviderId = "claude";
+export type ProviderId = "claude" | "codex";
+
+export const PROVIDER_IDS: readonly ProviderId[] = ["claude", "codex"];
 
 /**
  * `working`: the provider is running a turn. `waiting`: a held act needs the
@@ -22,7 +24,10 @@ export type SessionStatus = "working" | "waiting" | "idle" | "error";
 export type SessionRole = "orchestrator";
 
 export interface SessionRecord {
-  /** Also the provider's native session id: helm chooses it at creation. */
+  /**
+   * helm's own id. Claude is told to use it as its session id; Codex assigns
+   * a thread id of its own, which helm keeps beside it.
+   */
   id: string;
   provider: ProviderId;
   title: string;
@@ -111,6 +116,9 @@ export interface StartCommand extends CommandBase {
   kind: "start";
   cwd: string;
   prompt: string;
+  /** Left out, Claude. */
+  provider?: ProviderId;
+  /** One of the provider's profiles. Left out, its default. */
   profile?: string;
   mode?: string;
   /** The `id` of a model offered for the profile. Left out, the provider chooses. */
@@ -118,8 +126,9 @@ export interface StartCommand extends CommandBase {
   sandbox?: boolean;
   title?: string;
   /**
-   * The human has agreed to work in a directory helm has not used before,
-   * knowing its own Claude settings, hooks and MCP servers will load.
+   * The human has agreed to let this provider work in a directory it has not
+   * worked in under helm before, knowing the directory's own settings,
+   * hooks and MCP servers will load.
    */
   trustDirectory?: boolean;
 }
@@ -253,12 +262,27 @@ export interface ModelDescription {
   default: boolean;
 }
 
-export interface HostDescription {
-  providers: { id: ProviderId; version: string | null }[];
+/** One provider a session can run on, and the choices it offers. */
+export interface ProviderDescription {
+  id: ProviderId;
+  /** How the page names it: `Claude`, `Codex`. */
+  label: string;
+  version: string | null;
+  /** Its configuration directories, each its own login. */
   profiles: string[];
   defaultProfile: string;
   modes: ModeDescription[];
   defaultMode: string;
+  /**
+   * Whether helm's per-session sandbox switch applies. Codex's sandbox comes
+   * with its permission mode instead.
+   */
+  sandbox: boolean;
+}
+
+export interface HostDescription {
+  /** In the order the page offers them; the first is the default. */
+  providers: ProviderDescription[];
   /** The models each profile's login may use, once its provider has said. */
   models: Record<string, ModelDescription[]>;
   defaultSandbox: boolean;

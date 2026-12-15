@@ -77,6 +77,30 @@ page's own origin, and from the local user must carry the local key.
 `scripts/launchd.sh install` installs a launchd agent that starts helm at login
 and restarts it if it exits; `scripts/launchd.sh uninstall` removes it.
 
+### Back it up
+
+Set `backupRemote` in `helm.config.json` to a **private** git repository made
+for this, and restart helm. The data directory becomes a checkout of that
+repository. At start and every `backupIntervalMinutes` (5) after the last one
+finished, helm commits what changed and pushes it; `deno task backup` does one
+now. Failures go to helm's log, and the next backup catches up.
+
+Everything in the data directory goes, except:
+
+- `local-key`, which lets a page drive helm. A restored install makes its own.
+- `helm.db`, which goes as text in `db/` instead: one line per row, in files
+  that stay small, so a backup adds the rows that are new and not another copy
+  of the database. Copies of it named `helm*.db` stay local too.
+- Logs, and any file over 95 MB, which GitHub would refuse. Each backup names
+  the files it left out for size.
+
+The event log holds whatever sessions read and printed, secrets included, and
+git history keeps it. Anyone who can read the repository can read all of it.
+
+To restore, stop helm, clone the repository as the data directory, and run
+`deno task restore` **before** starting helm. It will not replace a `helm.db`
+that is already there.
+
 ## Architecture in brief
 
 Two halves with a narrow boundary between them, in one process for now.
@@ -111,6 +135,10 @@ process.
 - `client/`: Lit elements without a framework. `model.ts` folds the event log
   into transcript items; `transcript-view.ts` renders a window of the newest
   items and grows it as the reader scrolls back.
+
+**The backup** (`src/backup/`) is in neither half. `schedule.ts` starts
+`scripts/backup.ts` as its own process on a timer; that reads the database file
+directly, read-only, and runs git.
 
 ### What makes a helm session behave like `claude` in a terminal
 

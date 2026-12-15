@@ -1,0 +1,139 @@
+/**
+ * Backs the data directory up to a private git repository of its own.
+ *
+ * As with app-files, the directory itself is the repository: each backup
+ * commits whatever changed and pushes it. The database goes in as text
+ * (`export.ts`). This install's local key never goes in.
+ */
+
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { exportDatabase } from "./export.ts";
+
+/** Where the database's text form lives in the data directory. */
+export const EXPORT_DIR = "db";
+
+/** GitHub refuses a push holding a file over 100 MB, and every push after. */
+const MAX_FILE_BYTES = 95 * 1024 * 1024;
+
+/** A git lock file this old was left by a git that was killed. */
+const STALE_LOCK_MS = 10 * 60 * 1000;
+
+const GIT_TIMEOUT_MS = 5 * 60 * 1000;
+
+// Rewritten on every backup: an edit must not be able to let the key in.
+const IGNORES = `# Written by helm's backup; edits are overwritten.
+# The key that lets a local page drive helm. A new one is made on first start.
+/local-key
+# Backed up as text in ${EXPORT_DIR}/. \`deno task restore\` rebuilds it.
+# Copies of it set aside by hand (helm-before-x.db) stay local.
+/helm*.db*
+*.log
+.DS_Store
+`;
+
+export interface BackupOptions {
+  dataDir: string;
+  remote: string;
+  maxFileBytes?: number;
+}
+
+export interface BackupResult {
+  /** The new commit's message, or null when nothing had changed. */
+  committed: string | null;
+  pushed: boolean;
+  /** Files left out for being too large to push. */
+  tooLarge: string[];
+}
+
+/** `Backup: claims-seed (3 files), db (2 files)`, as app-files writes it. */
+export function commitMessage(paths: string[]): string {
+  const counts = new Map<string, number>();
+  for (const path of paths) {
+    const top = path.split("/")[0];
+    counts.set(top, (counts.get(top) ?? 0) + 1);
+  }
+  const parts = [...counts].sort(([a], [b]) => a < b ? -1 : 1)
+    .map(([top, n]) => `${top} (${n} file${n === 1 ? "" : "s"})`);
+  return `Backup: ${parts.join(", ")}`;
+}
+
+/** Returns null when another backup of the same directory is running. */
+export async function backUp(
+  { dataDir, remote, maxFileBytes = MAX_FILE_BYTES }: BackupOptions,
+): Promise<BackupResult | null> {
+  const gitDir = join(dataDir, ".git");
+
+  async function tryGit(...args: string[]) {
+    // The repository is always named outright. The data directory usually
+    // sits inside helm's own checkout, which git would otherwise find.
+    const { success, stdout, stderr } = await new Deno.Command("git", {
+      args: ["--git-dir", gitDir, "--work-tree", dataDir, ...args],
+      cwd: dataDir,
+      env: { GIT_TERMINAL_PROMPT: "0" },
+      stdin: "null",
+      signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
+    }).output();
+    const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
+    return { success, out: decode(stdout), err: decode(stderr).trim() };
+  }
+  async function git(...args: string[]): Promise<string> {
+    const { success, out, err } = await tryGit(...args);
+    if (!success) throw new Error(`git ${args[0]} failed: ${err || out}`);
+    return out;
+  }
+  const stagedPaths = async (...filter: string[]) =>
+    (await git("diff", "--cached", "--name-only", "-z", ...filter))
+      .split("\0").filter(Boolean);
+
+  if (!existsSync(gitDir)) await git("init", "--quiet", "-b", "main");
+
+  // Two backups at once would race on the index. The lock goes with the
+  // process that holds it, however that process ends.
+  using lock = Deno.openSync(join(gitDir, "helm-backup.lock"), {
+    create: true,
+    write: true,
+  });
+  if (!lock.tryLockSync(true)) return null;
+
+  // A restart of helm can kill a backup inside git, and the lock file that
+  // git leaves would fail every backup after it.
+  const indexLock = join(gitDir, "index.lock");
+  if (existsSync(indexLock)) {
+    const age = Date.now() - (Deno.statSync(indexLock).mtime?.getTime() ?? 0);
+    if (age > STALE_LOCK_MS) Deno.removeSync(indexLock);
+  }
+
+  exportDatabase(join(dataDir, "helm.db"), join(dataDir, EXPORT_DIR));
+  Deno.writeTextFileSync(join(dataDir, ".gitignore"), IGNORES);
+  await git("add", "--all");
+
+  const tooLarge: string[] = [];
+  for (const path of await stagedPaths("--diff-filter=d")) {
+    // The staged size, not the file's: the file may have changed since.
+    if (Number(await git("cat-file", "-s", `:${path}`)) > maxFileBytes) {
+      tooLarge.push(path);
+    }
+  }
+  if (tooLarge.length > 0) await git("reset", "--quiet", "--", ...tooLarge);
+
+  const paths = await stagedPaths();
+  let committed: string | null = null;
+  if (paths.length > 0) {
+    committed = commitMessage(paths);
+    await git("commit", "--quiet", "--no-verify", "-m", committed);
+  }
+
+  const known = await tryGit("remote", "get-url", "origin");
+  if (!known.success) await git("remote", "add", "origin", remote);
+  else if (known.out.trim() !== remote) {
+    await git("remote", "set-url", "origin", remote);
+  }
+  // Also true when an earlier push failed, so a spell offline catches up.
+  const unpushed = await tryGit("rev-list", "--count", "origin/main..HEAD");
+  const pushed = !unpushed.success || Number(unpushed.out) > 0;
+  // Never forced: history on the remote that is not here stops the backup
+  // with an error rather than being replaced.
+  if (pushed) await git("push", "--quiet", "origin", "HEAD:refs/heads/main");
+  return { committed, pushed, tooLarge };
+}

@@ -47,6 +47,13 @@ export interface HelmConfig {
    * exit. The next prompt resumes it. 0 keeps processes forever.
    */
   idleReleaseMinutes: number;
+  /**
+   * A private git repository the data directory is committed and pushed to,
+   * as a URL `git push` can use without asking for anything. Null: no backup.
+   */
+  backupRemote: string | null;
+  /** Minutes between backups. */
+  backupIntervalMinutes: number;
 }
 
 export function expandHome(path: string): string {
@@ -137,6 +144,13 @@ export function resolveConfig(
     idleReleaseMinutes: typeof raw.idleReleaseMinutes === "number"
       ? raw.idleReleaseMinutes
       : 30,
+    backupRemote: typeof raw.backupRemote === "string" && raw.backupRemote
+      ? raw.backupRemote
+      : null,
+    backupIntervalMinutes: typeof raw.backupIntervalMinutes === "number" &&
+        raw.backupIntervalMinutes > 0
+      ? raw.backupIntervalMinutes
+      : 5,
   };
 }
 

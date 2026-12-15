@@ -6,5 +6,7 @@
   "defaultMode": "auto",
   "defaultSandbox": false,
   "allowBypassPermissions": false,
-  "idleReleaseMinutes": 30
+  "idleReleaseMinutes": 30,
+  "backupRemote": "git@github.com:you/helm-data.git",
+  "backupIntervalMinutes": 5
 }

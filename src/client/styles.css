@@ -285,6 +285,12 @@ pre code {
   margin-top: 4px;
 }
 
+.account {
+  font-weight: normal;
+  color: var(--muted);
+  margin-left: 0.4em;
+}
+
 .limit {
   display: grid;
   grid-template-columns: 62px 1fr 34px;

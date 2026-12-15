@@ -15,7 +15,7 @@
  * session, so it has no inventory to read back yet.
  */
 
-import type { ModelDescription } from "./types.ts";
+import type { ProfileDescription } from "./types.ts";
 
 export interface DriverCapabilities {
   prompt: boolean;
@@ -177,8 +177,11 @@ export interface AgentDriver {
     nativeSessionId: string,
     model: string,
   ): Promise<CommandExecutionResult>;
-  /** The models a profile's login may use. Spends no quota. */
-  listModels(configDir: string | undefined): Promise<ModelDescription[]>;
+  /**
+   * The models a profile's login may use, and which account it is signed in
+   * to, as the provider reports them. Spends no quota.
+   */
+  describeProfile(configDir: string | undefined): Promise<ProfileDescription>;
   /**
    * Lets the provider operation behind an idle session end, to free its
    * process. The session stays resumable; `onSessionClosed` follows.

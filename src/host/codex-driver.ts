@@ -27,7 +27,11 @@ import type {
   SourceDescriptor,
   StartInput,
 } from "./driver.ts";
-import type { ModelDescription } from "./types.ts";
+import type {
+  ModelDescription,
+  ProfileAccount,
+  ProfileDescription,
+} from "./types.ts";
 
 /** A JSON-RPC message as app-server writes it: no `jsonrpc` member. */
 export type RpcMessage = Record<string, unknown>;
@@ -580,11 +584,13 @@ export class CodexDriver implements AgentDriver {
     });
   }
 
-  async listModels(configDir: string | undefined): Promise<ModelDescription[]> {
+  async describeProfile(
+    configDir: string | undefined,
+  ): Promise<ProfileDescription> {
     const live = [...this.#live.values()].find((session) =>
       session.configDir === configDir && !session.closing
     );
-    if (live) return await this.#models(live.connection);
+    if (live) return await this.#describe(live.connection);
     const process = this.#spawn({
       executable: this.#options.executable,
       cwd: tmpdir(),
@@ -595,16 +601,48 @@ export class CodexDriver implements AgentDriver {
     const pump = connection.pump(
       () => {},
       (request) =>
-        connection.respondError(request.id, "helm is only listing models."),
+        connection.respondError(
+          request.id,
+          "helm is only describing the profile.",
+        ),
     );
     try {
       await this.#initialize(connection);
-      return await this.#models(connection);
+      return await this.#describe(connection);
     } finally {
       this.#probes.delete(process);
       process.kill();
       await pump.catch(() => {});
     }
+  }
+
+  async #describe(connection: Connection): Promise<ProfileDescription> {
+    const [models, account] = await Promise.all([
+      this.#models(connection),
+      // Models without an account are still worth having.
+      this.#account(connection).catch(() => null),
+    ]);
+    return { models, account };
+  }
+
+  /**
+   * The login app-server reports. Never asks it to refresh a token, so this
+   * only reads what Codex already holds.
+   */
+  async #account(connection: Connection): Promise<ProfileAccount | null> {
+    const read = await connection.request("account/read", {});
+    const account = isRecord(read) && isRecord(read.account)
+      ? read.account
+      : null;
+    if (!account) return null;
+    const email = typeof account.email === "string" ? account.email : null;
+    const plan = typeof account.planType === "string"
+      ? account.planType
+      : account.type === "apiKey"
+      ? "API key"
+      : null;
+    if (!email && !plan) return null;
+    return { email, plan, organization: null };
   }
 
   /**

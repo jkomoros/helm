@@ -8,7 +8,11 @@ import type {
   SourceDescriptor,
   StartInput,
 } from "../src/host/driver.ts";
-import type { ModelDescription } from "../src/host/types.ts";
+import type {
+  ModelDescription,
+  ProfileAccount,
+  ProfileDescription,
+} from "../src/host/types.ts";
 
 export type FakeCall =
   | { method: "startSession"; id: string; input: StartInput }
@@ -47,6 +51,11 @@ export class FakeDriver implements AgentDriver {
       default: false,
     },
   ];
+  account: ProfileAccount | null = {
+    email: "me@example.com",
+    plan: "max",
+    organization: null,
+  };
   /** When set, the next start or prompt fails with this message. */
   failNext: string | null = null;
   #callbacks: DriverCallbacks | null = null;
@@ -130,8 +139,8 @@ export class FakeDriver implements AgentDriver {
     return Promise.resolve({ status: "succeeded" });
   }
 
-  listModels(): Promise<ModelDescription[]> {
-    return Promise.resolve(this.models);
+  describeProfile(): Promise<ProfileDescription> {
+    return Promise.resolve({ models: this.models, account: this.account });
   }
 
   release(id: string): Promise<void> {

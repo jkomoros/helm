@@ -139,6 +139,15 @@ class FakeAppServer implements AppServerProcess {
         });
       case "config/read":
         return reply({ config: { model: "gpt-6-astra" } });
+      case "account/read":
+        return reply({
+          account: {
+            type: "chatgpt",
+            email: "me@example.com",
+            planType: "pro",
+          },
+          requiresOpenaiAuth: true,
+        });
       default:
         queueMicrotask(() =>
           this.outbox.push({
@@ -499,7 +508,16 @@ function isRecordWithError(message: RpcMessage | undefined): boolean {
 
 Deno.test("the models listed mark the profile's configured one as default, and leave hidden ones out", async () => {
   const { driver, servers } = rig();
-  const models = await driver.listModels("/home/me/.codex-work");
+  const { models, account } = await driver.describeProfile(
+    "/home/me/.codex-work",
+  );
+  assertEquals(account, {
+    email: "me@example.com",
+    plan: "pro",
+    organization: null,
+  });
+  // Asking for a refresh would have Codex use the refresh token.
+  assertEquals(servers[0].sent("account/read")[0].params, {});
   assertEquals(servers[0].env.CODEX_HOME, "/home/me/.codex-work");
   assert(servers[0].killed);
   assertEquals(

@@ -11,6 +11,7 @@ import {
   type HeldAct,
   type HostDescription,
   type ModelDescription,
+  type ProfileAccount,
   type ProfileLimit,
   PROVIDER_IDS,
   type ProviderId,
@@ -50,6 +51,7 @@ export type ServerMessage =
   | { type: "held"; sessionId: string; held: HeldAct[] }
   | { type: "limits"; limits: ProfileLimit[] }
   | { type: "models"; profile: string; models: ModelDescription[] }
+  | { type: "account"; profile: string; account: ProfileAccount }
   /** One live event of the session this socket has open. */
   | { type: "event"; event: EventRecord }
   /**

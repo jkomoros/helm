@@ -228,6 +228,13 @@ installed binary as `pathToClaudeCodeExecutable`; and the session's profile as
 `~/.claude-work`), each its own login with its own rate limits, which the
 sidebar shows as the provider reports them.
 
+Wherever the page names a profile (the sidebar's limits, the new-session form, a
+session's header) it shows the account the profile is signed in to, beside it.
+helm asks the provider, in the same probe that lists the profile's models: the
+SDK's `accountInfo()` for Claude, app-server's `account/read` (never with a
+token refresh) for Codex. It reads no file of either's to find out. A profile
+that is not signed in shows none.
+
 ### And like `codex` in a terminal
 
 Set in `codex-driver.ts`: `codex app-server` started in the session's directory,

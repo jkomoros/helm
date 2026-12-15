@@ -262,6 +262,21 @@ export interface ModelDescription {
   default: boolean;
 }
 
+/** The login a profile is signed in to, as its provider reports it. */
+export interface ProfileAccount {
+  email: string | null;
+  /** The subscription, for example `max` or `pro`. */
+  plan: string | null;
+  organization: string | null;
+}
+
+/** What a profile's provider says about it. */
+export interface ProfileDescription {
+  models: ModelDescription[];
+  /** Null when the provider would not say. */
+  account: ProfileAccount | null;
+}
+
 /** One provider a session can run on, and the choices it offers. */
 export interface ProviderDescription {
   id: ProviderId;
@@ -285,6 +300,8 @@ export interface HostDescription {
   providers: ProviderDescription[];
   /** The models each profile's login may use, once its provider has said. */
   models: Record<string, ModelDescription[]>;
+  /** The login each profile is signed in to, once its provider has said. */
+  accounts: Record<string, ProfileAccount>;
   defaultSandbox: boolean;
   /** Directories offered for a new session, most recently used first. */
   recentDirectories: string[];
@@ -295,7 +312,8 @@ export type HostNotification =
   | { type: "event"; event: EventRecord }
   | { type: "held"; sessionId: string; held: HeldAct[] }
   | { type: "limits"; limits: ProfileLimit[] }
-  | { type: "models"; profile: string; models: ModelDescription[] };
+  | { type: "models"; profile: string; models: ModelDescription[] }
+  | { type: "account"; profile: string; account: ProfileAccount };
 
 export interface EventPage {
   events: EventRecord[];

@@ -235,6 +235,11 @@ export class HelmApp extends LitElement {
           this.#description.models[message.profile] = message.models;
         }
         break;
+      case "account":
+        if (this.#description) {
+          this.#description.accounts[message.profile] = message.account;
+        }
+        break;
       case "event":
         if (message.event.sessionId !== this.#currentId) return;
         if (!this.#transcript?.add([message.event], true)) this.#follow();
@@ -921,6 +926,27 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /** Who a profile is signed in as: the email, else the plan. */
+  #accountLabel(profile: string): string | null {
+    const account = this.#description?.accounts[profile];
+    return account?.email ?? account?.plan ?? null;
+  }
+
+  #accountTitle(profile: string): string {
+    const account = this.#description?.accounts[profile];
+    return [
+      `Profile ${profile}`,
+      account?.email,
+      account?.plan && `${account.plan} plan`,
+      account?.organization,
+    ].filter(Boolean).join("\n");
+  }
+
+  #accountView(profile: string): TemplateResult | typeof nothing {
+    const label = this.#accountLabel(profile);
+    return label ? html`<span class="account">${label}</span>` : nothing;
+  }
+
   #limitsView(): TemplateResult | typeof nothing {
     if (this.#limits.length === 0) return nothing;
     const profiles = new Map<string, ProfileLimit[]>();
@@ -935,7 +961,10 @@ export class HelmApp extends LitElement {
       ${[...profiles].map(([profile, limits]) =>
         html`
           <div class="limits">
-            <div class="limits-profile">${profile}</div>
+            <div class="limits-profile" title="${this.#accountTitle(profile)}">
+              ${profile}
+              ${this.#accountView(profile)}
+            </div>
             ${limits.map((limit) => {
               const percent = limit.utilization === null
                 ? null
@@ -1098,7 +1127,9 @@ export class HelmApp extends LitElement {
                         <option
                           value="${each}"
                           ?selected="${each === profile}"
-                        >${each}</option>
+                        >${this.#accountLabel(each)
+                          ? `${each} · ${this.#accountLabel(each)}`
+                          : each}</option>
                       `
                     )}
                   </select>
@@ -1403,7 +1434,8 @@ export class HelmApp extends LitElement {
             <span class="path" title="${session.cwd}">${shortPath(
               session.cwd,
             )}</span>
-            <span title="Profile">${session.profile}</span>
+            <span title="${this.#accountTitle(session.profile)}">${session
+              .profile}${this.#accountView(session.profile)}</span>
             ${provider?.sandbox === false
               ? nothing
               : html`<span>${

@@ -22,7 +22,11 @@ import type {
   SourceDescriptor,
   StartInput,
 } from "./driver.ts";
-import type { ModelDescription } from "./types.ts";
+import type {
+  ModelDescription,
+  ProfileAccount,
+  ProfileDescription,
+} from "./types.ts";
 
 /** The part of the SDK's `ModelInfo` this driver uses. */
 export interface SdkModel {
@@ -34,12 +38,20 @@ export interface SdkModel {
   overflow?: boolean;
 }
 
+/** The part of the SDK's `AccountInfo` this driver uses. */
+export interface SdkAccount {
+  email?: string;
+  organization?: string;
+  subscriptionType?: string;
+}
+
 /** The part of the SDK's `Query` this driver uses. */
 export interface SdkQuery extends AsyncIterable<unknown> {
   interrupt(): Promise<void>;
   setPermissionMode(mode: string): Promise<void>;
   setModel(model: string): Promise<void>;
   supportedModels(): Promise<SdkModel[]>;
+  accountInfo(): Promise<SdkAccount>;
   close(): void;
 }
 
@@ -285,42 +297,21 @@ export class ClaudeDriver implements AgentDriver {
     }
   }
 
-  async listModels(
+  async describeProfile(
     configDir: string | undefined,
-  ): Promise<ModelDescription[]> {
+  ): Promise<ProfileDescription> {
     const live = [...this.#live.values()].find((session) =>
       session.configDir === configDir && !session.closing
     );
-    const models = live
-      ? await live.query.supportedModels()
-      : await this.#probeModels(configDir);
-    // `default` is left out because it names no one model: on a live
-    // session it is the plan's default, on a resume the one in the user's
-    // settings (Claude Code 2.1.348). The model it stands for now is marked
-    // instead, so a new session can be started on it by name.
-    const fallback = models.find((model) => model.value === "default")
-      ?.resolvedModel;
-    const listed = models.filter((model) => model.value !== "default");
-    const marked = fallback === undefined ? undefined : (
-      listed.find((model) =>
-        model.resolvedModel === fallback && model.overflow !== true
-      ) ?? listed.find((model) => model.resolvedModel === fallback)
-    );
-    return listed.map((model) => ({
-      id: model.value,
-      resolved: model.resolvedModel ?? null,
-      label: model.displayName,
-      description: model.description,
-      secondary: model.overflow === true,
-      default: model === marked,
-    }));
+    if (live) return await describe(live.query);
+    return await this.#probe(configDir);
   }
 
   /**
    * Asks the binary with no session open. It answers from its start-up
    * handshake; no prompt is sent, and no settings load, so no hook runs.
    */
-  async #probeModels(configDir: string | undefined): Promise<SdkModel[]> {
+  async #probe(configDir: string | undefined): Promise<ProfileDescription> {
     const input = new InputQueue<unknown>();
     const probe = this.#query({
       prompt: input,
@@ -337,7 +328,7 @@ export class ClaudeDriver implements AgentDriver {
     });
     this.#probes.add(probe);
     try {
-      return await probe.supportedModels();
+      return await describe(probe);
     } finally {
       this.#probes.delete(probe);
       input.end();
@@ -533,4 +524,46 @@ function userMessage(sessionId: string, text: string) {
     session_id: sessionId,
     origin: { kind: "human" },
   };
+}
+
+/** The models and account a query reports for its profile. */
+async function describe(query: SdkQuery): Promise<ProfileDescription> {
+  const [models, account] = await Promise.all([
+    query.supportedModels().then(describeModels),
+    // Models without an account are still worth having.
+    query.accountInfo().then(describeAccount, () => null),
+  ]);
+  return { models, account };
+}
+
+function describeAccount(info: SdkAccount): ProfileAccount | null {
+  if (!info.email && !info.subscriptionType && !info.organization) return null;
+  return {
+    email: info.email ?? null,
+    plan: info.subscriptionType ?? null,
+    organization: info.organization ?? null,
+  };
+}
+
+function describeModels(models: SdkModel[]): ModelDescription[] {
+  // `default` is left out because it names no one model: on a live
+  // session it is the plan's default, on a resume the one in the user's
+  // settings (Claude Code 2.1.348). The model it stands for now is marked
+  // instead, so a new session can be started on it by name.
+  const fallback = models.find((model) => model.value === "default")
+    ?.resolvedModel;
+  const listed = models.filter((model) => model.value !== "default");
+  const marked = fallback === undefined ? undefined : (
+    listed.find((model) =>
+      model.resolvedModel === fallback && model.overflow !== true
+    ) ?? listed.find((model) => model.resolvedModel === fallback)
+  );
+  return listed.map((model) => ({
+    id: model.value,
+    resolved: model.resolvedModel ?? null,
+    label: model.displayName,
+    description: model.description,
+    secondary: model.overflow === true,
+    default: model === marked,
+  }));
 }

@@ -582,6 +582,20 @@ Deno.test("a session switches model, and is resumed on the one it last had", asy
   assert(changed?.type === "models");
   assertEquals(changed.models.map((model) => model.id), ["large"]);
   assertEquals(host.describe().models["~/.claude"].length, 1);
+
+  // So does a new login on the profile.
+  assertEquals(host.describe().accounts["~/.claude"]?.email, "me@example.com");
+  driver.account = {
+    email: "other@example.com",
+    plan: "pro",
+    organization: null,
+  };
+  await resume("p4");
+  const login = notifications.filter((n) => n.type === "account").at(-1);
+  assert(login?.type === "account");
+  assertEquals(login.profile, "~/.claude");
+  assertEquals(login.account.email, "other@example.com");
+  assertEquals(host.describe().accounts["~/.claude"]?.plan, "pro");
 });
 
 Deno.test("a session starts on the model chosen for it, if offered", async () => {

@@ -33,6 +33,7 @@ import type {
   HostNotification,
   ModeDescription,
   ModelDescription,
+  ProfileAccount,
   ProfileLimit,
   ProviderDescription,
   ProviderId,
@@ -300,6 +301,8 @@ export class AgentHost implements HostApi {
   #codexThreadParents = new Map<string, string>();
   /** What each profile's provider last said it offers. */
   #models = new Map<string, ModelDescription[]>();
+  /** The login each profile's provider last said it is signed in to. */
+  #accounts = new Map<string, ProfileAccount>();
   #stopped = false;
 
   constructor(options: HostOptions) {
@@ -409,6 +412,7 @@ export class AgentHost implements HostApi {
     return {
       providers: [...this.#drivers.keys()].map((id) => this.#describe(id)),
       models: Object.fromEntries(this.#models),
+      accounts: Object.fromEntries(this.#accounts),
       defaultSandbox: this.#config.defaultSandbox,
       recentDirectories: this.#store.recentDirectories(RECENT_DIRECTORIES),
     };
@@ -685,14 +689,22 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * Asks a profile's provider which models it offers: when helm starts, and
-   * again with each new provider process, which may be a newer binary.
+   * Asks a profile's provider which models it offers and which account it is
+   * signed in to: when helm starts, and again with each new provider process,
+   * which may be a newer binary or a new login.
    */
   async #refreshModels(provider: ProviderId, profile: string): Promise<void> {
     try {
-      const models = await this.#driverFor(provider).listModels(
-        this.#configDir(provider, profile),
-      );
+      const { models, account } = await this.#driverFor(provider)
+        .describeProfile(this.#configDir(provider, profile));
+      if (
+        account &&
+        JSON.stringify(account) !==
+          JSON.stringify(this.#accounts.get(profile))
+      ) {
+        this.#accounts.set(profile, account);
+        this.#notify({ type: "account", profile, account });
+      }
       if (
         JSON.stringify(models) === JSON.stringify(this.#models.get(profile))
       ) return;

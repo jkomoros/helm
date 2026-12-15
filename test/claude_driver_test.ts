@@ -58,6 +58,12 @@ function fakeSdk() {
           ? Promise.reject(new Error("Model 'gone' not found"))
           : Promise.resolve();
       },
+      accountInfo: () =>
+        Promise.resolve({
+          email: "me@example.com",
+          subscriptionType: "max",
+          tokenSource: "claude.ai",
+        }),
       supportedModels: () =>
         Promise.resolve([
           {
@@ -343,7 +349,14 @@ Deno.test("models are listed without a prompt, reusing the profile's live sessio
     query: sdk.query,
   });
   await driver.start(collector().callbacks);
-  const models = await driver.listModels("/home/.claude-second");
+  const { models, account } = await driver.describeProfile(
+    "/home/.claude-second",
+  );
+  assertEquals(account, {
+    email: "me@example.com",
+    plan: "max",
+    organization: null,
+  });
   assertEquals(models, [
     {
       id: "small",
@@ -371,10 +384,10 @@ Deno.test("models are listed without a prompt, reusing the profile's live sessio
   assertEquals(env.ANTHROPIC_API_KEY, undefined);
 
   await driver.startSession("s1", { ...context, text: "hi" });
-  await driver.listModels(undefined);
+  await driver.describeProfile(undefined);
   assertEquals(sdk.opened.length, 2);
   // Another profile is another login, so it is asked for itself.
-  await driver.listModels("/home/.claude-second");
+  await driver.describeProfile("/home/.claude-second");
   assertEquals(sdk.opened.length, 3);
   await driver.stop();
 });

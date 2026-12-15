@@ -195,9 +195,19 @@ includes, and the orchestrator is given their paths. Nothing deletes them.
 
 It coordinates rather than writing changes itself: each feature goes to a
 sub-agent of its own, which designs, implements and tests it in a linked
-worktree and lands it on the checkout helm serves. The orchestrator waits for
-all of them before it ends its turn. Deploying is helm's part, because the
+worktree and lands it on the checkout helm serves. Sub-agents run in the
+background, so the orchestrator keeps answering while they work and tells the
+user what each landed when it reports. Deploying is helm's part, because the
 orchestrator is a child of the process that has to restart.
+
+**Sub-agents in the sidebar.** A session that has started sub-agents has an
+expander on its row, listing each with its state (running, done, failed,
+stopped); a sub-agent that started its own expands the same way, to any depth.
+Choosing one opens its transcript over its session's. The host folds each
+session's log for this (`src/host/tasks.ts`): Claude's `system.task_*` events
+and Agent calls, and Codex's collaboration calls and the sub-agent threads they
+start. It sends the result with each session, so the sidebar needs no session's
+events. Which rows are open is kept in the tab.
 
 ### Updating
 
@@ -210,8 +220,9 @@ moves, whoever moved it, helm:
 3. on a failure, keeps running the old code, says so in the page, and sends the
    output to the orchestrator if there is one;
 4. otherwise shows **Update available** in every page. After **Update**, it
-   waits until no session is working or waiting on an answer, and exits; **Now**
-   does not wait. launchd starts it again on the new code.
+   waits until no session is working, waiting on an answer, or running work it
+   left in the background after its turn (a background command or sub-agent),
+   and exits; **Now** does not wait. launchd starts it again on the new code.
 
 `updateAutomatically` in the config takes away the question, not the checks or
 the wait. Without the launchd agent nothing would start helm again, so the page
@@ -221,10 +232,14 @@ says to restart by hand.
 update or a crash, is resumed at the next start: helm tells the agent that it
 was cut off, with any message it may not have received, and the agent continues.
 A command that was running is killed, and an open permission request is dropped;
-the agent decides whether to repeat them. After two resumes in a row with no
-word from the agent, helm leaves the session for a human. A start on port 0 is a
-trial and resumes nothing: never start a second helm on a copy of the live
-database with any other port.
+the agent decides whether to repeat them. Background work does not survive its
+process either: helm records it as stopped in the session's log
+(`helm.tasks_stopped`), so the session does not stay busy for ever, and a turn
+that is resumed is told what stopped. A session that was only listening (its
+turn over, background work running) is not resumed; it says why it is idle.
+After two resumes in a row with no word from the agent, helm leaves the session
+for a human. A start on port 0 is a trial and resumes nothing: never start a
+second helm on a copy of the live database with any other port.
 
 **Pages carry on.** Every field names itself with `data-draft`, and each
 keystroke is stored in the tab as it is typed (`src/client/drafts.ts`); a new
@@ -339,9 +354,9 @@ What v0 enforces in its own code, and what it leaves to the provider.
   an instruction, not enforcement. The checks before a deploy prove that new
   code starts, not that it is right, and nothing rolls back a change that starts
   and then misbehaves: use git, then restart.
-- An update waits for turns, not for work a session left running in the
-  background after its turn ended. That work ends with the restart, and the
-  session is not resumed, because it was idle.
+- An update waits for background work only as the provider reports it. Work
+  Claude Code or Codex does not report as a task or sub-agent (a process an
+  agent detached itself) ends with the restart unannounced.
 - **An agent helm runs can reach helm.** This is the weakest part. helm's
   sessions run as the same macOS user as helm, unsandboxed by default, so a
   command an agent is allowed to run can read `data/local-key`, or, once

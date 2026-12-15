@@ -3,7 +3,12 @@
  * `AgentDriver` (`connectors/agents/connector/src/types.ts`), which helm will
  * later share drivers with, extended with the two things a live harness needs
  * and a batch collector does not: a callback for every streamed provider event
- * and a callback that asks the human for permission.
+ * and a callback that asks the human for permission. The names of both
+ * follow the sketch for the lib connector's own streaming extension
+ * (`onEvent`, `onPermissionRequest`, `PermissionRequest`,
+ * `PermissionDecision`), so a driver can move between the two. The
+ * difference is where they hang: there on one command's options, here on the
+ * driver, because a helm session outlives any one command.
  *
  * Left out of v0, and present on the lib interface: `listSessions`,
  * `readSession` and `setConfigOption`. helm's own event log is its record of a
@@ -19,6 +24,8 @@ export interface DriverCapabilities {
   modes: string[];
   /** Whether the provider can confine a session's commands itself. */
   sandbox: boolean;
+  /** Whether `prompt()` can reach a running turn. */
+  midTurnInput: boolean;
 }
 
 export interface SourceDescriptor {
@@ -61,18 +68,31 @@ export interface CommandExecutionResult {
 }
 
 export interface PermissionRequest {
-  toolName: string;
+  /** Stable for the life of the request: the provider's tool-use id. */
+  id: string;
+  nativeSessionId: string;
+  /** What wants to run: the tool name. */
+  tool: string;
+  /** One human sentence, when the provider supplies one. */
+  title?: string;
+  /** The tool input, provider-shaped. */
   input: Record<string, unknown>;
-  toolUseId: string | null;
-  agentId: string | null;
-  reason: string | null;
-  /** Aborts when the provider withdraws the request. */
-  signal: AbortSignal;
+  /** The sub-agent asking, when it is not the session's main thread. */
+  agentId?: string;
+  /** The provider's request, verbatim. */
+  native: unknown;
 }
 
-export type PermissionDecision =
-  | { behavior: "allow"; input: Record<string, unknown> }
-  | { behavior: "deny"; message: string };
+export interface PermissionDecision {
+  outcome: "allow" | "deny";
+  /** Shown to the agent on a denial. */
+  message?: string;
+  /**
+   * Provider-shaped fields merged into the response. For Claude an allow
+   * carries `updatedInput`, the input that runs.
+   */
+  native?: Record<string, unknown>;
+}
 
 /** What a driver reports to its host. */
 export interface DriverCallbacks {
@@ -80,11 +100,12 @@ export interface DriverCallbacks {
   onEvent(nativeSessionId: string, event: unknown): void;
   /**
    * The provider wants permission for an act. The promise may stay pending
-   * for as long as the human takes; nothing times it out.
+   * for as long as the human takes; nothing times it out. `signal` aborts
+   * when the provider withdraws the request.
    */
   onPermissionRequest(
-    nativeSessionId: string,
     request: PermissionRequest,
+    signal: AbortSignal,
   ): Promise<PermissionDecision>;
   /**
    * The provider operation behind a session ended. With `error`, it ended

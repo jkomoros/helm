@@ -215,7 +215,10 @@ Deno.test("a held act waits, is counted, and an allow releases the stored input"
     decision: "allow",
   });
   assertEquals(receipt.status, "succeeded");
-  assertEquals(await decision, { behavior: "allow", input });
+  assertEquals(await decision, {
+    outcome: "allow",
+    native: { updatedInput: input },
+  });
   assertEquals(host.pendingHeldActs(), []);
   assertEquals(host.listSessions()[0].status, "working");
   const kinds = host.eventsAfter(id, 0).map((e) => e.kind);
@@ -261,7 +264,7 @@ Deno.test("an answer with the wrong digest releases nothing", async () => {
   // The right digest still works, and only once.
   assertEquals((await answer("a3", act.digest)).status, "succeeded");
   assertEquals((await answer("a4", act.digest)).error?.code, "not-pending");
-  assertEquals((await decision).behavior, "allow");
+  assertEquals((await decision).outcome, "allow");
   await host.stop();
 });
 
@@ -281,7 +284,7 @@ Deno.test("a deny carries the note to the agent", async () => {
     note: "use a temp file",
   });
   assertEquals(await decision, {
-    behavior: "deny",
+    outcome: "deny",
     message: "The user denied this action and said: use a temp file",
   });
   assertEquals(host.pendingHeldActs(), []);
@@ -299,7 +302,7 @@ Deno.test("an interrupt withdraws held acts instead of leaving them pending", as
     issuedBy: "local",
     sessionId: id,
   });
-  assertEquals((await decision).behavior, "deny");
+  assertEquals((await decision).outcome, "deny");
   assertEquals(store.heldAct(act.id)!.status, "cancelled");
   assertEquals(host.listSessions()[0].heldCount, 0);
   await host.stop();
@@ -367,7 +370,7 @@ Deno.test("a provider that ends abnormally leaves an error and no held acts", as
   const id = await start();
   const decision = driver.ask(id, "Bash", { command: "ls" });
   driver.close(id, "process exited with code 1");
-  assertEquals((await decision).behavior, "deny");
+  assertEquals((await decision).outcome, "deny");
   const session = host.listSessions()[0];
   assertEquals(session.status, "error");
   assertEquals(session.statusDetail, "process exited with code 1");

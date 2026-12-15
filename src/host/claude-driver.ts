@@ -154,6 +154,7 @@ export class ClaudeDriver implements AgentDriver {
           ? [...CLAUDE_MODES, BYPASS_MODE]
           : [...CLAUDE_MODES],
         sandbox: true,
+        midTurnInput: true,
       },
     };
   }
@@ -353,24 +354,28 @@ export class ClaudeDriver implements AgentDriver {
           description?: string;
         },
       ) => {
-        const decision = await callbacks.onPermissionRequest(id, {
-          toolName,
+        const { signal, ...native } = ask;
+        const decision = await callbacks.onPermissionRequest({
+          id: ask.toolUseID ?? crypto.randomUUID(),
+          nativeSessionId: id,
+          tool: toolName,
+          title: ask.title ?? ask.decisionReason ?? ask.description,
           input: toolInput,
-          toolUseId: ask.toolUseID ?? null,
-          agentId: ask.agentID ?? null,
-          reason: ask.title ?? ask.decisionReason ?? ask.description ?? null,
-          signal: ask.signal,
-        });
-        return decision.behavior === "allow"
+          agentId: ask.agentID,
+          native: { toolName, input: toolInput, ...native },
+        }, signal);
+        return decision.outcome === "allow"
           ? {
             behavior: "allow",
-            updatedInput: decision.input,
+            updatedInput: toolInput,
             decisionClassification: "user_temporary",
+            ...decision.native,
           }
           : {
             behavior: "deny",
-            message: decision.message,
+            message: decision.message ?? "The user denied this action.",
             decisionClassification: "user_reject",
+            ...decision.native,
           };
       },
     };

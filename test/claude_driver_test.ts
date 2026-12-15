@@ -65,10 +65,13 @@ function collector() {
     requests,
     callbacks: {
       onEvent: (id: string, event: unknown) => void events.push([id, event]),
-      onPermissionRequest: (_id: string, request: PermissionRequest) => {
+      onPermissionRequest: (request: PermissionRequest) => {
         requests.push(request);
         return Promise.resolve(
-          { behavior: "allow", input: { command: "approved" } } as const,
+          {
+            outcome: "allow",
+            native: { updatedInput: { command: "approved" } },
+          } as const,
         );
       },
       onSessionClosed: (id: string, error?: string) =>
@@ -228,10 +231,11 @@ Deno.test("permission requests cross the boundary and the answer's input runs", 
     agentID: "agent_1",
     title: "Claude wants to run asked",
   });
-  assertEquals(seen.requests[0].toolName, "Bash");
-  assertEquals(seen.requests[0].toolUseId, "toolu_9");
+  assertEquals(seen.requests[0].tool, "Bash");
+  assertEquals(seen.requests[0].id, "toolu_9");
+  assertEquals(seen.requests[0].nativeSessionId, "s1");
   assertEquals(seen.requests[0].agentId, "agent_1");
-  assertEquals(seen.requests[0].reason, "Claude wants to run asked");
+  assertEquals(seen.requests[0].title, "Claude wants to run asked");
   assertEquals(result.behavior, "allow");
   assertEquals(result.updatedInput, { command: "approved" });
   await driver.stop();

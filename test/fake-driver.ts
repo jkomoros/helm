@@ -32,6 +32,7 @@ export class FakeDriver implements AgentDriver {
       setMode: true,
       modes: ["auto", "acceptEdits", "default", "plan"],
       sandbox: true,
+      midTurnInput: true,
     },
   };
   calls: FakeCall[] = [];
@@ -110,14 +111,13 @@ export class FakeDriver implements AgentDriver {
   ): Promise<PermissionDecision> {
     const controller = new AbortController();
     this.#asks.set(id, [...(this.#asks.get(id) ?? []), controller]);
-    return this.#callbacks!.onPermissionRequest(id, {
-      toolName,
+    return this.#callbacks!.onPermissionRequest({
+      id: toolUseId,
+      nativeSessionId: id,
+      tool: toolName,
       input,
-      toolUseId,
-      agentId: null,
-      reason: null,
-      signal: controller.signal,
-    });
+      native: { toolName, input },
+    }, controller.signal);
   }
 
   /** The provider operation behind a session ends. */

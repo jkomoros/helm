@@ -202,8 +202,8 @@ export class AgentHost implements HostApi {
     }
     await this.#driver.start({
       onEvent: (id, event) => this.#onProviderEvent(id, event),
-      onPermissionRequest: (id, request) =>
-        this.#onPermissionRequest(id, request),
+      onPermissionRequest: (request, signal) =>
+        this.#onPermissionRequest(request, signal),
       onSessionClosed: (id, error) => this.#onSessionClosed(id, error),
     });
   }
@@ -576,10 +576,12 @@ export class AgentHost implements HostApi {
     if (allowed) {
       // The stored input is what was digested and shown, so it is what runs.
       waiter({
-        behavior: "allow",
-        input: command.answers
-          ? { ...act.input, answers: command.answers }
-          : act.input,
+        outcome: "allow",
+        native: {
+          updatedInput: command.answers
+            ? { ...act.input, answers: command.answers }
+            : act.input,
+        },
       });
       // The provider's allow carries no message, so a note on an allow goes
       // to the agent as an ordinary message, which it reads mid-turn.
@@ -592,7 +594,7 @@ export class AgentHost implements HostApi {
       }
     } else {
       waiter({
-        behavior: "deny",
+        outcome: "deny",
         message: note
           ? `The user denied this action and said: ${note}`
           : "The user denied this action.",
@@ -602,32 +604,33 @@ export class AgentHost implements HostApi {
   }
 
   #onPermissionRequest(
-    sessionId: string,
     request: PermissionRequest,
+    signal: AbortSignal,
   ): Promise<PermissionDecision> {
+    const sessionId = request.nativeSessionId;
     const withdrawn: PermissionDecision = {
-      behavior: "deny",
+      outcome: "deny",
       message: "The request was withdrawn before it was answered.",
     };
-    if (request.signal.aborted || !this.#store.session(sessionId)) {
+    if (signal.aborted || !this.#store.session(sessionId)) {
       return Promise.resolve(withdrawn);
     }
     const act = this.#store.createHeldAct({
       id: this.#newId(),
       sessionId,
-      toolName: request.toolName,
+      toolName: request.tool,
       input: request.input,
-      digest: actDigest(request.toolName, request.input),
-      toolUseId: request.toolUseId,
-      agentId: request.agentId,
-      reason: request.reason,
+      digest: actDigest(request.tool, request.input),
+      toolUseId: request.id,
+      agentId: request.agentId ?? null,
+      reason: request.title ?? null,
     });
     this.#append(
       sessionId,
       helmEvent(
         "helm.held_act",
         "system",
-        request.reason ?? `Waiting for permission: ${request.toolName}`,
+        request.title ?? `Waiting for permission: ${request.tool}`,
         { heldAct: act },
         act.toolName,
         act.toolUseId,
@@ -636,7 +639,7 @@ export class AgentHost implements HostApi {
     return new Promise<PermissionDecision>((resolve) => {
       this.#waiters.set(act.id, resolve);
       this.#heldChanged(sessionId);
-      request.signal.addEventListener("abort", () => {
+      signal.addEventListener("abort", () => {
         if (!this.#waiters.has(act.id)) return;
         this.#settleHeldAct(act.id, "cancelled", null, null);
         resolve(withdrawn);
@@ -776,7 +779,7 @@ export class AgentHost implements HostApi {
     for (const act of this.#store.pendingHeldActs(sessionId)) {
       const waiter = this.#waiters.get(act.id);
       this.#settleHeldAct(act.id, "cancelled", null, null);
-      waiter?.({ behavior: "deny", message: "The session ended." });
+      waiter?.({ outcome: "deny", message: "The session ended." });
     }
     if (error) {
       this.#fail(sessionId, error);

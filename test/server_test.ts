@@ -221,7 +221,7 @@ Deno.test("a held act reaches every page and one answer settles it for all", asy
   );
   phone.send(answer("a1", held[0].digest));
   assertEquals((await phone.next("receipt")).receipt.status, "succeeded");
-  assertEquals((await decision).behavior, "allow");
+  assertEquals((await decision).outcome, "allow");
   assertEquals((await laptop.next("held")).held, []);
   assertEquals(host.listSessions()[0].heldCount, 0);
   laptop.send(answer("a2", held[0].digest));

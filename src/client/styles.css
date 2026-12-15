@@ -966,8 +966,15 @@ pre code {
 
 .new-session .row {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  /* minmax(0, …): a long option, such as a profile's account, must not
+     widen its column past the form. */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
+}
+
+.new-session .row select {
+  width: 100%;
+  min-width: 0;
 }
 
 .new-session .hint {
@@ -1206,7 +1213,7 @@ pre code {
   }
 
   .new-session .row {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .held-actions {

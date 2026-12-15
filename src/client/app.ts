@@ -835,7 +835,11 @@ export class HelmApp extends LitElement {
 
   #autosize(box: HTMLTextAreaElement): void {
     box.style.height = "auto";
-    box.style.height = `${Math.min(box.scrollHeight, 240)}px`;
+    // The height is the border box's, and scrollHeight leaves the borders
+    // out: without them the text overflows by a pixel or two, and a browser
+    // that always shows scroll bars shows one for a single line.
+    const borders = box.offsetHeight - box.clientHeight;
+    box.style.height = `${Math.min(box.scrollHeight + borders, 240)}px`;
   }
 
   #composerKey(event: KeyboardEvent): void {

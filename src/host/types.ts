@@ -11,10 +11,17 @@ export const PROVIDER_IDS: readonly ProviderId[] = ["claude", "codex"];
 
 /**
  * `working`: the provider is running a turn. `waiting`: a held act needs the
- * human. `idle`: nothing is running. `error`: the provider process ended
- * abnormally; the next prompt resumes the session.
+ * human. `listening`: no turn is running, but a background task the agent
+ * started (a command waiting for a reply, a monitor) is, and will wake it.
+ * `idle`: nothing is running. `error`: the provider process ended abnormally;
+ * the next prompt resumes the session.
  */
-export type SessionStatus = "working" | "waiting" | "idle" | "error";
+export type SessionStatus =
+  | "working"
+  | "waiting"
+  | "listening"
+  | "idle"
+  | "error";
 
 /**
  * `orchestrator`: the session that works on helm itself and receives feedback.

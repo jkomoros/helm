@@ -10,6 +10,7 @@
   --accent-text: #ffffff;
   --working: #2f8f5b;
   --waiting: #c9780a;
+  --listening: #2f5fd0;
   --error: #c23b33;
   --idle: #a9a59d;
   --code: #efede8;
@@ -30,6 +31,7 @@
     --accent-text: #10121a;
     --working: #55c088;
     --waiting: #f0a63a;
+    --listening: #7ea2ff;
     --error: #f0736a;
     --idle: #5d6067;
     --code: #121315;
@@ -236,6 +238,12 @@ pre code {
 
 .dot.waiting {
   background: var(--waiting);
+}
+
+/* Something the agent started is still running and will wake it. */
+.dot.listening {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--listening);
 }
 
 .dot.error {

@@ -34,6 +34,7 @@ import "./transcript-view.ts";
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
   waiting: "Waiting on you",
+  listening: "Listening",
   idle: "Idle",
   error: "Error",
 };
@@ -857,7 +858,9 @@ export class HelmApp extends LitElement {
         >
           <span
             class="dot ${session.status}"
-            title="${STATUS_LABEL[session.status]}"
+            title="${session.status === "listening" && session.statusDetail
+              ? session.statusDetail
+              : STATUS_LABEL[session.status]}"
           ></span>
           <span class="session-title">
             ${session.title}

@@ -293,6 +293,12 @@ export class AgentHost implements HostApi {
   #idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Sessions whose provider reports turn state itself. */
   #reportsState = new Set<string>();
+  /**
+   * What each session's provider last said its background tasks are, by
+   * description. They outlive the turn that started them and wake the
+   * session when they finish, so a session with any is not idle.
+   */
+  #backgroundTasks = new Map<string, string[]>();
   #providerVersions = new Map<ProviderId, string>();
   /**
    * The Codex collaboration call that started each sub-agent thread, so the
@@ -326,6 +332,14 @@ export class AgentHost implements HostApi {
     }
     const interrupted: string[] = [];
     for (const session of this.#store.listSessions()) {
+      // Background tasks end with the provider process that ran them.
+      if (session.status === "listening") {
+        this.#store.updateSession(session.id, {
+          status: "idle",
+          statusDetail: "helm restarted, which ended what this session was " +
+            "waiting for. Send a message to start it again.",
+        }, { touch: false });
+      }
       if (session.status === "working" || session.status === "waiting") {
         interrupted.push(session.id);
         this.#store.updateSession(session.id, {
@@ -1278,6 +1292,10 @@ export class AgentHost implements HostApi {
   ): void {
     const { kind } = view;
     const held = session.heldCount > 0;
+    if (kind === "system.background_tasks_changed") {
+      this.#trackBackgroundTasks(session.id, event);
+      return;
+    }
     if (kind === "system.session_state_changed") {
       this.#reportsState.add(session.id);
       if (event.state === "idle") this.#setStatus(session.id, "idle");
@@ -1299,6 +1317,30 @@ export class AgentHost implements HostApi {
         kind === "tool_use" || kind === "turn/started")
     ) {
       this.#setStatus(session.id, "working");
+    }
+  }
+
+  /**
+   * The provider sends the whole list of running background tasks each time
+   * it changes. A session that finished its turn but still has some is
+   * listening, not idle; once the last one ends it is idle again.
+   */
+  #trackBackgroundTasks(
+    sessionId: string,
+    event: Record<string, unknown>,
+  ): void {
+    if (!Array.isArray(event.tasks)) return;
+    const tasks = event.tasks.map((task) =>
+      isRecord(task) && typeof task.description === "string" &&
+        task.description.trim()
+        ? task.description.trim()
+        : "a background task"
+    );
+    if (tasks.length > 0) this.#backgroundTasks.set(sessionId, tasks);
+    else this.#backgroundTasks.delete(sessionId);
+    const status = this.#store.session(sessionId)?.status;
+    if (status === "idle" || status === "listening") {
+      this.#setStatus(sessionId, "idle");
     }
   }
 
@@ -1364,6 +1406,7 @@ export class AgentHost implements HostApi {
 
   #onSessionClosed(sessionId: string, error?: string): void {
     this.#reportsState.delete(sessionId);
+    this.#backgroundTasks.delete(sessionId);
     if (!this.#store.session(sessionId)) return;
     for (const act of this.#store.pendingHeldActs(sessionId)) {
       const waiter = this.#waiters.get(act.id);
@@ -1412,6 +1455,13 @@ export class AgentHost implements HostApi {
     if (this.#stopped) return;
     const session = this.#store.session(sessionId);
     if (!session) return;
+    const tasks = this.#backgroundTasks.get(sessionId) ?? [];
+    if (status === "idle" && detail === null && tasks.length > 0) {
+      status = "listening";
+      detail = tasks.length === 1
+        ? `Waiting on a background task: ${tasks[0]}`
+        : `Waiting on ${tasks.length} background tasks: ${tasks.join("; ")}`;
+    }
     this.#scheduleRelease(sessionId, status);
     if (session.status === status && session.statusDetail === detail) return;
     this.#updateSession(sessionId, { status, statusDetail: detail }, true);

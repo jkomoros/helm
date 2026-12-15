@@ -222,6 +222,20 @@ export const claudeEvents = {
     subtype: "success",
     result: text,
   }),
+  stateChanged: (state: "running" | "idle") => ({
+    type: "system",
+    subtype: "session_state_changed",
+    state,
+  }),
+  backgroundTasks: (...descriptions: string[]) => ({
+    type: "system",
+    subtype: "background_tasks_changed",
+    tasks: descriptions.map((description, i) => ({
+      task_id: `task-${i}`,
+      task_type: "local_bash",
+      description,
+    })),
+  }),
   rateLimit: (window: string, utilization: number, resetsAt: number) => ({
     type: "rate_limit_event",
     rate_limit_info: {

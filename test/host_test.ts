@@ -142,6 +142,50 @@ Deno.test("provider events are logged verbatim, in order, and move status", asyn
   await host.stop();
 });
 
+Deno.test("a session with a background task still running is listening, not idle", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  const status = () => host.listSessions()[0];
+  driver.emit(id, claudeEvents.stateChanged("running"));
+  driver.emit(id, claudeEvents.backgroundTasks("Wait for replies"));
+  assertEquals(status().status, "working");
+  driver.emit(id, claudeEvents.stateChanged("idle"));
+  assertEquals(status().status, "listening");
+  assertEquals(
+    status().statusDetail,
+    "Waiting on a background task: Wait for replies",
+  );
+  // The task ends and wakes the agent.
+  driver.emit(id, claudeEvents.backgroundTasks());
+  assertEquals(status().status, "idle");
+  assertEquals(status().statusDetail, null);
+  driver.emit(id, claudeEvents.stateChanged("running"));
+  driver.emit(id, claudeEvents.backgroundTasks("Keep waiting"));
+  driver.emit(id, claudeEvents.stateChanged("idle"));
+  assertEquals(status().status, "listening");
+  // The process that ran it is gone, so nothing will wake the session.
+  driver.close(id);
+  assertEquals(status().status, "idle");
+  await host.stop();
+});
+
+Deno.test("a session listening when helm stops is idle after the restart", async () => {
+  const store = new Store(":memory:");
+  const first = await rig(store);
+  const id = await first.start();
+  first.driver.emit(id, claudeEvents.backgroundTasks("Wait for replies"));
+  first.driver.emit(id, claudeEvents.stateChanged("idle"));
+  assertEquals(first.host.listSessions()[0].status, "listening");
+  await first.host.stop();
+  const second = await rig(store, undefined, true);
+  const session = second.host.listSessions()[0];
+  assertEquals(session.status, "idle");
+  assert(session.statusDetail?.includes("helm restarted"));
+  // Not a cut-off turn, so nothing is resumed.
+  assertEquals(second.driver.calls.length, 0);
+  await second.host.stop();
+});
+
 Deno.test("a repeated command id is executed once", async () => {
   const { host, driver, start } = await rig();
   const id = await start();

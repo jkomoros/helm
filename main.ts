@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { scheduleBackups } from "./src/backup/schedule.ts";
 import { loadConfig } from "./src/config.ts";
 import { ClaudeDriver } from "./src/host/claude-driver.ts";
+import { CodexDriver } from "./src/host/codex-driver.ts";
 import {
   commitSubjects,
   Deployer,
@@ -35,6 +36,15 @@ const host = new AgentHost({
       executable: config.claudeExecutable,
       allowBypassPermissions: config.allowBypassPermissions,
     }),
+    // Codex is offered only where its CLI is installed.
+    ...(config.codexExecutable
+      ? [
+        new CodexDriver({
+          executable: config.codexExecutable,
+          allowBypassPermissions: config.allowBypassPermissions,
+        }),
+      ]
+      : []),
   ],
   config: {
     ...config,

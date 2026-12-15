@@ -25,7 +25,14 @@ export interface HelmConfig {
    */
   profiles: string[];
   defaultProfile: string;
+  /** Claude's permission mode for a new session. */
   defaultMode: string;
+  /**
+   * Codex home directories (`CODEX_HOME`) a session may run under, each its
+   * own login. Found on disk (`~/.codex`, `~/.codex-*`) when omitted.
+   */
+  codexProfiles: string[];
+  defaultCodexProfile: string;
   /**
    * Whether a new session starts with Claude Code's own sandbox on. Off,
    * because with it on two ordinary things failed on first try in the live
@@ -42,6 +49,11 @@ export interface HelmConfig {
   allowBypassPermissions: boolean;
   /** The installed Claude Code binary the Agent SDK runs. */
   claudeExecutable: string;
+  /**
+   * The installed Codex CLI, whose `app-server` helm drives. Found on disk
+   * when omitted; null when there is none, and then Codex is not offered.
+   */
+  codexExecutable: string | null;
   /**
    * Minutes a session may sit idle before helm lets its provider process
    * exit. The next prompt resumes it. 0 keeps processes forever.
@@ -75,17 +87,21 @@ export function contractHome(path: string): string {
     : path;
 }
 
-function discoverProfiles(): string[] {
+/**
+ * The configuration directories named `~/.<name>` or `~/.<name>-*` that the
+ * provider has used: one holding any of `marks`, not any dot-directory that
+ * happens to share the prefix (`.claude-worktrees`, caches). Only names are
+ * looked at; no file in them is read.
+ */
+function discoverProfiles(name: string, marks: string[]): string[] {
   const home = homedir();
   const found: string[] = [];
+  const pattern = new RegExp(`^\\.${name}(-[\\w.-]+)?$`);
   for (const entry of Deno.readDirSync(home)) {
     if (!entry.isDirectory && !entry.isSymlink) continue;
-    if (entry.name === ".claude" || /^\.claude-[\w.-]+$/.test(entry.name)) {
-      // A profile is a directory Claude Code has used, not any dot-directory
-      // that happens to share the prefix (`.claude-worktrees`, caches).
-      const used = existsSync(join(home, entry.name, "projects")) ||
-        existsSync(join(home, entry.name, "settings.json"));
-      if (used) found.push(`~/${entry.name}`);
+    if (!pattern.test(entry.name)) continue;
+    if (marks.some((mark) => existsSync(join(home, entry.name, mark)))) {
+      found.push(`~/${entry.name}`);
     }
   }
   return found.sort();
@@ -98,6 +114,33 @@ function discoverClaudeExecutable(): string {
     "/usr/local/bin/claude",
   ];
   return candidates.find((path) => existsSync(path)) ?? "claude";
+}
+
+/**
+ * The Codex CLI. helm may run under launchd with a bare PATH, so the usual
+ * places are looked in by name, then PATH, then each Node version nvm keeps
+ * (where `npm install -g @openai/codex` puts it), newest first.
+ */
+function discoverCodexExecutable(): string | null {
+  const home = homedir();
+  const candidates = [
+    join(home, ".local/bin/codex"),
+    "/opt/homebrew/bin/codex",
+    "/usr/local/bin/codex",
+    ...(Deno.env.get("PATH") ?? "").split(":").filter(Boolean)
+      .map((dir) => join(dir, "codex")),
+  ];
+  try {
+    const nvm = join(home, ".nvm/versions/node");
+    const versions = [...Deno.readDirSync(nvm)].map((entry) => entry.name)
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+    candidates.push(
+      ...versions.map((version) => join(nvm, version, "bin/codex")),
+    );
+  } catch {
+    // No nvm.
+  }
+  return candidates.find((path) => existsSync(path)) ?? null;
 }
 
 function stringList(value: unknown, name: string): string[] | undefined {
@@ -115,8 +158,10 @@ export function resolveConfig(
   raw: Record<string, unknown>,
   baseDir: string,
 ): HelmConfig {
-  const profiles = (stringList(raw.profiles, "profiles") ?? discoverProfiles())
-    .map(contractHome);
+  const profiles = (stringList(raw.profiles, "profiles") ??
+    discoverProfiles("claude", ["projects", "settings.json"])).map(
+      contractHome,
+    );
   if (profiles.length === 0) profiles.push("~/.claude");
   const defaultProfile = typeof raw.defaultProfile === "string"
     ? contractHome(raw.defaultProfile)
@@ -124,6 +169,21 @@ export function resolveConfig(
   if (!profiles.includes(defaultProfile)) {
     throw new Error(
       `helm config: defaultProfile ${defaultProfile} is not in profiles`,
+    );
+  }
+  const codexProfiles = (stringList(raw.codexProfiles, "codexProfiles") ??
+    discoverProfiles("codex", ["config.toml", "sessions", "history.jsonl"]))
+    .map(contractHome);
+  if (codexProfiles.length === 0) codexProfiles.push("~/.codex");
+  const defaultCodexProfile = typeof raw.defaultCodexProfile === "string"
+    ? contractHome(raw.defaultCodexProfile)
+    : codexProfiles.includes("~/.codex")
+    ? "~/.codex"
+    : codexProfiles[0];
+  if (!codexProfiles.includes(defaultCodexProfile)) {
+    throw new Error(
+      `helm config: defaultCodexProfile ${defaultCodexProfile} is not in ` +
+        "codexProfiles",
     );
   }
   const dataDir = expandHome(
@@ -141,11 +201,16 @@ export function resolveConfig(
     profiles,
     defaultProfile,
     defaultMode: typeof raw.defaultMode === "string" ? raw.defaultMode : "auto",
+    codexProfiles,
+    defaultCodexProfile,
     defaultSandbox: raw.defaultSandbox === true,
     allowBypassPermissions: raw.allowBypassPermissions === true,
     claudeExecutable: typeof raw.claudeExecutable === "string"
       ? expandHome(raw.claudeExecutable)
       : discoverClaudeExecutable(),
+    codexExecutable: typeof raw.codexExecutable === "string"
+      ? expandHome(raw.codexExecutable)
+      : discoverCodexExecutable(),
     idleReleaseMinutes: typeof raw.idleReleaseMinutes === "number"
       ? raw.idleReleaseMinutes
       : 30,

@@ -4,6 +4,7 @@
   "allowedLogins": ["you@example.com"],
   "defaultProfile": "~/.claude",
   "defaultMode": "auto",
+  "defaultCodexProfile": "~/.codex",
   "defaultSandbox": false,
   "allowBypassPermissions": false,
   "idleReleaseMinutes": 30,

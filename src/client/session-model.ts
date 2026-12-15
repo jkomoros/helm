@@ -102,3 +102,13 @@ export function contextGauge(
     title: `${tokens(used)} of ${tokens(window)} tokens in context`,
   };
 }
+
+/**
+ * How much of the window is left, in words, for the details rail. Null
+ * unless both the use and the window are known.
+ */
+export function contextRemaining(context: ContextUsage | null): string | null {
+  if (context?.tokens == null || context.window === null) return null;
+  const left = Math.max(0, context.window - context.tokens);
+  return `${shortTokens(left)} of ${shortTokens(context.window)} tokens left`;
+}

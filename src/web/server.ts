@@ -175,6 +175,14 @@ export function createHandler(options: WebServerOptions) {
         });
         return;
       }
+      case "details": {
+        const details = await host.sessionDetails(
+          message.sessionId,
+          message.fresh,
+        );
+        if (details) send(connection, { type: "details", details });
+        return;
+      }
       case "approve-update":
         updates?.approve(message.commit, message.approved, message.now);
         return;

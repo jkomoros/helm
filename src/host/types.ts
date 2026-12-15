@@ -206,6 +206,56 @@ export interface PromotedEvent {
   carry: "thread" | "record";
 }
 
+/** `draft` is open, and marked not ready. */
+export type PullState = "open" | "draft" | "merged" | "closed";
+
+/** All of a pull request's checks, in a word. `none`: it has no checks. */
+export type ChecksState = "passing" | "failing" | "pending" | "none";
+
+export type ReviewState =
+  | "approved"
+  | "changes-requested"
+  | "review-required";
+
+/** A pull request a session has to do with, as GitHub last described it. */
+export interface PullSummary {
+  number: number;
+  title: string;
+  url: string;
+  /** `owner/name`. */
+  repo: string;
+  /** Its head branch. */
+  branch: string | null;
+  state: PullState;
+  /** The review decision, where the repository requires reviews. */
+  review: ReviewState | null;
+  /** It cannot merge cleanly into its base. */
+  conflicting: boolean;
+  checks: ChecksState;
+  passed: number;
+  failed: number;
+  pending: number;
+  updatedAt: string | null;
+}
+
+/**
+ * What the details rail shows about a session beyond its record: things
+ * found outside helm, looked up when a page asks.
+ */
+export interface SessionDetails {
+  sessionId: string;
+  /** The branch checked out in its directory; null when detached or not git. */
+  branch: string | null;
+  /**
+   * Pull requests from its branch, and those its log links to: open ones
+   * first, then the most recently updated.
+   */
+  pulls: PullSummary[];
+  /** Why pull requests could not all be looked up, when they could not. */
+  pullsError: string | null;
+  checkedAt: string;
+}
+
 /** The kind of the event that records a session's move. */
 export const MOVED_KIND = "helm.moved";
 
@@ -614,6 +664,14 @@ export interface HostApi {
   eventsBefore(sessionId: string, beforeSeq: number, limit: number): EventPage;
   pendingHeldActs(): HeldAct[];
   limits(): ProfileLimit[];
+  /**
+   * What the details rail shows beyond the session's record. A recent answer
+   * is reused unless `fresh`. Undefined for a session that does not exist.
+   */
+  sessionDetails(
+    sessionId: string,
+    fresh?: boolean,
+  ): Promise<SessionDetails | undefined>;
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }

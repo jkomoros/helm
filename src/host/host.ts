@@ -37,6 +37,7 @@ import type {
 } from "./driver.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
+import { PullFinder, pullLinks } from "./pulls.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
   ACTIVITY_KINDS,
@@ -72,6 +73,7 @@ import {
   type ProviderDescription,
   type ProviderId,
   type Receipt,
+  type SessionDetails,
   type SessionPlace,
   type SessionRecord,
   type SessionRole,
@@ -126,6 +128,8 @@ export interface HostOptions {
   config: HostConfig;
   newId?: () => string;
   resolveRepo?: (cwd: string) => RepoInfo;
+  /** Looks up pull requests for the details rail. Left out, with `gh`. */
+  pulls?: PullFinder;
 }
 
 const PROVIDER_LABELS: Record<ProviderId, string> = {
@@ -189,6 +193,8 @@ const ORCHESTRATOR_TITLE = "helm orchestrator";
 const RESUME_LOOKBACK = 200;
 /** Resumes in a row with no word from the agent before helm leaves it be. */
 const MAX_FRUITLESS_RESUMES = 2;
+/** The newest events that mention GitHub, looked through for pull requests. */
+const LINK_SCAN = 200;
 /** More events than a session's log holds. */
 const WHOLE_LOG = 1_000_000_000;
 const ACTIVITY_KIND_SET = new Set(ACTIVITY_KINDS);
@@ -424,6 +430,7 @@ export class AgentHost implements HostApi {
   #models = new Map<string, ModelDescription[]>();
   /** The login each profile's provider last said it is signed in to. */
   #accounts = new Map<string, ProfileAccount>();
+  #pulls: PullFinder;
   #stopped = false;
 
   constructor(options: HostOptions) {
@@ -434,6 +441,7 @@ export class AgentHost implements HostApi {
     this.#config = options.config;
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#resolveRepo = options.resolveRepo ?? resolveRepoWithGit;
+    this.#pulls = options.pulls ?? new PullFinder();
   }
 
   /**
@@ -690,6 +698,22 @@ export class AgentHost implements HostApi {
 
   limits(): ProfileLimit[] {
     return this.#store.limits();
+  }
+
+  async sessionDetails(
+    sessionId: string,
+    fresh = false,
+  ): Promise<SessionDetails | undefined> {
+    const session = this.#store.session(sessionId);
+    if (!session) return undefined;
+    return await this.#pulls.details({
+      sessionId,
+      cwd: session.cwd,
+      linked: () =>
+        pullLinks(
+          this.#store.nativesContaining(sessionId, "github.com/", LINK_SCAN),
+        ),
+    }, fresh);
   }
 
   subscribe(listener: (notification: HostNotification) => void): () => void {

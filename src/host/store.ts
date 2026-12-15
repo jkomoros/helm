@@ -663,6 +663,24 @@ export class Store {
     ).map(eventFromRow);
   }
 
+  /**
+   * The verbatim events of a session that contain `needle`, newest first:
+   * how the details rail finds the pull requests a session's log links to.
+   */
+  nativesContaining(
+    sessionId: string,
+    needle: string,
+    limit: number,
+  ): string[] {
+    return this.#all(
+      `SELECT native FROM events WHERE session_id = ? AND instr(native, ?) > 0
+       ORDER BY seq DESC LIMIT ?`,
+      sessionId,
+      needle,
+      limit,
+    ).map((row) => String(row.native));
+  }
+
   eventsBefore(sessionId: string, beforeSeq: number, limit: number): EventPage {
     return this.#page(sessionId, beforeSeq, limit);
   }

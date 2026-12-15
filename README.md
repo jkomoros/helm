@@ -10,8 +10,8 @@ tailnet, which interleaves Claude with Codex (and later Gemini) and grows its
 own features.
 
 v0 is the "move-in" milestone: small and solid enough to run real Claude and
-Codex sessions in. It does not yet do Gemini, an agent-to-agent bus, a PR and CI
-panel, or rollback of a self-update that goes wrong.
+Codex sessions in. It does not yet do Gemini, an agent-to-agent bus, or rollback
+of a self-update that goes wrong.
 
 The design is worth revisiting when any of these stops being true:
 
@@ -266,6 +266,19 @@ of an input keep the bus's `origin` shape.
 Not done yet: a Codex sub-agent's thread stays loaded in its old session's
 process after it is made a session, and that session's agent can still write to
 it; and a Claude sub-agent can be messaged only once it has said its id.
+
+**The details rail.** Beside an open session, a rail (Details in its header)
+shows what the header has no room for: status and background work, how much
+context is left, the session's pull requests with their checks and review, its
+sub-agents, and where it runs. It is open by default where the window is wide
+enough to sit beside the transcript, and lies over it where it is not; the
+choice is kept in the browser. Pull requests are those whose head is the branch
+checked out in the session's directory (not the repository's default branch),
+and those the session's log links to, newest first (`src/host/pulls.ts`). helm
+asks GitHub through the `gh` CLI, on the GitHub login already on this Mac, in
+the session's directory; without `gh`, or logged out, the rail says so. Nothing
+polls: a page asks when it shows the rail, when the session's turn ends, and on
+Refresh, and an answer is reused for 30 seconds otherwise.
 
 ### Updating
 

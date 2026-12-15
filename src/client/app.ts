@@ -13,7 +13,9 @@ import type {
   ProfileLimit,
   ProviderDescription,
   ProviderId,
+  PullSummary,
   Receipt,
+  SessionDetails,
   SessionRecord,
   SubagentSummary,
 } from "../host/types.ts";
@@ -26,6 +28,13 @@ import {
 } from "./attachments.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
+import {
+  ago,
+  DetailsPreference,
+  pullBadges,
+  RAIL_BESIDE_MIN_WIDTH,
+  splitPulls,
+} from "./details.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { Tab } from "./tab.ts";
@@ -39,6 +48,7 @@ import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import {
   contextGauge,
+  contextRemaining,
   offeredModel,
   serviceAndModel,
 } from "./session-model.ts";
@@ -96,6 +106,14 @@ interface SavedView {
   focus: { draft: string; start: number | null; end: number | null } | null;
 }
 
+function browserStorage(): Storage | null {
+  try {
+    return globalThis.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 function tabStorage(): Storage | null {
   try {
     const storage = globalThis.sessionStorage;
@@ -147,6 +165,15 @@ export class HelmApp extends LitElement {
   /** A sub-agent picked in the sidebar, to open once its session is. */
   #pendingSubagent: OpenSubagent & { sessionId: string } | null = null;
   #rail = new RailState(tabStorage());
+  /** Whether the details rail beside an open session is shown. */
+  #detailsRail = new DetailsPreference(
+    browserStorage(),
+    innerWidth >= RAIL_BESIDE_MIN_WIDTH,
+  );
+  /** What the rail last heard about each session it was shown for. */
+  #details = new Map<string, SessionDetails>();
+  /** Sessions whose details have been asked for and not yet answered. */
+  #detailsPending = new Set<string>();
   #showNew = false;
   /** The provider chosen in the new-session form, whose choices it offers. */
   #newProvider: ProviderId | null = null;
@@ -197,6 +224,8 @@ export class HelmApp extends LitElement {
       (message) => this.#onMessage(message),
       (connected) => {
         this.#connected = connected;
+        // An answer the old socket owed will not come.
+        if (!connected) this.#detailsPending.clear();
         this.requestUpdate();
       },
     );
@@ -233,6 +262,10 @@ export class HelmApp extends LitElement {
         this.#showFeedback = false;
         this.#feedbackError = null;
       } else if (this.#subagent) this.#subagent = null;
+      else if (
+        this.#currentId && this.#detailsRail.open &&
+        innerWidth < RAIL_BESIDE_MIN_WIDTH
+      ) this.#detailsRail.toggle();
       else if (this.#showNew && this.#sessions.size > 0) this.#showNew = false;
       else return;
       this.requestUpdate();
@@ -274,13 +307,27 @@ export class HelmApp extends LitElement {
         this.#route(true);
         this.#restoreView();
         this.#resumeOutbox();
+        this.#askDetails();
         break;
       }
       case "update":
         this.#update = message.update;
         break;
-      case "session":
+      case "session": {
+        const before = this.#sessions.get(message.session.id)?.status;
         this.#sessions.set(message.session.id, message.session);
+        // A turn that ended may have opened or pushed to a pull request.
+        if (
+          message.session.id === this.#currentId &&
+          (before === "working" || before === "waiting") &&
+          message.session.status !== "working" &&
+          message.session.status !== "waiting"
+        ) this.#askDetails(true);
+        break;
+      }
+      case "details":
+        this.#details.set(message.details.sessionId, message.details);
+        this.#detailsPending.delete(message.details.sessionId);
         break;
       case "held":
         this.#held.set(message.sessionId, message.held);
@@ -405,6 +452,7 @@ export class HelmApp extends LitElement {
         this.#showNew = false;
         this.#focusComposer = true;
         this.#follow();
+        this.#askDetails();
       } else {
         this.#connection.send({ type: "close" });
       }
@@ -442,6 +490,24 @@ export class HelmApp extends LitElement {
     this.#pendingSubagent = { ...target, sessionId };
     location.hash = `#/s/${sessionId}`;
   }
+
+  /**
+   * Asks for the open session's details, if the rail is there to show them.
+   * Unless `fresh`, helm may answer with what it found a moment ago.
+   */
+  #askDetails(fresh = false): void {
+    const id = this.#currentId;
+    if (!id || !this.#detailsRail.open || !this.#connected) return;
+    this.#detailsPending.add(id);
+    this.#connection.send({ type: "details", sessionId: id, fresh });
+    this.requestUpdate();
+  }
+
+  #toggleDetails = (): void => {
+    this.#detailsRail.toggle();
+    this.#askDetails();
+    this.requestUpdate();
+  };
 
   #loadOlder(): void {
     const transcript = this.#transcript;
@@ -1543,6 +1609,32 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /** How full the session's context window is, for the details rail. */
+  #contextSection(session: SessionRecord): TemplateResult {
+    const gauge = contextGauge(session.context);
+    const left = contextRemaining(session.context);
+    return html`
+      <section>
+        <h3>Context</h3>
+        ${gauge
+          ? html`
+            <div class="context-gauge wide ${gauge.level}" title="${gauge
+              .title}">
+              ${gauge.percent === null ? nothing : html`
+                <span class="meter" role="meter" aria-label="Context used"
+                  aria-valuenow="${gauge.percent}" aria-valuemin="0"
+                  aria-valuemax="100"><span style="width:${gauge
+                    .percent}%"></span></span>
+              `}
+              <span>${gauge.label}</span>
+            </div>
+            <p class="muted">${left ?? gauge.title}</p>
+          `
+          : html`<p class="muted">Known after the agent's first call.</p>`}
+      </section>
+    `;
+  }
+
   /** How full the session's context window is, for its header. */
   #contextView(session: SessionRecord): TemplateResult | typeof nothing {
     const gauge = contextGauge(session.context);
@@ -2177,6 +2269,14 @@ export class HelmApp extends LitElement {
                 @click="${() => this.#openFeedback()}"
               >Feedback</button>
             `}
+            <button
+              class="plain details-toggle ${this.#detailsRail.open
+                ? "open"
+                : ""}"
+              aria-pressed="${this.#detailsRail.open}"
+              title="${this.#detailsRail.open ? "Hide" : "Show"} details"
+              @click="${this.#toggleDetails}"
+            >Details</button>
           </div>
         </div>
         ${this.#updateBanner()}
@@ -2221,6 +2321,209 @@ export class HelmApp extends LitElement {
           ? this.#subagentView(session, this.#subagent)
           : nothing}
       </main>
+    `;
+  }
+
+  /** The rail beside the open session: what is not in its header. */
+  #detailsView(session: SessionRecord): TemplateResult {
+    const details = this.#details.get(session.id);
+    const checking = this.#detailsPending.has(session.id);
+    const held = this.#held.get(session.id)?.length ?? session.heldCount;
+    const tree = subagentTree(session.subagents);
+    const running = runningIn(tree);
+    const { live, done } = splitPulls(details);
+    const provider = this.#providerOf(session.provider);
+    const pull = (pull: PullSummary) =>
+      html`
+        <li class="pull ${pull.state}">
+          <a href="${pull.url}" target="_blank" rel="noopener"
+            title="${pull
+              .repo}#${pull.number}${pull.branch
+              ? ` from ${pull.branch}`
+              : ""}">
+            <span class="pull-number">#${pull.number}</span>
+            <span class="pull-title">${pull.title}</span>
+          </a>
+          <span class="badges">
+            ${pullBadges(pull).map((badge) =>
+              html`<span class="badge ${badge.tone}" title="${badge.title}">${badge.label}</span>`
+            )}
+          </span>
+        </li>
+      `;
+    return html`
+      <aside class="details-rail" aria-label="Session details">
+        <header>
+          <h2>Details</h2>
+          <button
+            class="plain"
+            title="Look up pull requests again"
+            ?disabled="${checking}"
+            @click="${() => this.#askDetails(true)}"
+          >${checking ? "Checking…" : "Refresh"}</button>
+          <button
+            class="plain"
+            aria-label="Hide details"
+            title="Hide details"
+            @click="${this.#toggleDetails}"
+          >✕</button>
+        </header>
+
+        <section>
+          <h3>Status</h3>
+          <p class="details-status">
+            <span class="dot ${session.status}"></span>
+            ${STATUS_LABEL[session.status]}
+            ${held > 0
+              ? html`<span class="held-count" title="Held acts">${held}</span>`
+              : nothing}
+          </p>
+          ${session.statusDetail
+            ? html`<p class="muted">${session.statusDetail}</p>`
+            : nothing}
+          ${session.running.length > 0
+            ? html`
+              <h4>Running in the background</h4>
+              <ul class="details-list">
+                ${session.running.map((item) =>
+                  html`<li title="${item}">${item}</li>`
+                )}
+              </ul>
+            `
+            : nothing}
+        </section>
+
+        ${this.#contextSection(session)}
+
+        <section>
+          <h3>
+            Pull requests
+            ${live.length > 0
+              ? html`<span class="count">${live.length} open</span>`
+              : nothing}
+          </h3>
+          ${live.length > 0
+            ? html`<ul class="pulls">${live.map(pull)}</ul>`
+            : nothing}
+          ${done.length > 0
+            ? html`<ul class="pulls done">${done.map(pull)}</ul>`
+            : nothing}
+          ${!details
+            ? html`<p class="muted">${
+              checking ? "Looking…" : "Not looked up yet."
+            }</p>`
+            : details.pulls.length === 0 && !details.pullsError
+            ? html`<p class="muted">
+              None from ${
+              details.branch
+                ? html`<code>${details.branch}</code>`
+                : "this directory"
+            }, and none linked in the session.
+            </p>`
+            : nothing}
+          ${details?.pullsError
+            ? html`<p class="muted problem">${details.pullsError}</p>`
+            : nothing}
+          ${details
+            ? html`<p class="muted small" title="${details.checkedAt}">
+              Checked ${ago(details.checkedAt)}
+            </p>`
+            : nothing}
+        </section>
+
+        <section>
+          <h3>
+            Sub-agents
+            ${tree.length > 0
+              ? html`<span class="count">${session.subagents.length}${
+                running >
+                    0
+                  ? `, ${running} running`
+                  : ""
+              }</span>`
+              : nothing}
+          </h3>
+          ${tree.length > 0
+            ? this.#detailsSubagents(session.id, railTree(tree, true).nodes)
+            : html`<p class="muted">None started.</p>`}
+        </section>
+
+        <section>
+          <h3>Where</h3>
+          <dl class="facts">
+            ${details?.branch
+              ? html`
+                <dt>Branch</dt>
+                <dd><code>${details.branch}</code></dd>
+              `
+              : nothing}
+            <dt>Directory</dt>
+            <dd class="mono" title="${session.cwd}">${session.cwd}</dd>
+            ${session.cwd === session.repoRoot ? nothing : html`
+              <dt>Repository</dt>
+              <dd class="mono" title="${session.repoRoot}">${session
+                .repoRoot}</dd>
+            `}
+            <dt>Account</dt>
+            <dd title="${this.#accountTitle(session.profile)}">
+              ${provider?.label ?? session.provider} · ${this.#accountLabel(
+                session.profile,
+              ) ?? session.profile}
+            </dd>
+            <dt>Model</dt>
+            <dd>${serviceAndModel(
+              session,
+              this.#description?.models[session.profile] ?? [],
+            )}</dd>
+            <dt>Started</dt>
+            <dd title="${session.createdAt}">${ago(session.createdAt)}</dd>
+            <dt>Last active</dt>
+            <dd title="${session.updatedAt}">${ago(session.updatedAt)}</dd>
+            <dt>Events</dt>
+            <dd>${session.lastSeq.toLocaleString()}</dd>
+          </dl>
+        </section>
+      </aside>
+    `;
+  }
+
+  /**
+   * A session's sub-agents in the rail, every level open, those cleared from
+   * the sidebar included.
+   */
+  #detailsSubagents(
+    sessionId: string,
+    nodes: RailNode[],
+  ): TemplateResult {
+    const current = this.#subagent?.id;
+    return html`
+      <ul class="subagents">
+        ${nodes.map((node) => {
+          const { agent } = node;
+          const dot = agent.state === "running" ? "working" : agent.state;
+          return html`
+            <li>
+              <button
+                class="subagent-row ${agent.id === current
+                  ? "current"
+                  : ""} ${node.cleared ? "cleared" : ""}"
+                title="${agent.description}"
+                @click="${() => this.#openSubagent(sessionId, node)}"
+              >
+                <span class="dot ${dot}"></span>
+                <span class="subagent-title">${agent.description}</span>
+                <span class="subagent-state ${agent
+                  .state}">${SUBAGENT_STATE_LABEL[
+                    agent.state
+                  ]}</span>
+              </button>
+              ${node.children.length > 0
+                ? this.#detailsSubagents(sessionId, node.children)
+                : nothing}
+            </li>
+          `;
+        })}
+      </ul>
     `;
   }
 
@@ -2460,11 +2763,14 @@ export class HelmApp extends LitElement {
       ? this.#sessions.get(this.#currentId)
       : undefined;
     const showing = session ? "session" : this.#showNew ? "new" : "list";
+    const details = session !== undefined && this.#detailsRail.open;
     return html`
-      <div class="app showing-${showing}">
+      <div class="app showing-${showing} ${details ? "with-details" : ""}">
         ${this.#sidebar()}
         ${session
-          ? this.#sessionView(session)
+          ? html`${this.#sessionView(session)}${
+            details ? this.#detailsView(session) : nothing
+          }`
           : this.#showNew
           ? this.#newSession()
           : html`

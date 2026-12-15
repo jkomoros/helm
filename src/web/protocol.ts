@@ -16,6 +16,7 @@ import {
   PROVIDER_IDS,
   type ProviderId,
   type Receipt,
+  type SessionDetails,
   type SessionRecord,
 } from "../host/types.ts";
 
@@ -76,6 +77,8 @@ export type ServerMessage =
     hasMoreBefore: boolean;
   }
   | { type: "receipt"; receipt: Receipt }
+  /** The answer to `details`. */
+  | { type: "details"; details: SessionDetails }
   | { type: "error"; message: string };
 
 /** A command as the page sends it: the server fills in who issued it. */
@@ -88,6 +91,11 @@ export type ClientMessage =
   | { type: "open"; sessionId: string; afterSeq?: number }
   | { type: "close" }
   | { type: "older"; sessionId: string; beforeSeq: number }
+  /**
+   * What the details rail shows beyond the session's record. With `fresh`,
+   * looked up again rather than reused.
+   */
+  | { type: "details"; sessionId: string; fresh?: boolean }
   /**
    * Agrees to an update, or takes that back. With `now`, sessions at work are
    * cut off and resumed rather than waited for.
@@ -342,6 +350,12 @@ export function parseClientMessage(
         type: "older",
         sessionId: text(raw.sessionId, "sessionId", 100),
         beforeSeq: seq(raw.beforeSeq, "beforeSeq"),
+      };
+    case "details":
+      return {
+        type: "details",
+        sessionId: text(raw.sessionId, "sessionId", 100),
+        fresh: raw.fresh === true,
       };
     case "approve-update":
       return {

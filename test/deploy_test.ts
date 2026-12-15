@@ -115,6 +115,39 @@ Deno.test("a deploy waits for every session to go quiet", async () => {
   await stop();
 });
 
+Deno.test("a deploy waits for a sub-agent left running in the background", async () => {
+  const { driver, id, deployer, state, endTurn, stop } = await rig();
+  driver.emit(
+    id,
+    claudeEvents.toolUse("Agent", "call-1", {
+      description: "Land the feature",
+      run_in_background: true,
+    }),
+  );
+  driver.emit(
+    id,
+    claudeEvents.taskStarted("task-1", "call-1", "Land the feature", {
+      background: true,
+      agent: true,
+    }),
+  );
+  driver.emit(id, claudeEvents.toolResult("call-1", "Async agent launched"));
+  // The orchestrator ends its turn at once; its sub-agent lands later.
+  await endTurn();
+  state.head = NEW;
+  deployer.consider();
+  await settle();
+  assertEquals([state.preflights, state.restarts], [1, 0]);
+  assertEquals(deployer.status()!.waitingFor, ["helm orchestrator"]);
+  driver.emit(
+    id,
+    claudeEvents.taskNotification("task-1", "call-1", "completed"),
+  );
+  await settle();
+  assertEquals([state.preflights, state.restarts], [1, 1]);
+  await stop();
+});
+
 Deno.test("feedback that arrives during the checks holds the restart", async () => {
   const { host, state, endTurn, stop } = await rig();
   let finish = (_: string | null) => {};

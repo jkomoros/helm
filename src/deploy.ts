@@ -131,9 +131,15 @@ export class Deployer {
     );
   }
 
+  /**
+   * Sessions a restart would cut off: in a turn, waiting on a human, or with
+   * work left running after their turn, such as a sub-agent in the
+   * background. That work cannot be resumed, so it is waited for too.
+   */
   #working(): SessionRecord[] {
     return this.#options.host.listSessions().filter((session) =>
-      session.status === "working" || session.status === "waiting"
+      session.status === "working" || session.status === "waiting" ||
+      session.running.length > 0
     );
   }
 

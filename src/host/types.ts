@@ -30,7 +30,29 @@ export type SessionStatus =
  */
 export type SessionRole = "orchestrator";
 
-export interface SessionRecord {
+/**
+ * `running`: it has not ended. `done` and `failed`: it ended and said how.
+ * `stopped`: it was cut off, by an interruption or by its process ending.
+ */
+export type SubagentState = "running" | "done" | "failed" | "stopped";
+
+/** One sub-agent a session started, as the sidebar lists it. */
+export interface SubagentSummary {
+  /**
+   * The call that started it. Its events carry this as `parentToolUseId`,
+   * which is the transcript scope that shows them.
+   */
+  id: string;
+  /** The sub-agent that started it; null when the session itself did. */
+  parentId: string | null;
+  description: string;
+  state: SubagentState;
+  /** The sequence number of the event that started it. */
+  seq: number;
+}
+
+/** A session as the store keeps it. */
+export interface StoredSession {
   /**
    * helm's own id. Claude is told to use it as its session id; Codex assigns
    * a thread id of its own, which helm keeps beside it.
@@ -60,6 +82,21 @@ export interface SessionRecord {
   heldCount: number;
   /** Null for an ordinary session. */
   role: SessionRole | null;
+}
+
+/**
+ * A session as the host reports it: what is stored, and what the host
+ * derives from its log.
+ */
+export interface SessionRecord extends StoredSession {
+  /**
+   * What the provider is running for it now, in a turn or left running after
+   * one: background commands and sub-agents. A session with any is still at
+   * work even when its status is `idle`.
+   */
+  running: string[];
+  /** Its sub-agents, oldest first, the newest when there are many. */
+  subagents: SubagentSummary[];
 }
 
 export type EventSource = "provider" | "helm";

@@ -203,21 +203,62 @@ export const claudeEvents = {
     parent_tool_use_id: parent,
     message: { role: "assistant", content: [{ type: "text", text }] },
   }),
-  toolUse: (name: string, id: string, input: Record<string, unknown>) => ({
+  toolUse: (
+    name: string,
+    id: string,
+    input: Record<string, unknown>,
+    parent: string | null = null,
+  ) => ({
     type: "assistant",
-    parent_tool_use_id: null,
+    parent_tool_use_id: parent,
     message: {
       role: "assistant",
       content: [{ type: "tool_use", name, id, input }],
     },
   }),
-  toolResult: (id: string, content: string) => ({
+  toolResult: (id: string, content: string, parent: string | null = null) => ({
     type: "user",
-    parent_tool_use_id: null,
+    parent_tool_use_id: parent,
     message: {
       role: "user",
       content: [{ type: "tool_result", tool_use_id: id, content }],
     },
+  }),
+  /** A command or sub-agent starts, as Claude Code reports it. */
+  taskStarted: (
+    task: string,
+    toolUseId: string,
+    description: string,
+    options: { background?: boolean; agent?: boolean; parentTask?: string } =
+      {},
+  ) => ({
+    type: "system",
+    subtype: "task_started",
+    task_id: task,
+    tool_use_id: toolUseId,
+    description,
+    is_backgrounded: options.background ?? false,
+    task_type: options.agent ? "local_agent" : "local_bash",
+    ...(options.parentTask
+      ? { parent_task_id: options.parentTask, owned_by_subagent: true }
+      : {}),
+  }),
+  taskNotification: (task: string, toolUseId: string, status: string) => ({
+    type: "system",
+    subtype: "task_notification",
+    task_id: task,
+    tool_use_id: toolUseId,
+    status,
+    summary: "",
+  }),
+  backgroundTaskList: (tasks: { id: string; description: string }[]) => ({
+    type: "system",
+    subtype: "background_tasks_changed",
+    tasks: tasks.map(({ id, description }) => ({
+      task_id: id,
+      task_type: "local_agent",
+      description,
+    })),
   }),
   result: (text = "done") => ({
     type: "result",

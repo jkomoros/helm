@@ -21,6 +21,13 @@ import type {
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import type { NewEvent, Store } from "./store.ts";
+import {
+  ACTIVITY_KINDS,
+  ACTIVITY_TOOLS,
+  foldActivity,
+  type SessionActivity,
+  TASKS_STOPPED_KIND,
+} from "./tasks.ts";
 import type {
   AnswerHeldActCommand,
   Command,
@@ -42,6 +49,7 @@ import type {
   SessionRole,
   SessionStatus,
   StartCommand,
+  StoredSession,
 } from "./types.ts";
 
 export interface HostConfig {
@@ -148,6 +156,14 @@ const ORCHESTRATOR_TITLE = "helm orchestrator";
 const RESUME_LOOKBACK = 200;
 /** Resumes in a row with no word from the agent before helm leaves it be. */
 const MAX_FRUITLESS_RESUMES = 2;
+const ACTIVITY_KIND_SET = new Set(ACTIVITY_KINDS);
+const ACTIVITY_TOOL_SET = new Set(ACTIVITY_TOOLS);
+
+/** Whether an event can change what a session has running. */
+function aboutActivity(event: EventRecord): boolean {
+  return ACTIVITY_KIND_SET.has(event.kind) || event.kind === "tool_result" ||
+    (event.toolName !== null && ACTIVITY_TOOL_SET.has(event.toolName));
+}
 
 class CommandError extends Error {
   constructor(readonly code: string, message: string) {
@@ -244,12 +260,17 @@ function helmEvent(
 }
 
 /** What an agent is told when it is picked up in the middle of a turn. */
-function resumeText(unanswered: string[]): string {
-  const text = "[From helm, not the user] helm restarted while you were " +
+function resumeText(unanswered: string[], cutOff: string[]): string {
+  let text = "[From helm, not the user] helm restarted while you were " +
     "working, and your process restarted with it. Commands, background " +
     "tasks and sub-agents that were running have stopped, and a permission " +
     "request that was open has been dropped. Check how far the last step " +
     "got before repeating it, then carry on from where you were.";
+  if (cutOff.length > 0) {
+    text += `\n\nThese were still running and have stopped:\n${
+      cutOff.map((item) => `- ${item}`).join("\n")
+    }`;
+  }
   return unanswered.length === 0 ? text : `${text}
 
 The user's latest message may not have reached you:
@@ -298,18 +319,16 @@ export class AgentHost implements HostApi {
   #idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Sessions whose provider reports turn state itself. */
   #reportsState = new Set<string>();
-  /**
-   * What each session's provider last said its background tasks are, by
-   * description. They outlive the turn that started them and wake the
-   * session when they finish, so a session with any is not idle.
-   */
-  #backgroundTasks = new Map<string, string[]>();
   #providerVersions = new Map<ProviderId, string>();
   /**
    * The Codex collaboration call that started each sub-agent thread, so the
    * sub-agent's events can be shown under it.
    */
   #codexThreadParents = new Map<string, string>();
+  /** What each session has running, folded from its log when first asked. */
+  #activity = new Map<string, SessionActivity>();
+  /** What a restart cut off, by session, until it is resumed. */
+  #cutOff = new Map<string, string[]>();
   /** What each profile's provider last said it offers. */
   #models = new Map<string, ModelDescription[]>();
   /** The login each profile's provider last said it is signed in to. */
@@ -344,6 +363,21 @@ export class AgentHost implements HostApi {
           statusDetail: "helm restarted, which ended what this session was " +
             "waiting for. Send a message to start it again.",
         }, { touch: false });
+      }
+      // Whatever ran in the previous process ended with it, and the log says
+      // so, so that it is not counted as running again.
+      const cutOff = this.#activityOf(session).running();
+      if (cutOff.length > 0) {
+        this.#cutOff.set(session.id, cutOff);
+        this.#append(
+          session.id,
+          helmEvent(
+            TASKS_STOPPED_KIND,
+            "system",
+            `Stopped when helm restarted: ${cutOff.join("; ")}`,
+            { tasks: cutOff },
+          ),
+        );
       }
       if (session.status === "working" || session.status === "waiting") {
         interrupted.push(session.id);
@@ -404,13 +438,14 @@ export class AgentHost implements HostApi {
     const context = this.#context(session);
     const driver = this.#driverFor(session.provider);
     const result = this.#store.sessionResumeState(sessionId)?.providerStarted
-      ? await driver.prompt(sessionId, { text: resumeText(unanswered) }, {
-        resume: context,
-      })
+      ? await driver.prompt(sessionId, {
+        text: resumeText(unanswered, this.#cutOff.get(sessionId) ?? []),
+      }, { resume: context })
       : await driver.startSession(sessionId, {
         ...context,
         text: unanswered.join("\n\n"),
       });
+    this.#cutOff.delete(sessionId);
     this.#keepProviderSessionId(sessionId, result);
     if (result.status !== "succeeded") {
       this.#fail(sessionId, result.error?.message ?? "Could not resume.");
@@ -477,7 +512,29 @@ export class AgentHost implements HostApi {
   }
 
   listSessions(): SessionRecord[] {
-    return this.#store.listSessions();
+    return this.#store.listSessions().map((session) => this.#report(session));
+  }
+
+  #activityOf(session: StoredSession): SessionActivity {
+    let activity = this.#activity.get(session.id);
+    if (!activity) {
+      activity = foldActivity(
+        session.provider,
+        this.#store.eventsAbout(session.id, ACTIVITY_KINDS, ACTIVITY_TOOLS),
+      );
+      this.#activity.set(session.id, activity);
+    }
+    return activity;
+  }
+
+  /** A session as pages and the deployer see it. */
+  #report(session: StoredSession): SessionRecord {
+    const activity = this.#activityOf(session);
+    return {
+      ...session,
+      running: activity.running(),
+      subagents: activity.subagents(),
+    };
   }
 
   eventsAfter(
@@ -643,7 +700,7 @@ export class AgentHost implements HostApi {
     }
   }
 
-  #requireSession(sessionId: string): SessionRecord {
+  #requireSession(sessionId: string): StoredSession {
     const session = this.#store.session(sessionId);
     if (!session) throw new CommandError("no-session", "No such session.");
     return session;
@@ -735,7 +792,7 @@ export class AgentHost implements HostApi {
     }
   }
 
-  #context(session: SessionRecord): SessionContext {
+  #context(session: StoredSession): SessionContext {
     const resume = this.#store.sessionResumeState(session.id);
     return {
       cwd: session.cwd,
@@ -887,7 +944,7 @@ export class AgentHost implements HostApi {
    * stands. The session's own provider names it if it can, else Claude on its
    * default profile.
    */
-  async #name(session: SessionRecord, prompt: string): Promise<void> {
+  async #name(session: StoredSession, prompt: string): Promise<void> {
     if (this.#config.nameSessions === false) return;
     const own = this.#driverFor(session.provider);
     const [driver, configDir] = own.nameSession
@@ -1188,7 +1245,7 @@ export class AgentHost implements HostApi {
     } else {
       // The count shown in the session list changed even if the status did
       // not.
-      this.#notify({ type: "session", session });
+      this.#notify({ type: "session", session: this.#report(session) });
     }
   }
 
@@ -1218,7 +1275,7 @@ export class AgentHost implements HostApi {
   }
 
   #onClaudeEvent(
-    session: SessionRecord,
+    session: StoredSession,
     view: NormalizedView,
     event: Record<string, unknown>,
   ): void {
@@ -1255,7 +1312,7 @@ export class AgentHost implements HostApi {
    * sub-agent has a thread of its own, and its notifications name it.
    */
   #placeCodexEvent(
-    session: SessionRecord,
+    session: StoredSession,
     view: NormalizedView,
     event: unknown,
   ): void {
@@ -1280,7 +1337,7 @@ export class AgentHost implements HostApi {
   }
 
   #onCodexEvent(
-    session: SessionRecord,
+    session: StoredSession,
     view: NormalizedView,
     event: Record<string, unknown>,
   ): void {
@@ -1321,16 +1378,14 @@ export class AgentHost implements HostApi {
   }
 
   #trackStatus(
-    session: SessionRecord,
+    session: StoredSession,
     view: NormalizedView,
     event: Record<string, unknown>,
   ): void {
     const { kind } = view;
     const held = session.heldCount > 0;
-    if (kind === "system.background_tasks_changed") {
-      this.#trackBackgroundTasks(session.id, event);
-      return;
-    }
+    // What runs in the background is followed by the session's activity.
+    if (kind === "system.background_tasks_changed") return;
     if (kind === "system.session_state_changed") {
       this.#reportsState.add(session.id);
       if (event.state === "idle") this.#setStatus(session.id, "idle");
@@ -1355,31 +1410,7 @@ export class AgentHost implements HostApi {
     }
   }
 
-  /**
-   * The provider sends the whole list of running background tasks each time
-   * it changes. A session that finished its turn but still has some is
-   * listening, not idle; once the last one ends it is idle again.
-   */
-  #trackBackgroundTasks(
-    sessionId: string,
-    event: Record<string, unknown>,
-  ): void {
-    if (!Array.isArray(event.tasks)) return;
-    const tasks = event.tasks.map((task) =>
-      isRecord(task) && typeof task.description === "string" &&
-        task.description.trim()
-        ? task.description.trim()
-        : "a background task"
-    );
-    if (tasks.length > 0) this.#backgroundTasks.set(sessionId, tasks);
-    else this.#backgroundTasks.delete(sessionId);
-    const status = this.#store.session(sessionId)?.status;
-    if (status === "idle" || status === "listening") {
-      this.#setStatus(sessionId, "idle");
-    }
-  }
-
-  #recordLimits(session: SessionRecord, event: Record<string, unknown>): void {
+  #recordLimits(session: StoredSession, event: Record<string, unknown>): void {
     const info = event.rate_limit_info;
     if (!isRecord(info)) return;
     const write = (window: string, data: Record<string, unknown>) => {
@@ -1409,7 +1440,7 @@ export class AgentHost implements HostApi {
    * An update may be partial; a window it leaves out is not cleared.
    */
   #recordCodexLimits(
-    session: SessionRecord,
+    session: StoredSession,
     snapshot: Record<string, unknown>,
   ): void {
     const limit = typeof snapshot.limitId === "string" &&
@@ -1441,12 +1472,26 @@ export class AgentHost implements HostApi {
 
   #onSessionClosed(sessionId: string, error?: string): void {
     this.#reportsState.delete(sessionId);
-    this.#backgroundTasks.delete(sessionId);
     if (!this.#store.session(sessionId)) return;
     for (const act of this.#store.pendingHeldActs(sessionId)) {
       const waiter = this.#waiters.get(act.id);
       this.#settleHeldAct(act.id, "cancelled", null, null);
       waiter?.({ outcome: "deny", message: "The session ended." });
+    }
+    // Its background work ended with its process. While helm stops, the
+    // next start records that instead.
+    const session = this.#store.session(sessionId)!;
+    const cutOff = this.#activityOf(session).running();
+    if (cutOff.length > 0 && !this.#stopped) {
+      this.#append(
+        sessionId,
+        helmEvent(
+          TASKS_STOPPED_KIND,
+          "system",
+          `Stopped when its process ended: ${cutOff.join("; ")}`,
+          { tasks: cutOff },
+        ),
+      );
     }
     if (error) {
       this.#fail(sessionId, error);
@@ -1460,6 +1505,23 @@ export class AgentHost implements HostApi {
   #append(sessionId: string, event: NewEvent): EventRecord {
     const record = this.#store.appendEvent(sessionId, event);
     this.#notify({ type: "event", event: record });
+    // Only a fold already made is kept up; one made later reads the log.
+    if (aboutActivity(record) && this.#activity.get(sessionId)?.apply(record)) {
+      const session = this.#store.session(sessionId);
+      if (session?.status === "idle" || session?.status === "listening") {
+        // Listening, or not, turns on what is running.
+        this.#setStatus(
+          sessionId,
+          "idle",
+          session.statusDetail === null ||
+            session.status === "listening"
+            ? null
+            : session.statusDetail,
+        );
+      }
+      const now = this.#store.session(sessionId);
+      if (now) this.#notify({ type: "session", session: this.#report(now) });
+    }
     return record;
   }
 
@@ -1469,7 +1531,9 @@ export class AgentHost implements HostApi {
     touch: boolean,
   ): void {
     const session = this.#store.updateSession(sessionId, changes, { touch });
-    if (session) this.#notify({ type: "session", session });
+    if (session) {
+      this.#notify({ type: "session", session: this.#report(session) });
+    }
   }
 
   #fail(sessionId: string, message: string): void {
@@ -1490,7 +1554,8 @@ export class AgentHost implements HostApi {
     if (this.#stopped) return;
     const session = this.#store.session(sessionId);
     if (!session) return;
-    const tasks = this.#backgroundTasks.get(sessionId) ?? [];
+    // Something it started still runs and will wake it: listening, not idle.
+    const tasks = this.#activityOf(session).running();
     if (status === "idle" && detail === null && tasks.length > 0) {
       status = "listening";
       detail = tasks.length === 1
@@ -1516,6 +1581,11 @@ export class AgentHost implements HostApi {
       this.#idleTimers.delete(sessionId);
       const session = this.#store.session(sessionId);
       if (session?.status !== "idle") return;
+      // Releasing the process would end what it still runs in the background.
+      if (this.#activityOf(session).running().length > 0) {
+        this.#scheduleRelease(sessionId, "idle");
+        return;
+      }
       this.#drivers.get(session.provider)?.release(sessionId).catch((error) =>
         console.error("helm: releasing an idle session failed", error)
       );

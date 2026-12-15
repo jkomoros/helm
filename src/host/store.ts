@@ -20,9 +20,9 @@ import type {
   ProfileLimit,
   Receipt,
   ReceiptStatus,
-  SessionRecord,
   SessionRole,
   SessionStatus,
+  StoredSession,
 } from "./types.ts";
 
 const SCHEMA = `
@@ -112,7 +112,7 @@ type Row = Record<string, unknown>;
 
 export interface NewSession {
   id: string;
-  provider: SessionRecord["provider"];
+  provider: StoredSession["provider"];
   title: string;
   cwd: string;
   repoRoot: string;
@@ -188,10 +188,10 @@ const SESSION_COLUMNS = `s.*, (
   WHERE h.session_id = s.id AND h.status = 'pending'
 ) AS held_count`;
 
-function sessionFromRow(row: Row): SessionRecord {
+function sessionFromRow(row: Row): StoredSession {
   return {
     id: row.id as string,
-    provider: row.provider as SessionRecord["provider"],
+    provider: row.provider as StoredSession["provider"],
     title: row.title as string,
     cwd: row.cwd as string,
     repoRoot: row.repo_root as string,
@@ -304,7 +304,7 @@ export class Store {
 
   // Sessions
 
-  createSession(session: NewSession): SessionRecord {
+  createSession(session: NewSession): StoredSession {
     const now = this.#timestamp();
     this.#run(
       `INSERT INTO sessions (id, provider, title, cwd, repo_root, profile, mode,
@@ -328,7 +328,7 @@ export class Store {
     return this.session(session.id)!;
   }
 
-  session(id: string): SessionRecord | undefined {
+  session(id: string): StoredSession | undefined {
     const row = this.#get(
       `SELECT ${SESSION_COLUMNS} FROM sessions s WHERE s.id = ?`,
       id,
@@ -337,7 +337,7 @@ export class Store {
   }
 
   /** The orchestrator session in use, if there is one. */
-  orchestrator(): SessionRecord | undefined {
+  orchestrator(): StoredSession | undefined {
     const row = this.#get(
       `SELECT ${SESSION_COLUMNS} FROM sessions s
        WHERE s.role = 'orchestrator' AND s.archived = 0
@@ -346,13 +346,13 @@ export class Store {
     return row && sessionFromRow(row);
   }
 
-  listSessions(): SessionRecord[] {
+  listSessions(): StoredSession[] {
     return this.#all(
       `SELECT ${SESSION_COLUMNS} FROM sessions s ORDER BY s.updated_at DESC`,
     ).map(sessionFromRow);
   }
 
-  /** What the driver needs to resume a session that `SessionRecord` omits. */
+  /** What the driver needs to resume a session that `StoredSession` omits. */
   sessionResumeState(
     id: string,
   ):
@@ -378,12 +378,12 @@ export class Store {
     id: string,
     changes: Partial<
       Pick<
-        SessionRecord,
+        StoredSession,
         "title" | "mode" | "model" | "status" | "statusDetail" | "archived"
       > & { providerStarted: boolean; providerSessionId: string }
     >,
     { touch = true } = {},
-  ): SessionRecord | undefined {
+  ): StoredSession | undefined {
     const columns: [string, SQLInputValue][] = [];
     if (changes.title !== undefined) columns.push(["title", changes.title]);
     if (changes.mode !== undefined) columns.push(["mode", changes.mode]);
@@ -419,7 +419,7 @@ export class Store {
    * provider loads its own things from a directory, so trusting one with it
    * says nothing about the other.
    */
-  repoKnown(repoRoot: string, provider: SessionRecord["provider"]): boolean {
+  repoKnown(repoRoot: string, provider: StoredSession["provider"]): boolean {
     return this.#get(
       "SELECT 1 FROM sessions WHERE repo_root = ? AND provider = ? LIMIT 1",
       repoRoot,
@@ -538,6 +538,37 @@ export class Store {
       events: [...page.events, ...live].sort((a, b) => a.seq - b.seq),
       hasMoreBefore: page.hasMoreBefore,
     };
+  }
+
+  /**
+   * In order, the events of the given kinds, the calls of the given tools,
+   * and the results of those calls: what the host folds to see what a
+   * session has running, without reading the rest of its log.
+   */
+  eventsAbout(
+    sessionId: string,
+    kinds: string[],
+    toolNames: string[],
+  ): EventRecord[] {
+    const list = (values: string[]) => values.map(() => "?").join(", ");
+    return this.#all(
+      `WITH calls AS (
+         SELECT tool_use_id FROM events
+         WHERE session_id = ? AND kind IN ('assistant', 'tool_use')
+           AND tool_name IN (${list(toolNames)}) AND tool_use_id IS NOT NULL
+       )
+       SELECT * FROM events WHERE session_id = ? AND (
+         kind IN (${list(kinds)})
+         OR (kind IN ('assistant', 'tool_use')
+           AND tool_name IN (${list(toolNames)}))
+         OR (kind = 'tool_result' AND tool_use_id IN (SELECT * FROM calls))
+       ) ORDER BY seq`,
+      sessionId,
+      ...toolNames,
+      sessionId,
+      ...kinds,
+      ...toolNames,
+    ).map(eventFromRow);
   }
 
   eventsBefore(sessionId: string, beforeSeq: number, limit: number): EventPage {

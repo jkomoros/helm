@@ -47,6 +47,12 @@ export class TranscriptView extends LitElement {
   scope = "";
   /** Shown under the last item while the session is working. */
   working = false;
+  /**
+   * Sub-agent calls still running, by the session's own account. A call
+   * that started one in the background has its result at once, so the call
+   * alone cannot say.
+   */
+  runningCalls: ReadonlySet<string> = new Set();
   #limit = WINDOW;
   #stuck = true;
   #open = new Set<string>();
@@ -225,6 +231,8 @@ export class TranscriptView extends LitElement {
           ? "running"
           : "stopped";
         const subagent = isSubagentTool(item.name) || item.childCount > 0;
+        const agentRunning = state === "running" ||
+          this.runningCalls.has(item.id);
         return html`
           <details
             class="item fold tool ${state}"
@@ -276,7 +284,7 @@ export class TranscriptView extends LitElement {
               >
                 Sub-agent · ${item.childCount}
                 ${item.childCount === 1 ? "message" : "messages"}
-                ${state === "running" ? " · running" : ""} · view
+                ${agentRunning ? " · running" : ""} · view
               </button>
             `
             : nothing}
@@ -328,7 +336,12 @@ export class TranscriptView extends LitElement {
         (item) => item.key,
         (item) =>
           guard(
-            [item, this.#open.has(item.key), this.working],
+            [
+              item,
+              this.#open.has(item.key),
+              this.working,
+              item.type === "tool" && this.runningCalls.has(item.id),
+            ],
             () => this.#item(item),
           ),
       )}

@@ -223,6 +223,122 @@ pre code {
   text-overflow: ellipsis;
 }
 
+/* Sub-agents under a session row, opened with its expander, to any depth. */
+
+.rail-line {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.rail-line > .session-row,
+.rail-line > .subagent-row {
+  flex: 1;
+  min-width: 0;
+}
+
+.expander {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 34px;
+  height: 30px;
+  padding: 0 6px;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.expander:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.expander.busy .count {
+  color: var(--working);
+  font-weight: 700;
+}
+
+.expander .chevron {
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+
+.expander.open .chevron {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+
+.subagents {
+  list-style: none;
+  margin: 0 0 2px 12px;
+  padding: 0 0 0 8px;
+  border-left: 1px solid var(--line);
+}
+
+.subagent-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  text-align: left;
+  font-size: 13px;
+}
+
+.subagent-row:hover {
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.subagent-row.current {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.subagent-row .dot {
+  width: 7px;
+  height: 7px;
+}
+
+.subagent-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-state {
+  flex: none;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.subagent-state.running {
+  color: var(--working);
+}
+
+.subagent-state.failed {
+  color: var(--error);
+}
+
+.dot.failed {
+  background: var(--error);
+}
+
+/* Cut off: hollow, so it does not read as finished. */
+.dot.stopped {
+  background: none;
+  border: 1.5px solid var(--idle);
+}
+
 .dot {
   flex: none;
   width: 9px;
@@ -1025,6 +1141,16 @@ pre code {
 
   .session-row {
     padding: 11px 8px;
+  }
+
+  .subagent-row {
+    padding: 10px 8px;
+    font-size: 14px;
+  }
+
+  .expander {
+    min-width: 44px;
+    height: 44px;
   }
 
   .new-session .row {

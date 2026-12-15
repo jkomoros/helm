@@ -28,6 +28,13 @@ import { type DraftField, Drafts } from "./drafts.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { offeredModel, serviceAndModel } from "./session-model.ts";
+import {
+  RailState,
+  runningIn,
+  SUBAGENT_STATE_LABEL,
+  type SubagentNode,
+  subagentTree,
+} from "./subagents.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 
@@ -38,6 +45,14 @@ const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   idle: "Idle",
   error: "Error",
 };
+
+/** The sub-agent the overlay shows. */
+interface OpenSubagent {
+  id: string;
+  title: string;
+  /** Where its call is in the log, so the page can load back that far. */
+  seq?: number;
+}
 
 const WINDOW_LABEL: Record<string, string> = {
   five_hour: "5-hour",
@@ -59,7 +74,7 @@ interface SavedView {
   showArchived: boolean;
   showFeedback: boolean;
   renaming: boolean;
-  subagent: { id: string; title: string } | null;
+  subagent: OpenSubagent | null;
   /** Oldest event held, so the reader's place is loaded again. */
   firstSeq: number;
   places: ReadingPlace[];
@@ -113,7 +128,10 @@ export class HelmApp extends LitElement {
   #currentId: string | null = null;
   #transcript: Transcript | null = null;
   #loadingOlder = false;
-  #subagent: { id: string; title: string } | null = null;
+  #subagent: OpenSubagent | null = null;
+  /** A sub-agent picked in the sidebar, to open once its session is. */
+  #pendingSubagent: OpenSubagent & { sessionId: string } | null = null;
+  #rail = new RailState(tabStorage());
   #showNew = false;
   /** The provider chosen in the new-session form, whose choices it offers. */
   #newProvider: ProviderId | null = null;
@@ -269,6 +287,7 @@ export class HelmApp extends LitElement {
               });
             }
           });
+          this.#reachSubagent();
         } else {
           this.#transcript.add(message.events);
           this.#views().forEach((view) => view.refresh());
@@ -281,6 +300,10 @@ export class HelmApp extends LitElement {
         this.#transcript.hasMoreBefore = message.hasMoreBefore;
         this.#transcript.add(message.events);
         this.#views()[0]?.olderArrived();
+        this.#views()[1]?.refresh();
+        this.#reachSubagent();
+        // The overlay says whether it is still loading back.
+        if (this.#subagent) this.requestUpdate();
         return;
       }
       case "receipt":
@@ -323,7 +346,11 @@ export class HelmApp extends LitElement {
     if (id !== this.#currentId) {
       this.#currentId = id;
       this.#transcript = null;
-      this.#subagent = null;
+      const pending = this.#pendingSubagent;
+      this.#pendingSubagent = null;
+      this.#subagent = pending && pending.sessionId === id
+        ? { id: pending.id, title: pending.title, seq: pending.seq }
+        : null;
       this.#renaming = false;
       if (id) {
         this.#showNew = false;
@@ -337,6 +364,34 @@ export class HelmApp extends LitElement {
     }
     if (!id && this.#loaded && this.#sessions.size === 0) this.#showNew = true;
     this.requestUpdate();
+  }
+
+  /**
+   * Loads back until the open sub-agent's start is held. One picked in the
+   * sidebar may have run long before the newest events a session opens with.
+   */
+  #reachSubagent(): void {
+    const seq = this.#subagent?.seq;
+    const transcript = this.#transcript;
+    if (seq === undefined || !transcript?.hasMoreBefore) return;
+    if (transcript.firstSeq > seq) this.#loadOlder();
+  }
+
+  /** Opens a sub-agent picked in the sidebar, opening its session first. */
+  #openSubagent(sessionId: string, node: SubagentNode): void {
+    const target = {
+      id: node.agent.id,
+      title: node.agent.description,
+      seq: node.agent.seq,
+    };
+    if (sessionId === this.#currentId) {
+      this.#subagent = target;
+      this.#reachSubagent();
+      this.requestUpdate();
+      return;
+    }
+    this.#pendingSubagent = { ...target, sessionId };
+    location.hash = `#/s/${sessionId}`;
   }
 
   #loadOlder(): void {
@@ -851,25 +906,34 @@ export class HelmApp extends LitElement {
         ),
         ...(where ? [where] : []),
       ].join(" · ");
+      const tree = subagentTree(session.subagents);
       return html`
-        <a
-          class="session-row ${session.id === this.#currentId ? "current" : ""}"
-          href="#/s/${session.id}"
-        >
-          <span
-            class="dot ${session.status}"
-            title="${session.status === "listening" && session.statusDetail
-              ? session.statusDetail
-              : STATUS_LABEL[session.status]}"
-          ></span>
-          <span class="session-title">
-            ${session.title}
-            <span class="session-meta" title="${meta}">${meta}</span>
-          </span>
-          ${held > 0
-            ? html`<span class="held-count" title="Held acts">${held}</span>`
-            : nothing}
-        </a>
+        <div class="session-entry">
+          <div class="rail-line">
+            <a
+              class="session-row ${session.id === this.#currentId
+                ? "current"
+                : ""}"
+              href="#/s/${session.id}"
+            >
+              <span
+                class="dot ${session.status}"
+                title="${session.status === "listening" && session.statusDetail
+                  ? session.statusDetail
+                  : STATUS_LABEL[session.status]}"
+              ></span>
+              <span class="session-title">
+                ${session.title}
+                <span class="session-meta" title="${meta}">${meta}</span>
+              </span>
+              ${held > 0
+                ? html`<span class="held-count" title="Held acts">${held}</span>`
+                : nothing}
+            </a>
+            ${this.#expander(session.id, tree)}
+          </div>
+          ${this.#subagentList(session.id, tree)}
+        </div>
       `;
     };
     return html`
@@ -948,6 +1012,72 @@ export class HelmApp extends LitElement {
   #accountView(profile: string): TemplateResult | typeof nothing {
     const label = this.#accountLabel(profile);
     return label ? html`<span class="account">${label}</span>` : nothing;
+  }
+
+  /** The button that opens or closes a row's sub-agents, if it has any. */
+  #expander(
+    id: string,
+    nodes: SubagentNode[],
+  ): TemplateResult | typeof nothing {
+    if (nodes.length === 0) return nothing;
+    const open = this.#rail.isOpen(id);
+    const running = runningIn(nodes);
+    const label = `${nodes.length} sub-agent${nodes.length === 1 ? "" : "s"}${
+      running > 0 ? `, ${running} running` : ""
+    }`;
+    return html`
+      <button
+        class="expander ${open ? "open" : ""} ${running > 0 ? "busy" : ""}"
+        aria-expanded="${open}"
+        aria-label="${open ? "Hide" : "Show"} ${label}"
+        title="${label}"
+        @click="${() => {
+          this.#rail.toggle(id);
+          this.requestUpdate();
+        }}"
+      >
+        <span class="count">${nodes.length}</span>
+        <span class="chevron" aria-hidden="true"></span>
+      </button>
+    `;
+  }
+
+  /** A row's sub-agents, when it is open, each level inside the last. */
+  #subagentList(
+    sessionId: string,
+    nodes: SubagentNode[],
+    parent = sessionId,
+  ): TemplateResult | typeof nothing {
+    if (nodes.length === 0 || !this.#rail.isOpen(parent)) return nothing;
+    const current = this.#currentId === sessionId ? this.#subagent?.id : null;
+    return html`
+      <ul class="subagents">
+        ${nodes.map((node) => {
+          const { agent } = node;
+          const dot = agent.state === "running" ? "working" : agent.state;
+          return html`
+            <li>
+              <div class="rail-line">
+                <button
+                  class="subagent-row ${agent.id === current ? "current" : ""}"
+                  title="${agent.description}"
+                  @click="${() => this.#openSubagent(sessionId, node)}"
+                >
+                  <span class="dot ${dot}"></span>
+                  <span class="subagent-title">${agent.description}</span>
+                  <span class="subagent-state ${agent
+                    .state}">${SUBAGENT_STATE_LABEL[
+                      agent.state
+                    ]}</span>
+                </button>
+                ${this.#expander(agent.id, node.children)}
+              </div>
+              ${this.#subagentList(sessionId, node.children, agent.id)}
+            </li>
+          `;
+        })}
+      </ul>
+    `;
   }
 
   #limitsView(): TemplateResult | typeof nothing {
@@ -1522,16 +1652,26 @@ export class HelmApp extends LitElement {
             : nothing}
           <button class="primary" @click="${this.#send}">Send</button>
         </div>
-        ${this.#subagent ? this.#subagentView(this.#subagent) : nothing}
+        ${this.#subagent
+          ? this.#subagentView(session, this.#subagent)
+          : nothing}
       </main>
     `;
   }
 
-  #subagentView(subagent: { id: string; title: string }): TemplateResult {
+  #subagentView(
+    session: SessionRecord,
+    subagent: OpenSubagent,
+  ): TemplateResult {
     const close = () => {
       this.#subagent = null;
       this.requestUpdate();
     };
+    const state = session.subagents.find((agent) => agent.id === subagent.id)
+      ?.state;
+    const transcript = this.#transcript;
+    const loading = subagent.seq !== undefined && (!transcript ||
+      transcript.hasMoreBefore && transcript.firstSeq > subagent.seq);
     return html`
       <div class="overlay" @click="${(event: Event) => {
         if (event.target === event.currentTarget) close();
@@ -1539,8 +1679,18 @@ export class HelmApp extends LitElement {
         <div class="overlay-panel">
           <div class="pane-head">
             <h1>${subagent.title || "Sub-agent"}</h1>
+            ${state
+              ? html`<span class="subagent-state ${state}">${
+                SUBAGENT_STATE_LABEL[
+                  state
+                ]
+              }</span>`
+              : nothing}
             <button class="plain" @click="${close}">Close</button>
           </div>
+          ${loading
+            ? html`<div class="banner">Loading its earlier messages…</div>`
+            : nothing}
           <div class="banner">
             View only. A sub-agent answers to the session that started it, so
             there is nothing to send it from here.
@@ -1581,6 +1731,16 @@ export class HelmApp extends LitElement {
     const [main, nested] = this.#views();
     if (main && main.transcript !== this.#transcript) {
       main.show(this.#transcript, MAIN_SCOPE);
+    }
+    const session = this.#currentId
+      ? this.#sessions.get(this.#currentId)
+      : undefined;
+    const running = (session?.subagents ?? [])
+      .filter((agent) => agent.state === "running").map((agent) => agent.id);
+    for (const view of [main, nested]) {
+      if (!view || [...view.runningCalls].join() === running.join()) continue;
+      view.runningCalls = new Set(running);
+      view.requestUpdate();
     }
     if (
       nested && this.#subagent &&

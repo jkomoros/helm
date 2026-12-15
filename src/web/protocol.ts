@@ -5,6 +5,7 @@
  */
 
 import type {
+  AttachedFile,
   Command,
   EventRecord,
   HeldAct,
@@ -99,6 +100,9 @@ export const PAGE_SIZE = 300;
  */
 export const MAX_CATCH_UP = 2000;
 const MAX_TEXT = 1_000_000;
+/** What one piece of feedback may carry. The page checks before it sends. */
+export const MAX_ATTACHED_FILES = 10;
+export const MAX_ATTACHED_BYTES = 20 * 1024 * 1024;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -126,6 +130,26 @@ function seq(value: unknown, name: string): number {
     throw new Error(`${name} must be a whole number`);
   }
   return value;
+}
+
+function attachedFiles(value: unknown): AttachedFile[] | undefined {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > MAX_ATTACHED_FILES) {
+    throw new Error(`files must be a list of at most ${MAX_ATTACHED_FILES}`);
+  }
+  let bytes = 0;
+  return value.map((file: unknown) => {
+    if (!isRecord(file)) throw new Error("a file must be an object");
+    const { data } = file;
+    if (typeof data !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
+      throw new Error("a file's data must be base64");
+    }
+    bytes += Math.floor(data.replace(/=+$/, "").length * 3 / 4);
+    if (bytes > MAX_ATTACHED_BYTES) {
+      throw new Error("the attached files are too large");
+    }
+    return { name: text(file.name, "file name"), data };
+  });
 }
 
 function parseCommand(raw: unknown, issuedBy: string): Command {
@@ -165,6 +189,7 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         kind: "feedback",
         text: text(raw.text, "text", MAX_TEXT),
         page: optionalText(raw.page, "page", 500),
+        files: attachedFiles(raw.files),
       };
     case "interrupt":
       return { ...base, kind: "interrupt", sessionId: sessionId() };

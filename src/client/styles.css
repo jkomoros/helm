@@ -922,6 +922,48 @@ pre code {
   gap: 8px;
 }
 
+.feedback-actions .attach {
+  margin-right: auto;
+}
+
+.attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-height: 30vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.attachments li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 4px 4px 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--raised);
+  font-size: 13px;
+}
+
+.attachments img {
+  width: 56px;
+  height: 40px;
+  border-radius: 4px;
+  object-fit: cover;
+}
+
+.attachments span {
+  min-width: 0;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* Phone width: one column, the list or the pane. */
 
 @media (max-width: 760px) {

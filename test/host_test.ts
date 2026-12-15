@@ -21,6 +21,7 @@ async function rig(
   store = new Store(":memory:"),
   helmDir?: string,
   resumeInterrupted = false,
+  dataDir?: string,
 ): Promise<Rig> {
   const driver = new FakeDriver();
   let next = 0;
@@ -34,6 +35,7 @@ async function rig(
       defaultSandbox: true,
       idleReleaseMinutes: 0,
       helmDir,
+      dataDir,
       resumeInterrupted,
     },
     newId: () => `id-${++next}`,
@@ -647,6 +649,39 @@ Deno.test("feedback starts one orchestrator and then keeps using it", async () =
   assert(third.sessionId !== first.sessionId);
   assertEquals(store.orchestrator()?.id, third.sessionId);
   await host.stop();
+});
+
+Deno.test("files sent with feedback are kept, and the agent is told where", async () => {
+  const dataDir = Deno.makeTempDirSync({ prefix: "helm-test-data-" });
+  const { host, driver, store } = await rig(undefined, cwd, false, dataDir);
+  const receipt = await host.execute({
+    id: "f1",
+    kind: "feedback",
+    issuedBy: "local",
+    text: "",
+    files: [
+      { name: "../../image.png", data: btoa("one") },
+      { name: "image.png", data: btoa("two") },
+    ],
+  });
+  assertEquals(receipt.status, "succeeded");
+  const call = driver.calls[0];
+  assert(call.method === "startSession");
+  const paths = call.input.text.split("\n").map((line) =>
+    line.replace(/\]$/, "")
+  ).filter((line) => line.startsWith(dataDir));
+  assertEquals(paths.map((path) => Deno.readTextFileSync(path)), [
+    "one",
+    "two",
+  ]);
+  for (const path of paths) {
+    assert(/\/attachments\/[0-9a-f-]+\/\d-image\.png$/.test(path), path);
+  }
+  // The log names the files and does not hold them.
+  const log = JSON.stringify(store.eventsTail(receipt.sessionId!, 10));
+  assert(!log.includes(btoa("one")));
+  await host.stop();
+  Deno.removeSync(dataDir, { recursive: true });
 });
 
 Deno.test("an ordinary session has no role and no standing instructions", async () => {

@@ -130,6 +130,13 @@ export interface PromptCommand extends CommandBase {
   text: string;
 }
 
+/** A file sent with a command, whole. */
+export interface AttachedFile {
+  name: string;
+  /** Its content in base64. */
+  data: string;
+}
+
 /**
  * Something the human said about helm itself. It goes to the orchestrator
  * session, which is started if there is none.
@@ -139,6 +146,8 @@ export interface FeedbackCommand extends CommandBase {
   text: string;
   /** What the page was showing, as the page describes it. */
   page?: string;
+  /** Screenshots and the like. With any, `text` may be empty. */
+  files?: AttachedFile[];
 }
 
 export interface InterruptCommand extends CommandBase {

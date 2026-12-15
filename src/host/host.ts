@@ -8,6 +8,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { expandHome } from "../config.ts";
+import { saveAttachments } from "./attachments.ts";
 import { actDigest } from "./digest.ts";
 import type {
   AgentDriver,
@@ -45,6 +46,8 @@ export interface HostConfig {
   defaultMode: string;
   defaultSandbox: boolean;
   idleReleaseMinutes: number;
+  /** Where files sent with feedback are kept. Without it they are refused. */
+  dataDir?: string;
   /** helm's own checkout, where the orchestrator session works. */
   helmDir?: string;
   /**
@@ -422,7 +425,14 @@ export class AgentHost implements HostApi {
       : command.kind === "feedback"
       ? this.#store.orchestrator()?.id ?? this.#newId()
       : command.sessionId;
-    if (!this.#store.recordCommand(command, sessionId)) {
+    // The files themselves are kept in the data directory, not in the log.
+    const recorded = command.kind === "feedback" && command.files
+      ? {
+        ...command,
+        files: command.files.map(({ name }) => ({ name, data: "" })),
+      }
+      : command;
+    if (!this.#store.recordCommand(recorded, sessionId)) {
       // A command sent twice (a page resending after its connection
       // dropped) runs once; the second sending gets the first one's outcome.
       return await this.#running.get(command.id) ??
@@ -617,10 +627,18 @@ export class AgentHost implements HostApi {
         "This helm does not know its own checkout.",
       );
     }
-    if (!command.text.trim()) {
+    const files = command.files ?? [];
+    if (!command.text.trim() && files.length === 0) {
       throw new CommandError("empty-prompt", "Write some feedback.");
     }
-    const prompt = feedbackPrompt(command.text.trim(), command.page);
+    const { dataDir } = this.#config;
+    if (files.length > 0 && !dataDir) {
+      throw new CommandError("no-attachments", "This helm cannot keep files.");
+    }
+    const attached = dataDir && files.length > 0
+      ? saveAttachments(dataDir, files)
+      : [];
+    const prompt = feedbackPrompt(command.text.trim(), command.page, attached);
     if (this.#store.session(sessionId)) {
       return await this.#prompt(sessionId, prompt, command.issuedBy);
     }

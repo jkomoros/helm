@@ -63,6 +63,18 @@ what needs them.`;
 }
 
 /** What the orchestrator receives for one piece of feedback. */
-export function feedbackPrompt(text: string, page: string | undefined): string {
-  return page ? `${text}\n\n[Sent from the helm page: ${page}]` : text;
+export function feedbackPrompt(
+  text: string,
+  page: string | undefined,
+  attached: string[] = [],
+): string {
+  return [
+    text || "See what is attached.",
+    ...(attached.length > 0
+      ? [
+        `[Attached, to open with your Read tool:\n${attached.join("\n")}]`,
+      ]
+      : []),
+    ...(page ? [`[Sent from the helm page: ${page}]`] : []),
+  ].join("\n\n");
 }

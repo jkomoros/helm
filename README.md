@@ -156,6 +156,10 @@ way, so it can be opened, talked to and interrupted; archive it to retire it,
 and the next feedback starts a fresh one. `src/host/orchestrator.ts` holds its
 standing instructions.
 
+Feedback can carry files, pasted, dropped or chosen: up to 10, 20 MB in all.
+They are written to `attachments/` in the data directory, which the backup
+includes, and the orchestrator is given their paths. Nothing deletes them.
+
 It works in a linked worktree and lands commits on the checkout helm serves.
 Deploying is helm's part, because the orchestrator is a child of the process
 that has to restart.
@@ -189,8 +193,10 @@ database with any other port.
 
 **Pages carry on.** Every field names itself with `data-draft`, and each
 keystroke is stored in the tab as it is typed (`src/client/drafts.ts`); a new
-field has to do the same. The open session, panels, cursor and reading position
-are kept too. A page waits for a pause in typing before it reloads.
+field has to do the same. Files attached to unsent feedback are kept in the
+browser's IndexedDB (`src/client/attachments.ts`). The open session, panels,
+cursor and reading position are kept too. A page waits for a pause in typing
+before it reloads.
 
 ### What makes a helm session behave like `claude` in a terminal
 

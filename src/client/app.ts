@@ -15,6 +15,12 @@ import type {
   SessionRecord,
 } from "../host/types.ts";
 import type { ServerMessage, UpdateStatus } from "../web/protocol.ts";
+import {
+  type Attachment,
+  Attachments,
+  base64Of,
+  filesIn,
+} from "./attachments.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
 import { renderMarkdown } from "./markdown.ts";
@@ -120,6 +126,7 @@ export class HelmApp extends LitElement {
   #errorTimer: ReturnType<typeof setTimeout> | undefined;
   #update: UpdateStatus | null = null;
   #drafts = new Drafts(tabStorage());
+  #attachments = new Attachments(tabStorage(), () => this.requestUpdate());
   /** The view before a reload, until it has been put back. */
   #restoring: SavedView | null = null;
   #reloading = false;
@@ -586,16 +593,26 @@ export class HelmApp extends LitElement {
   }
 
   async #sendFeedback(): Promise<void> {
+    await this.#attachments.ready();
     const text = String(this.#drafts.get("feedback") ?? "");
-    if (!text.trim() || this.#busy.has("feedback")) return;
+    const { files } = this.#attachments;
+    if (!text.trim() && files.length === 0) return;
+    if (this.#busy.has("feedback")) return;
     const receipt = await this.#command({
       kind: "feedback",
       text,
       page: this.#pageDescription(),
+      files: files.length > 0
+        ? files.map(({ name, url }) => ({
+          name: name.slice(-200),
+          data: base64Of(url),
+        }))
+        : undefined,
     }, "feedback");
     // On a failure the panel stays open with the text in it.
     if (receipt.status !== "succeeded") return;
     this.#drafts.clear("feedback");
+    this.#attachments.clear();
     this.#showFeedback = false;
     this.#sentTo = receipt.sessionId;
     clearTimeout(this.#sentTimer);
@@ -606,6 +623,30 @@ export class HelmApp extends LitElement {
     this.requestUpdate();
   }
 
+  async #attach(files: File[]): Promise<void> {
+    if (files.length === 0 || this.#busy.has("feedback")) return;
+    const refused = await this.#attachments.add(files);
+    if (refused) this.#fail(refused);
+  }
+
+  #attachment(file: Attachment, busy: boolean): TemplateResult {
+    return html`
+      <li>
+        ${file.url.startsWith("data:image/")
+          ? html`<img src="${file.url}" alt="">`
+          : nothing}
+        <span title="${file.name}">${file.name}</span>
+        <button
+          type="button"
+          class="plain"
+          aria-label="Remove ${file.name}"
+          ?disabled="${busy}"
+          @click="${() => this.#attachments.remove(file)}"
+        >✕</button>
+      </li>
+    `;
+  }
+
   #feedbackPanel(): TemplateResult {
     const close = () => {
       this.#showFeedback = false;
@@ -613,9 +654,29 @@ export class HelmApp extends LitElement {
     };
     const busy = this.#busy.has("feedback");
     return html`
-      <div class="overlay feedback-overlay" @click="${(event: Event) => {
-        if (event.target === event.currentTarget) close();
-      }}">
+      <div
+        class="overlay feedback-overlay"
+        @click="${(event: Event) => {
+          if (event.target === event.currentTarget) close();
+        }}"
+        @dragover="${(event: DragEvent) => {
+          // Without this the browser would open the file in helm's place.
+          if (event.dataTransfer?.types.includes("Files")) {
+            event.preventDefault();
+          }
+        }}"
+        @drop="${(event: DragEvent) => {
+          if (!event.dataTransfer?.types.includes("Files")) return;
+          event.preventDefault();
+          this.#attach([...event.dataTransfer.files]);
+        }}"
+        @paste="${(event: ClipboardEvent) => {
+          const files = filesIn(event.clipboardData);
+          if (files.length === 0) return;
+          event.preventDefault();
+          this.#attach(files);
+        }}"
+      >
         <form
           class="feedback"
           role="dialog"
@@ -645,7 +706,37 @@ export class HelmApp extends LitElement {
               }
             }}"
           ></textarea>
+          ${this.#attachments.files.length > 0
+            ? html`
+              <ul class="attachments">
+                ${this.#attachments.files.map((file) =>
+                  this.#attachment(file, busy)
+                )}
+              </ul>
+            `
+            : nothing}
           <div class="feedback-actions">
+            <input
+              type="file"
+              multiple
+              hidden
+              @change="${(event: Event) => {
+                const input = event.currentTarget as HTMLInputElement;
+                this.#attach([...input.files ?? []]);
+                // So that the same file can be chosen again.
+                input.value = "";
+              }}"
+            >
+            <button
+              type="button"
+              class="attach"
+              title="Or paste, or drop files here"
+              ?disabled="${busy}"
+              @click="${(event: Event) =>
+                (event.currentTarget as HTMLElement).parentElement
+                  ?.querySelector<HTMLInputElement>("input[type=file]")
+                  ?.click()}"
+            >Attach…</button>
             <button type="button" @click="${close}">Cancel</button>
             <button class="primary" ?disabled="${busy}">
               ${busy ? "Sending…" : "Send"}

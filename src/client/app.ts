@@ -79,6 +79,7 @@ export class HelmApp extends LitElement {
   #newProfile: string | null = null;
   #showArchived = false;
   #renaming = false;
+  #focusComposer = false;
   #busy = new Set<string>();
   #error: string | null = null;
   #errorTimer: ReturnType<typeof setTimeout> | undefined;
@@ -226,6 +227,7 @@ export class HelmApp extends LitElement {
       this.#renaming = false;
       if (id) {
         this.#showNew = false;
+        this.#focusComposer = true;
         this.#follow();
       } else {
         this.#connection.send({ type: "close" });
@@ -343,10 +345,11 @@ export class HelmApp extends LitElement {
 
   #composerKey(event: KeyboardEvent): void {
     // On a phone Return is a new line and the button sends; with a keyboard
-    // Return sends and Shift-Return is a new line.
+    // Return sends and Shift-Return is a new line. Cmd- or Ctrl-Return
+    // always sends.
+    if (event.key !== "Enter" || event.isComposing) return;
     if (
-      event.key === "Enter" && !event.shiftKey && !event.isComposing &&
-      !coarsePointer
+      event.metaKey || event.ctrlKey || (!event.shiftKey && !coarsePointer)
     ) {
       event.preventDefault();
       this.#send();
@@ -640,7 +643,22 @@ export class HelmApp extends LitElement {
           </label>
           <label>
             First prompt
-            <textarea name="prompt" required rows="5"></textarea>
+            <textarea
+              name="prompt"
+              required
+              rows="5"
+              @keydown="${(event: KeyboardEvent) => {
+                // Cmd- or Ctrl-Return starts the session.
+                if (
+                  event.key === "Enter" && !event.isComposing &&
+                  (event.metaKey || event.ctrlKey)
+                ) {
+                  event.preventDefault();
+                  (event.currentTarget as HTMLTextAreaElement).form
+                    ?.requestSubmit();
+                }
+              }}"
+            ></textarea>
           </label>
           <button class="primary" ?disabled="${this.#busy.has("start")}">
             ${this.#busy.has("start") ? "Starting…" : "Start"}
@@ -972,6 +990,15 @@ export class HelmApp extends LitElement {
   }
 
   protected override updated(): void {
+    // Opening a session puts the cursor in its composer, except on a phone,
+    // where focus would raise the keyboard over the transcript.
+    if (this.#focusComposer) {
+      const box = this.querySelector<HTMLTextAreaElement>(".composer textarea");
+      if (box) {
+        this.#focusComposer = false;
+        if (!coarsePointer) box.focus();
+      }
+    }
     // The transcript elements are told what to show rather than bound, so
     // that streaming does not re-render the whole page.
     const [main, nested] = this.#views();

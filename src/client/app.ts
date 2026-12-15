@@ -33,6 +33,12 @@ const WINDOW_LABEL: Record<string, string> = {
   seven_day_sonnet: "Weekly Sonnet",
 };
 
+/** The last two segments of a path, which is what tells two apart. */
+function shortPath(path: string): string {
+  const parts = path.split("/").filter(Boolean);
+  return parts.length > 2 ? `…/${parts.slice(-2).join("/")}` : path;
+}
+
 function baseName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
 }
@@ -702,7 +708,9 @@ export class HelmApp extends LitElement {
           <div class="session-facts">
             <span class="dot ${session.status}"></span>
             <span>${STATUS_LABEL[session.status]}</span>
-            <span class="path" title="${session.cwd}">${session.cwd}</span>
+            <span class="path" title="${session.cwd}">${shortPath(
+              session.cwd,
+            )}</span>
             <span title="Profile">${session.profile}</span>
             <span>${session.sandbox ? "sandboxed" : "no sandbox"}</span>
             <select

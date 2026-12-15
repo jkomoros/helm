@@ -170,7 +170,11 @@ export class TranscriptView extends LitElement {
         const open = this.#open.has(item.key);
         const state = item.result
           ? item.result.isError ? "failed" : "done"
-          : "running";
+          // A call with no result in a session that is not working was cut
+          // off: by an interruption, or by its process ending.
+          : this.working || this.scope !== ""
+          ? "running"
+          : "stopped";
         const subagent = isSubagentTool(item.name) || item.childCount > 0;
         return html`
           <details
@@ -198,7 +202,9 @@ export class TranscriptView extends LitElement {
                       </div>
                       <pre>${clip(item.result.text) || "(empty)"}</pre>
                     `
-                    : html`<div class="label">Running…</div>`}
+                    : html`<div class="label">${
+                      state === "running" ? "Running…" : "No result"
+                    }</div>`}
                 </div>
               `
               : nothing}
@@ -220,7 +226,7 @@ export class TranscriptView extends LitElement {
               >
                 Sub-agent · ${item.childCount}
                 ${item.childCount === 1 ? "message" : "messages"}
-                ${item.result ? "" : " · running"} · view
+                ${state === "running" ? " · running" : ""} · view
               </button>
             `
             : nothing}
@@ -271,7 +277,10 @@ export class TranscriptView extends LitElement {
         shown,
         (item) => item.key,
         (item) =>
-          guard([item, this.#open.has(item.key)], () => this.#item(item)),
+          guard(
+            [item, this.#open.has(item.key), this.working],
+            () => this.#item(item),
+          ),
       )}
       ${draft.map((block) => this.#draft(block))}
       ${this.working && draft.length === 0

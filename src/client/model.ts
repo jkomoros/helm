@@ -295,6 +295,8 @@ export class Transcript {
           block.type === "text" && typeof block.text === "string"
         ).map((block) => block.text as string).join("\n");
         if (!text) return;
+        // helm already shows its own line for an interruption it asked for.
+        if (text.startsWith("[Request interrupted by user")) return;
         if (scope === MAIN_SCOPE) note(text);
         else push({ type: "user", key: `${seq}`, seq, text, by: null });
         return;
@@ -335,10 +337,15 @@ export class Transcript {
         if (!isRecord(native)) return;
         const took = duration(native.duration_ms);
         if (native.is_error === true || native.subtype !== "success") {
-          const text = typeof native.result === "string" && native.result
-            ? native.result
-            : String(native.subtype ?? "error").replaceAll("_", " ");
-          note(`Turn ended: ${text}`, "error");
+          const said = typeof native.result === "string" && native.result;
+          // An interrupted turn ends this way, with nothing more to say.
+          if (!said && native.subtype === "error_during_execution") {
+            note("Turn stopped");
+          } else {
+            const text = said ||
+              String(native.subtype ?? "error").replaceAll("_", " ");
+            note(`Turn ended: ${text}`, "error");
+          }
         } else if (scope === MAIN_SCOPE) {
           note(took ? `Done in ${took}` : "Done");
         }

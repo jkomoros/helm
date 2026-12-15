@@ -26,6 +26,14 @@ export interface HelmConfig {
   profiles: string[];
   defaultProfile: string;
   defaultMode: string;
+  /**
+   * Whether a new session starts with Claude Code's own sandbox on. Off,
+   * because with it on two ordinary things failed on first try in the live
+   * check of 2026-12-15 (Claude Code 2.1.348): a `git commit` whose
+   * pre-commit hook calls `mktemp` ("Operation not permitted" under
+   * /var/folders), and `curl` to an HTTPS site (certificate verification
+   * fails through the sandbox proxy). Worth turning on once those pass.
+   */
   defaultSandbox: boolean;
   /**
    * Offers the `bypassPermissions` mode, in which the provider asks for
@@ -121,7 +129,7 @@ export function resolveConfig(
     profiles,
     defaultProfile,
     defaultMode: typeof raw.defaultMode === "string" ? raw.defaultMode : "auto",
-    defaultSandbox: raw.defaultSandbox !== false,
+    defaultSandbox: raw.defaultSandbox === true,
     allowBypassPermissions: raw.allowBypassPermissions === true,
     claudeExecutable: typeof raw.claudeExecutable === "string"
       ? expandHome(raw.claudeExecutable)

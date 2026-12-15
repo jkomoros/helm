@@ -822,6 +822,29 @@ pre code {
   padding: 14px 16px 20px;
 }
 
+.update {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 10px 8px;
+  padding: 6px 8px 6px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  font-size: 13px;
+}
+
+/* The sidebar's copy is enough where the sidebar is beside the session. */
+.session > .update {
+  display: none;
+}
+
+.update span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .toast {
   position: fixed;
   left: 50%;
@@ -899,6 +922,11 @@ pre code {
 /* Phone width: one column, the list or the pane. */
 
 @media (max-width: 760px) {
+  .session > .update {
+    display: flex;
+    margin-top: 8px;
+  }
+
   .app {
     grid-template-columns: minmax(0, 1fr);
   }

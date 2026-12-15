@@ -54,6 +54,11 @@ export interface HelmConfig {
   backupRemote: string | null;
   /** Minutes between backups. */
   backupIntervalMinutes: number;
+  /**
+   * Restart onto new code as soon as no session is working, without a human
+   * pressing Update. Off until a reload is known to lose nothing.
+   */
+  updateAutomatically: boolean;
 }
 
 export function expandHome(path: string): string {
@@ -151,6 +156,7 @@ export function resolveConfig(
         raw.backupIntervalMinutes > 0
       ? raw.backupIntervalMinutes
       : 5,
+    updateAutomatically: raw.updateAutomatically === true,
   };
 }
 

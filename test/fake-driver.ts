@@ -69,7 +69,7 @@ export class FakeDriver implements AgentDriver {
   }
 
   stop(): Promise<void> {
-    this.live.clear();
+    for (const id of [...this.live]) this.close(id);
     return Promise.resolve();
   }
 

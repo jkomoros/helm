@@ -31,6 +31,17 @@ function clip(text: string): string {
     : text;
 }
 
+/** Where a reader was, in terms that survive a reload of the page. */
+export interface ReadingPlace {
+  /** The first item in view, and how far its top was from the view's. */
+  key: string;
+  offset: number;
+  /** Items unfolded. */
+  open: string[];
+  /** Reading the newest output, so the view follows it. */
+  stuck: boolean;
+}
+
 export class TranscriptView extends LitElement {
   transcript: Transcript | null = null;
   scope = "";
@@ -42,6 +53,7 @@ export class TranscriptView extends LitElement {
   #frame = 0;
   #observer: IntersectionObserver | null = null;
   #restoreFromBottom: number | null = null;
+  #restorePlace: ReadingPlace | null = null;
 
   protected override createRenderRoot() {
     return this;
@@ -72,6 +84,31 @@ export class TranscriptView extends LitElement {
     this.#limit = WINDOW;
     this.#stuck = true;
     this.#open.clear();
+    this.requestUpdate();
+  }
+
+  place(): ReadingPlace {
+    const top = this.getBoundingClientRect().top;
+    const first = [...this.querySelectorAll<HTMLElement>("[data-key]")]
+      .find((item) => item.getBoundingClientRect().bottom > top);
+    return {
+      key: first?.dataset.key ?? "",
+      offset: first ? first.getBoundingClientRect().top - top : 0,
+      open: [...this.#open],
+      stuck: this.#stuck,
+    };
+  }
+
+  /** Goes back to a place, if the transcript still holds it. */
+  restore(place: ReadingPlace): void {
+    this.#open = new Set(place.open);
+    const items = this.transcript?.items(this.scope) ?? [];
+    const index = items.findIndex((item) => item.key === place.key);
+    if (!place.stuck && index >= 0) {
+      this.#stuck = false;
+      this.#limit = Math.max(WINDOW, items.length - index + 20);
+      this.#restorePlace = place;
+    }
     this.requestUpdate();
   }
 
@@ -111,7 +148,15 @@ export class TranscriptView extends LitElement {
   };
 
   protected override updated(): void {
-    if (this.#restoreFromBottom !== null) {
+    const place = this.#restorePlace;
+    if (place) {
+      this.#restorePlace = null;
+      const item = this.querySelector(`[data-key="${CSS.escape(place.key)}"]`);
+      if (item) {
+        this.scrollTop += item.getBoundingClientRect().top -
+          this.getBoundingClientRect().top - place.offset;
+      }
+    } else if (this.#restoreFromBottom !== null) {
       this.scrollTop = this.scrollHeight - this.#restoreFromBottom;
       this.#restoreFromBottom = null;
     } else if (this.#stuck) {
@@ -139,23 +184,27 @@ export class TranscriptView extends LitElement {
     switch (item.type) {
       case "user":
         return html`
-          <div class="item user">
+          <div class="item user" data-key="${item.key}">
             <div class="bubble">${item.text}</div>
           </div>
         `;
       case "text":
         return html`
-          <div class="item md">${unsafeHTML(renderMarkdown(item.text))}</div>
+          <div class="item md" data-key="${item.key}">${unsafeHTML(
+            renderMarkdown(item.text),
+          )}</div>
         `;
       case "note":
         return html`
-          <div class="item note ${item.tone}">${item.text}</div>
+          <div class="item note ${item.tone}" data-key="${item.key}">${item
+            .text}</div>
         `;
       case "thinking": {
         const open = this.#open.has(item.key);
         return html`
           <details
             class="item fold thinking"
+            data-key="${item.key}"
             .open="${open}"
             @toggle="${(event: Event) => this.#toggle(item.key, event)}"
           >
@@ -179,6 +228,7 @@ export class TranscriptView extends LitElement {
         return html`
           <details
             class="item fold tool ${state}"
+            data-key="${item.key}"
             .open="${open}"
             @toggle="${(event: Event) => this.#toggle(item.key, event)}"
           >

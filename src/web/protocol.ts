@@ -15,6 +15,22 @@ import type {
   SessionRecord,
 } from "../host/types.ts";
 
+/** New code in the checkout that could be running instead. */
+export interface UpdateStatus {
+  /** The commit an answer to the banner names. */
+  commit: string;
+  /** How it failed its checks, so it will not be used. Null when it passed. */
+  problem: string | null;
+  /** Subjects of the commits it adds, newest first. */
+  changes: string[];
+  /** It has been agreed to, and happens as soon as no session is working. */
+  approved: boolean;
+  /** Titles of the sessions it would have to wait for now. */
+  waitingFor: string[];
+  /** False when nothing would start helm again, so a human has to. */
+  canRestart: boolean;
+}
+
 export type ServerMessage =
   | {
     type: "hello";
@@ -24,7 +40,9 @@ export type ServerMessage =
     sessions: SessionRecord[];
     held: HeldAct[];
     limits: ProfileLimit[];
+    update: UpdateStatus | null;
   }
+  | { type: "update"; update: UpdateStatus | null }
   | { type: "session"; session: SessionRecord }
   | { type: "held"; sessionId: string; held: HeldAct[] }
   | { type: "limits"; limits: ProfileLimit[] }
@@ -61,6 +79,16 @@ export type ClientMessage =
   | { type: "open"; sessionId: string; afterSeq?: number }
   | { type: "close" }
   | { type: "older"; sessionId: string; beforeSeq: number }
+  /**
+   * Agrees to an update, or takes that back. With `now`, sessions at work are
+   * cut off and resumed rather than waited for.
+   */
+  | {
+    type: "approve-update";
+    commit: string;
+    approved: boolean;
+    now?: boolean;
+  }
   | { type: "command"; command: ClientCommand };
 
 /** Events sent when a session is opened cold, and per older page. */
@@ -229,6 +257,13 @@ export function parseClientMessage(
         type: "older",
         sessionId: text(raw.sessionId, "sessionId", 100),
         beforeSeq: seq(raw.beforeSeq, "beforeSeq"),
+      };
+    case "approve-update":
+      return {
+        type: "approve-update",
+        commit: text(raw.commit, "commit", 100),
+        approved: raw.approved === true,
+        now: raw.now === true,
       };
     case "command":
       return { type: "command", command: parseCommand(raw.command, issuedBy) };

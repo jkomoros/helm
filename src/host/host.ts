@@ -47,6 +47,12 @@ export interface HostConfig {
   idleReleaseMinutes: number;
   /** helm's own checkout, where the orchestrator session works. */
   helmDir?: string;
+  /**
+   * Whether `start` continues the turns the previous process was cut off in.
+   * Never on a copy of a database whose own helm is running: both would then
+   * drive the same sessions.
+   */
+  resumeInterrupted?: boolean;
 }
 
 export interface RepoInfo {
@@ -91,6 +97,10 @@ const TEXT_PREVIEW = 400;
 const TITLE_LENGTH = 60;
 const RECENT_DIRECTORIES = 12;
 const ORCHESTRATOR_TITLE = "helm orchestrator";
+/** Events looked back over to see how an interrupted turn stood. */
+const RESUME_LOOKBACK = 200;
+/** Resumes in a row with no word from the agent before helm leaves it be. */
+const MAX_FRUITLESS_RESUMES = 2;
 
 class CommandError extends Error {
   constructor(readonly code: string, message: string) {
@@ -186,6 +196,20 @@ function helmEvent(
   };
 }
 
+/** What an agent is told when it is picked up in the middle of a turn. */
+function resumeText(unanswered: string[]): string {
+  const text = "[From helm, not the user] helm restarted while you were " +
+    "working, and your process restarted with it. Commands, background " +
+    "tasks and sub-agents that were running have stopped, and a permission " +
+    "request that was open has been dropped. Check how far the last step " +
+    "got before repeating it, then carry on from where you were.";
+  return unanswered.length === 0 ? text : `${text}
+
+The user's latest message may not have reached you:
+
+${unanswered.join("\n\n")}`;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -249,8 +273,10 @@ export class AgentHost implements HostApi {
     for (const act of this.#store.pendingHeldActs()) {
       this.#settleHeldAct(act.id, "orphaned", null, null);
     }
+    const interrupted: string[] = [];
     for (const session of this.#store.listSessions()) {
       if (session.status === "working" || session.status === "waiting") {
+        interrupted.push(session.id);
         this.#store.updateSession(session.id, {
           status: "idle",
           statusDetail: "helm restarted while this session was working. " +
@@ -264,7 +290,53 @@ export class AgentHost implements HostApi {
         this.#onPermissionRequest(request, signal),
       onSessionClosed: (id, error) => this.#onSessionClosed(id, error),
     });
+    if (!this.#config.resumeInterrupted) return;
+    for (const id of interrupted) {
+      // In the session's queue, so a message from a page comes after it.
+      this.#enqueue(id, () => this.#resumeInterrupted(id)).catch((error) =>
+        console.error("helm: resuming a session failed", id, error)
+      );
+    }
     for (const profile of this.#config.profiles) this.#refreshModels(profile);
+  }
+
+  /** Continues a turn that the previous helm process was cut off in. */
+  async #resumeInterrupted(sessionId: string): Promise<void> {
+    const session = this.#requireSession(sessionId);
+    const unanswered: string[] = [];
+    let fruitless = 0;
+    for (
+      const event of this.#store.eventsTail(sessionId, RESUME_LOOKBACK).events
+        .reverse()
+    ) {
+      // Anything the agent said shows that it had what came before.
+      if (event.source === "provider" && event.kind === "assistant") break;
+      if (event.kind === "helm.resumed") fruitless++;
+      if (event.kind === "helm.prompt" && isRecord(event.native)) {
+        unanswered.unshift(String(event.native.text ?? ""));
+      }
+    }
+    // Something about this session may be what stops helm. Trying for ever
+    // would spend quota on every restart.
+    if (fruitless >= MAX_FRUITLESS_RESUMES) return;
+
+    this.#append(
+      sessionId,
+      helmEvent("helm.resumed", "system", "helm restarted; continuing", {}),
+    );
+    this.#setStatus(sessionId, "working");
+    const context = this.#context(session);
+    const result = this.#store.sessionResumeState(sessionId)?.providerStarted
+      ? await this.#driver.prompt(sessionId, { text: resumeText(unanswered) }, {
+        resume: context,
+      })
+      : await this.#driver.startSession(sessionId, {
+        ...context,
+        text: unanswered.join("\n\n"),
+      });
+    if (result.status !== "succeeded") {
+      this.#fail(sessionId, result.error?.message ?? "Could not resume.");
+    }
   }
 
   async stop(): Promise<void> {
@@ -1034,6 +1106,9 @@ export class AgentHost implements HostApi {
     status: SessionStatus,
     detail: string | null = null,
   ): void {
+    // While helm stops, sessions end because it is ending them. What they were
+    // doing is left on record for the next start to pick up.
+    if (this.#stopped) return;
     const session = this.#store.session(sessionId);
     if (!session) return;
     this.#scheduleRelease(sessionId, status);

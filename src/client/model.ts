@@ -373,6 +373,9 @@ export class Transcript {
         note(`${String(act.toolName ?? "Act")} ${outcome}`);
         return;
       }
+      case "helm.resumed":
+        note("helm restarted; continuing");
+        return;
       case "helm.interrupt":
         note("Interrupted");
         return;

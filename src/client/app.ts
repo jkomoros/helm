@@ -14,11 +14,12 @@ import type {
   Receipt,
   SessionRecord,
 } from "../host/types.ts";
-import type { ServerMessage } from "../web/protocol.ts";
+import type { ServerMessage, UpdateStatus } from "../web/protocol.ts";
 import { Connection, type NewCommand } from "./connection.ts";
+import { type DraftField, Drafts } from "./drafts.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
-import type { TranscriptView } from "./transcript-view.ts";
+import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
@@ -35,7 +36,34 @@ const WINDOW_LABEL: Record<string, string> = {
   seven_day_sonnet: "Weekly Sonnet",
 };
 
-const DRAFTS_STORE = "helm.drafts";
+const VIEW_STORE = "helm.view";
+/** A reload waits until nothing has been typed for this long. */
+const TYPING_PAUSE_MS = 1500;
+/** And at most this long for commands already sent to be answered. */
+const ANSWER_WAIT_MS = 10_000;
+
+/** What the page was showing, kept across a reload beside the drafts. */
+interface SavedView {
+  hash: string;
+  showNew: boolean;
+  showArchived: boolean;
+  showFeedback: boolean;
+  renaming: boolean;
+  subagent: { id: string; title: string } | null;
+  /** Oldest event held, so the reader's place is loaded again. */
+  firstSeq: number;
+  places: ReadingPlace[];
+  focus: { draft: string; start: number | null; end: number | null } | null;
+}
+
+function tabStorage(): Storage | null {
+  try {
+    const storage = globalThis.sessionStorage;
+    return storage;
+  } catch {
+    return null;
+  }
+}
 
 /** The last two segments of a path, which is what tells two apart. */
 function shortPath(path: string): string {
@@ -84,13 +112,17 @@ export class HelmApp extends LitElement {
   #focusComposer = false;
   #busy = new Set<string>();
   #showFeedback = false;
-  /** Kept when the panel closes, so a stray Escape loses nothing. */
-  #feedbackText = "";
   /** The orchestrator session, just after feedback was sent to it. */
   #sentTo: string | null = null;
   #sentTimer: ReturnType<typeof setTimeout> | undefined;
   #error: string | null = null;
   #errorTimer: ReturnType<typeof setTimeout> | undefined;
+  #update: UpdateStatus | null = null;
+  #drafts = new Drafts(tabStorage());
+  /** The view before a reload, until it has been put back. */
+  #restoring: SavedView | null = null;
+  #reloading = false;
+  #lastInput = 0;
 
   constructor() {
     super();
@@ -101,6 +133,23 @@ export class HelmApp extends LitElement {
         this.requestUpdate();
       },
     );
+    this.#restoring = this.#savedView();
+    if (this.#restoring) {
+      this.#showNew = this.#restoring.showNew;
+      this.#showArchived = this.#restoring.showArchived;
+      this.#showFeedback = this.#restoring.showFeedback;
+    }
+    const profile = this.#drafts.get("new:profile");
+    if (typeof profile === "string") this.#newProfile = profile;
+    // A change of a select or a radio button may come without an input event.
+    for (const type of ["input", "change"]) {
+      this.addEventListener(type, (event) => this.#recordDraft(event));
+    }
+    addEventListener("pagehide", () => this.#saveView());
+    document.addEventListener("visibilitychange", () => {
+      // A phone may drop a hidden page without another word.
+      if (document.visibilityState === "hidden") this.#saveView();
+    });
     addEventListener("hashchange", () => this.#route());
     this.addEventListener("need-older", () => this.#loadOlder());
     this.addEventListener("open-subagent", (event) => {
@@ -124,6 +173,8 @@ export class HelmApp extends LitElement {
   // State from the server
 
   #onMessage(message: ServerMessage): void {
+    // Only the reload is left for this page to do.
+    if (this.#reloading) return;
     switch (message.type) {
       case "hello": {
         // A server on different code than this page: load the new page.
@@ -131,11 +182,9 @@ export class HelmApp extends LitElement {
           'meta[name="helm-version"]',
         )?.content;
         if (mine && mine !== message.version.replace(/[^\w.:+-]/g, "")) {
-          this.#saveDrafts();
-          location.reload();
+          this.#reload();
           return;
         }
-        const first = !this.#loaded;
         this.#loaded = true;
         this.#user = message.user;
         this.#description = message.description;
@@ -148,10 +197,14 @@ export class HelmApp extends LitElement {
           ]);
         }
         this.#limits = message.limits;
+        this.#update = message.update;
         this.#route(true);
-        if (first) this.#restoreDrafts();
+        this.#restoreView();
         break;
       }
+      case "update":
+        this.#update = message.update;
+        break;
       case "session":
         this.#sessions.set(message.session.id, message.session);
         break;
@@ -175,8 +228,12 @@ export class HelmApp extends LitElement {
         if (message.sessionId !== this.#currentId) return;
         if (message.reset || !this.#transcript) {
           this.#transcript = new Transcript();
-          this.#transcript.hasMoreBefore = message.hasMoreBefore ?? false;
           this.#transcript.add(message.events);
+          // An answer that follows on from a seq does not say.
+          this.#transcript.hasMoreBefore = message.hasMoreBefore ??
+            this.#transcript.firstSeq > 1;
+          const places = this.#restoring?.places;
+          this.#restoring = null;
           this.updateComplete.then(() => {
             this.#views().forEach((view, index) =>
               view.show(
@@ -184,6 +241,11 @@ export class HelmApp extends LitElement {
                 index === 0 ? MAIN_SCOPE : this.#subagent?.id ?? MAIN_SCOPE,
               )
             );
+            if (places) {
+              this.#views().forEach((view, index) => {
+                if (places[index]) view.restore(places[index]);
+              });
+            }
           });
         } else {
           this.#transcript.add(message.events);
@@ -225,7 +287,11 @@ export class HelmApp extends LitElement {
     this.#connection.send({
       type: "open",
       sessionId: this.#currentId,
-      afterSeq: this.#transcript ? this.#transcript.lastSeq : undefined,
+      afterSeq: this.#transcript
+        ? this.#transcript.lastSeq
+        : this.#restoring && this.#restoring.firstSeq > 0
+        ? this.#restoring.firstSeq - 1
+        : undefined,
     });
   }
 
@@ -261,6 +327,144 @@ export class HelmApp extends LitElement {
       sessionId: this.#currentId,
       beforeSeq: transcript.firstSeq,
     });
+  }
+
+  // Reloading without losing anything
+
+  #recordDraft(event: Event): void {
+    this.#lastInput = Date.now();
+    const field = event.target as HTMLInputElement;
+    if (!field.dataset?.draft) return;
+    const group = field.type === "radio"
+      ? [...this.querySelectorAll<HTMLInputElement>("input[type=radio]")]
+        .filter((other) => other.name === field.name)
+      : [];
+    this.#drafts.record(field, group);
+  }
+
+  #savedView(): SavedView | null {
+    try {
+      const saved = tabStorage()?.getItem(VIEW_STORE);
+      const view: SavedView | null = saved ? JSON.parse(saved) : null;
+      return view?.hash === location.hash ? view : null;
+    } catch {
+      return null;
+    }
+  }
+
+  #saveView(): void {
+    // Before the first answer there is nothing here that is newer than what
+    // was saved.
+    if (!this.#loaded) return;
+    const focused = document.activeElement as HTMLInputElement | null;
+    const draft = focused?.dataset?.draft;
+    const view: SavedView = {
+      hash: location.hash,
+      showNew: this.#showNew,
+      showArchived: this.#showArchived,
+      showFeedback: this.#showFeedback,
+      renaming: this.#renaming,
+      subagent: this.#subagent,
+      firstSeq: this.#transcript?.firstSeq ?? 0,
+      places: this.#views().map((view) => view.place()),
+      focus: draft
+        ? { draft, start: focused.selectionStart, end: focused.selectionEnd }
+        : null,
+    };
+    try {
+      tabStorage()?.setItem(VIEW_STORE, JSON.stringify(view));
+    } catch {
+      // The page comes back at its default view.
+    }
+  }
+
+  /** After the first answer: what was open, and where the cursor was. */
+  #restoreView(): void {
+    const view = this.#restoring;
+    if (!view) return;
+    if (this.#currentId) {
+      this.#subagent = view.subagent;
+      this.#renaming = view.renaming;
+    } else {
+      this.#restoring = null;
+    }
+    const { focus } = view;
+    if (!focus) return;
+    this.requestUpdate();
+    this.updateComplete.then(() => {
+      const field = this.querySelector<HTMLInputElement>(
+        `[data-draft="${CSS.escape(focus.draft)}"]`,
+      );
+      field?.focus({ preventScroll: true });
+      if (field && typeof focus.start === "number") {
+        field.setSelectionRange(focus.start, focus.end);
+      }
+    });
+  }
+
+  /**
+   * Loads the new page, at a moment that takes nothing from the human: not
+   * between two keystrokes, and not before helm has answered what was sent.
+   */
+  #reload(): void {
+    if (this.#reloading) return;
+    this.#reloading = true;
+    const since = Date.now();
+    const attempt = () => {
+      const typing = Date.now() - this.#lastInput < TYPING_PAUSE_MS;
+      const waiting = this.#connection.waiting &&
+        Date.now() - since < ANSWER_WAIT_MS;
+      if (typing || waiting) setTimeout(attempt, 200);
+      else location.reload();
+    };
+    attempt();
+  }
+
+  #updateBanner(): TemplateResult | typeof nothing {
+    const update = this.#update;
+    if (!update) return nothing;
+    const approve = (approved: boolean, now = false) => () =>
+      this.#connection.send({
+        type: "approve-update",
+        commit: update.commit,
+        approved,
+        now,
+      });
+    const waiting = update.waitingFor;
+    const label = update.problem !== null
+      ? "An update failed its checks, so helm stays on this version"
+      : !update.canRestart
+      ? "Update ready. Restart helm by hand to use it"
+      : !update.approved
+      ? "Update available"
+      : waiting.length === 1
+      ? `Updating when “${waiting[0]}” finishes`
+      : waiting.length > 1
+      ? `Updating when ${waiting.length} sessions finish`
+      : "Updating…";
+    const detail = update.problem ??
+      [...update.changes, ...waiting.map((title) => `Waiting for: ${title}`)]
+        .join("\n");
+    return html`
+      <div class="update" role="status" title="${detail}">
+        <span>${label}</span>
+        ${update.problem !== null || !update.canRestart
+          ? nothing
+          : !update.approved
+          ? html`<button class="primary" @click="${approve(true)}">
+            Update
+          </button>`
+          : waiting.length > 0
+          ? html`
+            <button class="plain" @click="${approve(false)}">Not yet</button>
+            <button
+              title="Cuts the sessions off and resumes them after the restart"
+              @click="${approve(true, true)}"
+            >Now</button>
+          `
+          : nothing}
+      </div>
+    `;
   }
 
   // Commands
@@ -326,6 +530,7 @@ export class HelmApp extends LitElement {
     if (receipt.sessionId && this.#sessions.has(receipt.sessionId)) {
       form.reset();
       this.#newProfile = null;
+      this.#drafts.clear("new:");
       this.#showNew = false;
       location.hash = `#/s/${receipt.sessionId}`;
     }
@@ -334,72 +539,24 @@ export class HelmApp extends LitElement {
   async #send(): Promise<void> {
     const box = this.querySelector<HTMLTextAreaElement>(".composer textarea");
     const text = box?.value ?? "";
-    if (!box || !text.trim() || !this.#currentId) return;
+    const sessionId = this.#currentId;
+    if (!box || !text.trim() || !sessionId) return;
+    const draft = `message:${sessionId}`;
     box.value = "";
     this.#autosize(box);
     this.#views()[0]?.scrollToEnd();
-    const receipt = await this.#command({
-      kind: "prompt",
-      sessionId: this.#currentId,
-      text,
-    });
-    // Nothing typed is lost to a failed send.
-    if (receipt.status !== "succeeded" && !box.value) {
+    // Its draft stays until helm has the message, unless more is typed.
+    const receipt = await this.#command({ kind: "prompt", sessionId, text });
+    const showing = box.isConnected && box.dataset.draft === draft;
+    if (receipt.status === "succeeded") {
+      if (this.#drafts.get(draft) === text && !(showing && box.value)) {
+        this.#drafts.clear(draft);
+      }
+    } else if (showing && !box.value) {
+      // Nothing typed is lost to a failed send.
       box.value = text;
       this.#autosize(box);
     }
-  }
-
-  /**
-   * helm reloads its pages whenever it deploys, which is no moment the person
-   * typing chose. What they had typed goes across.
-   */
-  #saveDrafts(): void {
-    const value = (selector: string) =>
-      this.querySelector<HTMLTextAreaElement | HTMLInputElement>(selector)
-        ?.value ?? "";
-    try {
-      sessionStorage.setItem(
-        DRAFTS_STORE,
-        JSON.stringify({
-          message: value(".composer textarea"),
-          showNew: this.#showNew,
-          cwd: value(".new-session [name=cwd]"),
-          prompt: value(".new-session [name=prompt]"),
-          showFeedback: this.#showFeedback,
-          feedback: this.#feedbackText,
-        }),
-      );
-    } catch {
-      // Storage is unavailable; the reload matters more.
-    }
-  }
-
-  #restoreDrafts(): void {
-    let drafts: Record<string, unknown>;
-    try {
-      const saved = sessionStorage.getItem(DRAFTS_STORE);
-      if (!saved) return;
-      sessionStorage.removeItem(DRAFTS_STORE);
-      drafts = JSON.parse(saved);
-    } catch {
-      return;
-    }
-    if (drafts.showNew === true && !this.#currentId) this.#showNew = true;
-    this.#showFeedback = drafts.showFeedback === true;
-    this.#feedbackText = String(drafts.feedback ?? "");
-    this.requestUpdate();
-    this.updateComplete.then(() => {
-      const fill = (selector: string, text: unknown) => {
-        const box = this.querySelector<HTMLTextAreaElement>(selector);
-        if (!box || typeof text !== "string" || !text) return;
-        box.value = text;
-        if (box.matches(".composer textarea")) this.#autosize(box);
-      };
-      fill(".composer textarea", drafts.message);
-      fill(".new-session [name=cwd]", drafts.cwd);
-      fill(".new-session [name=prompt]", drafts.prompt);
-    });
   }
 
   // Feedback
@@ -428,7 +585,7 @@ export class HelmApp extends LitElement {
   }
 
   async #sendFeedback(): Promise<void> {
-    const text = this.#feedbackText;
+    const text = String(this.#drafts.get("feedback") ?? "");
     if (!text.trim() || this.#busy.has("feedback")) return;
     const receipt = await this.#command({
       kind: "feedback",
@@ -437,7 +594,7 @@ export class HelmApp extends LitElement {
     }, "feedback");
     // On a failure the panel stays open with the text in it.
     if (receipt.status !== "succeeded") return;
-    this.#feedbackText = "";
+    this.#drafts.clear("feedback");
     this.#showFeedback = false;
     this.#sentTo = receipt.sessionId;
     clearTimeout(this.#sentTimer);
@@ -476,11 +633,7 @@ export class HelmApp extends LitElement {
             rows="4"
             placeholder="What should be different?"
             ?disabled="${busy}"
-            .value="${this.#feedbackText}"
-            @input="${(event: Event) => {
-              this.#feedbackText =
-                (event.currentTarget as HTMLTextAreaElement).value;
-            }}"
+            data-draft="feedback"
             @keydown="${(event: KeyboardEvent) => {
               if (
                 event.key === "Enter" && !event.shiftKey &&
@@ -520,7 +673,11 @@ export class HelmApp extends LitElement {
     }
   }
 
-  #answer(act: HeldAct, decision: "allow" | "deny", card: Element): void {
+  async #answer(
+    act: HeldAct,
+    decision: "allow" | "deny",
+    card: Element,
+  ): Promise<void> {
     const note = card.querySelector<HTMLInputElement>(".held-note")?.value;
     let answers: Record<string, string> | undefined;
     if (act.toolName === "AskUserQuestion" && decision === "allow") {
@@ -539,7 +696,7 @@ export class HelmApp extends LitElement {
         answers[group.dataset.question ?? ""] = answer.join(", ");
       }
     }
-    this.#command({
+    const receipt = await this.#command({
       kind: "answer-held-act",
       sessionId: act.sessionId,
       heldActId: act.id,
@@ -549,6 +706,7 @@ export class HelmApp extends LitElement {
       note: note?.trim() || undefined,
       answers,
     }, act.id);
+    if (receipt.status === "succeeded") this.#drafts.clear(`held:${act.id}:`);
   }
 
   // Rendering
@@ -618,6 +776,7 @@ export class HelmApp extends LitElement {
             }}"
           >New session</button>
         </header>
+        ${this.#updateBanner()}
         <div class="groups">
           ${orchestrators.length > 0
             ? html`<section class="pinned">${orchestrators.map(row)}</section>`
@@ -715,7 +874,7 @@ export class HelmApp extends LitElement {
     return keyed(
       `${profile} ${models.map((model) => model.id).join(" ")}`,
       html`
-        <select name="model">
+        <select name="model" data-draft="new:model:${profile}">
           ${models.length === 0
             ? html`<option value="">Claude Code's default</option>`
             : nothing}
@@ -752,13 +911,15 @@ export class HelmApp extends LitElement {
             Directory
             <input
               name="cwd"
+              data-draft="new:cwd"
               required
               autocomplete="off"
               autocapitalize="off"
               spellcheck="false"
               placeholder="~/Code/project"
               list="recent-directories"
-              .value="${description.recentDirectories[0] ?? ""}"
+              .value="${this.#drafts.get("new:cwd") ??
+                description.recentDirectories[0] ?? ""}"
             >
             <datalist id="recent-directories">
               ${description.recentDirectories.map((dir) =>
@@ -771,6 +932,7 @@ export class HelmApp extends LitElement {
               Profile
               <select
                 name="profile"
+                data-draft="new:profile"
                 @change="${(event: Event) => {
                   this.#newProfile =
                     (event.currentTarget as HTMLSelectElement).value;
@@ -793,7 +955,7 @@ export class HelmApp extends LitElement {
             </label>
             <label>
               Permissions
-              <select name="mode">
+              <select name="mode" data-draft="new:mode">
                 ${description.modes.map((mode) =>
                   html`
                     <option
@@ -810,6 +972,7 @@ export class HelmApp extends LitElement {
             <input
               type="checkbox"
               name="sandbox"
+              data-draft="new:sandbox"
               ?checked="${description.defaultSandbox}"
             >
             Sandbox commands (Claude Code's own sandbox)
@@ -818,6 +981,7 @@ export class HelmApp extends LitElement {
             First prompt
             <textarea
               name="prompt"
+              data-draft="new:prompt"
               required
               rows="5"
               @keydown="${(event: KeyboardEvent) => {
@@ -883,6 +1047,7 @@ export class HelmApp extends LitElement {
                       <input
                         type="${question.multiSelect ? "checkbox" : "radio"}"
                         name="q${act.id}-${index}"
+                        data-draft="held:${act.id}:${index}:${option.label}"
                         value="${option.label}"
                       >
                       <span>${option.label}
@@ -890,7 +1055,11 @@ export class HelmApp extends LitElement {
                     </label>
                   `
                 )}
-                <input class="other" placeholder="Something else…">
+                <input
+                  class="other"
+                  data-draft="held:${act.id}:${index}:other text"
+                  placeholder="Something else…"
+                >
               </fieldset>
             `
           )
@@ -907,6 +1076,7 @@ export class HelmApp extends LitElement {
         <div class="held-actions">
           <input
             class="held-note"
+            data-draft="held:${act.id}:note"
             placeholder="Note to the agent (optional)"
             autocomplete="off"
           >
@@ -1018,6 +1188,7 @@ export class HelmApp extends LitElement {
       if (!this.#renaming) return;
       const input = event.currentTarget as HTMLInputElement;
       this.#renaming = false;
+      this.#drafts.clear(`rename:${session.id}`);
       const title = input.value.trim();
       if (title && title !== session.title) {
         this.#command({ kind: "rename", sessionId: session.id, title });
@@ -1032,6 +1203,7 @@ export class HelmApp extends LitElement {
             ? html`
               <input
                 class="rename"
+                data-draft="rename:${session.id}"
                 aria-label="Session name"
                 maxlength="200"
                 .value="${session.title}"
@@ -1041,6 +1213,7 @@ export class HelmApp extends LitElement {
                     (event.currentTarget as HTMLElement).blur();
                   }
                   if (event.key === "Escape") {
+                    this.#drafts.clear(`rename:${session.id}`);
                     this.#renaming = false;
                     this.requestUpdate();
                   }
@@ -1104,6 +1277,7 @@ export class HelmApp extends LitElement {
             `}
           </div>
         </div>
+        ${this.#updateBanner()}
         ${session.statusDetail
           ? html`
             <div class="banner ${session.status === "error" ? "error" : ""}">
@@ -1119,6 +1293,7 @@ export class HelmApp extends LitElement {
         <div class="composer">
           <textarea
             rows="1"
+            data-draft="message:${session.id}"
             placeholder="${active
               ? "Message Claude while it works…"
               : "Message Claude…"}"
@@ -1170,6 +1345,21 @@ export class HelmApp extends LitElement {
   }
 
   protected override updated(): void {
+    for (
+      const field of this.querySelectorAll<HTMLElement>("[data-draft]")
+    ) {
+      if (!this.#drafts.fill(field as unknown as DraftField)) continue;
+      if (field.matches(".composer textarea")) {
+        this.#autosize(field as HTMLTextAreaElement);
+      }
+      // The choice is no longer offered: back to the one preset.
+      if (field instanceof HTMLSelectElement && field.selectedIndex < 0) {
+        const preset = [...field.options].findIndex((option) =>
+          option.defaultSelected
+        );
+        field.selectedIndex = Math.max(preset, 0);
+      }
+    }
     // Opening a session puts the cursor in its composer, except on a phone,
     // where focus would raise the keyboard over the transcript.
     if (this.#focusComposer) {

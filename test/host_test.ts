@@ -20,6 +20,7 @@ interface Rig {
 async function rig(
   store = new Store(":memory:"),
   helmDir?: string,
+  resumeInterrupted = false,
 ): Promise<Rig> {
   const driver = new FakeDriver();
   let next = 0;
@@ -33,6 +34,7 @@ async function rig(
       defaultSandbox: true,
       idleReleaseMinutes: 0,
       helmDir,
+      resumeInterrupted,
     },
     newId: () => `id-${++next}`,
     resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: "/repo/.git" }),
@@ -655,4 +657,131 @@ Deno.test("an ordinary session has no role and no standing instructions", async 
   assertEquals(call.input.instructions, undefined);
   assertEquals(host.listSessions()[0].role, null);
   await host.stop();
+});
+
+/** Runs `use` against a database file that outlives each helm in it. */
+async function acrossRestarts(
+  use: (open: (resume?: boolean) => Promise<Rig>) => Promise<void>,
+) {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-restart-" });
+  try {
+    await use((resume = true) =>
+      rig(new Store(`${dir}/helm.db`), undefined, resume)
+    );
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+}
+
+async function shutDown({ host, store }: Rig) {
+  await host.stop();
+  store.close();
+}
+
+/** Lets the resumes that `start` queued run. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+Deno.test("a restart continues the turns it cut off, and only those", async () => {
+  await acrossRestarts(async (open) => {
+    const first = await open();
+    const working = await first.start();
+    first.driver.emit(working, claudeEvents.init());
+    first.driver.emit(working, claudeEvents.assistant("On it"));
+    // newId is per helm, so the second session's id is free.
+    const done = await first.start("quick one");
+    first.driver.emit(done, claudeEvents.init());
+    first.driver.emit(done, claudeEvents.assistant("Done"));
+    first.driver.emit(done, claudeEvents.result());
+    await shutDown(first);
+
+    const second = await open();
+    await settle();
+    assertEquals(second.driver.calls.map((c) => c.id), [working]);
+    const call = second.driver.calls[0];
+    assert(call.method === "prompt");
+    assert(call.input.text.includes("carry on from where you were"));
+    assert(!call.input.text.includes("hello"));
+    assertEquals(second.store.session(working)!.status, "working");
+    assertEquals(second.store.session(working)!.statusDetail, null);
+    assertEquals(second.store.session(done)!.status, "idle");
+    await shutDown(second);
+  });
+});
+
+Deno.test("a session waiting on a held act is continued after a clean stop", async () => {
+  await acrossRestarts(async (open) => {
+    const first = await open();
+    const id = await first.start();
+    first.driver.emit(id, claudeEvents.init());
+    first.driver.emit(id, claudeEvents.assistant("Let me look"));
+    first.driver.ask(id, "Bash", { command: "ls" });
+    await shutDown(first);
+
+    const second = await open();
+    await settle();
+    assertEquals(second.driver.calls.map((c) => c.method), ["prompt"]);
+    assertEquals(second.host.pendingHeldActs(), []);
+    await shutDown(second);
+  });
+});
+
+Deno.test("a message the agent may not have received goes with the resume", async () => {
+  await acrossRestarts(async (open) => {
+    const first = await open();
+    const started = await first.start("never got going");
+    const prompted = await first.start("hello");
+    first.driver.emit(prompted, claudeEvents.init());
+    first.driver.emit(prompted, claudeEvents.assistant("Hi"));
+    await first.host.execute({
+      id: "p",
+      kind: "prompt",
+      issuedBy: "local",
+      sessionId: prompted,
+      text: "use tabs",
+    });
+    await shutDown(first);
+
+    const second = await open();
+    await settle();
+    const call = (id: string) =>
+      second.driver.calls.find((call) => call.id === id)!;
+    const fresh = call(started);
+    assert(fresh.method === "startSession");
+    assertEquals(fresh.input.text, "never got going");
+    const resumed = call(prompted);
+    assert(resumed.method === "prompt");
+    assert(resumed.input.text.endsWith("use tabs"));
+    await shutDown(second);
+  });
+});
+
+Deno.test("a session that gets nowhere is not resumed for ever", async () => {
+  await acrossRestarts(async (open) => {
+    const first = await open();
+    const id = await first.start();
+    first.driver.emit(id, claudeEvents.init());
+    await shutDown(first);
+    const counts: number[] = [];
+    for (let restart = 0; restart < 4; restart++) {
+      const next = await open();
+      await settle();
+      counts.push(next.driver.calls.length);
+      await shutDown(next);
+    }
+    assertEquals(counts, [1, 1, 0, 0]);
+  });
+});
+
+Deno.test("a trial start on a copy of the database resumes nothing", async () => {
+  await acrossRestarts(async (open) => {
+    const first = await open();
+    const id = await first.start();
+    first.driver.emit(id, claudeEvents.init());
+    await shutDown(first);
+    const trial = await open(false);
+    await settle();
+    assertEquals(trial.driver.calls, []);
+    assertEquals(trial.store.session(id)!.status, "idle");
+    await shutDown(trial);
+  });
 });

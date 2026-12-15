@@ -1,7 +1,8 @@
 import { assert, assertEquals } from "@std/assert";
-import { Deployer } from "../src/deploy.ts";
+import { commitSubjects, Deployer, watchHead } from "../src/deploy.ts";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
+import { headCommit } from "../src/version.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 
 const cwd = Deno.makeTempDirSync({ prefix: "helm-test-" });
@@ -10,7 +11,9 @@ globalThis.addEventListener("unload", () => Deno.removeSync(cwd));
 const OLD = "aaaaaaaaaaaa";
 const NEW = "bbbbbbbbbbbb";
 
-async function rig(options: { supervised?: boolean } = {}) {
+async function rig(
+  options: { supervised?: boolean; automatic?: boolean } = {},
+) {
   const store = new Store(":memory:");
   const driver = new FakeDriver();
   const host = new AgentHost({
@@ -37,6 +40,8 @@ async function rig(options: { supervised?: boolean } = {}) {
     host,
     running: OLD,
     supervised: options.supervised ?? true,
+    automatic: options.automatic ?? true,
+    changes: () => ["Bigger buttons"],
     head: () => state.head,
     preflight: () => {
       state.preflights++;
@@ -54,6 +59,7 @@ async function rig(options: { supervised?: boolean } = {}) {
   return {
     host,
     driver,
+    deployer,
     state,
     id,
     endTurn: async (session = id) => {
@@ -164,4 +170,109 @@ Deno.test("with nothing to start it again, helm does not exit", async () => {
   assertEquals([state.preflights, state.restarts], [1, 0]);
   assert(notes().at(-1)!.includes("by hand"));
   await stop();
+});
+
+Deno.test("an update waits to be agreed to, then restarts", async () => {
+  const { deployer, state, endTurn, stop } = await rig({ automatic: false });
+  let told = 0;
+  deployer.subscribe(() => told++);
+  state.head = NEW;
+  await endTurn();
+  assertEquals([state.preflights, state.restarts, told], [1, 0, 1]);
+  assertEquals(deployer.status(), {
+    commit: NEW,
+    changes: ["Bigger buttons"],
+    problem: null,
+    approved: false,
+    waitingFor: [],
+    canRestart: true,
+  });
+  // A page that was showing something else does not decide.
+  deployer.approve(OLD, true);
+  await settle();
+  assertEquals(state.restarts, 0);
+  deployer.approve(NEW, true);
+  await settle();
+  assertEquals([state.preflights, state.restarts], [1, 1]);
+  await stop();
+});
+
+Deno.test("an agreed update waits for work, and can be put off or hurried", async () => {
+  const { host, deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+  });
+  const other = (await host.execute({
+    id: "s1",
+    kind: "start",
+    issuedBy: "local",
+    cwd,
+    prompt: "other work",
+  })).sessionId!;
+  state.head = NEW;
+  await endTurn();
+  deployer.approve(NEW, true);
+  await settle();
+  assertEquals(state.restarts, 0);
+  assertEquals(deployer.status()!.waitingFor, ["other work"]);
+  deployer.approve(NEW, false);
+  await endTurn(other);
+  assertEquals(state.restarts, 0);
+  await host.execute({
+    id: "p1",
+    kind: "prompt",
+    issuedBy: "local",
+    sessionId: other,
+    text: "more",
+  });
+  deployer.approve(NEW, true, true);
+  await settle();
+  assertEquals(state.restarts, 1);
+  await stop();
+});
+
+Deno.test("a commit landed with no orchestrator is offered too", async () => {
+  const { host, id, deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+  });
+  await endTurn();
+  await host.execute({
+    id: "a1",
+    kind: "archive",
+    issuedBy: "local",
+    sessionId: id,
+    archived: true,
+  });
+  state.head = NEW;
+  deployer.consider();
+  await settle();
+  assertEquals(deployer.status()?.commit, NEW);
+  state.preflight = () => Promise.resolve("it broke");
+  state.head = "cccccccccccc";
+  deployer.consider();
+  await settle();
+  assertEquals(deployer.status()?.problem, "it broke");
+  state.head = OLD;
+  deployer.consider();
+  await settle();
+  assertEquals(deployer.status(), null);
+  await stop();
+});
+
+Deno.test("a commit in the checkout is noticed", async () => {
+  const repo = Deno.makeTempDirSync({ prefix: "helm-watch-" });
+  const git = (...args: string[]) =>
+    new Deno.Command("git", {
+      args: ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args],
+    }).outputSync();
+  git("init", "-q");
+  git("commit", "-q", "--allow-empty", "-m", "one");
+  const from = headCommit(repo)!;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const unwatch = watchHead(repo, resolve);
+  git("commit", "-q", "--allow-empty", "-m", "two");
+  git("commit", "-q", "--allow-empty", "-m", "three");
+  await promise;
+  unwatch();
+  assertEquals(commitSubjects(repo, from, headCommit(repo)!), ["three", "two"]);
+  Deno.removeSync(repo, { recursive: true });
 });

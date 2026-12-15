@@ -6,7 +6,13 @@ import { join } from "node:path";
 import { scheduleBackups } from "./src/backup/schedule.ts";
 import { loadConfig } from "./src/config.ts";
 import { ClaudeDriver } from "./src/host/claude-driver.ts";
-import { Deployer, isSupervised, preflightCheckout } from "./src/deploy.ts";
+import {
+  commitSubjects,
+  Deployer,
+  isSupervised,
+  preflightCheckout,
+  watchHead,
+} from "./src/deploy.ts";
 import { AgentHost } from "./src/host/host.ts";
 import { Store } from "./src/host/store.ts";
 import { headCommit, resolveVersion } from "./src/version.ts";
@@ -28,7 +34,13 @@ const host = new AgentHost({
     executable: config.claudeExecutable,
     allowBypassPermissions: config.allowBypassPermissions,
   }),
-  config: { ...config, helmDir: projectDir },
+  config: {
+    ...config,
+    helmDir: projectDir,
+    // Port 0 is a trial start, on a copy of a database whose sessions belong
+    // to the helm that is really running.
+    resumeInterrupted: config.port !== 0,
+  },
 });
 await host.start();
 
@@ -36,8 +48,30 @@ const [script, styles] = await Promise.all([
   bundleClient(join(projectDir, "src/client/main.ts")),
   Deno.readTextFile(join(projectDir, "src/client/styles.css")),
 ]);
+const deployer = new Deployer({
+  host,
+  running,
+  supervised: isSupervised(),
+  automatic: config.updateAutomatically,
+  head: () => headCommit(projectDir),
+  changes: (commit) =>
+    running ? commitSubjects(projectDir, running, commit) : [],
+  preflight: () =>
+    preflightCheckout({
+      projectDir,
+      copyDatabase: (path) => store.copyTo(path),
+    }),
+  // launchd starts helm again when it exits.
+  restart: () => void stop(),
+});
+// A trial start of a newer version has no business looking for one itself.
+const unwatch = config.port === 0
+  ? () => {}
+  : watchHead(projectDir, () => deployer.consider());
+
 const server = serve({
   host,
+  updates: deployer,
   port: config.port,
   allowedLogins: config.allowedLogins,
   localKey: loadLocalKey(config.dataDir),
@@ -55,24 +89,14 @@ if (config.backupRemote) {
   scheduleBackups(projectDir, config.backupIntervalMinutes);
 }
 
-const deployer = new Deployer({
-  host,
-  running,
-  supervised: isSupervised(),
-  head: () => headCommit(projectDir),
-  preflight: () =>
-    preflightCheckout({
-      projectDir,
-      copyDatabase: (path) => store.copyTo(path),
-    }),
-  // launchd starts helm again when it exits.
-  restart: () => void stop(),
-});
+// One may have landed while this was starting.
+if (config.port !== 0) deployer.consider();
 
 let stopping = false;
 async function stop() {
   if (stopping) return;
   stopping = true;
+  unwatch();
   deployer.stop();
   await server.stop();
   await host.stop();

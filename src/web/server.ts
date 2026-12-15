@@ -18,10 +18,20 @@ import {
   PAGE_SIZE,
   parseClientMessage,
   type ServerMessage,
+  type UpdateStatus,
 } from "./protocol.ts";
+
+/** Where the pages learn of an update, and agree to it. */
+export interface Updates {
+  status(): UpdateStatus | null;
+  approve(commit: string, approved: boolean, now?: boolean): void;
+  subscribe(listener: () => void): () => void;
+}
 
 export interface WebServerOptions {
   host: HostApi;
+  /** Absent where helm cannot update itself. */
+  updates?: Updates;
   port: number;
   allowedLogins: readonly string[];
   /**
@@ -69,7 +79,7 @@ function shell(version: string): string {
 }
 
 export function createHandler(options: WebServerOptions) {
-  const { host, version } = options;
+  const { host, updates, version } = options;
   const connections = new Set<Connection>();
 
   const send = (connection: Connection, message: ServerMessage) => {
@@ -91,6 +101,13 @@ export function createHandler(options: WebServerOptions) {
       } else {
         send(connection, notification);
       }
+    }
+  });
+
+  const unsubscribeUpdates = updates?.subscribe(() => {
+    const update = updates.status();
+    for (const connection of connections) {
+      send(connection, { type: "update", update });
     }
   });
 
@@ -152,6 +169,9 @@ export function createHandler(options: WebServerOptions) {
         });
         return;
       }
+      case "approve-update":
+        updates?.approve(message.commit, message.approved, message.now);
+        return;
       case "command": {
         const receipt = await host.execute(message.command);
         send(connection, { type: "receipt", receipt });
@@ -179,6 +199,7 @@ export function createHandler(options: WebServerOptions) {
         sessions: host.listSessions(),
         held: host.pendingHeldActs(),
         limits: host.limits(),
+        update: updates?.status() ?? null,
       });
     };
     socket.onmessage = (event) => {
@@ -277,6 +298,7 @@ export function createHandler(options: WebServerOptions) {
     /** Closes every socket and stops listening to the host. */
     close() {
       unsubscribe();
+      unsubscribeUpdates?.();
       for (const { socket } of connections) {
         try {
           socket.close(1001, "server stopping");

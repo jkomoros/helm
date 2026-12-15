@@ -157,22 +157,40 @@ and the next feedback starts a fresh one. `src/host/orchestrator.ts` holds its
 standing instructions.
 
 It works in a linked worktree and lands commits on the checkout helm serves.
-Deploying is helm's part (`src/deploy.ts`), because the orchestrator is a child
-of the process that has to restart. When the orchestrator ends a turn and the
-checkout's commit is not the one running, helm:
+Deploying is helm's part, because the orchestrator is a child of the process
+that has to restart.
 
-1. runs `deno task check` and `deno task test`, then starts the new code on a
+### Updating
+
+helm watches the commit of the checkout it serves (`src/deploy.ts`). When that
+moves, whoever moved it, helm:
+
+1. waits for the orchestrator to end its turn, if it is in one;
+2. runs `deno task check` and `deno task test`, then starts the new code on a
    spare port against a copy of the database;
-2. on a failure, keeps running the old code and sends the output to the
-   orchestrator;
-3. otherwise waits until no session is working or waiting on an answer, and
-   exits. launchd starts it again on the new code and open pages reload, keeping
-   what was typed in them.
+3. on a failure, keeps running the old code, says so in the page, and sends the
+   output to the orchestrator if there is one;
+4. otherwise shows **Update available** in every page. After **Update**, it
+   waits until no session is working or waiting on an answer, and exits; **Now**
+   does not wait. launchd starts it again on the new code.
 
-Each step leaves a line in the orchestrator's transcript. Without the launchd
-agent nothing would start helm again, so there it stops after the checks and
-says to restart by hand. A commit you land yourself is deployed the same way,
-when the orchestrator next ends a turn.
+`updateAutomatically` in the config takes away the question, not the checks or
+the wait. Without the launchd agent nothing would start helm again, so the page
+says to restart by hand.
+
+**Agents carry on.** A session that was mid-turn when helm stopped, for an
+update or a crash, is resumed at the next start: helm tells the agent that it
+was cut off, with any message it may not have received, and the agent continues.
+A command that was running is killed, and an open permission request is dropped;
+the agent decides whether to repeat them. After two resumes in a row with no
+word from the agent, helm leaves the session for a human. A start on port 0 is a
+trial and resumes nothing: never start a second helm on a copy of the live
+database with any other port.
+
+**Pages carry on.** Every field names itself with `data-draft`, and each
+keystroke is stored in the tab as it is typed (`src/client/drafts.ts`); a new
+field has to do the same. The open session, panels, cursor and reading position
+are kept too. A page waits for a pause in typing before it reloads.
 
 ### What makes a helm session behave like `claude` in a terminal
 
@@ -229,13 +247,15 @@ What v0 enforces in its own code, and what it leaves to the provider.
 **Not done yet**
 
 - **The orchestrator changes the code that enforces all of this.** It runs in
-  the default mode like any session, and what it lands goes live without a human
-  reading it. Its instructions say to ask before loosening who can reach helm or
-  what an agent may do, but that is an instruction, not enforcement. The checks
-  before a deploy prove that new code starts, not that it is right, and nothing
-  rolls back a change that starts and then misbehaves: use git, then restart.
-- A deploy waits for turns, not for work a session left running in the
-  background after its turn ended. That work ends with the restart.
+  the default mode like any session, and what it lands goes live on a press of
+  **Update**, which does not mean a human has read it. Its instructions say to
+  ask before loosening who can reach helm or what an agent may do, but that is
+  an instruction, not enforcement. The checks before a deploy prove that new
+  code starts, not that it is right, and nothing rolls back a change that starts
+  and then misbehaves: use git, then restart.
+- An update waits for turns, not for work a session left running in the
+  background after its turn ended. That work ends with the restart, and the
+  session is not resumed, because it was idle.
 - **An agent helm runs can reach helm.** This is the weakest part. helm's
   sessions run as the same macOS user as helm, unsandboxed by default, so a
   command an agent is allowed to run can read `data/local-key`, or, once

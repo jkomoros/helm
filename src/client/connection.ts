@@ -135,6 +135,11 @@ export class Connection {
     };
   }
 
+  /** Whether a command sent from this page is still unanswered. */
+  get waiting(): boolean {
+    return this.#pending.size > 0;
+  }
+
   send(message: ClientMessage): void {
     if (this.#socket?.readyState === WebSocket.OPEN) {
       this.#socket.send(JSON.stringify(message));

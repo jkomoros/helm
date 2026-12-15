@@ -1,21 +1,24 @@
 /**
- * How helm gets onto new code by itself. The orchestrator session lands
- * commits in the checkout helm serves and ends its turn; this notices that the
- * checkout has moved, proves the new code starts, and restarts helm onto it at
- * a moment when no session is mid-turn.
+ * How helm gets onto new code by itself. A commit lands in the checkout helm
+ * serves; this notices that the checkout has moved, proves the new code
+ * starts, offers it to the pages, and once a human agrees restarts helm onto
+ * it at a moment when no session is mid-turn.
  *
- * The orchestrator cannot do the restart: it is a child of the process that
- * has to go away.
+ * Whoever landed the commit cannot do the restart: a session is a child of the
+ * process that has to go away.
  */
 
 import { join } from "node:path";
 import { configPath } from "./config.ts";
 import type { Command, HostApi, SessionRecord } from "./host/types.ts";
+import type { UpdateStatus } from "./web/protocol.ts";
 
 /** The label `scripts/launchd.sh` installs helm under. */
 const LAUNCHD_LABEL = "dev.helm.server";
 const BOOT_TIMEOUT_MS = 60_000;
 const OUTPUT_KEPT = 4000;
+const HEAD_SETTLE_MS = 3000;
+const SUBJECTS_SHOWN = 20;
 
 /** Whether exiting means being started again, rather than staying down. */
 export function isSupervised(): boolean {
@@ -31,8 +34,12 @@ export interface DeployerOptions {
   /** The commit this process was started from; null outside a repository. */
   running: string | null;
   supervised: boolean;
+  /** Restart without asking. A human can still put one update off. */
+  automatic?: boolean;
   /** The commit the checkout is at now. */
   head: () => string | null;
+  /** Subjects of the commits an update adds, newest first. */
+  changes?: (commit: string) => string[];
   /** Tries the checkout's code. Resolves with what went wrong, or null. */
   preflight: () => Promise<string | null>;
   restart: () => void;
@@ -41,23 +48,30 @@ export interface DeployerOptions {
 export class Deployer {
   #options: DeployerOptions;
   #unsubscribe: () => void;
+  #listeners = new Set<() => void>();
   #busy = false;
   /** Something changed while the last look was still going on. */
   #again = false;
-  /** The commit that passed its preflight and waits for a quiet moment. */
-  #ready: string | null = null;
-  /** The last commit that needs nothing more: refused, or only announced. */
-  #settled: string | null = null;
+  /** The commit that passed its preflight, with what it changes. */
+  #ready: { commit: string; changes: string[] } | null = null;
+  /** The commit that failed its preflight, with how. */
+  #refused: { commit: string; problem: string } | null = null;
+  /** A human has agreed to the update, or none needs to. */
+  #approved: boolean;
+  /** Restart without waiting for sessions; they are resumed afterwards. */
+  #now = false;
+  #published = "null";
   #stopped = false;
 
   constructor(options: DeployerOptions) {
     this.#options = options;
+    this.#approved = options.automatic ?? false;
     this.#unsubscribe = options.host.subscribe((notification) => {
       if (notification.type !== "session") return;
-      // The orchestrator ending a turn is what asks for a deploy. Once one is
-      // ready, any session going quiet may be what it was waiting for.
+      // The orchestrator ending a turn may have landed something. Once an
+      // update is ready, any session going quiet may be what it waits for.
       if (notification.session.role === "orchestrator" || this.#ready) {
-        this.#consider();
+        this.consider();
       }
     });
   }
@@ -65,6 +79,50 @@ export class Deployer {
   stop(): void {
     this.#stopped = true;
     this.#unsubscribe();
+    this.#listeners.clear();
+  }
+
+  /** What the pages show. Null when there is nothing newer to run. */
+  status(): UpdateStatus | null {
+    const canRestart = this.#options.supervised;
+    if (this.#ready) {
+      return {
+        ...this.#ready,
+        problem: null,
+        approved: this.#approved,
+        waitingFor: this.#working().map((session) => session.title),
+        canRestart,
+      };
+    }
+    if (!this.#refused) return null;
+    return {
+      ...this.#refused,
+      changes: [],
+      approved: false,
+      waitingFor: [],
+      canRestart,
+    };
+  }
+
+  subscribe(listener: () => void): () => void {
+    this.#listeners.add(listener);
+    return () => this.#listeners.delete(listener);
+  }
+
+  /** A human's answer, for the update their page was showing. */
+  approve(commit: string, approved: boolean, now = false): void {
+    if (this.#ready?.commit !== commit || !this.#options.supervised) return;
+    this.#approved = approved;
+    this.#now = approved && now;
+    this.#publish();
+    this.consider();
+  }
+
+  #publish(): void {
+    const status = JSON.stringify(this.status());
+    if (status === this.#published) return;
+    this.#published = status;
+    for (const listener of this.#listeners) listener();
   }
 
   #orchestrator(): SessionRecord | undefined {
@@ -79,7 +137,13 @@ export class Deployer {
     );
   }
 
-  #consider(): void {
+  #note(text: string): void {
+    const orchestrator = this.#orchestrator();
+    if (orchestrator) this.#options.host.note(orchestrator.id, text);
+  }
+
+  /** Looks at whether the checkout has moved, and does what follows. */
+  consider(): void {
     if (this.#stopped) return;
     if (this.#busy) {
       this.#again = true;
@@ -91,77 +155,159 @@ export class Deployer {
       console.error("helm: considering a deploy failed", error)
     ).finally(() => {
       this.#busy = false;
-      if (this.#again) this.#consider();
+      this.#publish();
+      if (this.#again) this.consider();
     });
   }
 
   async #run(): Promise<void> {
-    const { host, running, supervised, head, preflight, restart } =
-      this.#options;
+    const { running, supervised, head, preflight, restart } = this.#options;
     while (!this.#stopped) {
-      const orchestrator = this.#orchestrator();
-      // Mid-turn, it may have more to land.
-      if (!orchestrator || orchestrator.status !== "idle") return;
       const commit = head();
       if (!commit || !running || commit === running) {
         this.#ready = null;
+        this.#refused = null;
         return;
       }
-      if (commit === this.#settled) return;
-      const name = commit.slice(0, 7);
-
-      if (commit !== this.#ready) {
-        this.#ready = null;
-        host.note(orchestrator.id, `Checking ${name} before deploying it`);
-        const problem = await preflight();
-        if (this.#stopped) return;
-        // It moved while being tried, so what was tried is not what would
-        // start.
-        if (head() !== commit) continue;
-        if (problem !== null) {
-          this.#settled = commit;
-          host.note(orchestrator.id, `${name} failed its checks; not deployed`);
-          await host.execute({
-            id: crypto.randomUUID(),
-            kind: "prompt",
-            issuedBy: "helm",
-            sessionId: orchestrator.id,
-            text: `helm did not deploy ${name}: it failed the checks before ` +
-              `a restart. The previous version is still running.\n\n` +
-              `\`\`\`\n${problem}\n\`\`\``,
-          });
-          return;
-        }
-        if (!supervised) {
-          this.#settled = commit;
-          host.note(
-            orchestrator.id,
-            `${name} passed its checks. Nothing would start helm again if it ` +
-              "exited, so restart it by hand to deploy.",
-          );
-          return;
-        }
-        this.#ready = commit;
-        const others = this.#working().filter((session) =>
-          session.id !== orchestrator.id
-        );
-        if (others.length > 0) {
-          host.note(
-            orchestrator.id,
-            `${name} is ready; restarting when these finish: ${
-              others.map((session) => session.title).join(", ")
-            }`,
-          );
-        }
+      if (commit === this.#refused?.commit) return;
+      if (commit !== this.#ready?.commit) {
+        // Mid-turn, the orchestrator may have more to land.
+        const status = this.#orchestrator()?.status;
+        if (status === "working" || status === "waiting") return;
+        if (!await this.#try(commit, preflight)) continue;
+        if (this.#refused) return;
       }
-
+      if (!supervised || !this.#approved) return;
       // Nothing is awaited between this look and the restart.
-      if (this.#working().length > 0) return;
-      host.note(orchestrator.id, `Restarting onto ${name}`);
+      if (!this.#now && this.#working().length > 0) return;
+      this.#note(`Restarting onto ${commit.slice(0, 7)}`);
+      this.#publish();
       this.stop();
       restart();
     }
   }
+
+  /** False when the checkout moved meanwhile, so that nothing was settled. */
+  async #try(
+    commit: string,
+    preflight: DeployerOptions["preflight"],
+  ): Promise<boolean> {
+    const { supervised, head, changes, automatic } = this.#options;
+    const name = commit.slice(0, 7);
+    this.#ready = null;
+    this.#refused = null;
+    this.#note(`Checking ${name} before deploying it`);
+    const problem = await preflight();
+    // What was tried is not what would start.
+    if (this.#stopped || head() !== commit) return false;
+    if (problem !== null) {
+      this.#refused = { commit, problem };
+      this.#approved = automatic ?? false;
+      this.#now = false;
+      await this.#reportFailure(name, problem);
+      return true;
+    }
+    this.#ready = { commit, changes: changes?.(commit) ?? [] };
+    if (automatic) this.#approved = true;
+    if (!supervised) {
+      this.#note(
+        `${name} passed its checks. Nothing would start helm again if it ` +
+          "exited, so restart it by hand to deploy.",
+      );
+    } else if (!this.#approved) {
+      this.#note(`${name} is ready; the page offers it as an update`);
+    } else {
+      const others = this.#working();
+      if (others.length > 0 && !this.#now) {
+        this.#note(
+          `${name} is ready; restarting when these finish: ${
+            others.map((session) => session.title).join(", ")
+          }`,
+        );
+      }
+    }
+    return true;
+  }
+
+  async #reportFailure(name: string, problem: string): Promise<void> {
+    const orchestrator = this.#orchestrator();
+    if (!orchestrator) return;
+    this.#note(`${name} failed its checks; not deployed`);
+    await this.#options.host.execute({
+      id: crypto.randomUUID(),
+      kind: "prompt",
+      issuedBy: "helm",
+      sessionId: orchestrator.id,
+      text: `helm did not deploy ${name}: it failed the checks before ` +
+        `a restart. The previous version is still running.\n\n` +
+        `\`\`\`\n${problem}\n\`\`\``,
+    });
+  }
+}
+
+/**
+ * Calls back soon after the checkout's commit changes, whoever changed it.
+ * Git appends to `logs/HEAD` each time. Returns how to stop.
+ */
+export function watchHead(projectDir: string, moved: () => void): () => void {
+  const { success, stdout } = new Deno.Command("git", {
+    args: [
+      "-C",
+      projectDir,
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-path",
+      "logs",
+    ],
+    stdout: "piped",
+    stderr: "null",
+  }).outputSync();
+  if (!success) return () => {};
+  let watcher: Deno.FsWatcher;
+  try {
+    watcher = Deno.watchFs(new TextDecoder().decode(stdout).trim(), {
+      recursive: false,
+    });
+  } catch (error) {
+    console.error("helm: cannot watch the checkout for updates", error);
+    return () => {};
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  (async () => {
+    for await (const _ of watcher) {
+      // Commits tend to land in bursts; the last is the one to try.
+      clearTimeout(timer);
+      timer = setTimeout(moved, HEAD_SETTLE_MS);
+    }
+  })().catch((error) =>
+    console.error("helm: watching the checkout stopped", error)
+  );
+  return () => {
+    clearTimeout(timer);
+    watcher.close();
+  };
+}
+
+/** Subjects of the commits from `from` to `to`, newest first. */
+export function commitSubjects(
+  projectDir: string,
+  from: string,
+  to: string,
+): string[] {
+  const { success, stdout } = new Deno.Command("git", {
+    args: [
+      "-C",
+      projectDir,
+      "log",
+      `--max-count=${SUBJECTS_SHOWN}`,
+      "--format=%s",
+      `${from}..${to}`,
+    ],
+    stdout: "piped",
+    stderr: "null",
+  }).outputSync();
+  if (!success) return [];
+  return new TextDecoder().decode(stdout).trim().split("\n").filter(Boolean);
 }
 
 function tail(output: string): string {

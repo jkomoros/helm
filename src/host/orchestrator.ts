@@ -43,9 +43,9 @@ before your first change; the rules there bind you.
 ## Deploying
 
 Landing a commit in ${helmDir} is the whole of your part. When you end your turn,
-helm sees that its checkout has moved, checks and test-boots the new code, waits
-until no session is mid-turn, and restarts itself onto it. Open pages reload. If
-the new code fails that, the old code keeps running and helm sends you the
+helm sees that its checkout has moved, checks and test-boots the new code, and
+offers it to the user as an update. Once they accept, it restarts itself when no
+session is mid-turn, and open pages reload. If the new code fails its checks, the old code keeps running and helm sends you the
 output to fix.
 
 Never restart, stop or kill the running helm, or touch its launchd job: you run

@@ -7,14 +7,26 @@
  */
 
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { exportDatabase } from "./export.ts";
 
 /** Where the database's text form lives in the data directory. */
 export const EXPORT_DIR = "db";
 
+/** Kept in Git LFS, so screenshots do not bloat the history. */
+export const LFS_DIR = "attachments";
+
 /** GitHub refuses a push holding a file over 100 MB, and every push after. */
 const MAX_FILE_BYTES = 95 * 1024 * 1024;
+
+/** GitHub's LFS refuses a file over 2 GB on its smallest plans. */
+const MAX_LFS_FILE_BYTES = 2 * 1024 * 1024 * 1024;
+
+/**
+ * Where git-lfs is usually installed, searched after PATH: a PATH made for
+ * launchd or a bare shell may leave Homebrew out.
+ */
+const EXTRA_PATH = ["/opt/homebrew/bin", "/usr/local/bin"];
 
 /** A git lock file this old was left by a git that was killed. */
 const STALE_LOCK_MS = 10 * 60 * 1000;
@@ -32,10 +44,19 @@ const IGNORES = `# Written by helm's backup; edits are overwritten.
 .DS_Store
 `;
 
+// Rewritten on every backup, like the ignores.
+const ATTRIBUTES = `# Written by helm's backup; edits are overwritten.
+# Attachments go to Git LFS. Restoring them needs git-lfs installed.
+/${LFS_DIR}/** filter=lfs diff=lfs merge=lfs -text
+`;
+
 export interface BackupOptions {
   dataDir: string;
   remote: string;
   maxFileBytes?: number;
+  maxLfsFileBytes?: number;
+  /** Whether git-lfs is there; found out when not given. */
+  lfs?: boolean;
 }
 
 export interface BackupResult {
@@ -44,6 +65,11 @@ export interface BackupResult {
   pushed: boolean;
   /** Files left out for being too large to push. */
   tooLarge: string[];
+  /**
+   * Attachments left out because git-lfs is not installed. The first backup
+   * after it is takes them.
+   */
+  needLfs: string[];
 }
 
 /** `Backup: claims-seed (3 files), db (2 files)`, as app-files writes it. */
@@ -60,9 +86,17 @@ export function commitMessage(paths: string[]): string {
 
 /** Returns null when another backup of the same directory is running. */
 export async function backUp(
-  { dataDir, remote, maxFileBytes = MAX_FILE_BYTES }: BackupOptions,
+  {
+    dataDir,
+    remote,
+    maxFileBytes = MAX_FILE_BYTES,
+    maxLfsFileBytes = MAX_LFS_FILE_BYTES,
+    lfs,
+  }: BackupOptions,
 ): Promise<BackupResult | null> {
   const gitDir = join(dataDir, ".git");
+  const path = [Deno.env.get("PATH"), ...EXTRA_PATH].filter(Boolean)
+    .join(delimiter);
 
   async function tryGit(...args: string[]) {
     // The repository is always named outright. The data directory usually
@@ -70,7 +104,7 @@ export async function backUp(
     const { success, stdout, stderr } = await new Deno.Command("git", {
       args: ["--git-dir", gitDir, "--work-tree", dataDir, ...args],
       cwd: dataDir,
-      env: { GIT_TERMINAL_PROMPT: "0" },
+      env: { GIT_TERMINAL_PROMPT: "0", PATH: path },
       stdin: "null",
       signal: AbortSignal.timeout(GIT_TIMEOUT_MS),
     }).output();
@@ -106,12 +140,40 @@ export async function backUp(
 
   exportDatabase(join(dataDir, "helm.db"), join(dataDir, EXPORT_DIR));
   Deno.writeTextFileSync(join(dataDir, ".gitignore"), IGNORES);
-  await git("add", "--all");
+  Deno.writeTextFileSync(join(dataDir, ".gitattributes"), ATTRIBUTES);
+
+  lfs ??= (await tryGit("lfs", "version")).success;
+  let needLfs: string[] = [];
+  if (lfs) {
+    // The filter that turns a file into a pointer, and the hook that pushes
+    // the file to LFS beside the commit that points at it.
+    await git("lfs", "install", "--local");
+    await git("add", "--all");
+  } else {
+    // Never as ordinary blobs: they would stay in the history for good.
+    await git("add", "--all", "--", ".", `:(exclude)${LFS_DIR}`);
+    needLfs = (await git(
+      "ls-files",
+      "--others",
+      "--exclude-standard",
+      "-z",
+      "--",
+      LFS_DIR,
+    )).split("\0").filter(Boolean);
+  }
 
   const tooLarge: string[] = [];
+  const lfsPrefix = `${LFS_DIR}/`;
   for (const path of await stagedPaths("--diff-filter=d")) {
     // The staged size, not the file's: the file may have changed since.
-    if (Number(await git("cat-file", "-s", `:${path}`)) > maxFileBytes) {
+    if (path.startsWith(lfsPrefix)) {
+      // Staged is a pointer that holds the real file's size.
+      const pointer = await git("cat-file", "-p", `:${path}`);
+      const size = Number(/^size (\d+)$/m.exec(pointer)?.[1] ?? 0);
+      if (size > maxLfsFileBytes) tooLarge.push(path);
+    } else if (
+      Number(await git("cat-file", "-s", `:${path}`)) > maxFileBytes
+    ) {
       tooLarge.push(path);
     }
   }
@@ -134,6 +196,11 @@ export async function backUp(
   const pushed = !unpushed.success || Number(unpushed.out) > 0;
   // Never forced: history on the remote that is not here stops the backup
   // with an error rather than being replaced.
-  if (pushed) await git("push", "--quiet", "origin", "HEAD:refs/heads/main");
-  return { committed, pushed, tooLarge };
+  if (pushed) {
+    // The LFS files first, and not only by the pre-push hook, which a
+    // global core.hooksPath would bypass.
+    if (lfs) await git("lfs", "push", "origin", "HEAD");
+    await git("push", "--quiet", "origin", "HEAD:refs/heads/main");
+  }
+  return { committed, pushed, tooLarge, needLfs };
 }

@@ -102,12 +102,24 @@ Everything in the data directory goes, except:
 - Logs, and any file over 95 MB, which GitHub would refuse. Each backup names
   the files it left out for size.
 
+Files attached to feedback (`attachments/`) go to Git LFS, so screenshots do not
+bloat the history; the backup writes the `.gitattributes` that says so and sets
+the repository up for LFS itself. That needs [git-lfs](https://git-lfs.com)
+(`brew install git-lfs`) where helm runs: on the PATH helm was started with, or
+in `/opt/homebrew/bin` or `/usr/local/bin`. Without it attachments are not
+backed up at all, never as ordinary git files, and each backup's log line says
+how many it left out. The first backup after git-lfs is installed takes them. An
+attachment over 2 GB, GitHub's LFS limit, is left out and named like any other
+file too large.
+
 The event log holds whatever sessions read and printed, secrets included, and
 git history keeps it. Anyone who can read the repository can read all of it.
 
 To restore, stop helm, clone the repository as the data directory, and run
 `deno task restore` **before** starting helm. It will not replace a `helm.db`
-that is already there.
+that is already there. Restoring attachments needs git-lfs: without it the clone
+holds small pointer files in their place, which `deno task restore` points out.
+Install it, then run `git lfs install && git lfs pull` in the data directory.
 
 ## Architecture in brief
 

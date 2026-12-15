@@ -21,6 +21,14 @@ try {
     for (const path of result.tooLarge) {
       console.error(`${stamp} helm backup: NOT backed up, too large: ${path}`);
     }
+    if (result.needLfs.length > 0) {
+      const n = result.needLfs.length;
+      console.error(
+        `${stamp} helm backup: NOT backed up, ${n} attachment file${
+          n === 1 ? "" : "s"
+        }: git-lfs is not installed. The first backup after it is takes them.`,
+      );
+    }
     if (result.committed || result.pushed) {
       console.log(
         `${stamp} helm backup: ${result.committed ?? "pushed earlier commits"}`,

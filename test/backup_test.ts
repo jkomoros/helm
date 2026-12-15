@@ -90,6 +90,7 @@ Deno.test("a backup pushes the data, without the key, database or logs", async (
   const result = await backUp(r);
   assert(result?.committed && result.pushed);
   assertEquals(r.files(), [
+    ".gitattributes",
     ".gitignore",
     "db/events/a/000000.jsonl",
     "db/events/b/000000.jsonl",
@@ -115,6 +116,7 @@ Deno.test("a backup with nothing new commits and pushes nothing", async () => {
     committed: null,
     pushed: false,
     tooLarge: [],
+    needLfs: [],
   });
   assertEquals(r.commits(), 1);
 });
@@ -162,6 +164,57 @@ Deno.test("a file too large to push is left out and named", async () => {
   assertEquals(result?.tooLarge, ["big.bin"]);
   assert(result?.pushed);
   assert(!r.files().includes("big.bin"));
+});
+
+function attach(dataDir: string, name: string, data: string) {
+  const dir = join(dataDir, "attachments", "u1");
+  Deno.mkdirSync(dir, { recursive: true });
+  Deno.writeTextFileSync(join(dir, name), data);
+}
+
+Deno.test("without git-lfs, attachments are left out and named", async () => {
+  using r = rig();
+  attach(r.dataDir, "1-image.png", "png");
+  const result = await backUp({ ...r, lfs: false });
+  assertEquals(result?.needLfs, ["attachments/u1/1-image.png"]);
+  assert(result?.committed && result.pushed);
+  assert(!r.files().some((f) => f.startsWith("attachments/")));
+  assert(r.files().includes(".gitattributes"));
+  // They are still named until a backup can take them.
+  assertEquals((await backUp({ ...r, lfs: false }))?.needLfs, [
+    "attachments/u1/1-image.png",
+  ]);
+});
+
+const hasLfs = new Deno.Command("git", { args: ["lfs", "version"] })
+  .outputSync().success;
+
+Deno.test({
+  name: hasLfs
+    ? "with git-lfs, attachments go to LFS"
+    : "with git-lfs, attachments go to LFS (skipped: git-lfs not installed)",
+  ignore: !hasLfs,
+  async fn() {
+    using r = rig();
+    attach(r.dataDir, "1-image.png", "png bytes");
+    attach(r.dataDir, "2-big.png", "x".repeat(20_000));
+    const result = await backUp({ ...r, maxLfsFileBytes: 10_000 });
+    assertEquals(result?.needLfs, []);
+    assertEquals(result?.tooLarge, ["attachments/u1/2-big.png"]);
+    assert(r.files().includes("attachments/u1/1-image.png"));
+    assert(!r.files().includes("attachments/u1/2-big.png"));
+    // The remote holds a pointer; the clone gets the file back.
+    const pointer = git(r.remote, "show", "main:attachments/u1/1-image.png");
+    assert(pointer.startsWith("version https://git-lfs"));
+    const clone = join(r.root, "clone");
+    git(r.root, "clone", "--quiet", r.remote, clone);
+    git(clone, "lfs", "install", "--local");
+    git(clone, "lfs", "pull");
+    assertEquals(
+      Deno.readTextFileSync(join(clone, "attachments/u1/1-image.png")),
+      "png bytes",
+    );
+  },
 });
 
 Deno.test("a second backup of the same directory stands aside", async () => {

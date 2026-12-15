@@ -1,0 +1,6 @@
+# Local state: the SQLite event log and the machine's own configuration.
+/data/
+/helm.config.json
+node_modules/
+.DS_Store
+*.log

@@ -31,6 +31,8 @@ async function rig() {
     version: "test-1",
     script: "/* script */",
     styles: "/* styles */",
+    favicon: "<svg></svg>",
+    touchIcon: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
   });
   const base = `127.0.0.1:${server.port}`;
   return {
@@ -118,6 +120,23 @@ Deno.test("pages are served to this machine and refused to strangers", async () 
     (await get("/", { "tailscale-user-login": "alice@example.com" })).status,
     200,
   );
+  const icon = await get("/favicon.svg");
+  assertEquals(icon.status, 200);
+  assertEquals(icon.headers.get("content-type"), "image/svg+xml");
+  assertEquals(
+    (await get("/apple-touch-icon.png")).headers.get("content-type"),
+    "image/png",
+  );
+  for (const path of ["/favicon.svg", "/apple-touch-icon.png"]) {
+    assertEquals(
+      (await get(path, { "x-forwarded-for": "1.2.3.4" })).status,
+      403,
+    );
+    assertEquals(
+      (await get(path, { "tailscale-user-login": "mallory@x.com" })).status,
+      403,
+    );
+  }
   const post = await fetch(`http://${base}/`, { method: "POST" });
   await post.body?.cancel();
   assertEquals(post.status, 405);

@@ -26,6 +26,7 @@ import {
 import { Connection, type NewCommand } from "./connection.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
 import { renderMarkdown } from "./markdown.ts";
+import { Tab } from "./tab.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import {
@@ -166,6 +167,7 @@ export class HelmApp extends LitElement {
   #restoring: SavedView | null = null;
   #reloading = false;
   #lastInput = 0;
+  #tab = new Tab();
 
   constructor() {
     super();
@@ -327,7 +329,6 @@ export class HelmApp extends LitElement {
         this.#fail(message.message);
         return;
     }
-    this.#title();
     this.requestUpdate();
   }
 
@@ -335,10 +336,21 @@ export class HelmApp extends LitElement {
     return [...this.querySelectorAll<TranscriptView>("helm-transcript")];
   }
 
-  #title(): void {
+  /** Says in the tab what the page is on, and how much waits on the human. */
+  #showTab(): void {
     let held = 0;
     for (const acts of this.#held.values()) held += acts.length;
-    document.title = held > 0 ? `(${held}) helm` : "helm";
+    const session = this.#currentId
+      ? this.#sessions.get(this.#currentId)
+      : undefined;
+    this.#tab.show(
+      session
+        ? { kind: "session", title: session.title }
+        : this.#showNew
+        ? { kind: "new" }
+        : { kind: "list" },
+      held,
+    );
   }
 
   /** Asks the server for the open session from where this page stands. */
@@ -1947,6 +1959,7 @@ export class HelmApp extends LitElement {
   }
 
   protected override updated(): void {
+    this.#showTab();
     for (
       const field of this.querySelectorAll<HTMLElement>("[data-draft]")
     ) {

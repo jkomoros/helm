@@ -56,9 +56,11 @@ const host = new AgentHost({
 });
 await host.start();
 
-const [script, styles] = await Promise.all([
+const [script, styles, favicon, touchIcon] = await Promise.all([
   bundleClient(join(projectDir, "src/client/main.ts")),
   Deno.readTextFile(join(projectDir, "src/client/styles.css")),
+  Deno.readTextFile(join(projectDir, "src/web/favicon.svg")),
+  Deno.readFile(join(projectDir, "src/web/apple-touch-icon.png")),
 ]);
 const deployer = new Deployer({
   host,
@@ -90,6 +92,8 @@ const server = serve({
   version,
   script,
   styles,
+  favicon,
+  touchIcon,
 });
 console.log("helm: open it on this machine with `deno task open`.");
 if (config.allowedLogins.length === 0) {

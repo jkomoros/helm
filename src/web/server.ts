@@ -43,6 +43,10 @@ export interface WebServerOptions {
   /** The bundled page script. */
   script: string;
   styles: string;
+  /** The tab's icon, an SVG. */
+  favicon?: string;
+  /** The icon a phone puts on its home screen, a PNG. */
+  touchIcon?: Uint8Array<ArrayBuffer>;
 }
 
 /** The header every response carries, so a page can notice a new server. */
@@ -70,6 +74,8 @@ function shell(version: string): string {
 <meta name="color-scheme" content="light dark">
 <meta name="helm-version" content="${version.replace(/[^\w.:+-]/g, "")}">
 <title>helm</title>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="stylesheet" href="/assets/app.css?v=${v}">
 <script type="module" src="/assets/app.js?v=${v}"></script>
 </head>
@@ -261,6 +267,16 @@ export function createHandler(options: WebServerOptions) {
         return new Response(options.styles, {
           headers: headers("text/css; charset=utf-8", hostHeader),
         });
+      case "/favicon.svg":
+        if (options.favicon === undefined) break;
+        return new Response(options.favicon, {
+          headers: headers("image/svg+xml", hostHeader),
+        });
+      case "/apple-touch-icon.png":
+        if (options.touchIcon === undefined) break;
+        return new Response(options.touchIcon, {
+          headers: headers("image/png", hostHeader),
+        });
       case "/version":
         return Response.json({ version }, {
           headers: headers("application/json", hostHeader),
@@ -288,9 +304,8 @@ export function createHandler(options: WebServerOptions) {
           });
         }
         return upgrade(request, auth.user);
-      default:
-        return new Response("Not found", { status: 404 });
     }
+    return new Response("Not found", { status: 404 });
   };
 
   return {

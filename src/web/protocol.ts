@@ -118,6 +118,7 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         prompt: text(raw.prompt, "prompt", MAX_TEXT),
         profile: optionalText(raw.profile, "profile"),
         mode: optionalText(raw.mode, "mode", 50),
+        model: optionalText(raw.model, "model", 200),
         sandbox: raw.sandbox,
         title: optionalText(raw.title, "title", 200),
         trustDirectory: raw.trustDirectory === true,

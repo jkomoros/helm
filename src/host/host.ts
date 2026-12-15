@@ -451,6 +451,21 @@ export class AgentHost implements HostApi {
     }
   }
 
+  async #requireModel(
+    profile: string,
+    id: string,
+  ): Promise<ModelDescription> {
+    if (!this.#models.has(profile)) await this.#refreshModels(profile);
+    const model = this.#models.get(profile)?.find((model) => model.id === id);
+    if (!model) {
+      throw new CommandError(
+        "model-not-offered",
+        `Model ${id} is not offered for ${profile}.`,
+      );
+    }
+    return model;
+  }
+
   #requireSucceeded(result: CommandExecutionResult): void {
     if (result.status === "succeeded") return;
     throw new CommandError(
@@ -521,6 +536,9 @@ export class AgentHost implements HostApi {
     }
     const mode = command.mode ?? this.describe().defaultMode;
     this.#requireMode(mode);
+    const model = command.model
+      ? (await this.#requireModel(profile, command.model)).id
+      : null;
     const repo = this.#resolveRepo(real);
     // Claude Code asks before it first works in a directory, because the
     // directory's own settings, hooks and MCP servers run without asking.
@@ -539,6 +557,7 @@ export class AgentHost implements HostApi {
       repoRoot: repo.repoRoot,
       profile,
       mode,
+      model,
       sandbox: command.sandbox ?? this.#config.defaultSandbox,
       // A worktree's commits land in the primary checkout's `.git`, outside
       // the session's directory, so the sandbox has to be told to allow it.
@@ -649,14 +668,7 @@ export class AgentHost implements HostApi {
     issuedBy: string,
   ): Promise<Record<string, unknown>> {
     const { profile } = this.#requireSession(sessionId);
-    if (!this.#models.has(profile)) await this.#refreshModels(profile);
-    const model = this.#models.get(profile)?.find((model) => model.id === id);
-    if (!model) {
-      throw new CommandError(
-        "model-not-offered",
-        `Model ${id} is not offered for ${profile}.`,
-      );
-    }
+    const model = await this.#requireModel(profile, id);
     this.#requireSucceeded(await this.#driver.setModel(sessionId, id));
     this.#updateSession(sessionId, { model: id }, false);
     this.#append(

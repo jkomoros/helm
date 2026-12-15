@@ -112,6 +112,8 @@ export interface NewSession {
   repoRoot: string;
   profile: string;
   mode: string;
+  /** Left out, the provider chooses and reports it once it starts. */
+  model?: string | null;
   sandbox: boolean;
   sandboxWritePaths: string[];
 }
@@ -280,8 +282,8 @@ export class Store {
     const now = this.#timestamp();
     this.#run(
       `INSERT INTO sessions (id, provider, title, cwd, repo_root, profile, mode,
-         sandbox, status, created_at, updated_at, sandbox_write_paths)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
+         model, sandbox, status, created_at, updated_at, sandbox_write_paths)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
       session.id,
       session.provider,
       session.title,
@@ -289,6 +291,7 @@ export class Store {
       session.repoRoot,
       session.profile,
       session.mode,
+      session.model ?? null,
       session.sandbox ? 1 : 0,
       now,
       now,

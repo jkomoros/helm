@@ -574,3 +574,35 @@ Deno.test("a session switches model, and is resumed on the one it last had", asy
   assertEquals(changed.models.map((model) => model.id), ["large"]);
   assertEquals(host.describe().models["~/.claude"].length, 1);
 });
+
+Deno.test("a session starts on the model chosen for it, if offered", async () => {
+  const { host, driver } = await rig();
+  const start = (id: string, model?: string, profile?: string) =>
+    host.execute({
+      id,
+      kind: "start",
+      trustDirectory: true,
+      issuedBy: "local",
+      cwd,
+      prompt: "hi",
+      model,
+      profile,
+    });
+  const chosen = await start("s1", "small");
+  assertEquals(chosen.status, "succeeded");
+  assertEquals(host.listSessions()[0].model, "small");
+  const call = driver.calls.at(-1)!;
+  assert(call.method === "startSession");
+  assertEquals(call.input.model, "small");
+
+  // Left out, the provider chooses, and says which once it starts.
+  await start("s2");
+  const unnamed = driver.calls.at(-1)!;
+  assert(unnamed.method === "startSession");
+  assertEquals("model" in unnamed.input, false);
+
+  const refused = await start("s3", "other-vendor", "~/.claude-second");
+  assertEquals(refused.error?.code, "model-not-offered");
+  assertEquals(host.listSessions().length, 2);
+  await host.stop();
+});

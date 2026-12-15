@@ -119,8 +119,9 @@ Two halves with a narrow boundary between them, in one process for now.
 - `claude-driver.ts`: the Claude Agent SDK driver. One long-lived `query()` in
   streaming-input mode per active session, so a message can be sent mid-turn.
   Sessions resume by id after a restart or an idle release. The models a session
-  can switch to are the ones Claude Code lists for its profile; helm keeps no
-  list of its own.
+  can start on or switch to are the ones Claude Code lists for its profile; helm
+  keeps no list of its own. A new session is started on a named model, preset to
+  the one Claude Code calls its default, so the form shows what will run.
 - `host.ts`: turns commands into driver calls and receipts, provider events into
   log entries and session status, and permission requests into held acts.
 

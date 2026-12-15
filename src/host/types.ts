@@ -104,6 +104,8 @@ export interface StartCommand extends CommandBase {
   prompt: string;
   profile?: string;
   mode?: string;
+  /** The `id` of a model offered for the profile. Left out, the provider chooses. */
+  model?: string;
   sandbox?: boolean;
   title?: string;
   /**
@@ -217,6 +219,8 @@ export interface ModelDescription {
   description: string;
   /** The provider lists it apart from its main choices. */
   secondary: boolean;
+  /** The one the provider names as its default, which a new session gets. */
+  default: boolean;
 }
 
 export interface HostDescription {

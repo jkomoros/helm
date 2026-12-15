@@ -4,6 +4,7 @@
  */
 
 import { html, LitElement, nothing, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type {
   HeldAct,
@@ -74,6 +75,8 @@ export class HelmApp extends LitElement {
   #loadingOlder = false;
   #subagent: { id: string; title: string } | null = null;
   #showNew = false;
+  /** The profile chosen in the new-session form, whose models it offers. */
+  #newProfile: string | null = null;
   #showArchived = false;
   #renaming = false;
   #busy = new Set<string>();
@@ -286,6 +289,7 @@ export class HelmApp extends LitElement {
       prompt: String(data.get("prompt") ?? ""),
       profile: String(data.get("profile") ?? "") || undefined,
       mode: String(data.get("mode") ?? "") || undefined,
+      model: String(data.get("model") ?? "") || undefined,
       sandbox: data.get("sandbox") === "on",
     };
     let receipt = await this.#command(command, "start", "untrusted-directory");
@@ -307,6 +311,7 @@ export class HelmApp extends LitElement {
     // A session that failed to start still exists, with the error in it.
     if (receipt.sessionId && this.#sessions.has(receipt.sessionId)) {
       form.reset();
+      this.#newProfile = null;
       this.#showNew = false;
       location.hash = `#/s/${receipt.sessionId}`;
     }
@@ -513,9 +518,46 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /**
+   * The model a new session starts on, named outright so what is shown is
+   * what runs. Until the profile's models are known, the provider chooses.
+   */
+  #newModelSelect(profile: string): TemplateResult {
+    const models = this.#description?.models[profile] ?? [];
+    const chosen = models.find((model) => model.default) ??
+      models.find((model) => !model.secondary);
+    const option = (model: ModelDescription) =>
+      html`
+        <option
+          value="${model.id}"
+          ?selected="${model === chosen}"
+          title="${model.description}"
+        >${model.label}${model.default ? " (default)" : ""}</option>
+      `;
+    const secondary = models.filter((model) => model.secondary);
+    // Keyed, so another profile's list starts from its own default.
+    return keyed(
+      `${profile} ${models.map((model) => model.id).join(" ")}`,
+      html`
+        <select name="model">
+          ${models.length === 0
+            ? html`<option value="">Claude Code's default</option>`
+            : nothing}
+          ${models.filter((model) => !model.secondary).map(option)}
+          ${secondary.length > 0
+            ? html`<optgroup label="More models">${
+              secondary.map(option)
+            }</optgroup>`
+            : nothing}
+        </select>
+      `,
+    ) as TemplateResult;
+  }
+
   #newSession(): TemplateResult {
     const description = this.#description;
     if (!description) return html`<main class="pane"></main>`;
+    const profile = this.#newProfile ?? description.defaultProfile;
     return html`
       <main class="pane">
         <form class="new-session" @submit="${this.#start}">
@@ -551,16 +593,27 @@ export class HelmApp extends LitElement {
           <div class="row">
             <label>
               Profile
-              <select name="profile">
-                ${description.profiles.map((profile) =>
+              <select
+                name="profile"
+                @change="${(event: Event) => {
+                  this.#newProfile =
+                    (event.currentTarget as HTMLSelectElement).value;
+                  this.requestUpdate();
+                }}"
+              >
+                ${description.profiles.map((each) =>
                   html`
                     <option
-                      value="${profile}"
-                      ?selected="${profile === description.defaultProfile}"
-                    >${profile}</option>
+                      value="${each}"
+                      ?selected="${each === profile}"
+                    >${each}</option>
                   `
                 )}
               </select>
+            </label>
+            <label>
+              Model
+              ${this.#newModelSelect(profile)}
             </label>
             <label>
               Permissions

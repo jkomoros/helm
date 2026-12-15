@@ -47,6 +47,7 @@ export class FakeDriver implements AgentDriver {
       label: "Large 1",
       description: "",
       secondary: false,
+      default: true,
     },
     {
       id: "small",
@@ -54,6 +55,7 @@ export class FakeDriver implements AgentDriver {
       label: "Small 1",
       description: "",
       secondary: false,
+      default: false,
     },
   ];
   /** When set, the next start or prompt fails with this message. */

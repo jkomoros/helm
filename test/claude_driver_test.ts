@@ -60,7 +60,12 @@ function fakeSdk() {
       },
       supportedModels: () =>
         Promise.resolve([
-          { value: "default", displayName: "Default", description: "" },
+          {
+            value: "default",
+            resolvedModel: "claude-small-1",
+            displayName: "Default",
+            description: "",
+          },
           {
             value: "small",
             resolvedModel: "claude-small-1",
@@ -337,6 +342,7 @@ Deno.test("models are listed without a prompt, reusing the profile's live sessio
       label: "Small 1",
       description: "Quick",
       secondary: false,
+      default: true,
     },
     {
       id: "old",
@@ -344,6 +350,7 @@ Deno.test("models are listed without a prompt, reusing the profile's live sessio
       label: "Old",
       description: "",
       secondary: true,
+      default: false,
     },
   ]);
   const probe = sdk.opened[0];

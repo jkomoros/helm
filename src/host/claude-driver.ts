@@ -291,18 +291,26 @@ export class ClaudeDriver implements AgentDriver {
     const models = live
       ? await live.query.supportedModels()
       : await this.#probeModels(configDir);
-    return models
-      // `default` is left out because it names no one model: on a live
-      // session it is the plan's default, on a resume the one in the user's
-      // settings (Claude Code 2.1.348).
-      .filter((model) => model.value !== "default")
-      .map((model) => ({
-        id: model.value,
-        resolved: model.resolvedModel ?? null,
-        label: model.displayName,
-        description: model.description,
-        secondary: model.overflow === true,
-      }));
+    // `default` is left out because it names no one model: on a live
+    // session it is the plan's default, on a resume the one in the user's
+    // settings (Claude Code 2.1.348). The model it stands for now is marked
+    // instead, so a new session can be started on it by name.
+    const fallback = models.find((model) => model.value === "default")
+      ?.resolvedModel;
+    const listed = models.filter((model) => model.value !== "default");
+    const marked = fallback === undefined ? undefined : (
+      listed.find((model) =>
+        model.resolvedModel === fallback && model.overflow !== true
+      ) ?? listed.find((model) => model.resolvedModel === fallback)
+    );
+    return listed.map((model) => ({
+      id: model.value,
+      resolved: model.resolvedModel ?? null,
+      label: model.displayName,
+      description: model.description,
+      secondary: model.overflow === true,
+      default: model === marked,
+    }));
   }
 
   /**

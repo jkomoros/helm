@@ -1,0 +1,423 @@
+import { assert, assertEquals, assertThrows } from "@std/assert";
+import {
+  type MenuItem,
+  placeMenu,
+  placeSubmenu,
+  placeUnder,
+  type SessionActions,
+  sessionMenu,
+  type SessionMenuContext,
+  subagentMenu,
+} from "../src/client/menu.ts";
+import { railTree, runningIn, subagentTree } from "../src/client/subagents.ts";
+import type {
+  ProviderDescription,
+  SessionRecord,
+  SubagentSummary,
+} from "../src/host/types.ts";
+import { parseClientMessage } from "../src/web/protocol.ts";
+
+const claude: ProviderDescription = {
+  id: "claude",
+  label: "Claude",
+  version: null,
+  profiles: ["~/.claude", "~/.claude-work"],
+  defaultProfile: "~/.claude",
+  modes: [
+    { id: "auto", label: "Auto", description: "" },
+    { id: "plan", label: "Plan", description: "" },
+  ],
+  defaultMode: "auto",
+  sandbox: true,
+  carriesTranscript: true,
+};
+
+const codex: ProviderDescription = {
+  ...claude,
+  id: "codex",
+  label: "Codex",
+  profiles: ["~/.codex"],
+  modes: [{ id: "auto", label: "Auto", description: "" }],
+};
+
+function session(changes: Partial<SessionRecord> = {}): SessionRecord {
+  return {
+    id: "s1",
+    provider: "claude",
+    title: "Fix it",
+    cwd: "/code/app",
+    repoRoot: "/code/app",
+    profile: "~/.claude",
+    mode: "auto",
+    model: "large",
+    sandbox: false,
+    status: "idle",
+    statusDetail: null,
+    createdAt: "",
+    updatedAt: "",
+    archived: false,
+    lastSeq: 0,
+    heldCount: 0,
+    role: null,
+    running: [],
+    subagents: [],
+    context: null,
+    ...changes,
+  };
+}
+
+/** What each action was called with, in order. */
+function recorder() {
+  const calls: unknown[][] = [];
+  const actions = new Proxy({}, {
+    get: (_, name) => (...args: unknown[]) => calls.push([name, ...args]),
+  }) as SessionActions;
+  return { calls, actions };
+}
+
+function context(
+  actions: SessionActions,
+  changes: Partial<SessionMenuContext> = {},
+): SessionMenuContext {
+  return {
+    current: false,
+    providers: [claude, codex],
+    models: [
+      {
+        id: "large",
+        resolved: "fake-large",
+        label: "Large",
+        description: "",
+        secondary: false,
+        default: true,
+      },
+      {
+        id: "old",
+        resolved: "fake-old",
+        label: "Old",
+        description: "",
+        secondary: true,
+        default: false,
+      },
+    ],
+    profileLabel: (profile) => `P ${profile}`,
+    rail: [],
+    hiddenSubagents: 0,
+    showingCleared: false,
+    moving: false,
+    actions,
+    ...changes,
+  };
+}
+
+/** The menu as text: one line per entry, submenus indented. */
+function outline(items: MenuItem[], depth = 0): string[] {
+  const pad = "  ".repeat(depth);
+  return items.flatMap((item) => {
+    switch (item.kind) {
+      case "separator":
+        return [`${pad}--`];
+      case "heading":
+        return [`${pad}# ${item.label}`];
+      case "submenu":
+        return [`${pad}${item.label} >`, ...outline(item.items, depth + 1)];
+      case "action":
+        return [
+          `${pad}${item.checked ? "* " : ""}${item.label}${
+            item.disabled ? " (off)" : ""
+          }`,
+        ];
+    }
+  });
+}
+
+function find(items: MenuItem[], label: string): MenuItem | undefined {
+  for (const item of items) {
+    if ("label" in item && item.label === label) return item;
+    if (item.kind === "submenu") {
+      const inner = find(item.items, label);
+      if (inner) return inner;
+    }
+  }
+}
+
+function choose(items: MenuItem[], label: string): void {
+  const item = find(items, label);
+  assert(item?.kind === "action", `no action ${label}`);
+  item.run();
+}
+
+const agent = (
+  id: string,
+  parentId: string | null,
+  state: SubagentSummary["state"] = "done",
+  cleared = false,
+): SubagentSummary => ({
+  id,
+  parentId,
+  description: `do ${id}`,
+  state,
+  seq: 1,
+  ...(cleared ? { cleared } : {}),
+});
+
+Deno.test("an idle session's menu offers what helm can do with it", () => {
+  const { actions } = recorder();
+  assertEquals(outline(sessionMenu(session(), context(actions))), [
+    "Open",
+    "Open in new tab",
+    "--",
+    "Rename",
+    "Permission mode >",
+    "  * Auto",
+    "  Plan",
+    "Model >",
+    "  * Large",
+    "  # More models",
+    "  Old",
+    "Move to >",
+    "  # Claude",
+    "  P ~/.claude-work",
+    "  # Codex",
+    "  P ~/.codex",
+    "--",
+    "Copy session ID",
+    "Copy working directory",
+    "--",
+    "Feedback about this session…",
+    "Archive",
+  ]);
+});
+
+Deno.test("a session's menu follows its state", () => {
+  const { actions } = recorder();
+  const working = outline(
+    sessionMenu(
+      session({ status: "working", archived: true, mode: "odd" }),
+      context(actions, { current: true, models: [], moving: true }),
+    ),
+  );
+  // The open session is not offered again; a working one can be stopped.
+  assert(!working.includes("Open"));
+  assert(working.includes("Stop"));
+  assert(working.includes("Unarchive"));
+  // A mode helm does not list still shows as the one in use.
+  assert(working.includes("  * odd (off)"));
+  // No models known yet: no model menu.
+  assert(!working.includes("Model >"));
+  assert(working.includes("  P ~/.claude-work (off)"));
+  assert(
+    outline(sessionMenu(session({ status: "waiting" }), context(actions)))
+      .includes("Stop"),
+  );
+});
+
+Deno.test("the orchestrator's menu leaves out what does not apply", () => {
+  const { actions } = recorder();
+  const items = outline(
+    sessionMenu(session({ role: "orchestrator" }), context(actions)),
+  );
+  assert(!items.includes("Feedback about this session…"));
+  // It always runs on Claude, so only Claude's profiles are offered.
+  assert(!items.some((line) => line.includes("Codex")));
+  assert(items.includes("  P ~/.claude-work"));
+  // A single provider needs no heading.
+  assert(!items.includes("  # Claude"));
+});
+
+Deno.test("a session's menu items call what they name", () => {
+  const { calls, actions } = recorder();
+  const items = sessionMenu(session(), context(actions));
+  choose(items, "Plan");
+  choose(items, "Old");
+  choose(items, "P ~/.codex");
+  choose(items, "Copy session ID");
+  choose(items, "Copy working directory");
+  choose(items, "Archive");
+  assertEquals(calls, [
+    ["setMode", "plan"],
+    ["setModel", "old"],
+    ["move", "codex", "~/.codex"],
+    ["copy", "s1", "the session ID"],
+    ["copy", "/code/app", "the working directory"],
+    ["archive", true],
+  ]);
+});
+
+Deno.test("a session's menu clears finished sub-agents and shows cleared ones", () => {
+  const { calls, actions } = recorder();
+  const tree = subagentTree([
+    agent("a", null),
+    agent("b", "a", "running"),
+    agent("c", null, "failed"),
+    agent("d", null, "done", true),
+  ]);
+  const { nodes, hidden } = railTree(tree);
+  assertEquals(hidden, 1);
+  const items = sessionMenu(
+    session(),
+    context(actions, { rail: nodes, hiddenSubagents: hidden }),
+  );
+  choose(items, "Clear finished sub-agents");
+  choose(items, "Show cleared sub-agents (1)");
+  assertEquals(calls, [["clearSubagents", ["a", "c"]], ["showCleared", true]]);
+
+  const none = outline(sessionMenu(session(), context(actions)));
+  assert(!none.some((line) => line.includes("sub-agents")));
+  const showing = outline(
+    sessionMenu(session(), context(actions, { showingCleared: true })),
+  );
+  assert(showing.includes("Hide cleared sub-agents"));
+});
+
+Deno.test("the sidebar leaves cleared sub-agents out, at any depth", () => {
+  const tree = subagentTree([
+    agent("a", null, "done", true),
+    // Cleared with its parent.
+    agent("a1", "a"),
+    agent("b", null, "done", true),
+    // Still running under a cleared parent: it shows, and so does the parent
+    // it hangs from, marked cleared.
+    agent("b1", "b", "running"),
+    agent("b2", "b"),
+    agent("c", null, "running"),
+    agent("c1", "c", "done", true),
+    agent("c2", "c"),
+  ]);
+  const shape = (nodes: ReturnType<typeof railTree>["nodes"]): unknown =>
+    nodes.map((node) => [
+      `${node.agent.id}${node.cleared ? "~" : ""}`,
+      shape(node.children),
+    ]);
+  const shown = railTree(tree);
+  assertEquals(shape(shown.nodes), [
+    ["b~", [["b1", []]]],
+    ["c", [["c2", []]]],
+  ]);
+  assertEquals(shown.hidden, 4);
+  assertEquals(runningIn(shown.nodes), 2);
+  const all = railTree(tree, true);
+  assertEquals(shape(all.nodes), [
+    ["a~", [["a1~", []]]],
+    ["b~", [["b1", []], ["b2~", []]]],
+    ["c", [["c1~", []], ["c2", []]]],
+  ]);
+  assertEquals(all.hidden, 0);
+});
+
+Deno.test("a sub-agent's menu opens, copies, clears and puts back", () => {
+  const calls: unknown[][] = [];
+  const actions = {
+    open: () => calls.push(["open"]),
+    copy: (text: string, what: string) => calls.push(["copy", text, what]),
+    clear: (ids: string[], cleared: boolean) =>
+      calls.push(["clear", ids, cleared]),
+  };
+  const tree = railTree(
+    subagentTree([
+      agent("a", null, "done", true),
+      agent("b", "a", "done"),
+      agent("c", "b", "running"),
+      agent("d", null),
+    ]),
+    true,
+  ).nodes;
+  const [a, d] = tree;
+  const b = a.children[0];
+  const c = b.children[0];
+  assertEquals(outline(subagentMenu(d, [], actions)), [
+    "Open transcript",
+    "--",
+    "Clear from sidebar",
+    "--",
+    "Copy description",
+    "Copy ID",
+  ]);
+  // A running one cannot be cleared.
+  assert(
+    !outline(subagentMenu(c, [a, b], actions)).includes("Clear from sidebar"),
+  );
+  choose(subagentMenu(d, [], actions), "Clear from sidebar");
+  // Cleared with its parent, it comes back with it.
+  choose(subagentMenu(b, [a], actions), "Show in sidebar");
+  choose(subagentMenu(d, [], actions), "Copy description");
+  choose(subagentMenu(d, [], actions), "Open transcript");
+  assertEquals(calls, [
+    ["clear", ["d"], true],
+    ["clear", ["a"], false],
+    ["copy", "do d", "the description"],
+    ["open"],
+  ]);
+});
+
+Deno.test("a menu is kept on screen", () => {
+  const window = { width: 800, height: 600 };
+  const size = { width: 200, height: 300 };
+  // Room below and right: it opens there.
+  assertEquals(placeMenu({ x: 100, y: 100 }, size, window), { x: 100, y: 100 });
+  // Near the bottom-right corner it opens up and to the left.
+  assertEquals(placeMenu({ x: 790, y: 590 }, size, window), { x: 590, y: 290 });
+  // Taller than the room either way: against the edge, as far as it fits.
+  assertEquals(
+    placeMenu({ x: 10, y: 300 }, { width: 200, height: 590 }, window),
+    { x: 10, y: 6 },
+  );
+  assertEquals(
+    placeMenu({ x: 10, y: 300 }, { width: 200, height: 900 }, window),
+    { x: 10, y: 4 },
+  );
+  // A submenu goes right of its item, else left, and level with it.
+  const item = { left: 100, right: 300, top: 50, bottom: 80 };
+  assertEquals(placeSubmenu(item, size, window), { x: 298, y: 46 });
+  assertEquals(
+    placeSubmenu({ ...item, left: 500, right: 700 }, size, window),
+    { x: 302, y: 46 },
+  );
+  // Under a button, right edges level; above it near the bottom.
+  const button = { left: 760, right: 790, top: 100, bottom: 130 };
+  assertEquals(placeUnder(button, size, window), { x: 590, y: 132 });
+  assertEquals(
+    placeUnder({ ...button, top: 560, bottom: 590 }, size, window),
+    { x: 590, y: 258 },
+  );
+});
+
+Deno.test("clear-subagents is checked like any command", () => {
+  const message = (command: Record<string, unknown>) =>
+    JSON.stringify({ type: "command", command });
+  const parsed = parseClientMessage(
+    message({
+      id: "c1",
+      kind: "clear-subagents",
+      sessionId: "s1",
+      ids: ["a", "b"],
+      cleared: true,
+    }),
+    "me",
+  );
+  assertEquals(parsed, {
+    type: "command",
+    command: {
+      id: "c1",
+      issuedBy: "me",
+      kind: "clear-subagents",
+      sessionId: "s1",
+      ids: ["a", "b"],
+      cleared: true,
+    },
+  });
+  for (
+    const bad of [
+      { ids: "a", cleared: true },
+      { ids: [1], cleared: true },
+      { ids: ["a"] },
+    ]
+  ) {
+    assertThrows(() =>
+      parseClientMessage(
+        message({ id: "c", kind: "clear-subagents", sessionId: "s1", ...bad }),
+        "me",
+      )
+    );
+  }
+});

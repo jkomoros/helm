@@ -116,6 +116,13 @@ CREATE TABLE IF NOT EXISTS profile_limits (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (profile, window)
 );
+-- Sub-agents a human cleared from the sidebar. Their events stay in the log.
+CREATE TABLE IF NOT EXISTS cleared_subagents (
+  session_id TEXT NOT NULL,
+  subagent_id TEXT NOT NULL,
+  cleared_at TEXT NOT NULL,
+  PRIMARY KEY (session_id, subagent_id)
+) WITHOUT ROWID;
 `;
 
 type Row = Record<string, unknown>;
@@ -826,5 +833,44 @@ export class Store {
         resetsAt: row.resets_at as number | null,
         updatedAt: row.updated_at as string,
       }));
+  }
+
+  /** Clears sub-agents from the sidebar, or puts them back. */
+  setSubagentsCleared(
+    sessionId: string,
+    ids: string[],
+    cleared: boolean,
+  ): void {
+    const at = this.#timestamp();
+    this.#transaction(() => {
+      for (const id of ids) {
+        if (cleared) {
+          this.#run(
+            `INSERT OR IGNORE INTO cleared_subagents
+              (session_id, subagent_id, cleared_at) VALUES (?, ?, ?)`,
+            sessionId,
+            id,
+            at,
+          );
+        } else {
+          this.#run(
+            `DELETE FROM cleared_subagents
+              WHERE session_id = ? AND subagent_id = ?`,
+            sessionId,
+            id,
+          );
+        }
+      }
+    });
+  }
+
+  /** The ids of a session's sub-agents cleared from the sidebar. */
+  clearedSubagents(sessionId: string): Set<string> {
+    return new Set(
+      this.#all(
+        "SELECT subagent_id FROM cleared_subagents WHERE session_id = ?",
+        sessionId,
+      ).map((row) => row.subagent_id as string),
+    );
   }
 }

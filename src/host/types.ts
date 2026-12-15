@@ -49,6 +49,11 @@ export interface SubagentSummary {
   state: SubagentState;
   /** The sequence number of the event that started it. */
   seq: number;
+  /**
+   * A human cleared it from the sidebar. It is still in the log and the
+   * transcript; only the sidebar leaves it out.
+   */
+  cleared?: boolean;
 }
 
 /**
@@ -332,6 +337,18 @@ export interface AnswerHeldActCommand extends CommandBase {
   answers?: Record<string, string>;
 }
 
+/**
+ * Clears finished sub-agents from the sidebar, or with `cleared: false` puts
+ * them back. Nothing is removed from the log.
+ */
+export interface ClearSubagentsCommand extends CommandBase {
+  kind: "clear-subagents";
+  sessionId: string;
+  /** Sub-agent ids, as in `SubagentSummary`. */
+  ids: string[];
+  cleared: boolean;
+}
+
 /** Something the human asked for. */
 export type Command =
   | StartCommand
@@ -343,6 +360,7 @@ export type Command =
   | SetModelCommand
   | ArchiveCommand
   | MoveCommand
+  | ClearSubagentsCommand
   | AnswerHeldActCommand;
 
 /**

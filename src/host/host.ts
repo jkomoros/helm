@@ -44,6 +44,7 @@ import {
 import {
   type AnswerHeldActCommand,
   CARRY_FAILED_KIND,
+  type ClearSubagentsCommand,
   type Command,
   type EventPage,
   type EventRecord,
@@ -642,10 +643,13 @@ export class AgentHost implements HostApi {
   /** A session as pages and the deployer see it. */
   #report(session: StoredSession): SessionRecord {
     const activity = this.#activityOf(session);
+    const cleared = this.#store.clearedSubagents(session.id);
     return {
       ...session,
       running: activity.running(),
-      subagents: activity.subagents(),
+      subagents: activity.subagents().map((agent) =>
+        cleared.has(agent.id) ? { ...agent, cleared: true } : agent
+      ),
       context: this.#contextOf(session).summary(),
     };
   }
@@ -740,7 +744,9 @@ export class AgentHost implements HostApi {
     // and an answer to a held act are for the turn that is running now, so
     // they do not wait behind it.
     const immediate = command.kind === "interrupt" ||
-      command.kind === "answer-held-act" || command.kind === "start";
+      command.kind === "answer-held-act" || command.kind === "start" ||
+      // The sidebar's own bookkeeping, which a turn need not finish first.
+      command.kind === "clear-subagents";
     // The feedback that starts the orchestrator creates its session before
     // anything else can run, so a second one finds it; and it heads the
     // session's queue, so the second waits until the agent has the first.
@@ -825,6 +831,8 @@ export class AgentHost implements HostApi {
       }
       case "move":
         return this.#move(command, sessionId);
+      case "clear-subagents":
+        return Promise.resolve(this.#clearSubagents(command, sessionId));
       case "answer-held-act":
         return this.#answerHeldAct(command);
     }
@@ -1448,6 +1456,37 @@ export class AgentHost implements HostApi {
     this.#requireSucceeded(result);
     if (!driver.isLive(sessionId)) this.#setStatus(sessionId, "idle");
     return result.result ?? {};
+  }
+
+  /**
+   * Clears sub-agents from the sidebar, or puts them back. Only one that has
+   * finished can be cleared; doing it twice changes nothing.
+   */
+  #clearSubagents(
+    command: ClearSubagentsCommand,
+    sessionId: string,
+  ): Record<string, unknown> {
+    const session = this.#requireSession(sessionId);
+    const agents = new Map(
+      this.#activityOf(session).subagents().map((agent) => [agent.id, agent]),
+    );
+    if (command.cleared) {
+      for (const id of command.ids) {
+        const agent = agents.get(id);
+        if (!agent) {
+          throw new CommandError("no-subagent", "No such sub-agent.");
+        }
+        if (agent.state === "running") {
+          throw new CommandError(
+            "subagent-running",
+            `“${agent.description}” is still running.`,
+          );
+        }
+      }
+    }
+    this.#store.setSubagentsCleared(sessionId, command.ids, command.cleared);
+    this.#notify({ type: "session", session: this.#report(session) });
+    return {};
   }
 
   #rename(

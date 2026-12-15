@@ -352,3 +352,57 @@ Deno.test("the fold reads the shapes Claude Code really writes", () => {
     seq: 1,
   }]);
 });
+
+Deno.test("finished sub-agents can be cleared from the sidebar, and kept so", async () => {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-clear-" });
+  try {
+    const first = await rig(new Store(`${dir}/helm.db`));
+    const id = await first.start();
+    const { claude } = first;
+    claude.emit(id, claudeEvents.toolUse("Agent", "a", { description: "A" }));
+    claude.emit(id, claudeEvents.toolResult("a", "done"));
+    claude.emit(id, claudeEvents.toolUse("Agent", "b", { description: "B" }));
+    const clear = (ids: string[], cleared = true, sessionId = id) =>
+      first.host.execute({
+        id: crypto.randomUUID(),
+        kind: "clear-subagents",
+        issuedBy: "local",
+        sessionId,
+        ids,
+        cleared,
+      });
+    const cleared = (session: SessionRecord) =>
+      session.subagents.filter((agent) => agent.cleared).map((a) => a.id);
+
+    assertEquals((await clear(["a"])).status, "succeeded");
+    // Twice is the same as once.
+    assertEquals((await clear(["a"])).status, "succeeded");
+    assertEquals(cleared(first.session(id)), ["a"]);
+    // One still running, one unknown, a session unknown: refused, unchanged.
+    assertEquals((await clear(["b"])).error?.code, "subagent-running");
+    assertEquals((await clear(["zzz"])).error?.code, "no-subagent");
+    assertEquals((await clear(["a"], true, "nope")).error?.code, "no-session");
+    assertEquals(cleared(first.session(id)), ["a"]);
+    // Nothing left the log.
+    assert(
+      first.host.eventsAfter(id, 0).some((event) => event.toolUseId === "a"),
+    );
+    await first.stop();
+
+    const second = await rig(new Store(`${dir}/helm.db`));
+    assertEquals(cleared(second.session(id)), ["a"]);
+    const back = await second.host.execute({
+      id: crypto.randomUUID(),
+      kind: "clear-subagents",
+      issuedBy: "local",
+      sessionId: id,
+      ids: ["a"],
+      cleared: false,
+    });
+    assertEquals(back.status, "succeeded");
+    assertEquals(cleared(second.session(id)), []);
+    await second.stop();
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});

@@ -1,0 +1,342 @@
+/**
+ * The sidebar's context menus: what each offers for a session or a sub-agent,
+ * and where a menu goes on screen. Kept apart from the element that shows
+ * them (`context-menu.ts`), so it can be tested without a page.
+ */
+
+import type {
+  ModelDescription,
+  ProviderDescription,
+  ProviderId,
+  SessionRecord,
+} from "../host/types.ts";
+import { offeredModel } from "./session-model.ts";
+import { everyNode, type RailNode } from "./subagents.ts";
+
+export type MenuItem =
+  | {
+    kind: "action";
+    label: string;
+    run: () => void;
+    /** Shown as a radio choice, ticked when true. */
+    checked?: boolean;
+    disabled?: boolean;
+    title?: string;
+  }
+  | { kind: "submenu"; label: string; items: MenuItem[] }
+  /** A label over the items that follow, not itself a choice. */
+  | { kind: "heading"; label: string }
+  | { kind: "separator" };
+
+/** What a session's menu does: each is a command or a view the page has. */
+export interface SessionActions {
+  open(): void;
+  openInTab(): void;
+  rename(): void;
+  interrupt(): void;
+  setMode(mode: string): void;
+  setModel(model: string): void;
+  move(provider: ProviderId, profile: string): void;
+  copy(text: string, what: string): void;
+  feedback(): void;
+  archive(archived: boolean): void;
+  /** Clears these sub-agents from the sidebar. */
+  clearSubagents(ids: string[]): void;
+  /** Shows or hides the cleared sub-agents under the row. */
+  showCleared(show: boolean): void;
+}
+
+export interface SessionMenuContext {
+  /** It is the session open beside the sidebar. */
+  current: boolean;
+  providers: ProviderDescription[];
+  /** The models offered for its profile, once known. */
+  models: ModelDescription[];
+  profileLabel(profile: string): string;
+  /** Its sub-agents as the sidebar shows them now. */
+  rail: RailNode[];
+  /** How many cleared sub-agents are left out of `rail`. */
+  hiddenSubagents: number;
+  /** Whether cleared sub-agents are being shown. */
+  showingCleared: boolean;
+  /** A move of it is under way. */
+  moving: boolean;
+  actions: SessionActions;
+}
+
+const separator: MenuItem = { kind: "separator" };
+
+/** Drops separators at either end and doubled ones. */
+function tidy(items: MenuItem[]): MenuItem[] {
+  const out: MenuItem[] = [];
+  for (const item of items) {
+    if (item.kind === "separator") {
+      if (out.length === 0 || out.at(-1)!.kind === "separator") continue;
+    }
+    out.push(item);
+  }
+  while (out.at(-1)?.kind === "separator") out.pop();
+  return out;
+}
+
+/** Everything helm can do with a session, as its sidebar row offers it. */
+export function sessionMenu(
+  session: SessionRecord,
+  context: SessionMenuContext,
+): MenuItem[] {
+  const { actions } = context;
+  const orchestrator = session.role === "orchestrator";
+  const active = session.status === "working" || session.status === "waiting";
+  const provider = context.providers.find((each) =>
+    each.id === session.provider
+  );
+  const action = (
+    label: string,
+    run: () => void,
+    extra: Partial<Extract<MenuItem, { kind: "action" }>> = {},
+  ): MenuItem => ({ kind: "action", label, run, ...extra });
+
+  const modes = provider?.modes ?? [];
+  const modeItems: MenuItem[] = modes.map((mode) =>
+    action(mode.label, () => actions.setMode(mode.id), {
+      checked: mode.id === session.mode,
+      title: mode.description,
+    })
+  );
+  if (modes.length > 0 && !modes.some((mode) => mode.id === session.mode)) {
+    modeItems.push(
+      action(session.mode, () => {}, { checked: true, disabled: true }),
+    );
+  }
+
+  const current = offeredModel(session, context.models);
+  const model = (each: ModelDescription) =>
+    action(each.label, () => actions.setModel(each.id), {
+      checked: each === current,
+      title: each.description,
+    });
+  const secondary = context.models.filter((each) => each.secondary);
+  const modelItems: MenuItem[] = [
+    ...context.models.filter((each) => !each.secondary).map(model),
+    ...(secondary.length > 0
+      ? [{ kind: "heading", label: "More models" } as MenuItem]
+      : []),
+    ...secondary.map(model),
+  ];
+
+  // The orchestrator always runs on Claude, so it moves between Claude's
+  // profiles only.
+  const places = context.providers
+    .filter((each) => !orchestrator || each.id === session.provider)
+    .map((each) => ({
+      provider: each,
+      profiles: each.profiles.filter((profile) =>
+        each.id !== session.provider || profile !== session.profile
+      ),
+    }))
+    .filter((place) => place.profiles.length > 0);
+  const moveItems: MenuItem[] = places.flatMap((place) => [
+    ...(places.length > 1 || place.provider.id !== session.provider
+      ? [{ kind: "heading", label: place.provider.label } as MenuItem]
+      : []),
+    ...place.profiles.map((profile) =>
+      action(
+        context.profileLabel(profile),
+        () => actions.move(place.provider.id, profile),
+        { disabled: context.moving },
+      )
+    ),
+  ]);
+
+  const finished = everyNode(context.rail)
+    .filter((node) => node.agent.state !== "running" && !node.cleared)
+    .map((node) => node.agent.id);
+
+  return tidy([
+    ...(context.current ? [] : [action("Open", actions.open)]),
+    action("Open in new tab", actions.openInTab),
+    separator,
+    action("Rename", actions.rename),
+    ...(active
+      ? [action("Stop", actions.interrupt, { title: "Interrupt the turn" })]
+      : []),
+    ...(modeItems.length > 0
+      ? [
+        {
+          kind: "submenu",
+          label: "Permission mode",
+          items: modeItems,
+        } as const,
+      ]
+      : []),
+    ...(modelItems.length > 0
+      ? [{ kind: "submenu", label: "Model", items: modelItems } as const]
+      : []),
+    ...(moveItems.length > 0
+      ? [{ kind: "submenu", label: "Move to", items: moveItems } as const]
+      : []),
+    separator,
+    ...(finished.length > 0
+      ? [
+        action(
+          "Clear finished sub-agents",
+          () => actions.clearSubagents(finished),
+          { title: "Hide them from the sidebar. Their work stays on record." },
+        ),
+      ]
+      : []),
+    ...(context.hiddenSubagents > 0 || context.showingCleared
+      ? [
+        action(
+          context.showingCleared
+            ? "Hide cleared sub-agents"
+            : `Show cleared sub-agents (${context.hiddenSubagents})`,
+          () => actions.showCleared(!context.showingCleared),
+        ),
+      ]
+      : []),
+    separator,
+    action("Copy session ID", () => actions.copy(session.id, "the session ID")),
+    action(
+      "Copy working directory",
+      () => actions.copy(session.cwd, "the working directory"),
+      { title: session.cwd },
+    ),
+    separator,
+    ...(orchestrator
+      ? []
+      : [action("Feedback about this session…", actions.feedback)]),
+    action(
+      session.archived ? "Unarchive" : "Archive",
+      () => actions.archive(!session.archived),
+    ),
+  ]);
+}
+
+export interface SubagentActions {
+  open(): void;
+  copy(text: string, what: string): void;
+  /** Clears these from the sidebar, or with false puts them back. */
+  clear(ids: string[], cleared: boolean): void;
+}
+
+/**
+ * What a sub-agent's row offers. `above` is the chain of sub-agents over it,
+ * nearest last, for putting back one that was cleared with them.
+ */
+export function subagentMenu(
+  node: RailNode,
+  above: RailNode[],
+  actions: SubagentActions,
+): MenuItem[] {
+  const { agent } = node;
+  const items: MenuItem[] = [
+    { kind: "action", label: "Open transcript", run: actions.open },
+    separator,
+  ];
+  if (node.cleared) {
+    // Cleared with the sub-agents over it, it comes back with them.
+    const ids = [agent, ...above.map((each) => each.agent)]
+      .filter((each) => each.cleared).map((each) => each.id);
+    items.push({
+      kind: "action",
+      label: "Show in sidebar",
+      run: () => actions.clear(ids, false),
+    });
+  } else if (agent.state !== "running") {
+    items.push({
+      kind: "action",
+      label: "Clear from sidebar",
+      run: () => actions.clear([agent.id], true),
+      title: "Its work stays on record, and in the transcript.",
+    });
+  }
+  items.push(
+    separator,
+    {
+      kind: "action",
+      label: "Copy description",
+      run: () => actions.copy(agent.description, "the description"),
+    },
+    {
+      kind: "action",
+      label: "Copy ID",
+      run: () => actions.copy(agent.id, "the sub-agent ID"),
+    },
+  );
+  return tidy(items);
+}
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Size {
+  width: number;
+  height: number;
+}
+
+/** The space a menu keeps from the edge of the window. */
+export const EDGE = 4;
+
+/** Where one axis of a menu starts: after `start`, else before `end`. */
+function along(
+  start: number,
+  end: number,
+  length: number,
+  room: number,
+): number {
+  if (start + length <= room - EDGE) return start;
+  if (end - length >= EDGE) return end - length;
+  // Fits neither way: as far as it fits, else at the edge it starts from.
+  return Math.max(EDGE, room - EDGE - length);
+}
+
+/**
+ * Where a menu opened at a point goes: below and right of it, flipped to the
+ * other side where it would run off the window, and never off it.
+ */
+export function placeMenu(at: Point, size: Size, window: Size): Point {
+  return {
+    x: along(at.x, at.x, size.width, window.width),
+    y: along(at.y, at.y, size.height, window.height),
+  };
+}
+
+/**
+ * Where a submenu goes beside the item that opened it: to its right, else
+ * its left, level with it, and never off the window.
+ */
+export function placeSubmenu(
+  item: { left: number; right: number; top: number; bottom: number },
+  size: Size,
+  window: Size,
+): Point {
+  return {
+    x: along(item.right - 2, item.left + 2, size.width, window.width),
+    // Its first item level with the one that opened it.
+    y: along(item.top - EDGE, item.bottom + EDGE, size.height, window.height),
+  };
+}
+
+/**
+ * Where a menu opened from a button goes: under it, right edges level, else
+ * over it or further along, and never off the window.
+ */
+export function placeUnder(
+  button: { left: number; right: number; top: number; bottom: number },
+  size: Size,
+  window: Size,
+): Point {
+  const x = button.right - size.width;
+  return {
+    x: x >= EDGE ? Math.min(x, window.width - EDGE - size.width) : along(
+      button.left,
+      button.right,
+      size.width,
+      window.width,
+    ),
+    y: along(button.bottom + 2, button.top - 2, size.height, window.height),
+  };
+}

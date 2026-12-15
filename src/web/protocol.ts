@@ -108,6 +108,8 @@ export const PAGE_SIZE = 300;
  */
 export const MAX_CATCH_UP = 2000;
 const MAX_TEXT = 1_000_000;
+/** Sub-agents one command may clear. */
+const MAX_CLEARED = 1000;
 /** What one piece of feedback may carry. The page checks before it sends. */
 export const MAX_ATTACHED_FILES = 10;
 export const MAX_ATTACHED_BYTES = 20 * 1024 * 1024;
@@ -251,6 +253,21 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         model: optionalText(raw.model, "model", 200),
         trustDirectory: raw.trustDirectory === true,
       };
+    case "clear-subagents": {
+      if (!Array.isArray(raw.ids) || raw.ids.length > MAX_CLEARED) {
+        throw new Error(`ids must be a list of at most ${MAX_CLEARED}`);
+      }
+      if (typeof raw.cleared !== "boolean") {
+        throw new Error("cleared must be true or false");
+      }
+      return {
+        ...base,
+        kind: "clear-subagents",
+        sessionId: sessionId(),
+        ids: raw.ids.map((id: unknown) => text(id, "id", 200)),
+        cleared: raw.cleared,
+      };
+    }
     case "answer-held-act": {
       if (raw.decision !== "allow" && raw.decision !== "deny") {
         throw new Error("decision must be allow or deny");

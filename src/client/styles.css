@@ -223,6 +223,158 @@ pre code {
   text-overflow: ellipsis;
 }
 
+/* A row's own actions: its context menu, and the button that opens it. */
+
+.row-more {
+  flex: none;
+  width: 26px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--muted);
+  font-size: 16px;
+  line-height: 1;
+  opacity: 0;
+}
+
+.rail-line:hover .row-more,
+.rail-line.menu-open .row-more,
+.row-more:focus-visible {
+  opacity: 1;
+}
+
+.row-more:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 6%, transparent);
+}
+
+.rail-line.menu-open > .session-row,
+.rail-line.menu-open > .subagent-row {
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.session-row.renaming {
+  padding-top: 4px;
+  padding-bottom: 4px;
+}
+
+.rail-rename {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 6px;
+}
+
+.subagent-row.cleared {
+  opacity: 0.55;
+}
+
+.show-cleared {
+  margin: 0 0 4px 22px;
+  font-size: 12px;
+}
+
+@media (pointer: coarse) {
+  /* A long press opens the menu, not the browser's own or a selection. */
+  .session-row,
+  .subagent-row {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  .row-more {
+    opacity: 1;
+    width: 40px;
+    height: 44px;
+  }
+}
+
+.context-menu {
+  position: fixed;
+  z-index: 50;
+  min-width: 200px;
+  max-width: min(340px, calc(100vw - 8px));
+  max-height: calc(100dvh - 8px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 8px 28px rgb(0 0 0 / 22%), 0 1px 3px rgb(0 0 0 / 12%);
+  font-size: 13.5px;
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 5px 10px 5px 4px;
+  border: none;
+  border-radius: 5px;
+  background: none;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.menu-item:focus {
+  outline: none;
+}
+
+.menu-item.active {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+
+.menu-item[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
+}
+
+.menu-check {
+  flex: none;
+  width: 18px;
+  text-align: center;
+  color: var(--accent);
+}
+
+.menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.menu-arrow {
+  flex: none;
+  margin-left: 12px;
+  color: var(--muted);
+}
+
+.menu-separator {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+.menu-heading {
+  padding: 6px 10px 2px 26px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+
+@media (pointer: coarse) {
+  .menu-item {
+    padding: 10px 12px 10px 6px;
+    font-size: 15px;
+  }
+}
+
 /* Sub-agents under a session row, opened with its expander, to any depth. */
 
 .rail-line {

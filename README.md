@@ -211,7 +211,17 @@ Choosing one opens its transcript over its session's. The host folds each
 session's log for this (`src/host/tasks.ts`): Claude's `system.task_*` events
 and Agent calls, and Codex's collaboration calls and the sub-agent threads they
 start. It sends the result with each session, so the sidebar needs no session's
-events. Which rows are open is kept in the tab.
+events. Which rows are open is kept in the tab. A finished sub-agent can be
+cleared from the sidebar (one by one, or all of a session's at once): helm keeps
+which in its own table, so it holds on every device, and nothing leaves the log
+or the transcript. "Show cleared" brings them back into view.
+
+**Row menus.** Right-clicking a row in the sidebar, a long press on a phone, or
+its "⋯" button opens a menu of what helm can do with that session or sub-agent
+(`src/client/menu.ts` lists it, `src/client/context-menu.ts` shows it): open it
+here or in a new tab, rename it, stop it, change its permission mode or model,
+move it to another account, copy its id or directory, send feedback about it,
+archive it, and clear its finished sub-agents.
 
 **How full the context is.** A session's header shows how much of its model's
 context window its own thread used on its newest call ("62% context"; hover for

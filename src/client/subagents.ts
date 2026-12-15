@@ -29,13 +29,56 @@ export function subagentTree(subagents: SubagentSummary[]): SubagentNode[] {
 }
 
 /** How many in a tree are running, at any depth. */
-export function runningIn(nodes: SubagentNode[]): number {
+export function runningIn<
+  T extends { agent: SubagentSummary; children: T[] },
+>(nodes: T[]): number {
   return nodes.reduce(
     (count, node) =>
       count + (node.agent.state === "running" ? 1 : 0) +
       runningIn(node.children),
     0,
   );
+}
+
+/** A sub-agent as the sidebar shows it. */
+export interface RailNode {
+  agent: SubagentSummary;
+  children: RailNode[];
+  /**
+   * Cleared from the sidebar, by itself or with a sub-agent above it. A
+   * running one never is: it shows until it ends.
+   */
+  cleared: boolean;
+}
+
+/**
+ * What the sidebar shows of a tree. Cleared sub-agents are left out, unless
+ * `showCleared`; one cleared with a sub-agent still shown below it stays, as
+ * the place that one hangs from. `hidden` counts what was left out.
+ */
+export function railTree(
+  nodes: SubagentNode[],
+  showCleared = false,
+): { nodes: RailNode[]; hidden: number } {
+  let hidden = 0;
+  const walk = (level: SubagentNode[], above: boolean): RailNode[] =>
+    level.flatMap((node) => {
+      const own = above || node.agent.cleared === true;
+      const children = walk(node.children, own);
+      const cleared = own && node.agent.state !== "running";
+      if (cleared && !showCleared && children.length === 0) {
+        hidden++;
+        return [];
+      }
+      return [{ agent: node.agent, children, cleared }];
+    });
+  const shown = walk(nodes, false);
+  return { nodes: shown, hidden };
+}
+
+/** Every sub-agent in a tree, at any depth. */
+export function everyNode<T extends { children: T[] }>(nodes: T[]): T[] {
+  return nodes.flatMap((node) => [node, ...everyNode(node.children)]);
 }
 
 export const SUBAGENT_STATE_LABEL: Record<SubagentState, string> = {

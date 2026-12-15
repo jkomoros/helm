@@ -24,9 +24,16 @@ import {
   filesIn,
 } from "./attachments.ts";
 import { Connection, type NewCommand } from "./connection.ts";
+import { type ContextMenu, LongPress } from "./context-menu.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { Tab } from "./tab.ts";
+import {
+  type MenuItem,
+  type Point,
+  sessionMenu,
+  subagentMenu,
+} from "./menu.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import {
@@ -35,10 +42,11 @@ import {
   serviceAndModel,
 } from "./session-model.ts";
 import {
+  type RailNode,
   RailState,
+  railTree,
   runningIn,
   SUBAGENT_STATE_LABEL,
-  type SubagentNode,
   subagentTree,
 } from "./subagents.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
@@ -168,6 +176,19 @@ export class HelmApp extends LitElement {
   #reloading = false;
   #lastInput = 0;
   #tab = new Tab();
+  /** What the open context menu is for, so its row can show it. */
+  #menuFor: string | null = null;
+  #longPress = new LongPress((at, target) =>
+    target.dispatchEvent(new CustomEvent("long-press", { detail: at }))
+  );
+  /** The session whose sidebar row is being renamed in place. */
+  #railRenaming: string | null = null;
+  /** Sessions whose cleared sub-agents this page is showing. */
+  #showCleared = new Set<string>();
+  /** The session feedback is about, when it was asked for from its menu. */
+  #feedbackAbout: string | null = null;
+  #notice: string | null = null;
+  #noticeTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor() {
     super();
@@ -405,7 +426,7 @@ export class HelmApp extends LitElement {
   }
 
   /** Opens a sub-agent picked in the sidebar, opening its session first. */
-  #openSubagent(sessionId: string, node: SubagentNode): void {
+  #openSubagent(sessionId: string, node: RailNode): void {
     const target = {
       id: node.agent.id,
       title: node.agent.description,
@@ -678,7 +699,8 @@ export class HelmApp extends LitElement {
 
   // Feedback
 
-  #openFeedback(): void {
+  #openFeedback(about: string | null = null): void {
+    this.#feedbackAbout = about;
     this.#showFeedback = true;
     this.requestUpdate();
     this.updateComplete.then(() =>
@@ -688,9 +710,11 @@ export class HelmApp extends LitElement {
 
   /** What the page is showing, for whoever reads the feedback. */
   #pageDescription(): string {
-    const session = this.#currentId
-      ? this.#sessions.get(this.#currentId)
+    const about = this.#feedbackAbout
+      ? this.#sessions.get(this.#feedbackAbout)
       : undefined;
+    const session = about ??
+      (this.#currentId ? this.#sessions.get(this.#currentId) : undefined);
     const showing = session
       ? `session ${session.id}`
       : this.#showNew
@@ -724,6 +748,7 @@ export class HelmApp extends LitElement {
     if (box) box.value = "";
     this.#feedbackError = null;
     this.#showFeedback = false;
+    this.#feedbackAbout = null;
     this.#sending.add(outgoing.id);
     this.requestUpdate();
     try {
@@ -865,6 +890,11 @@ export class HelmApp extends LitElement {
           <p>
             Goes to the orchestrator, a session that changes helm and
             redeploys it.
+            ${this.#feedbackAbout && this.#sessions.has(this.#feedbackAbout)
+              ? html`It names the session “${
+                this.#sessions.get(this.#feedbackAbout)!.title
+              }”.`
+              : nothing}
           </p>
           ${this.#feedbackError
             ? html`<p class="feedback-error" role="alert">${this.#feedbackError}</p>`
@@ -1009,37 +1039,97 @@ export class HelmApp extends LitElement {
         ),
         ...(where ? [where] : []),
       ].join(" · ");
-      const tree = subagentTree(session.subagents);
+      const { nodes, hidden, showing } = this.#railOf(session);
       const gauge = contextGauge(session.context);
+      const key = `session:${session.id}`;
+      const menu = (at: Point | DOMRect, opener: HTMLElement) =>
+        this.#openSessionMenu(session, at, opener);
       return html`
         <div class="session-entry">
-          <div class="rail-line">
-            <a
-              class="session-row ${session.id === this.#currentId
-                ? "current"
-                : ""}"
-              href="#/s/${session.id}"
-            >
-              <span
-                class="dot ${session.status}"
-                title="${session.status === "listening" && session.statusDetail
-                  ? session.statusDetail
-                  : STATUS_LABEL[session.status]}"
-              ></span>
-              <span class="session-title">
-                ${session.title}
-                <span class="session-meta" title="${meta}">${meta}</span>
-              </span>
-              ${gauge && gauge.level !== "ok"
-                ? html`<span class="context-hot ${gauge.level}" title="${gauge.title}">${gauge.percent}%</span>`
-                : nothing}
-              ${held > 0
-                ? html`<span class="held-count" title="Held acts">${held}</span>`
-                : nothing}
-            </a>
-            ${this.#expander(session.id, tree)}
+          <div class="rail-line ${this.#menuFor === key ? "menu-open" : ""}">
+            ${this.#railRenaming === session.id
+              ? html`
+                <div class="session-row renaming">
+                  <span class="dot ${session.status}"></span>
+                  <input
+                    class="rail-rename"
+                    data-draft="rail-rename:${session.id}"
+                    aria-label="Session name"
+                    maxlength="200"
+                    .value="${session.title}"
+                    @blur="${(event: Event) =>
+                      this.#endRailRename(session, event, true)}"
+                    @keydown="${(event: KeyboardEvent) => {
+                      if (event.key === "Enter") {
+                        (event.currentTarget as HTMLElement).blur();
+                      } else if (event.key === "Escape") {
+                        event.stopPropagation();
+                        this.#endRailRename(session, event, false);
+                      }
+                    }}"
+                  >
+                </div>
+              `
+              : html`
+                <a
+                  class="session-row ${session.id === this.#currentId
+                    ? "current"
+                    : ""}"
+                  href="#/s/${session.id}"
+                  @contextmenu="${(event: MouseEvent) =>
+                    this.#menuEvent(event, menu)}"
+                  @long-press="${(event: CustomEvent<Point>) =>
+                    menu(event.detail, event.currentTarget as HTMLElement)}"
+                  @pointerdown="${this.#longPress.down}"
+                  @pointermove="${this.#longPress.move}"
+                  @pointerup="${this.#longPress.up}"
+                  @pointercancel="${this.#longPress.up}"
+                  @click="${(event: Event) => this.#longPress.swallow(event)}"
+                >
+                  <span
+                    class="dot ${session.status}"
+                    title="${session.status === "listening" &&
+                        session.statusDetail
+                      ? session.statusDetail
+                      : STATUS_LABEL[session.status]}"
+                  ></span>
+                  <span class="session-title">
+                    ${session.title}
+                    <span class="session-meta" title="${meta}">${meta}</span>
+                  </span>
+                  ${gauge && gauge.level !== "ok"
+                    ? html`<span class="context-hot ${gauge.level}" title="${gauge.title}">${gauge.percent}%</span>`
+                    : nothing}
+                  ${held > 0
+                    ? html`<span class="held-count" title="Held acts">${held}</span>`
+                    : nothing}
+                </a>
+              `}
+            <button
+              class="row-more"
+              aria-label="Actions for ${session.title}"
+              title="Actions"
+              aria-haspopup="menu"
+              aria-expanded="${this.#menuFor === key}"
+              @click="${(event: Event) => {
+                const button = event.currentTarget as HTMLElement;
+                if (this.#menu()?.justClosed(key)) return;
+                menu(button.getBoundingClientRect(), button);
+              }}"
+            >⋯</button>
+            ${this.#expander(session.id, nodes)}
           </div>
-          ${this.#subagentList(session.id, tree)}
+          ${this.#subagentList(session.id, nodes)}
+          ${this.#rail.isOpen(session.id) && (hidden > 0 || showing)
+            ? html`
+              <button
+                class="plain show-cleared"
+                @click="${() => {
+                  this.#setShowCleared(session.id, !showing);
+                }}"
+              >${showing ? "Hide cleared" : `Show cleared (${hidden})`}</button>
+            `
+            : nothing}
         </div>
       `;
     };
@@ -1053,7 +1143,7 @@ export class HelmApp extends LitElement {
           >${this.#connected ? "" : "reconnecting…"}</span>
           <button
             title="Say what should change about helm"
-            @click="${this.#openFeedback}"
+            @click="${() => this.#openFeedback()}"
           >Feedback</button>
           <button
             class="primary"
@@ -1124,7 +1214,7 @@ export class HelmApp extends LitElement {
   /** The button that opens or closes a row's sub-agents, if it has any. */
   #expander(
     id: string,
-    nodes: SubagentNode[],
+    nodes: RailNode[],
   ): TemplateResult | typeof nothing {
     if (nodes.length === 0) return nothing;
     const open = this.#rail.isOpen(id);
@@ -1152,8 +1242,9 @@ export class HelmApp extends LitElement {
   /** A row's sub-agents, when it is open, each level inside the last. */
   #subagentList(
     sessionId: string,
-    nodes: SubagentNode[],
+    nodes: RailNode[],
     parent = sessionId,
+    above: RailNode[] = [],
   ): TemplateResult | typeof nothing {
     if (nodes.length === 0 || !this.#rail.isOpen(parent)) return nothing;
     const current = this.#currentId === sessionId ? this.#subagent?.id : null;
@@ -1162,13 +1253,32 @@ export class HelmApp extends LitElement {
         ${nodes.map((node) => {
           const { agent } = node;
           const dot = agent.state === "running" ? "working" : agent.state;
+          const key = `subagent:${agent.id}`;
+          const menu = (at: Point | DOMRect, opener: HTMLElement) =>
+            this.#openSubagentMenu(sessionId, node, above, at, opener);
           return html`
             <li>
-              <div class="rail-line">
+              <div class="rail-line ${this.#menuFor === key
+                ? "menu-open"
+                : ""}">
                 <button
-                  class="subagent-row ${agent.id === current ? "current" : ""}"
+                  class="subagent-row ${agent.id === current
+                    ? "current"
+                    : ""} ${node.cleared ? "cleared" : ""}"
                   title="${agent.description}"
-                  @click="${() => this.#openSubagent(sessionId, node)}"
+                  @contextmenu="${(event: MouseEvent) =>
+                    this.#menuEvent(event, menu)}"
+                  @long-press="${(event: CustomEvent<Point>) =>
+                    menu(event.detail, event.currentTarget as HTMLElement)}"
+                  @pointerdown="${this.#longPress.down}"
+                  @pointermove="${this.#longPress.move}"
+                  @pointerup="${this.#longPress.up}"
+                  @pointercancel="${this.#longPress.up}"
+                  @click="${(event: Event) => {
+                    if (!this.#longPress.swallow(event)) {
+                      this.#openSubagent(sessionId, node);
+                    }
+                  }}"
                 >
                   <span class="dot ${dot}"></span>
                   <span class="subagent-title">${agent.description}</span>
@@ -1179,12 +1289,199 @@ export class HelmApp extends LitElement {
                 </button>
                 ${this.#expander(agent.id, node.children)}
               </div>
-              ${this.#subagentList(sessionId, node.children, agent.id)}
+              ${this.#subagentList(sessionId, node.children, agent.id, [
+                ...above,
+                node,
+              ])}
             </li>
           `;
         })}
       </ul>
     `;
+  }
+
+  // Context menus
+
+  #menu(): ContextMenu | null {
+    return this.querySelector<ContextMenu>("helm-context-menu");
+  }
+
+  /**
+   * A right click, a long press on Android, or the context-menu key. From
+   * the keyboard there is no pointer, so the menu goes under the row.
+   */
+  #menuEvent(
+    event: MouseEvent,
+    open: (at: Point | DOMRect, opener: HTMLElement) => void,
+  ): void {
+    event.preventDefault();
+    this.#longPress.claim();
+    const target = event.currentTarget as HTMLElement;
+    const keyboard = event.clientX === 0 && event.clientY === 0;
+    open(
+      keyboard
+        ? target.getBoundingClientRect()
+        : { x: event.clientX, y: event.clientY },
+      target,
+    );
+  }
+
+  #showMenu(
+    items: MenuItem[],
+    at: Point | DOMRect,
+    key: string,
+    label: string,
+    opener: HTMLElement,
+  ): void {
+    const menu = this.#menu();
+    if (!menu) return;
+    menu.onClose = () => {
+      this.#menuFor = null;
+      this.requestUpdate();
+    };
+    menu.open(items, at, { key, label, opener });
+    this.#menuFor = key;
+    this.requestUpdate();
+  }
+
+  /** A session's sub-agents as its row shows them. */
+  #railOf(session: SessionRecord) {
+    const tree = subagentTree(session.subagents);
+    const showing = this.#showCleared.has(session.id);
+    const { nodes, hidden } = railTree(tree);
+    return {
+      nodes: showing ? railTree(tree, true).nodes : nodes,
+      hidden,
+      showing,
+    };
+  }
+
+  #setShowCleared(sessionId: string, show: boolean): void {
+    if (show) {
+      this.#showCleared.add(sessionId);
+      if (!this.#rail.isOpen(sessionId)) this.#rail.toggle(sessionId);
+    } else {
+      this.#showCleared.delete(sessionId);
+    }
+    this.requestUpdate();
+  }
+
+  #openSessionMenu(
+    session: SessionRecord,
+    at: Point | DOMRect,
+    opener: HTMLElement,
+  ): void {
+    const { nodes, hidden, showing } = this.#railOf(session);
+    const items = sessionMenu(session, {
+      current: session.id === this.#currentId,
+      providers: this.#description?.providers ?? [],
+      models: this.#description?.models[session.profile] ?? [],
+      profileLabel: (profile) => this.#profileLabel(profile),
+      rail: nodes,
+      hiddenSubagents: hidden,
+      showingCleared: showing,
+      moving: this.#busy.has(`move:${session.id}`),
+      actions: {
+        open: () => {
+          location.hash = `#/s/${session.id}`;
+        },
+        openInTab: () => {
+          open(
+            `${location.pathname}${location.search}#/s/${session.id}`,
+            "_blank",
+            "noopener",
+          );
+        },
+        rename: () => this.#startRailRename(session.id),
+        interrupt: () =>
+          this.#command({ kind: "interrupt", sessionId: session.id }),
+        setMode: (mode) =>
+          this.#command({ kind: "set-mode", sessionId: session.id, mode }),
+        setModel: (model) =>
+          this.#command({ kind: "set-model", sessionId: session.id, model }),
+        move: (provider, profile) => this.#move(session, provider, profile),
+        copy: (text, what) => this.#copy(text, what),
+        feedback: () => this.#openFeedback(session.id),
+        archive: (archived) =>
+          this.#command({ kind: "archive", sessionId: session.id, archived }),
+        clearSubagents: (ids) => this.#clearSubagents(session.id, ids, true),
+        showCleared: (show) => this.#setShowCleared(session.id, show),
+      },
+    });
+    this.#showMenu(
+      items,
+      at,
+      `session:${session.id}`,
+      `Actions for ${session.title}`,
+      opener,
+    );
+  }
+
+  #openSubagentMenu(
+    sessionId: string,
+    node: RailNode,
+    above: RailNode[],
+    at: Point | DOMRect,
+    opener: HTMLElement,
+  ): void {
+    const items = subagentMenu(node, above, {
+      open: () => this.#openSubagent(sessionId, node),
+      copy: (text, what) => this.#copy(text, what),
+      clear: (ids, cleared) => this.#clearSubagents(sessionId, ids, cleared),
+    });
+    this.#showMenu(
+      items,
+      at,
+      `subagent:${node.agent.id}`,
+      `Actions for ${node.agent.description || "sub-agent"}`,
+      opener,
+    );
+  }
+
+  #clearSubagents(sessionId: string, ids: string[], cleared: boolean): void {
+    if (ids.length === 0) return;
+    this.#command({ kind: "clear-subagents", sessionId, ids, cleared });
+  }
+
+  #copy(text: string, what: string): void {
+    const failed = () => this.#fail(`Could not copy ${what}: ${text}`);
+    if (!navigator.clipboard) return failed();
+    navigator.clipboard.writeText(text).then(
+      () => this.#note(`Copied ${what}.`),
+      failed,
+    );
+  }
+
+  #note(message: string): void {
+    this.#notice = message;
+    clearTimeout(this.#noticeTimer);
+    this.#noticeTimer = setTimeout(() => {
+      this.#notice = null;
+      this.requestUpdate();
+    }, 2500);
+    this.requestUpdate();
+  }
+
+  #startRailRename(sessionId: string): void {
+    this.#drafts.clear(`rail-rename:${sessionId}`);
+    this.#railRenaming = sessionId;
+    this.requestUpdate();
+    this.updateComplete.then(() =>
+      this.querySelector<HTMLInputElement>(".rail-rename")?.select()
+    );
+  }
+
+  #endRailRename(session: SessionRecord, event: Event, keep: boolean): void {
+    // Taking the field off the page blurs it too, after Escape gave up.
+    if (this.#railRenaming !== session.id) return;
+    const input = event.currentTarget as HTMLInputElement;
+    this.#railRenaming = null;
+    this.#drafts.clear(`rail-rename:${session.id}`);
+    const title = input.value.trim();
+    if (keep && title && title !== session.title) {
+      this.#command({ kind: "rename", sessionId: session.id, title });
+    }
+    this.requestUpdate();
   }
 
   #limitsView(): TemplateResult | typeof nothing {
@@ -1677,12 +1974,12 @@ export class HelmApp extends LitElement {
           "\nChoose another to move this session there."}"
         aria-label="Account"
         ?disabled="${this.#busy.has(`move:${session.id}`)}"
-        @change="${(event: Event) =>
-          this.#move(
-            session,
-            event.currentTarget as HTMLSelectElement,
-            current,
-          )}"
+        @change="${async (event: Event) => {
+          const select = event.currentTarget as HTMLSelectElement;
+          const [id, ...rest] = select.value.split(" ");
+          const moved = await this.#move(session, id, rest.join(" "));
+          if (!moved && select.isConnected) select.value = current;
+        }}"
       >
                     ${listed ? nothing : html`
                       <option value="${current}" .selected="${true}" disabled>
@@ -1702,18 +1999,14 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /** Moves a session to another account, once agreed. True if it moved. */
   async #move(
     session: SessionRecord,
-    select: HTMLSelectElement,
-    current: string,
-  ): Promise<void> {
-    const [id, ...rest] = select.value.split(" ");
-    const profile = rest.join(" ");
+    id: string,
+    profile: string,
+  ): Promise<boolean> {
     const provider = this.#providerOf(id);
-    const back = () => {
-      if (select.isConnected) select.value = current;
-    };
-    if (!provider || provider.id !== id) return back();
+    if (!provider || provider.id !== id) return false;
     const across = provider.id !== session.provider;
     const active = session.status === "working" || session.status === "waiting";
     const agreed = confirm(
@@ -1739,7 +2032,7 @@ export class HelmApp extends LitElement {
             "Nothing is spent there until you send a message."
           : "Nothing is spent there until you send a message."),
     );
-    if (!agreed) return back();
+    if (!agreed) return false;
     const command: NewCommand = {
       kind: "move",
       sessionId: session.id,
@@ -1757,10 +2050,10 @@ export class HelmApp extends LitElement {
           "They can run commands on this Mac without asking. Move only a " +
           "session whose directory you trust.",
       );
-      if (!trusted) return back();
+      if (!trusted) return false;
       receipt = await this.#command({ ...command, trustDirectory: true }, busy);
     }
-    if (receipt.status !== "succeeded") back();
+    return receipt.status === "succeeded";
   }
 
   #sessionView(session: SessionRecord): TemplateResult {
@@ -1866,7 +2159,7 @@ export class HelmApp extends LitElement {
               <button
                 class="plain"
                 title="Say what should change about helm"
-                @click="${this.#openFeedback}"
+                @click="${() => this.#openFeedback()}"
               >Feedback</button>
             `}
           </div>
@@ -2051,9 +2344,13 @@ export class HelmApp extends LitElement {
             </div>
           `
           : nothing}
+        ${this.#notice && !this.#error && !this.#sentTo
+          ? html`<div class="toast sent" role="status">${this.#notice}</div>`
+          : nothing}
         ${this.#error
           ? html`<div class="toast" role="alert">${this.#error}</div>`
           : nothing}
+        <helm-context-menu></helm-context-menu>
       </div>
     `;
   }

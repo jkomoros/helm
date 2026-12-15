@@ -1,0 +1,272 @@
+/**
+ * The web half: serves the page and relays between page WebSockets and the
+ * agent host. It keeps no state of its own that matters; everything durable
+ * is the host's.
+ */
+
+import type { HostApi, HostNotification } from "../host/types.ts";
+import { authorize, sameOrigin } from "./auth.ts";
+import {
+  MAX_CATCH_UP,
+  PAGE_SIZE,
+  parseClientMessage,
+  type ServerMessage,
+} from "./protocol.ts";
+
+export interface WebServerOptions {
+  host: HostApi;
+  port: number;
+  allowedLogins: readonly string[];
+  version: string;
+  /** The bundled page script. */
+  script: string;
+  styles: string;
+}
+
+/** The header every response carries, so a page can notice a new server. */
+export const VERSION_HEADER = "x-helm-version";
+
+/**
+ * A socket this far behind is dropped rather than buffered without bound.
+ * Its page reconnects and catches up from the seq it holds.
+ */
+const MAX_BUFFERED_BYTES = 8_000_000;
+
+interface Connection {
+  socket: WebSocket;
+  user: string;
+  openSession: string | null;
+}
+
+function shell(version: string): string {
+  const v = encodeURIComponent(version);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="light dark">
+<meta name="helm-version" content="${version.replace(/[^\w.:+-]/g, "")}">
+<title>helm</title>
+<link rel="stylesheet" href="/assets/app.css?v=${v}">
+<script type="module" src="/assets/app.js?v=${v}"></script>
+</head>
+<body><helm-app></helm-app></body>
+</html>
+`;
+}
+
+export function createHandler(options: WebServerOptions) {
+  const { host, version } = options;
+  const connections = new Set<Connection>();
+
+  const send = (connection: Connection, message: ServerMessage) => {
+    const { socket } = connection;
+    if (socket.readyState !== WebSocket.OPEN) return;
+    if (socket.bufferedAmount > MAX_BUFFERED_BYTES) {
+      socket.close(1013, "too far behind");
+      return;
+    }
+    socket.send(JSON.stringify(message));
+  };
+
+  const unsubscribe = host.subscribe((notification: HostNotification) => {
+    for (const connection of connections) {
+      if (notification.type === "event") {
+        if (connection.openSession === notification.event.sessionId) {
+          send(connection, notification);
+        }
+      } else {
+        send(connection, notification);
+      }
+    }
+  });
+
+  const onMessage = async (connection: Connection, data: unknown) => {
+    if (typeof data !== "string") return;
+    let message;
+    try {
+      message = parseClientMessage(data, connection.user);
+    } catch (error) {
+      send(connection, {
+        type: "error",
+        message: error instanceof Error ? error.message : "Bad message",
+      });
+      return;
+    }
+    switch (message.type) {
+      case "open": {
+        const { sessionId, afterSeq } = message;
+        // Reading the log and starting to follow it happen in one
+        // synchronous step, so no event falls between the two.
+        connection.openSession = sessionId;
+        const after = afterSeq === undefined
+          ? undefined
+          : host.eventsAfter(sessionId, afterSeq);
+        if (after && after.length <= MAX_CATCH_UP) {
+          send(connection, {
+            type: "events",
+            sessionId,
+            events: after,
+            reset: false,
+          });
+        } else {
+          const page = host.eventsTail(sessionId, PAGE_SIZE);
+          send(connection, {
+            type: "events",
+            sessionId,
+            events: page.events,
+            reset: true,
+            hasMoreBefore: page.hasMoreBefore,
+          });
+        }
+        return;
+      }
+      case "close":
+        connection.openSession = null;
+        return;
+      case "older": {
+        const page = host.eventsBefore(
+          message.sessionId,
+          message.beforeSeq,
+          PAGE_SIZE,
+        );
+        send(connection, {
+          type: "older",
+          sessionId: message.sessionId,
+          events: page.events,
+          hasMoreBefore: page.hasMoreBefore,
+        });
+        return;
+      }
+      case "command": {
+        const receipt = await host.execute(message.command);
+        send(connection, { type: "receipt", receipt });
+        return;
+      }
+    }
+  };
+
+  const upgrade = (request: Request, user: string): Response => {
+    const { socket, response } = Deno.upgradeWebSocket(request);
+    const connection: Connection = { socket, user, openSession: null };
+    socket.onopen = () => {
+      connections.add(connection);
+      send(connection, {
+        type: "hello",
+        version,
+        user,
+        description: host.describe(),
+        sessions: host.listSessions(),
+        held: host.pendingHeldActs(),
+        limits: host.limits(),
+      });
+    };
+    socket.onmessage = (event) => {
+      onMessage(connection, event.data).catch((error) => {
+        console.error("helm: handling a page message failed", error);
+        send(connection, { type: "error", message: "Internal error" });
+      });
+    };
+    socket.onclose = () => connections.delete(connection);
+    socket.onerror = () => connections.delete(connection);
+    return response;
+  };
+
+  const headers = (contentType: string, hostHeader: string | null) => {
+    // Safari does not let `'self'` cover WebSockets, so the socket's origin
+    // is named. The host is echoed only if it is plainly a host.
+    const wsHost = hostHeader && /^[\w.\-\[\]:]+$/.test(hostHeader)
+      ? ` ws://${hostHeader} wss://${hostHeader}`
+      : "";
+    return {
+      "content-type": contentType,
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "referrer-policy": "no-referrer",
+      "cross-origin-resource-policy": "same-origin",
+      // Transcripts are untrusted text. Nothing may load from elsewhere, so
+      // a hostile transcript cannot send anything out through an image or a
+      // script.
+      "content-security-policy": "default-src 'none'; script-src 'self'; " +
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+        `connect-src 'self'${wsHost}; base-uri 'none'; form-action 'none'; ` +
+        "frame-ancestors 'none'",
+      [VERSION_HEADER]: version,
+    };
+  };
+
+  const handler = (request: Request): Response => {
+    const auth = authorize(request.headers, options.allowedLogins);
+    if (!auth.ok) return new Response(auth.reason, { status: 403 });
+    if (request.method !== "GET") {
+      return new Response("Method not allowed", { status: 405 });
+    }
+    const url = new URL(request.url);
+    const hostHeader = request.headers.get("host");
+    switch (url.pathname) {
+      case "/":
+        return new Response(shell(version), {
+          headers: headers("text/html; charset=utf-8", hostHeader),
+        });
+      case "/assets/app.js":
+        return new Response(options.script, {
+          headers: headers("text/javascript; charset=utf-8", hostHeader),
+        });
+      case "/assets/app.css":
+        return new Response(options.styles, {
+          headers: headers("text/css; charset=utf-8", hostHeader),
+        });
+      case "/version":
+        return Response.json({ version }, {
+          headers: headers("application/json", hostHeader),
+        });
+      case "/ws":
+        if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+          return new Response("Expected a WebSocket", { status: 426 });
+        }
+        if (!sameOrigin(request.headers)) {
+          return new Response("Cross-origin WebSocket refused", {
+            status: 403,
+          });
+        }
+        return upgrade(request, auth.user);
+      default:
+        return new Response("Not found", { status: 404 });
+    }
+  };
+
+  return {
+    handler,
+    /** Closes every socket and stops listening to the host. */
+    close() {
+      unsubscribe();
+      for (const { socket } of connections) {
+        try {
+          socket.close(1001, "server stopping");
+        } catch {
+          // Already closed.
+        }
+      }
+      connections.clear();
+    },
+  };
+}
+
+/** Serves on loopback only. helm must never listen on another interface. */
+export function serve(options: WebServerOptions) {
+  const web = createHandler(options);
+  const server = Deno.serve({
+    hostname: "127.0.0.1",
+    port: options.port,
+    onListen: ({ port }) =>
+      console.log(`helm ${options.version} on http://127.0.0.1:${port}`),
+  }, web.handler);
+  return {
+    port: (server.addr as Deno.NetAddr).port,
+    async stop() {
+      web.close();
+      await server.shutdown();
+    },
+  };
+}

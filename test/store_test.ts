@@ -79,6 +79,8 @@ Deno.test("catch-up leaves out deltas a complete message replaced", () => {
   // A client that already holds the stale deltas asks from where it is and
   // gets the message that replaces them.
   assertEquals(store.eventsAfter("a", 3).map((e) => e.seq), [4, 5]);
+  // A cold open gets a page of whole messages plus every live delta.
+  assertEquals(store.eventsTail("a", 1).events.map((e) => e.seq), [4, 5]);
   store.appendEvent("a", event("result")); // 6
   assertEquals(store.eventsAfter("a", 0).map((e) => e.seq), [1, 4, 6]);
   store.close();

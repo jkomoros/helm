@@ -1,0 +1,58 @@
+/**
+ * Starts helm: the agent host, then the web server in front of it.
+ */
+
+import { join } from "node:path";
+import { loadConfig } from "./src/config.ts";
+import { ClaudeDriver } from "./src/host/claude-driver.ts";
+import { AgentHost } from "./src/host/host.ts";
+import { Store } from "./src/host/store.ts";
+import { resolveVersion } from "./src/version.ts";
+import { bundleClient } from "./src/web/bundle.ts";
+import { serve } from "./src/web/server.ts";
+
+const projectDir = import.meta.dirname!;
+const config = loadConfig(projectDir);
+const version = resolveVersion(projectDir);
+
+Deno.mkdirSync(config.dataDir, { recursive: true });
+const store = new Store(join(config.dataDir, "helm.db"));
+const host = new AgentHost({
+  store,
+  driver: new ClaudeDriver({
+    executable: config.claudeExecutable,
+    allowBypassPermissions: config.allowBypassPermissions,
+  }),
+  config,
+});
+await host.start();
+
+const [script, styles] = await Promise.all([
+  bundleClient(join(projectDir, "src/client/main.ts")),
+  Deno.readTextFile(join(projectDir, "src/client/styles.css")),
+]);
+const server = serve({
+  host,
+  port: config.port,
+  allowedLogins: config.allowedLogins,
+  version,
+  script,
+  styles,
+});
+if (config.allowedLogins.length === 0) {
+  console.log(
+    "helm: no allowedLogins configured, so only this machine can use it.",
+  );
+}
+
+let stopping = false;
+async function stop() {
+  if (stopping) return;
+  stopping = true;
+  await server.stop();
+  await host.stop();
+  store.close();
+  Deno.exit(0);
+}
+Deno.addSignalListener("SIGINT", stop);
+Deno.addSignalListener("SIGTERM", stop);

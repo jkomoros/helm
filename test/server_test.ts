@@ -1,0 +1,238 @@
+import { assert, assertEquals } from "@std/assert";
+import { AgentHost } from "../src/host/host.ts";
+import { Store } from "../src/host/store.ts";
+import type { ServerMessage } from "../src/web/protocol.ts";
+import { serve, VERSION_HEADER } from "../src/web/server.ts";
+import { claudeEvents, FakeDriver } from "./fake-driver.ts";
+
+const cwd = Deno.makeTempDirSync({ prefix: "helm-test-" });
+globalThis.addEventListener("unload", () => Deno.removeSync(cwd));
+
+async function rig() {
+  const store = new Store(":memory:");
+  const driver = new FakeDriver();
+  const host = new AgentHost({
+    store,
+    driver,
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: true,
+      idleReleaseMinutes: 0,
+    },
+    resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: null }),
+  });
+  await host.start();
+  const server = serve({
+    host,
+    port: 0,
+    allowedLogins: ["alice@example.com"],
+    version: "test-1",
+    script: "/* script */",
+    styles: "/* styles */",
+  });
+  const base = `127.0.0.1:${server.port}`;
+  return {
+    host,
+    driver,
+    base,
+    async stop() {
+      await server.stop();
+      await host.stop();
+      store.close();
+    },
+  };
+}
+
+/** A page's socket, with the messages it has received. */
+async function connect(base: string, headers: Record<string, string> = {}) {
+  // Deno's WebSocket takes request headers; the DOM types do not know it.
+  const options = { headers: { origin: `http://${base}`, ...headers } };
+  const socket = new WebSocket(
+    `ws://${base}/ws`,
+    options as unknown as string[],
+  );
+  const messages: ServerMessage[] = [];
+  let wake = () => {};
+  socket.onmessage = (event) => {
+    messages.push(JSON.parse(event.data));
+    wake();
+  };
+  await new Promise<void>((resolve, reject) => {
+    socket.onopen = () => resolve();
+    socket.onerror = () => reject(new Error("socket refused"));
+  });
+  let read = 0;
+  return {
+    socket,
+    send: (message: unknown) => socket.send(JSON.stringify(message)),
+    /** The next message of the given type, in arrival order. */
+    async next<T extends ServerMessage["type"]>(type: T) {
+      while (true) {
+        while (read < messages.length) {
+          const message = messages[read++];
+          if (message.type === type) {
+            return message as Extract<ServerMessage, { type: T }>;
+          }
+        }
+        await new Promise<void>((resolve) => (wake = resolve));
+      }
+    },
+    async close() {
+      const closed = new Promise((resolve) => (socket.onclose = resolve));
+      socket.close();
+      await closed;
+    },
+  };
+}
+
+Deno.test("pages are served to this machine and refused to strangers", async () => {
+  const { base, stop } = await rig();
+  const get = async (path: string, headers: Record<string, string> = {}) => {
+    const response = await fetch(`http://${base}${path}`, { headers });
+    await response.body?.cancel();
+    return response;
+  };
+  const page = await get("/");
+  assertEquals(page.status, 200);
+  assertEquals(page.headers.get(VERSION_HEADER), "test-1");
+  assert(
+    page.headers.get("content-security-policy")!.includes("default-src 'none'"),
+  );
+  assertEquals((await get("/assets/app.js")).status, 200);
+  assertEquals((await get("/nope")).status, 404);
+  assertEquals(
+    (await get("/", { "tailscale-user-login": "mallory@x.com" })).status,
+    403,
+  );
+  assertEquals((await get("/", { "x-forwarded-for": "1.2.3.4" })).status, 403);
+  assertEquals(
+    (await get("/", { "tailscale-user-login": "alice@example.com" })).status,
+    200,
+  );
+  const post = await fetch(`http://${base}/`, { method: "POST" });
+  await post.body?.cancel();
+  assertEquals(post.status, 405);
+  await stop();
+});
+
+Deno.test("a WebSocket from another origin or login is refused", async () => {
+  const { base, stop } = await rig();
+  const refused = async (headers: Record<string, string>) => {
+    try {
+      const page = await connect(base, headers);
+      await page.close();
+      return false;
+    } catch {
+      return true;
+    }
+  };
+  assertEquals(await refused({ origin: "https://evil.example" }), true);
+  assertEquals(
+    await refused({ "tailscale-user-login": "mallory@x.com" }),
+    true,
+  );
+  assertEquals(await refused({ "x-forwarded-for": "1.2.3.4" }), true);
+  assertEquals(await refused({}), false);
+  await stop();
+});
+
+Deno.test("a page starts a session, follows it live, and catches up after a gap", async () => {
+  const { base, driver, stop } = await rig();
+  const page = await connect(base, {
+    "tailscale-user-login": "alice@example.com",
+  });
+  const hello = await page.next("hello");
+  assertEquals(hello.version, "test-1");
+  assertEquals(hello.user, "alice@example.com");
+  assertEquals(hello.sessions, []);
+
+  page.send({
+    type: "command",
+    command: { id: "c1", kind: "start", cwd, prompt: "hi", issuedBy: "forged" },
+  });
+  const receipt = (await page.next("receipt")).receipt;
+  assertEquals(receipt.status, "succeeded");
+  const id = receipt.sessionId!;
+
+  page.send({ type: "open", sessionId: id });
+  const opened = await page.next("events");
+  assertEquals(opened.reset, true);
+  assertEquals(opened.events.map((e) => e.kind), ["helm.prompt"]);
+  // Who issued a command is the authenticated login, never the page's word.
+  assertEquals(
+    (opened.events[0].native as { issuedBy: string }).issuedBy,
+    "alice@example.com",
+  );
+
+  driver.emit(id, claudeEvents.delta("He"));
+  driver.emit(id, claudeEvents.assistant("Hello"));
+  assertEquals((await page.next("event")).event.seq, 2);
+  assertEquals((await page.next("event")).event.seq, 3);
+  await page.close();
+
+  // While no page is connected the session goes on.
+  driver.emit(id, claudeEvents.toolUse("Bash", "t1", { command: "ls" }));
+  driver.emit(id, claudeEvents.toolResult("t1", "a.txt"));
+  driver.emit(id, claudeEvents.result());
+
+  const again = await connect(base);
+  assertEquals((await again.next("hello")).sessions[0].status, "idle");
+  again.send({ type: "open", sessionId: id, afterSeq: 3 });
+  const caughtUp = await again.next("events");
+  assertEquals(caughtUp.reset, false);
+  assertEquals(caughtUp.events.map((e) => e.seq), [4, 5, 6]);
+  await again.close();
+  await stop();
+});
+
+Deno.test("a held act reaches every page and one answer settles it for all", async () => {
+  const { base, driver, host, stop } = await rig();
+  const laptop = await connect(base);
+  const phone = await connect(base, {
+    "tailscale-user-login": "alice@example.com",
+  });
+  laptop.send({
+    type: "command",
+    command: { id: "c1", kind: "start", cwd, prompt: "hi" },
+  });
+  const id = (await laptop.next("receipt")).receipt.sessionId!;
+  const decision = driver.ask(id, "Bash", { command: "make deploy" });
+  const held = (await phone.next("held")).held;
+  assertEquals(held.length, 1);
+  assertEquals((await laptop.next("held")).held[0].id, held[0].id);
+
+  const answer = (commandId: string, digest: string) => ({
+    type: "command",
+    command: {
+      id: commandId,
+      kind: "answer-held-act",
+      sessionId: id,
+      heldActId: held[0].id,
+      digest,
+      decision: "allow",
+    },
+  });
+  phone.send(answer("a0", "0".repeat(64)));
+  assertEquals(
+    (await phone.next("receipt")).receipt.error?.code,
+    "digest-mismatch",
+  );
+  phone.send(answer("a1", held[0].digest));
+  assertEquals((await phone.next("receipt")).receipt.status, "succeeded");
+  assertEquals((await decision).behavior, "allow");
+  assertEquals((await laptop.next("held")).held, []);
+  assertEquals(host.listSessions()[0].heldCount, 0);
+  laptop.send(answer("a2", held[0].digest));
+  assertEquals(
+    (await laptop.next("receipt")).receipt.error?.code,
+    "not-pending",
+  );
+
+  phone.send({ type: "nonsense" });
+  assertEquals((await phone.next("error")).message, "unknown message type");
+  await laptop.close();
+  await phone.close();
+  await stop();
+});

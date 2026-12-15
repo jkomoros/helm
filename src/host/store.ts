@@ -402,8 +402,25 @@ export class Store {
     ).map(eventFromRow);
   }
 
+  /**
+   * The newest `limit` events that are not deltas, plus every delta still
+   * building a message, however many: a page that cut a streaming message's
+   * first deltas off would show it with its beginning missing.
+   */
   eventsTail(sessionId: string, limit: number): EventPage {
-    return this.#page(sessionId, Number.MAX_SAFE_INTEGER, limit);
+    const page = this.#page(sessionId, Number.MAX_SAFE_INTEGER, limit);
+    const live = this.#all(
+      `SELECT * FROM events WHERE session_id = ? AND kind = ? AND seq > ?
+       ORDER BY seq`,
+      sessionId,
+      DELTA_KIND,
+      this.#deltaFloor(sessionId),
+    ).map(eventFromRow);
+    if (live.length === 0) return page;
+    return {
+      events: [...page.events, ...live].sort((a, b) => a.seq - b.seq),
+      hasMoreBefore: page.hasMoreBefore,
+    };
   }
 
   eventsBefore(sessionId: string, beforeSeq: number, limit: number): EventPage {
@@ -412,13 +429,11 @@ export class Store {
 
   #page(sessionId: string, beforeSeq: number, limit: number): EventPage {
     const rows = this.#all(
-      `SELECT * FROM events
-       WHERE session_id = ? AND seq < ? AND (kind != ? OR seq > ?)
+      `SELECT * FROM events WHERE session_id = ? AND seq < ? AND kind != ?
        ORDER BY seq DESC LIMIT ?`,
       sessionId,
       beforeSeq,
       DELTA_KIND,
-      this.#deltaFloor(sessionId),
       limit + 1,
     );
     const hasMoreBefore = rows.length > limit;

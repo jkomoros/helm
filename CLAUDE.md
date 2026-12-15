@@ -10,11 +10,13 @@ debt section.
   or transmit credential or token files, never call a vendor API directly, never
   use an API key.
 - The server binds 127.0.0.1 only. Every HTTP request and WebSocket upgrade goes
-  through `authorize()` in `src/web/auth.ts`.
+  through `authorize()` in `src/web/auth.ts`, and a local WebSocket must present
+  the local key.
 - `bypassPermissions` stays behind the `allowBypassPermissions` config flag.
 - The web half reaches sessions through `HostApi` only. Nothing under `src/web`
   or `src/client` imports the store or a driver.
-- The event log is append-only. A provider event is stored verbatim.
+- The event log is append-only. A provider event is stored verbatim. Streaming
+  deltas alone are deleted, when the complete message replaces them.
 
 ## Working here
 

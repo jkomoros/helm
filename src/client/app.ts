@@ -15,7 +15,7 @@ import type {
 import type { ServerMessage } from "../web/protocol.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { renderMarkdown } from "./markdown.ts";
-import { MAIN_SCOPE, toolSummary, Transcript } from "./model.ts";
+import { MAIN_SCOPE, Transcript } from "./model.ts";
 import type { TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 
@@ -252,14 +252,18 @@ export class HelmApp extends LitElement {
     this.requestUpdate();
   }
 
-  async #command(command: NewCommand, busyKey?: string): Promise<Receipt> {
+  async #command(
+    command: NewCommand,
+    busyKey?: string,
+    quietCode?: string,
+  ): Promise<Receipt> {
     if (busyKey) {
       this.#busy.add(busyKey);
       this.requestUpdate();
     }
     const receipt = await this.#connection.command(command);
     if (busyKey) this.#busy.delete(busyKey);
-    if (receipt.status !== "succeeded") {
+    if (receipt.status !== "succeeded" && receipt.error?.code !== quietCode) {
       this.#fail(receipt.error?.message ?? "helm could not do that.");
     }
     this.requestUpdate();
@@ -270,14 +274,30 @@ export class HelmApp extends LitElement {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
     const data = new FormData(form);
-    const receipt = await this.#command({
+    const command: NewCommand = {
       kind: "start",
       cwd: String(data.get("cwd") ?? ""),
       prompt: String(data.get("prompt") ?? ""),
       profile: String(data.get("profile") ?? "") || undefined,
       mode: String(data.get("mode") ?? "") || undefined,
       sandbox: data.get("sandbox") === "on",
-    }, "start");
+    };
+    let receipt = await this.#command(command, "start", "untrusted-directory");
+    if (receipt.error?.code === "untrusted-directory") {
+      // The question Claude Code asks in a terminal before it first works
+      // in a directory.
+      const trusted = confirm(
+        `${receipt.error.message}\n\nClaude Code will load that ` +
+          "directory's own instructions, settings, hooks and MCP servers. " +
+          "They can run commands on this Mac without asking. Start only " +
+          "in a directory you trust.",
+      );
+      if (!trusted) return;
+      receipt = await this.#command(
+        { ...command, trustDirectory: true },
+        "start",
+      );
+    }
     // A session that failed to start still exists, with the error in it.
     if (receipt.sessionId && this.#sessions.has(receipt.sessionId)) {
       form.reset();
@@ -632,14 +652,7 @@ export class HelmApp extends LitElement {
             ${act.reason
               ? html`<div class="held-reason">${act.reason}</div>`
               : nothing}
-            <div class="held-summary">${toolSummary(
-              act.toolName,
-              act.input,
-            )}</div>
-            <details>
-              <summary>Exact input</summary>
-              <pre>${JSON.stringify(act.input, null, 2)}</pre>
-            </details>
+            ${this.#heldInput(act)}
           `}
         <div class="held-actions">
           <input
@@ -655,6 +668,37 @@ export class HelmApp extends LitElement {
           </button>
         </div>
       </div>
+    `;
+  }
+
+  /**
+   * Everything an answer releases, in full: a human who allows an act has
+   * to have been shown all of it, not a first line or the agent's own
+   * description of it.
+   */
+  #heldInput(act: HeldAct): TemplateResult {
+    const { command, ...rest } = act.input;
+    const shell = act.toolName === "Bash" && typeof command === "string";
+    const lines = shell ? command.split("\n").length : 0;
+    return html`
+      ${shell
+        ? html`
+          <div class="held-label">
+            Command${lines > 1 ? ` (${lines} lines)` : ""}
+          </div>
+          <pre class="held-input">${command}</pre>
+        `
+        : nothing}
+      ${!shell || Object.keys(rest).length > 0
+        ? html`
+          <div class="held-label">${shell ? "Other input" : "Input"}</div>
+          <pre class="held-input">${JSON.stringify(
+            shell ? rest : act.input,
+            null,
+            2,
+          )}</pre>
+        `
+        : nothing}
     `;
   }
 
@@ -840,7 +884,15 @@ export class HelmApp extends LitElement {
           ? this.#newSession()
           : html`
             <main class="pane empty">
-              ${this.#loaded
+              ${this.#connection.locked
+                ? html`
+                  <p>
+                    This page does not hold helm's local key. On the Mac
+                    that runs helm, open it with
+                    <code>deno task open</code>.
+                  </p>
+                `
+                : this.#loaded
                 ? "Pick a session, or start a new one."
                 : "Connecting…"}
             </main>

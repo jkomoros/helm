@@ -83,6 +83,7 @@ Deno.test("catch-up leaves out deltas a complete message replaced", () => {
   assertEquals(store.eventsTail("a", 1).events.map((e) => e.seq), [4, 5]);
   store.appendEvent("a", event("result")); // 6
   assertEquals(store.eventsAfter("a", 0).map((e) => e.seq), [1, 4, 6]);
+  assertEquals(store.eventsAfter("a", 0, 2).map((e) => e.seq), [1, 4]);
   store.close();
 });
 

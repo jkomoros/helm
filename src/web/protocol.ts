@@ -118,6 +118,7 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         mode: optionalText(raw.mode, "mode", 50),
         sandbox: raw.sandbox,
         title: optionalText(raw.title, "title", 200),
+        trustDirectory: raw.trustDirectory === true,
       };
     }
     case "prompt":

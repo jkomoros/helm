@@ -4,6 +4,11 @@
  */
 
 import type { Receipt } from "../host/types.ts";
+import {
+  KEY_HEADER,
+  KEY_PROTOCOL_PREFIX,
+  SOCKET_PROTOCOL,
+} from "../web/auth.ts";
 import type {
   ClientCommand,
   ClientMessage,
@@ -16,12 +21,43 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 export type NewCommand = DistributiveOmit<ClientCommand, "id">;
 
 const RETRY_MS = [250, 500, 1000, 2000, 5000];
+const KEY_STORE = "helm.local-key";
+
+/**
+ * This install's local key, which a page on the Mac itself must present.
+ * `deno task open` hands it over in the address's fragment, which a browser
+ * never sends anywhere; it is kept for next time and taken out of the
+ * address.
+ */
+function localKey(): string | null {
+  const handed = /^#key=([0-9a-f]{64})$/.exec(location.hash)?.[1];
+  try {
+    if (handed) {
+      localStorage.setItem(KEY_STORE, handed);
+      history.replaceState(null, "", location.pathname);
+    }
+    return localStorage.getItem(KEY_STORE);
+  } catch {
+    return handed ?? null;
+  }
+}
 
 export class Connection {
   connected = false;
+  /** helm wants a local key this page does not hold. */
+  locked = false;
+  #key = localKey();
   #socket: WebSocket | null = null;
   #attempt = 0;
-  #pending = new Map<string, (receipt: Receipt) => void>();
+  /**
+   * Commands sent and not yet answered. They outlive the socket: after a
+   * reconnect each is sent again under the same id, which helm answers with
+   * what became of the first sending instead of running it twice.
+   */
+  #pending = new Map<
+    string,
+    { command: ClientCommand; settle: (receipt: Receipt) => void }
+  >();
   #onMessage: (message: ServerMessage) => void;
   #onStatus: (connected: boolean) => void;
 
@@ -31,7 +67,7 @@ export class Connection {
   ) {
     this.#onMessage = onMessage;
     this.#onStatus = onStatus;
-    this.#connect();
+    this.#begin();
     // A phone that slept has a dead socket it has not noticed yet.
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && !this.connected) {
@@ -40,22 +76,47 @@ export class Connection {
     });
   }
 
+  /** Finds out whether helm will take this page before trying a socket. */
+  async #begin(): Promise<void> {
+    try {
+      const response = await fetch("/whoami", {
+        headers: this.#key ? { [KEY_HEADER]: this.#key } : {},
+      });
+      const who = await response.json();
+      if (who.keyOk === false) {
+        this.locked = true;
+        this.#onStatus(false);
+        return;
+      }
+    } catch {
+      // The socket's own retries cover a server that is not up yet.
+    }
+    this.#connect();
+  }
+
   #connect(): void {
+    if (this.locked) return;
     if (
       this.#socket && this.#socket.readyState <= WebSocket.OPEN
     ) return;
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
-    const socket = new WebSocket(`${scheme}//${location.host}/ws`);
+    const socket = new WebSocket(`${scheme}//${location.host}/ws`, [
+      SOCKET_PROTOCOL,
+      ...(this.#key ? [`${KEY_PROTOCOL_PREFIX}${this.#key}`] : []),
+    ]);
     this.#socket = socket;
     socket.onopen = () => {
       this.#attempt = 0;
       this.connected = true;
+      for (const { command } of this.#pending.values()) {
+        socket.send(JSON.stringify({ type: "command", command }));
+      }
       this.#onStatus(true);
     };
     socket.onmessage = (event) => {
       const message = JSON.parse(event.data) as ServerMessage;
       if (message.type === "receipt") {
-        this.#pending.get(message.receipt.commandId)?.(message.receipt);
+        this.#pending.get(message.receipt.commandId)?.settle(message.receipt);
         this.#pending.delete(message.receipt.commandId);
       }
       this.#onMessage(message);
@@ -65,21 +126,6 @@ export class Connection {
       this.#socket = null;
       this.connected = false;
       this.#onStatus(false);
-      // Whatever was in flight may or may not have happened; the receipt
-      // is not coming on this socket.
-      for (const [commandId, settle] of this.#pending) {
-        settle({
-          commandId,
-          sessionId: null,
-          status: "unknown",
-          error: {
-            code: "disconnected",
-            message: "The connection dropped before helm answered.",
-          },
-          updatedAt: new Date().toISOString(),
-        });
-      }
-      this.#pending.clear();
       const wait = RETRY_MS[Math.min(this.#attempt++, RETRY_MS.length - 1)];
       setTimeout(() => this.#connect(), wait);
     };
@@ -103,12 +149,10 @@ export class Connection {
         updatedAt: new Date().toISOString(),
       });
     }
+    const sent = { ...command, id } as ClientCommand;
     return new Promise((resolve) => {
-      this.#pending.set(id, resolve);
-      this.send({
-        type: "command",
-        command: { ...command, id } as ClientCommand,
-      });
+      this.#pending.set(id, { command: sent, settle: resolve });
+      this.send({ type: "command", command: sent });
     });
   }
 }

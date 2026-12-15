@@ -8,6 +8,7 @@ import { ClaudeDriver } from "./src/host/claude-driver.ts";
 import { AgentHost } from "./src/host/host.ts";
 import { Store } from "./src/host/store.ts";
 import { resolveVersion } from "./src/version.ts";
+import { loadLocalKey } from "./src/web/auth.ts";
 import { bundleClient } from "./src/web/bundle.ts";
 import { serve } from "./src/web/server.ts";
 
@@ -35,10 +36,12 @@ const server = serve({
   host,
   port: config.port,
   allowedLogins: config.allowedLogins,
+  localKey: loadLocalKey(config.dataDir),
   version,
   script,
   styles,
 });
+console.log("helm: open it on this machine with `deno task open`.");
 if (config.allowedLogins.length === 0) {
   console.log(
     "helm: no allowedLogins configured, so only this machine can use it.",

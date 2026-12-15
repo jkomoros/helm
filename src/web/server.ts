@@ -5,7 +5,14 @@
  */
 
 import type { HostApi, HostNotification } from "../host/types.ts";
-import { authorize, sameOrigin } from "./auth.ts";
+import {
+  authorize,
+  KEY_HEADER,
+  keyMatches,
+  sameOrigin,
+  SOCKET_PROTOCOL,
+  socketKey,
+} from "./auth.ts";
 import {
   MAX_CATCH_UP,
   PAGE_SIZE,
@@ -17,6 +24,11 @@ export interface WebServerOptions {
   host: HostApi;
   port: number;
   allowedLogins: readonly string[];
+  /**
+   * What a page on this machine must present to open a WebSocket. Without
+   * one, any local process may.
+   */
+  localKey?: string;
   version: string;
   /** The bundled page script. */
   script: string;
@@ -102,7 +114,8 @@ export function createHandler(options: WebServerOptions) {
         connection.openSession = sessionId;
         const after = afterSeq === undefined
           ? undefined
-          : host.eventsAfter(sessionId, afterSeq);
+          // One more than may be sent is enough to know it is too many.
+          : host.eventsAfter(sessionId, afterSeq, MAX_CATCH_UP + 1);
         if (after && after.length <= MAX_CATCH_UP) {
           send(connection, {
             type: "events",
@@ -148,7 +161,13 @@ export function createHandler(options: WebServerOptions) {
   };
 
   const upgrade = (request: Request, user: string): Response => {
-    const { socket, response } = Deno.upgradeWebSocket(request);
+    const offered = request.headers.get("sec-websocket-protocol") ?? "";
+    const { socket, response } = Deno.upgradeWebSocket(
+      request,
+      offered.split(",").some((name) => name.trim() === SOCKET_PROTOCOL)
+        ? { protocol: SOCKET_PROTOCOL }
+        : {},
+    );
     const connection: Connection = { socket, user, openSession: null };
     socket.onopen = () => {
       connections.add(connection);
@@ -204,6 +223,10 @@ export function createHandler(options: WebServerOptions) {
     }
     const url = new URL(request.url);
     const hostHeader = request.headers.get("host");
+    const { localKey } = options;
+    // A Tailscale login is its own proof. The local user has none, so it
+    // presents the key.
+    const needsKey = auth.user === "local" && localKey !== undefined;
     switch (url.pathname) {
       case "/":
         return new Response(shell(version), {
@@ -221,12 +244,25 @@ export function createHandler(options: WebServerOptions) {
         return Response.json({ version }, {
           headers: headers("application/json", hostHeader),
         });
+      case "/whoami":
+        // Lets a page learn, before it tries a socket, whether the key it
+        // holds is the one wanted.
+        return Response.json({
+          user: auth.user,
+          keyOk: !needsKey ||
+            keyMatches(request.headers.get(KEY_HEADER), localKey),
+        }, { headers: headers("application/json", hostHeader) });
       case "/ws":
         if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
           return new Response("Expected a WebSocket", { status: 426 });
         }
         if (!sameOrigin(request.headers)) {
           return new Response("Cross-origin WebSocket refused", {
+            status: 403,
+          });
+        }
+        if (needsKey && !keyMatches(socketKey(request.headers), localKey)) {
+          return new Response("The local key is missing or wrong", {
             status: 403,
           });
         }

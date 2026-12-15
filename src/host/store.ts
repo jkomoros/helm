@@ -4,7 +4,11 @@
  * for each command, held acts, and the newest usage limits per profile.
  */
 
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import {
+  DatabaseSync,
+  type SQLInputValue,
+  type StatementSync,
+} from "node:sqlite";
 import { DELTA_KIND, DELTA_SUPERSEDING_KINDS } from "./normalize.ts";
 import type {
   Command,
@@ -194,12 +198,14 @@ function sessionFromRow(row: Row): SessionRecord {
   };
 }
 
+const SUPERSEDING = new Set<string>(DELTA_SUPERSEDING_KINDS);
 const supersedingKinds = DELTA_SUPERSEDING_KINDS.map((kind) => `'${kind}'`)
   .join(", ");
 
 export class Store {
   #db: DatabaseSync;
   #now: () => Date;
+  #statements = new Map<string, StatementSync>();
 
   constructor(path: string, now: () => Date = () => new Date()) {
     this.#db = new DatabaseSync(path);
@@ -216,16 +222,26 @@ export class Store {
     return this.#now().toISOString();
   }
 
+  /** Statements are prepared once: appending an event runs per token. */
+  #statement(sql: string): StatementSync {
+    let statement = this.#statements.get(sql);
+    if (!statement) {
+      statement = this.#db.prepare(sql);
+      this.#statements.set(sql, statement);
+    }
+    return statement;
+  }
+
   #all(sql: string, ...params: SQLInputValue[]): Row[] {
-    return this.#db.prepare(sql).all(...params) as Row[];
+    return this.#statement(sql).all(...params) as Row[];
   }
 
   #get(sql: string, ...params: SQLInputValue[]): Row | undefined {
-    return this.#db.prepare(sql).get(...params) as Row | undefined;
+    return this.#statement(sql).get(...params) as Row | undefined;
   }
 
   #run(sql: string, ...params: SQLInputValue[]): void {
-    this.#db.prepare(sql).run(...params);
+    this.#statement(sql).run(...params);
   }
 
   #transaction<T>(body: () => T): T {
@@ -327,6 +343,14 @@ export class Store {
     return this.session(id);
   }
 
+  /** Whether any session has run in this repository. */
+  repoKnown(repoRoot: string): boolean {
+    return this.#get(
+      "SELECT 1 FROM sessions WHERE repo_root = ? LIMIT 1",
+      repoRoot,
+    ) !== undefined;
+  }
+
   /** Directories sessions have run in, most recently used first. */
   recentDirectories(limit: number): string[] {
     return this.#all(
@@ -373,6 +397,17 @@ export class Store {
         record.parentToolUseId,
         JSON.stringify(record.native ?? null),
       );
+      // The complete message replaces the streaming deltas that built it.
+      // They are drafts no reader is sent again, so they go, rather than
+      // keep every token of every session forever.
+      if (SUPERSEDING.has(record.kind)) {
+        this.#run(
+          "DELETE FROM events WHERE session_id = ? AND kind = ? AND seq < ?",
+          sessionId,
+          DELTA_KIND,
+          record.seq,
+        );
+      }
       return record;
     });
   }
@@ -390,15 +425,21 @@ export class Store {
     return (row?.floor as number | null) ?? 0;
   }
 
-  eventsAfter(sessionId: string, afterSeq: number): EventRecord[] {
+  /** Events after `afterSeq`, oldest first, at most `limit` of them. */
+  eventsAfter(
+    sessionId: string,
+    afterSeq: number,
+    limit = Number.MAX_SAFE_INTEGER,
+  ): EventRecord[] {
     return this.#all(
       `SELECT * FROM events
        WHERE session_id = ? AND seq > ? AND (kind != ? OR seq > ?)
-       ORDER BY seq`,
+       ORDER BY seq LIMIT ?`,
       sessionId,
       afterSeq,
       DELTA_KIND,
       this.#deltaFloor(sessionId),
+      limit,
     ).map(eventFromRow);
   }
 

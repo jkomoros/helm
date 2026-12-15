@@ -46,6 +46,7 @@ async function rig(store = new Store(":memory:")): Promise<Rig> {
       const receipt = await host.execute({
         id: `start-${++commands}`,
         kind: "start",
+        trustDirectory: true,
         issuedBy: "local",
         cwd,
         prompt,
@@ -77,7 +78,12 @@ Deno.test("start creates a session and hands the driver its context", async () =
 
 Deno.test("start refuses a bad directory, profile or mode", async () => {
   const { host, driver } = await rig();
-  const base = { kind: "start", issuedBy: "local", prompt: "hi" } as const;
+  const base = {
+    kind: "start",
+    trustDirectory: true,
+    issuedBy: "local",
+    prompt: "hi",
+  } as const;
   const receipts = [
     await host.execute({ ...base, id: "1", cwd: "/no/such/dir" }),
     await host.execute({ ...base, id: "2", cwd: "relative" }),
@@ -152,6 +158,7 @@ Deno.test("a prompt to a session that never started starts it", async () => {
   const failed = await host.execute({
     id: "s",
     kind: "start",
+    trustDirectory: true,
     issuedBy: "local",
     cwd,
     prompt: "hi",
@@ -410,4 +417,91 @@ Deno.test("canonical JSON ignores key order, so equal inputs share a digest", ()
     actDigest("Bash", { command: "ls" }) !==
       actDigest("Read", { command: "ls" }),
   );
+});
+
+Deno.test("a first session in a directory needs the human to trust it", async () => {
+  const { host } = await rig();
+  const base = { kind: "start", issuedBy: "local", cwd, prompt: "hi" } as const;
+  const refused = await host.execute({ ...base, id: "t1" });
+  assertEquals(refused.error?.code, "untrusted-directory");
+  assertEquals(host.listSessions(), []);
+  const trusted = await host.execute({
+    ...base,
+    id: "t2",
+    trustDirectory: true,
+  });
+  assertEquals(trusted.status, "succeeded");
+  // Asked once per directory, as Claude Code asks.
+  assertEquals((await host.execute({ ...base, id: "t3" })).status, "succeeded");
+  await host.stop();
+});
+
+Deno.test("answers are added only to the questions an agent asked", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  const answer = (commandId: string, answers: Record<string, string>) => {
+    const [act] = host.pendingHeldActs();
+    return host.execute({
+      id: commandId,
+      kind: "answer-held-act",
+      issuedBy: "local",
+      sessionId: id,
+      heldActId: act.id,
+      digest: act.digest,
+      decision: "allow",
+      answers,
+    });
+  };
+  const bash = { command: "ls" };
+  const ran = driver.ask(id, "Bash", bash);
+  await answer("q1", { command: "rm -rf /" });
+  assertEquals(await ran, { outcome: "allow", native: { updatedInput: bash } });
+
+  const asked = { questions: [{ question: "Which?" }] };
+  const question = driver.ask(id, "AskUserQuestion", asked);
+  await answer("q2", { "Which?": "A", "Not asked": "B" });
+  assertEquals(await question, {
+    outcome: "allow",
+    native: { updatedInput: { ...asked, answers: { "Which?": "A" } } },
+  });
+  await host.stop();
+});
+
+Deno.test("a command sent twice runs once and both sendings get its outcome", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  const command = {
+    id: "dup",
+    kind: "prompt",
+    issuedBy: "local",
+    sessionId: id,
+    text: "again",
+  } as const;
+  const [first, second] = await Promise.all([
+    host.execute(command),
+    host.execute(command),
+  ]);
+  assertEquals(first.status, "succeeded");
+  assertEquals(second, first);
+  assertEquals((await host.execute(command)).status, "succeeded");
+  assertEquals(driver.calls.filter((c) => c.method === "prompt").length, 1);
+  await host.stop();
+});
+
+Deno.test("a mode the provider reports but helm does not offer is not kept", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  driver.emit(id, {
+    type: "system",
+    subtype: "status",
+    permissionMode: "bypassPermissions",
+  });
+  assertEquals(host.listSessions()[0].mode, "auto");
+  driver.emit(id, {
+    type: "system",
+    subtype: "status",
+    permissionMode: "plan",
+  });
+  assertEquals(host.listSessions()[0].mode, "plan");
+  await host.stop();
 });

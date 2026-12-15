@@ -388,7 +388,16 @@ export class ClaudeDriver implements AgentDriver {
   ): Promise<void> {
     let error: string | undefined;
     try {
-      for await (const event of live.query) callbacks.onEvent(id, event);
+      for await (const event of live.query) {
+        // A failure to record one event must not end the reading: the
+        // provider would run on unread, and a later resume would start a
+        // second process on the same session.
+        try {
+          callbacks.onEvent(id, event);
+        } catch (thrown) {
+          console.error("helm: recording a provider event failed", thrown);
+        }
+      }
     } catch (thrown) {
       if (!live.closing) {
         const message = thrown instanceof Error
@@ -399,6 +408,11 @@ export class ClaudeDriver implements AgentDriver {
       }
     } finally {
       live.input.end();
+      try {
+        live.query.close();
+      } catch {
+        // Already gone.
+      }
       if (this.#live.get(id) === live) this.#live.delete(id);
     }
     callbacks.onSessionClosed(id, error);

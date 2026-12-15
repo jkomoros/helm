@@ -46,9 +46,16 @@ async function rig() {
 }
 
 /** A page's socket, with the messages it has received. */
-async function connect(base: string, headers: Record<string, string> = {}) {
+async function connect(
+  base: string,
+  headers: Record<string, string> = {},
+  protocols: string[] = [],
+) {
   // Deno's WebSocket takes request headers; the DOM types do not know it.
-  const options = { headers: { origin: `http://${base}`, ...headers } };
+  const options = {
+    headers: { origin: `http://${base}`, ...headers },
+    protocols,
+  };
   const socket = new WebSocket(
     `ws://${base}/ws`,
     options as unknown as string[],
@@ -150,7 +157,14 @@ Deno.test("a page starts a session, follows it live, and catches up after a gap"
 
   page.send({
     type: "command",
-    command: { id: "c1", kind: "start", cwd, prompt: "hi", issuedBy: "forged" },
+    command: {
+      id: "c1",
+      kind: "start",
+      trustDirectory: true,
+      cwd,
+      prompt: "hi",
+      issuedBy: "forged",
+    },
   });
   const receipt = (await page.next("receipt")).receipt;
   assertEquals(receipt.status, "succeeded");
@@ -195,7 +209,13 @@ Deno.test("a held act reaches every page and one answer settles it for all", asy
   });
   laptop.send({
     type: "command",
-    command: { id: "c1", kind: "start", cwd, prompt: "hi" },
+    command: {
+      id: "c1",
+      kind: "start",
+      trustDirectory: true,
+      cwd,
+      prompt: "hi",
+    },
   });
   const id = (await laptop.next("receipt")).receipt.sessionId!;
   const decision = driver.ask(id, "Bash", { command: "make deploy" });
@@ -235,4 +255,62 @@ Deno.test("a held act reaches every page and one answer settles it for all", asy
   await laptop.close();
   await phone.close();
   await stop();
+});
+
+Deno.test("with a local key, this machine's socket must present it", async () => {
+  const store = new Store(":memory:");
+  const host = new AgentHost({
+    store,
+    driver: new FakeDriver(),
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: false,
+      idleReleaseMinutes: 0,
+    },
+  });
+  await host.start();
+  const key = "k".repeat(64);
+  const server = serve({
+    host,
+    port: 0,
+    allowedLogins: ["alice@example.com"],
+    localKey: key,
+    version: "test-1",
+    script: "",
+    styles: "",
+  });
+  const base = `127.0.0.1:${server.port}`;
+  const opens = async (
+    headers: Record<string, string>,
+    protocols: string[] = [],
+  ) => {
+    try {
+      const page = await connect(base, headers, protocols);
+      await page.close();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const offer = (value: string) => ["helm", `helm-key.${value}`];
+  assertEquals(await opens({}), false);
+  assertEquals(await opens({}, offer("x".repeat(64))), false);
+  assertEquals(await opens({}, offer(key)), true);
+  // A Tailscale login is its own proof.
+  assertEquals(
+    await opens({
+      "tailscale-user-login": "alice@example.com",
+      "x-forwarded-host": base,
+    }),
+    true,
+  );
+  const who = async (headers: Record<string, string>) =>
+    (await (await fetch(`http://${base}/whoami`, { headers })).json()).keyOk;
+  assertEquals(await who({}), false);
+  assertEquals(await who({ "x-helm-key": key }), true);
+  await server.stop();
+  await host.stop();
+  store.close();
 });

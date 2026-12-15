@@ -101,6 +101,11 @@ export interface StartCommand extends CommandBase {
   mode?: string;
   sandbox?: boolean;
   title?: string;
+  /**
+   * The human has agreed to work in a directory helm has not used before,
+   * knowing its own Claude settings, hooks and MCP servers will load.
+   */
+  trustDirectory?: boolean;
 }
 
 export interface PromptCommand extends CommandBase {
@@ -222,7 +227,11 @@ export interface HostApi {
    * Everything after `afterSeq`, in order. Streaming deltas a later complete
    * message has replaced are left out; they remain in the log.
    */
-  eventsAfter(sessionId: string, afterSeq: number): EventRecord[];
+  eventsAfter(
+    sessionId: string,
+    afterSeq: number,
+    limit?: number,
+  ): EventRecord[];
   /** The newest `limit` events for a client opening a session cold. */
   eventsTail(sessionId: string, limit: number): EventPage;
   /** The `limit` events just before `beforeSeq`, for scrolling back. */

@@ -38,6 +38,7 @@ Needs [Deno](https://deno.com) 2.9 or later and a logged-in Claude Code
 ```sh
 deno task dev     # serve on http://127.0.0.1:4780, restart on a source change
 deno task start   # the same, without watching
+deno task open    # open it in this Mac's browser (hands the page the local key)
 deno task test
 deno task check   # fmt, lint, type-check
 ```
@@ -45,6 +46,12 @@ deno task check   # fmt, lint, type-check
 There is no build step: the server bundles the page's TypeScript when it starts.
 A page that finds the server on different code than it was loaded from reloads
 itself.
+
+On the Mac itself, open helm with `deno task open` the first time in each
+browser. A page there must present this install's local key (`data/local-key`,
+made on first start, readable only by you) to open its WebSocket; the task puts
+the key in the address's fragment, and the page keeps it and takes it out of the
+address. Without the key the page says so and does nothing.
 
 Configuration is optional. Copy `helm.config.example.json` to `helm.config.json`
 (not committed) to change it; `src/config.ts` documents every field. The one
@@ -60,9 +67,10 @@ helm listens on 127.0.0.1 only, always. To use it from another device:
    `scripts/tailscale-serve.sh remove` takes it away.
 
 `tailscale serve` adds a `Tailscale-User-Login` header to what it forwards. A
-request with that header must name an allowed login. A request without it is
-accepted only when it is plainly local: no proxy headers and a loopback `Host`.
-WebSocket upgrades get the same check, and must come from the page's own origin.
+request with that header must name an allowed login, and needs no key. A request
+without it is accepted only when it is plainly local: no proxy headers and a
+loopback `Host`. WebSocket upgrades get the same check, must come from the
+page's own origin, and from the local user must carry the local key.
 
 ### Keep it running
 
@@ -79,7 +87,8 @@ Two halves with a narrow boundary between them, in one process for now.
   acts are separate records. Events are an append-only log per session with a
   per-session sequence number, so a page asks for "everything after N". Each
   event keeps the provider's event verbatim beside a small normalized view
-  (kind, role, text, tool).
+  (kind, role, text, tool). The one thing ever removed is a streaming delta,
+  once the complete message it was building is in the log.
 - `driver.ts`: the provider boundary. It follows the shape of the lib agent
   connector's `AgentDriver`, plus a callback for streamed events and one for
   permission requests, named as that connector's streaming sketch names them.
@@ -117,8 +126,13 @@ What v0 enforces in its own code, and what it leaves to the provider.
 
 **Enforced by helm**
 
-- Who may connect: loopback, or an allowlisted Tailscale login. Everything a
-  connected page can do, any allowed login can do.
+- Who may connect: a page on this Mac that holds the local key, or an
+  allowlisted Tailscale login. Everything a connected page can do, any allowed
+  login can do.
+- Trusting a directory: the first session in a repository helm has not used
+  needs a confirmation, because that repository's own Claude settings, hooks and
+  MCP servers will load and can run commands without asking. Claude Code asks
+  the same in a terminal; the SDK does not, so helm does.
 - Which modes can be asked for: `bypassPermissions` is refused unless
   `allowBypassPermissions` is set in the config file. Nothing in the UI sets it.
 - Which profiles a session may use: only those listed (or discovered) in the
@@ -127,8 +141,9 @@ What v0 enforces in its own code, and what it leaves to the provider.
   shown, and stays pending until a human answers or the provider withdraws it.
   An answer names the digest of the act the page displayed; a mismatch releases
   nothing. An act is resolved at most once. What runs on "allow" is the stored
-  input, not anything the page sent back. Requests and outcomes are in the
-  session's event log.
+  input, not anything the page sent back; the one addition is answers to an
+  `AskUserQuestion`, limited to the questions asked. The card shows the whole
+  input, never a summary. Requests and outcomes are in the session's event log.
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   session's environment, so it can only run on the profile's own login.
 
@@ -149,6 +164,22 @@ What v0 enforces in its own code, and what it leaves to the provider.
 
 **Not done yet**
 
+- **An agent helm runs can reach helm.** This is the weakest part. helm's
+  sessions run as the same macOS user as helm, unsandboxed by default, so a
+  command an agent is allowed to run can read `data/local-key`, or, once
+  `allowedLogins` is set, send a `Tailscale-User-Login` header itself (helm
+  cannot tell `tailscale serve` from another local process: both connect from
+  loopback). Either way it can open the WebSocket and allow its own held acts,
+  start sessions or change modes. The local key stops a process that does not go
+  looking, and other macOS users; it does not stop a deliberate one. The same
+  forgery makes the name on a decision record only as good as that. The real fix
+  is to put the host out of the agents' reach: its own macOS user or a socket
+  only a broker can open, or sessions sandboxed so they cannot read the data
+  directory or connect to helm's port.
+- A repository trusted once stays trusted. Settings, hooks and MCP servers it
+  gains later load without a new question, and its permission rules can still
+  let acts through without a held act.
+
 - Only "allow once" and "deny". The provider's "always allow" suggestions are
   not offered.
 - No policy of helm's own: no per-directory rules, no limits on what a remote
@@ -157,4 +188,6 @@ What v0 enforces in its own code, and what it leaves to the provider.
 - One trust level. An allowlisted login can start a session in any directory the
   Mac's user can read, which is the point, and is also all of the risk.
 - The decision record names the login that answered, taken from the proxy
-  header. It is as trustworthy as the tailnet.
+  header. It is as trustworthy as the tailnet, and as the point above.
+- Every allowed login sees every session and may answer any held act; sessions
+  have no owner.

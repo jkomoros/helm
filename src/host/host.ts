@@ -5,8 +5,8 @@
  * alive while the web server restarts.
  */
 
-import { statSync } from "node:fs";
-import { basename, dirname, isAbsolute } from "node:path";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join } from "node:path";
 import { expandHome } from "../config.ts";
 import { actDigest } from "./digest.ts";
 import type {
@@ -101,6 +101,29 @@ function titleFrom(prompt: string): string {
   return line.length > TITLE_LENGTH ? `${line.slice(0, TITLE_LENGTH)}…` : line;
 }
 
+/**
+ * Whether `commonDir` is a repository that itself lists `toplevel` as one of
+ * its linked worktrees. What git prints for a directory comes from files in
+ * that directory, which a hostile checkout controls; only the primary
+ * repository's own record of the worktree makes the link mutual.
+ */
+function ownsWorktree(commonDir: string, toplevel: string): boolean {
+  if (basename(commonDir) !== ".git") return false;
+  try {
+    const worktrees = join(commonDir, "worktrees");
+    return readdirSync(worktrees).some((name) => {
+      try {
+        return readFileSync(join(worktrees, name, "gitdir"), "utf8").trim() ===
+          join(toplevel, ".git");
+      } catch {
+        return false;
+      }
+    });
+  } catch {
+    return false;
+  }
+}
+
 /** Finds the checkout a directory belongs to by asking git. */
 export function resolveRepoWithGit(cwd: string): RepoInfo {
   try {
@@ -127,7 +150,10 @@ export function resolveRepoWithGit(cwd: string): RepoInfo {
       : toplevel;
     const inside = commonDir === toplevel ||
       commonDir.startsWith(`${toplevel}/`);
-    return { repoRoot, externalGitDir: inside ? null : commonDir };
+    // The external directory becomes writable inside the sandbox, so it is
+    // named only when the link is confirmed from the other side.
+    const external = !inside && ownsWorktree(commonDir, toplevel);
+    return { repoRoot, externalGitDir: external ? commonDir : null };
   } catch {
     return { repoRoot: cwd, externalGitDir: null };
   }
@@ -157,6 +183,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/**
+ * The answers a page may add to a held act's input: none unless the act is
+ * the agent asking questions, and then only answers to those questions.
+ */
+function questionAnswers(
+  act: HeldAct,
+  answers: Record<string, string> | undefined,
+): Record<string, string> | undefined {
+  if (!answers || act.toolName !== "AskUserQuestion") return undefined;
+  const questions = Array.isArray(act.input.questions)
+    ? act.input.questions
+    : [];
+  const asked = new Set(
+    questions.map((item) => isRecord(item) ? item.question : undefined),
+  );
+  const kept = Object.entries(answers).filter(([question]) =>
+    asked.has(question)
+  );
+  return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
 export class AgentHost implements HostApi {
   #store: Store;
   #driver: AgentDriver;
@@ -168,6 +215,8 @@ export class AgentHost implements HostApi {
   #waiters = new Map<string, (decision: PermissionDecision) => void>();
   /** Per-session tails of the ordered command queue. */
   #chains = new Map<string, Promise<unknown>>();
+  /** Commands being carried out now, by id, with their eventual receipts. */
+  #running = new Map<string, Promise<Receipt>>();
   #idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
   /** Sessions whose provider reports turn state itself. */
   #reportsState = new Set<string>();
@@ -238,8 +287,12 @@ export class AgentHost implements HostApi {
     return this.#store.listSessions();
   }
 
-  eventsAfter(sessionId: string, afterSeq: number): EventRecord[] {
-    return this.#store.eventsAfter(sessionId, afterSeq);
+  eventsAfter(
+    sessionId: string,
+    afterSeq: number,
+    limit?: number,
+  ): EventRecord[] {
+    return this.#store.eventsAfter(sessionId, afterSeq, limit);
   }
 
   eventsTail(sessionId: string, limit: number): EventPage {
@@ -280,12 +333,25 @@ export class AgentHost implements HostApi {
       ? this.#newId()
       : command.sessionId;
     if (!this.#store.recordCommand(command, sessionId)) {
-      return this.#store.receipt(command.id) ?? this.#store.writeReceipt({
-        commandId: command.id,
-        sessionId,
-        status: "unknown",
-      });
+      // A command sent twice (a page resending after its connection
+      // dropped) runs once; the second sending gets the first one's outcome.
+      return await this.#running.get(command.id) ??
+        this.#store.receipt(command.id) ?? this.#store.writeReceipt({
+          commandId: command.id,
+          sessionId,
+          status: "unknown",
+        });
     }
+    const receipt = this.#execute(command, sessionId);
+    this.#running.set(command.id, receipt);
+    try {
+      return await receipt;
+    } finally {
+      this.#running.delete(command.id);
+    }
+  }
+
+  async #execute(command: Command, sessionId: string): Promise<Receipt> {
     // Written before the provider is touched: if helm dies during the call,
     // the next start finds this claim and marks it unknown.
     this.#store.writeReceipt({
@@ -299,20 +365,7 @@ export class AgentHost implements HostApi {
     const immediate = command.kind === "interrupt" ||
       command.kind === "answer-held-act" || command.kind === "start";
     const run = async () => await this.#run(command, sessionId);
-    let outcome: Promise<Record<string, unknown>>;
-    if (immediate) {
-      outcome = run();
-    } else {
-      const tail = this.#chains.get(sessionId) ?? Promise.resolve();
-      outcome = tail.then(run, run);
-      const settled = outcome.catch(() => {});
-      this.#chains.set(sessionId, settled);
-      settled.then(() => {
-        if (this.#chains.get(sessionId) === settled) {
-          this.#chains.delete(sessionId);
-        }
-      });
-    }
+    const outcome = immediate ? run() : this.#enqueue(sessionId, run);
     try {
       const result = await outcome;
       return this.#store.writeReceipt({
@@ -334,6 +387,20 @@ export class AgentHost implements HostApi {
         },
       });
     }
+  }
+
+  /** Runs `run` after everything already queued for the session. */
+  #enqueue<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
+    const tail = this.#chains.get(sessionId) ?? Promise.resolve();
+    const outcome = tail.then(run, run);
+    const settled = outcome.then(() => {}, () => {});
+    this.#chains.set(sessionId, settled);
+    settled.then(() => {
+      if (this.#chains.get(sessionId) === settled) {
+        this.#chains.delete(sessionId);
+      }
+    });
+    return outcome;
   }
 
   #run(
@@ -425,6 +492,15 @@ export class AgentHost implements HostApi {
     const mode = command.mode ?? this.describe().defaultMode;
     this.#requireMode(mode);
     const repo = this.#resolveRepo(real);
+    // Claude Code asks before it first works in a directory, because the
+    // directory's own settings, hooks and MCP servers run without asking.
+    // The SDK has no such prompt, so helm asks in its place.
+    if (!command.trustDirectory && !this.#store.repoKnown(repo.repoRoot)) {
+      throw new CommandError(
+        "untrusted-directory",
+        `No session has run in ${repo.repoRoot} before.`,
+      );
+    }
     const session = this.#store.createSession({
       id: sessionId,
       provider: "claude",
@@ -575,22 +651,26 @@ export class AgentHost implements HostApi {
     );
     if (allowed) {
       // The stored input is what was digested and shown, so it is what runs.
+      // The one addition is the human's answers to a question the agent
+      // asked, and only to the questions it asked.
+      const answers = questionAnswers(act, command.answers);
       waiter({
         outcome: "allow",
         native: {
-          updatedInput: command.answers
-            ? { ...act.input, answers: command.answers }
-            : act.input,
+          updatedInput: answers ? { ...act.input, answers } : act.input,
         },
       });
       // The provider's allow carries no message, so a note on an allow goes
-      // to the agent as an ordinary message, which it reads mid-turn.
+      // to the agent as an ordinary message, in turn behind any already
+      // queued. The act is released either way, so the note's fate is not
+      // this command's.
       if (note) {
-        return this.#prompt(
-          act.sessionId,
-          `Note on the ${act.toolName} call I just approved: ${note}`,
-          command.issuedBy,
-        );
+        this.#enqueue(act.sessionId, () =>
+          this.#prompt(
+            act.sessionId,
+            `Note on the ${act.toolName} call I just approved: ${note}`,
+            command.issuedBy,
+          )).catch(() => {});
       }
     } else {
       waiter({
@@ -714,7 +794,10 @@ export class AgentHost implements HostApi {
     if (
       (view.kind === "system.init" || view.kind === "system.status") &&
       typeof event.permissionMode === "string" &&
-      event.permissionMode !== session.mode
+      event.permissionMode !== session.mode &&
+      // A mode helm does not offer (one the provider's own settings chose)
+      // is not recorded: the session could not be resumed in it.
+      this.#driver.source.capabilities.modes.includes(event.permissionMode)
     ) {
       this.#updateSession(sessionId, { mode: event.permissionMode }, false);
     }

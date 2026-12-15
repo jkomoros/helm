@@ -41,6 +41,21 @@ export function refusal(
   return null;
 }
 
+/** The files of `current`, then those of `restored` not among them. */
+export function withRestoredFiles(
+  current: Attachment[],
+  restored: Attachment[],
+): Attachment[] {
+  return [
+    ...current,
+    ...restored.filter((file) =>
+      !current.some((other) =>
+        other.name === file.name && other.url === file.url
+      )
+    ),
+  ];
+}
+
 /** The base64 part of a data URL. An empty file's URL may have none. */
 export function base64Of(url: string): string {
   const marker = ";base64,";
@@ -60,14 +75,16 @@ export function filesIn(data: DataTransfer | null): File[] {
   return [...data.files];
 }
 
-function settled<T>(request: IDBRequest<T>): Promise<T> {
+export function settled<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     request.onsuccess = () => resolve(request.result);
     request.onerror = () => reject(request.error);
   });
 }
 
-async function openStore(mode: IDBTransactionMode): Promise<IDBObjectStore> {
+export async function openStore(
+  mode: IDBTransactionMode,
+): Promise<IDBObjectStore> {
   const opening = indexedDB.open(DATABASE, 1);
   opening.onupgradeneeded = () => opening.result.createObjectStore(STORE);
   const database = await settled(opening);
@@ -85,15 +102,16 @@ function readUrl(file: File): Promise<string> {
 
 export class Attachments {
   files: Attachment[] = [];
-  #tab: string;
+  /** This tab's own key, which outlives a reload of its page. */
+  readonly tab: string;
   #changed: () => void;
   #work: Promise<unknown>;
 
   constructor(storage: Storage | null, changed: () => void) {
     this.#changed = changed;
-    this.#tab = storage?.getItem(TAB_KEY) ?? crypto.randomUUID();
+    this.tab = storage?.getItem(TAB_KEY) ?? crypto.randomUUID();
     try {
-      storage?.setItem(TAB_KEY, this.#tab);
+      storage?.setItem(TAB_KEY, this.tab);
     } catch {
       // Without it the files last as long as the page does.
     }
@@ -129,6 +147,12 @@ export class Attachments {
     return added;
   }
 
+  /** Attaches again files that were taken to be sent and came back. */
+  async restore(files: Attachment[]): Promise<void> {
+    await this.#work;
+    this.#set(withRestoredFiles(this.files, files));
+  }
+
   remove(file: Attachment): void {
     this.#set(this.files.filter((other) => other !== file));
   }
@@ -148,8 +172,8 @@ export class Attachments {
   async #save(files: Attachment[]): Promise<void> {
     const store = await openStore("readwrite");
     const saved: Saved = { files, savedAt: Date.now() };
-    if (files.length > 0) await settled(store.put(saved, this.#tab));
-    else await settled(store.delete(this.#tab));
+    if (files.length > 0) await settled(store.put(saved, this.tab));
+    else await settled(store.delete(this.tab));
   }
 
   async #restore(): Promise<void> {
@@ -163,7 +187,7 @@ export class Attachments {
           const cursor = cursors.result;
           if (!cursor) return resolve(mine);
           const value = cursor.value as Saved;
-          if (cursor.key === this.#tab) mine = value;
+          if (cursor.key === this.tab) mine = value;
           else if (Date.now() - value.savedAt > KEEP_MS) cursor.delete();
           cursor.continue();
         };

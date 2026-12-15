@@ -146,9 +146,15 @@ export class Connection {
     }
   }
 
-  /** Sends a command and resolves with what became of it. */
-  command(command: NewCommand): Promise<Receipt> {
-    const id = crypto.randomUUID();
+  /**
+   * Sends a command and resolves with what became of it. A command sent
+   * again under its first id, as from a page reloaded before the answer
+   * came, is answered with what became of the first sending.
+   */
+  command(
+    command: NewCommand,
+    id: string = crypto.randomUUID(),
+  ): Promise<Receipt> {
     if (this.#socket?.readyState !== WebSocket.OPEN) {
       return Promise.resolve({
         commandId: id,

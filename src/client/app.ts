@@ -27,6 +27,7 @@ import { Connection, type NewCommand } from "./connection.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
+import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import {
   contextGauge,
   offeredModel,
@@ -146,6 +147,12 @@ export class HelmApp extends LitElement {
   #focusComposer = false;
   #busy = new Set<string>();
   #showFeedback = false;
+  /** Feedback sent, by command id, that helm has not answered yet. */
+  #sending = new Set<string>();
+  /** Why feedback put back in the panel did not go. */
+  #feedbackError: string | null = null;
+  /** Whether feedback a previous page left unanswered was taken up. */
+  #outboxResumed = false;
   /** The orchestrator session, just after feedback was sent to it. */
   #sentTo: string | null = null;
   #sentTimer: ReturnType<typeof setTimeout> | undefined;
@@ -154,6 +161,7 @@ export class HelmApp extends LitElement {
   #update: UpdateStatus | null = null;
   #drafts = new Drafts(tabStorage());
   #attachments = new Attachments(tabStorage(), () => this.requestUpdate());
+  #outbox = new Outbox(this.#attachments.tab);
   /** The view before a reload, until it has been put back. */
   #restoring: SavedView | null = null;
   #reloading = false;
@@ -197,8 +205,10 @@ export class HelmApp extends LitElement {
     });
     addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
-      if (this.#showFeedback) this.#showFeedback = false;
-      else if (this.#subagent) this.#subagent = null;
+      if (this.#showFeedback) {
+        this.#showFeedback = false;
+        this.#feedbackError = null;
+      } else if (this.#subagent) this.#subagent = null;
       else if (this.#showNew && this.#sessions.size > 0) this.#showNew = false;
       else return;
       this.requestUpdate();
@@ -239,6 +249,7 @@ export class HelmApp extends LitElement {
         this.#update = message.update;
         this.#route(true);
         this.#restoreView();
+        this.#resumeOutbox();
         break;
       }
       case "update":
@@ -678,44 +689,111 @@ export class HelmApp extends LitElement {
     }`;
   }
 
+  /**
+   * Sends what the Feedback panel holds, and empties it at once: until helm
+   * answers, the text and files are kept in the outbox, and come back to
+   * the panel if they did not go.
+   */
   async #sendFeedback(): Promise<void> {
     await this.#attachments.ready();
     const text = String(this.#drafts.get("feedback") ?? "");
-    const { files } = this.#attachments;
+    const files = this.#attachments.files;
     if (!text.trim() && files.length === 0) return;
-    if (this.#busy.has("feedback")) return;
-    const receipt = await this.#command({
-      kind: "feedback",
+    const outgoing: Outgoing = {
+      id: crypto.randomUUID(),
       text,
       page: this.#pageDescription(),
+      files,
+      savedAt: Date.now(),
+    };
+    this.#drafts.clear("feedback");
+    this.#attachments.clear();
+    const box = this.querySelector<HTMLTextAreaElement>(".feedback textarea");
+    if (box) box.value = "";
+    this.#feedbackError = null;
+    this.#showFeedback = false;
+    this.#sending.add(outgoing.id);
+    this.requestUpdate();
+    try {
+      await this.#outbox.put(outgoing);
+    } catch {
+      // Without storage a reload during the send loses it; nothing else does.
+    }
+    await this.#deliverFeedback(outgoing);
+  }
+
+  /** Feedback an earlier page sent and was reloaded before helm answered. */
+  async #resumeOutbox(): Promise<void> {
+    if (this.#outboxResumed) return;
+    this.#outboxResumed = true;
+    let waiting: Outgoing[];
+    try {
+      waiting = await this.#outbox.list();
+    } catch {
+      return;
+    }
+    for (const outgoing of waiting) {
+      if (this.#sending.has(outgoing.id)) continue;
+      this.#sending.add(outgoing.id);
+      this.requestUpdate();
+      this.#deliverFeedback(outgoing);
+    }
+  }
+
+  async #deliverFeedback(outgoing: Outgoing): Promise<void> {
+    const { id, text, page, files } = outgoing;
+    const receipt = await this.#connection.command({
+      kind: "feedback",
+      text,
+      page,
       files: files.length > 0
         ? files.map(({ name, url }) => ({
           name: name.slice(-200),
           data: base64Of(url),
         }))
         : undefined,
-    }, "feedback");
-    // On a failure the panel stays open with the text in it.
-    if (receipt.status !== "succeeded") return;
-    this.#drafts.clear("feedback");
-    this.#attachments.clear();
-    this.#showFeedback = false;
-    this.#sentTo = receipt.sessionId;
-    clearTimeout(this.#sentTimer);
-    this.#sentTimer = setTimeout(() => {
-      this.#sentTo = null;
-      this.requestUpdate();
-    }, 6000);
+    }, id);
+    this.#sending.delete(id);
+    if (receipt.status === "succeeded") {
+      this.#sentTo = receipt.sessionId;
+      clearTimeout(this.#sentTimer);
+      this.#sentTimer = setTimeout(() => {
+        this.#sentTo = null;
+        this.requestUpdate();
+      }, 6000);
+    } else {
+      await this.#putBack(
+        outgoing,
+        receipt.status === "unknown"
+          ? "helm stopped while sending this, so the orchestrator may " +
+            "have it already. Send it again if it does not."
+          : receipt.error?.message ?? "helm could not send this.",
+      );
+    }
     this.requestUpdate();
+    this.#outbox.remove(id).catch(() => {});
+  }
+
+  /** Puts feedback that did not go back in the panel, after what is there. */
+  async #putBack(outgoing: Outgoing, error: string): Promise<void> {
+    const current = String(this.#drafts.get("feedback") ?? "");
+    const text = withRestoredText(current, outgoing.text);
+    this.#drafts.set("feedback", text);
+    const box = this.querySelector<HTMLTextAreaElement>(".feedback textarea");
+    if (box) box.value = text;
+    await this.#attachments.restore(outgoing.files);
+    this.#feedbackError = error;
+    this.#sentTo = null;
+    this.#openFeedback();
   }
 
   async #attach(files: File[]): Promise<void> {
-    if (files.length === 0 || this.#busy.has("feedback")) return;
+    if (files.length === 0) return;
     const refused = await this.#attachments.add(files);
     if (refused) this.#fail(refused);
   }
 
-  #attachment(file: Attachment, busy: boolean): TemplateResult {
+  #attachment(file: Attachment): TemplateResult {
     return html`
       <li>
         ${file.url.startsWith("data:image/")
@@ -726,7 +804,6 @@ export class HelmApp extends LitElement {
           type="button"
           class="plain"
           aria-label="Remove ${file.name}"
-          ?disabled="${busy}"
           @click="${() => this.#attachments.remove(file)}"
         >✕</button>
       </li>
@@ -736,9 +813,9 @@ export class HelmApp extends LitElement {
   #feedbackPanel(): TemplateResult {
     const close = () => {
       this.#showFeedback = false;
+      this.#feedbackError = null;
       this.requestUpdate();
     };
-    const busy = this.#busy.has("feedback");
     return html`
       <div
         class="overlay feedback-overlay"
@@ -777,10 +854,12 @@ export class HelmApp extends LitElement {
             Goes to the orchestrator, a session that changes helm and
             redeploys it.
           </p>
+          ${this.#feedbackError
+            ? html`<p class="feedback-error" role="alert">${this.#feedbackError}</p>`
+            : nothing}
           <textarea
             rows="4"
             placeholder="What should be different?"
-            ?disabled="${busy}"
             data-draft="feedback"
             @keydown="${(event: KeyboardEvent) => {
               if (
@@ -795,9 +874,7 @@ export class HelmApp extends LitElement {
           ${this.#attachments.files.length > 0
             ? html`
               <ul class="attachments">
-                ${this.#attachments.files.map((file) =>
-                  this.#attachment(file, busy)
-                )}
+                ${this.#attachments.files.map((file) => this.#attachment(file))}
               </ul>
             `
             : nothing}
@@ -817,16 +894,13 @@ export class HelmApp extends LitElement {
               type="button"
               class="attach"
               title="Or paste, or drop files here"
-              ?disabled="${busy}"
               @click="${(event: Event) =>
                 (event.currentTarget as HTMLElement).parentElement
                   ?.querySelector<HTMLInputElement>("input[type=file]")
                   ?.click()}"
             >Attach…</button>
             <button type="button" @click="${close}">Cancel</button>
-            <button class="primary" ?disabled="${busy}">
-              ${busy ? "Sending…" : "Send"}
-            </button>
+            <button class="primary">Send</button>
           </div>
         </form>
       </div>
@@ -1950,7 +2024,13 @@ export class HelmApp extends LitElement {
             </main>
           `}
         ${this.#showFeedback ? this.#feedbackPanel() : nothing}
-        ${this.#sentTo && !this.#error
+        ${this.#error ? nothing : this.#sending.size > 0
+          ? html`
+            <div class="toast sent" role="status">
+              Sending to the orchestrator…
+            </div>
+          `
+          : this.#sentTo
           ? html`
             <div class="toast sent" role="status">
               Sent to the orchestrator.

@@ -740,12 +740,18 @@ export class AgentHost implements HostApi {
     // and an answer to a held act are for the turn that is running now, so
     // they do not wait behind it.
     const immediate = command.kind === "interrupt" ||
-      command.kind === "answer-held-act" || command.kind === "start" ||
-      // The feedback that starts the orchestrator creates its session before
-      // anything else can run, so a second one finds it.
-      (command.kind === "feedback" && !this.#store.session(sessionId));
+      command.kind === "answer-held-act" || command.kind === "start";
+    // The feedback that starts the orchestrator creates its session before
+    // anything else can run, so a second one finds it; and it heads the
+    // session's queue, so the second waits until the agent has the first.
+    const opens = command.kind === "feedback" &&
+      !this.#store.session(sessionId);
     const run = async () => await this.#run(command, sessionId);
-    const outcome = immediate ? run() : this.#enqueue(sessionId, run);
+    const outcome = immediate
+      ? run()
+      : opens
+      ? this.#enqueue(sessionId, run, true)
+      : this.#enqueue(sessionId, run);
     try {
       const result = await outcome;
       return this.#store.writeReceipt({
@@ -769,10 +775,19 @@ export class AgentHost implements HostApi {
     }
   }
 
-  /** Runs `run` after everything already queued for the session. */
-  #enqueue<T>(sessionId: string, run: () => Promise<T>): Promise<T> {
-    const tail = this.#chains.get(sessionId) ?? Promise.resolve();
-    const outcome = tail.then(run, run);
+  /**
+   * Runs `run` after everything already queued for the session, or, `now`,
+   * at once, for a session with nothing queued, ahead of what comes after.
+   */
+  #enqueue<T>(
+    sessionId: string,
+    run: () => Promise<T>,
+    now = false,
+  ): Promise<T> {
+    const tail = this.#chains.get(sessionId);
+    const outcome = now && !tail
+      ? run()
+      : (tail ?? Promise.resolve()).then(run, run);
     const settled = outcome.then(() => {}, () => {});
     this.#chains.set(sessionId, settled);
     settled.then(() => {

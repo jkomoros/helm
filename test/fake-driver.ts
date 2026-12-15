@@ -65,6 +65,11 @@ export class FakeDriver implements AgentDriver {
   carrySession?: AgentDriver["carrySession"];
   /** When set, the next start or prompt fails with this message. */
   failNext: string | null = null;
+  /**
+   * When set, each start or prompt waits for what it returns before the
+   * provider has the message, as a slow provider would.
+   */
+  gate: (() => Promise<void>) | null = null;
   #callbacks: DriverCallbacks | null = null;
   #asks = new Map<string, AbortController[]>();
 
@@ -116,18 +121,20 @@ export class FakeDriver implements AgentDriver {
     return { status: "succeeded" };
   }
 
-  startSession(id: string, input: StartInput) {
+  async startSession(id: string, input: StartInput) {
     this.calls.push({ method: "startSession", id, input });
+    await this.gate?.();
     const result = this.#deliver(id);
     if (this.provider === "codex" && result.status === "succeeded") {
       result.providerSessionId = `thread-${id}`;
     }
-    return Promise.resolve(result);
+    return result;
   }
 
-  prompt(id: string, input: PromptInput, options: PromptOptions) {
+  async prompt(id: string, input: PromptInput, options: PromptOptions) {
     this.calls.push({ method: "prompt", id, input, options });
-    return Promise.resolve(this.#deliver(id));
+    await this.gate?.();
+    return this.#deliver(id);
   }
 
   cancel(id: string): Promise<CommandExecutionResult> {

@@ -1106,6 +1106,10 @@ pre code {
   color: var(--muted);
 }
 
+.feedback .feedback-error {
+  color: var(--error);
+}
+
 .feedback textarea {
   font-size: 16px;
   resize: vertical;

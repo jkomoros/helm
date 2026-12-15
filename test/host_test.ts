@@ -774,6 +774,31 @@ Deno.test("feedback starts one orchestrator and then keeps using it", async () =
   await host.stop();
 });
 
+Deno.test("feedback sent while the orchestrator is starting waits for it", async () => {
+  const { host, driver } = await rig(undefined, cwd);
+  let open = () => {};
+  driver.gate = () => new Promise((resolve) => open = resolve);
+  const send = (id: string, text: string) =>
+    host.execute({ id, kind: "feedback", issuedBy: "local", text });
+  const first = send("f1", "bigger buttons");
+  const second = send("f2", "and a search box");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  // The second is not a second start of the same session.
+  assertEquals(driver.calls.map((call) => call.method), ["startSession"]);
+  driver.gate = null;
+  open();
+  const receipts = await Promise.all([first, second]);
+  assertEquals(receipts.map((receipt) => receipt.status), [
+    "succeeded",
+    "succeeded",
+  ]);
+  assertEquals(driver.calls.map((call) => call.method), [
+    "startSession",
+    "prompt",
+  ]);
+  await host.stop();
+});
+
 Deno.test("files sent with feedback are kept, and the agent is told where", async () => {
   const dataDir = Deno.makeTempDirSync({ prefix: "helm-test-data-" });
   const { host, driver, store } = await rig(undefined, cwd, false, dataDir);

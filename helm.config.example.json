@@ -1,0 +1,10 @@
+{
+  "port": 4780,
+  "dataDir": "data",
+  "allowedLogins": ["you@example.com"],
+  "defaultProfile": "~/.claude",
+  "defaultMode": "auto",
+  "defaultSandbox": false,
+  "allowBypassPermissions": false,
+  "idleReleaseMinutes": 30
+}

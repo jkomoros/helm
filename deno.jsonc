@@ -17,6 +17,6 @@
   "compilerOptions": {
     "lib": ["deno.window", "dom", "dom.iterable"]
   },
-  "fmt": { "exclude": ["data/"] },
+  "fmt": { "exclude": ["data/", "WORKSTREAM.md"] },
   "lint": { "exclude": ["data/"] }
 }

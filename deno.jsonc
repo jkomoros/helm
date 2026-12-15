@@ -11,9 +11,10 @@
     // new version, and every open page reloads onto it.
     "dev": "deno run --watch=src,main.ts --allow-net=127.0.0.1 --allow-read --allow-write --allow-env --allow-run --allow-sys main.ts",
     "start": "deno run --allow-net=127.0.0.1 --allow-read --allow-write --allow-env --allow-run --allow-sys main.ts",
-    // Opens helm in the browser on this machine, handing the page the local
+    // Opens helm in the browser on this machine: at its tailnet address when
+    // `tailscale serve` has one, else on loopback, handing the page the local
     // key it needs.
-    "open": "deno run --allow-read --allow-write --allow-env --allow-sys --allow-run=open scripts/open.ts",
+    "open": "deno run --allow-read --allow-write --allow-env --allow-sys --allow-run=open,/Applications/Tailscale.app/Contents/MacOS/Tailscale scripts/open.ts",
     // One backup of the data directory; helm runs this on a timer itself.
     "backup": "deno run --allow-read --allow-write --allow-env --allow-sys --allow-run=git scripts/backup.ts",
     "restore": "deno run --allow-read --allow-write --allow-env --allow-sys scripts/restore.ts",

@@ -38,7 +38,7 @@ Needs [Deno](https://deno.com) 2.9 or later and a logged-in Claude Code
 ```sh
 deno task dev     # serve on http://127.0.0.1:4780, restart on a source change
 deno task start   # the same, without watching
-deno task open    # open it in this Mac's browser (hands the page the local key)
+deno task open    # open it in this Mac's browser (at its tailnet address if served)
 deno task test
 deno task check   # fmt, lint, type-check
 ```
@@ -47,11 +47,14 @@ There is no build step: the server bundles the page's TypeScript when it starts.
 A page that finds the server on different code than it was loaded from reloads
 itself.
 
-On the Mac itself, open helm with `deno task open` the first time in each
-browser. A page there must present this install's local key (`data/local-key`,
-made on first start, readable only by you) to open its WebSocket; the task puts
-the key in the address's fragment, and the page keeps it and takes it out of the
-address. Without the key the page says so and does nothing.
+On the Mac itself, open helm with `deno task open`. Once helm is
+[on the tailnet](#on-the-tailnet), that opens its tailnet address, which works
+the same from any other device on the tailnet: copy it across. Until then it
+opens the loopback address, once in each browser. A page there must present this
+install's local key (`data/local-key`, made on first start, readable only by
+you) to open its WebSocket; the task puts the key in the address's fragment, and
+the page keeps it and takes it out of the address. Without the key the page says
+so and does nothing.
 
 Configuration is optional. Copy `helm.config.example.json` to `helm.config.json`
 (not committed) to change it; `src/config.ts` documents every field. The one
@@ -65,6 +68,9 @@ helm listens on 127.0.0.1 only, always. To use it from another device:
 2. `scripts/tailscale-serve.sh add` puts one tailnet-only HTTPS port (4780) in
    front of it, without touching other `tailscale serve` entries.
    `scripts/tailscale-serve.sh remove` takes it away.
+3. `deno task open` now opens `https://<this Mac's tailnet name>:4780/`. Use
+   that address on every device, this Mac included: Tailscale names your login
+   on requests from this Mac too, so no key is needed.
 
 `tailscale serve` adds a `Tailscale-User-Login` header to what it forwards. A
 request with that header must name an allowed login, and needs no key. A request

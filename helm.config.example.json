@@ -7,6 +7,7 @@
   "defaultCodexProfile": "~/.codex",
   "defaultSandbox": false,
   "allowBypassPermissions": false,
+  "nameSessions": true,
   "idleReleaseMinutes": 30,
   "backupRemote": "git@github.com:you/helm-data.git",
   "backupIntervalMinutes": 5

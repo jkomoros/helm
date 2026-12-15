@@ -4,6 +4,7 @@ import {
   providerEnv,
   type QueryFunction,
   type SdkQuery,
+  sessionName,
 } from "../src/host/claude-driver.ts";
 import type { PermissionRequest } from "../src/host/driver.ts";
 
@@ -390,4 +391,52 @@ Deno.test("models are listed without a prompt, reusing the profile's live sessio
   await driver.describeProfile("/home/.claude-second");
   assertEquals(sdk.opened.length, 3);
   await driver.stop();
+});
+
+Deno.test("a session is named by one tool-less query to a small model", async () => {
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(collector().callbacks);
+  // The fake echoes its prompt, so the name is cut from the request's first
+  // line: what matters is that it is cleaned and the query is tool-less.
+  assertEquals(await driver.nameSession("fix it", "/p"), "echo <request>");
+  const [opened] = sdk.opened;
+  assertEquals(opened.options.model, "haiku");
+  assertEquals(opened.options.tools, []);
+  assertEquals(opened.options.settingSources, []);
+  assertEquals(opened.options.persistSession, false);
+  assert(typeof opened.options.systemPrompt === "string");
+  assert(opened.received[0].includes("fix it"));
+  assertEquals(opened.closed, true);
+  await driver.stop();
+});
+
+Deno.test("an error the binary answers with is not a name", async () => {
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: (() => ({
+      async *[Symbol.asyncIterator]() {
+        yield { type: "result", is_error: true, result: "Not logged in" };
+      },
+      close() {},
+    })) as unknown as QueryFunction,
+  });
+  assertEquals(await driver.nameSession("fix it", undefined), null);
+});
+
+Deno.test("a model's answer is cleaned into a name, or refused", () => {
+  assertEquals(sessionName('"Flaky reconnect test."'), "Flaky reconnect test");
+  assertEquals(
+    sessionName("\n  Name: **Codex  driver**\nmore"),
+    "Codex driver",
+  );
+  assertEquals(sessionName("   "), null);
+  assertEquals(sessionName("x".repeat(61)), null);
 });

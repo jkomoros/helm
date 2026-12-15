@@ -576,6 +576,71 @@ Deno.test("a session is renamed, and an empty name is refused", async () => {
   assertEquals(host.listSessions()[0].title, "Better name");
 });
 
+/** A namer the test answers by hand, recording what it was asked. */
+function namer(driver: FakeDriver) {
+  const asked: [string, string | undefined][] = [];
+  let answer: (name: string | null) => void = () => {};
+  driver.nameSession = (prompt, configDir) => {
+    asked.push([prompt, configDir]);
+    return new Promise((resolve) => (answer = resolve));
+  };
+  return { asked, answer: (name: string | null) => answer(name) };
+}
+
+Deno.test("a new session is named by the provider once it has started", async () => {
+  const { host, driver, start } = await rig();
+  const naming = namer(driver);
+  await start("please fix the flaky reconnect test in the client");
+  assertEquals(naming.asked, [[
+    "please fix the flaky reconnect test in the client",
+    undefined,
+  ]]);
+  // Until the name comes, the title is cut from the prompt.
+  assertEquals(
+    host.listSessions()[0].title,
+    "please fix the flaky reconnect test in the client",
+  );
+  naming.answer("Flaky reconnect test");
+  await settle();
+  assertEquals(host.listSessions()[0].title, "Flaky reconnect test");
+});
+
+Deno.test("a name does not replace one the human gave", async () => {
+  const { host, driver, start } = await rig();
+  const naming = namer(driver);
+  const id = await start();
+  await host.execute({
+    id: "rename",
+    kind: "rename",
+    issuedBy: "local",
+    sessionId: id,
+    title: "Mine",
+  });
+  naming.answer("Theirs");
+  await settle();
+  assertEquals(host.listSessions()[0].title, "Mine");
+
+  const titled = await host.execute({
+    id: "titled",
+    kind: "start",
+    trustDirectory: true,
+    issuedBy: "local",
+    cwd,
+    prompt: "hello",
+    title: "Given",
+  });
+  assertEquals(titled.status, "succeeded");
+  assertEquals(naming.asked.length, 1);
+});
+
+Deno.test("no name leaves the title cut from the prompt", async () => {
+  const { host, driver, start } = await rig();
+  driver.nameSession = () => Promise.reject(new Error("quota"));
+  await start("hello there");
+  await settle();
+  assertEquals(host.listSessions()[0].title, "hello there");
+});
+
 Deno.test("a session switches model, and is resumed on the one it last had", async () => {
   const { host, driver, start, notifications } = await rig();
   const id = await start();

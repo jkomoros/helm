@@ -47,6 +47,11 @@ export interface HelmConfig {
    * nothing. Off unless set here; nothing in the UI can turn it on.
    */
   allowBypassPermissions: boolean;
+  /**
+   * Has a small model name each new session from its first prompt, on the
+   * Claude login, which spends a little quota per session. On unless false.
+   */
+  nameSessions: boolean;
   /** The installed Claude Code binary the Agent SDK runs. */
   claudeExecutable: string;
   /**
@@ -205,6 +210,7 @@ export function resolveConfig(
     defaultCodexProfile,
     defaultSandbox: raw.defaultSandbox === true,
     allowBypassPermissions: raw.allowBypassPermissions === true,
+    nameSessions: raw.nameSessions !== false,
     claudeExecutable: typeof raw.claudeExecutable === "string"
       ? expandHome(raw.claudeExecutable)
       : discoverClaudeExecutable(),

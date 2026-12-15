@@ -54,6 +54,11 @@ export interface HostConfig {
   defaultCodexProfile?: string;
   defaultSandbox: boolean;
   idleReleaseMinutes: number;
+  /**
+   * Whether a session started without a title is named by a small model.
+   * Left out, it is.
+   */
+  nameSessions?: boolean;
   /** Where files sent with feedback are kept. Without it they are refused. */
   dataDir?: string;
   /** helm's own checkout, where the orchestrator session works. */
@@ -872,7 +877,37 @@ export class AgentHost implements HostApi {
     }
     this.#requireSucceeded(result);
     this.#refreshModels(provider, profile);
+    if (!command.title?.trim()) this.#name(session, prompt);
     return { sessionId };
+  }
+
+  /**
+   * Replaces the title cut from a new session's prompt with a short name a
+   * small model gives it, in the background. A name the human gave meanwhile
+   * stands. The session's own provider names it if it can, else Claude on its
+   * default profile.
+   */
+  async #name(session: SessionRecord, prompt: string): Promise<void> {
+    if (this.#config.nameSessions === false) return;
+    const own = this.#driverFor(session.provider);
+    const [driver, configDir] = own.nameSession
+      ? [own, this.#configDir(session.provider, session.profile)]
+      : [
+        this.#drivers.get("claude"),
+        this.#configDir("claude", this.#defaultProfile("claude")),
+      ];
+    if (!driver?.nameSession) return;
+    let name: string | null;
+    try {
+      name = await driver.nameSession(prompt, configDir);
+    } catch (error) {
+      if (this.#stopped) return;
+      console.error("helm: naming a session failed", session.id, error);
+      return;
+    }
+    if (!name || this.#stopped) return;
+    if (this.#store.session(session.id)?.title !== session.title) return;
+    this.#updateSession(session.id, { title: name }, false);
   }
 
   /** Records the id a provider that chooses its own gave the session. */

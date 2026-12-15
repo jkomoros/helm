@@ -56,6 +56,8 @@ export class FakeDriver implements AgentDriver {
     plan: "max",
     organization: null,
   };
+  /** Set by a test to make this provider name sessions. */
+  nameSession?: AgentDriver["nameSession"];
   /** When set, the next start or prompt fails with this message. */
   failNext: string | null = null;
   #callbacks: DriverCallbacks | null = null;

@@ -54,6 +54,23 @@ async function rig(
   };
 }
 
+Deno.test("a Codex session is named by Claude", async () => {
+  const { host, claude, start } = await rig();
+  const asked: string[] = [];
+  claude.nameSession = (prompt) => {
+    asked.push(prompt);
+    return Promise.resolve("Greeting");
+  };
+  const receipt = await start();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assertEquals(asked, ["hello"]);
+  assertEquals(
+    host.listSessions().find((s) => s.id === receipt.sessionId)?.title,
+    "Greeting",
+  );
+  await host.stop();
+});
+
 Deno.test("Codex is offered beside Claude, with its own profiles and modes", async () => {
   const { host } = await rig();
   const [claude, codex] = host.describe().providers;

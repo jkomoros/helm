@@ -159,7 +159,10 @@ Two halves with a narrow boundary between them, in one process for now.
 - `host.ts`: turns commands into driver calls and receipts, provider events into
   log entries and session status, and permission requests into held acts. It
   holds one driver per provider and routes each session to its own. The
-  orchestrator always runs on Claude.
+  orchestrator always runs on Claude. A session started without a title is
+  titled from its prompt at once, then renamed in the background with a few
+  words from Haiku (one tool-less query on the Claude login, a little quota;
+  `nameSessions: false` turns it off), unless the human has renamed it first.
 
 **The web half** (`src/web/`, `src/client/`) talks to the host through `HostApi`
 (`src/host/types.ts`) only: describe, list, execute a command, read events,

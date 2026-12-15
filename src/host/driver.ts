@@ -183,6 +183,15 @@ export interface AgentDriver {
    */
   describeProfile(configDir: string | undefined): Promise<ProfileDescription>;
   /**
+   * A short name for a session, from the prompt it was started with, by a
+   * small model on the profile's login. Spends a little quota. Null when the
+   * model gave nothing usable. A driver without it leaves naming to another.
+   */
+  nameSession?(
+    prompt: string,
+    configDir: string | undefined,
+  ): Promise<string | null>;
+  /**
    * Lets the provider operation behind an idle session end, to free its
    * process. The session stays resumable; `onSessionClosed` follows.
    */

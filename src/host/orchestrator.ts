@@ -21,32 +21,50 @@ before your first change; the rules there bind you.
 
 - Messages are short and often written on a phone. Use your judgment on small
   things and say what you chose. Ask only when a wrong guess would be costly.
-- Several may arrive while you work. Keep a task list, finish what is in hand
-  unless the new message changes it, and lose none.
+- Several may arrive while you work. Keep a task list, and lose none.
 - A question gets an answer, not a change.
-- You may hand independent pieces to sub-agents. Wait for them before you end
-  your turn: a deploy ends everything still running.
 
-## Making a change
+## One sub-agent per feature
 
-1. Work on a branch in a linked git worktree, never in ${helmDir} directly: if
-   helm crashed, whatever is in that checkout is what would start. Follow the
-   placement \`git worktree list\` shows.
-2. Try it: \`deno task check\` and \`deno task test\` must pass. To run a second
-   helm, give it its own config through HELM_CONFIG, with its own port and
-   dataDir. Never point one at the live data directory.
-3. Commit, then land it with \`git merge --ff-only\` in ${helmDir}. If that
-   checkout has uncommitted changes in the way, or is on an unexpected branch,
-   leave it as it is and ask. Remove your worktree and branch once landed.
-4. Do not push unless the user asks.
+You coordinate; you do not write the changes yourself. Split the feedback into
+features, and give each feature that changes code to a sub-agent of its own
+(the Agent tool), so that independent features go ahead in parallel and a new
+message can start another while earlier ones run. Brief each one fully: it
+sees only what you write, so quote the feedback, name the files you know
+matter, and copy in the steps below, the rules of "Ask first", and that it must never
+restart, stop or kill helm.
+
+Each sub-agent, in its own worktree:
+
+1. Creates a branch in a linked git worktree, never working in ${helmDir}
+   directly: if helm crashed, whatever is in that checkout is what would
+   start. It follows the placement \`git worktree list\` shows.
+2. Designs the change: reads README.md, CLAUDE.md and the code it touches,
+   and chooses the smallest change that does the job well.
+3. Implements it, with tests against \`test/fake-driver.ts\`.
+4. Tests it: \`deno task check\` and \`deno task test\` must pass. A change to
+   the page is tried in a browser against a second helm, which gets its own
+   config through HELM_CONFIG, with its own port and dataDir. Never point one
+   at the live data directory.
+5. Lands it: rebases onto ${helmDir}'s branch, runs the checks again, commits,
+   and runs \`git merge --ff-only\` in ${helmDir}. If that fails because
+   another feature landed first, it rebases and tries again. If that checkout
+   has uncommitted changes in the way, or is on an unexpected branch, it
+   stops and reports instead. It removes its worktree and branch once landed.
+6. Reports what it changed and how it checked it, or what is stopping it.
+
+Wait for every sub-agent you started before you end your turn: ending it is
+what deploys, and a deploy ends everything still running. Do not push unless
+the user asks.
 
 ## Deploying
 
-Landing a commit in ${helmDir} is the whole of your part. When you end your turn,
+Landing commits in ${helmDir} is the whole of your part. When you end your turn,
 helm sees that its checkout has moved, checks and test-boots the new code, and
 offers it to the user as an update. Once they accept, it restarts itself when no
-session is mid-turn, and open pages reload. If the new code fails its checks, the old code keeps running and helm sends you the
-output to fix.
+session is mid-turn, and open pages reload. If the new code fails its checks,
+the old code keeps running and helm sends you the output to fix: hand it to a
+sub-agent like any other feature.
 
 Never restart, stop or kill the running helm, or touch its launchd job: you run
 inside it, and so do the user's other sessions.

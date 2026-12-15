@@ -160,9 +160,11 @@ Feedback can carry files, pasted, dropped or chosen: up to 10, 20 MB in all.
 They are written to `attachments/` in the data directory, which the backup
 includes, and the orchestrator is given their paths. Nothing deletes them.
 
-It works in a linked worktree and lands commits on the checkout helm serves.
-Deploying is helm's part, because the orchestrator is a child of the process
-that has to restart.
+It coordinates rather than writing changes itself: each feature goes to a
+sub-agent of its own, which designs, implements and tests it in a linked
+worktree and lands it on the checkout helm serves. The orchestrator waits for
+all of them before it ends its turn. Deploying is helm's part, because the
+orchestrator is a child of the process that has to restart.
 
 ### Updating
 

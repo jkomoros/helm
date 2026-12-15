@@ -293,6 +293,14 @@ the session's directory; without `gh`, or logged out, the rail says so. Nothing
 polls: a page asks when it shows the rail, when the session's turn ends, and on
 Refresh, and an answer is reused for 30 seconds otherwise.
 
+### Claims
+
+helm keeps what you have said about how agents should work as claims, each with
+the words you typed behind it, and tells new sessions the settled ones. It never
+writes to a hand-written `CLAUDE.md`, and a claim never answers a permission
+card. `docs/claims.md` has the rules, what is built and what is not.
+`deno task claims:import` loads the seed in `data/claims-seed`.
+
 ### Updating
 
 helm watches the commit of the checkout it serves (`src/deploy.ts`). When that

@@ -8,6 +8,11 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import {
+  CLAIMS_CONFIG_BOUNDS,
+  type ClaimsConfig,
+  DEFAULT_CLAIMS_CONFIG,
+} from "./host/claims/engine.ts";
 
 export interface HelmConfig {
   /** Loopback port. helm never binds any other interface. */
@@ -78,6 +83,11 @@ export interface HelmConfig {
    * lose nothing.
    */
   updateAutomatically: boolean;
+  /**
+   * How claims are kept up: see `ClaimsConfig`. `agents` is off unless set
+   * true here; with it off helm spends no quota on claims.
+   */
+  claims: ClaimsConfig;
 }
 
 export function expandHome(path: string): string {
@@ -160,6 +170,40 @@ function stringList(value: unknown, name: string): string[] | undefined {
   return value as string[];
 }
 
+/**
+ * The `claims` part of the config. Everything has a default, and `agents`
+ * is off unless set true: helm spends no quota on claims until asked to.
+ */
+function claimsConfig(raw: unknown): ClaimsConfig {
+  const config: ClaimsConfig = { ...DEFAULT_CLAIMS_CONFIG };
+  if (raw === undefined) return config;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("helm config: claims must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  const values = config as unknown as Record<string, unknown>;
+  const bounds: Record<string, [number, number]> = CLAIMS_CONFIG_BOUNDS;
+  for (const key of Object.keys(config)) {
+    const value = given[key];
+    if (value === undefined) continue;
+    if (typeof value !== typeof values[key]) {
+      throw new Error(
+        `helm config: claims.${key} must be a ${typeof values[key]}`,
+      );
+    }
+    if (typeof value === "number") {
+      const [least, most] = bounds[key];
+      if (!(value >= least && value <= most)) {
+        throw new Error(
+          `helm config: claims.${key} must be from ${least} to ${most}`,
+        );
+      }
+    }
+    values[key] = value;
+  }
+  return config;
+}
+
 /** Applies defaults to a parsed config file. `baseDir` anchors `dataDir`. */
 export function resolveConfig(
   raw: Record<string, unknown>,
@@ -230,6 +274,7 @@ export function resolveConfig(
       ? raw.backupIntervalMinutes
       : 5,
     updateAutomatically: raw.updateAutomatically === true,
+    claims: claimsConfig(raw.claims),
   };
 }
 

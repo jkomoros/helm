@@ -5,6 +5,16 @@
  * socket and outlive web server restarts.
  */
 
+import type {
+  ClaimAction,
+  ClaimLoad,
+  ClaimsSnapshot,
+  ClaimsSummary,
+  ContextNote,
+  Decision,
+  LinkType,
+} from "./claims/types.ts";
+
 export type ProviderId = "claude" | "codex";
 
 export const PROVIDER_IDS: readonly ProviderId[] = ["claude", "codex"];
@@ -26,9 +36,50 @@ export type SessionStatus =
 /**
  * `orchestrator`: the session that works on helm itself and receives feedback.
  * At most one that is not archived is in use; archiving it retires it, and the
- * next feedback starts a fresh one.
+ * next feedback starts a fresh one. `claims`: one call helm made to an agent
+ * for its claims (reading typed messages for steers, wording a line, tending
+ * the record). It has no tools, takes no further prompt, and is kept so the
+ * human can read how an answer came about.
  */
-export type SessionRole = "orchestrator";
+export type SessionRole = "orchestrator" | "claims";
+
+/**
+ * Who an input to a session came from, on `native.origin` of every input
+ * event, and of the events helm writes for a message to a sub-agent.
+ * `human`: typed by the authenticated user named. `relay`: the
+ * user's own words from another session, copied by helm out of its log at
+ * a session's request, with whatever that session wrote beside them. `bus`:
+ * written by another session, never the human's word. `system`: written by
+ * helm itself. An input event from before this field has none, and was the
+ * human's.
+ *
+ * The host sets this, never the agent that sends. Like an integrity label
+ * it only weakens as it travels: words the user typed are `human` where they
+ * were typed, `relay` where helm copied them to, and anything retyped,
+ * shortened or reworded by an agent is `bus`.
+ *
+ * Claims read this: only an input whose origin is `human` is queued as a
+ * possible steer. A `relay` is the same words again, already read where
+ * they were typed (`of`), so it is never a second steer nor a repetition.
+ * `bus` and `system` are never evidence of anything.
+ */
+export type InputOrigin =
+  | { kind: "human"; issuedBy: string }
+  | {
+    kind: "relay";
+    /** The human-typed `helm.prompt` the words are from, however many hops on. */
+    of: { sessionId: string; seq: number };
+    /** The session that sent this message. */
+    from: string;
+    messageId: string;
+    /** Every session that passed the words on, oldest first; ends in `from`. */
+    via?: string[];
+  }
+  | { kind: "bus"; from: string; messageId: string }
+  | { kind: "system"; reason: string };
+
+/** The `issuedBy` of a command helm issues itself. */
+export const HELM_ISSUER = "helm";
 
 /**
  * `running`: it has not ended. `done` and `failed`: it ended and said how.
@@ -134,14 +185,6 @@ export interface SessionRecord extends StoredSession {
   /** The group it is listed under: `groupRoot`, else `repoRoot`. */
   group: string;
 }
-
-/**
- * Who an input to a session came from. `human`: typed by the authenticated
- * user named. Kept on `native.origin` of the input events helm writes for a
- * sub-agent, in the same shape the agent bus uses for every input, so that
- * only the human's word passes for the human's.
- */
-export type InputOrigin = { kind: "human"; issuedBy: string };
 
 /**
  * The kind of the event, in the scope of a session's sub-agent, that records
@@ -553,6 +596,122 @@ export interface ClearSubagentsCommand extends CommandBase {
   cleared: boolean;
 }
 
+/** A steer typed into the claims view. Held until `reach` says which it is. */
+export interface ClaimAddCommand extends CommandBase {
+  kind: "claim-add";
+  text: string;
+  /** As written: `everywhere`, `repo:x, provider:y (when ...)`. */
+  scope?: string;
+  reach?: "inward" | "outward";
+}
+
+/** The human's decision about one claim. */
+export interface ClaimUpdateCommand extends CommandBase {
+  kind: "claim-update";
+  claimId: string;
+  action: ClaimAction;
+  text?: string;
+  scope?: string;
+  load?: ClaimLoad;
+  supersededBy?: string;
+  note?: string;
+  /** The human's word on whether the claim touches an outward act. */
+  reach?: "inward" | "outward";
+}
+
+/**
+ * The human's answer to a question about claims: what happens to each claim
+ * it is about. `option` only records which of the offered answers was
+ * picked; its words are never made a claim.
+ */
+export interface ClaimAnswerCommand extends CommandBase {
+  kind: "claim-answer";
+  questionId: string;
+  option?: number;
+  decisions?: Decision[];
+  /** Set the question aside without answering it. */
+  dismiss?: boolean;
+}
+
+/** Takes an answer back: the claims go back to how they were before it. */
+export interface ClaimReopenCommand extends CommandBase {
+  kind: "claim-reopen";
+  questionId: string;
+}
+
+/** States how one claim bears on another, or settles a proposed link. */
+export interface ClaimLinkCommand extends CommandBase {
+  kind: "claim-link";
+  add?: { from: string; type: LinkType; target: string; why?: string };
+  linkId?: number;
+  state?: "confirmed" | "rejected";
+}
+
+/** Something the human typed about a claim, a link, a group or a question. */
+export interface ClaimContextCommand extends CommandBase {
+  kind: "claim-context";
+  target: ContextNote["target"];
+  text: string;
+}
+
+/** Yes or no to a model's wording of one claim's line. */
+export interface ClaimWordingCommand extends CommandBase {
+  kind: "claim-wording";
+  wordingId: number;
+  approve: boolean;
+}
+
+/** Yes or no to a change the gardener suggested. */
+export interface ClaimProposalCommand extends CommandBase {
+  kind: "claim-proposal";
+  proposalId: number;
+  accept: boolean;
+}
+
+/** Switches the gardener's own runs on or off. */
+export interface ClaimsGardenerCommand extends CommandBase {
+  kind: "claims-gardener";
+  on: boolean;
+}
+
+/** Loads the seed found in the data directory. */
+export interface ClaimsImportCommand extends CommandBase {
+  kind: "claims-import";
+}
+
+/** Starts a claims run now instead of when it comes due. */
+export interface ClaimsRunCommand extends CommandBase {
+  kind: "claims-run";
+  run: "extract" | "wording" | "garden";
+}
+
+export type ClaimsCommand =
+  | ClaimAddCommand
+  | ClaimUpdateCommand
+  | ClaimAnswerCommand
+  | ClaimReopenCommand
+  | ClaimLinkCommand
+  | ClaimContextCommand
+  | ClaimWordingCommand
+  | ClaimProposalCommand
+  | ClaimsGardenerCommand
+  | ClaimsImportCommand
+  | ClaimsRunCommand;
+
+export const CLAIMS_COMMAND_KINDS: readonly ClaimsCommand["kind"][] = [
+  "claim-add",
+  "claim-update",
+  "claim-answer",
+  "claim-reopen",
+  "claim-link",
+  "claim-context",
+  "claim-wording",
+  "claim-proposal",
+  "claims-gardener",
+  "claims-import",
+  "claims-run",
+];
+
 /** Something the human asked for. */
 export type Command =
   | StartCommand
@@ -569,7 +728,8 @@ export type Command =
   | MessageSubagentCommand
   | StopSubagentCommand
   | PromoteSubagentCommand
-  | AnswerHeldActCommand;
+  | AnswerHeldActCommand
+  | ClaimsCommand;
 
 /**
  * `in-flight` is written before the provider is touched, so a restart finds
@@ -676,7 +836,8 @@ export type HostNotification =
   | { type: "held"; sessionId: string; held: HeldAct[] }
   | { type: "limits"; limits: ProfileLimit[] }
   | { type: "models"; profile: string; models: ModelDescription[] }
-  | { type: "account"; profile: string; account: ProfileAccount };
+  | { type: "account"; profile: string; account: ProfileAccount }
+  | { type: "claims"; summary: ClaimsSummary };
 
 export interface EventPage {
   events: EventRecord[];
@@ -712,6 +873,13 @@ export interface HostApi {
     sessionId: string,
     fresh?: boolean,
   ): Promise<SessionDetails | undefined>;
+  /** What a page shows of claims before it is asked to show them all. */
+  claimsSummary(): ClaimsSummary;
+  /**
+   * The claims, their links, questions and instructions. With a claim's id,
+   * that claim's whole record as well.
+   */
+  claims(claimId?: string): ClaimsSnapshot;
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }

@@ -78,6 +78,12 @@ export interface SessionContext {
   title?: string;
   /** Standing instructions, added to the provider's own system prompt. */
   instructions?: string;
+  /**
+   * A session that only answers: no tools, none of the machine's settings,
+   * hooks, skills or MCP servers, and `instructions` as its whole system
+   * prompt. For calls helm makes on its own behalf.
+   */
+  bare?: boolean;
 }
 
 export interface PromptInput {

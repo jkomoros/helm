@@ -192,6 +192,12 @@ export function createHandler(options: WebServerOptions) {
       case "approve-update":
         updates?.approve(message.commit, message.approved, message.now);
         return;
+      case "claims":
+        send(connection, {
+          type: "claims-snapshot",
+          snapshot: host.claims(message.claimId),
+        });
+        return;
       case "command": {
         const receipt = await host.execute(message.command);
         send(connection, { type: "receipt", receipt });
@@ -220,6 +226,7 @@ export function createHandler(options: WebServerOptions) {
         held: host.pendingHeldActs(),
         limits: host.limits(),
         update: updates?.status() ?? null,
+        claims: host.claimsSummary(),
       });
     };
     socket.onmessage = (event) => {

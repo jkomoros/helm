@@ -13,9 +13,19 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { expandHome } from "../config.ts";
 import { saveAttachments } from "./attachments.ts";
+import {
+  type AgentAnswer,
+  type AgentCall,
+  type ClaimsConfig,
+  ClaimsEngine,
+  ClaimsError,
+} from "./claims/engine.ts";
+import { ClaimsStore } from "./claims/store.ts";
+import type { ClaimsSnapshot, ClaimsSummary } from "./claims/types.ts";
 import { aboutContext, type ContextFold, foldContext } from "./context.ts";
 import { actDigest } from "./digest.ts";
 import {
@@ -51,15 +61,19 @@ import {
 import {
   type AnswerHeldActCommand,
   CARRY_FAILED_KIND,
+  CLAIMS_COMMAND_KINDS,
+  type ClaimsCommand,
   type ClearSubagentsCommand,
   type Command,
   type EventPage,
   type EventRecord,
   type FeedbackCommand,
   type HeldAct,
+  HELM_ISSUER,
   type HostApi,
   type HostDescription,
   type HostNotification,
+  type InputOrigin,
   type MessageSubagentCommand,
   type ModeDescription,
   type ModelDescription,
@@ -114,6 +128,8 @@ export interface HostConfig {
    * drive the same sessions.
    */
   resumeInterrupted?: boolean;
+  /** How claims are kept up. Left out, helm runs no agents for them. */
+  claims?: Partial<ClaimsConfig>;
 }
 
 export interface RepoInfo {
@@ -193,6 +209,8 @@ const RECENT_DIRECTORIES = 12;
 const ORCHESTRATOR_TITLE = "helm orchestrator";
 /** Events looked back over to see how an interrupted turn stood. */
 const RESUME_LOOKBACK = 200;
+/** Events looked back over for the agent's turn a typed message answers. */
+const CONTEXT_LOOKBACK = 60;
 /** Resumes in a row with no word from the agent before helm leaves it be. */
 const MAX_FRUITLESS_RESUMES = 2;
 /** The newest events that mention GitHub, looked through for pull requests. */
@@ -407,6 +425,41 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** Who a prompt that arrived as a command is from: the user, or helm. */
+function promptOrigin(issuedBy: string): InputOrigin {
+  return issuedBy === HELM_ISSUER
+    ? { kind: "system", reason: "helm" }
+    : { kind: "human", issuedBy };
+}
+
+function isClaimsCommand(command: Command): command is ClaimsCommand {
+  return (CLAIMS_COMMAND_KINDS as readonly string[]).includes(command.kind);
+}
+
+/** A call helm made to an agent for claims, waiting for its answer. */
+interface AgentCallWaiter {
+  resolve(answer: AgentAnswer): void;
+  reject(error: Error): void;
+}
+
+/** Every token a turn's `result` counts, of whatever sort. */
+function tokensOf(event: Record<string, unknown>): number {
+  if (!isRecord(event.usage)) return 0;
+  let total = 0;
+  for (
+    const key of [
+      "input_tokens",
+      "output_tokens",
+      "cache_creation_input_tokens",
+      "cache_read_input_tokens",
+    ]
+  ) {
+    const value = event.usage[key];
+    if (typeof value === "number" && value > 0) total += value;
+  }
+  return total;
+}
+
 /**
  * The answers a page may add to a held act's input: none unless the act is
  * the agent asking questions, and then only answers to those questions.
@@ -462,6 +515,9 @@ export class AgentHost implements HostApi {
   #accounts = new Map<string, ProfileAccount>();
   #pulls: PullFinder;
   #stopped = false;
+  #claims: ClaimsEngine;
+  /** Calls to an agent for claims that have not answered yet, by session. */
+  #agentCalls = new Map<string, AgentCallWaiter>();
 
   constructor(options: HostOptions) {
     this.#store = options.store;
@@ -472,6 +528,20 @@ export class AgentHost implements HostApi {
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#resolveRepo = options.resolveRepo ?? resolveRepoWithGit;
     this.#pulls = options.pulls ?? new PullFinder();
+    this.#claims = new ClaimsEngine({
+      store: new ClaimsStore(options.store.database),
+      config: options.config.claims,
+      dataDir: options.config.dataDir,
+      callAgent: (call) => this.#callAgent(call),
+      sessionMode: () =>
+        this.#drivers.has("claude") ? this.#defaultMode("claude") : null,
+      onChange: (summary) => this.#notify({ type: "claims", summary }),
+    });
+  }
+
+  /** The claims engine, for tests and scripts. Pages go through `HostApi`. */
+  get claimsEngine(): ClaimsEngine {
+    return this.#claims;
   }
 
   /**
@@ -510,7 +580,9 @@ export class AgentHost implements HostApi {
         );
       }
       if (session.status === "working" || session.status === "waiting") {
-        interrupted.set(session.id, "working");
+        // A call made for claims is not picked up again: what it was reading
+        // goes back in the queue and a later call reads it.
+        if (session.role !== "claims") interrupted.set(session.id, "working");
         this.#store.updateSession(session.id, {
           status: "idle",
           statusDetail: "helm restarted while this session was working. " +
@@ -526,6 +598,7 @@ export class AgentHost implements HostApi {
         onSessionClosed: (id, error) => this.#onSessionClosed(id, error),
       });
     }
+    this.#claims.start();
     if (!this.#config.resumeInterrupted) {
       this.#cutOff.clear();
       return;
@@ -606,6 +679,7 @@ export class AgentHost implements HostApi {
 
   async stop(): Promise<void> {
     this.#stopped = true;
+    this.#claims.stop();
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
     this.#idleTimers.clear();
     await Promise.all(
@@ -747,6 +821,14 @@ export class AgentHost implements HostApi {
     }, fresh);
   }
 
+  claimsSummary(): ClaimsSummary {
+    return this.#claims.summary();
+  }
+
+  claims(claimId?: string): ClaimsSnapshot {
+    return this.#claims.snapshot(claimId);
+  }
+
   subscribe(listener: (notification: HostNotification) => void): () => void {
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
@@ -770,7 +852,9 @@ export class AgentHost implements HostApi {
   // Commands
 
   async execute(command: Command): Promise<Receipt> {
-    const sessionId = command.kind === "start"
+    const sessionId = isClaimsCommand(command)
+      ? null
+      : command.kind === "start"
       ? this.#newId()
       : command.kind === "feedback"
       ? this.#store.orchestrator()?.id ?? this.#newId()
@@ -801,7 +885,10 @@ export class AgentHost implements HostApi {
     }
   }
 
-  async #execute(command: Command, sessionId: string): Promise<Receipt> {
+  async #execute(
+    command: Command,
+    sessionId: string | null,
+  ): Promise<Receipt> {
     // Written before the provider is touched: if helm dies during the call,
     // the next start finds this claim and marks it unknown.
     this.#store.writeReceipt({
@@ -812,22 +899,28 @@ export class AgentHost implements HostApi {
     // Commands for one session run in the order they arrived. An interrupt
     // and an answer to a held act are for the turn that is running now, so
     // they do not wait behind it.
-    const immediate = command.kind === "interrupt" ||
-      command.kind === "stop-subagent" ||
-      command.kind === "answer-held-act" || command.kind === "start" ||
-      // The sidebar's own bookkeeping, which a turn need not finish first.
-      command.kind === "clear-subagents";
-    // The feedback that starts the orchestrator creates its session before
-    // anything else can run, so a second one finds it; and it heads the
-    // session's queue, so the second waits until the agent has the first.
-    const opens = command.kind === "feedback" &&
-      !this.#store.session(sessionId);
-    const run = async () => await this.#run(command, sessionId);
-    const outcome = immediate
-      ? run()
-      : opens
-      ? this.#enqueue(sessionId, run, true)
-      : this.#enqueue(sessionId, run);
+    let outcome: Promise<Record<string, unknown>>;
+    if (isClaimsCommand(command) || sessionId === null) {
+      // A decision about claims belongs to no session and waits for none.
+      outcome = (async () => await this.#runClaims(command as ClaimsCommand))();
+    } else {
+      const immediate = command.kind === "interrupt" ||
+        command.kind === "stop-subagent" ||
+        command.kind === "answer-held-act" || command.kind === "start" ||
+        // The sidebar's own bookkeeping, which a turn need not finish first.
+        command.kind === "clear-subagents";
+      // The feedback that starts the orchestrator creates its session before
+      // anything else can run, so a second one finds it; and it heads the
+      // session's queue, so the second waits until the agent has the first.
+      const opens = command.kind === "feedback" &&
+        !this.#store.session(sessionId);
+      const run = async () => await this.#run(command, sessionId);
+      outcome = immediate
+        ? run()
+        : opens
+        ? this.#enqueue(sessionId, run, true)
+        : this.#enqueue(sessionId, run);
+    }
     try {
       const result = await outcome;
       return this.#store.writeReceipt({
@@ -837,7 +930,8 @@ export class AgentHost implements HostApi {
         result,
       });
     } catch (error) {
-      const known = error instanceof CommandError;
+      const known = error instanceof CommandError ||
+        error instanceof ClaimsError;
       if (!known) console.error("helm: command failed", command.kind, error);
       return this.#store.writeReceipt({
         commandId: command.id,
@@ -874,8 +968,70 @@ export class AgentHost implements HostApi {
     return outcome;
   }
 
+  /**
+   * The human's decisions about claims. `issuedBy` is who the web half
+   * authenticated; no agent's output reaches this.
+   */
+  async #runClaims(command: ClaimsCommand): Promise<Record<string, unknown>> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    const by = command.issuedBy;
+    const claims = this.#claims;
+    const started = (run: Promise<void>) => {
+      // Started, not awaited: what comes of it arrives as a notification.
+      run.catch((error) => console.error("helm: a claims run failed", error));
+      return {};
+    };
+    switch (command.kind) {
+      case "claim-add": {
+        const claim = claims.add(command.text, command, by);
+        return { claimId: claim.id, held: claim.held };
+      }
+      case "claim-update": {
+        const { claimId, action, ...fields } = command;
+        const claim = claims.update(claimId, action, fields, by);
+        return { claimId: claim.id, held: claim.held };
+      }
+      case "claim-answer":
+        return claims.answer(command.questionId, command, by);
+      case "claim-reopen":
+        claims.reopen(command.questionId, by);
+        return {};
+      case "claim-link": {
+        const link = command.add
+          ? claims.link({ add: command.add }, by)
+          : command.linkId !== undefined && command.state
+          ? claims.link({ id: command.linkId, state: command.state }, by)
+          : null;
+        if (!link) throw new CommandError("bad-link", "Say which link.");
+        return { linkId: link.id };
+      }
+      case "claim-context":
+        claims.addContext(command.target, command.text, by);
+        return {};
+      case "claim-wording":
+        claims.decideWording(command.wordingId, command.approve, by);
+        return {};
+      case "claim-proposal":
+        claims.decideProposal(command.proposalId, command.accept, by);
+        return {};
+      case "claims-gardener":
+        claims.setGardener(command.on, by);
+        return {};
+      case "claims-import":
+        return { ...await claims.importSeed() };
+      case "claims-run":
+        return started(
+          command.run === "extract"
+            ? claims.extract()
+            : command.run === "wording"
+            ? claims.draftWordings()
+            : claims.garden(),
+        );
+    }
+  }
+
   #run(
-    command: Command,
+    command: Exclude<Command, ClaimsCommand>,
     sessionId: string,
   ): Promise<Record<string, unknown>> {
     if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
@@ -1025,6 +1181,18 @@ export class AgentHost implements HostApi {
 
   #context(session: StoredSession): SessionContext {
     const resume = this.#store.sessionResumeState(session.id);
+    const instructions = [
+      session.role === "orchestrator" && this.#config.helmDir
+        ? orchestratorInstructions(this.#config.helmDir)
+        : "",
+      // What the human has said about how agents should work, as it stands
+      // now: worked out again for every start and resume. A call made for
+      // claims is given none of it.
+      session.role === "claims" ? "" : this.#claims.instructionsFor({
+        repoName: basename(session.repoRoot),
+        provider: session.provider,
+      }),
+    ].filter(Boolean).join("\n\n");
     return {
       cwd: session.cwd,
       ...(resume?.providerSessionId
@@ -1036,10 +1204,162 @@ export class AgentHost implements HostApi {
       sandbox: session.sandbox,
       sandboxWritePaths: resume?.sandboxWritePaths ?? [],
       title: session.title,
-      instructions: session.role === "orchestrator" && this.#config.helmDir
-        ? orchestratorInstructions(this.#config.helmDir)
-        : undefined,
+      instructions: instructions || undefined,
     };
+  }
+
+  /**
+   * Records an input in a session's log, with who its words are from. Words
+   * the human typed are also queued to be read for steers; nothing else ever
+   * is, and that is decided here, by the origin the host set, not by what
+   * the text looks like. `typed` is what the person typed when `text` is
+   * that wrapped in words of helm's (feedback, a note on an approval).
+   */
+  #recordPrompt(
+    session: StoredSession,
+    text: string,
+    issuedBy: string,
+    origin: InputOrigin,
+    typed?: string,
+  ): void {
+    const human = origin.kind === "human";
+    // Found before the prompt is appended: the agent's turn it answers.
+    const context = human ? this.#lastAgentText(session.id) : null;
+    const record = this.#append(
+      session.id,
+      helmEvent("helm.prompt", "user", text, {
+        text,
+        issuedBy,
+        origin,
+        ...(human && typed !== undefined ? { typed } : {}),
+      }),
+    );
+    if (!human || session.role === "claims") return;
+    try {
+      this.#claims.capture({
+        sessionId: session.id,
+        seq: record.seq,
+        typed: typed ?? text,
+        context,
+        repo: basename(session.repoRoot),
+      });
+    } catch (error) {
+      // Claims never stand between the human and a session.
+      console.error("helm: queueing a typed message for claims failed", error);
+    }
+  }
+
+  /** The newest thing the session's own agent said, if it has said anything. */
+  #lastAgentText(sessionId: string): string | null {
+    const { events } = this.#store.eventsTail(sessionId, CONTEXT_LOOKBACK);
+    for (const event of events.reverse()) {
+      if (
+        event.source === "provider" && event.kind === "assistant" &&
+        event.parentToolUseId === null && event.text
+      ) return event.text;
+    }
+    return null;
+  }
+
+  /**
+   * Makes one call to an agent for claims, as a session of its own that can
+   * do nothing but answer: no tools, none of the machine's settings, and any
+   * permission request it somehow makes is refused. It runs on the default
+   * profile's login, through the driver, like every other session.
+   *
+   * This is the seam for the agent bus: a claims agent that needs tools (to
+   * read a transcript, say) would be spawned as a bus session here instead,
+   * and the engine, which only sees `AgentCall` in and an answer out, would
+   * not change.
+   */
+  #callAgent(
+    call: AgentCall,
+  ): { sessionId: string; result: Promise<AgentAnswer> } {
+    const sessionId = this.#newId();
+    const cwd = join(this.#config.dataDir ?? tmpdir(), "claims", "work");
+    mkdirSync(cwd, { recursive: true });
+    // The agents for claims are Claude: the models are asked for by name.
+    const driver = this.#driverFor("claude");
+    const modes = driver.source.capabilities.modes;
+    const session = this.#store.createSession({
+      id: sessionId,
+      provider: "claude",
+      title: call.title,
+      cwd,
+      repoRoot: cwd,
+      profile: this.#defaultProfile("claude"),
+      mode: modes.includes("default") ? "default" : modes[0],
+      model: call.model,
+      sandbox: false,
+      sandboxWritePaths: [],
+      role: "claims",
+    });
+    // Kept out of the way of the sessions the human works in.
+    this.#updateSession(sessionId, { archived: true }, false);
+    this.#recordPrompt(session, call.prompt, HELM_ISSUER, {
+      kind: "system",
+      reason: "claims",
+    });
+    this.#setStatus(sessionId, "working");
+    const result = new Promise<AgentAnswer>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const message = "The agent took too long to answer.";
+        this.#agentCalls.get(sessionId)?.reject(new Error(message));
+        // Its turn is over as far as helm is concerned, and the log says so.
+        this.#fail(sessionId, message);
+        driver.cancel(sessionId).catch(() => {});
+      }, call.timeoutMs);
+      if (typeof timer === "object") timer.unref();
+      else Deno.unrefTimer(timer);
+      const done = () => {
+        clearTimeout(timer);
+        this.#agentCalls.delete(sessionId);
+      };
+      this.#agentCalls.set(sessionId, {
+        resolve: (answer) => (done(), resolve(answer)),
+        reject: (error) => (done(), reject(error)),
+      });
+      driver.startSession(sessionId, {
+        cwd,
+        configDir: this.#configDir("claude", session.profile),
+        mode: session.mode,
+        model: call.model,
+        sandbox: false,
+        title: call.title,
+        instructions: call.system,
+        bare: true,
+        text: call.prompt,
+      }).then((started) => {
+        if (started.status === "succeeded") return;
+        const message = started.error?.message ?? "Could not start.";
+        this.#fail(sessionId, message);
+        this.#agentCalls.get(sessionId)?.reject(new Error(message));
+      }, (error) => this.#agentCalls.get(sessionId)?.reject(error));
+    });
+    // However it ends, its provider process is not kept.
+    result.catch(() => {}).finally(() =>
+      driver.release(sessionId).catch(() => {})
+    );
+    return { sessionId, result };
+  }
+
+  /** Hands a finished call's answer, or its failure, to whoever made it. */
+  #settleAgentCall(sessionId: string, event: Record<string, unknown>): void {
+    const call = this.#agentCalls.get(sessionId);
+    if (!call) return;
+    if (
+      event.subtype === "success" && event.is_error !== true &&
+      typeof event.result === "string"
+    ) {
+      call.resolve({ text: event.result, tokens: tokensOf(event) });
+    } else {
+      // A failed turn can still be a "success" that carries the failure as
+      // its text ("Failed to authenticate"), so say what it said.
+      const said = typeof event.result === "string" && event.result.trim()
+        ? event.result.trim().slice(0, 200)
+        : String(event.subtype);
+      call.reject(new Error(`The agent did not answer: ${said}`));
+    }
   }
 
   async #feedback(
@@ -1065,8 +1385,9 @@ export class AgentHost implements HostApi {
       ? saveAttachments(dataDir, files)
       : [];
     const prompt = feedbackPrompt(command.text.trim(), command.page, attached);
+    const typed = command.text.trim();
     if (this.#store.session(sessionId)) {
-      return await this.#prompt(sessionId, prompt, command.issuedBy);
+      return await this.#prompt(sessionId, prompt, command.issuedBy, typed);
     }
     return await this.#startSession(
       {
@@ -1084,6 +1405,7 @@ export class AgentHost implements HostApi {
       },
       sessionId,
       "orchestrator",
+      typed,
     );
   }
 
@@ -1091,6 +1413,8 @@ export class AgentHost implements HostApi {
     command: StartCommand,
     sessionId: string,
     role: SessionRole | null = null,
+    /** What the person typed, when the prompt is that in words of helm's. */
+    typed?: string,
   ): Promise<Record<string, unknown>> {
     const prompt = command.prompt.trim();
     if (!prompt) throw new CommandError("empty-prompt", "Write a prompt.");
@@ -1137,12 +1461,12 @@ export class AgentHost implements HostApi {
       sandboxWritePaths: repo.externalGitDir ? [repo.externalGitDir] : [],
       role,
     });
-    this.#append(
-      sessionId,
-      helmEvent("helm.prompt", "user", prompt, {
-        text: prompt,
-        issuedBy: command.issuedBy,
-      }),
+    this.#recordPrompt(
+      session,
+      prompt,
+      command.issuedBy,
+      promptOrigin(command.issuedBy),
+      typed,
     );
     this.#setStatus(sessionId, "working");
     const result = await driver.startSession(sessionId, {
@@ -1206,13 +1530,18 @@ export class AgentHost implements HostApi {
     sessionId: string,
     text: string,
     issuedBy: string,
+    /** What the person typed, when `text` is that in words of helm's. */
+    typed?: string,
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
     if (!text.trim()) throw new CommandError("empty-prompt", "Write a prompt.");
-    this.#append(
-      sessionId,
-      helmEvent("helm.prompt", "user", text, { text, issuedBy }),
-    );
+    if (session.role === "claims") {
+      throw new CommandError(
+        "helm-session",
+        "This is a call helm made for its claims. It takes no messages.",
+      );
+    }
+    this.#recordPrompt(session, text, issuedBy, promptOrigin(issuedBy), typed);
     if (session.archived) {
       this.#updateSession(sessionId, { archived: false }, false);
     }
@@ -1490,6 +1819,12 @@ export class AgentHost implements HostApi {
     sessionId: string,
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
+    if (session.role === "claims") {
+      throw new CommandError(
+        "helm-session",
+        "This is a call helm made for its claims. It stays where it ran.",
+      );
+    }
     const provider = command.provider ?? session.provider;
     const driver = this.#driverFor(provider);
     const across = provider !== session.provider;
@@ -1727,10 +2062,27 @@ export class AgentHost implements HostApi {
       origin: { kind: "human", issuedBy: command.issuedBy },
       via,
     };
-    this.#append(session.id, {
+    const record = this.#append(session.id, {
       ...helmEvent(TO_SUBAGENT_KIND, "user", text, { ...event }),
       parentToolUseId: target.id,
     });
+    // Typed by the human like a prompt, so read for steers like one.
+    if (session.role !== "claims") {
+      try {
+        this.#claims.capture({
+          sessionId: session.id,
+          seq: record.seq,
+          typed: text,
+          context: null,
+          repo: basename(session.repoRoot),
+        });
+      } catch (error) {
+        console.error(
+          "helm: queueing a typed message for claims failed",
+          error,
+        );
+      }
+    }
     return { via };
   }
 
@@ -2024,6 +2376,7 @@ export class AgentHost implements HostApi {
             act.sessionId,
             `Note on the ${act.toolName} call I just approved: ${note}`,
             command.issuedBy,
+            note,
           )).catch(() => {});
       }
     } else {
@@ -2047,8 +2400,15 @@ export class AgentHost implements HostApi {
       outcome: "deny",
       message: "The request was withdrawn before it was answered.",
     };
-    if (signal.aborted || !this.#store.session(sessionId)) {
-      return Promise.resolve(withdrawn);
+    const asking = this.#store.session(sessionId);
+    if (signal.aborted || !asking) return Promise.resolve(withdrawn);
+    // A call made for claims has no tools and nothing to ask for. Should it
+    // ask all the same, the answer is no, and the human is not bothered.
+    if (asking.role === "claims") {
+      return Promise.resolve({
+        outcome: "deny",
+        message: "This session may not act.",
+      });
     }
     const act = this.#store.createHeldAct({
       id: this.#newId(),
@@ -2189,6 +2549,7 @@ export class AgentHost implements HostApi {
       this.#updateSession(sessionId, { mode: event.permissionMode }, false);
     }
     if (view.kind === "rate_limit") this.#recordLimits(session, event);
+    if (view.kind === "result") this.#settleAgentCall(sessionId, event);
   }
 
   /**
@@ -2356,6 +2717,9 @@ export class AgentHost implements HostApi {
 
   #onSessionClosed(sessionId: string, error?: string): void {
     this.#reportsState.delete(sessionId);
+    this.#agentCalls.get(sessionId)?.reject(
+      new Error(error ?? "The agent's session ended before it answered."),
+    );
     if (!this.#store.session(sessionId)) return;
     for (const act of this.#store.pendingHeldActs(sessionId)) {
       const waiter = this.#waiters.get(act.id);

@@ -277,6 +277,14 @@ export class Store {
     }
   }
 
+  /**
+   * The open database, for a part of the host that keeps its own tables in
+   * the same file (claims).
+   */
+  get database(): DatabaseSync {
+    return this.#db;
+  }
+
   close(): void {
     this.#db.close();
   }
@@ -522,8 +530,8 @@ export class Store {
   /** Directories sessions have run in, most recently used first. */
   recentDirectories(limit: number): string[] {
     return this.#all(
-      `SELECT cwd FROM sessions GROUP BY cwd ORDER BY max(updated_at) DESC
-       LIMIT ?`,
+      `SELECT cwd FROM sessions WHERE role IS NOT 'claims'
+       GROUP BY cwd ORDER BY max(updated_at) DESC LIMIT ?`,
       limit,
     ).map((row) => row.cwd as string);
   }

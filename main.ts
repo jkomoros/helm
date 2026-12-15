@@ -60,6 +60,11 @@ const host = new AgentHost({
     // Port 0 is a trial start, on a copy of a database whose sessions belong
     // to the helm that is really running.
     resumeInterrupted: config.port !== 0,
+    // Nor does a trial start spend quota reading that copy's queue.
+    claims: {
+      ...config.claims,
+      agents: config.claims.agents && config.port !== 0,
+    },
   },
 });
 await host.start();

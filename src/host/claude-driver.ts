@@ -606,15 +606,26 @@ export class ClaudeDriver implements AgentDriver {
   ): Record<string, unknown> {
     return {
       cwd: context.cwd,
-      // Claude Code's own system prompt, not the SDK's bare default.
-      systemPrompt: {
-        type: "preset",
-        preset: "claude_code",
-        ...(context.instructions ? { append: context.instructions } : {}),
-      },
-      // User, project and local settings: CLAUDE.md, hooks, skills, MCP
-      // servers, sub-agents and permission rules all load as in the CLI.
-      settingSources: ["user", "project", "local"],
+      ...(context.bare
+        ? {
+          // Nothing to act with and nothing of the machine's loaded: the
+          // session can only read its prompt and answer.
+          systemPrompt: context.instructions ?? "",
+          settingSources: [],
+          tools: [],
+          mcpServers: {},
+        }
+        : {
+          // Claude Code's own system prompt, not the SDK's bare default.
+          systemPrompt: {
+            type: "preset",
+            preset: "claude_code",
+            ...(context.instructions ? { append: context.instructions } : {}),
+          },
+          // User, project and local settings: CLAUDE.md, hooks, skills, MCP
+          // servers, sub-agents and permission rules all load as in the CLI.
+          settingSources: ["user", "project", "local"],
+        }),
       includePartialMessages: true,
       // Sub-agent messages arrive in full, tagged with the parent tool use.
       forwardSubagentText: true,

@@ -20,6 +20,8 @@
     // One backup of the data directory; helm runs this on a timer itself.
     "backup": "deno run --allow-read --allow-write --allow-env --allow-sys --allow-run=git scripts/backup.ts",
     "restore": "deno run --allow-read --allow-write --allow-env --allow-sys scripts/restore.ts",
+    // Loads the claims seed from the data directory (or a directory given).
+    "claims:import": "deno run --allow-net=127.0.0.1 --allow-read --allow-write --allow-env --allow-sys scripts/claims-import.ts",
     "test": "deno test --allow-read --allow-write --allow-env --allow-sys --allow-net=127.0.0.1 --allow-run test/",
     "check": "deno fmt --check && deno lint && deno check main.ts src/client/main.ts scripts/*.ts test/*.ts"
   },

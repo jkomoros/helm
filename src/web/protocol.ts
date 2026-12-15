@@ -5,6 +5,16 @@
  */
 
 import {
+  type ClaimAction,
+  type ClaimLoad,
+  type ClaimsSnapshot,
+  type ClaimsSummary,
+  type ContextNote,
+  type Decision,
+  type Effect,
+  LINK_TYPES,
+} from "../host/claims/types.ts";
+import {
   type AttachedFile,
   type Command,
   type EventRecord,
@@ -50,7 +60,12 @@ export type ServerMessage =
     held: HeldAct[];
     limits: ProfileLimit[];
     update: UpdateStatus | null;
+    claims: ClaimsSummary;
   }
+  /** The claims changed. A page showing them asks for them again. */
+  | { type: "claims"; summary: ClaimsSummary }
+  /** The answer to `claims`. */
+  | { type: "claims-snapshot"; snapshot: ClaimsSnapshot }
   | { type: "update"; update: UpdateStatus | null }
   /**
    * The server now serves a different page, without having restarted. A page
@@ -111,6 +126,8 @@ export type ClientMessage =
     approved: boolean;
     now?: boolean;
   }
+  /** Asks for the claims; with `claimId`, for that claim's whole record too. */
+  | { type: "claims"; claimId?: string }
   | { type: "command"; command: ClientCommand };
 
 /** Events sent when a session is opened cold, and per older page. */
@@ -127,8 +144,54 @@ const MAX_CLEARED = 1000;
 export const MAX_ATTACHED_FILES = 10;
 export const MAX_ATTACHED_BYTES = 20 * 1024 * 1024;
 
+/** More than a claim may be (the engine has the real limit and says so). */
+const MAX_CLAIM = 4000;
+const CLAIM_ACTIONS: ClaimAction[] = [
+  "confirm",
+  "reject",
+  "edit",
+  "supersede",
+  "release-hold",
+  "hold",
+];
+const CLAIM_LOADS: ClaimLoad[] = ["low", "medium", "high"];
+const EFFECTS: Effect[] = ["keep", "withdraw", "narrow", "replace"];
+const NOTE_TARGETS: ContextNote["target"]["kind"][] = [
+  "claim",
+  "link",
+  "cluster",
+  "question",
+];
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function reach(value: unknown): "inward" | "outward" | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (value !== "inward" && value !== "outward") {
+    throw new Error("reach must be inward or outward");
+  }
+  return value;
+}
+
+function decisions(value: unknown): Decision[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 20) {
+    throw new Error("decisions must be a list of at most 20");
+  }
+  return value.map((item: unknown) => {
+    if (!isRecord(item)) throw new Error("a decision must be an object");
+    const effect = EFFECTS.find((effect) => effect === item.effect);
+    if (!effect) throw new Error("unknown effect");
+    return {
+      claimId: text(item.claimId, "claimId", 200),
+      effect,
+      by: optionalText(item.by, "by", 200),
+      text: optionalText(item.text, "text", MAX_CLAIM),
+      reach: reach(item.reach),
+    };
+  });
 }
 
 function text(value: unknown, name: string, max = 1000): string {
@@ -328,6 +391,113 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         answers,
       };
     }
+    case "claim-add":
+      return {
+        ...base,
+        kind: "claim-add",
+        text: text(raw.text, "text", MAX_CLAIM),
+        scope: optionalText(raw.scope, "scope", 2000),
+        reach: reach(raw.reach),
+      };
+    case "claim-update": {
+      const action = CLAIM_ACTIONS.find((action) => action === raw.action);
+      if (!action) throw new Error("unknown claim action");
+      const load = raw.load === undefined || raw.load === null
+        ? undefined
+        : CLAIM_LOADS.find((load) => load === raw.load);
+      if (raw.load != null && !load) throw new Error("unknown load");
+      return {
+        ...base,
+        kind: "claim-update",
+        claimId: text(raw.claimId, "claimId", 200),
+        action,
+        text: optionalText(raw.text, "text", MAX_CLAIM),
+        scope: optionalText(raw.scope, "scope", 2000),
+        load,
+        supersededBy: optionalText(raw.supersededBy, "supersededBy", 200),
+        note: optionalText(raw.note, "note", MAX_CLAIM),
+        reach: reach(raw.reach),
+      };
+    }
+    case "claim-answer":
+      return {
+        ...base,
+        kind: "claim-answer",
+        questionId: text(raw.questionId, "questionId", 300),
+        option: raw.option === undefined || raw.option === null
+          ? undefined
+          : seq(raw.option, "option"),
+        decisions: decisions(raw.decisions),
+        dismiss: raw.dismiss === true,
+      };
+    case "claim-reopen":
+      return {
+        ...base,
+        kind: "claim-reopen",
+        questionId: text(raw.questionId, "questionId", 300),
+      };
+    case "claim-link": {
+      const add = raw.add;
+      if (isRecord(add)) {
+        const type = LINK_TYPES.find((type) => type === add.type);
+        if (!type) throw new Error("unknown link type");
+        return {
+          ...base,
+          kind: "claim-link",
+          add: {
+            from: text(add.from, "from", 200),
+            type,
+            target: text(add.target, "target", 200),
+            why: optionalText(add.why, "why", 1000),
+          },
+        };
+      }
+      if (raw.state !== "confirmed" && raw.state !== "rejected") {
+        throw new Error("state must be confirmed or rejected");
+      }
+      return {
+        ...base,
+        kind: "claim-link",
+        linkId: seq(raw.linkId, "linkId"),
+        state: raw.state,
+      };
+    }
+    case "claim-context": {
+      const target = isRecord(raw.target) ? raw.target : {};
+      const kind = NOTE_TARGETS.find((kind) => kind === target.kind);
+      if (!kind) throw new Error("unknown target");
+      return {
+        ...base,
+        kind: "claim-context",
+        target: { kind, id: text(target.id, "target.id", 300) },
+        text: text(raw.text, "text", MAX_CLAIM),
+      };
+    }
+    case "claim-wording":
+      return {
+        ...base,
+        kind: "claim-wording",
+        wordingId: seq(raw.wordingId, "wordingId"),
+        approve: raw.approve === true,
+      };
+    case "claim-proposal":
+      return {
+        ...base,
+        kind: "claim-proposal",
+        proposalId: seq(raw.proposalId, "proposalId"),
+        accept: raw.accept === true,
+      };
+    case "claims-gardener":
+      return { ...base, kind: "claims-gardener", on: raw.on === true };
+    case "claims-import":
+      return { ...base, kind: "claims-import" };
+    case "claims-run":
+      if (
+        raw.run !== "extract" && raw.run !== "wording" && raw.run !== "garden"
+      ) {
+        throw new Error("run must be extract, wording or garden");
+      }
+      return { ...base, kind: "claims-run", run: raw.run };
     default:
       throw new Error("unknown command kind");
   }
@@ -376,6 +546,11 @@ export function parseClientMessage(
         commit: text(raw.commit, "commit", 100),
         approved: raw.approved === true,
         now: raw.now === true,
+      };
+    case "claims":
+      return {
+        type: "claims",
+        claimId: optionalText(raw.claimId, "claimId", 200),
       };
     case "command":
       return { type: "command", command: parseCommand(raw.command, issuedBy) };

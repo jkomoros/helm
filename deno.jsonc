@@ -1,3 +1,22 @@
 {
-  "tasks": {}
+  "imports": {
+    "@anthropic-ai/claude-agent-sdk": "npm:@anthropic-ai/claude-agent-sdk@0.3.347",
+    "@std/assert": "jsr:@std/assert@^1.0.13",
+    "dompurify": "npm:dompurify@3.5.1",
+    "lit": "npm:lit@3.3.3",
+    "marked": "npm:marked@18.4.1"
+  },
+  "tasks": {
+    // --watch restarts the server on a source change; the restart reports a
+    // new version, and every open page reloads onto it.
+    "dev": "deno run --watch=src,main.ts --allow-net=127.0.0.1 --allow-read --allow-write --allow-env --allow-run --allow-sys main.ts",
+    "start": "deno run --allow-net=127.0.0.1 --allow-read --allow-write --allow-env --allow-run --allow-sys main.ts",
+    "test": "deno test --allow-read --allow-write --allow-env --allow-sys --allow-net=127.0.0.1 --allow-run test/",
+    "check": "deno fmt --check && deno lint && deno check main.ts src/client/main.ts test/*.ts"
+  },
+  "compilerOptions": {
+    "lib": ["deno.window", "dom", "dom.iterable"]
+  },
+  "fmt": { "exclude": ["data/"] },
+  "lint": { "exclude": ["data/"] }
 }

@@ -202,8 +202,13 @@ export class TranscriptView extends LitElement {
         `;
       case "note":
         return html`
-          <div class="item note ${item.tone}" data-key="${item.key}">${item
-            .text}</div>
+          <div class="item note ${item.tone}"
+            data-key="${item.key}">${item
+              .text}${item.link
+              ? html`
+                <a href="${item.link.href}">${item.link.label}</a>
+              `
+              : nothing}</div>
         `;
       case "thinking": {
         const open = this.#open.has(item.key);

@@ -54,6 +54,13 @@ export interface SubagentSummary {
    * transcript; only the sidebar leaves it out.
    */
   cleared?: boolean;
+  /**
+   * Whether the human can send it a message: the provider has said how it is
+   * addressed (Claude's task id, Codex's thread id).
+   */
+  messageable: boolean;
+  /** The session it was made into, once the human has taken it over. */
+  promotedTo: string | null;
 }
 
 /**
@@ -119,6 +126,84 @@ export interface SessionRecord extends StoredSession {
   subagents: SubagentSummary[];
   /** Null until its agent has made a call it reported usage for. */
   context: ContextUsage | null;
+}
+
+/**
+ * Who an input to a session came from. `human`: typed by the authenticated
+ * user named. Kept on `native.origin` of the input events helm writes for a
+ * sub-agent, in the same shape the agent bus uses for every input, so that
+ * only the human's word passes for the human's.
+ */
+export type InputOrigin = { kind: "human"; issuedBy: string };
+
+/**
+ * The kind of the event, in the scope of a session's sub-agent, that records
+ * a message the human sent that sub-agent.
+ */
+export const TO_SUBAGENT_KIND = "helm.to_subagent";
+
+/** The `native` of a `helm.to_subagent` event. */
+export interface ToSubagentEvent {
+  subagentId: string;
+  text: string;
+  issuedBy: string;
+  /**
+   * Who wrote `text`: always the human, who typed it into helm. What reaches
+   * the sub-agent is that text only with `via: "direct"`. With `parent` the
+   * session's agent retypes it, and by the agent bus's rule (an agent's
+   * retyping is never the human's word) the sub-agent has it from an agent.
+   */
+  origin: InputOrigin;
+  /**
+   * `direct`: helm gave it to the sub-agent itself (a Codex thread).
+   * `parent`: helm asked the session's agent to pass it on unchanged
+   * (Claude's `SendMessage`), which takes a turn of the session's own.
+   */
+  via: "direct" | "parent";
+}
+
+/**
+ * The kind of the event, in the log of the session a sub-agent belonged to,
+ * that records it being made a session of its own.
+ */
+export const SUBAGENT_PROMOTED_KIND = "helm.subagent_promoted";
+
+/** The `native` of a `helm.subagent_promoted` event. */
+export interface SubagentPromotedEvent {
+  subagentId: string;
+  /** The new session. */
+  sessionId: string;
+  issuedBy: string;
+}
+
+/**
+ * The kind of the first event of a session made from a sub-agent, naming
+ * where it came from.
+ */
+export const PROMOTED_KIND = "helm.promoted";
+
+/** The `native` of a `helm.promoted` event. */
+export interface PromotedEvent {
+  from: {
+    sessionId: string;
+    sessionTitle: string;
+    subagentId: string;
+    description: string;
+    /**
+     * The `helm.subagent_promoted` event in that session's log. Its record
+     * of the sub-agent is everything before it.
+     */
+    seq: number;
+  };
+  issuedBy: string;
+  /** Whether it was running, and was stopped to be taken over. */
+  interrupted: boolean;
+  /**
+   * What the agent of the new session has to go on. `thread`: the provider's
+   * own record of the sub-agent, resumed (a Codex thread), so it remembers.
+   * `record`: helm's record of the sub-agent's work, which it reads.
+   */
+  carry: "thread" | "record";
 }
 
 /** The kind of the event that records a session's move. */
@@ -251,6 +336,36 @@ export interface PromptCommand extends CommandBase {
   text: string;
 }
 
+/**
+ * Sends a sub-agent a message from the human. It reaches the sub-agent while
+ * it runs, or continues one that has finished, as far as the provider can.
+ */
+export interface MessageSubagentCommand extends CommandBase {
+  kind: "message-subagent";
+  sessionId: string;
+  /** The `id` of one of the session's `subagents`. */
+  subagentId: string;
+  text: string;
+}
+
+/** Stops one running sub-agent, and leaves the session's turn running. */
+export interface StopSubagentCommand extends CommandBase {
+  kind: "stop-subagent";
+  sessionId: string;
+  subagentId: string;
+}
+
+/**
+ * Makes a sub-agent a top-level session of its own, which the human talks
+ * to directly. It is stopped first if it is running, and the new session
+ * carries on from where it was. The session it belonged to is told.
+ */
+export interface PromoteSubagentCommand extends CommandBase {
+  kind: "promote-subagent";
+  sessionId: string;
+  subagentId: string;
+}
+
 /** A file sent with a command, whole. */
 export interface AttachedFile {
   name: string;
@@ -361,6 +476,9 @@ export type Command =
   | ArchiveCommand
   | MoveCommand
   | ClearSubagentsCommand
+  | MessageSubagentCommand
+  | StopSubagentCommand
+  | PromoteSubagentCommand
   | AnswerHeldActCommand;
 
 /**

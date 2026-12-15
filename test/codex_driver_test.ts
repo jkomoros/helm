@@ -550,3 +550,68 @@ Deno.test("a thread that cannot be resumed fails the prompt, with stderr", async
   assert(result.error?.message.includes("a line of stderr"));
   assert(!driver.isLive("s1"));
 });
+
+Deno.test("a sub-agent's thread is steered, started and interrupted by its own id", async () => {
+  const { driver, servers } = rig();
+  await driver.startSession("s1", { ...context, text: "go" });
+  await tick();
+  const [server] = servers;
+  server.notify("thread/started", { thread: { id: "child" } });
+  server.notify("turn/started", {
+    threadId: "child",
+    turn: { id: "turn-c", status: "inProgress" },
+  });
+  await tick();
+  server.activeTurn = "turn-c";
+  const steered = await driver.messageSubagent(
+    "s1",
+    { threadId: "child" },
+    "a",
+  );
+  assertEquals(steered.result, { steered: true });
+  assertEquals(server.sent("turn/steer")[0].params, {
+    threadId: "child",
+    input: [{ type: "text", text: "a", text_elements: [] }],
+    expectedTurnId: "turn-c",
+  });
+  assertEquals(
+    (await driver.stopSubagent("s1", { threadId: "child" })).status,
+    "succeeded",
+  );
+  assertEquals(server.sent("turn/interrupt")[0].params, {
+    threadId: "child",
+    turnId: "turn-c",
+  });
+  // The session's own turn is left alone.
+  assertEquals(server.sent("turn/interrupt").length, 1);
+  server.notify("turn/completed", {
+    threadId: "child",
+    turn: { id: "turn-c", status: "interrupted" },
+  });
+  await tick();
+  const started = await driver.messageSubagent(
+    "s1",
+    { threadId: "child" },
+    "b",
+  );
+  assertEquals(started.result, { steered: false });
+  assertEquals(server.sent("turn/start").at(-1)?.params, {
+    threadId: "child",
+    input: [{ type: "text", text: "b", text_elements: [] }],
+  });
+  await driver.stop();
+  // With its session's process gone, the thread is out of reach.
+  const gone = await driver.messageSubagent("s1", { threadId: "child" }, "c");
+  assertEquals(gone.status, "unsupported");
+});
+
+Deno.test("Codex cannot be told something without a turn", async () => {
+  const { driver } = rig();
+  await driver.startSession("s1", { ...context, text: "go" });
+  await tick();
+  const result = await driver.prompt("s1", { text: "fyi", quiet: true }, {
+    resume: context,
+  });
+  assertEquals(result.status, "unsupported");
+  await driver.stop();
+});

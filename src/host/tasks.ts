@@ -14,10 +14,12 @@
  * the fold counts everything running at that point as stopped.
  */
 
+import type { SubagentAddress } from "./driver.ts";
 import {
   type EventRecord,
   MOVED_KIND,
   type ProviderId,
+  SUBAGENT_PROMOTED_KIND,
   type SubagentState,
   type SubagentSummary,
 } from "./types.ts";
@@ -56,6 +58,7 @@ export const ACTIVITY_KINDS = [
   "thread/closed",
   TASKS_STOPPED_KIND,
   MOVED_KIND,
+  SUBAGENT_PROMOTED_KIND,
 ];
 
 /** Tool names whose calls and results the fold reads. */
@@ -95,6 +98,23 @@ interface Agent {
   state: SubagentState;
   /** Whether a result to the call has arrived. */
   answered: boolean;
+  /** Claude's id of it, which `SendMessage` and `stopTask` take. */
+  agentId: string | null;
+  /** Whether Claude said it can be continued once it has ended. */
+  continuable: boolean;
+  /** The session it was made into. */
+  promotedTo: string | null;
+}
+
+/** One sub-agent, as the host needs it to act on it. */
+export interface SubagentTarget {
+  id: string;
+  description: string;
+  state: SubagentState;
+  address: SubagentAddress;
+  promotedTo: string | null;
+  /** The task the session's agent gave it. */
+  prompt: string;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -143,6 +163,8 @@ export class SessionActivity {
   /** Claude tasks by the tool call that started them. */
   #taskByCall = new Map<string, Task>();
   #agents = new Map<string, Agent>();
+  /** What each sub-agent was told to do, by the call that started it. */
+  #prompts = new Map<string, string>();
   /** Codex sub-agent threads, by thread id, to the call that spawned each. */
   #threads = new Map<string, string>();
   #version = 0;
@@ -157,6 +179,13 @@ export class SessionActivity {
     // A move ends the process the session ran in, like any other end of it.
     if (event.kind === TASKS_STOPPED_KIND || event.kind === MOVED_KIND) {
       this.#stopAll();
+    } else if (event.kind === SUBAGENT_PROMOTED_KIND) {
+      const native = isRecord(event.native) ? event.native : {};
+      const agent = this.#agents.get(String(native.subagentId ?? ""));
+      if (agent && typeof native.sessionId === "string") {
+        agent.promotedTo = native.sessionId;
+        this.#version++;
+      }
     } else if (this.#providerOf(event) === "codex") {
       this.#applyCodex(event);
     } else {
@@ -193,7 +222,12 @@ export class SessionActivity {
     }
   }
 
-  #addAgent(agent: Omit<Agent, "state" | "answered">): void {
+  #addAgent(
+    agent: Omit<
+      Agent,
+      "state" | "answered" | "agentId" | "continuable" | "promotedTo"
+    >,
+  ): void {
     if (this.#agents.has(agent.id)) return;
     const parentId = agent.parentId && this.#agents.has(agent.parentId)
       ? agent.parentId
@@ -203,6 +237,9 @@ export class SessionActivity {
       parentId,
       state: "running",
       answered: false,
+      agentId: null,
+      continuable: true,
+      promotedTo: null,
     });
     this.#version++;
   }
@@ -219,6 +256,9 @@ export class SessionActivity {
             !CLAUDE_AGENT_TOOLS.has(String(block.name))
           ) continue;
           const input = isRecord(block.input) ? block.input : {};
+          if (typeof input.prompt === "string") {
+            this.#prompts.set(block.id, input.prompt);
+          }
           this.#addAgent({
             id: block.id,
             parentId: event.parentToolUseId,
@@ -238,6 +278,15 @@ export class SessionActivity {
           if (!agent || agent.answered) continue;
           agent.answered = true;
           this.#version++;
+          // The structured result names the sub-agent, and says whether it
+          // can be taken up again.
+          const result = isRecord(native.tool_use_result)
+            ? native.tool_use_result
+            : {};
+          if (typeof result.agentId === "string") {
+            agent.agentId = result.agentId;
+          }
+          if (result.canContinueAgent === false) agent.continuable = false;
           // A sub-agent in the background answers at once that it started;
           // its task says when it ends.
           if (!agent.background) {
@@ -261,6 +310,9 @@ export class SessionActivity {
           state: "running",
         };
         task.toolUseId = toolUseId ?? task.toolUseId;
+        if (task.toolUseId && typeof native.prompt === "string") {
+          this.#prompts.set(task.toolUseId, native.prompt);
+        }
         task.description = describe(native.description, "Task");
         task.background ||= native.is_backgrounded === true;
         task.nested = typeof native.parent_task_id === "string" ||
@@ -389,6 +441,7 @@ export class SessionActivity {
   #codexCall(event: ActivityEvent, item: Record<string, unknown>): void {
     const id = typeof item.id === "string" ? item.id : null;
     if (id && item.tool === CODEX_SPAWN) {
+      if (typeof item.prompt === "string") this.#prompts.set(id, item.prompt);
       this.#addAgent({
         id,
         parentId: this.#codexParent(event.parentToolUseId),
@@ -433,6 +486,37 @@ export class SessionActivity {
     return this.#taskByCall.get(agent.id)?.state ?? agent.state;
   }
 
+  #address(agent: Agent): SubagentAddress {
+    const taskId = this.#taskByCall.get(agent.id)?.id ?? agent.agentId;
+    if (taskId) return { taskId };
+    for (const [thread, call] of this.#threads) {
+      if (call === agent.id) return { threadId: thread };
+    }
+    return {};
+  }
+
+  #messageable(agent: Agent): boolean {
+    if (agent.promotedTo) return false;
+    const address = this.#address(agent);
+    if (address.threadId) return true;
+    if (!address.taskId) return false;
+    return this.#agentState(agent) === "running" || agent.continuable;
+  }
+
+  /** One sub-agent, by the id the page knows it by. */
+  target(id: string): SubagentTarget | null {
+    const agent = this.#agents.get(id);
+    if (!agent) return null;
+    return {
+      id,
+      description: agent.description,
+      state: this.#agentState(agent),
+      address: this.#address(agent),
+      promotedTo: agent.promotedTo,
+      prompt: this.#prompts.get(id) ?? "",
+    };
+  }
+
   /** Descriptions of the commands and sub-agents running now. */
   running(): string[] {
     const running = [...this.#tasks.values()]
@@ -468,6 +552,8 @@ export class SessionActivity {
         description: agent.description,
         state: this.#agentState(agent),
         seq: agent.seq,
+        messageable: this.#messageable(agent),
+        promotedTo: agent.promotedTo,
       });
     }
     return summaries;

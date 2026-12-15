@@ -14,6 +14,8 @@ function fakeSdk() {
     options: Record<string, unknown>;
     received: string[];
     interrupts: number;
+    stopped: string[];
+    quiet: string[];
     modes: string[];
     models: string[];
     closed: boolean;
@@ -27,6 +29,8 @@ function fakeSdk() {
       options,
       received: [] as string[],
       interrupts: 0,
+      stopped: [] as string[],
+      quiet: [] as string[],
       modes: [] as string[],
       models: [] as string[],
       closed: false,
@@ -39,7 +43,14 @@ function fakeSdk() {
         while (true) {
           const next = await Promise.race([input.next(), failure]);
           if (next.done) return;
-          const message = next.value as { message: { content: string } };
+          const message = next.value as {
+            message: { content: string };
+            shouldQuery?: boolean;
+          };
+          if (message.shouldQuery === false) {
+            record.quiet.push(message.message.content);
+            continue;
+          }
           record.received.push(message.message.content);
           yield { type: "system", subtype: "init" };
           yield { type: "result", result: `echo ${message.message.content}` };
@@ -47,6 +58,10 @@ function fakeSdk() {
       },
       interrupt: () => {
         record.interrupts++;
+        return Promise.resolve();
+      },
+      stopTask: (taskId) => {
+        record.stopped.push(taskId);
         return Promise.resolve();
       },
       setPermissionMode: (mode) => {
@@ -526,4 +541,39 @@ Deno.test("a model's answer is cleaned into a name, or refused", () => {
   );
   assertEquals(sessionName("   "), null);
   assertEquals(sessionName("x".repeat(61)), null);
+});
+
+Deno.test("one sub-agent is stopped by its task id; a quiet word starts no turn", async () => {
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(collector().callbacks);
+  // Nothing live: nothing of it can be running, and a quiet word waits.
+  assertEquals(
+    (await driver.stopSubagent("s1", { taskId: "agent-7" })).result,
+    { live: false },
+  );
+  assertEquals(
+    (await driver.prompt("s1", { text: "fyi", quiet: true }, {
+      resume: context,
+    })).status,
+    "unsupported",
+  );
+  assertEquals(sdk.opened.length, 0);
+  await driver.startSession("s1", { ...context, text: "one" });
+  await driver.prompt("s1", { text: "fyi", quiet: true }, { resume: context });
+  assertEquals(
+    (await driver.stopSubagent("s1", { taskId: "agent-7" })).result,
+    { live: true },
+  );
+  await tick();
+  assertEquals(sdk.opened[0].stopped, ["agent-7"]);
+  assertEquals(sdk.opened[0].quiet, ["fyi"]);
+  assertEquals(sdk.opened[0].received, ["one"]);
+  assertEquals(sdk.opened[0].interrupts, 0);
+  await driver.stop();
 });

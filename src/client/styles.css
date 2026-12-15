@@ -1169,6 +1169,15 @@ pre code {
   padding: 14px 16px 20px;
 }
 
+.overlay-panel .pane-head h1 {
+  flex: 1;
+  min-width: 0;
+}
+
+.overlay-panel .composer {
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+}
+
 .update {
   display: flex;
   align-items: center;

@@ -236,6 +236,37 @@ from `thread/tokenUsage/updated`. A compaction drops it to what Claude says it
 left, or to unknown until the next call; a move leaves it unknown until the new
 agent's first call.
 
+**Talking to a sub-agent.** The sub-agent's transcript has a composer of its own
+(`message-subagent`), a Stop that stops it and leaves the session's turn running
+(`stop-subagent`), and **Make it a session** (`promote-subagent`).
+
+- Codex lets a client address a sub-agent's thread, so helm steers or interrupts
+  it there directly, while the session's process is live.
+- Claude Code lets only the session's agent address its sub-agents. Stop goes to
+  Claude Code's own `stopTask`, but a message is given to the session's agent
+  with the request to pass it on unchanged with `SendMessage`. That takes a turn
+  of the session's agent, and the sub-agent has the words from that agent, not
+  from the human. The log keeps the message in the sub-agent's scope
+  (`helm.to_subagent`), with `origin` and `via` saying which.
+- Making it a session stops it if it is running, tells the session's agent not
+  to restart or wait for it (quietly, without a turn, where Claude can), and
+  creates a top-level session in the same directory, profile and mode, marked
+  `helm.promoted` with a link back. A Codex sub-agent's own thread is resumed
+  there, so it remembers. A Claude sub-agent cannot be resumed, so the new agent
+  starts from helm's record of the sub-agent's work, as a moved session does
+  (`promotionPrompt` in `handoff.ts`). One that was running carries on at once;
+  one that was not costs nothing until spoken to. Its row under the old session
+  then says "own session" and links there.
+
+This is the provider's sub-agents. The agent bus (`docs/agent-bus.md`, not yet
+landed) makes a sub-agent a helm session, and there the same three actions are
+the child's own composer, its Stop, and detaching it from its parent. The words
+of an input keep the bus's `origin` shape.
+
+Not done yet: a Codex sub-agent's thread stays loaded in its old session's
+process after it is made a session, and that session's agent can still write to
+it; and a Claude sub-agent can be messaged only once it has said its id.
+
 ### Updating
 
 helm watches the commit of the checkout it serves (`src/deploy.ts`). When that

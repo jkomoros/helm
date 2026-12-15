@@ -26,6 +26,7 @@ import type {
   SessionContext,
   SourceDescriptor,
   StartInput,
+  SubagentAddress,
 } from "./driver.ts";
 import type {
   ModelDescription,
@@ -278,6 +279,11 @@ interface LiveSession {
   model: string | undefined;
   /** The running turn, which `turn/interrupt` and `turn/steer` name. */
   turnId: string | null;
+  /**
+   * The sub-agent threads this process has heard of, each to its running
+   * turn, or null between turns.
+   */
+  subagentTurns: Map<string, string | null>;
   /** Items seen started and not yet completed, by id. */
   items: Map<string, Record<string, unknown>>;
   /** Approval requests waiting on the human, by JSON-RPC request id. */
@@ -495,6 +501,17 @@ export class CodexDriver implements AgentDriver {
     input: PromptInput,
     options: PromptOptions,
   ): Promise<CommandExecutionResult> {
+    // Codex has no way to add to a thread without starting a turn.
+    if (input.quiet) {
+      return {
+        status: "unsupported",
+        error: {
+          code: "no-quiet-input",
+          message: "Codex cannot be told something without a turn.",
+          retryable: false,
+        },
+      };
+    }
     const context = options.resume;
     let live = this.#live.get(id);
     // A mode is fixed when the thread is loaded, so another one needs the
@@ -544,6 +561,78 @@ export class CodexDriver implements AgentDriver {
       input: textInput(text),
       ...(live.model ? { model: live.model } : {}),
     });
+  }
+
+  /**
+   * A sub-agent's thread is loaded in its session's process, so a message is
+   * a turn of its own there: added to the one running, or a new one.
+   */
+  async messageSubagent(
+    id: string,
+    address: SubagentAddress,
+    text: string,
+  ): Promise<CommandExecutionResult> {
+    const live = this.#live.get(id);
+    const threadId = address.threadId;
+    if (!threadId) {
+      return failed("no-address", "Codex did not say which thread it is.");
+    }
+    if (!live || live.closing) {
+      return {
+        status: "unsupported",
+        error: {
+          code: "not-live",
+          message: "Its session's Codex process has ended, and the " +
+            "sub-agent's thread with it. Make it a session to talk to it.",
+          retryable: false,
+        },
+      };
+    }
+    const turnId = live.subagentTurns.get(threadId) ?? null;
+    try {
+      if (turnId) {
+        try {
+          await live.connection.request("turn/steer", {
+            threadId,
+            input: textInput(text),
+            expectedTurnId: turnId,
+          });
+          return { status: "succeeded", result: { steered: true } };
+        } catch (error) {
+          // The turn ended between the two; the message starts the next.
+          if (!(error instanceof RpcError)) throw error;
+        }
+      }
+      await live.connection.request("turn/start", {
+        threadId,
+        input: textInput(text),
+      });
+      return { status: "succeeded", result: { steered: false } };
+    } catch (error) {
+      return failed("message-failed", error);
+    }
+  }
+
+  async stopSubagent(
+    id: string,
+    address: SubagentAddress,
+  ): Promise<CommandExecutionResult> {
+    const live = this.#live.get(id);
+    if (!address.threadId) {
+      return failed("no-address", "Codex did not say which thread it is.");
+    }
+    if (!live) return { status: "succeeded", result: { live: false } };
+    const turnId = live.subagentTurns.get(address.threadId);
+    if (!turnId) return { status: "succeeded", result: { live: true } };
+    try {
+      await live.connection.request("turn/interrupt", {
+        threadId: address.threadId,
+        turnId,
+      });
+      return { status: "succeeded", result: { live: true } };
+    } catch (error) {
+      return failed("stop-failed", error);
+    }
   }
 
   async cancel(id: string): Promise<CommandExecutionResult> {
@@ -753,6 +842,7 @@ export class CodexDriver implements AgentDriver {
       mode: context.mode,
       model: undefined,
       turnId: null,
+      subagentTurns: new Map(),
       items: new Map(),
       approvals: new Map(),
       closing: false,
@@ -843,11 +933,28 @@ export class CodexDriver implements AgentDriver {
     const item = isRecord(params.item) ? params.item : null;
     switch (message.method) {
       case "turn/started":
-        if (own && typeof turn?.id === "string") live.turnId = turn.id;
+        if (typeof turn?.id !== "string") break;
+        if (own) live.turnId = turn.id;
+        else live.subagentTurns.set(String(params.threadId), turn.id);
         break;
       case "turn/completed":
-        if (own && turn?.id === live.turnId) live.turnId = null;
+        if (own) {
+          if (turn?.id === live.turnId) live.turnId = null;
+        } else if (
+          live.subagentTurns.get(String(params.threadId)) === turn?.id
+        ) {
+          live.subagentTurns.set(String(params.threadId), null);
+        }
         break;
+      case "thread/started": {
+        // A sub-agent's thread, which this process can address.
+        const thread = isRecord(params.thread) ? params.thread : {};
+        if (
+          typeof thread.id === "string" && thread.id !== live.threadId &&
+          !live.subagentTurns.has(thread.id)
+        ) live.subagentTurns.set(thread.id, null);
+        break;
+      }
       case "item/started":
         if (typeof item?.id === "string") live.items.set(item.id, item);
         break;

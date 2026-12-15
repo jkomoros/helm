@@ -75,6 +75,23 @@ export interface SessionContext {
 
 export interface PromptInput {
   text: string;
+  /**
+   * Put it in the agent's context without starting a turn, where the
+   * provider can: it is read with whatever comes next. A driver that cannot
+   * answers `unsupported`.
+   */
+  quiet?: boolean;
+}
+
+/**
+ * How a provider addresses one of a session's sub-agents, as its own events
+ * reported it.
+ */
+export interface SubagentAddress {
+  /** Claude's task id, which `SendMessage` and `stopTask` take. */
+  taskId?: string;
+  /** Codex's thread id of the sub-agent. */
+  threadId?: string;
 }
 
 export interface StartInput extends PromptInput, SessionContext {}
@@ -180,6 +197,26 @@ export interface AgentDriver {
   ): Promise<CommandExecutionResult>;
   /** Interrupts the running turn, if any. */
   cancel(nativeSessionId: string): Promise<CommandExecutionResult>;
+  /**
+   * Gives one of a session's sub-agents a message directly, where the
+   * provider lets a client address a sub-agent. `unsupported` where it does
+   * not, or not now (the session's process has ended); the host then asks
+   * the session's agent to pass the message on, where it can.
+   */
+  messageSubagent?(
+    nativeSessionId: string,
+    address: SubagentAddress,
+    text: string,
+  ): Promise<CommandExecutionResult>;
+  /**
+   * Stops one running sub-agent, leaving the session's own turn running.
+   * Succeeds with `{ live: false }` when nothing of the session is running,
+   * so the sub-agent cannot be either.
+   */
+  stopSubagent?(
+    nativeSessionId: string,
+    address: SubagentAddress,
+  ): Promise<CommandExecutionResult>;
   setMode(
     nativeSessionId: string,
     mode: string,

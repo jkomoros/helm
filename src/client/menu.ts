@@ -214,6 +214,12 @@ export function sessionMenu(
 }
 
 export interface SubagentActions {
+  /** Stops it, leaving its session's turn running. */
+  stop?: () => void;
+  /** Makes it a session of its own. */
+  promote?: () => void;
+  /** Opens the session it was made into. */
+  openSession?: (id: string) => void;
   open(): void;
   copy(text: string, what: string): void;
   /** Clears these from the sidebar, or with false puts them back. */
@@ -232,8 +238,33 @@ export function subagentMenu(
   const { agent } = node;
   const items: MenuItem[] = [
     { kind: "action", label: "Open transcript", run: actions.open },
-    separator,
   ];
+  if (agent.promotedTo && actions.openSession) {
+    const id = agent.promotedTo;
+    items.push({
+      kind: "action",
+      label: "Open its session",
+      run: () => actions.openSession!(id),
+    });
+  } else {
+    if (agent.state === "running" && actions.stop) {
+      items.push({
+        kind: "action",
+        label: "Stop",
+        run: actions.stop,
+        title: "Stops this sub-agent; its session goes on.",
+      });
+    }
+    if (actions.promote) {
+      items.push({
+        kind: "action",
+        label: "Make it a session",
+        run: actions.promote,
+        title: "A top-level session you talk to directly.",
+      });
+    }
+  }
+  items.push(separator);
   if (node.cleared) {
     // Cleared with the sub-agents over it, it comes back with them.
     const ids = [agent, ...above.map((each) => each.agent)]

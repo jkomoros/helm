@@ -350,6 +350,8 @@ Deno.test("the fold reads the shapes Claude Code really writes", () => {
     description: "Sub-agent tree",
     state: "done",
     seq: 1,
+    messageable: true,
+    promotedTo: null,
   }]);
 });
 

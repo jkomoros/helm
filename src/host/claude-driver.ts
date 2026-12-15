@@ -27,6 +27,7 @@ import type {
   SessionContext,
   SourceDescriptor,
   StartInput,
+  SubagentAddress,
 } from "./driver.ts";
 import type {
   ModelDescription,
@@ -54,6 +55,8 @@ export interface SdkAccount {
 /** The part of the SDK's `Query` this driver uses. */
 export interface SdkQuery extends AsyncIterable<unknown> {
   interrupt(): Promise<void>;
+  /** Stops one task (a background command or a sub-agent) by its id. */
+  stopTask(taskId: string): Promise<void>;
   setPermissionMode(mode: string): Promise<void>;
   setModel(model: string): Promise<void>;
   supportedModels(): Promise<SdkModel[]>;
@@ -279,8 +282,22 @@ export class ClaudeDriver implements AgentDriver {
   ): Promise<CommandExecutionResult> {
     const live = this.#live.get(nativeSessionId);
     if (live && !live.closing) {
-      live.input.push(userMessage(live.sdkSessionId, input.text));
+      live.input.push(
+        userMessage(live.sdkSessionId, input.text, input.quiet === true),
+      );
       return Promise.resolve({ status: "succeeded" });
+    }
+    // Not worth a process of its own: the next prompt's turn reads the
+    // transcript anyway.
+    if (input.quiet) {
+      return Promise.resolve({
+        status: "unsupported",
+        error: {
+          code: "not-live",
+          message: "Nothing of the session is running.",
+          retryable: false,
+        },
+      });
     }
     const resumed = live
       // The operation is ending; resume once it has, so two never share a
@@ -302,6 +319,23 @@ export class ClaudeDriver implements AgentDriver {
       return { status: "succeeded", result: { live: true } };
     } catch (error) {
       return failed("interrupt-failed", error);
+    }
+  }
+
+  async stopSubagent(
+    nativeSessionId: string,
+    address: SubagentAddress,
+  ): Promise<CommandExecutionResult> {
+    if (!address.taskId) {
+      return failed("no-address", "Claude did not say what it calls it.");
+    }
+    const live = this.#live.get(nativeSessionId);
+    if (!live) return { status: "succeeded", result: { live: false } };
+    try {
+      await live.query.stopTask(address.taskId);
+      return { status: "succeeded", result: { live: true } };
+    } catch (error) {
+      return failed("stop-failed", error);
     }
   }
 
@@ -709,13 +743,18 @@ async function copyTree(from: string, to: string): Promise<void> {
   }
 }
 
-function userMessage(sessionId: string, text: string) {
+/**
+ * A message for the session's main thread. A quiet one is added to the
+ * transcript without starting a turn, and read with whatever comes next.
+ */
+function userMessage(sessionId: string, text: string, quiet = false) {
   return {
     type: "user",
     message: { role: "user", content: text },
     parent_tool_use_id: null,
     session_id: sessionId,
     origin: { kind: "human" },
+    ...(quiet ? { shouldQuery: false } : {}),
   };
 }
 

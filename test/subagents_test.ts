@@ -6,7 +6,15 @@ const agent = (
   id: string,
   parentId: string | null,
   state: SubagentSummary["state"] = "done",
-): SubagentSummary => ({ id, parentId, description: id, state, seq: 1 });
+): SubagentSummary => ({
+  id,
+  parentId,
+  description: id,
+  state,
+  seq: 1,
+  messageable: true,
+  promotedTo: null,
+});
 
 Deno.test("sub-agents nest to any depth, each level oldest first", () => {
   const tree = subagentTree([

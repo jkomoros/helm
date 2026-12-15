@@ -3,7 +3,12 @@
  * pure data out, so it is tested without a browser.
  */
 
-import type { EventRecord } from "../host/types.ts";
+import {
+  type EventRecord,
+  PROMOTED_KIND,
+  SUBAGENT_PROMOTED_KIND,
+  TO_SUBAGENT_KIND,
+} from "../host/types.ts";
 
 export interface ToolResult {
   seq: number;
@@ -32,6 +37,8 @@ export type Item =
     seq: number;
     tone: "muted" | "error";
     text: string;
+    /** Another place in helm the note is about. */
+    link?: { href: string; label: string };
   };
 
 /** A message still streaming in. */
@@ -397,7 +404,53 @@ export class Transcript {
     const { seq, native } = event;
     const note = (text: string, tone: "muted" | "error" = "muted") =>
       push({ type: "note", key: `${seq}`, seq, tone, text });
+    const data = isRecord(native) ? native : {};
     switch (event.kind) {
+      case TO_SUBAGENT_KIND: {
+        push({
+          type: "user",
+          key: `${seq}`,
+          seq,
+          text: typeof data.text === "string" ? data.text : event.text ?? "",
+          by: typeof data.issuedBy === "string" ? data.issuedBy : null,
+        });
+        if (data.via === "parent") {
+          push({
+            type: "note",
+            key: `${seq}:via`,
+            seq,
+            tone: "muted",
+            text: "Passed on by the session's agent",
+          });
+        }
+        return;
+      }
+      case SUBAGENT_PROMOTED_KIND:
+        push({
+          type: "note",
+          key: `${seq}`,
+          seq,
+          tone: "muted",
+          text: event.text ?? "Made a session of its own",
+          ...(typeof data.sessionId === "string"
+            ? { link: { href: `#/s/${data.sessionId}`, label: "Open it" } }
+            : {}),
+        });
+        return;
+      case PROMOTED_KIND: {
+        const from = isRecord(data.from) ? data.from : {};
+        push({
+          type: "note",
+          key: `${seq}`,
+          seq,
+          tone: "muted",
+          text: event.text ?? "Taken over from a sub-agent",
+          ...(typeof from.sessionId === "string"
+            ? { link: { href: `#/s/${from.sessionId}`, label: "Open that" } }
+            : {}),
+        });
+        return;
+      }
       case "helm.prompt": {
         const data = isRecord(native) ? native : {};
         push({

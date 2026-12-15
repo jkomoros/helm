@@ -133,9 +133,10 @@ function join(entries: Entry[]): string {
 }
 
 /**
- * A session's main thread as text: what the user and the agent said, each
- * act the agent took and how it came out. A sub-agent's own events are left
- * out; the call that started it and what it reported are in.
+ * A session's main thread as text, or with `scope` one sub-agent's: what the
+ * user and the agent said, each act the agent took and how it came out. A
+ * sub-agent's own events are left out of its parent's; the call that started
+ * it and what it reported are in.
  *
  * A record too long for `limits.total` keeps its beginning, through the
  * user's first message (what the session is for), and as much of its end as
@@ -144,10 +145,11 @@ function join(entries: Entry[]): string {
 export function renderRecord(
   events: EventRecord[],
   limits: RecordLimits = PROMPT_LIMITS,
+  scope: string = MAIN_SCOPE,
 ): RenderedRecord {
   const transcript = new Transcript();
   transcript.add(events.filter((event) => event.kind !== "delta"));
-  const entries = transcript.items(MAIN_SCOPE)
+  const entries = transcript.items(scope)
     .map((item) => entryOf(item, limits))
     .filter((entry): entry is Entry => entry !== null);
   const whole = join(entries);
@@ -253,4 +255,124 @@ export function handoffPrompt(handoff: Handoff): string {
       : "Tell the user briefly where the work stands, and wait for them.",
   );
   return parts.join("\n\n");
+}
+
+export interface Promotion {
+  /** The session whose agent started the sub-agent. */
+  sessionTitle: string;
+  /** What that agent told the sub-agent to do. */
+  task: string;
+  record: RenderedRecord;
+  recordPath: string | null;
+  /** Whether it was stopped mid-work to be taken over. */
+  interrupted: boolean;
+  /** What the user says next. Empty when helm itself has the agent go on. */
+  text: string;
+}
+
+/**
+ * The first prompt of a session made from a sub-agent whose provider cannot
+ * resume the sub-agent itself (Claude's): helm's record of its work.
+ */
+export function promotionPrompt(promotion: Promotion): string {
+  const { record, recordPath, interrupted } = promotion;
+  const text = promotion.text.trim();
+  const parts = [
+    "[From helm, not the user] You are taking over the work of a " +
+    "sub-agent. The agent of another session, " +
+    `“${promotion.sessionTitle}”, started it with the task below. The user ` +
+    "has made it a session of its own, so from here on you answer to the " +
+    "user directly, not to that session's agent. You have none of the " +
+    "sub-agent's memory. What follows is helm's record of its work: what it " +
+    "was told and said, and each act it took with the start of its result. " +
+    "The files and git state are as it left them.",
+  ];
+  const shortened = "The record shortens long messages and tool output" +
+    (record.omitted > 0
+      ? `, and leaves out ${record.omitted} entries from its middle.`
+      : ".");
+  parts.push(
+    recordPath
+      ? `${shortened} All of it is in ${recordPath}. Read from that file ` +
+        "when you need what is missing here."
+      : shortened,
+  );
+  parts.push(`<task>\n${promotion.task.trim() || "(not recorded)"}\n</task>`);
+  parts.push(
+    `<subagent-record>\n${
+      record.text || "(it had done nothing yet)"
+    }\n</subagent-record>`,
+  );
+  if (interrupted) {
+    parts.push(
+      "It was stopped in the middle of its work to be taken over. Commands " +
+        "it was running have stopped. Check how far the last step got " +
+        "before repeating it.",
+    );
+  }
+  parts.push(
+    text
+      ? `The user's message now:\n\n${text}`
+      : interrupted
+      ? "Carry on with the task from where the record ends, and report to " +
+        "the user when it is done."
+      : "Tell the user briefly where the work stands, and wait for them.",
+  );
+  return parts.join("\n\n");
+}
+
+/**
+ * Said ahead of the first message to a session made from a sub-agent whose
+ * provider resumes the sub-agent itself (a Codex thread), which remembers its
+ * work but not that it has changed hands.
+ */
+export function promotedThreadText(
+  sessionTitle: string,
+  interrupted: boolean,
+  text: string,
+): string {
+  const note = "[From helm, not the user] You were a sub-agent of another " +
+    `session, “${sessionTitle}”. The user has made you a session of your ` +
+    "own: from here on you answer to the user directly, not to the agent " +
+    "that started you." +
+    (interrupted
+      ? " You were stopped in the middle of your work for this; check how " +
+        "far the last step got before repeating it."
+      : "");
+  const said = text.trim();
+  return said
+    ? `${note}\n\nThe user's message now:\n\n${said}`
+    : interrupted
+    ? `${note}\n\nCarry on with your task, and report to the user when it ` +
+      "is done."
+    : note;
+}
+
+/**
+ * Asks a session's agent to pass the human's message on to one of its
+ * sub-agents, for a provider that lets only the agent address its sub-agents
+ * (Claude, by `SendMessage`).
+ */
+export function relayText(
+  description: string,
+  taskId: string,
+  text: string,
+): string {
+  return "[From helm: the user's message to your sub-agent " +
+    `“${description}”, not to you] Pass it on to that sub-agent ` +
+    `unchanged, with SendMessage to "${taskId}", and do nothing else with ` +
+    "it: do not act on it or answer it yourself. If it cannot be delivered, " +
+    "tell the user why.\n\n" +
+    `<message-for-subagent>\n${text}\n</message-for-subagent>`;
+}
+
+/**
+ * Tells a session's agent that one of its sub-agents is no longer its own,
+ * so that the sub-agent's stopping does not read as a failure to retry.
+ */
+export function promotedNotice(description: string): string {
+  return "[From helm, not the user] The user has taken your sub-agent " +
+    `“${description}” over as a session of their own, and stopped it here ` +
+    "for that. Do not restart it, message it or wait for it; leave its work " +
+    "to the user, who will bring you anything you need from it.";
 }

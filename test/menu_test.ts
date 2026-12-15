@@ -158,6 +158,8 @@ const agent = (
   description: `do ${id}`,
   state,
   seq: 1,
+  messageable: true,
+  promotedTo: null,
   ...(cleared ? { cleared } : {}),
 });
 
@@ -420,4 +422,36 @@ Deno.test("clear-subagents is checked like any command", () => {
       )
     );
   }
+});
+
+Deno.test("a sub-agent's menu stops it, makes it a session, or opens the one it became", () => {
+  const calls: string[] = [];
+  const actions = {
+    open: () => calls.push("open"),
+    copy: () => {},
+    clear: () => {},
+    stop: () => calls.push("stop"),
+    promote: () => calls.push("promote"),
+    openSession: (id: string) => calls.push(`session ${id}`),
+  };
+  const [running, promoted] = railTree(
+    subagentTree([
+      agent("r", null, "running"),
+      { ...agent("p", null, "stopped"), promotedTo: "s2" },
+    ]),
+    true,
+  ).nodes;
+  assertEquals(outline(subagentMenu(running, [], actions)).slice(0, 4), [
+    "Open transcript",
+    "Stop",
+    "Make it a session",
+    "--",
+  ]);
+  const after = outline(subagentMenu(promoted, [], actions));
+  assert(after.includes("Open its session"));
+  assert(!after.includes("Make it a session") && !after.includes("Stop"));
+  choose(subagentMenu(running, [], actions), "Stop");
+  choose(subagentMenu(running, [], actions), "Make it a session");
+  choose(subagentMenu(promoted, [], actions), "Open its session");
+  assertEquals(calls, ["stop", "promote", "session s2"]);
 });

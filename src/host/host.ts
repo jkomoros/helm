@@ -22,6 +22,10 @@ import {
   FILE_LIMITS,
   handoffPrompt,
   placeName,
+  promotedNotice,
+  promotedThreadText,
+  promotionPrompt,
+  relayText,
   renderRecord,
 } from "./handoff.ts";
 import type {
@@ -39,6 +43,7 @@ import {
   ACTIVITY_TOOLS,
   foldActivity,
   type SessionActivity,
+  type SubagentTarget,
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
 import {
@@ -53,6 +58,7 @@ import {
   type HostApi,
   type HostDescription,
   type HostNotification,
+  type MessageSubagentCommand,
   type ModeDescription,
   type ModelDescription,
   type MoveCommand,
@@ -60,6 +66,9 @@ import {
   type MovedEvent,
   type ProfileAccount,
   type ProfileLimit,
+  PROMOTED_KIND,
+  type PromotedEvent,
+  type PromoteSubagentCommand,
   type ProviderDescription,
   type ProviderId,
   type Receipt,
@@ -68,7 +77,12 @@ import {
   type SessionRole,
   type SessionStatus,
   type StartCommand,
+  type StopSubagentCommand,
   type StoredSession,
+  SUBAGENT_PROMOTED_KIND,
+  type SubagentPromotedEvent,
+  TO_SUBAGENT_KIND,
+  type ToSubagentEvent,
 } from "./types.ts";
 
 export interface HostConfig {
@@ -744,6 +758,7 @@ export class AgentHost implements HostApi {
     // and an answer to a held act are for the turn that is running now, so
     // they do not wait behind it.
     const immediate = command.kind === "interrupt" ||
+      command.kind === "stop-subagent" ||
       command.kind === "answer-held-act" || command.kind === "start" ||
       // The sidebar's own bookkeeping, which a turn need not finish first.
       command.kind === "clear-subagents";
@@ -833,6 +848,12 @@ export class AgentHost implements HostApi {
         return this.#move(command, sessionId);
       case "clear-subagents":
         return Promise.resolve(this.#clearSubagents(command, sessionId));
+      case "message-subagent":
+        return this.#messageSubagent(command);
+      case "stop-subagent":
+        return this.#stopSubagent(command);
+      case "promote-subagent":
+        return this.#promoteSubagent(command);
       case "answer-held-act":
         return this.#answerHeldAct(command);
     }
@@ -1160,9 +1181,11 @@ export class AgentHost implements HostApi {
     const known = driver.isLive(session.id) ||
       this.#store.sessionResumeState(session.id)?.providerStarted;
     if (known) {
-      const result = await driver.prompt(session.id, { text }, {
-        resume: context,
-      });
+      const result = await driver.prompt(
+        session.id,
+        { text: this.#framed(session, text) },
+        { resume: context },
+      );
       this.#keepProviderSessionId(session.id, result);
       return result;
     }
@@ -1188,6 +1211,10 @@ export class AgentHost implements HostApi {
     text: string,
   ): { text: string; continues?: string } {
     const moved = this.#store.lastEventOfKind(session.id, MOVED_KIND);
+    const promoted = this.#store.lastEventOfKind(session.id, PROMOTED_KIND);
+    if (promoted && (!moved || moved.seq < promoted.seq)) {
+      return { text: this.#withPromotion(session, promoted, text) };
+    }
     if (!moved) return { text };
     const { carry, continues, interrupted } = moved.native as MovedEvent;
     const failed = this.#store.lastEventOfKind(session.id, CARRY_FAILED_KIND);
@@ -1253,6 +1280,70 @@ export class AgentHost implements HostApi {
   }
 
   /**
+   * The first prompt of the agent of a session made from a sub-agent whose
+   * provider could not resume it: helm's record of the sub-agent's work, from
+   * the log of the session it belonged to, as it stood when it was taken.
+   */
+  #withPromotion(
+    session: StoredSession,
+    promoted: EventRecord,
+    text: string,
+  ): string {
+    const { from, interrupted } = promoted.native as PromotedEvent;
+    const events = this.#store.eventsBefore(
+      from.sessionId,
+      from.seq + 1,
+      WHOLE_LOG,
+    ).events;
+    const task = events.find((event) =>
+      event.kind === "system.task_started" && isRecord(event.native) &&
+      event.native.tool_use_id === from.subagentId
+    );
+    const call = events.flatMap((event) =>
+      event.kind === "assistant" && isRecord(event.native) &&
+        isRecord(event.native.message) &&
+        Array.isArray(event.native.message.content)
+        ? event.native.message.content
+        : []
+    ).find((block) => isRecord(block) && block.id === from.subagentId);
+    const taskText = isRecord(task?.native) &&
+        typeof task.native.prompt === "string"
+      ? task.native.prompt
+      : isRecord(call) && isRecord(call.input) &&
+          typeof call.input.prompt === "string"
+      ? call.input.prompt
+      : "";
+    return promotionPrompt({
+      sessionTitle: from.sessionTitle,
+      task: taskText,
+      record: renderRecord(events, undefined, from.subagentId),
+      recordPath: this.#writeRecord(
+        session.id,
+        promoted.seq,
+        events,
+        from.subagentId,
+      ),
+      interrupted,
+      text,
+    });
+  }
+
+  /**
+   * A message to the agent of a session made from a sub-agent whose
+   * provider resumed it, which until it has answered once is told that it
+   * changed hands.
+   */
+  #framed(session: StoredSession, text: string): string {
+    const promoted = this.#store.lastEventOfKind(session.id, PROMOTED_KIND);
+    if (!promoted) return text;
+    const { from, interrupted, carry } = promoted.native as PromotedEvent;
+    if (carry !== "thread") return text;
+    const ended = this.#store.lastEventOfKind(session.id, "result");
+    if (ended && ended.seq > promoted.seq) return text;
+    return promotedThreadText(from.sessionTitle, interrupted, text);
+  }
+
+  /**
    * Keeps the whole record of a moved session where its agent can read it,
    * since the prompt holds a shortened one. Null when it cannot be kept.
    */
@@ -1260,6 +1351,7 @@ export class AgentHost implements HostApi {
     sessionId: string,
     seq: number,
     events: EventRecord[],
+    scope?: string,
   ): string | null {
     const { dataDir } = this.#config;
     if (!dataDir) return null;
@@ -1267,7 +1359,8 @@ export class AgentHost implements HostApi {
       const dir = join(dataDir, "handoffs", sessionId);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       const path = join(dir, `${seq}.md`);
-      writeFileSync(path, `${renderRecord(events, FILE_LIMITS).text}\n`, {
+      const { text } = renderRecord(events, FILE_LIMITS, scope);
+      writeFileSync(path, `${text}\n`, {
         mode: 0o600,
       });
       return path;
@@ -1440,6 +1533,205 @@ export class AgentHost implements HostApi {
     }
     this.#requireSucceeded(result);
     return { continued: true, carry: event.carry };
+  }
+
+  /** One of a session's sub-agents, as its log tells of it. */
+  #subagent(
+    sessionId: string,
+    subagentId: string,
+  ): { session: StoredSession; target: SubagentTarget } {
+    const session = this.#requireSession(sessionId);
+    const target = this.#activityOf(session).target(subagentId);
+    if (!target) {
+      throw new CommandError("no-subagent", "No such sub-agent.");
+    }
+    if (target.promotedTo) {
+      throw new CommandError(
+        "promoted",
+        "It is a session of its own now; talk to it there.",
+      );
+    }
+    return { session, target };
+  }
+
+  /**
+   * Gets the human's message to a sub-agent: from helm itself where the
+   * provider lets a client address one, else by asking the session's agent
+   * to pass it on. Either way the log keeps it in the sub-agent's scope, as
+   * the human's.
+   */
+  async #messageSubagent(
+    command: MessageSubagentCommand,
+  ): Promise<Record<string, unknown>> {
+    const { session, target } = this.#subagent(
+      command.sessionId,
+      command.subagentId,
+    );
+    const text = command.text.trim();
+    if (!text) throw new CommandError("empty-prompt", "Write a message.");
+    const driver = this.#driverFor(session.provider);
+    let via: ToSubagentEvent["via"] = "direct";
+    let result: CommandExecutionResult = driver.messageSubagent
+      ? await driver.messageSubagent(session.id, target.address, text)
+      : { status: "unsupported" };
+    if (result.status === "unsupported" && target.address.taskId) {
+      via = "parent";
+      if (session.status !== "waiting") this.#setStatus(session.id, "working");
+      result = await this.#deliver(
+        session,
+        relayText(target.description, target.address.taskId, text),
+      );
+      if (result.status !== "succeeded") {
+        this.#fail(session.id, result.error?.message ?? "Could not deliver.");
+      }
+    }
+    if (result.status === "unsupported" && !result.error) {
+      throw new CommandError(
+        "not-messageable",
+        "This sub-agent cannot be sent a message.",
+      );
+    }
+    this.#requireSucceeded(result);
+    const event: ToSubagentEvent = {
+      subagentId: target.id,
+      text,
+      issuedBy: command.issuedBy,
+      origin: { kind: "human", issuedBy: command.issuedBy },
+      via,
+    };
+    this.#append(session.id, {
+      ...helmEvent(TO_SUBAGENT_KIND, "user", text, { ...event }),
+      parentToolUseId: target.id,
+    });
+    return { via };
+  }
+
+  async #stopSubagent(
+    command: StopSubagentCommand,
+  ): Promise<Record<string, unknown>> {
+    const { session, target } = this.#subagent(
+      command.sessionId,
+      command.subagentId,
+    );
+    if (target.state !== "running") {
+      throw new CommandError("not-running", "It is not running.");
+    }
+    const driver = this.#driverFor(session.provider);
+    if (!driver.stopSubagent) {
+      throw new CommandError(
+        "unsupported",
+        "This provider cannot stop one sub-agent.",
+      );
+    }
+    const result = await driver.stopSubagent(session.id, target.address);
+    this.#requireSucceeded(result);
+    this.#append(session.id, {
+      ...helmEvent("helm.interrupt", "system", "Stopped", {
+        issuedBy: command.issuedBy,
+        subagentId: target.id,
+      }),
+      parentToolUseId: target.id,
+    });
+    return result.result ?? {};
+  }
+
+  /**
+   * Makes a sub-agent a session of its own. A provider that can resume the
+   * sub-agent itself (a Codex thread) does, so it remembers its work; else
+   * the new agent starts from helm's record of it. Nothing is spent until
+   * the new session is spoken to, unless the sub-agent was running: then it
+   * is stopped where it was, and the new agent carries on at once.
+   */
+  async #promoteSubagent(
+    command: PromoteSubagentCommand,
+  ): Promise<Record<string, unknown>> {
+    const { session, target } = this.#subagent(
+      command.sessionId,
+      command.subagentId,
+    );
+    const driver = this.#driverFor(session.provider);
+    const threadId = target.address.threadId;
+    const carry: PromotedEvent["carry"] = threadId ? "thread" : "record";
+    const interrupted = target.state === "running";
+    if (interrupted) {
+      // Said first, so that the sub-agent's stopping does not read to the
+      // session's agent as a failure to retry.
+      if (driver.isLive(session.id)) {
+        await driver.prompt(
+          session.id,
+          { text: promotedNotice(target.description), quiet: true },
+          { resume: this.#context(session) },
+        ).catch(() => {});
+      }
+      if (driver.stopSubagent) {
+        this.#requireSucceeded(
+          await driver.stopSubagent(session.id, target.address),
+        );
+      }
+    }
+    const newId = this.#newId();
+    const marker = this.#append(
+      session.id,
+      helmEvent(
+        SUBAGENT_PROMOTED_KIND,
+        "system",
+        `Sub-agent “${target.description}” is now a session of its own`,
+        {
+          subagentId: target.id,
+          sessionId: newId,
+          issuedBy: command.issuedBy,
+        } satisfies SubagentPromotedEvent,
+      ),
+    );
+    const resume = this.#store.sessionResumeState(session.id);
+    const created = this.#store.createSession({
+      id: newId,
+      provider: session.provider,
+      title: target.description,
+      cwd: session.cwd,
+      repoRoot: session.repoRoot,
+      profile: session.profile,
+      mode: session.mode,
+      model: carry === "thread" ? null : session.model,
+      sandbox: session.sandbox,
+      sandboxWritePaths: resume?.sandboxWritePaths ?? [],
+      role: null,
+    });
+    if (threadId) {
+      this.#store.updateSession(newId, {
+        providerSessionId: threadId,
+        providerStarted: true,
+      }, { touch: false });
+    }
+    const promoted: PromotedEvent = {
+      from: {
+        sessionId: session.id,
+        sessionTitle: session.title,
+        subagentId: target.id,
+        description: target.description,
+        seq: marker.seq,
+      },
+      issuedBy: command.issuedBy,
+      interrupted,
+      carry,
+    };
+    this.#append(
+      newId,
+      helmEvent(
+        PROMOTED_KIND,
+        "system",
+        `Taken over from a sub-agent of “${session.title}”`,
+        { ...promoted },
+      ),
+    );
+    this.#notify({ type: "session", session: this.#report(created) });
+    if (!interrupted) return { sessionId: newId, carry, continued: false };
+    this.#setStatus(newId, "working");
+    const result = await this.#deliver(created, "");
+    if (result.status !== "succeeded") {
+      this.#fail(newId, result.error?.message ?? "Could not continue.");
+    }
+    return { sessionId: newId, carry, continued: true };
   }
 
   async #interrupt(

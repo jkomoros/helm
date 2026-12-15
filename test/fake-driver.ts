@@ -7,6 +7,7 @@ import type {
   PromptOptions,
   SourceDescriptor,
   StartInput,
+  SubagentAddress,
 } from "../src/host/driver.ts";
 import type {
   ModelDescription,
@@ -18,6 +19,13 @@ export type FakeCall =
   | { method: "startSession"; id: string; input: StartInput }
   | { method: "prompt"; id: string; input: PromptInput; options: PromptOptions }
   | { method: "cancel"; id: string }
+  | {
+    method: "messageSubagent";
+    id: string;
+    address: SubagentAddress;
+    text: string;
+  }
+  | { method: "stopSubagent"; id: string; address: SubagentAddress }
   | { method: "setMode"; id: string; mode: string }
   | { method: "setModel"; id: string; model: string }
   | { method: "release"; id: string };
@@ -70,11 +78,31 @@ export class FakeDriver implements AgentDriver {
    * provider has the message, as a slow provider would.
    */
   gate: (() => Promise<void>) | null = null;
+  /**
+   * Like Codex, gives a sub-agent a message directly; set only as `codex`.
+   * Like Claude, a session's agent alone can, and this is left out.
+   */
+  messageSubagent?: AgentDriver["messageSubagent"];
   #callbacks: DriverCallbacks | null = null;
   #asks = new Map<string, AbortController[]>();
 
   constructor(provider: "claude" | "codex" = "claude") {
     this.provider = provider;
+    if (provider === "codex") {
+      this.messageSubagent = (id, address, text) => {
+        this.calls.push({ method: "messageSubagent", id, address, text });
+        return Promise.resolve(
+          this.live.has(id) ? { status: "succeeded" } : {
+            status: "unsupported",
+            error: {
+              code: "not-live",
+              message: "Its session's Codex process has ended.",
+              retryable: false,
+            },
+          },
+        );
+      };
+    }
     this.source = {
       id: provider,
       driver: "fake",
@@ -133,8 +161,27 @@ export class FakeDriver implements AgentDriver {
 
   async prompt(id: string, input: PromptInput, options: PromptOptions) {
     this.calls.push({ method: "prompt", id, input, options });
+    // Like Claude, a quiet word does not start a process of its own; Codex
+    // has none.
+    if (input.quiet && (this.provider === "codex" || !this.live.has(id))) {
+      return {
+        status: "unsupported",
+        error: { code: "no-quiet-input", message: "", retryable: false },
+      } satisfies CommandExecutionResult;
+    }
     await this.gate?.();
     return this.#deliver(id);
+  }
+
+  stopSubagent(
+    id: string,
+    address: SubagentAddress,
+  ): Promise<CommandExecutionResult> {
+    this.calls.push({ method: "stopSubagent", id, address });
+    return Promise.resolve({
+      status: "succeeded",
+      result: { live: this.live.has(id) },
+    });
   }
 
   cancel(id: string): Promise<CommandExecutionResult> {

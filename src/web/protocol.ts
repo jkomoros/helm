@@ -268,6 +268,22 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         cleared: raw.cleared,
       };
     }
+    case "message-subagent":
+      return {
+        ...base,
+        kind: "message-subagent",
+        sessionId: sessionId(),
+        subagentId: text(raw.subagentId, "subagentId", 200),
+        text: text(raw.text, "text", MAX_TEXT),
+      };
+    case "stop-subagent":
+    case "promote-subagent":
+      return {
+        ...base,
+        kind: raw.kind,
+        sessionId: sessionId(),
+        subagentId: text(raw.subagentId, "subagentId", 200),
+      };
     case "answer-held-act": {
       if (raw.decision !== "allow" && raw.decision !== "deny") {
         throw new Error("decision must be allow or deny");

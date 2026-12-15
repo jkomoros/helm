@@ -15,6 +15,7 @@ import type {
   ProviderId,
   Receipt,
   SessionRecord,
+  SubagentSummary,
 } from "../host/types.ts";
 import type { ServerMessage, UpdateStatus } from "../web/protocol.ts";
 import {
@@ -1265,7 +1266,9 @@ export class HelmApp extends LitElement {
                   class="subagent-row ${agent.id === current
                     ? "current"
                     : ""} ${node.cleared ? "cleared" : ""}"
-                  title="${agent.description}"
+                  title="${agent.promotedTo
+                    ? `${agent.description} (now a session of its own)`
+                    : agent.description}"
                   @contextmenu="${(event: MouseEvent) =>
                     this.#menuEvent(event, menu)}"
                   @long-press="${(event: CustomEvent<Point>) =>
@@ -1282,10 +1285,11 @@ export class HelmApp extends LitElement {
                 >
                   <span class="dot ${dot}"></span>
                   <span class="subagent-title">${agent.description}</span>
-                  <span class="subagent-state ${agent
-                    .state}">${SUBAGENT_STATE_LABEL[
-                      agent.state
-                    ]}</span>
+                  <span class="subagent-state ${agent.promotedTo
+                    ? "promoted"
+                    : agent.state}">${agent.promotedTo
+                    ? "own session"
+                    : SUBAGENT_STATE_LABEL[agent.state]}</span>
                 </button>
                 ${this.#expander(agent.id, node.children)}
               </div>
@@ -1428,6 +1432,17 @@ export class HelmApp extends LitElement {
       open: () => this.#openSubagent(sessionId, node),
       copy: (text, what) => this.#copy(text, what),
       clear: (ids, cleared) => this.#clearSubagents(sessionId, ids, cleared),
+      stop: () =>
+        this.#command({
+          kind: "stop-subagent",
+          sessionId,
+          subagentId: node.agent.id,
+        }),
+      promote: () => {
+        const session = this.#sessions.get(sessionId);
+        if (session) this.#promoteSubagent(session, node.agent.id);
+      },
+      openSession: (id) => location.hash = `#/s/${id}`,
     });
     this.#showMenu(
       items,
@@ -2217,8 +2232,8 @@ export class HelmApp extends LitElement {
       this.#subagent = null;
       this.requestUpdate();
     };
-    const state = session.subagents.find((agent) => agent.id === subagent.id)
-      ?.state;
+    const agent = session.subagents.find((agent) => agent.id === subagent.id);
+    const state = agent?.state;
     const transcript = this.#transcript;
     const loading = subagent.seq !== undefined && (!transcript ||
       transcript.hasMoreBefore && transcript.firstSeq > subagent.seq);
@@ -2236,19 +2251,157 @@ export class HelmApp extends LitElement {
                 ]
               }</span>`
               : nothing}
+            ${agent && !agent.promotedTo
+              ? html`
+                <button
+                  class="plain"
+                  title="Make it a top-level session that you talk to directly"
+                  ?disabled="${this.#busy.has(`promote:${agent.id}`)}"
+                  @click="${() => this.#promoteSubagent(session, agent.id)}"
+                >Make it a session</button>
+              `
+              : nothing}
             <button class="plain" @click="${close}">Close</button>
           </div>
           ${loading
             ? html`<div class="banner">Loading its earlier messages…</div>`
             : nothing}
-          <div class="banner">
-            View only. A sub-agent answers to the session that started it, so
-            there is nothing to send it from here.
-          </div>
+          ${agent?.promotedTo
+            ? html`
+              <div class="banner">
+                This sub-agent is a session of its own now.
+                <a href="#/s/${agent.promotedTo}">Open it</a>
+              </div>
+            `
+            : nothing}
           <helm-transcript class="transcript"></helm-transcript>
+          ${agent && !agent.promotedTo
+            ? this.#subagentComposer(session, agent)
+            : nothing}
         </div>
       </div>
     `;
+  }
+
+  /** Where the human writes to a sub-agent, and stops it. */
+  #subagentComposer(
+    session: SessionRecord,
+    agent: SubagentSummary,
+  ): TemplateResult {
+    const running = agent.state === "running";
+    // Claude lets only the session's agent address its sub-agents, so the
+    // message goes through it; Codex's can be reached directly.
+    const via = session.provider === "claude"
+      ? " The session's agent passes it on."
+      : "";
+    return html`
+      ${agent.messageable ? nothing : html`
+        <div class="banner">
+          ${running
+            ? "This sub-agent cannot be sent messages yet."
+            : "This sub-agent cannot be sent messages any more."} Make it
+          a session to go on talking to it.
+        </div>
+      `}
+      <div class="composer subagent-composer">
+        <textarea
+          rows="1"
+          data-draft="subagent:${session.id}:${agent.id}"
+          placeholder="${running
+            ? `Message this sub-agent while it works…${via}`
+            : `Message this sub-agent…${via}`}"
+          ?disabled="${!agent.messageable}"
+          @input="${(event: Event) =>
+            this.#autosize(event.currentTarget as HTMLTextAreaElement)}"
+          @keydown="${(event: KeyboardEvent) => {
+            if (event.key !== "Enter" || event.isComposing) return;
+            if (
+              event.metaKey || event.ctrlKey ||
+              (!event.shiftKey && !coarsePointer)
+            ) {
+              event.preventDefault();
+              this.#sendSubagent(session.id, agent.id);
+            }
+          }}"
+        ></textarea>
+        ${running
+          ? html`
+            <button
+              class="stop"
+              title="Stop this sub-agent; the session goes on"
+              @click="${() =>
+                this.#command({
+                  kind: "stop-subagent",
+                  sessionId: session.id,
+                  subagentId: agent.id,
+                })}"
+            >Stop</button>
+          `
+          : nothing}
+        <button
+          class="primary"
+          ?disabled="${!agent.messageable}"
+          @click="${() => this.#sendSubagent(session.id, agent.id)}"
+        >Send</button>
+      </div>
+    `;
+  }
+
+  async #sendSubagent(sessionId: string, subagentId: string): Promise<void> {
+    const box = this.querySelector<HTMLTextAreaElement>(
+      ".subagent-composer textarea",
+    );
+    const text = box?.value ?? "";
+    if (!box || !text.trim()) return;
+    const draft = `subagent:${sessionId}:${subagentId}`;
+    box.value = "";
+    this.#autosize(box);
+    this.#views()[1]?.scrollToEnd();
+    const receipt = await this.#command({
+      kind: "message-subagent",
+      sessionId,
+      subagentId,
+      text,
+    });
+    const showing = box.isConnected && box.dataset.draft === draft;
+    if (receipt.status === "succeeded") {
+      if (this.#drafts.get(draft) === text && !(showing && box.value)) {
+        this.#drafts.clear(draft);
+      }
+    } else if (showing && !box.value) {
+      box.value = text;
+      this.#autosize(box);
+    }
+  }
+
+  /**
+   * Takes a sub-agent over as a session of its own, and opens it. A running
+   * one is stopped where it is and carries on there, which is worth a word
+   * first.
+   */
+  async #promoteSubagent(
+    session: SessionRecord,
+    subagentId: string,
+  ): Promise<void> {
+    const agent = session.subagents.find((each) => each.id === subagentId);
+    if (!agent) return;
+    if (
+      agent.state === "running" &&
+      !confirm(
+        "Stop this sub-agent where it is and carry on with it as a session " +
+          "of its own? The session that started it is told not to wait " +
+          "for it.",
+      )
+    ) return;
+    const receipt = await this.#command(
+      { kind: "promote-subagent", sessionId: session.id, subagentId },
+      `promote:${subagentId}`,
+    );
+    const created = receipt.result?.sessionId;
+    if (receipt.status === "succeeded" && typeof created === "string") {
+      this.#subagent = null;
+      location.hash = `#/s/${created}`;
+    }
   }
 
   protected override updated(): void {

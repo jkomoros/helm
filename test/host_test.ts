@@ -169,7 +169,7 @@ Deno.test("a session with a background task still running is listening, not idle
   await host.stop();
 });
 
-Deno.test("a session listening when helm stops is idle after the restart", async () => {
+Deno.test("a session listening when a trial helm starts is idle, not resumed", async () => {
   const store = new Store(":memory:");
   const first = await rig(store);
   const id = await first.start();
@@ -177,11 +177,10 @@ Deno.test("a session listening when helm stops is idle after the restart", async
   first.driver.emit(id, claudeEvents.stateChanged("idle"));
   assertEquals(first.host.listSessions()[0].status, "listening");
   await first.host.stop();
-  const second = await rig(store, undefined, true);
+  const second = await rig(store);
   const session = second.host.listSessions()[0];
   assertEquals(session.status, "idle");
   assert(session.statusDetail?.includes("helm restarted"));
-  // Not a cut-off turn, so nothing is resumed.
   assertEquals(second.driver.calls.length, 0);
   await second.host.stop();
 });
@@ -942,5 +941,84 @@ Deno.test("a trial start on a copy of the database resumes nothing", async () =>
     assertEquals(trial.driver.calls, []);
     assertEquals(trial.store.session(id)!.status, "idle");
     await shutDown(trial);
+  });
+});
+
+/** A session in `first` that ended its turn with work left running. */
+function listen(first: Rig, id: string) {
+  first.driver.emit(id, claudeEvents.init());
+  first.driver.emit(
+    id,
+    claudeEvents.toolUse("Agent", "call-1", {
+      description: "Review the change",
+      run_in_background: true,
+    }),
+  );
+  first.driver.emit(
+    id,
+    claudeEvents.toolResult("call-1", "Async agent launched"),
+  );
+  first.driver.emit(id, claudeEvents.backgroundTasks("npm run watch"));
+  first.driver.emit(id, claudeEvents.assistant("Started both; waiting"));
+  first.driver.emit(id, claudeEvents.result());
+}
+
+Deno.test("a session listening when helm restarts is resumed and told what stopped", async () => {
+  await acrossRestarts(async (open) => {
+    const first = await open();
+    const id = await first.start();
+    listen(first, id);
+    const idle = await first.start("quick one");
+    first.driver.emit(idle, claudeEvents.init());
+    first.driver.emit(idle, claudeEvents.result());
+    assertEquals(first.store.session(id)!.status, "listening");
+    await shutDown(first);
+
+    const second = await open();
+    await settle();
+    assertEquals(second.driver.calls.map((c) => c.id), [id]);
+    const call = second.driver.calls[0];
+    assert(call.method === "prompt");
+    assert(call.input.text.includes("your turn was over"));
+    assert(call.input.text.includes("- Review the change"));
+    assert(call.input.text.includes("- npm run watch"));
+    assertEquals(second.store.session(id)!.status, "working");
+    assertEquals(second.store.session(idle)!.status, "idle");
+    await shutDown(second);
+  });
+});
+
+Deno.test("a listening session that gets nowhere is not resumed for ever", async () => {
+  await acrossRestarts(async (open) => {
+    const first = await open();
+    listen(first, await first.start());
+    await shutDown(first);
+    const counts: number[] = [];
+    for (let restart = 0; restart < 4; restart++) {
+      const next = await open();
+      await settle();
+      counts.push(next.driver.calls.length);
+      await shutDown(next);
+    }
+    assertEquals(counts, [1, 1, 0, 0]);
+  });
+});
+
+Deno.test("a resumed agent is told which permission request was dropped", async () => {
+  await acrossRestarts(async (open) => {
+    const first = await open();
+    const id = await first.start();
+    first.driver.emit(id, claudeEvents.init());
+    first.driver.emit(id, claudeEvents.assistant("Let me clean up"));
+    first.driver.ask(id, "Bash", { command: "rm -r build" });
+    await shutDown(first);
+
+    const second = await open();
+    await settle();
+    const call = second.driver.calls[0];
+    assert(call.method === "prompt");
+    assert(call.input.text.includes("dropped unanswered"));
+    assert(call.input.text.includes('- Bash {"command":"rm -r build"}'));
+    await shutDown(second);
   });
 });

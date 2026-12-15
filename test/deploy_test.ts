@@ -97,8 +97,38 @@ Deno.test("a turn that lands nothing deploys nothing", async () => {
   await stop();
 });
 
-Deno.test("a deploy waits for every session to go quiet", async () => {
-  const { host, state, endTurn, notes, stop } = await rig();
+Deno.test("a deploy does not wait for other sessions' work", async () => {
+  const { host, driver, deployer, state, endTurn, notes, stop } = await rig();
+  // One session mid-turn, one listening on a background task, one held.
+  const start = async (prompt: string) =>
+    (await host.execute({
+      id: prompt,
+      kind: "start",
+      issuedBy: "local",
+      cwd,
+      prompt,
+    })).sessionId!;
+  await start("other work");
+  const listening = await start("listening");
+  driver.emit(listening, claudeEvents.backgroundTasks("Watch the build"));
+  await endTurn(listening);
+  const held = await start("held");
+  driver.ask(held, "Bash", { command: "ls" });
+  await settle();
+  assertEquals(
+    host.listSessions().map((session) => session.status).sort(),
+    ["listening", "waiting", "working", "working"],
+  );
+  state.head = NEW;
+  await endTurn();
+  assertEquals([state.preflights, state.restarts], [1, 1]);
+  assertEquals(deployer.status()!.waitingFor, []);
+  assert(!notes().some((note) => note.includes("finish")));
+  await stop();
+});
+
+Deno.test("a deploy does not wait for another session's sub-agent", async () => {
+  const { host, driver, state, endTurn, stop } = await rig();
   const other = (await host.execute({
     id: "s1",
     kind: "start",
@@ -106,16 +136,25 @@ Deno.test("a deploy waits for every session to go quiet", async () => {
     cwd,
     prompt: "other work",
   })).sessionId!;
+  driver.emit(
+    other,
+    claudeEvents.toolUse("Agent", "call-9", {
+      description: "Explore",
+      run_in_background: true,
+    }),
+  );
+  await endTurn(other);
+  assertEquals(
+    host.listSessions().find((s) => s.id === other)!.status,
+    "listening",
+  );
   state.head = NEW;
   await endTurn();
-  assertEquals([state.preflights, state.restarts], [1, 0]);
-  assert(notes().some((note) => note.includes("other work")));
-  await endTurn(other);
-  assertEquals([state.preflights, state.restarts], [1, 1]);
+  assertEquals(state.restarts, 1);
   await stop();
 });
 
-Deno.test("a deploy waits for a sub-agent left running in the background", async () => {
+Deno.test("a deploy waits for the orchestrator's sub-agent in the background", async () => {
   const { driver, id, deployer, state, endTurn, stop } = await rig();
   driver.emit(
     id,
@@ -138,7 +177,7 @@ Deno.test("a deploy waits for a sub-agent left running in the background", async
   deployer.consider();
   await settle();
   assertEquals([state.preflights, state.restarts], [1, 0]);
-  assertEquals(deployer.status()!.waitingFor, ["helm orchestrator"]);
+  assertEquals(deployer.status()!.waitingFor, ["Land the feature"]);
   driver.emit(
     id,
     claudeEvents.taskNotification("task-1", "call-1", "completed"),
@@ -148,7 +187,7 @@ Deno.test("a deploy waits for a sub-agent left running in the background", async
   await stop();
 });
 
-Deno.test("feedback that arrives during the checks holds the restart", async () => {
+Deno.test("feedback that arrives during the checks does not hold the restart", async () => {
   const { host, state, endTurn, stop } = await rig();
   let finish = (_: string | null) => {};
   state.preflight = () => new Promise((resolve) => (finish = resolve));
@@ -162,8 +201,7 @@ Deno.test("feedback that arrives during the checks holds the restart", async () 
   });
   finish(null);
   await settle();
-  assertEquals(state.restarts, 0);
-  await endTurn();
+  // The orchestrator's turn is resumed after the restart, like any other.
   assertEquals([state.preflights, state.restarts], [1, 1]);
   await stop();
 });
@@ -230,33 +268,31 @@ Deno.test("an update waits to be agreed to, then restarts", async () => {
   await stop();
 });
 
-Deno.test("an agreed update waits for work, and can be put off or hurried", async () => {
-  const { host, deployer, state, endTurn, stop } = await rig({
+Deno.test("an agreed update waits for the orchestrator's sub-agents, and can be put off or hurried", async () => {
+  const { driver, id, deployer, state, endTurn, stop } = await rig({
     automatic: false,
   });
-  const other = (await host.execute({
-    id: "s1",
-    kind: "start",
-    issuedBy: "local",
-    cwd,
-    prompt: "other work",
-  })).sessionId!;
+  const launch = (call: string, description: string) => {
+    driver.emit(
+      id,
+      claudeEvents.toolUse("Agent", call, {
+        description,
+        run_in_background: true,
+      }),
+    );
+    driver.emit(id, claudeEvents.toolResult(call, "Async agent launched"));
+  };
+  launch("call-1", "Land one");
+  launch("call-2", "Land two");
   state.head = NEW;
   await endTurn();
   deployer.approve(NEW, true);
   await settle();
   assertEquals(state.restarts, 0);
-  assertEquals(deployer.status()!.waitingFor, ["other work"]);
+  assertEquals(deployer.status()!.waitingFor, ["Land one", "Land two"]);
   deployer.approve(NEW, false);
-  await endTurn(other);
+  await settle();
   assertEquals(state.restarts, 0);
-  await host.execute({
-    id: "p1",
-    kind: "prompt",
-    issuedBy: "local",
-    sessionId: other,
-    text: "more",
-  });
   deployer.approve(NEW, true, true);
   await settle();
   assertEquals(state.restarts, 1);

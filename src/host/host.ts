@@ -259,17 +259,57 @@ function helmEvent(
   };
 }
 
-/** What an agent is told when it is picked up in the middle of a turn. */
-function resumeText(unanswered: string[], cutOff: string[]): string {
-  let text = "[From helm, not the user] helm restarted while you were " +
-    "working, and your process restarted with it. Commands, background " +
-    "tasks and sub-agents that were running have stopped, and a permission " +
-    "request that was open has been dropped. Check how far the last step " +
-    "got before repeating it, then carry on from where you were.";
-  if (cutOff.length > 0) {
+/** How a session stood when the previous helm process stopped. */
+type CutOffAs = "working" | "listening";
+
+/** What a restart cut off in one session, for the agent to be told. */
+interface CutOff {
+  /** Commands and sub-agents that were running. */
+  running: string[];
+  /** Permission requests that were open, which the restart dropped. */
+  dropped: string[];
+}
+
+const DROPPED_INPUT_LENGTH = 200;
+
+/** A held act in a line, for an agent told that it was dropped. */
+function describeAct(act: HeldAct): string {
+  const input = JSON.stringify(act.input);
+  return `${act.toolName} ${
+    input.length > DROPPED_INPUT_LENGTH
+      ? `${input.slice(0, DROPPED_INPUT_LENGTH)}…`
+      : input
+  }`;
+}
+
+function list(items: string[]): string {
+  return items.map((item) => `- ${item}`).join("\n");
+}
+
+/** What an agent is told when it is picked up after a restart. */
+function resumeText(
+  as: CutOffAs,
+  unanswered: string[],
+  cutOff: CutOff,
+): string {
+  let text = as === "working"
+    ? "[From helm, not the user] helm restarted while you were working, " +
+      "and your process restarted with it. Commands, background tasks and " +
+      "sub-agents that were running have stopped. Check how far the last " +
+      "step got before repeating it, then carry on from where you were."
+    : "[From helm, not the user] helm restarted while your turn was over " +
+      "but work you had started was still running, and your process " +
+      "restarted with it. That work has stopped and will not report back. " +
+      "Start again whatever of it you still need, checking first how far it " +
+      "got; if you need none of it, say so briefly and stop.";
+  if (cutOff.running.length > 0) {
     text += `\n\nThese were still running and have stopped:\n${
-      cutOff.map((item) => `- ${item}`).join("\n")
+      list(cutOff.running)
     }`;
+  }
+  if (cutOff.dropped.length > 0) {
+    text += `\n\nThese permission requests were open and were dropped ` +
+      `unanswered; ask again if you still need them:\n${list(cutOff.dropped)}`;
   }
   return unanswered.length === 0 ? text : `${text}
 
@@ -327,7 +367,7 @@ export class AgentHost implements HostApi {
   #codexThreadParents = new Map<string, string>();
   /** What each session has running, folded from its log when first asked. */
   #activity = new Map<string, SessionActivity>();
-  /** What a restart cut off, by session, until it is resumed. */
+  /** What a restart cut off running, by session, until it is resumed. */
   #cutOff = new Map<string, string[]>();
   /** What each profile's provider last said it offers. */
   #models = new Map<string, ModelDescription[]>();
@@ -354,10 +394,11 @@ export class AgentHost implements HostApi {
     for (const act of this.#store.pendingHeldActs()) {
       this.#settleHeldAct(act.id, "orphaned", null, null);
     }
-    const interrupted: string[] = [];
+    const interrupted = new Map<string, CutOffAs>();
     for (const session of this.#store.listSessions()) {
       // Background tasks end with the provider process that ran them.
       if (session.status === "listening") {
+        interrupted.set(session.id, "listening");
         this.#store.updateSession(session.id, {
           status: "idle",
           statusDetail: "helm restarted, which ended what this session was " +
@@ -366,21 +407,21 @@ export class AgentHost implements HostApi {
       }
       // Whatever ran in the previous process ended with it, and the log says
       // so, so that it is not counted as running again.
-      const cutOff = this.#activityOf(session).running();
-      if (cutOff.length > 0) {
-        this.#cutOff.set(session.id, cutOff);
+      const running = this.#activityOf(session).running();
+      this.#cutOff.set(session.id, running);
+      if (running.length > 0) {
         this.#append(
           session.id,
           helmEvent(
             TASKS_STOPPED_KIND,
             "system",
-            `Stopped when helm restarted: ${cutOff.join("; ")}`,
-            { tasks: cutOff },
+            `Stopped when helm restarted: ${running.join("; ")}`,
+            { tasks: running },
           ),
         );
       }
       if (session.status === "working" || session.status === "waiting") {
-        interrupted.push(session.id);
+        interrupted.set(session.id, "working");
         this.#store.updateSession(session.id, {
           status: "idle",
           statusDetail: "helm restarted while this session was working. " +
@@ -396,12 +437,19 @@ export class AgentHost implements HostApi {
         onSessionClosed: (id, error) => this.#onSessionClosed(id, error),
       });
     }
-    if (!this.#config.resumeInterrupted) return;
-    for (const id of interrupted) {
+    if (!this.#config.resumeInterrupted) {
+      this.#cutOff.clear();
+      return;
+    }
+    for (const [id, as] of interrupted) {
       // In the session's queue, so a message from a page comes after it.
-      this.#enqueue(id, () => this.#resumeInterrupted(id)).catch((error) =>
-        console.error("helm: resuming a session failed", id, error)
-      );
+      this.#enqueue(id, () => this.#resumeInterrupted(id, as)).catch((
+        error,
+      ) => console.error("helm: resuming a session failed", id, error));
+    }
+    // Only the sessions resumed need to know what stopped.
+    for (const id of this.#cutOff.keys()) {
+      if (!interrupted.has(id)) this.#cutOff.delete(id);
     }
     for (const provider of this.#drivers.keys()) {
       for (const profile of this.#profiles(provider)) {
@@ -410,10 +458,15 @@ export class AgentHost implements HostApi {
     }
   }
 
-  /** Continues a turn that the previous helm process was cut off in. */
-  async #resumeInterrupted(sessionId: string): Promise<void> {
+  /**
+   * Picks up a session the previous helm process stopped under it: one cut
+   * off mid-turn continues it, and one listening on work it had started is
+   * told that the work stopped.
+   */
+  async #resumeInterrupted(sessionId: string, as: CutOffAs): Promise<void> {
     const session = this.#requireSession(sessionId);
     const unanswered: string[] = [];
+    const dropped: string[] = [];
     let fruitless = 0;
     for (
       const event of this.#store.eventsTail(sessionId, RESUME_LOOKBACK).events
@@ -422,13 +475,31 @@ export class AgentHost implements HostApi {
       // Anything the agent said shows that it had what came before.
       if (event.source === "provider" && event.kind === "assistant") break;
       if (event.kind === "helm.resumed") fruitless++;
+      // A permission request the restart dropped, by either process.
+      if (
+        event.kind === "helm.held_act_resolved" && isRecord(event.native) &&
+        isRecord(event.native.heldAct) &&
+        event.native.heldAct.status === "orphaned"
+      ) {
+        dropped.unshift(
+          describeAct(event.native.heldAct as unknown as HeldAct),
+        );
+      }
       if (event.kind === "helm.prompt" && isRecord(event.native)) {
         unanswered.unshift(String(event.native.text ?? ""));
       }
     }
+    const cutOff = {
+      running: this.#cutOff.get(sessionId) ?? [],
+      dropped,
+    };
+    this.#cutOff.delete(sessionId);
     // Something about this session may be what stops helm. Trying for ever
     // would spend quota on every restart.
     if (fruitless >= MAX_FRUITLESS_RESUMES) return;
+    const started = this.#store.sessionResumeState(sessionId)?.providerStarted;
+    // A session listening on work it started was started.
+    if (as === "listening" && !started) return;
 
     this.#append(
       sessionId,
@@ -437,15 +508,14 @@ export class AgentHost implements HostApi {
     this.#setStatus(sessionId, "working");
     const context = this.#context(session);
     const driver = this.#driverFor(session.provider);
-    const result = this.#store.sessionResumeState(sessionId)?.providerStarted
+    const result = started
       ? await driver.prompt(sessionId, {
-        text: resumeText(unanswered, this.#cutOff.get(sessionId) ?? []),
+        text: resumeText(as, unanswered, cutOff),
       }, { resume: context })
       : await driver.startSession(sessionId, {
         ...context,
         text: unanswered.join("\n\n"),
       });
-    this.#cutOff.delete(sessionId);
     this.#keepProviderSessionId(sessionId, result);
     if (result.status !== "succeeded") {
       this.#fail(sessionId, result.error?.message ?? "Could not resume.");
@@ -1198,7 +1268,13 @@ export class AgentHost implements HostApi {
       this.#heldChanged(sessionId);
       signal.addEventListener("abort", () => {
         if (!this.#waiters.has(act.id)) return;
-        this.#settleHeldAct(act.id, "cancelled", null, null);
+        // Stopping helm drops it, as a crash would: the next start says so.
+        this.#settleHeldAct(
+          act.id,
+          this.#stopped ? "orphaned" : "cancelled",
+          null,
+          null,
+        );
         resolve(withdrawn);
       }, { once: true });
     });
@@ -1475,7 +1551,13 @@ export class AgentHost implements HostApi {
     if (!this.#store.session(sessionId)) return;
     for (const act of this.#store.pendingHeldActs(sessionId)) {
       const waiter = this.#waiters.get(act.id);
-      this.#settleHeldAct(act.id, "cancelled", null, null);
+      // Stopping helm drops it, as a crash would: the next start says so.
+      this.#settleHeldAct(
+        act.id,
+        this.#stopped ? "orphaned" : "cancelled",
+        null,
+        null,
+      );
       waiter?.({ outcome: "deny", message: "The session ended." });
     }
     // Its background work ended with its process. While helm stops, the

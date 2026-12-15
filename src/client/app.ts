@@ -507,21 +507,30 @@ export class HelmApp extends LitElement {
         approved,
         now,
       });
+    // Only the orchestrator's sub-agents, which are landing code, are waited
+    // for. Every other session is resumed after the restart.
     const waiting = update.waitingFor;
     const label = update.problem !== null
       ? "An update failed its checks, so helm stays on this version"
       : !update.canRestart
       ? "Update ready. Restart helm by hand to use it"
+      : !update.approved && waiting.length === 0
+      ? "Update available. It restarts helm now; working sessions continue " +
+        "after it"
       : !update.approved
-      ? "Update available"
+      ? `Update available. It restarts helm once the orchestrator's ${
+        waiting.length === 1 ? "sub-agent lands" : "sub-agents land"
+      }; other sessions continue after it`
       : waiting.length === 1
-      ? `Updating when “${waiting[0]}” finishes`
+      ? `Updating when the sub-agent “${waiting[0]}” lands`
       : waiting.length > 1
-      ? `Updating when ${waiting.length} sessions finish`
+      ? `Updating when ${waiting.length} sub-agents land`
       : "Updating…";
     const detail = update.problem ??
-      [...update.changes, ...waiting.map((title) => `Waiting for: ${title}`)]
-        .join("\n");
+      [
+        ...update.changes,
+        ...waiting.map((title) => `Waiting for the sub-agent: ${title}`),
+      ].join("\n");
     return html`
       <div class="update" role="status" title="${detail}">
         <span>${label}</span>
@@ -535,7 +544,7 @@ export class HelmApp extends LitElement {
           ? html`
             <button class="plain" @click="${approve(false)}">Not yet</button>
             <button
-              title="Cuts the sessions off and resumes them after the restart"
+              title="Restarts helm now, stopping the orchestrator's sub-agents; the orchestrator is told and continues after it"
               @click="${approve(true, true)}"
             >Now</button>
           `

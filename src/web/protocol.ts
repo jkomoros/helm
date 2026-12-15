@@ -27,9 +27,13 @@ export interface UpdateStatus {
   problem: string | null;
   /** Subjects of the commits it adds, newest first. */
   changes: string[];
-  /** It has been agreed to, and happens as soon as no session is working. */
+  /**
+   * It has been agreed to, and happens as soon as the orchestrator has no
+   * sub-agent running. Other sessions are not waited for: the restart resumes
+   * them.
+   */
   approved: boolean;
-  /** Titles of the sessions it would have to wait for now. */
+  /** The orchestrator's running sub-agents it would wait for now. */
   waitingFor: string[];
   /** False when nothing would start helm again, so a human has to. */
   canRestart: boolean;

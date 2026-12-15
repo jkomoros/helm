@@ -2,7 +2,9 @@
  * How helm gets onto new code by itself. A commit lands in the checkout helm
  * serves; this notices that the checkout has moved, proves the new code
  * starts, offers it to the pages, and once a human agrees restarts helm onto
- * it at a moment when no session is mid-turn.
+ * it. The restart does not wait for sessions: the next start resumes any that
+ * were working or listening. It waits only for the orchestrator's sub-agents,
+ * which are landing code, and whose landing brings another update anyway.
  *
  * Whoever landed the commit cannot do the restart: a session is a child of the
  * process that has to go away.
@@ -58,7 +60,7 @@ export class Deployer {
   #refused: { commit: string; problem: string } | null = null;
   /** A human has agreed to the update, or none needs to. */
   #approved: boolean;
-  /** Restart without waiting for sessions; they are resumed afterwards. */
+  /** Restart without waiting even for the orchestrator's sub-agents. */
   #now = false;
   #published = "null";
   #stopped = false;
@@ -68,11 +70,9 @@ export class Deployer {
     this.#approved = options.automatic ?? false;
     this.#unsubscribe = options.host.subscribe((notification) => {
       if (notification.type !== "session") return;
-      // The orchestrator ending a turn may have landed something. Once an
-      // update is ready, any session going quiet may be what it waits for.
-      if (notification.session.role === "orchestrator" || this.#ready) {
-        this.consider();
-      }
+      // The orchestrator ending a turn may have landed something, and an
+      // update that is ready waits for its sub-agents alone.
+      if (notification.session.role === "orchestrator") this.consider();
     });
   }
 
@@ -90,7 +90,7 @@ export class Deployer {
         ...this.#ready,
         problem: null,
         approved: this.#approved,
-        waitingFor: this.#working().map((session) => session.title),
+        waitingFor: this.#landing(),
         canRestart,
       };
     }
@@ -132,15 +132,14 @@ export class Deployer {
   }
 
   /**
-   * Sessions a restart would cut off: in a turn, waiting on a human, or with
-   * work left running after their turn, such as a sub-agent in the
-   * background. That work cannot be resumed, so it is waited for too.
+   * What a restart waits for: the orchestrator's sub-agents that are still
+   * running, which are landing code. Every other session is cut off and
+   * resumed by the next start, told what stopped.
    */
-  #working(): SessionRecord[] {
-    return this.#options.host.listSessions().filter((session) =>
-      session.status === "working" || session.status === "waiting" ||
-      session.running.length > 0
-    );
+  #landing(): string[] {
+    return (this.#orchestrator()?.subagents ?? [])
+      .filter((agent) => agent.parentId === null && agent.state === "running")
+      .map((agent) => agent.description);
   }
 
   #note(text: string): void {
@@ -185,7 +184,7 @@ export class Deployer {
       }
       if (!supervised || !this.#approved) return;
       // Nothing is awaited between this look and the restart.
-      if (!this.#now && this.#working().length > 0) return;
+      if (!this.#now && this.#landing().length > 0) return;
       this.#note(`Restarting onto ${commit.slice(0, 7)}`);
       this.#publish();
       this.stop();
@@ -223,11 +222,11 @@ export class Deployer {
     } else if (!this.#approved) {
       this.#note(`${name} is ready; the page offers it as an update`);
     } else {
-      const others = this.#working();
-      if (others.length > 0 && !this.#now) {
+      const landing = this.#landing();
+      if (landing.length > 0 && !this.#now) {
         this.#note(
-          `${name} is ready; restarting when these finish: ${
-            others.map((session) => session.title).join(", ")
+          `${name} is ready; restarting when these sub-agents finish: ${
+            landing.join("; ")
           }`,
         );
       }

@@ -58,21 +58,23 @@ Each sub-agent, in its own worktree:
 6. Reports what it changed and how it checked it, or what is stopping it.
 
 You need not wait for your sub-agents before ending your turn. helm tracks the
-work a session leaves running in the background, and an update waits for it
-before restarting, so a deploy does not cut a sub-agent off. When a sub-agent
-reports, tell the user what landed (or what stopped it) and update your task
-list. If helm restarted while one was running anyway (a crash, or the user
-chose to update at once), it stopped: the sidebar shows it as stopped, and a
-turn of yours that helm resumes is told which. Check what each had done, and
-start it again if it had not landed. Do not push unless the user
-asks.
+work a session leaves running in the background, and an update waits for your
+sub-agents (yours only) before restarting, so a deploy does not cut one off.
+When a sub-agent reports, tell the user what landed (or what stopped it) and
+update your task list. If helm restarted while one was running anyway (a crash,
+or the user chose to update at once), it stopped: the sidebar shows it as
+stopped, and helm resumes you after the restart and tells you which. Check what
+each had done, and start it again if it had not landed. Do not push unless the
+user asks.
 
 ## Deploying
 
 Landing commits in ${helmDir} is the whole of your part. When the checkout moves
 and you are not mid-turn, helm checks and test-boots the new code and offers it
-to the user as an update. Once they accept, it restarts itself when no session
-is mid-turn or running background work, yours included, and open pages reload. If the new code fails its checks,
+to the user as an update. Once they accept, it restarts itself as soon as none
+of your sub-agents is running. It does not wait for other sessions: after the
+restart it resumes each that was working or waiting on background work, and
+tells it what stopped. Open pages reload. If the new code fails its checks,
 the old code keeps running and helm sends you the output to fix: hand it to a
 sub-agent like any other feature.
 

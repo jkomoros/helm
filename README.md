@@ -219,14 +219,17 @@ moves, whoever moved it, helm:
    spare port against a copy of the database;
 3. on a failure, keeps running the old code, says so in the page, and sends the
    output to the orchestrator if there is one;
-4. otherwise shows **Update available** in every page. After **Update**, it
-   waits until no session is working, waiting on an answer, or running work it
-   left in the background after its turn (a background command or sub-agent),
-   and exits; **Now** does not wait. launchd starts it again on the new code.
+4. otherwise shows **Update available** in every page. **Update** restarts helm
+   at once: it does not wait for sessions that are working, waiting on an answer
+   or running background work, because the next start picks them up (below). It
+   waits only while the orchestrator has a sub-agent running: those are landing
+   code, and each landing brings another update anyway. While it waits, the page
+   names them and offers **Now**, which does not wait, and **Not yet**. launchd
+   starts helm again on the new code.
 
 `updateAutomatically` in the config takes away the question, not the checks or
-the wait. Without the launchd agent nothing would start helm again, so the page
-says to restart by hand.
+the wait for the orchestrator's sub-agents. Without the launchd agent nothing
+would start helm again, so the page says to restart by hand.
 
 **Agents carry on.** A session that was mid-turn when helm stopped, for an
 update or a crash, is resumed at the next start: helm tells the agent that it
@@ -236,10 +239,13 @@ the agent decides whether to repeat them. Background work does not survive its
 process either: helm records it as stopped in the session's log
 (`helm.tasks_stopped`), so the session does not stay busy for ever, and a turn
 that is resumed is told what stopped. A session that was only listening (its
-turn over, background work running) is not resumed; it says why it is idle.
-After two resumes in a row with no word from the agent, helm leaves the session
-for a human. A start on port 0 is a trial and resumes nothing: never start a
-second helm on a copy of the live database with any other port.
+turn over, background work running) is resumed too: helm tells the agent which
+of its background commands and sub-agents stopped, and to start again those it
+still needs. A permission request a restart drops is recorded as abandoned, and
+the resumed agent is told which it was, so it can ask again. After two resumes
+in a row with no word from the agent, helm leaves the session for a human. A
+start on port 0 is a trial and resumes nothing: never start a second helm on a
+copy of the live database with any other port.
 
 **Pages carry on.** Every field names itself with `data-draft`, and each
 keystroke is stored in the tab as it is typed (`src/client/drafts.ts`); a new
@@ -354,9 +360,10 @@ What v0 enforces in its own code, and what it leaves to the provider.
   an instruction, not enforcement. The checks before a deploy prove that new
   code starts, not that it is right, and nothing rolls back a change that starts
   and then misbehaves: use git, then restart.
-- An update waits for background work only as the provider reports it. Work
-  Claude Code or Codex does not report as a task or sub-agent (a process an
-  agent detached itself) ends with the restart unannounced.
+- An update cuts off every session's background work except the orchestrator's
+  sub-agents, and the agent is told only of work the provider reported as a task
+  or sub-agent. Work Claude Code or Codex does not report (a process an agent
+  detached itself) ends with the restart unannounced.
 - **An agent helm runs can reach helm.** This is the weakest part. helm's
   sessions run as the same macOS user as helm, unsandboxed by default, so a
   command an agent is allowed to run can read `data/local-key`, or, once

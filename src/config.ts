@@ -72,8 +72,10 @@ export interface HelmConfig {
   /** Minutes between backups. */
   backupIntervalMinutes: number;
   /**
-   * Restart onto new code as soon as no session is working, without a human
-   * pressing Update. Off until a reload is known to lose nothing.
+   * Restart onto new code once it passes its checks and the orchestrator has
+   * no sub-agent running, without a human pressing Update. Other sessions are
+   * not waited for; the restart resumes them. Off until a reload is known to
+   * lose nothing.
    */
   updateAutomatically: boolean;
 }

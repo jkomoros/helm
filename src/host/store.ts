@@ -1,0 +1,582 @@
+/**
+ * The agent host's durable state, in one SQLite file: sessions, each
+ * session's append-only event log, the commands the human issued, the receipt
+ * for each command, held acts, and the newest usage limits per profile.
+ */
+
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
+import { DELTA_KIND, DELTA_SUPERSEDING_KINDS } from "./normalize.ts";
+import type {
+  Command,
+  EventPage,
+  EventRecord,
+  HeldAct,
+  HeldActStatus,
+  ProfileLimit,
+  Receipt,
+  ReceiptStatus,
+  SessionRecord,
+  SessionStatus,
+} from "./types.ts";
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS sessions (
+  id TEXT PRIMARY KEY,
+  provider TEXT NOT NULL,
+  title TEXT NOT NULL,
+  cwd TEXT NOT NULL,
+  repo_root TEXT NOT NULL,
+  profile TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  sandbox INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  status_detail TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  archived INTEGER NOT NULL DEFAULT 0,
+  last_seq INTEGER NOT NULL DEFAULT 0,
+  -- Whether the provider has reported the session, so it can be resumed.
+  provider_started INTEGER NOT NULL DEFAULT 0,
+  sandbox_write_paths TEXT NOT NULL DEFAULT '[]'
+);
+CREATE TABLE IF NOT EXISTS events (
+  session_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  ts TEXT NOT NULL,
+  source TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  role TEXT NOT NULL,
+  text TEXT,
+  tool_name TEXT,
+  tool_use_id TEXT,
+  parent_tool_use_id TEXT,
+  native TEXT NOT NULL,
+  PRIMARY KEY (session_id, seq)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS events_by_kind ON events (session_id, kind, seq);
+CREATE TABLE IF NOT EXISTS commands (
+  id TEXT PRIMARY KEY,
+  session_id TEXT,
+  kind TEXT NOT NULL,
+  payload TEXT NOT NULL,
+  issued_by TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS receipts (
+  command_id TEXT PRIMARY KEY,
+  session_id TEXT,
+  status TEXT NOT NULL,
+  result TEXT,
+  error TEXT,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS held_acts (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  tool_name TEXT NOT NULL,
+  input TEXT NOT NULL,
+  digest TEXT NOT NULL,
+  tool_use_id TEXT,
+  agent_id TEXT,
+  reason TEXT,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  resolved_at TEXT,
+  resolved_by TEXT,
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS held_acts_by_status ON held_acts (status, session_id);
+CREATE TABLE IF NOT EXISTS profile_limits (
+  profile TEXT NOT NULL,
+  window TEXT NOT NULL,
+  status TEXT NOT NULL,
+  utilization REAL,
+  resets_at INTEGER,
+  updated_at TEXT NOT NULL,
+  PRIMARY KEY (profile, window)
+);
+`;
+
+type Row = Record<string, unknown>;
+
+export interface NewSession {
+  id: string;
+  provider: SessionRecord["provider"];
+  title: string;
+  cwd: string;
+  repoRoot: string;
+  profile: string;
+  mode: string;
+  sandbox: boolean;
+  sandboxWritePaths: string[];
+}
+
+export type NewEvent = Omit<EventRecord, "seq" | "ts" | "sessionId">;
+
+export interface NewHeldAct {
+  id: string;
+  sessionId: string;
+  toolName: string;
+  input: Record<string, unknown>;
+  digest: string;
+  toolUseId: string | null;
+  agentId: string | null;
+  reason: string | null;
+}
+
+function eventFromRow(row: Row): EventRecord {
+  return {
+    sessionId: row.session_id as string,
+    seq: row.seq as number,
+    ts: row.ts as string,
+    source: row.source as EventRecord["source"],
+    kind: row.kind as string,
+    role: row.role as EventRecord["role"],
+    text: row.text as string | null,
+    toolName: row.tool_name as string | null,
+    toolUseId: row.tool_use_id as string | null,
+    parentToolUseId: row.parent_tool_use_id as string | null,
+    native: JSON.parse(row.native as string),
+  };
+}
+
+function heldActFromRow(row: Row): HeldAct {
+  return {
+    id: row.id as string,
+    sessionId: row.session_id as string,
+    toolName: row.tool_name as string,
+    input: JSON.parse(row.input as string),
+    digest: row.digest as string,
+    toolUseId: row.tool_use_id as string | null,
+    agentId: row.agent_id as string | null,
+    reason: row.reason as string | null,
+    status: row.status as HeldActStatus,
+    createdAt: row.created_at as string,
+    resolvedAt: row.resolved_at as string | null,
+    resolvedBy: row.resolved_by as string | null,
+    note: row.note as string | null,
+  };
+}
+
+function receiptFromRow(row: Row): Receipt {
+  return {
+    commandId: row.command_id as string,
+    sessionId: row.session_id as string | null,
+    status: row.status as ReceiptStatus,
+    ...(row.result ? { result: JSON.parse(row.result as string) } : {}),
+    ...(row.error ? { error: JSON.parse(row.error as string) } : {}),
+    updatedAt: row.updated_at as string,
+  };
+}
+
+const SESSION_COLUMNS = `s.*, (
+  SELECT count(*) FROM held_acts h
+  WHERE h.session_id = s.id AND h.status = 'pending'
+) AS held_count`;
+
+function sessionFromRow(row: Row): SessionRecord {
+  return {
+    id: row.id as string,
+    provider: row.provider as SessionRecord["provider"],
+    title: row.title as string,
+    cwd: row.cwd as string,
+    repoRoot: row.repo_root as string,
+    profile: row.profile as string,
+    mode: row.mode as string,
+    sandbox: row.sandbox === 1,
+    status: row.status as SessionStatus,
+    statusDetail: row.status_detail as string | null,
+    createdAt: row.created_at as string,
+    updatedAt: row.updated_at as string,
+    archived: row.archived === 1,
+    lastSeq: row.last_seq as number,
+    heldCount: row.held_count as number,
+  };
+}
+
+const supersedingKinds = DELTA_SUPERSEDING_KINDS.map((kind) => `'${kind}'`)
+  .join(", ");
+
+export class Store {
+  #db: DatabaseSync;
+  #now: () => Date;
+
+  constructor(path: string, now: () => Date = () => new Date()) {
+    this.#db = new DatabaseSync(path);
+    this.#now = now;
+    this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    this.#db.exec(SCHEMA);
+  }
+
+  close(): void {
+    this.#db.close();
+  }
+
+  #timestamp(): string {
+    return this.#now().toISOString();
+  }
+
+  #all(sql: string, ...params: SQLInputValue[]): Row[] {
+    return this.#db.prepare(sql).all(...params) as Row[];
+  }
+
+  #get(sql: string, ...params: SQLInputValue[]): Row | undefined {
+    return this.#db.prepare(sql).get(...params) as Row | undefined;
+  }
+
+  #run(sql: string, ...params: SQLInputValue[]): void {
+    this.#db.prepare(sql).run(...params);
+  }
+
+  #transaction<T>(body: () => T): T {
+    this.#db.exec("BEGIN IMMEDIATE");
+    try {
+      const value = body();
+      this.#db.exec("COMMIT");
+      return value;
+    } catch (error) {
+      this.#db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  // Sessions
+
+  createSession(session: NewSession): SessionRecord {
+    const now = this.#timestamp();
+    this.#run(
+      `INSERT INTO sessions (id, provider, title, cwd, repo_root, profile, mode,
+         sandbox, status, created_at, updated_at, sandbox_write_paths)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?)`,
+      session.id,
+      session.provider,
+      session.title,
+      session.cwd,
+      session.repoRoot,
+      session.profile,
+      session.mode,
+      session.sandbox ? 1 : 0,
+      now,
+      now,
+      JSON.stringify(session.sandboxWritePaths),
+    );
+    return this.session(session.id)!;
+  }
+
+  session(id: string): SessionRecord | undefined {
+    const row = this.#get(
+      `SELECT ${SESSION_COLUMNS} FROM sessions s WHERE s.id = ?`,
+      id,
+    );
+    return row && sessionFromRow(row);
+  }
+
+  listSessions(): SessionRecord[] {
+    return this.#all(
+      `SELECT ${SESSION_COLUMNS} FROM sessions s ORDER BY s.updated_at DESC`,
+    ).map(sessionFromRow);
+  }
+
+  /** What the driver needs to resume a session that `SessionRecord` omits. */
+  sessionResumeState(
+    id: string,
+  ): { providerStarted: boolean; sandboxWritePaths: string[] } | undefined {
+    const row = this.#get(
+      "SELECT provider_started, sandbox_write_paths FROM sessions WHERE id = ?",
+      id,
+    );
+    return row && {
+      providerStarted: row.provider_started === 1,
+      sandboxWritePaths: JSON.parse(row.sandbox_write_paths as string),
+    };
+  }
+
+  updateSession(
+    id: string,
+    changes: Partial<
+      Pick<
+        SessionRecord,
+        "title" | "mode" | "status" | "statusDetail" | "archived"
+      > & { providerStarted: boolean }
+    >,
+    { touch = true } = {},
+  ): SessionRecord | undefined {
+    const columns: [string, SQLInputValue][] = [];
+    if (changes.title !== undefined) columns.push(["title", changes.title]);
+    if (changes.mode !== undefined) columns.push(["mode", changes.mode]);
+    if (changes.status !== undefined) columns.push(["status", changes.status]);
+    if (changes.statusDetail !== undefined) {
+      columns.push(["status_detail", changes.statusDetail]);
+    }
+    if (changes.archived !== undefined) {
+      columns.push(["archived", changes.archived ? 1 : 0]);
+    }
+    if (changes.providerStarted !== undefined) {
+      columns.push(["provider_started", changes.providerStarted ? 1 : 0]);
+    }
+    if (touch) columns.push(["updated_at", this.#timestamp()]);
+    if (columns.length > 0) {
+      this.#run(
+        `UPDATE sessions SET ${
+          columns.map(([name]) => `${name} = ?`).join(", ")
+        } WHERE id = ?`,
+        ...columns.map(([, value]) => value),
+        id,
+      );
+    }
+    return this.session(id);
+  }
+
+  /** Directories sessions have run in, most recently used first. */
+  recentDirectories(limit: number): string[] {
+    return this.#all(
+      `SELECT cwd FROM sessions GROUP BY cwd ORDER BY max(updated_at) DESC
+       LIMIT ?`,
+      limit,
+    ).map((row) => row.cwd as string);
+  }
+
+  // Events
+
+  /**
+   * Appends one event, giving it the session's next sequence number. The
+   * number and the row are written in one transaction, so the log never has
+   * a gap or a repeat.
+   */
+  appendEvent(sessionId: string, event: NewEvent): EventRecord {
+    return this.#transaction(() => {
+      const next = this.#get(
+        `UPDATE sessions SET last_seq = last_seq + 1 WHERE id = ?
+         RETURNING last_seq`,
+        sessionId,
+      );
+      if (!next) throw new Error(`No session ${sessionId}`);
+      const record: EventRecord = {
+        ...event,
+        sessionId,
+        seq: next.last_seq as number,
+        ts: this.#timestamp(),
+      };
+      this.#run(
+        `INSERT INTO events (session_id, seq, ts, source, kind, role, text,
+           tool_name, tool_use_id, parent_tool_use_id, native)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        sessionId,
+        record.seq,
+        record.ts,
+        record.source,
+        record.kind,
+        record.role,
+        record.text,
+        record.toolName,
+        record.toolUseId,
+        record.parentToolUseId,
+        JSON.stringify(record.native ?? null),
+      );
+      return record;
+    });
+  }
+
+  /**
+   * The sequence number at or below which streaming deltas have been replaced
+   * by the complete message they were building.
+   */
+  #deltaFloor(sessionId: string): number {
+    const row = this.#get(
+      `SELECT max(seq) AS floor FROM events
+       WHERE session_id = ? AND kind IN (${supersedingKinds})`,
+      sessionId,
+    );
+    return (row?.floor as number | null) ?? 0;
+  }
+
+  eventsAfter(sessionId: string, afterSeq: number): EventRecord[] {
+    return this.#all(
+      `SELECT * FROM events
+       WHERE session_id = ? AND seq > ? AND (kind != ? OR seq > ?)
+       ORDER BY seq`,
+      sessionId,
+      afterSeq,
+      DELTA_KIND,
+      this.#deltaFloor(sessionId),
+    ).map(eventFromRow);
+  }
+
+  eventsTail(sessionId: string, limit: number): EventPage {
+    return this.#page(sessionId, Number.MAX_SAFE_INTEGER, limit);
+  }
+
+  eventsBefore(sessionId: string, beforeSeq: number, limit: number): EventPage {
+    return this.#page(sessionId, beforeSeq, limit);
+  }
+
+  #page(sessionId: string, beforeSeq: number, limit: number): EventPage {
+    const rows = this.#all(
+      `SELECT * FROM events
+       WHERE session_id = ? AND seq < ? AND (kind != ? OR seq > ?)
+       ORDER BY seq DESC LIMIT ?`,
+      sessionId,
+      beforeSeq,
+      DELTA_KIND,
+      this.#deltaFloor(sessionId),
+      limit + 1,
+    );
+    const hasMoreBefore = rows.length > limit;
+    return {
+      events: rows.slice(0, limit).reverse().map(eventFromRow),
+      hasMoreBefore,
+    };
+  }
+
+  // Commands and receipts
+
+  /** Records a command. Returns false when its id was already recorded. */
+  recordCommand(command: Command, sessionId: string | null): boolean {
+    if (this.#get("SELECT 1 FROM commands WHERE id = ?", command.id)) {
+      return false;
+    }
+    const { id, kind, issuedBy, ...payload } = command;
+    this.#run(
+      `INSERT INTO commands (id, session_id, kind, payload, issued_by,
+         created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      id,
+      sessionId,
+      kind,
+      JSON.stringify(payload),
+      issuedBy,
+      this.#timestamp(),
+    );
+    return true;
+  }
+
+  writeReceipt(
+    receipt: Omit<Receipt, "updatedAt">,
+  ): Receipt {
+    const updatedAt = this.#timestamp();
+    this.#run(
+      `INSERT INTO receipts (command_id, session_id, status, result, error,
+         updated_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (command_id) DO UPDATE SET session_id = excluded.session_id,
+         status = excluded.status, result = excluded.result,
+         error = excluded.error, updated_at = excluded.updated_at`,
+      receipt.commandId,
+      receipt.sessionId,
+      receipt.status,
+      receipt.result ? JSON.stringify(receipt.result) : null,
+      receipt.error ? JSON.stringify(receipt.error) : null,
+      updatedAt,
+    );
+    return { ...receipt, updatedAt };
+  }
+
+  receipt(commandId: string): Receipt | undefined {
+    const row = this.#get(
+      "SELECT * FROM receipts WHERE command_id = ?",
+      commandId,
+    );
+    return row && receiptFromRow(row);
+  }
+
+  /**
+   * Marks receipts a previous process left in flight as unknown: that process
+   * is gone, and nothing says whether the provider acted.
+   */
+  recoverInFlightReceipts(): Receipt[] {
+    const rows = this.#all(
+      `UPDATE receipts SET status = 'unknown', updated_at = ?
+       WHERE status = 'in-flight' RETURNING *`,
+      this.#timestamp(),
+    );
+    return rows.map(receiptFromRow);
+  }
+
+  // Held acts
+
+  createHeldAct(act: NewHeldAct): HeldAct {
+    this.#run(
+      `INSERT INTO held_acts (id, session_id, tool_name, input, digest,
+         tool_use_id, agent_id, reason, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)`,
+      act.id,
+      act.sessionId,
+      act.toolName,
+      JSON.stringify(act.input),
+      act.digest,
+      act.toolUseId,
+      act.agentId,
+      act.reason,
+      this.#timestamp(),
+    );
+    return this.heldAct(act.id)!;
+  }
+
+  heldAct(id: string): HeldAct | undefined {
+    const row = this.#get("SELECT * FROM held_acts WHERE id = ?", id);
+    return row && heldActFromRow(row);
+  }
+
+  pendingHeldActs(sessionId?: string): HeldAct[] {
+    const rows = sessionId === undefined
+      ? this.#all(
+        "SELECT * FROM held_acts WHERE status = 'pending' ORDER BY created_at",
+      )
+      : this.#all(
+        `SELECT * FROM held_acts WHERE status = 'pending' AND session_id = ?
+         ORDER BY created_at`,
+        sessionId,
+      );
+    return rows.map(heldActFromRow);
+  }
+
+  /**
+   * Moves a pending held act to a final status. Returns undefined when it is
+   * not pending, so an act is resolved at most once.
+   */
+  resolveHeldAct(
+    id: string,
+    status: Exclude<HeldActStatus, "pending">,
+    resolvedBy: string | null,
+    note: string | null,
+  ): HeldAct | undefined {
+    const row = this.#get(
+      `UPDATE held_acts SET status = ?, resolved_at = ?, resolved_by = ?,
+         note = ? WHERE id = ? AND status = 'pending' RETURNING *`,
+      status,
+      this.#timestamp(),
+      resolvedBy,
+      note,
+      id,
+    );
+    return row && heldActFromRow(row);
+  }
+
+  // Limits
+
+  writeLimit(limit: Omit<ProfileLimit, "updatedAt">): void {
+    this.#run(
+      `INSERT INTO profile_limits (profile, window, status, utilization,
+         resets_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT (profile, window) DO UPDATE SET status = excluded.status,
+         utilization = excluded.utilization, resets_at = excluded.resets_at,
+         updated_at = excluded.updated_at`,
+      limit.profile,
+      limit.window,
+      limit.status,
+      limit.utilization,
+      limit.resetsAt,
+      this.#timestamp(),
+    );
+  }
+
+  limits(): ProfileLimit[] {
+    return this.#all("SELECT * FROM profile_limits ORDER BY profile, window")
+      .map((row) => ({
+        profile: row.profile as string,
+        window: row.window as string,
+        status: row.status as string,
+        utilization: row.utilization as number | null,
+        resetsAt: row.resets_at as number | null,
+        updatedAt: row.updated_at as string,
+      }));
+  }
+}

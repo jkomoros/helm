@@ -1,0 +1,133 @@
+import { assertEquals, assertThrows } from "@std/assert";
+import { Store } from "../src/host/store.ts";
+import type { NewEvent } from "../src/host/store.ts";
+
+function newStore(): Store {
+  const store = new Store(":memory:");
+  for (const id of ["a", "b"]) {
+    store.createSession({
+      id,
+      provider: "claude",
+      title: id,
+      cwd: `/tmp/${id}`,
+      repoRoot: `/tmp/${id}`,
+      profile: "~/.claude",
+      mode: "auto",
+      sandbox: true,
+      sandboxWritePaths: [],
+    });
+  }
+  return store;
+}
+
+function event(kind: string, text: string | null = null): NewEvent {
+  return {
+    source: "provider",
+    kind,
+    role: "assistant",
+    text,
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native: { kind, text },
+  };
+}
+
+Deno.test("each session's log counts from 1 without gaps", () => {
+  const store = newStore();
+  const seqs = [
+    store.appendEvent("a", event("assistant")).seq,
+    store.appendEvent("b", event("assistant")).seq,
+    store.appendEvent("a", event("assistant")).seq,
+    store.appendEvent("a", event("assistant")).seq,
+    store.appendEvent("b", event("assistant")).seq,
+  ];
+  assertEquals(seqs, [1, 1, 2, 3, 2]);
+  assertEquals(store.session("a")!.lastSeq, 3);
+  assertEquals(store.session("b")!.lastSeq, 2);
+  store.close();
+});
+
+Deno.test("appending to an unknown session writes nothing", () => {
+  const store = newStore();
+  assertThrows(() => store.appendEvent("nope", event("assistant")));
+  assertEquals(store.eventsAfter("nope", 0), []);
+  store.close();
+});
+
+Deno.test("catch-up returns exactly what follows the given seq", () => {
+  const store = newStore();
+  for (let i = 1; i <= 6; i++) store.appendEvent("a", event("user", `${i}`));
+  assertEquals(store.eventsAfter("a", 0).map((e) => e.seq), [1, 2, 3, 4, 5, 6]);
+  assertEquals(store.eventsAfter("a", 4).map((e) => e.seq), [5, 6]);
+  assertEquals(store.eventsAfter("a", 6), []);
+  assertEquals(store.eventsAfter("a", 4)[0].native, {
+    kind: "user",
+    text: "5",
+  });
+  store.close();
+});
+
+Deno.test("catch-up leaves out deltas a complete message replaced", () => {
+  const store = newStore();
+  store.appendEvent("a", event("user")); // 1
+  store.appendEvent("a", event("delta")); // 2
+  store.appendEvent("a", event("delta")); // 3
+  store.appendEvent("a", event("assistant")); // 4
+  store.appendEvent("a", event("delta")); // 5: still being written
+  assertEquals(store.eventsAfter("a", 0).map((e) => e.seq), [1, 4, 5]);
+  // A client that already holds the stale deltas asks from where it is and
+  // gets the message that replaces them.
+  assertEquals(store.eventsAfter("a", 3).map((e) => e.seq), [4, 5]);
+  store.appendEvent("a", event("result")); // 6
+  assertEquals(store.eventsAfter("a", 0).map((e) => e.seq), [1, 4, 6]);
+  store.close();
+});
+
+Deno.test("tail and older pages walk the log backwards", () => {
+  const store = newStore();
+  for (let i = 1; i <= 10; i++) store.appendEvent("a", event("user"));
+  const tail = store.eventsTail("a", 4);
+  assertEquals(tail.events.map((e) => e.seq), [7, 8, 9, 10]);
+  assertEquals(tail.hasMoreBefore, true);
+  const older = store.eventsBefore("a", 7, 4);
+  assertEquals(older.events.map((e) => e.seq), [3, 4, 5, 6]);
+  assertEquals(older.hasMoreBefore, true);
+  const oldest = store.eventsBefore("a", 3, 4);
+  assertEquals(oldest.events.map((e) => e.seq), [1, 2]);
+  assertEquals(oldest.hasMoreBefore, false);
+  store.close();
+});
+
+Deno.test("a held act is resolved at most once", () => {
+  const store = newStore();
+  store.createHeldAct({
+    id: "h1",
+    sessionId: "a",
+    toolName: "Bash",
+    input: { command: "ls" },
+    digest: "d",
+    toolUseId: "t1",
+    agentId: null,
+    reason: null,
+  });
+  assertEquals(store.session("a")!.heldCount, 1);
+  assertEquals(
+    store.resolveHeldAct("h1", "allowed", "me", null)?.status,
+    "allowed",
+  );
+  assertEquals(store.resolveHeldAct("h1", "denied", "me", null), undefined);
+  assertEquals(store.heldAct("h1")!.status, "allowed");
+  assertEquals(store.session("a")!.heldCount, 0);
+  store.close();
+});
+
+Deno.test("in-flight receipts become unknown on recovery", () => {
+  const store = newStore();
+  store.writeReceipt({ commandId: "c1", sessionId: "a", status: "in-flight" });
+  store.writeReceipt({ commandId: "c2", sessionId: "a", status: "succeeded" });
+  assertEquals(store.recoverInFlightReceipts().map((r) => r.commandId), ["c1"]);
+  assertEquals(store.receipt("c1")!.status, "unknown");
+  assertEquals(store.receipt("c2")!.status, "succeeded");
+  store.close();
+});

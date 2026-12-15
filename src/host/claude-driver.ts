@@ -359,7 +359,9 @@ export class ClaudeDriver implements AgentDriver {
           id: ask.toolUseID ?? crypto.randomUUID(),
           nativeSessionId: id,
           tool: toolName,
-          title: ask.title ?? ask.decisionReason ?? ask.description,
+          // Not `description`: for some tools that is the agent's own account
+          // of the call, which must not stand in for the provider's reason.
+          title: ask.title ?? ask.decisionReason,
           input: toolInput,
           agentId: ask.agentID,
           native: { toolName, input: toolInput, ...native },

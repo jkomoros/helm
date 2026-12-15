@@ -68,6 +68,10 @@ export class Connection {
     this.#onMessage = onMessage;
     this.#onStatus = onStatus;
     this.#begin();
+    // The key handed to a page that is already open.
+    addEventListener("hashchange", () => {
+      if (location.hash.startsWith("#key=") && localKey()) location.reload();
+    });
     // A phone that slept has a dead socket it has not noticed yet.
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible" && !this.connected) {

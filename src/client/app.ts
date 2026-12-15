@@ -1605,8 +1605,12 @@ export class HelmApp extends LitElement {
       `Move “${session.title}” to ${provider.label} on ${
         this.#profileLabel(profile)
       }?\n\n` +
-        "The agent there starts fresh, from helm's record of the session so " +
-        "far. It does not have the memory of the one here." +
+        (!across && provider.carriesTranscript
+          ? `It keeps its conversation: helm copies ${provider.label}'s ` +
+            "transcript of it to that account. If that cannot be done, the " +
+            "agent there starts from helm's record of the session instead."
+          : "The agent there starts fresh, from helm's record of the " +
+            "session so far. It does not have the memory of the one here.") +
         (across
           ? ` The permission mode becomes the nearest one ${provider.label} ` +
             "has."

@@ -579,6 +579,9 @@ export class Transcript {
       case "helm.model":
         note(event.text ?? "Model changed");
         return;
+      case "helm.carry_failed":
+        note(event.text ?? "Its transcript could not be carried over");
+        return;
       case "helm.moved":
         note(event.text ?? "Moved to another account");
         return;

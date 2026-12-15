@@ -204,6 +204,72 @@ Deno.test("a session helm gave another id starts and resumes under that id", asy
   await driver.stop();
 });
 
+Deno.test("a transcript is copied to another profile, and continued there as a fork", async () => {
+  const home = Deno.makeTempDirSync({ prefix: "helm-test-profiles-" });
+  const [from, to] = [`${home}/a`, `${home}/b`];
+  const project = `${from}/projects/-work`;
+  Deno.mkdirSync(`${project}/s1/subagents`, { recursive: true });
+  Deno.writeTextFileSync(`${project}/s1.jsonl`, "one\n");
+  Deno.writeTextFileSync(`${project}/s1/subagents/agent-1.jsonl`, "sub\n");
+  // Another session's, and nothing that is not a transcript, goes along.
+  Deno.writeTextFileSync(`${project}/other.jsonl`, "other\n");
+  Deno.writeTextFileSync(`${from}/.credentials.json`, "secret");
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(collector().callbacks);
+  const source = { ...context, configDir: from };
+
+  assertEquals(await driver.carrySession("s1", source, to), "s1");
+  const read = (path: string) => Deno.readTextFileSync(`${to}/${path}`);
+  assertEquals(read("projects/-work/s1.jsonl"), "one\n");
+  assertEquals(read("projects/-work/s1/subagents/agent-1.jsonl"), "sub\n");
+  const copied = [...Deno.readDirSync(`${to}/projects/-work`)]
+    .map((entry) => entry.name).sort();
+  assertEquals(copied, ["s1", "s1.jsonl"]);
+  assertEquals([...Deno.readDirSync(to)].map((entry) => entry.name), [
+    "projects",
+  ]);
+  // The profile it came from is as it was.
+  assertEquals(Deno.readTextFileSync(`${project}/s1.jsonl`), "one\n");
+
+  // A session with no transcript, or one still running, is not carried.
+  assertEquals(await driver.carrySession("s2", source, to), null);
+  assertEquals(await driver.carrySession("../s1", source, to), null);
+  await driver.startSession("s1", { ...source, text: "hi" });
+  assertEquals(await driver.carrySession("s1", source, to), null);
+  await driver.release("s1");
+
+  await driver.startSession("s1", {
+    ...context,
+    configDir: to,
+    providerSessionId: "p2",
+    continues: "s1",
+    text: "go on",
+  });
+  const options = sdk.opened.at(-1)!.options;
+  assertEquals(
+    [options.resume, options.forkSession, options.sessionId],
+    ["s1", true, "p2"],
+  );
+  // It is p2's transcript that would be carried from there.
+  await driver.release("s1");
+  assertEquals(
+    await driver.carrySession("s1", {
+      ...context,
+      configDir: to,
+      providerSessionId: "p2",
+    }, from),
+    null,
+  );
+  await driver.stop();
+  Deno.removeSync(home, { recursive: true });
+});
+
 Deno.test("prompts reach one long-lived query, and events come back in order", async () => {
   const sdk = fakeSdk();
   const seen = collector();

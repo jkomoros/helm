@@ -10,14 +10,11 @@
  * conversation and does not remember it: tool output is shortened, and the
  * earlier agent's thinking is left out.
  *
- * A provider's own transcript would carry more, but neither provider has an
- * interface that moves one between logins. Do not reach for the Claude Agent
- * SDK's `sessionStore` to make one: resuming from a store runs the session in
- * a temporary configuration directory the SDK copies the profile's
- * credentials file into (0.3.347), which helm must never cause. Codex's
- * `thread/resume` takes a thread id and nothing else. If either gains one,
- * it becomes another value of `MovedEvent.carry`, chosen where the session
- * is moved within one provider; this record stays what crosses providers.
+ * A provider's own transcript carries more, and where a driver can bring it
+ * along (`carrySession`: Claude's, between Claude's profiles) a moved session
+ * is started from that, and this record is what it falls back to. Across
+ * providers, and for Codex, whose `thread/resume` takes a thread id and
+ * nothing else, the record is what there is.
  */
 
 import {

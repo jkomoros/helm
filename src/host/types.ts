@@ -127,11 +127,24 @@ export interface MovedEvent {
   /** Whether a turn was running, and was cut off by the move. */
   interrupted: boolean;
   /**
-   * What the agent in the new place is given to go on. `record`: helm's own
-   * record of the session, rendered from this log.
+   * What the agent in the new place is given to go on. `transcript`: the
+   * provider's own transcript of the session, brought to the new profile, so
+   * it remembers. `record`: helm's own record of the session, rendered from
+   * this log, which it reads.
    */
-  carry: "record";
+  carry: "record" | "transcript";
+  /**
+   * With `transcript`: the provider's id of the session the new one starts
+   * as a continuation of.
+   */
+  continues: string | null;
 }
+
+/**
+ * The kind of the event that records that a moved session's agent could not
+ * take up its transcript. From then on it is started from helm's record.
+ */
+export const CARRY_FAILED_KIND = "helm.carry_failed";
 
 export type EventSource = "provider" | "helm";
 
@@ -396,6 +409,11 @@ export interface ProviderDescription {
    * with its permission mode instead.
    */
   sandbox: boolean;
+  /**
+   * Whether a session moved between this provider's profiles keeps the
+   * provider's own transcript, and so its memory.
+   */
+  carriesTranscript: boolean;
 }
 
 export interface HostDescription {

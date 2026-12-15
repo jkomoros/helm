@@ -293,44 +293,57 @@ provider or the other, and the session moves there (the `move` command). It
 stays one helm session with one log, so the transcript, the title and the place
 in the sidebar do not change; a line in the transcript records the move.
 
-What changes is the agent. Each login keeps its own record of a conversation,
-and neither provider has an interface that hands one to another login, so the
-agent in the new place is a new session to its provider. helm starts it from its
-own record of the session, rendered from the event log (`src/host/handoff.ts`):
-everything the user and the agent said, and each act the agent took with the
-start of its result, up to about 40,000 tokens. A longer record keeps the first
-request and the newest work. The whole of it is written to `handoffs/` in the
-data directory and the agent is told where, so it can read what the prompt left
-out. The earlier agent's thinking is not carried.
+What changes is the agent. Each login keeps its own record of a conversation, so
+the agent in the new place is a new session to its provider. What it has to go
+on depends on where it came from.
+
+**Between Claude profiles, it keeps its memory.** Claude Code has no interface
+that hands a conversation to another login, so helm copies the session's
+transcript itself: `projects/<project>/<id>.jsonl` and the directory beside it
+(sub-agents' transcripts, saved tool output), from the old profile's directory
+to the new one's. The new session starts there as a fork of that copy, under an
+id of its own. This is the one place helm reads or writes inside a profile
+(`carrySession` in `claude-driver.ts`). It touches nothing but those transcript
+files, changes nothing in the profile it copies from, and leaves the copy in the
+new profile, where Claude Code's own clean-up removes it in time. Undo history
+is not carried, and neither is the memory Claude Code keeps per profile.
+
+**Otherwise, it reads helm's record.** Across providers, between Codex profiles
+(`thread/resume` takes a thread id and nothing else), and whenever a transcript
+cannot be copied or the new agent ends in error before taking it up, helm starts
+the agent from its own record of the session, rendered from the event log
+(`src/host/handoff.ts`): everything the user and the agent said, and each act
+the agent took with the start of its result, up to about 40,000 tokens. A longer
+record keeps the first request and the newest work. The whole of it is written
+to `handoffs/` in the data directory and the agent is told where, so it can read
+what the prompt left out. The earlier agent's thinking is not carried.
+
+Either way:
 
 - **It asks nothing of the account being left.** No summary is requested from
   the old agent, so a session can be moved off an account that has run out.
-- **It spends nothing until the session is spoken to.** The record goes with the
-  next message. A session moved in mid-turn is the exception: the turn is cut
-  off, with any background work and open permission request, and the new agent
-  is told to carry on at once.
+- **It spends nothing until the session is spoken to.** A session moved in
+  mid-turn is the exception: the turn is cut off, with any background work and
+  open permission request, and the new agent is told to carry on at once.
 - **The same move crosses providers.** The mode becomes the nearest one the
   other provider has that asks at least as often (Claude's Ask and Plan become
   Codex's Read only), never one that asks for nothing; the model is the
   provider's choice until one is picked. A provider's first time in the
   session's repository needs the same confirmation as a new session there. The
   orchestrator may change account but not provider.
-- **Moving back is another move.** The agent there starts from the record again;
-  it does not pick up the transcript its provider kept from before.
+- **The log says which.** The `helm.moved` event names both places, the
+  provider's session id in each, and what was carried (`transcript` or
+  `record`).
+
+Do not use the Agent SDK's `sessionStore` to carry a transcript: its resume
+copies the profile's credentials file into a temporary configuration directory
+(0.3.347), which helm must never cause.
 
 Where this should grow:
 
-- A carry with more in it than the record. `MovedEvent.carry` names what the new
-  agent was given, and `record` is its one value. If a provider gains a way to
-  resume a transcript under another login, that is a second value for moves
-  within that provider. The Agent SDK's `sessionStore` is not that way: its
-  resume copies the profile's credentials file into a temporary configuration
-  directory (0.3.347).
-- Returning to an account the session has run on. Each move records the
-  provider's session id on both sides, so a return could resume that session and
-  tell it only what happened since.
 - Choosing the account. The picker shows each profile's fullest usage window;
   helm does not yet suggest, or make, a move when a limit is reached.
+- Codex's own transcript between Codex profiles, if app-server gains a way.
 
 ## Permissions debt
 

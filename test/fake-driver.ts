@@ -58,6 +58,11 @@ export class FakeDriver implements AgentDriver {
   };
   /** Set by a test to make this provider name sessions. */
   nameSession?: AgentDriver["nameSession"];
+  /**
+   * Set by a test to make this provider carry transcripts between its
+   * profiles. It records what it was asked to carry.
+   */
+  carrySession?: AgentDriver["carrySession"];
   /** When set, the next start or prompt fails with this message. */
   failNext: string | null = null;
   #callbacks: DriverCallbacks | null = null;

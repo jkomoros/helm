@@ -6,11 +6,17 @@
  * to the Anthropic API itself: the only thing it tells the binary about
  * identity is which configuration directory (profile) to use.
  *
+ * The one thing of Claude Code's own that helm touches is a session's
+ * transcript, when the session is moved to another profile: Claude Code has no
+ * interface for that, so `carrySession` copies the transcript's files from
+ * one profile's `projects` directory to the other's. See there.
+ *
  * One long-lived `query()` in streaming-input mode backs each active session,
  * so a prompt can be delivered while a turn is running.
  */
 
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
 import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
 import type {
   AgentDriver,
@@ -422,6 +428,60 @@ export class ClaudeDriver implements AgentDriver {
     }
   }
 
+  /**
+   * Copies a session's transcript to another profile: the file
+   * `projects/<project>/<id>.jsonl` and the directory beside it that holds
+   * its sub-agents' transcripts and saved tool output. A session started
+   * there as a fork of it then has the whole conversation.
+   *
+   * This is the one place helm reads or writes inside a profile, because
+   * Claude Code offers no way to do it: the Agent SDK's `sessionStore` would
+   * resume from a store, but only by copying the profile's credentials to a
+   * temporary directory. Nothing but those transcript files is read, and
+   * nothing in the profile they are read from is changed. The copy is left
+   * in the new profile; Claude Code removes old transcripts itself.
+   */
+  async carrySession(
+    nativeSessionId: string,
+    from: SessionContext,
+    toConfigDir: string | undefined,
+  ): Promise<string | null> {
+    const id = from.providerSessionId ?? nativeSessionId;
+    // An id is a file name here.
+    if (!/^[\w-]+$/.test(id) || this.#live.has(nativeSessionId)) return null;
+    const source = join(from.configDir ?? DEFAULT_CONFIG_DIR, "projects");
+    const target = join(toConfigDir ?? DEFAULT_CONFIG_DIR, "projects");
+    if (source === target) return null;
+    // Claude Code names the project directory after the session's working
+    // directory. It is found, not worked out, so that helm need not know
+    // how; the same name is the one a resume in the new profile looks under.
+    const projects: string[] = [];
+    try {
+      for await (const entry of Deno.readDir(source)) {
+        if (!entry.isDirectory) continue;
+        const file = join(source, entry.name, `${id}.jsonl`);
+        if ((await Deno.lstat(file).catch(() => null))?.isFile) {
+          projects.push(entry.name);
+        }
+      }
+    } catch {
+      return null;
+    }
+    if (projects.length !== 1) return null;
+    const [project] = projects;
+    await Deno.mkdir(join(target, project), { recursive: true, mode: 0o700 });
+    const beside = join(source, project, id);
+    if ((await Deno.lstat(beside).catch(() => null))?.isDirectory) {
+      await copyTree(beside, join(target, project, id));
+    }
+    // Last, and all at once: a transcript there is a whole one.
+    await copyFile(
+      join(source, project, `${id}.jsonl`),
+      join(target, project, `${id}.jsonl`),
+    );
+    return id;
+  }
+
   async release(nativeSessionId: string): Promise<void> {
     const live = this.#live.get(nativeSessionId);
     if (!live) return;
@@ -526,10 +586,19 @@ export class ClaudeDriver implements AgentDriver {
             : {}),
         }
         : { enabled: false },
-      ...(resume ? { resume: sdkSessionId } : {
-        sessionId: sdkSessionId,
-        ...(context.title ? { title: context.title } : {}),
-      }),
+      ...(resume ? { resume: sdkSessionId } : context.continues
+        // A new session, under its own id, that begins as a copy of the one
+        // brought from another profile. That one's transcript is not
+        // written to again.
+        ? {
+          resume: context.continues,
+          forkSession: true,
+          sessionId: sdkSessionId,
+        }
+        : {
+          sessionId: sdkSessionId,
+          ...(context.title ? { title: context.title } : {}),
+        }),
       stderr: (data: string) => {
         stderr.push(data.trimEnd());
         if (stderr.length > STDERR_LINES_KEPT) stderr.shift();
@@ -610,6 +679,33 @@ export class ClaudeDriver implements AgentDriver {
       if (this.#live.get(id) === live) this.#live.delete(id);
     }
     callbacks.onSessionClosed(id, error);
+  }
+}
+
+/** Where Claude Code keeps a profile it was not given a directory for. */
+const DEFAULT_CONFIG_DIR = join(homedir(), ".claude");
+
+/** Copies a file so that the name holds either all of it or none. */
+async function copyFile(from: string, to: string): Promise<void> {
+  const partial = `${to}.helm-${crypto.randomUUID().slice(0, 8)}`;
+  try {
+    await Deno.copyFile(from, partial);
+    await Deno.rename(partial, to);
+  } catch (error) {
+    await Deno.remove(partial).catch(() => {});
+    throw error;
+  }
+}
+
+/** Copies the files and directories under one directory into another. */
+async function copyTree(from: string, to: string): Promise<void> {
+  await Deno.mkdir(to, { recursive: true, mode: 0o700 });
+  for await (const entry of Deno.readDir(from)) {
+    // A link could lead anywhere; a transcript has none.
+    if (entry.isSymlink) continue;
+    const [source, target] = [join(from, entry.name), join(to, entry.name)];
+    if (entry.isDirectory) await copyTree(source, target);
+    else if (entry.isFile) await copyFile(source, target);
   }
 }
 

@@ -79,7 +79,7 @@ Deno.test("an idle session moves to another profile and spends nothing until spo
 
   const receipt = await move(id, { profile: "~/.claude-second" });
   assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
-  assertEquals(receipt.result, { continued: false });
+  assertEquals(receipt.result, { continued: false, carry: "record" });
   // What ran on the old account is ended; nothing is started on the new one.
   assertEquals(claude.calls.map((call) => call.method), ["release"]);
   assertEquals(session(id).profile, "~/.claude-second");
@@ -150,7 +150,7 @@ Deno.test("a session moved in mid-turn is carried on at once", async () => {
   claude.calls = [];
 
   const moved = await move(id, { profile: "~/.claude-second" });
-  assertEquals(moved.result, { continued: true });
+  assertEquals(moved.result, { continued: true, carry: "record" });
   // The open request went with the process that made it.
   assertEquals((await asked).outcome, "deny");
   assertEquals(host.pendingHeldActs(), []);
@@ -304,5 +304,110 @@ Deno.test("a move stops what the session had running", async () => {
   await move(id, { profile: "~/.claude-second" });
   assertEquals(session(id).running, []);
   assertEquals(session(id).status, "idle");
+  await host.stop();
+});
+
+Deno.test("where the provider can carry its transcript, the agent keeps its memory", async () => {
+  const { host, claude, execute, session, idle, move } = await rig();
+  const carried: unknown[] = [];
+  claude.carrySession = (id, from, to) => {
+    carried.push([id, from.configDir, from.providerSessionId, to]);
+    return Promise.resolve(from.providerSessionId ?? id);
+  };
+  assertEquals(host.describe().providers.map((p) => p.carriesTranscript), [
+    true,
+    false,
+  ]);
+  const id = await idle();
+  const receipt = await move(id, { profile: "~/.claude-second" });
+  assertEquals(receipt.result, { continued: false, carry: "transcript" });
+  const second = join(homedir(), ".claude-second");
+  assertEquals(carried, [[id, undefined, undefined, second]]);
+
+  // The first message there is the human's alone: the new session begins
+  // as a continuation of the one carried over, under an id of its own.
+  await execute({ kind: "prompt", sessionId: id, text: "now the tests" });
+  const call = claude.calls.at(-1)!;
+  assert(call.method === "startSession");
+  assertEquals(call.input.text, "now the tests");
+  assertEquals(call.input.continues, id);
+  assert(call.input.providerSessionId !== id);
+  assertEquals(call.input.configDir, second);
+
+  // Moved on again, it is that session's transcript that is carried.
+  claude.emit(id, claudeEvents.init());
+  claude.emit(id, claudeEvents.result());
+  await move(id, { profile: "~/.claude" });
+  assertEquals(carried[1], [
+    id,
+    second,
+    call.input.providerSessionId,
+    undefined,
+  ]);
+  assertEquals(session(id).profile, "~/.claude");
+
+  // To another provider there is no transcript to carry.
+  claude.calls = [];
+  const across = await move(id, {
+    provider: "codex",
+    profile: "~/.codex",
+    trustDirectory: true,
+  });
+  assertEquals(across.result, { continued: false, carry: "record" });
+  assertEquals(carried.length, 2);
+  await host.stop();
+});
+
+Deno.test("a turn cut off by a move is carried on by an agent that remembers it", async () => {
+  const { host, claude, execute, move } = await rig();
+  claude.carrySession = (id) => Promise.resolve(id);
+  const receipt = await execute({
+    kind: "start",
+    cwd,
+    prompt: "fix the build",
+    trustDirectory: true,
+  });
+  const id = receipt.sessionId!;
+  claude.emit(id, claudeEvents.init());
+  const moved = await move(id, { profile: "~/.claude-second" });
+  assertEquals(moved.result, { continued: true, carry: "transcript" });
+  const call = claude.calls.at(-1)!;
+  assert(call.method === "startSession");
+  assertEquals(call.input.continues, id);
+  assertStringIncludes(call.input.text, "moved to another account");
+  assert(!call.input.text.includes("<session-record>"));
+  await host.stop();
+});
+
+Deno.test("an agent that cannot take up its transcript is started from the record", async () => {
+  const { host, claude, execute, kinds, idle, move } = await rig();
+  claude.carrySession = (id) => Promise.resolve(id);
+  const id = await idle();
+  await move(id, { profile: "~/.claude-second" });
+  await execute({ kind: "prompt", sessionId: id, text: "one" });
+  // The provider ends in error without having said anything.
+  claude.close(id, "No conversation found");
+  assert(kinds(id).includes("helm.carry_failed"));
+
+  await execute({ kind: "prompt", sessionId: id, text: "two" });
+  const call = claude.calls.at(-1)!;
+  assert(call.method === "startSession");
+  assertEquals(call.input.continues, undefined);
+  assertStringIncludes(call.input.text, "<session-record>");
+  assertStringIncludes(call.input.text, "It is fixed.");
+  assert(call.input.text.endsWith("The user's message now:\n\ntwo"));
+  await host.stop();
+});
+
+Deno.test("a transcript that cannot be carried leaves the move to the record", async () => {
+  const { host, claude, execute, idle, move } = await rig();
+  claude.carrySession = () => Promise.reject(new Error("disk full"));
+  const id = await idle();
+  const receipt = await move(id, { profile: "~/.claude-second" });
+  assertEquals(receipt.result, { continued: false, carry: "record" });
+  await execute({ kind: "prompt", sessionId: id, text: "go on" });
+  const call = claude.calls.at(-1)!;
+  assert(call.method === "startSession");
+  assertStringIncludes(call.input.text, "<session-record>");
   await host.stop();
 });

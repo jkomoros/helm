@@ -56,6 +56,12 @@ export interface SessionContext {
   providerSessionId?: string;
   /** The provider's configuration directory, for a non-default profile. */
   configDir?: string;
+  /**
+   * On a start: the provider's id of an earlier session, whose transcript
+   * `carrySession` brought to this profile, that this one continues. The new
+   * session starts with that one's whole conversation.
+   */
+  continues?: string;
   mode: string;
   /** Left out, the provider chooses, or keeps a resumed session's own. */
   model?: string;
@@ -199,6 +205,19 @@ export interface AgentDriver {
   nameSession?(
     prompt: string,
     configDir: string | undefined,
+  ): Promise<string | null>;
+  /**
+   * Brings the provider's own transcript of a session, which must not be
+   * live, from the profile it ran on to another of the provider's profiles.
+   * Returns the provider's id of the session brought, for a start there to
+   * name as `continues`; null when there is nothing to bring. Nothing in the
+   * profile it is taken from is changed. A driver without it cannot carry a
+   * transcript, and a session moved is started from helm's record.
+   */
+  carrySession?(
+    nativeSessionId: string,
+    from: SessionContext,
+    toConfigDir: string | undefined,
   ): Promise<string | null>;
   /**
    * Lets the provider operation behind an idle session end, to free its

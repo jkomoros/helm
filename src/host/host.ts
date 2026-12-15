@@ -42,6 +42,7 @@ import {
 } from "./tasks.ts";
 import {
   type AnswerHeldActCommand,
+  CARRY_FAILED_KIND,
   type Command,
   type EventPage,
   type EventRecord,
@@ -336,6 +337,20 @@ The user's latest message may not have reached you:
 ${unanswered.join("\n\n")}`;
 }
 
+/**
+ * What an agent that kept its transcript is told when the move cut a turn
+ * off. One moved between turns is told nothing: it remembers.
+ */
+function movedText(text: string): string {
+  const moved = "[From helm, not the user] This session was moved to " +
+    "another account while you were working, and your process restarted " +
+    "with it. Commands, background tasks and sub-agents that were running " +
+    "have stopped, and a permission request that was open has been " +
+    "dropped. Check how far the last step got before repeating it, then " +
+    "carry on from where you were.";
+  return text.trim() ? `${moved}\n\nThe user's message now:\n\n${text}` : moved;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -571,6 +586,7 @@ export class AgentHost implements HostApi {
       })),
       defaultMode: this.#defaultMode(provider),
       sandbox: driver.source.capabilities.sandbox,
+      carriesTranscript: driver.carrySession !== undefined,
     };
   }
 
@@ -1104,14 +1120,71 @@ export class AgentHost implements HostApi {
     const context = this.#context(session);
     const known = driver.isLive(session.id) ||
       this.#store.sessionResumeState(session.id)?.providerStarted;
-    const result = known
-      ? await driver.prompt(session.id, { text }, { resume: context })
-      : await driver.startSession(session.id, {
-        ...context,
-        text: this.#withHandoff(session, text),
+    if (known) {
+      const result = await driver.prompt(session.id, { text }, {
+        resume: context,
       });
+      this.#keepProviderSessionId(session.id, result);
+      return result;
+    }
+    const opening = this.#opening(session, text);
+    const result = await driver.startSession(session.id, {
+      ...context,
+      ...opening,
+    });
     this.#keepProviderSessionId(session.id, result);
+    if (result.status !== "succeeded" && opening.continues) {
+      this.#carryFailed(session.id);
+    }
     return result;
+  }
+
+  /**
+   * How a session's agent is started: for a session that was moved here,
+   * as a continuation of its provider's own transcript where that was
+   * brought along, and else with helm's record of it.
+   */
+  #opening(
+    session: StoredSession,
+    text: string,
+  ): { text: string; continues?: string } {
+    const moved = this.#store.lastEventOfKind(session.id, MOVED_KIND);
+    if (!moved) return { text };
+    const { carry, continues, interrupted } = moved.native as MovedEvent;
+    const failed = this.#store.lastEventOfKind(session.id, CARRY_FAILED_KIND);
+    if (
+      carry === "transcript" && continues && !(failed && failed.seq > moved.seq)
+    ) {
+      return { text: interrupted ? movedText(text) : text, continues };
+    }
+    return { text: this.#withHandoff(session, moved, text) };
+  }
+
+  /**
+   * Records that a moved session's agent could not be started from its
+   * transcript, so that the next start uses helm's record.
+   */
+  #carryFailed(sessionId: string): void {
+    this.#append(
+      sessionId,
+      helmEvent(
+        CARRY_FAILED_KIND,
+        "system",
+        "The agent here could not take up the conversation's transcript. " +
+          "The next message starts it from helm's record of the session.",
+        {},
+      ),
+    );
+  }
+
+  /** Whether a session is waiting to be started from a transcript. */
+  #awaitsTranscript(sessionId: string): boolean {
+    if (this.#store.sessionResumeState(sessionId)?.providerStarted) {
+      return false;
+    }
+    const session = this.#store.session(sessionId);
+    return session !== undefined &&
+      this.#opening(session, "").continues !== undefined;
   }
 
   /**
@@ -1119,9 +1192,11 @@ export class AgentHost implements HostApi {
    * moved here begins with helm's record of it. The record is made again
    * from the log each time, so a start that failed loses nothing.
    */
-  #withHandoff(session: StoredSession, text: string): string {
-    const moved = this.#store.lastEventOfKind(session.id, MOVED_KIND);
-    if (!moved) return text;
+  #withHandoff(
+    session: StoredSession,
+    moved: EventRecord,
+    text: string,
+  ): string {
     const { from, to, interrupted } = moved.native as MovedEvent;
     const events = this.#store.eventsBefore(
       session.id,
@@ -1195,8 +1270,10 @@ export class AgentHost implements HostApi {
   /**
    * Moves a session to another profile of its provider, or to another
    * provider. It stays one session with one log. What ran in the old place
-   * is ended; the agent in the new place starts fresh, from helm's record of
-   * the session (`handoff.ts`), when the next message is sent. Nothing is
+   * is ended; the agent in the new place is a new session to its provider,
+   * started when the next message is sent: from the provider's own
+   * transcript where the driver can bring that along, and else from helm's
+   * record of the session (`handoff.ts`). Nothing is
    * asked of the account being left, and nothing is spent on the new one
    * until then, unless a turn was running: that is carried on at once.
    */
@@ -1261,6 +1338,20 @@ export class AgentHost implements HostApi {
     await this.#drivers.get(session.provider)?.release(sessionId);
 
     const from = this.#place(session);
+    // Within a provider that can, the agent there keeps the conversation
+    // itself. Where it cannot be brought, helm's record stands in.
+    let continues: string | null = null;
+    if (!across && driver.carrySession) {
+      try {
+        continues = await driver.carrySession(
+          sessionId,
+          this.#context(session),
+          this.#configDir(provider, profile),
+        );
+      } catch (error) {
+        console.error("helm: carrying a transcript failed", sessionId, error);
+      }
+    }
     // The provider being left may no longer be offered here at all.
     const hadSwitch = this.#drivers.get(session.provider)?.source.capabilities
       .sandbox === true;
@@ -1285,7 +1376,8 @@ export class AgentHost implements HostApi {
       to,
       issuedBy: command.issuedBy,
       interrupted,
-      carry: "record",
+      carry: continues ? "transcript" : "record",
+      continues,
     };
     this.#append(
       sessionId,
@@ -1300,7 +1392,7 @@ export class AgentHost implements HostApi {
     this.#refreshModels(provider, profile);
     if (!interrupted) {
       this.#setStatus(sessionId, "idle");
-      return { continued: false };
+      return { continued: false, carry: event.carry };
     }
     this.#setStatus(sessionId, "working");
     const result = await this.#deliver(moved, "");
@@ -1308,7 +1400,7 @@ export class AgentHost implements HostApi {
       this.#fail(sessionId, result.error?.message ?? "Could not continue.");
     }
     this.#requireSucceeded(result);
-    return { continued: true };
+    return { continued: true, carry: event.carry };
   }
 
   async #interrupt(
@@ -1800,6 +1892,11 @@ export class AgentHost implements HostApi {
           { tasks: cutOff },
         ),
       );
+    }
+    // A provider that ends in error before it has said anything did not
+    // take the transcript it was started from.
+    if (error && this.#awaitsTranscript(sessionId)) {
+      this.#carryFailed(sessionId);
     }
     if (error) {
       this.#fail(sessionId, error);

@@ -86,7 +86,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- What the human added to the agent's system prompt at its start.
   instructions TEXT,
   -- 1: started to make session templates, with the tools that save them.
-  makes_templates INTEGER NOT NULL DEFAULT 0
+  makes_templates INTEGER NOT NULL DEFAULT 0,
+  -- 1: the user parked it ("not now"). The changes are in the log
+  -- (helm.parked).
+  parked INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -350,6 +353,7 @@ function sessionFromRow(row: Row): StoredSession {
     parentId: (row.parent_id as string | null) ?? null,
     instructions: (row.instructions as string | null) ?? null,
     makesTemplates: row.makes_templates === 1,
+    parked: row.parked === 1,
   };
 }
 
@@ -457,6 +461,11 @@ export class Store {
     }
     if (!columns.has("instructions")) {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN instructions TEXT");
+    }
+    if (!columns.has("parked")) {
+      this.#db.exec(
+        "ALTER TABLE sessions ADD COLUMN parked INTEGER NOT NULL DEFAULT 0",
+      );
     }
     if (!columns.has("makes_templates")) {
       this.#db.exec(
@@ -839,6 +848,7 @@ export class Store {
         | "status"
         | "statusDetail"
         | "archived"
+        | "parked"
         | "provider"
         | "profile"
         | "sandbox"
@@ -866,6 +876,9 @@ export class Store {
     }
     if (changes.archived !== undefined) {
       columns.push(["archived", changes.archived ? 1 : 0]);
+    }
+    if (changes.parked !== undefined) {
+      columns.push(["parked", changes.parked ? 1 : 0]);
     }
     if (changes.provider !== undefined) {
       columns.push(["provider", changes.provider]);

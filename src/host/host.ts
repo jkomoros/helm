@@ -30,6 +30,7 @@ import {
   BUS_RECEIVED,
   BUS_REFILLED,
   BUS_TOOL_INSTRUCTIONS,
+  BUS_VET,
   type BusConfig,
   BusError,
   busEvents,
@@ -237,6 +238,9 @@ import {
   PANEL_DATA_MAX,
   type PanelCloseCommand,
   type PanelSendCommand,
+  PARKED_KIND,
+  type ParkedEvent,
+  type ParkWhy,
   type ProfileAccount,
   type ProfileLimit,
   PROMOTED_KIND,
@@ -257,6 +261,7 @@ import {
   type SessionStatus,
   type SetGroupCommand,
   type SetMachineCommand,
+  type SetParkedCommand,
   type SetReadCommand,
   type StartCommand,
   type StopSubagentCommand,
@@ -430,6 +435,20 @@ function aboutActivity(event: EventRecord): boolean {
   return ACTIVITY_KIND_SET.has(event.kind) || event.kind === "tool_result" ||
     (event.toolName !== null && ACTIVITY_TOOL_SET.has(event.toolName));
 }
+
+/**
+ * The user's commands that act on a session: each unparks it. See
+ * docs/parking.md, "What unparks it".
+ */
+const REPLIES: ReadonlySet<Command["kind"]> = new Set([
+  "prompt",
+  "answer-held-act",
+  "answer-overage",
+  "vet-bus-message",
+  "decide",
+  "panel-send",
+  "message-subagent",
+]);
 
 class CommandError extends Error {
   constructor(readonly code: string, message: string) {
@@ -2013,6 +2032,7 @@ export class AgentHost implements HostApi {
         command.kind === "panel-close" ||
         // The sidebar's own bookkeeping, which a turn need not finish first.
         command.kind === "clear-subagents" || command.kind === "set-read" ||
+        command.kind === "set-parked" ||
         // A record of the user's about the log, which no turn need finish.
         command.kind === "mark-message" || command.kind === "decide" ||
         command.kind === "settle-assumption";
@@ -2359,6 +2379,10 @@ export class AgentHost implements HostApi {
     sessionId: string,
   ): Promise<Record<string, unknown>> {
     if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    // Acting on a parked session puts it back in play.
+    if (REPLIES.has(command.kind) && fromHuman(command.issuedBy)) {
+      this.#unparkFor(sessionId, "replied");
+    }
     switch (command.kind) {
       case "start":
         return this.#startSession(command, sessionId);
@@ -2490,6 +2514,8 @@ export class AgentHost implements HostApi {
         return Promise.resolve(this.#setGroup(command, sessionId));
       case "set-read":
         return Promise.resolve(this.#setRead(command, sessionId));
+      case "set-parked":
+        return Promise.resolve(this.#setParked(command, sessionId));
       case "clear-subagents":
         return Promise.resolve(this.#clearSubagents(command, sessionId));
       case "message-subagent":
@@ -2531,6 +2557,9 @@ export class AgentHost implements HostApi {
    */
   #archive(sessionId: string, archived: boolean, issuedBy: string): void {
     const session = this.#requireSession(sessionId);
+    // Archive is the stronger: it clears a park, and unarchiving does not
+    // bring it back.
+    if (archived) this.#park(sessionId, false, issuedBy, "archived");
     this.#updateSession(sessionId, {
       archived,
       ...(archived ? { archiveRequest: null } : {}),
@@ -2959,6 +2988,7 @@ export class AgentHost implements HostApi {
         act.toolUseId,
       ),
     );
+    this.#unparkFor(sessionId, "new");
     return new Promise<PanelAnswer>((resolve) => {
       this.#waiters.set(act.id, (decision) => {
         const native = decision.native ?? {};
@@ -4799,6 +4829,67 @@ export class AgentHost implements HostApi {
     }
   }
 
+  /** The user parks a session, or unparks it. */
+  #setParked(
+    command: SetParkedCommand,
+    sessionId: string,
+  ): Record<string, unknown> {
+    const session = this.#requireSession(sessionId);
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-the-user",
+        "Only the user parks or unparks a session.",
+      );
+    }
+    if (command.parked && session.archived) {
+      throw new CommandError("archived", "An archived session is not parked.");
+    }
+    this.#park(sessionId, command.parked, command.issuedBy, "user");
+    return {};
+  }
+
+  /**
+   * Parks or unparks a session, logging the change in its log. Nothing
+   * happens, and nothing is logged, when it is already so.
+   */
+  #park(
+    sessionId: string,
+    parked: boolean,
+    issuedBy: string,
+    why: ParkWhy,
+  ): void {
+    const session = this.#store.session(sessionId);
+    if (!session || session.parked === parked) return;
+    this.#updateSession(sessionId, { parked }, false);
+    this.#append(
+      sessionId,
+      helmEvent(
+        PARKED_KIND,
+        "system",
+        parked
+          ? "Parked"
+          : why === "new"
+          ? "Unparked: it needs you again"
+          : why === "replied"
+          ? "Unparked: you acted on it"
+          : why === "archived"
+          ? "Unparked: archived"
+          : "Unparked",
+        { parked, issuedBy, why } satisfies ParkedEvent,
+      ),
+    );
+  }
+
+  /**
+   * Unparks a session, if parked, for something that puts it back before
+   * the user: something new needing them, or their acting on it. See
+   * docs/parking.md, "What unparks it".
+   */
+  #unparkFor(sessionId: string | null, why: "new" | "replied"): void {
+    if (sessionId === null) return;
+    this.#park(sessionId, false, HELM_ISSUER, why);
+  }
+
   #setRead(
     command: SetReadCommand,
     sessionId: string,
@@ -5467,6 +5558,7 @@ export class AgentHost implements HostApi {
         { ...native },
       ),
     );
+    this.#unparkFor(sessionId, "new");
     this.#machines?.stopSession(sessionId);
     this.#setStatus(sessionId, "waiting");
     driver.cancel(sessionId).catch((error) =>
@@ -5672,6 +5764,7 @@ export class AgentHost implements HostApi {
         act.toolUseId,
       ),
     );
+    this.#unparkFor(sessionId, "new");
     return new Promise<PermissionDecision>((resolve) => {
       this.#waiters.set(act.id, resolve);
       this.#heldChanged(sessionId);
@@ -6128,6 +6221,10 @@ export class AgentHost implements HostApi {
       this.#notify({ type: "event", event });
       this.#foldOverview(event);
     }
+    // A message held for the user's yes is something new for them.
+    for (const event of records) {
+      if (event.kind === BUS_VET) this.#unparkFor(event.sessionId, "new");
+    }
     return records;
   }
 
@@ -6177,6 +6274,13 @@ export class AgentHost implements HostApi {
     this.#scheduleRelease(sessionId, status);
     if (session.status === status && session.statusDetail === detail) return;
     this.#updateSession(sessionId, { status, statusDetail: detail }, true);
+    // A turn that ends on a new question is something new for the user.
+    if (session.parked && session.status === "working") {
+      const now = this.#store.session(sessionId);
+      if (now && attentionOf(now, this.#store.attention(sessionId)).asks) {
+        this.#unparkFor(sessionId, "new");
+      }
+    }
     this.#bus?.statusChanged(
       { ...session, status, statusDetail: detail },
       session.status,

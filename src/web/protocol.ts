@@ -583,6 +583,16 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         state: raw.state,
       };
+    case "set-parked":
+      if (typeof raw.parked !== "boolean") {
+        throw new Error("parked must be true or false");
+      }
+      return {
+        ...base,
+        kind: "set-parked",
+        sessionId: sessionId(),
+        parked: raw.parked,
+      };
     case "clear-subagents": {
       if (!Array.isArray(raw.ids) || raw.ids.length > MAX_CLEARED) {
         throw new Error(`ids must be a list of at most ${MAX_CLEARED}`);

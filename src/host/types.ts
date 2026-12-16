@@ -190,6 +190,12 @@ export interface StoredSession {
   instructions: string | null;
   /** Started to make session templates: it has the tools that save them. */
   makesTemplates: boolean;
+  /**
+   * The user parked it: "not now". It stays in view, dimmed, out of Needs
+   * you and the tab's count, with its question and unread state kept. See
+   * docs/parking.md.
+   */
+  parked: boolean;
 }
 
 /**
@@ -235,6 +241,24 @@ export interface ArchivedEvent {
   issuedBy: string;
   /** Whether it answered the session's own request. */
   requested: boolean;
+}
+
+/** The kind of the event that records a session being parked or unparked. */
+export const PARKED_KIND = "helm.parked";
+
+/**
+ * Why a session was parked or unparked. `user`: by hand. `replied`: the
+ * user acted on it. `new`: something new needs the user. `archived`:
+ * archiving cleared it.
+ */
+export type ParkWhy = "user" | "replied" | "new" | "archived";
+
+/** The `native` of a `helm.parked` event. */
+export interface ParkedEvent {
+  parked: boolean;
+  /** The user's login, or helm's for an unpark by rule. */
+  issuedBy: string;
+  why: ParkWhy;
 }
 
 export type OverageState = "held" | "allowed" | null;
@@ -1270,6 +1294,16 @@ export interface SetReadCommand extends CommandBase {
   state: "read" | "unread" | "done";
 }
 
+/**
+ * The user parks a session ("not now") or unparks it. Only the user: agents
+ * cannot park or unpark one.
+ */
+export interface SetParkedCommand extends CommandBase {
+  kind: "set-parked";
+  sessionId: string;
+  parked: boolean;
+}
+
 /** The user turns down a session's request to be archived. */
 /**
  * The user marks a message in a session's log with a label (`pitch`, `plan`,
@@ -1600,6 +1634,7 @@ export type Command =
   | MoveCommand
   | SetGroupCommand
   | SetReadCommand
+  | SetParkedCommand
   | SetMachineCommand
   | ClearSubagentsCommand
   | MessageSubagentCommand

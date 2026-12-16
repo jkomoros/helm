@@ -1062,6 +1062,9 @@ export class Transcript {
       case "helm.archived":
         note(event.text ?? "Archived");
         return;
+      case "helm.parked":
+        note(event.text ?? "Parked");
+        return;
       case "helm.error":
         note(event.text ?? "Error", "error");
         return;

@@ -56,6 +56,7 @@ function session(changes: Partial<SessionRecord> = {}): SessionRecord {
     group: "/code/app",
     unread: false,
     asks: false,
+    parked: false,
     profile: "~/.claude",
     mode: "auto",
     model: "large",

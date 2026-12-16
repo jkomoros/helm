@@ -21,6 +21,7 @@ import { parseClientMessage } from "../src/web/protocol.ts";
 const claude: ProviderDescription = {
   id: "claude",
   label: "Claude",
+  agent: "Claude Code",
   version: null,
   profiles: ["~/.claude", "~/.claude-work"],
   defaultProfile: "~/.claude",
@@ -30,6 +31,7 @@ const claude: ProviderDescription = {
   ],
   defaultMode: "auto",
   sandbox: true,
+  resumesElsewhere: false,
   carriesTranscript: true,
 };
 
@@ -37,6 +39,7 @@ const codex: ProviderDescription = {
   ...claude,
   id: "codex",
   label: "Codex",
+  agent: "Codex",
   profiles: ["~/.codex"],
   modes: [{ id: "auto", label: "Auto", description: "" }],
 };

@@ -5,6 +5,8 @@
 import { join } from "node:path";
 import { scheduleBackups } from "./src/backup/schedule.ts";
 import { loadConfig } from "./src/config.ts";
+import { AcpDriver } from "./src/host/acp-driver.ts";
+import { ANTIGRAVITY } from "./src/host/antigravity.ts";
 import { ClaudeDriver } from "./src/host/claude-driver.ts";
 import { CodexDriver } from "./src/host/codex-driver.ts";
 import {
@@ -54,6 +56,15 @@ const host = new AgentHost({
         new CodexDriver({
           executable: config.codexExecutable,
           allowBypassPermissions: config.allowBypassPermissions,
+        }),
+      ]
+      : []),
+    // As is Antigravity.
+    ...(config.antigravityExecutable
+      ? [
+        new AcpDriver({
+          agent: ANTIGRAVITY,
+          executable: config.antigravityExecutable,
         }),
       ]
       : []),

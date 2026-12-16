@@ -5,6 +5,7 @@
 
 import { html, LitElement, nothing, svg, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
+import { PROVIDER_IDS } from "../host/types.ts";
 import type {
   HeldAct,
   HostDescription,
@@ -93,6 +94,9 @@ const WINDOW_LABEL: Record<string, string> = {
   seven_day: "Weekly",
   seven_day_opus: "Weekly Opus",
   seven_day_sonnet: "Weekly Sonnet",
+  // Antigravity's, for the models it offers that are not Google's.
+  "3p_five_hour": "5-hour other models",
+  "3p_seven_day": "Weekly other models",
 };
 
 const VIEW_STORE = "helm.view";
@@ -271,8 +275,8 @@ export class HelmApp extends LitElement {
       this.#showFeedback = this.#restoring.showFeedback;
     }
     const provider = this.#drafts.get("new:provider");
-    if (provider === "claude" || provider === "codex") {
-      this.#newProvider = provider;
+    if (PROVIDER_IDS.includes(provider as ProviderId)) {
+      this.#newProvider = provider as ProviderId;
     }
     const profile = this.#drafts.get(`new:profile:${provider ?? "claude"}`);
     if (typeof profile === "string") this.#newProfile = profile;
@@ -887,11 +891,11 @@ export class HelmApp extends LitElement {
     };
     let receipt = await this.#command(command, "start", "untrusted-directory");
     if (receipt.error?.code === "untrusted-directory") {
-      // The question Claude Code and Codex ask in a terminal before they
+      // The question the agents ask in a terminal before they
       // first work in a directory.
       const trusted = confirm(
         `${receipt.error.message}\n\n${
-          provider?.id === "codex" ? "Codex" : "Claude Code"
+          provider?.agent ?? "The agent"
         } will load that directory's own instructions, settings, hooks and ` +
           "MCP servers. They can run commands on this Mac without asking. " +
           "Start only in a directory you trust.",
@@ -1810,8 +1814,11 @@ export class HelmApp extends LitElement {
                 <code>${session.cwd}</code>. From its next message its agent
                 works in the directory below instead, and the session is
                 listed under that directory's repository. It keeps its
-                conversation${session.provider === "codex"
+                conversation${provider?.resumesElsewhere
                   ? `: ${label} resumes the same thread there.`
+                  : !provider?.carriesTranscript
+                  ? " in helm's record, which the agent there starts from; " +
+                    "it does not have the memory of the one here."
                   : `: helm copies ${label}'s transcript of it to the new ` +
                     "directory. If that cannot be done, the agent there " +
                     "starts from helm's record of the session."}
@@ -2076,8 +2083,7 @@ export class HelmApp extends LitElement {
     profile: string,
   ): TemplateResult {
     const models = this.#description?.models[profile] ?? [];
-    const chosen = models.find((model) => model.default) ??
-      models.find((model) => !model.secondary);
+    const chosen = models.find((model) => model.default);
     const option = (model: ModelDescription) =>
       html`
         <option
@@ -2092,10 +2098,8 @@ export class HelmApp extends LitElement {
       `${profile} ${models.map((model) => model.id).join(" ")}`,
       html`
         <select name="model" data-draft="new:model:${profile}">
-          ${models.length === 0
-            ? html`<option value="">${
-              provider.id === "codex" ? "Codex's" : "Claude Code's"
-            } default</option>`
+          ${!models.some((model) => model.default)
+            ? html`<option value="" selected>${provider.agent}'s default</option>`
             : nothing}
           ${models.filter((model) => !model.secondary).map(option)}
           ${secondary.length > 0
@@ -2235,12 +2239,7 @@ export class HelmApp extends LitElement {
                     Sandbox commands (Claude Code's own sandbox)
                   </label>
                 `
-                : html`
-                  <p class="hint">
-                    Codex runs commands in its own sandbox, set by the
-                    permission mode.
-                  </p>
-                `}
+                : html`<p class="hint">${provider.confinement}</p>`}
             `,
           )}
           <label>

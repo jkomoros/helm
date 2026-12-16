@@ -23,6 +23,7 @@ import {
   toolSummary,
   Transcript,
 } from "../client/model.ts";
+import { PROVIDERS } from "./providers.ts";
 import type { EventRecord, SessionPlace } from "./types.ts";
 
 export interface RecordLimits {
@@ -178,16 +179,11 @@ export function renderRecord(
   return { text: join([...head, gap, ...tail]), omitted };
 }
 
-const PROVIDER_NAMES: Record<string, string> = {
-  claude: "Claude Code",
-  codex: "Codex",
-};
-
 /** A place as an agent or a human is told of it. */
 export function placeName(
   place: Pick<SessionPlace, "provider" | "profile" | "account">,
 ): string {
-  const provider = PROVIDER_NAMES[place.provider] ?? place.provider;
+  const provider = PROVIDERS[place.provider]?.agent ?? place.provider;
   const account = place.account?.email;
   return account
     ? `${provider} on the account ${account} (${place.profile})`

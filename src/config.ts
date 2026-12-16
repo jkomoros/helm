@@ -65,6 +65,12 @@ export interface HelmConfig {
    */
   codexExecutable: string | null;
   /**
+   * The installed Antigravity CLI (`agy`), whose ACP server helm drives.
+   * Found on disk when omitted; null when there is none, and then
+   * Antigravity is not offered. It keeps one login, so it has no profiles.
+   */
+  antigravityExecutable: string | null;
+  /**
    * Minutes a session may sit idle before helm lets its provider process
    * exit. The next prompt resumes it. 0 keeps processes forever.
    */
@@ -134,21 +140,30 @@ function discoverClaudeExecutable(): string {
 }
 
 /**
- * The Codex CLI. helm may run under launchd with a bare PATH, so the usual
- * places are looked in by name, then PATH, then each Node version nvm keeps
- * (where `npm install -g @openai/codex` puts it), newest first.
+ * Where a CLI may be. helm may run under launchd with a bare PATH, so the
+ * usual places are looked in by name, then PATH.
+ */
+function usualPlaces(name: string): string[] {
+  return [
+    join(homedir(), ".local/bin"),
+    "/opt/homebrew/bin",
+    "/usr/local/bin",
+    ...(Deno.env.get("PATH") ?? "").split(":").filter(Boolean),
+  ].map((dir) => join(dir, name));
+}
+
+function discoverAntigravityExecutable(): string | null {
+  return usualPlaces("agy").find((path) => existsSync(path)) ?? null;
+}
+
+/**
+ * The Codex CLI: the usual places, then each Node version nvm keeps (where
+ * `npm install -g @openai/codex` puts it), newest first.
  */
 function discoverCodexExecutable(): string | null {
-  const home = homedir();
-  const candidates = [
-    join(home, ".local/bin/codex"),
-    "/opt/homebrew/bin/codex",
-    "/usr/local/bin/codex",
-    ...(Deno.env.get("PATH") ?? "").split(":").filter(Boolean)
-      .map((dir) => join(dir, "codex")),
-  ];
+  const candidates = usualPlaces("codex");
   try {
-    const nvm = join(home, ".nvm/versions/node");
+    const nvm = join(homedir(), ".nvm/versions/node");
     const versions = [...Deno.readDirSync(nvm)].map((entry) => entry.name)
       .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
     candidates.push(
@@ -263,6 +278,9 @@ export function resolveConfig(
     codexExecutable: typeof raw.codexExecutable === "string"
       ? expandHome(raw.codexExecutable)
       : discoverCodexExecutable(),
+    antigravityExecutable: typeof raw.antigravityExecutable === "string"
+      ? expandHome(raw.antigravityExecutable)
+      : discoverAntigravityExecutable(),
     idleReleaseMinutes: typeof raw.idleReleaseMinutes === "number"
       ? raw.idleReleaseMinutes
       : 30,

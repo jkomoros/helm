@@ -13,6 +13,7 @@ import type {
   ModelDescription,
   ProfileAccount,
   ProfileDescription,
+  ProviderId,
 } from "../src/host/types.ts";
 
 export type FakeCall =
@@ -38,7 +39,7 @@ export type FakeCall =
  */
 export class FakeDriver implements AgentDriver {
   readonly source: SourceDescriptor;
-  readonly provider: "claude" | "codex";
+  readonly provider: ProviderId;
   calls: FakeCall[] = [];
   live = new Set<string>();
   models: ModelDescription[] = [
@@ -71,6 +72,8 @@ export class FakeDriver implements AgentDriver {
    * profiles. It records what it was asked to carry.
    */
   carrySession?: AgentDriver["carrySession"];
+  /** Set by a test to make this provider report limits when asked. */
+  readUsage?: AgentDriver["readUsage"];
   /** When set, the next start or prompt fails with this message. */
   failNext: string | null = null;
   /**
@@ -86,7 +89,7 @@ export class FakeDriver implements AgentDriver {
   #callbacks: DriverCallbacks | null = null;
   #asks = new Map<string, AbortController[]>();
 
-  constructor(provider: "claude" | "codex" = "claude") {
+  constructor(provider: ProviderId = "claude") {
     this.provider = provider;
     if (provider === "codex") {
       this.messageSubagent = (id, address, text) => {
@@ -114,6 +117,8 @@ export class FakeDriver implements AgentDriver {
         setModel: true,
         modes: provider === "codex"
           ? ["read-only", "auto"]
+          : provider === "antigravity"
+          ? ["auto", "accept-edits", "default", "plan"]
           : ["auto", "acceptEdits", "default", "plan"],
         sandbox: provider === "claude",
         sessionTools: provider === "claude",
@@ -155,7 +160,7 @@ export class FakeDriver implements AgentDriver {
     this.calls.push({ method: "startSession", id, input });
     await this.gate?.();
     const result = this.#deliver(id);
-    if (this.provider === "codex" && result.status === "succeeded") {
+    if (this.provider !== "claude" && result.status === "succeeded") {
       result.providerSessionId = `thread-${id}`;
     }
     return result;
@@ -165,7 +170,7 @@ export class FakeDriver implements AgentDriver {
     this.calls.push({ method: "prompt", id, input, options });
     // Like Claude, a quiet word does not start a process of its own; Codex
     // has none.
-    if (input.quiet && (this.provider === "codex" || !this.live.has(id))) {
+    if (input.quiet && (this.provider !== "claude" || !this.live.has(id))) {
       return {
         status: "unsupported",
         error: { code: "no-quiet-input", message: "", retryable: false },
@@ -422,6 +427,55 @@ export const claudeEvents = {
       resetsAt,
     },
   }),
+};
+
+/** ACP's objects, in the shapes `agy acp` 1.5.31 sent on 2026-12-15. */
+export const acpEvents = {
+  update: (sessionUpdate: string, fields: Record<string, unknown> = {}) => ({
+    sessionId: "acp-1",
+    update: { sessionUpdate, ...fields },
+  }),
+  opened: (model = "gemini-fast", mode = "default") => ({
+    sessionId: "acp-1",
+    models: { currentModelId: model, availableModels: [] },
+    modes: { currentModeId: mode, availableModes: [] },
+  }),
+  initialized: (version = "1.5.31") => ({
+    protocolVersion: 1,
+    agentInfo: { name: "Antigravity ACP Server", version },
+  }),
+  chunk: (text: string, messageId = "step-1", thought = false) =>
+    acpEvents.update(
+      thought ? "agent_thought_chunk" : "agent_message_chunk",
+      { messageId, content: { type: "text", text } },
+    ),
+  command: (
+    id: string,
+    command: string,
+    status = "in_progress",
+    output?: { text: string; exit: number },
+  ) =>
+    acpEvents.update(output ? "tool_call_update" : "tool_call", {
+      toolCallId: id,
+      name: "run_command",
+      kind: "execute",
+      title: command,
+      status,
+      rawInput: { CommandLine: command, WaitMsBeforeAsync: 5000 },
+      ...(output
+        ? {
+          rawOutput: { output: output.text, exit_code: output.exit },
+          content: [{
+            type: "content",
+            content: { type: "text", text: output.text },
+          }],
+        }
+        : {}),
+    }),
+  usage: (used: number, size = 1048576) =>
+    acpEvents.update("usage_update", { used, size }),
+  ended: (stopReason = "end_turn") => ({ stopReason, usage: {} }),
+  failed: (message: string) => ({ error: { code: -32000, message } }),
 };
 
 /** Codex app-server notifications, as its driver hands them on. */

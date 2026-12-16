@@ -4,7 +4,15 @@
  * the record; this view is derived and may be recomputed.
  */
 
-import type { EventRecord } from "./types.ts";
+import {
+  acpAct,
+  acpKind,
+  acpOutcome,
+  acpSpeech,
+  acpTurnEnd,
+  acpUpdate,
+} from "./acp.ts";
+import type { EventRecord, ProviderId } from "./types.ts";
 
 export type NormalizedView = Pick<
   EventRecord,
@@ -266,12 +274,67 @@ export function normalizeCodexEvent(event: unknown): NormalizedView {
   }
 }
 
+/**
+ * Normalizes one ACP event (`acp.ts`), under the kinds the others' use. A
+ * tool call's progress, and what has no shared meaning, is `acp.<update>`.
+ */
+export function normalizeAcpEvent(event: unknown): NormalizedView {
+  const view: NormalizedView = {
+    kind: "unknown",
+    role: "system",
+    text: null,
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+  };
+  if (!isRecord(event)) return view;
+  const end = acpTurnEnd(event);
+  if (end) {
+    view.kind = "result";
+    view.text = preview(end.error ?? end.stopReason ?? "");
+    return view;
+  }
+  view.kind = acpKind(event);
+  const speech = acpSpeech(event);
+  if (speech) {
+    view.kind = speech.partial ? DELTA_KIND : "assistant";
+    view.role = "assistant";
+    if (!speech.partial && speech.type === "text") {
+      view.text = preview(speech.text);
+    }
+    return view;
+  }
+  const update = acpUpdate(event);
+  if (update?.sessionUpdate === "tool_call") {
+    const act = acpAct(update);
+    view.kind = "tool_use";
+    view.role = "assistant";
+    view.toolName = act?.name ?? null;
+    view.toolUseId = act?.id ?? null;
+    view.text = typeof update.title === "string" ? preview(update.title) : null;
+    return view;
+  }
+  const outcome = acpOutcome(event);
+  if (outcome) {
+    view.kind = "tool_result";
+    view.role = "tool";
+    view.toolName = acpAct(update!)?.name ?? null;
+    view.toolUseId = outcome.id;
+    view.text = preview(outcome.text);
+  }
+  return view;
+}
+
+const NORMALIZERS: Record<ProviderId, (event: unknown) => NormalizedView> = {
+  claude: normalizeClaudeEvent,
+  codex: normalizeCodexEvent,
+  antigravity: normalizeAcpEvent,
+};
+
 /** Normalizes one event of the given provider. */
 export function normalizeEvent(
-  provider: "claude" | "codex",
+  provider: ProviderId,
   event: unknown,
 ): NormalizedView {
-  return provider === "codex"
-    ? normalizeCodexEvent(event)
-    : normalizeClaudeEvent(event);
+  return NORMALIZERS[provider](event);
 }

@@ -4,6 +4,13 @@
  */
 
 import {
+  acpAct,
+  acpOutcome,
+  acpSpeech,
+  acpTurnEnd,
+  acpUpdate,
+} from "../host/acp.ts";
+import {
   type EventRecord,
   PROMOTED_KIND,
   SUBAGENT_PROMOTED_KIND,
@@ -96,10 +103,7 @@ function resultText(content: unknown): string {
   ).join("\n");
 }
 
-/**
- * A Codex app-server notification, `{ method, params }`. Claude's events
- * have a `type` and never a `method`, so the shape says whose an event is.
- */
+/** A Codex app-server notification, `{ method, params }`. */
 function codexParams(native: unknown): Record<string, unknown> | null {
   if (!isRecord(native) || typeof native.method !== "string") return null;
   return isRecord(native.params) ? native.params : {};
@@ -277,6 +281,15 @@ export class Transcript {
         // The complete message replaces what was streaming.
         this.#drafts.delete(scope);
       }
+      // An ACP call can be reported first when it is already finished.
+      const outcome = acpOutcome(event.native);
+      if (outcome) {
+        this.#results.set(outcome.id, {
+          seq: event.seq,
+          text: outcome.text,
+          isError: outcome.failed,
+        });
+      }
       const finished = event.kind === "tool_result"
         ? codexItem(event.native)
         : null;
@@ -320,6 +333,11 @@ export class Transcript {
         String((native as { method: string }).method),
         codex,
       );
+      return;
+    }
+    const speech = acpSpeech(native);
+    if (speech) {
+      this.#draftText(scope, speech.type, speech.messageId ?? "", speech.text);
       return;
     }
     if (!isRecord(native) || !isRecord(native.event)) return;
@@ -384,14 +402,23 @@ export class Transcript {
       ? "thinking"
       : null;
     if (!type || typeof params.delta !== "string") return;
-    const item = String(params.itemId ?? "");
+    this.#draftText(scope, type, String(params.itemId ?? ""), params.delta);
+  }
+
+  /** Adds to what is streaming, in a message the provider names. */
+  #draftText(
+    scope: string,
+    type: "text" | "thinking",
+    item: string,
+    text: string,
+  ): void {
     const draft = this.#drafts.get(scope) ?? [];
     let block = draft[draft.length - 1];
     if (!block || block.item !== item || block.type !== type) {
       block = { type, text: "", name: "", item };
       draft.push(block);
     }
-    block.text += params.delta;
+    block.text += text;
     this.#drafts.set(scope, draft);
   }
 
@@ -513,6 +540,12 @@ export class Transcript {
         return;
       }
       case "assistant": {
+        const speech = acpSpeech(native);
+        if (speech) {
+          const text = speech.text.trim();
+          if (text) push({ type: speech.type, key: `${seq}`, seq, text });
+          return;
+        }
         const item = codexItem(native);
         if (item) {
           const key = `${seq}`;
@@ -561,19 +594,27 @@ export class Transcript {
         return;
       }
       case "tool_use": {
-        // Only Codex's acts have a kind of their own; Claude's are in its
-        // assistant messages.
+        // Claude's acts have no kind of their own: they are in its assistant
+        // messages.
         const item = codexItem(native);
-        if (!item || typeof item.id !== "string") return;
-        const result = this.#results.get(item.id) ?? null;
-        const childCount = this.childCount(item.id);
+        const call = acpUpdate(native);
+        const act = call
+          ? acpAct(call)
+          : item && typeof item.id === "string"
+          ? {
+            id: item.id,
+            name: event.toolName ?? String(item.type ?? "tool"),
+            input: codexInput(item),
+          }
+          : null;
+        if (!act) return;
+        const result = this.#results.get(act.id) ?? null;
+        const childCount = this.childCount(act.id);
         push({
           type: "tool",
           key: `${seq}`,
           seq,
-          id: item.id,
-          name: event.toolName ?? String(item.type ?? "tool"),
-          input: codexInput(item),
+          ...act,
           result,
           childCount,
         }, `${result?.seq ?? 0}:${childCount}`);
@@ -611,6 +652,17 @@ export class Transcript {
             );
           } else if (scope === MAIN_SCOPE) {
             note(took ? `Done in ${took}` : "Done");
+          }
+          return;
+        }
+        const end = acpTurnEnd(native);
+        if (end) {
+          if (end.stopReason === "cancelled") note("Turn stopped");
+          else if (end.stopReason === "end_turn") {
+            if (scope === MAIN_SCOPE) note("Done");
+          } else {
+            const why = end.error ?? end.stopReason?.replaceAll("_", " ");
+            note(`Turn ended: ${why}`, "error");
           }
           return;
         }

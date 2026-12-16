@@ -342,7 +342,7 @@ Deno.test("the fold reads the shapes Claude Code really writes", () => {
     parentToolUseId: null,
     ...event,
   }));
-  const activity = foldActivity("claude", events);
+  const activity = foldActivity(events);
   assertEquals(activity.running(), []);
   assertEquals(activity.subagents(), [{
     id: "toolu_1",

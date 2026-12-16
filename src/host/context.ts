@@ -1,11 +1,12 @@
 /**
  * How full a session's context window is, folded from its event log.
  *
- * Neither provider is asked: both report it in events helm already stores.
+ * No provider is asked: each reports it in events helm already stores.
  * Claude puts the usage of each model call on its assistant message, and the
  * window of each model it used on the turn's `result` (`modelUsage`). Codex
  * sends `thread/tokenUsage/updated` with the last call's usage and the window
- * together. Only the session's own thread counts: a sub-agent has a context
+ * together, and ACP sends `usage_update` with what is in the context and its
+ * size. Only the session's own thread counts: a sub-agent has a context
  * of its own.
  *
  * A compaction shrinks the context. Claude's boundary event may say to what;
@@ -14,6 +15,7 @@
  * unknown until it has made a call.
  */
 
+import { acpUpdate } from "./acp.ts";
 import {
   type ContextUsage,
   type EventRecord,
@@ -27,6 +29,9 @@ export const CLAUDE_COMPACT_KIND = "system.compact_boundary";
 export const CODEX_USAGE_KIND = "thread/tokenUsage/updated";
 /** The kind a Codex compaction item arrives under. */
 export const CODEX_ITEM_KIND = "item/completed";
+
+/** ACP's. Nothing is known of a session it says has used none. */
+export const ACP_USAGE_KIND = "acp.usage_update";
 
 export type ContextEvent = Pick<
   EventRecord,
@@ -77,6 +82,7 @@ export function aboutContext(event: ContextEvent): boolean {
     case CLAUDE_WINDOW_KIND:
     case CLAUDE_COMPACT_KIND:
     case CODEX_USAGE_KIND:
+    case ACP_USAGE_KIND:
       return true;
     case CODEX_ITEM_KIND:
       return isCodexCompaction(event.native);
@@ -88,7 +94,7 @@ export function aboutContext(event: ContextEvent): boolean {
 export class ContextFold {
   #tokens: number | null = null;
   #model: string | null = null;
-  /** Codex's window, which comes with its usage. */
+  /** The window that came with the usage: Codex's and ACP's. */
   #window: number | null = null;
   /** Claude's window for each model, from the newest turn that used it. */
   #windows = new Map<string, number>();
@@ -130,6 +136,11 @@ export class ContextFold {
           ? usage.modelContextWindow
           : null;
         this.#set(event.ts, count(last.totalTokens), null, window, false);
+      }
+    } else if (event.kind === ACP_USAGE_KIND) {
+      const { used, size } = acpUpdate(event.native) ?? {};
+      if (count(used) > 0) {
+        this.#set(event.ts, count(used), null, count(size) || null, false);
       }
     } else if (event.kind === CODEX_ITEM_KIND) {
       this.#set(event.ts, null, null, this.#window, true);

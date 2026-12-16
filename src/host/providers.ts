@@ -1,0 +1,141 @@
+/**
+ * What helm knows of each provider that is not behaviour: what to call it,
+ * where it keeps its logins, and what its permission modes mean. Behaviour is
+ * in its driver, and what its events mean in `dialect.ts` and `normalize.ts`.
+ */
+
+import type { ModeDescription, ProviderId } from "./types.ts";
+
+interface ProviderMode extends Omit<ModeDescription, "id"> {
+  /**
+   * How much the mode lets a session do unasked, comparable between
+   * providers. 0: reads only. 1: asks before edits and commands. 2: edits
+   * unasked. 3: what is judged or confined to be routine unasked. 4: asks for
+   * nothing. The scale is the agent bus's (`docs/agent-bus.md`, "Authority").
+   */
+  width: 0 | 1 | 2 | 3 | 4;
+}
+
+export interface ProviderFacts {
+  /** How the page names it. */
+  label: string;
+  /** Its agent, as an agent or a human is told of it. */
+  agent: string;
+  /** The directory it keeps its login in, which it finds without being told. */
+  configDir: string;
+  modes: Record<string, ProviderMode>;
+  /** The mode of a new session, where helm's config does not say. */
+  defaultMode: string;
+  /**
+   * The mode a session moved here starts in, by what it came from: one that
+   * asked before edits (widths 0 and 1), one that let edits go ahead (2), or
+   * a wider one.
+   */
+  arrival: { asking: string; edits: string; wide: string };
+  /** What confines its commands, where helm's sandbox switch does not. */
+  confinement?: string;
+}
+
+export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
+  claude: {
+    label: "Claude",
+    agent: "Claude Code",
+    configDir: "~/.claude",
+    defaultMode: "auto",
+    arrival: { asking: "default", edits: "acceptEdits", wide: "auto" },
+    modes: {
+      auto: {
+        label: "Auto",
+        description:
+          "A classifier approves routine acts and asks about the rest.",
+        width: 3,
+      },
+      acceptEdits: {
+        label: "Accept edits",
+        description: "File edits go ahead; other acts ask first.",
+        width: 2,
+      },
+      default: {
+        label: "Ask",
+        description:
+          "Asks before edits and commands your settings don't allow.",
+        width: 1,
+      },
+      plan: {
+        label: "Plan",
+        description:
+          "Reads and plans; changes nothing until you approve a plan.",
+        width: 0,
+      },
+      bypassPermissions: {
+        label: "Bypass",
+        description: "Asks for nothing. Enabled by this machine's helm config.",
+        width: 4,
+      },
+    },
+  },
+  // Codex's own presets, under the names its CLI gives them.
+  codex: {
+    label: "Codex",
+    agent: "Codex",
+    configDir: "~/.codex",
+    defaultMode: "auto",
+    arrival: { asking: "read-only", edits: "auto", wide: "auto" },
+    confinement:
+      "Codex runs commands in its own sandbox, set by the permission mode.",
+    modes: {
+      "read-only": {
+        label: "Read only",
+        description:
+          "Reads files; asks before any edit, and before a command leaves the read-only sandbox.",
+        width: 0,
+      },
+      auto: {
+        label: "Auto",
+        description:
+          "Edits and runs commands inside the workspace sandbox; asks before going outside it.",
+        width: 3,
+      },
+      "full-access": {
+        label: "Full access",
+        description:
+          "No sandbox, and asks for nothing. Enabled by this machine's helm config.",
+        width: 4,
+      },
+    },
+  },
+  // The modes `agy acp` offers every session.
+  antigravity: {
+    label: "Antigravity",
+    agent: "Antigravity",
+    configDir: "~/.gemini",
+    defaultMode: "auto",
+    arrival: { asking: "default", edits: "accept-edits", wide: "auto" },
+    confinement: "Antigravity runs commands unconfined, unless its own " +
+      "settings turn its sandbox on.",
+    modes: {
+      auto: {
+        label: "Auto",
+        description:
+          "Edits and safe commands go ahead; asks before irreversible acts.",
+        width: 3,
+      },
+      "accept-edits": {
+        label: "Accept edits",
+        description: "File edits in the workspace go ahead; other acts ask.",
+        width: 2,
+      },
+      default: {
+        label: "Ask",
+        description:
+          "Asks before edits and commands your settings don't allow.",
+        width: 1,
+      },
+      plan: {
+        label: "Plan",
+        description: "Plans before it executes a task.",
+        width: 0,
+      },
+    },
+  },
+};

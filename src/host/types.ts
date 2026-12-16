@@ -15,9 +15,13 @@ import type {
   LinkType,
 } from "./claims/types.ts";
 
-export type ProviderId = "claude" | "codex";
+export type ProviderId = "claude" | "codex" | "antigravity";
 
-export const PROVIDER_IDS: readonly ProviderId[] = ["claude", "codex"];
+export const PROVIDER_IDS: readonly ProviderId[] = [
+  "claude",
+  "codex",
+  "antigravity",
+];
 
 /**
  * `working`: the provider is running a turn. `waiting`: a held act needs the
@@ -821,17 +825,20 @@ export interface ProviderDescription {
   id: ProviderId;
   /** How the page names it: `Claude`, `Codex`. */
   label: string;
+  /** Its agent, where the page says what that does: `Claude Code`. */
+  agent: string;
   version: string | null;
   /** Its configuration directories, each its own login. */
   profiles: string[];
   defaultProfile: string;
   modes: ModeDescription[];
   defaultMode: string;
-  /**
-   * Whether helm's per-session sandbox switch applies. Codex's sandbox comes
-   * with its permission mode instead.
-   */
+  /** Whether helm's per-session sandbox switch applies. */
   sandbox: boolean;
+  /** What confines its commands, where that switch does not apply. */
+  confinement?: string;
+  /** Whether a session moved to another directory goes on as it is there. */
+  resumesElsewhere: boolean;
   /**
    * Whether a session moved between this provider's profiles keeps the
    * provider's own transcript, and so its memory.

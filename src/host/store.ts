@@ -11,6 +11,7 @@ import {
   type StatementSync,
 } from "node:sqlite";
 import {
+  ACP_USAGE_KIND,
   CLAUDE_COMPACT_KIND,
   CLAUDE_USAGE_KIND,
   CLAUDE_WINDOW_KIND,
@@ -697,6 +698,9 @@ export class Store {
         )
       }
          OR ${newest(CODEX_USAGE_KIND, "1")}
+         OR ${
+        newest(ACP_USAGE_KIND, "json_extract(native, '$.update.used') > 0")
+      }
        ) ORDER BY seq`,
       sessionId,
     ).map(eventFromRow);

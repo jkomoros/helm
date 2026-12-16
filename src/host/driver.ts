@@ -47,7 +47,7 @@ export interface DriverCapabilities {
 
 export interface SourceDescriptor {
   id: string;
-  driver: "claude-agent-sdk" | "codex-app-server" | "fake";
+  driver: "claude-agent-sdk" | "codex-app-server" | "acp" | "fake";
   version?: string;
   capabilities: DriverCapabilities;
 }
@@ -195,6 +195,23 @@ export interface PermissionDecision {
   native?: Record<string, unknown>;
 }
 
+/** One subscription limit of an account, in the lib connector's shape. */
+export interface UsageLimit {
+  /** `five-hour`, `seven-day`, or the provider's own name for the window. */
+  window: string;
+  /** Share of the limit used. Null when the provider did not say. */
+  usedPercent: number | null;
+  /** An ISO 8601 instant. Null when the provider did not say. */
+  resetsAt: string | null;
+  status?: "allowed" | "warning" | "rejected";
+}
+
+export interface UsageReport {
+  limits: UsageLimit[];
+  /** The provider's payload, verbatim. */
+  native: unknown;
+}
+
 /** What a driver reports to its host. */
 export interface DriverCallbacks {
   /** One provider event, verbatim, in the order the provider emitted it. */
@@ -281,6 +298,11 @@ export interface AgentDriver {
    * to, as the provider reports them. Spends no quota.
    */
   describeProfile(configDir: string | undefined): Promise<ProfileDescription>;
+  /**
+   * The subscription limits of a profile's account, from a provider whose
+   * events do not report them. Null when it said nothing. Spends no quota.
+   */
+  readUsage?(configDir: string | undefined): Promise<UsageReport | null>;
   /**
    * A short name for a session, from the prompt it was started with, by a
    * small model on the profile's login. Spends a little quota. Null when the

@@ -39,6 +39,8 @@ import {
   relocated as movedDirectory,
   renderRecord,
 } from "./handoff.ts";
+import { acpUpdate } from "./acp.ts";
+import { PROVIDERS } from "./providers.ts";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -78,7 +80,6 @@ import {
   type HostNotification,
   type InputOrigin,
   type MessageSubagentCommand,
-  type ModeDescription,
   type ModelDescription,
   type MoveCommand,
   MOVED_KIND,
@@ -155,59 +156,6 @@ export interface HostOptions {
   /** Looks up pull requests for the details rail. Left out, with `gh`. */
   pulls?: PullFinder;
 }
-
-const PROVIDER_LABELS: Record<ProviderId, string> = {
-  claude: "Claude",
-  codex: "Codex",
-};
-
-/** The provider's own default directory, which it finds without being told. */
-const DEFAULT_CONFIG_DIRS: Record<ProviderId, string> = {
-  claude: "~/.claude",
-  codex: "~/.codex",
-};
-
-/** Codex's own presets, under the names its CLI gives them. */
-const CODEX_MODE_DESCRIPTIONS: Record<string, Omit<ModeDescription, "id">> = {
-  "read-only": {
-    label: "Read only",
-    description:
-      "Reads files; asks before any edit, and before a command leaves the read-only sandbox.",
-  },
-  auto: {
-    label: "Auto",
-    description:
-      "Edits and runs commands inside the workspace sandbox; asks before going outside it.",
-  },
-  "full-access": {
-    label: "Full access",
-    description:
-      "No sandbox, and asks for nothing. Enabled by this machine's helm config.",
-  },
-};
-
-const MODE_DESCRIPTIONS: Record<string, Omit<ModeDescription, "id">> = {
-  auto: {
-    label: "Auto",
-    description: "A classifier approves routine acts and asks about the rest.",
-  },
-  acceptEdits: {
-    label: "Accept edits",
-    description: "File edits go ahead; other acts ask first.",
-  },
-  default: {
-    label: "Ask",
-    description: "Asks before edits and commands your settings don't allow.",
-  },
-  plan: {
-    label: "Plan",
-    description: "Reads and plans; changes nothing until you approve a plan.",
-  },
-  bypassPermissions: {
-    label: "Bypass",
-    description: "Asks for nothing. Enabled by this machine's helm config.",
-  },
-};
 
 const TEXT_PREVIEW = 400;
 const TITLE_LENGTH = 60;
@@ -632,6 +580,7 @@ export class AgentHost implements HostApi {
     for (const provider of this.#drivers.keys()) {
       for (const profile of this.#profiles(provider)) {
         this.#refreshModels(provider, profile);
+        this.#refreshUsage(provider, profile);
       }
     }
   }
@@ -719,41 +668,59 @@ export class AgentHost implements HostApi {
   #describe(provider: ProviderId): ProviderDescription {
     const driver = this.#driverFor(provider);
     const modes = driver.source.capabilities.modes;
-    const descriptions = provider === "codex"
-      ? CODEX_MODE_DESCRIPTIONS
-      : MODE_DESCRIPTIONS;
+    const facts = PROVIDERS[provider];
     return {
       id: provider,
-      label: PROVIDER_LABELS[provider],
+      label: facts.label,
+      agent: facts.agent,
       version: this.#providerVersions.get(provider) ?? null,
       profiles: this.#profiles(provider),
       defaultProfile: this.#defaultProfile(provider),
-      modes: modes.map((id) => ({
-        id,
-        ...(descriptions[id] ?? { label: id, description: "" }),
-      })),
+      modes: modes.map((id) => {
+        const { label, description } = facts.modes[id] ??
+          { label: id, description: "" };
+        return { id, label, description };
+      }),
       defaultMode: this.#defaultMode(provider),
       sandbox: driver.source.capabilities.sandbox,
+      ...(facts.confinement ? { confinement: facts.confinement } : {}),
+      resumesElsewhere: driver.source.capabilities.resumesElsewhere,
       carriesTranscript: driver.carrySession !== undefined,
       usesMachines: driver.source.capabilities.sessionTools === true,
     };
   }
 
   #profiles(provider: ProviderId): string[] {
-    return provider === "codex"
-      ? this.#config.codexProfiles ?? [DEFAULT_CONFIG_DIRS.codex]
-      : this.#config.profiles;
+    return this.#logins(provider).profiles ?? [PROVIDERS[provider].configDir];
   }
 
   #defaultProfile(provider: ProviderId): string {
-    return provider === "codex"
-      ? this.#config.defaultCodexProfile ?? this.#profiles("codex")[0]
-      : this.#config.defaultProfile;
+    return this.#logins(provider).defaultProfile ?? this.#profiles(provider)[0];
+  }
+
+  /** What the config says of a provider's profiles. */
+  #logins(
+    provider: ProviderId,
+  ): { profiles?: string[]; defaultProfile?: string } {
+    switch (provider) {
+      case "claude":
+        return this.#config;
+      case "codex":
+        return {
+          profiles: this.#config.codexProfiles,
+          defaultProfile: this.#config.defaultCodexProfile,
+        };
+      case "antigravity":
+        // `agy` keeps one login.
+        return {};
+    }
   }
 
   #defaultMode(provider: ProviderId): string {
     const modes = this.#driverFor(provider).source.capabilities.modes;
-    const wanted = provider === "codex" ? "auto" : this.#config.defaultMode;
+    const wanted = provider === "claude"
+      ? this.#config.defaultMode
+      : PROVIDERS[provider].defaultMode;
     return modes.includes(wanted) ? wanted : modes[0];
   }
 
@@ -765,7 +732,6 @@ export class AgentHost implements HostApi {
     let activity = this.#activity.get(session.id);
     if (!activity) {
       activity = foldActivity(
-        session.provider,
         this.#store.eventsAbout(session.id, ACTIVITY_KINDS, ACTIVITY_TOOLS),
       );
       this.#activity.set(session.id, activity);
@@ -1127,7 +1093,7 @@ export class AgentHost implements HostApi {
       throw new CommandError(
         "provider-not-offered",
         `${
-          PROVIDER_LABELS[provider] ?? provider
+          PROVIDERS[provider]?.label ?? provider
         } is not offered on this machine.`,
       );
     }
@@ -1174,7 +1140,7 @@ export class AgentHost implements HostApi {
    * finds without being told; naming it changes how it stores state.
    */
   #configDir(provider: ProviderId, profile: string): string | undefined {
-    return profile === DEFAULT_CONFIG_DIRS[provider]
+    return profile === PROVIDERS[provider].configDir
       ? undefined
       : expandHome(profile);
   }
@@ -1256,7 +1222,7 @@ export class AgentHost implements HostApi {
         throw new CommandError(
           "machines-not-offered",
           `${
-            PROVIDER_LABELS[session.provider]
+            PROVIDERS[session.provider].label
           } sessions cannot use other machines yet.`,
         );
       }
@@ -1576,7 +1542,7 @@ export class AgentHost implements HostApi {
       ? (await this.#requireModel(provider, profile, command.model)).id
       : null;
     const repo = this.#resolveRepo(real);
-    // Claude Code and Codex both ask before they first work in a directory,
+    // The agents ask in a terminal before they first work in a directory,
     // because the directory's own instructions, settings and hooks load
     // without asking. Their programmatic interfaces do not, so helm asks in
     // their place, once per provider.
@@ -1923,13 +1889,16 @@ export class AgentHost implements HostApi {
    */
   #modeAcross(from: StoredSession, to: ProviderId): string {
     const offered = this.#driverFor(to).source.capabilities.modes;
-    const wanted = to === "codex"
-      ? (from.mode === "plan" || from.mode === "default" ? "read-only" : "auto")
-      : from.mode === "read-only"
-      ? "default"
-      : this.#config.defaultMode === "bypassPermissions"
-      ? "auto"
-      : this.#config.defaultMode;
+    const { arrival, modes } = PROVIDERS[to];
+    const usual = this.#defaultMode(to);
+    const width = PROVIDERS[from.provider].modes[from.mode]?.width ?? 0;
+    const wanted = width <= 1
+      ? arrival.asking
+      : width === 2
+      ? arrival.edits
+      : modes[usual]?.width === 4
+      ? arrival.wide
+      : usual;
     return offered.includes(wanted) ? wanted : offered[0];
   }
 
@@ -2015,7 +1984,7 @@ export class AgentHost implements HostApi {
       throw new CommandError(
         "untrusted-directory",
         `No ${
-          PROVIDER_LABELS[provider]
+          PROVIDERS[provider].label
         } session has run in ${repo.repoRoot} before.`,
       );
     }
@@ -2656,10 +2625,16 @@ export class AgentHost implements HostApi {
       });
     }
     if (!isRecord(event)) return;
-    if (session.provider === "codex") {
-      this.#onCodexEvent(session, view, event);
-    } else {
-      this.#onClaudeEvent(session, view, event);
+    switch (session.provider) {
+      case "claude":
+        this.#onClaudeEvent(session, view, event);
+        break;
+      case "codex":
+        this.#onCodexEvent(session, view, event);
+        break;
+      case "antigravity":
+        this.#onAcpEvent(session, view, event);
+        break;
     }
     this.#trackStatus(session, view, event);
   }
@@ -2768,6 +2743,38 @@ export class AgentHost implements HostApi {
     }
   }
 
+  #onAcpEvent(
+    session: StoredSession,
+    view: NormalizedView,
+    event: Record<string, unknown>,
+  ): void {
+    if (view.kind === "acp.initialized" && isRecord(event.agentInfo)) {
+      const { version } = event.agentInfo;
+      if (typeof version === "string") {
+        this.#providerVersions.set(session.provider, version);
+      }
+    }
+    // The model a session that named none was opened on.
+    if (
+      view.kind === "acp.opened" && session.model === null &&
+      isRecord(event.models) && typeof event.models.currentModelId === "string"
+    ) {
+      this.#updateSession(session.id, {
+        model: event.models.currentModelId,
+      }, false);
+    }
+    // The agent can change its own mode: a plan approved, say.
+    const mode = acpUpdate(event)?.currentModeId;
+    if (
+      view.kind === "acp.current_mode_update" && typeof mode === "string" &&
+      mode !== session.mode &&
+      this.#driverFor(session.provider).source.capabilities.modes.includes(mode)
+    ) this.#updateSession(session.id, { mode }, false);
+    if (view.kind === "result") {
+      this.#refreshUsage(session.provider, session.profile);
+    }
+  }
+
   #trackStatus(
     session: StoredSession,
     view: NormalizedView,
@@ -2798,6 +2805,32 @@ export class AgentHost implements HostApi {
         kind === "tool_use" || kind === "turn/started")
     ) {
       this.#setStatus(session.id, "working");
+    }
+  }
+
+  /** Asks for the limits a provider's events do not report. */
+  async #refreshUsage(provider: ProviderId, profile: string): Promise<void> {
+    try {
+      const report = await this.#driverFor(provider)
+        .readUsage?.(this.#configDir(provider, profile));
+      if (!report || this.#stopped) return;
+      for (const limit of report.limits) {
+        this.#store.writeLimit({
+          profile,
+          window: limit.window.replaceAll("-", "_"),
+          status: limit.status ?? "unknown",
+          utilization: limit.usedPercent === null
+            ? null
+            : limit.usedPercent / 100,
+          resetsAt: limit.resetsAt === null
+            ? null
+            : Math.floor(Date.parse(limit.resetsAt) / 1000),
+        });
+      }
+      this.#notify({ type: "limits", limits: this.#store.limits() });
+    } catch (error) {
+      if (this.#stopped) return;
+      console.error(`helm: reading the limits of ${profile} failed`, error);
     }
   }
 

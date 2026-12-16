@@ -14,11 +14,11 @@
  * the fold counts everything running at that point as stopped.
  */
 
+import { dialectOf } from "./dialect.ts";
 import type { SubagentAddress } from "./driver.ts";
 import {
   type EventRecord,
   MOVED_KIND,
-  type ProviderId,
   SUBAGENT_PROMOTED_KIND,
   type SubagentState,
   type SubagentSummary,
@@ -158,7 +158,6 @@ function contentBlocks(native: unknown): Record<string, unknown>[] {
 
 /** One session's running work and sub-agents. */
 export class SessionActivity {
-  #provider: ProviderId;
   #tasks = new Map<string, Task>();
   /** Claude tasks by the tool call that started them. */
   #taskByCall = new Map<string, Task>();
@@ -168,10 +167,6 @@ export class SessionActivity {
   /** Codex sub-agent threads, by thread id, to the call that spawned each. */
   #threads = new Map<string, string>();
   #version = 0;
-
-  constructor(provider: ProviderId) {
-    this.#provider = provider;
-  }
 
   /** Folds one event in. True when what the session reports has changed. */
   apply(event: ActivityEvent): boolean {
@@ -186,25 +181,19 @@ export class SessionActivity {
         agent.promotedTo = native.sessionId;
         this.#version++;
       }
-    } else if (this.#providerOf(event) === "codex") {
-      this.#applyCodex(event);
     } else {
-      this.#applyClaude(event);
+      switch (dialectOf(event.native)) {
+        case "claude":
+          this.#applyClaude(event);
+          break;
+        case "codex":
+          this.#applyCodex(event);
+          break;
+          // ACP reports a sub-agent as one finished call, and nothing of its
+          // work: there is nothing to follow.
+      }
     }
     return this.#version !== before;
-  }
-
-  /**
-   * Whose event it is. A session that was moved has events of more than one
-   * provider in its log, so the event's own shape says: Codex's notifications
-   * have a `method`, Claude's messages a `type`.
-   */
-  #providerOf(event: ActivityEvent): ProviderId {
-    if (isRecord(event.native)) {
-      if (typeof event.native.method === "string") return "codex";
-      if (typeof event.native.type === "string") return "claude";
-    }
-    return this.#provider;
   }
 
   #set(item: { state: SubagentState }, state: SubagentState): void {
@@ -562,10 +551,9 @@ export class SessionActivity {
 
 /** Folds a whole log, oldest first. */
 export function foldActivity(
-  provider: ProviderId,
   events: Iterable<ActivityEvent>,
 ): SessionActivity {
-  const activity = new SessionActivity(provider);
+  const activity = new SessionActivity();
   for (const event of events) activity.apply(event);
   return activity;
 }

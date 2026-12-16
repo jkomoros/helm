@@ -6,12 +6,12 @@ The user runs several Claude Code sessions at once in the Claude desktop app. Th
 app can only run Claude, can only be used at the Mac it runs on, and cannot be
 changed from inside. helm is his own harness for the same work: one web page
 that lists every running agent session, reachable from any device on the
-tailnet, which interleaves Claude with Codex (and later Gemini) and grows its
-own features.
+tailnet, which interleaves Claude with Codex and Antigravity (Gemini) and grows
+its own features.
 
 v0 is the "move-in" milestone: small and solid enough to run real Claude and
-Codex sessions in. It does not yet do Gemini, an agent-to-agent bus, or rollback
-of a self-update that goes wrong.
+Codex sessions in. It does not yet do an agent-to-agent bus, or rollback of a
+self-update that goes wrong.
 
 The design is worth revisiting when any of these stops being true:
 
@@ -21,10 +21,11 @@ The design is worth revisiting when any of these stops being true:
   ([docs/machines.md](docs/machines.md)), but running them there is designed and
   not built.
 - **The vendor's binary does the work.** helm drives the installed, unmodified
-  Claude Code through the Claude Agent SDK, and the installed Codex CLI through
-  `codex app-server`, each on the subscription login already on the machine. If
-  a vendor's terms or interface change, the driver changes; helm must never read
-  credential files, call the vendor API itself, or use an API key.
+  Claude Code through the Claude Agent SDK, the installed Codex CLI through
+  `codex app-server`, and the installed Antigravity CLI through `agy acp`, each
+  on the subscription login already on the machine. If a vendor's terms or
+  interface change, the driver changes; helm must never read credential files,
+  call the vendor API itself, or use an API key.
 - **The provider's permission system is the enforcement.** helm records and
   relays permission decisions; it does not decide what is dangerous. See
   [Permissions debt](#permissions-debt).
@@ -36,7 +37,8 @@ The design is worth revisiting when any of these stops being true:
 Needs [Deno](https://deno.com) 2.9 or later and a logged-in Claude Code
 (`claude` on this machine). Codex is offered too wherever a logged-in Codex CLI
 (`codex`) is installed; helm looks for it in the usual places, on PATH and under
-nvm, or takes `codexExecutable` from the config.
+nvm, or takes `codexExecutable` from the config. Antigravity is offered wherever
+its CLI (`agy`, signed in with `agy login`) is, or at `antigravityExecutable`.
 
 ```sh
 deno task dev     # serve on http://127.0.0.1:4780; restart on a server change,
@@ -176,6 +178,30 @@ Two halves with a narrow boundary between them, in one process for now.
   and `normalize.ts` gives each its small normalized view under the same kinds
   Claude's use (`delta`, `assistant`, `tool_use`, `tool_result`, `result`), so
   status, the log's delta clean-up and the transcript work alike.
+- `acp-driver.ts`: the driver for an agent that serves the Agent Client Protocol
+  (ACP) on stdio, one process per active session. What is particular to one
+  agent is an `AcpAgent`; `antigravity.ts` is the only one, for `agy acp`. This
+  is the lib connector's division too (its `acp` driver, with Antigravity as a
+  source), and events are stored as it hands them on: the ACP object, without
+  its JSON-RPC envelope. ACP leaves two things to the driver. It streams a
+  message in chunks and never sends it whole, so the driver puts the message
+  together when it ends, as the one update `agy` itself replays such a message
+  as, marked `_meta.helm.assembledFrom`; that replaces the chunks in the log.
+  And a message sent in mid-turn steers the turn, upon which `agy` answers the
+  earlier prompt with `end_turn` at once and works on: only the newest prompt's
+  answer ends the turn. The models, the account and the usage limits come from
+  `agy`'s own subcommands, because asking over ACP would leave an empty
+  conversation in the user's list each time.
+- `providers.ts`: what helm knows of each provider that is not behaviour: its
+  names, its login's directory, and its modes with how wide each is, on the one
+  scale that lets a mode of one provider be compared with another's. Adding a
+  provider is an entry here, a driver, a normalizer and a case in `AgentHost`'s
+  event dispatch.
+- `acp.ts` and `dialect.ts`: reading ACP's objects, for the driver, the
+  normalizer and the page alike, and telling whose protocol a logged event is in
+  (a moved session's log has more than one). `json-rpc.ts` and `child-env.ts`:
+  the stdio transport the Codex and ACP drivers share, and what no provider's
+  process may see of helm's environment.
 - `host.ts`: turns commands into driver calls and receipts, provider events into
   log entries and session status, and permission requests into held acts. It
   holds one driver per provider and routes each session to its own. The
@@ -263,9 +289,9 @@ from the log (`src/host/context.ts`): for Claude, input plus cache read and
 cache written of the newest main-thread assistant message, against the window
 the turn's `result` reports for that model in `modelUsage` (unknown, and said to
 be, until the first turn ends); for Codex, the last call's tokens and the window
-from `thread/tokenUsage/updated`. A compaction drops it to what Claude says it
-left, or to unknown until the next call; a move leaves it unknown until the new
-agent's first call.
+from `thread/tokenUsage/updated`; for Antigravity, what `usage_update` says. A
+compaction drops it to what Claude says it left, or to unknown until the next
+call; a move leaves it unknown until the new agent's first call.
 
 **Talking to a sub-agent.** The sub-agent's transcript has a composer of its own
 (`message-subagent`), a Stop that stops it and leaves the session's turn running
@@ -293,6 +319,10 @@ This is the provider's sub-agents. The agent bus (`docs/agent-bus.md`, not yet
 landed) makes a sub-agent a helm session, and there the same three actions are
 the child's own composer, its Stop, and detaching it from its parent. The words
 of an input keep the bus's `origin` shape.
+
+Antigravity reports a sub-agent as one call that is over at once, and nothing of
+its work, so its sub-agents are drawn as that call and are not listed, messaged
+or stopped apart from the session. Their permission requests are held acts.
 
 Not done yet: a Codex sub-agent's thread stays loaded in its old session's
 process after it is made a session, and that session's agent can still write to
@@ -412,6 +442,17 @@ CLI does there; the session's profile as `CODEX_HOME` (left unset for
 reports its usage windows (weekly, on a Pro plan) after each turn, and the
 sidebar shows them under the profile beside Claude's.
 
+### And like `agy` in a terminal
+
+`agy acp` is started in the session's directory, so Antigravity loads its own
+settings, rules, skills, hooks and MCP servers. helm's standing instructions are
+appended to its system prompt. `agy` keeps one login, in `~/.gemini`, so
+Antigravity has one profile. The models offered are all that `agy models` lists,
+Claude's among them, which run on the Google account's limits. The sidebar shows
+those limits, read with `agy usage` after each turn. Not used: its `--sandbox`,
+and `--dangerously-skip-permissions`, which helm does not offer even with
+`allowBypassPermissions` set.
+
 ### Moving a session to another account
 
 The account in a session's header is a choice: pick another profile, of the same
@@ -454,10 +495,10 @@ Either way:
   open permission request, and the new agent is told to carry on at once.
 - **The same move crosses providers.** The mode becomes the nearest one the
   other provider has that asks at least as often (Claude's Ask and Plan become
-  Codex's Read only), never one that asks for nothing; the model is the
-  provider's choice until one is picked. A provider's first time in the
-  session's repository needs the same confirmation as a new session there. The
-  orchestrator may change account but not provider.
+  Codex's Read only and Antigravity's Ask), never one that asks for nothing; the
+  model is the provider's choice until one is picked. A provider's first time in
+  the session's repository needs the same confirmation as a new session there.
+  The orchestrator may change account but not provider.
 - **The log says which.** The `helm.moved` event names both places, the
   provider's session id in each, and what was carried (`transcript`, `record`,
   or for a Codex session moved to another directory `thread`).
@@ -492,6 +533,9 @@ conversation so far are in the old directory.
 - **Codex** keeps its threads apart from any directory, and `thread/resume`
   takes a `cwd`, so the same thread is resumed in the new directory. Nothing is
   copied.
+- **Antigravity** takes a directory on `session/resume` and goes on working in
+  the old one (checked live, `agy` 1.5.31), so the agent is started anew there
+  from helm's record, as across providers.
 - A provider's first time in the new repository needs the same confirmation as a
   new session there.
 - The orchestrator always works in helm's checkout, so it cannot be moved to
@@ -535,10 +579,15 @@ What v0 enforces in its own code, and what it leaves to the provider.
   for the session. A request Codex withdraws (an interrupted turn) is withdrawn
   in helm and not answered again. Codex's other requests to the client, which
   are not about an act, are refused.
+- Antigravity's are too: "Allow once" and "Deny" choose the agent's own
+  `allow_once` and `reject_once` options, never an "always" one. Where it offers
+  more than one way to allow, it is asking a question, not permission; helm has
+  no card for that, answers `cancelled`, and the agent asks in words instead.
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
   every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,
-  so each can only run on the profile's own login.
+  and `GEMINI_API_KEY` and `GOOGLE_API_KEY` from an Antigravity session's, so
+  each can only run on the profile's own login.
 
 **Left to the provider**
 
@@ -565,6 +614,11 @@ What v0 enforces in its own code, and what it leaves to the provider.
   mode. helm's sandbox switch does not apply to Codex and is not shown. A mode
   change reloads the thread in the new mode, so it takes effect from the next
   turn: a turn already running keeps the mode it started in.
+- For Antigravity, both: its mode and the permission rules in its settings
+  decide what asks, and in "Auto" safe commands and edits do not. Its commands
+  run unconfined unless its settings turn its own sandbox on, and the
+  new-session form says so. If its settings name an API key, `agy` may run on
+  that and helm cannot tell: it does not read the file.
 - An MCP server's form request to the user, allowed, is answered with an empty
   form: helm has no form of its own to fill in yet.
 

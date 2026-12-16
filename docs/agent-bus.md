@@ -125,8 +125,9 @@ helm itself makes: see "The user's words, relayed" below.
   unless the parent names another, and helm refuses one that costs more to run
   (`#childModel` in `host.ts`). Cost is read from the model family's name
   (haiku, sonnet, opus, then fable), since no provider reports it; where the
-  parent's model has no such name the choice stands. The user can still change a
-  child's model.
+  parent's model has no such name the choice stands. A session's model is kept
+  as the provider reports it, so helm finds the offered id that stands for it.
+  The user can still change a child's model.
 - **A child is never wider than its parent.** It takes the parent's profile,
   permission mode and sandbox setting as they are at the spawn; the tool has no
   parameter for any of them. A session loads the settings, hooks and MCP servers

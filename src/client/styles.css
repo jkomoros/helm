@@ -1885,6 +1885,7 @@ details.bus[open] .bus-who {
 }
 
 .update {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3088,30 +3089,95 @@ button.plain.needs:hover {
 
 /* helm's own checkout has changes outside a worktree. */
 .update.checkout-alert {
-  flex-direction: column;
-  align-items: stretch;
   border-color: var(--waiting);
   background: color-mix(in srgb, var(--waiting) 12%, var(--raised));
 }
 
-.checkout-text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
+/* An ⓘ with more words: see info-bubble.ts. */
+helm-info {
+  flex: none;
+  display: inline-flex;
+}
+
+.info-button {
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  padding: 0;
+  border: 1px solid var(--muted);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  font: italic 700 11px/1 Georgia, "Times New Roman", serif;
+  cursor: help;
+}
+
+/* A bigger target where fingers press. */
+@media (pointer: coarse) {
+  .info-button {
+    width: 24px;
+    height: 24px;
+    font-size: 13px;
+  }
+}
+
+helm-info[open] .info-button,
+.info-button:hover {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+.info-bubble {
+  display: none;
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 30;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+  font-size: 12.5px;
+  line-height: 1.4;
+  font-weight: normal;
+  text-align: left;
   overflow-wrap: anywhere;
 }
 
-.checkout-alert button {
-  align-self: flex-start;
+helm-info[open] .info-bubble {
+  display: block;
 }
 
-.checkout-text ul {
-  margin: 4px 0 0;
-  padding-left: 18px;
+@media (hover: hover) {
+  helm-info:hover .info-bubble {
+    display: block;
+  }
+}
+
+.info-bubble p {
+  margin: 0 0 4px;
+}
+
+.info-bubble p:last-child {
+  margin-bottom: 0;
+}
+
+.info-bubble .info-heading {
+  margin-top: 6px;
+  color: var(--muted);
+  font-size: 11.5px;
+}
+
+.info-bubble ul {
+  margin: 0;
+  padding-left: 16px;
+  max-height: 40vh;
+  overflow-y: auto;
   font-family: var(--mono);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
 .worktree-option {

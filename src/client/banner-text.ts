@@ -1,0 +1,118 @@
+/**
+ * The words of the update and checkout banners: a few on the banner itself,
+ * the rest for its info bubble.
+ */
+
+import type { CheckoutReport } from "../host/types.ts";
+import type { UpdateStatus } from "../web/protocol.ts";
+
+export interface BannerText {
+  /** What the banner says, in a few words. */
+  label: string;
+  /** Sentences for the info bubble. */
+  about: string[];
+  /** A list under them, headed by `listHeading`. */
+  list: string[];
+  listHeading: string;
+}
+
+const plural = (count: number, one: string, many: string) =>
+  `${count} ${count === 1 ? one : many}`;
+
+const quoted = (titles: string[]) => titles.map((t) => `“${t}”`).join(", ");
+
+export function updateText(update: UpdateStatus): BannerText {
+  const waiting = update.waitingFor;
+  const changes = { list: update.changes, listHeading: "What it adds" };
+  if (update.dirty) {
+    return {
+      label: "Update blocked: checkout has changes",
+      about: [
+        "helm's checkout has changes outside a worktree, so the update waits " +
+        "until they are moved.",
+      ],
+      list: update.problem ? update.problem.split("\n") : [],
+      listHeading: "Changes",
+    };
+  }
+  if (update.problem !== null) {
+    return {
+      label: "Update failed its checks",
+      about: ["helm stays on this version."],
+      list: update.problem.split("\n"),
+      listHeading: "What failed",
+    };
+  }
+  if (!update.canRestart) {
+    return {
+      label: "Restart helm to update",
+      about: [
+        "Nothing would start helm again by itself, so restart it by hand.",
+      ],
+      ...changes,
+    };
+  }
+  if (!update.approved) {
+    return {
+      label: "Update ready",
+      about: [
+        waiting.length === 0
+          ? "Update restarts helm now."
+          : `Update restarts helm once the orchestrator's ${
+            waiting.length === 1 ? "sub-agent lands" : "sub-agents land"
+          }: ${quoted(waiting)}.`,
+        "Other sessions continue after it.",
+      ],
+      ...changes,
+    };
+  }
+  if (waiting.length > 0) {
+    return {
+      label: `Update after ${
+        plural(waiting.length, "sub-agent", "sub-agents")
+      }`,
+      about: [
+        `helm restarts once ${quoted(waiting)} ${
+          waiting.length === 1 ? "lands" : "land"
+        }. Other sessions continue after it.`,
+        "Now restarts it at once, stopping the orchestrator's sub-agents; " +
+        "the orchestrator is told and continues after it.",
+      ],
+      ...changes,
+    };
+  }
+  return { label: "Updating…", about: [], ...changes };
+}
+
+export function checkoutText(
+  checkout: CheckoutReport,
+  updateWaits: boolean,
+): BannerText {
+  const titles = new Map(checkout.sessions.map((s) => [s.id, s.title]));
+  const about = ["helm's checkout has changes outside a worktree."];
+  if (checkout.branch !== checkout.home) {
+    about.push(
+      `It is on ${checkout.branch ?? "a detached HEAD"}, not ${checkout.home}.`,
+    );
+  }
+  if (checkout.sessions.length > 0) {
+    about.push(
+      `From ${quoted(checkout.sessions.map((s) => s.title))}.`,
+    );
+  }
+  if (updateWaits) about.push("An update waits until they are moved.");
+  about.push(
+    `Move puts each session's changes in a new worktree of its own and ` +
+      `the checkout back on ${checkout.home}. Nothing is discarded.`,
+  );
+  return {
+    label: "Checkout has stray changes",
+    about,
+    list: checkout.files.map((file) =>
+      `${file.status.trim() || file.status} ${file.path}${
+        file.sessionId ? ` (${titles.get(file.sessionId) ?? ""})` : ""
+      }`
+    ),
+    listHeading: plural(checkout.files.length, "file", "files"),
+  };
+}

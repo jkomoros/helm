@@ -42,6 +42,8 @@ import {
 } from "./details.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
 import { Tab } from "./tab.ts";
+import { type BannerText, checkoutText, updateText } from "./banner-text.ts";
+import "./info-bubble.ts";
 import {
   headerMenu,
   type MenuItem,
@@ -858,51 +860,32 @@ export class HelmApp extends LitElement {
   #checkoutBanner(): TemplateResult | typeof nothing {
     const checkout = this.#checkout;
     if (!checkout) return nothing;
-    const titles = new Map(checkout.sessions.map((s) => [s.id, s.title]));
-    const offBranch = checkout.branch !== checkout.home;
-    const files = checkout.files.map((file) =>
-      `${file.status.trim() || file.status} ${file.path}${
-        file.sessionId ? ` (${titles.get(file.sessionId) ?? ""})` : ""
-      }`
-    );
-    const waiting = this.#update?.dirty === true;
+    const text = checkoutText(checkout, this.#update?.dirty === true);
     return html`
       <div class="update checkout-alert" role="alert">
-        <div class="checkout-text">
-          <strong>helm's checkout has changes outside a worktree</strong>
-          <span class="hint">
-            ${offBranch
-              ? `On ${
-                checkout.branch ?? "a detached HEAD"
-              }, not ${checkout.home}. `
-              : ""}${checkout.sessions.length > 0
-              ? `From ${
-                checkout.sessions.map((s) => `“${s.title}”`).join(", ")
-              }. `
-              : ""}${waiting ? "An update waits until they are moved." : ""}
-          </span>
-          ${files.length > 0
-            ? html`
-              <details>
-                <summary>${files.length} ${files.length === 1
-                  ? "file"
-                  : "files"}</summary>
-                <ul>${files.map((line) => html`<li>${line}</li>`)}</ul>
-              </details>
-            `
-            : nothing}
-        </div>
+        <span>${text.label}</span>
+        ${this.#bannerInfo(text)}
         <button
           class="primary"
-          title="Moves each session's changes into a new worktree of their own and puts the checkout back on ${checkout
-            .home}. Nothing is discarded."
           ?disabled="${this.#busy.has("rescue-checkout")}"
           @click="${this.#rescueCheckout}"
-        >${this.#busy.has("rescue-checkout")
-          ? "Moving…"
-          : "Move to a worktree"}</button>
+        >${this.#busy.has("rescue-checkout") ? "Moving…" : "Move"}</button>
       </div>
     `;
+  }
+
+  /** The rest of a banner's words, in a bubble beside its label. */
+  #bannerInfo(text: BannerText): TemplateResult | typeof nothing {
+    if (text.about.length === 0 && text.list.length === 0) return nothing;
+    return html`<helm-info .content="${html`
+      ${text.about.map((line) => html`<p>${line}</p>`)}
+      ${text.list.length > 0
+        ? html`
+          <p class="info-heading">${text.listHeading}</p>
+          <ul>${text.list.map((line) => html`<li>${line}</li>`)}</ul>
+        `
+        : nothing}
+    `}"></helm-info>`;
   }
 
   async #rescueCheckout(): Promise<void> {
@@ -941,32 +924,11 @@ export class HelmApp extends LitElement {
     // Only the orchestrator's sub-agents, which are landing code, are waited
     // for. Every other session is resumed after the restart.
     const waiting = update.waitingFor;
-    const label = update.dirty
-      ? "An update waits: helm's checkout has changes outside a worktree"
-      : update.problem !== null
-      ? "An update failed its checks, so helm stays on this version"
-      : !update.canRestart
-      ? "Update ready. Restart helm by hand to use it"
-      : !update.approved && waiting.length === 0
-      ? "Update available. It restarts helm now; working sessions continue " +
-        "after it"
-      : !update.approved
-      ? `Update available. It restarts helm once the orchestrator's ${
-        waiting.length === 1 ? "sub-agent lands" : "sub-agents land"
-      }; other sessions continue after it`
-      : waiting.length === 1
-      ? `Updating when the sub-agent “${waiting[0]}” lands`
-      : waiting.length > 1
-      ? `Updating when ${waiting.length} sub-agents land`
-      : "Updating…";
-    const detail = update.problem ??
-      [
-        ...update.changes,
-        ...waiting.map((title) => `Waiting for the sub-agent: ${title}`),
-      ].join("\n");
+    const text = updateText(update);
     return html`
-      <div class="update" role="status" title="${detail}">
-        <span>${label}</span>
+      <div class="update" role="status">
+        <span>${text.label}</span>
+        ${this.#bannerInfo(text)}
         ${update.problem !== null || !update.canRestart
           ? nothing
           : !update.approved
@@ -976,10 +938,7 @@ export class HelmApp extends LitElement {
           : waiting.length > 0
           ? html`
             <button class="plain" @click="${approve(false)}">Not yet</button>
-            <button
-              title="Restarts helm now, stopping the orchestrator's sub-agents; the orchestrator is told and continues after it"
-              @click="${approve(true, true)}"
-            >Now</button>
+            <button @click="${approve(true, true)}">Now</button>
           `
           : nothing}
       </div>

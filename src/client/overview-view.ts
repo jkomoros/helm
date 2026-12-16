@@ -22,6 +22,7 @@ import { busGist } from "./model.ts";
 import {
   landingLabel,
   landingSummary,
+  lastSaid,
   newestReply,
   redline,
   statusLine,
@@ -43,6 +44,8 @@ export interface OverviewContext {
   landingPending: boolean;
   /** What the open transcript holds of the newest reply. */
   reply: ReturnType<typeof newestReply>;
+  /** What the open transcript holds of the user's newest message. */
+  said: ReturnType<typeof lastSaid>;
   /** Parts the user opened, by key. */
   open: Set<string>;
   toggle: (key: string) => void;
@@ -426,6 +429,54 @@ function replyStrip(
   `;
 }
 
+/** The user's own newest message, drawn as theirs, clamped until opened. */
+function saidBlock(
+  said: NonNullable<OverviewContext["said"]>,
+  waiting: boolean,
+  context: OverviewContext,
+): TemplateResult {
+  const key = `said:${said.seq}`;
+  const open = context.open.has(key);
+  const long = said.text.split("\n").length > 3 || said.text.length > 280;
+  return html`
+    <div class="ov-said">
+      <span class="mark-label">${waiting
+        ? "you said · waiting for a reply"
+        : "you said"}</span>
+      <div class="bubble ${long && !open ? "clamped" : ""}">${said.text}</div>
+      ${long
+        ? html`<button class="plain" @click="${() => context.toggle(key)}">
+          ${open ? "Less" : "More"}
+        </button>`
+        : nothing}
+    </div>
+  `;
+}
+
+/**
+ * Where the user's newest message goes: just before the reply to it, where
+ * that reply is shown (the strip, else the pitch slot), or last when nothing
+ * has answered it yet.
+ */
+function saidPlace(
+  overview: SessionOverview,
+  context: OverviewContext,
+  strip: boolean,
+): "pitch" | "before-strip" | "last" | null {
+  const said = context.said;
+  if (!said) return null;
+  const reply = context.reply;
+  if (strip && reply && (reply.streaming || reply.seq > said.seq)) {
+    return "before-strip";
+  }
+  if (!strip) {
+    const pitch = overview.marks.find((mark) => mark.label === "pitch");
+    const shown = pitch ? pitch.source?.to ?? 0 : overview.latest?.seq ?? 0;
+    if (shown > said.seq) return "pitch";
+  }
+  return "last";
+}
+
 export function overviewView(context: OverviewContext): TemplateResult {
   const { overview } = context;
   if (!overview) {
@@ -439,6 +490,11 @@ export function overviewView(context: OverviewContext): TemplateResult {
     `;
   }
   const line = statusLine(overview);
+  const strip = replyStrip(overview, context);
+  const said = context.said;
+  const place = saidPlace(overview, context, strip !== nothing);
+  // Nothing shown answers it yet, and the agent is still at work on it.
+  const waiting = place === "last" && context.session.status === "working";
   return html`
     <section class="overview">
       <div class="ov-status" role="status">
@@ -448,9 +504,12 @@ export function overviewView(context: OverviewContext): TemplateResult {
           >${part}</span>`
         )}
       </div>
+      ${place === "pitch" ? saidBlock(said!, false, context) : nothing}
       <div class="ov-pitch">${pitchSlot(overview, context)}</div>
       ${workSection(overview, context)} ${needsSection(overview, context)}
-      ${replyStrip(overview, context)}
+      ${place === "before-strip" ? saidBlock(said!, false, context) : nothing}
+      ${strip}
+      ${place === "last" ? saidBlock(said!, waiting, context) : nothing}
     </section>
   `;
 }

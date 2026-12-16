@@ -61,7 +61,12 @@ import {
   sessionNeeds,
 } from "./held-model.ts";
 import { heldCard, needsView, panelDraft } from "./held-view.ts";
-import { newestReply, type SessionView, ViewChoice } from "./overview-model.ts";
+import {
+  lastSaid,
+  newestReply,
+  type SessionView,
+  ViewChoice,
+} from "./overview-model.ts";
 import { overviewView } from "./overview-view.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
@@ -3911,6 +3916,7 @@ export class HelmApp extends LitElement {
       landing: this.#landing.get(id) ?? null,
       landingPending: this.#landingPending.has(id),
       reply: this.#currentId === id ? newestReply(this.#transcript) : null,
+      said: this.#currentId === id ? lastSaid(this.#transcript) : null,
       open: this.#overviewOpen,
       toggle: (key) => {
         if (!this.#overviewOpen.delete(key)) this.#overviewOpen.add(key);

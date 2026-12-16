@@ -1,6 +1,7 @@
 import { assertEquals } from "@std/assert";
 import {
   landingSummary,
+  lastSaid,
   newestReply,
   redline,
   statusLine,
@@ -132,4 +133,27 @@ Deno.test("a family's landing reads in one line", () => {
     } as never),
     "2 landed, 1 uncommitted changes, 1 pull request open",
   );
+});
+
+Deno.test("the overview finds what the user said last, not helm's own words", () => {
+  const transcript = new Transcript();
+  let seq = 0;
+  const add = (kind: string, native: unknown) =>
+    transcript.add([{
+      sessionId: "s",
+      seq: ++seq,
+      ts: "",
+      source: "helm",
+      kind,
+      role: "user",
+      text: null,
+      toolName: null,
+      toolUseId: null,
+      parentToolUseId: null,
+      native,
+    } as EventRecord]);
+  assertEquals(lastSaid(transcript), null);
+  add("helm.prompt", { text: "Build it", origin: { kind: "human" } });
+  add("helm.prompt", { text: "You were cut off", origin: { kind: "system" } });
+  assertEquals(lastSaid(transcript), { text: "Build it", seq: 1 });
 });

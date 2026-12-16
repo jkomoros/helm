@@ -163,6 +163,22 @@ export function newestReply(
   return null;
 }
 
+/**
+ * The newest thing the user said on the session's own thread, so the
+ * overview can show it beside the reply it is waiting for or got.
+ */
+export function lastSaid(
+  transcript: Transcript | null,
+): { text: string; seq: number } | null {
+  if (!transcript) return null;
+  const items = transcript.items(MAIN_SCOPE);
+  for (let index = items.length - 1; index >= 0; index--) {
+    const item = items[index];
+    if (item.type === "user") return { text: item.text, seq: item.seq };
+  }
+  return null;
+}
+
 /** The last few lines of a text, for a strip that shows what is newest. */
 export function tail(text: string, lines = 4): string {
   const all = text.trimEnd().split("\n");

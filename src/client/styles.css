@@ -3732,6 +3732,21 @@ helm-info[open] .info-bubble {
   font-size: 13.5px;
 }
 
+.ov-said {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  margin: 0 0 12px;
+}
+
+.ov-said .bubble.clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+}
+
 .ov-reply.streaming {
   border-left-color: var(--working);
 }

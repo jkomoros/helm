@@ -1,7 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { Store } from "../src/host/store.ts";
 import type { InputOrigin, WaitEndEvent } from "../src/host/types.ts";
-import { waitingCount, waitsOnYou } from "../src/client/attention.ts";
+import { waitingCount, waitLine, waitsOnYou } from "../src/client/attention.ts";
 import type { Runner } from "../src/host/pulls.ts";
 import { rig, settle } from "./bus-rig.ts";
 
@@ -457,4 +457,17 @@ Deno.test("a command runs only through park_until_command, which asks", async ()
   await settle();
   assertStringIncludes(given(r, id)[0].text, "`test -f done` exited 0: ready");
   await r.host.stop();
+});
+
+Deno.test("a waiting row with work going on below says so, not its next check", () => {
+  const wait = { summary: "PR #812 merged", next: null };
+  assertEquals(waitLine(wait), "waiting: PR #812 merged · watching");
+  assertEquals(
+    waitLine(wait, Date.now(), 2),
+    "waiting: PR #812 merged · 2 working below",
+  );
+  assertEquals(
+    waitLine({ ...wait, owed: "x" }, Date.now(), 2),
+    "waiting: PR #812 merged · woke, held",
+  );
 });

@@ -196,6 +196,12 @@ queue, a recorded system prompt (reason `wake`), then the driver. It says:
 - **The row**, in its group, dimmed, with ⏸ before the title and "waiting:
   <summary> · next check 6p" (or "· watching" for what is checked at once). It
   is not counted in the tab title, does not chime, and is not in Needs you.
+  While a session or sub-agent under it is working, it is not paused, and the
+  row says so: not dimmed, a green ↳ for the ⏸, the working dot, and
+  "waiting: <summary> · 2 working below". It dims once nothing under it works.
+  The "Waiting for" card says the same ("2 working below, under Work").
+  Folded under its parent, its dot is the working one. Agents are told not
+  to park only to wait on a child: the child's report wakes them anyway.
 - **The overview**, a card "Waiting for": one row per condition, its icon, its
   words, how it is checked and the last result; **Check now**, **Wake now** and
   **Stop waiting**.

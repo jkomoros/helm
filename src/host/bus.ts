@@ -501,7 +501,7 @@ sessions at once. ${choice}
   later (a pull request merging, CI going green, a commit landing, another
   session finishing, a time), call park_until with what would let you continue, then end your
   turn. helm wakes you when it happens. Do not poll. Do not use it to avoid
-  finishing.
+  finishing, nor to wait on a child of yours: its report wakes you anyway.
 - archive_child archives a child of yours whose work is over: one that
   asked, or one that cannot ask (another provider's). helm archives it only
   if it is not working, waiting or running anything, and nothing is left

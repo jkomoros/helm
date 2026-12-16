@@ -1107,6 +1107,14 @@ function waitSection(
   if (!wait) return nothing;
   const busy = context.busy(`wait:${context.session.id}`);
   const parked = new Date(wait.parkedAt);
+  // As the sidebar's row says: work going on below is not a pause.
+  const below =
+    (context.overview?.members ?? []).filter((member) =>
+      !member.archived &&
+      context.sessions.get(member.sessionId)?.status === "working"
+    ).length +
+    context.session.subagents.filter((agent) => agent.state === "running")
+      .length;
   return html`
     <section class="ov-wait">
       <h2>Waiting for</h2>
@@ -1123,6 +1131,10 @@ function waitSection(
             })
           }`
           : ""}</span></p>
+      ${below > 0 && !wait.owed
+        ? html`<p class="wait-below">${below} working below, under Work: it
+          is not paused.</p>`
+        : nothing}
       ${wait.owed
         ? html`<p class="wait-owed">Woke, held: ${wait.owed}</p>`
         : nothing}

@@ -5391,6 +5391,10 @@ nav[tabindex="-1"]:focus,
   font-size: 0.85em;
 }
 
+.parked-mark.live {
+  color: var(--working);
+}
+
 .dot.ring,
 .under-dots .dot.ring {
   background: transparent;
@@ -5491,6 +5495,11 @@ button.plain.parked-chip {
 
 .wait-last.met {
   color: var(--accent);
+}
+
+.wait-below {
+  margin: 4px 0;
+  color: var(--working);
 }
 
 .wait-owed,

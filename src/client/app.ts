@@ -2996,6 +2996,11 @@ export class HelmApp extends LitElement {
         failed: below.failed + failedIn(nodes),
       };
       const folded = open ? "" : underLine(under);
+      // Waiting on its own while work goes on below is not quiet: the row
+      // reads as live, by proxy, and dims only once nothing under it works.
+      const hushed = quiet(session) &&
+        (!!session.parked || under.working === 0);
+      const proxied = !hushed && !!session.wait && !session.wait.user;
       // One dot for each session or sub-agent directly under the row,
       // sessions first, each as made. Those listed elsewhere (waiting on
       // you, at the top) are here too: they are what most wants seeing.
@@ -3018,6 +3023,11 @@ export class HelmApp extends LitElement {
                 ? "waiting"
                 : this.#toneOf(child) === "unread"
                 ? "unread"
+                // Waiting on its own while work goes on under it: live.
+                : child.status === "idle" && !child.parked && child.wait &&
+                    !child.wait.user &&
+                    tally.working + runningIn(this.#railOf(child).nodes) > 0
+                ? "working"
                 : child.status,
               status: needs
                 ? needsText(needs)
@@ -3086,7 +3096,7 @@ export class HelmApp extends LitElement {
                 <a
                   class="session-row ${mark} ${depth > 0
                     ? "child"
-                    : ""} ${quiet(session) ? "parked" : ""}"
+                    : ""} ${hushed ? "parked" : ""}"
                   aria-current="${mark === "current" ? "page" : "false"}"
                   title="${[
                     mark === "holds-current"
@@ -3108,18 +3118,30 @@ export class HelmApp extends LitElement {
                   @click="${(event: Event) => this.#longPress.swallow(event)}"
                 >
                   <span
-                    class="dot ${tone} ${quiet(session) ? "ring" : ""}"
-                    title="${toneLabel ??
-                      (session.status === "listening" &&
-                          session.statusDetail
-                        ? session.statusDetail
-                        : STATUS_LABEL[session.status])}"
+                    class="dot ${proxied && tone === "idle"
+                      ? "working"
+                      : tone} ${hushed ? "ring" : ""}"
+                    title="${proxied
+                      ? `Waiting on its own; ${under.working} working below`
+                      : toneLabel ??
+                        (session.status === "listening" &&
+                            session.statusDetail
+                          ? session.statusDetail
+                          : STATUS_LABEL[session.status])}"
                   ></span>
                   <span class="session-title ${tone === "unread"
                     ? "unread"
                     : ""}">
                     ${session.parked
                       ? html`<span class="parked-mark" title="Parked">⏸</span>`
+                      : proxied
+                      ? html`
+                        <span
+                          class="parked-mark live"
+                          title="Waiting: ${session.wait!
+                            .summary} · ${under.working} working below"
+                        >↳</span>
+                      `
                       : session.wait && !session.wait.user
                       ? html`
                         <span
@@ -3146,7 +3168,7 @@ export class HelmApp extends LitElement {
                       ? html`<span class="needs">${toneLabel}</span>`
                       : session.wait && !session.wait.user &&
                           session.status === "idle"
-                      ? waitLine(session.wait)
+                      ? waitLine(session.wait, Date.now(), under.working)
                       : statusLabel}${detailsView}</span>
                   </span>
                   ${gauge && gauge.level !== "ok"

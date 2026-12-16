@@ -141,12 +141,17 @@ export function parkedLast<T extends { parked?: boolean }>(
 /**
  * A waiting session's line on its row: "waiting: PR #812 merged · next
  * check 6p", or "· watching" when everything it waits on is seen at once.
+ * While sessions or sub-agents under it work, that is what it says instead:
+ * "waiting: PR #812 merged · 2 working below".
  */
 export function waitLine(
   wait: { summary: string; next: string | null; owed?: string },
   now = Date.now(),
+  /** How many under it are working. */
+  working = 0,
 ): string {
   if (wait.owed) return `waiting: ${wait.summary} · woke, held`;
+  if (working > 0) return `waiting: ${wait.summary} · ${working} working below`;
   if (!wait.next) return `waiting: ${wait.summary} · watching`;
   return `waiting: ${wait.summary} · next check ${clockShort(wait.next, now)}`;
 }

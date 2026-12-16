@@ -317,3 +317,102 @@ Deno.test({
     await host.stop();
   },
 });
+
+// Second pass, on the exact-match rule.
+
+// Finding 11: a bold lead-in such as "**Don't:**" ends in "**", not a
+// colon, so the list under it is not narrowed and a claim that says to do
+// the forbidden thing is dropped.
+Deno.test({
+  name: 'review F11: a list under a bold "Don\'t:" lead-in is narrowed',
+  ignore: true,
+  fn() {
+    assertEquals(
+      said("**Don't:**\n\n- Force push to main.\n", "Force push to main."),
+      null,
+    );
+  },
+});
+
+// Finding 12: a nested item under a narrowing parent item. The parent's
+// lead-in is never noted for list items (`if (!item)`), so the child reads
+// as a positive steer.
+Deno.test({
+  name: "review F12: a nested item under a narrowing parent item is narrowed",
+  ignore: true,
+  fn() {
+    assertEquals(
+      said(
+        "- Never do these on main:\n  - Force push.\n  - Merge without review.\n",
+        "Force push.",
+      ),
+      null,
+    );
+  },
+});
+
+// Finding 13: a setext heading ("Don't" underlined with dashes) is read as
+// a paragraph, so its negation does not narrow the list below it.
+Deno.test({
+  name: 'review F13: a setext "Don\'t" heading narrows what is under it',
+  ignore: true,
+  fn() {
+    assertEquals(
+      said("Don't\n-----\n\n- Force push to main.\n", "Force push to main."),
+      null,
+    );
+  },
+});
+
+// Finding 14: strikethrough is markup that normalization erases, but it
+// is how a file retracts a rule: the file no longer says it.
+Deno.test({
+  name: "review F14: a struck-out rule is not said",
+  ignore: true,
+  fn() {
+    assertEquals(
+      said("- ~~Squash every merge.~~\n", "Squash every merge."),
+      null,
+    );
+  },
+});
+
+// Finding 15: symbols that carry the meaning are erased: a sign, a
+// comparison, C++ against C.
+Deno.test({
+  name: "review F15: a sign or symbol that changes the steer is kept",
+  ignore: true,
+  fn() {
+    assertEquals(said("Set retries to -1.\n", "Set retries to 1."), null);
+    assertEquals(
+      said("Keep functions > 50 lines.\n", "Keep functions < 50 lines."),
+      null,
+    );
+    assertEquals(said("Write it in C++.\n", "Write it in C."), null);
+  },
+});
+
+// Finding 16: the fence is checked by name first, so a working directory
+// that is a link into a login directory is walked: helm stats and resolves
+// paths inside the profile, and when a file there is itself a link out,
+// reads what it points to.
+Deno.test({
+  name: "review F16: a working directory linked into a profile is not walked",
+  ignore: true,
+  fn() {
+    const profile = temp("helm-review-profile-");
+    const outside = temp("helm-review-outside-");
+    Deno.mkdirSync(join(profile, "projects"));
+    Deno.writeTextFileSync(join(outside, "notes.md"), "notes");
+    Deno.symlinkSync(
+      join(outside, "notes.md"),
+      join(profile, "projects", "CLAUDE.md"),
+    );
+    const linkDir = temp("helm-review-link-");
+    const cwd = join(linkDir, "into-profile");
+    Deno.symlinkSync(join(profile, "projects"), cwd);
+    const files = handWrittenFiles({ cwd, provider: "claude" }, [profile])
+      .filter((file) => file.path.startsWith(linkDir));
+    assertEquals(files.map((file) => file.text), []);
+  },
+});

@@ -28,7 +28,26 @@ debt section.
 
 - No session works in helm's live checkout (the directory the running helm
   serves, and what launchd would start after a crash). Every change goes through
-  a linked worktree, and lands with `git merge --ff-only` there.
+  a linked worktree, and lands through a pull request on GitHub, squash-merged:
+  never by a commit, merge or push to main. main moves in the checkout only from
+  origin, by a fast-forward. From the worktree (`<helm>` is the checkout):
+  1. Commit, `git fetch origin && git rebase origin/main`, and run the checks.
+  2. `git push --force-with-lease -u origin <branch>`.
+  3. `gh pr create --base main` with a title and a body: what the user asked
+     for, what changed and why, how it was checked, and screenshots described or
+     attached.
+  4. `gh pr merge --squash` (no `--delete-branch`: gh would try to switch the
+     worktree to main; GitHub deletes the merged branch itself). If main moved
+     and the merge is refused, rebase, re-run the checks, force-push, retry.
+  5. `git -C <helm> fetch origin && git -C <helm> merge --ff-only origin/main`
+     (or `git -C <helm> pull --ff-only origin main`).
+  6. `git switch --detach && git branch -D <branch>`, then
+     `git -C <helm> worktree remove <worktree>`.
+
+  If `git -C <helm> log origin/main..main` shows commits origin lacks, rebase
+  onto `<helm>`'s main instead of origin/main, so the PR carries them, and merge
+  with `gh pr merge --merge`: a squash would leave the checkout's main diverged
+  from origin.
 - `deno task check` and `deno task test` must pass before a commit.
 - A live session spends real subscription quota. Test against
   `test/fake-driver.ts` first; keep live prompts tiny and few.

@@ -290,12 +290,13 @@ session like its draft (`src/client/attachments.ts`).
 It coordinates rather than writing changes itself: each feature goes to a
 sub-agent of its own (a session spawned over the bus, listed under the
 orchestrator), which helm starts in a new linked worktree, and which designs,
-implements and tests it there and lands it on the checkout helm serves with
-`git merge --ff-only`. Only the orchestrator works in that checkout itself (see
-[helm's own checkout](#helms-own-checkout)). The orchestrator need not wait:
-each sub-agent's report starts a turn of its own, in which it tells the user
-what landed. Deploying is helm's part, because the orchestrator is a child of
-the process that has to restart.
+implements and tests it there and lands it through a pull request on GitHub,
+squash-merged, which the checkout helm serves then takes by a fast-forward from
+origin (the steps are in `CLAUDE.md`). Only the orchestrator works in that
+checkout itself (see [helm's own checkout](#helms-own-checkout)). The
+orchestrator need not wait: each sub-agent's report starts a turn of its own, in
+which it tells the user what landed. Deploying is helm's part, because the
+orchestrator is a child of the process that has to restart.
 
 **Sub-agents in the sidebar.** A session that has started sub-agents has an
 expander on its row, listing each with its state (running, done, failed,
@@ -735,12 +736,25 @@ nothing but instructions said not to. Now:
   shell would split them. One that is in the checkout (it starts there, `cd`s
   there, or names it with `git -C`) may run only read-only git (status, log,
   diff, show, rev-parse, fetch, worktree list, add and remove, branch listing
-  and `-d`, `merge --ff-only`, push) and reading tools (cat, ls, grep, rg, find
-  without `-exec` or `-delete`, sed without `-i`, and the like). From anywhere,
-  a redirection into it, `rm`, `mv`, `touch`, `mkdir`, `tee`, `sed -i` and the
-  like naming a path in it, and a copy into it are refused. Not seen: what runs
-  inside `$(...)`, variables, scripts, and a program that writes there on its
-  own.
+  and `-d`, `pull --ff-only` and `merge --ff-only` from origin's main, push of
+  another branch) and reading tools (cat, ls, grep, rg, find without `-exec` or
+  `-delete`, sed without `-i`, and the like). From anywhere, a redirection into
+  it, `rm`, `mv`, `touch`, `mkdir`, `tee`, `sed -i` and the like naming a path
+  in it, and a copy into it are refused. Not seen: what runs inside `$(...)`,
+  variables, scripts, and a program that writes there on its own.
+- **Best-effort, for Claude sessions: main moves only by pull request.** In
+  helm's repository, the checkout or any linked worktree of it (known by the
+  files git keeps there), the hook refuses a `git push` that would move main:
+  `push origin main`, `HEAD:main` and the like, `+…:main`, `--delete main`,
+  `--all`, `--mirror`, a glob, and a bare `push` with main checked out. It
+  refuses `update-ref`, `branch -f` and `fetch …:main` that would move main
+  locally, and in the checkout a commit, a merge of anything but origin's main,
+  and `gh pr merge` without `--repo` (gh would switch and pull branches there).
+  Pushing other branches goes ahead, and other repositories are not judged.
+  helm's own git (the backup, "Move to a worktree") does not go through the
+  hook. On GitHub a ruleset on main asks for a pull request, with no review
+  required, so a session can merge its own (see
+  [Landing on GitHub](#landing-on-github)).
 - **For Codex:** since no session starts in the checkout, a session in "Auto"
   (workspace-write) or "Read only" cannot write it: Codex's sandbox lets it
   write only its own directory and temporary ones, and asks the human (a held
@@ -755,6 +769,19 @@ nothing but instructions said not to. Now:
 The real fix is for helm to run from a directory only helm updates, apart from
 the checkout agents land in; that means reinstalling the launchd agent, and is
 not done.
+
+### Landing on GitHub
+
+main on GitHub (`acme/helm`) takes changes only through a pull request: a
+repository ruleset, "main: pull requests only", requires one (no approvals, so a
+session merges its own), allows squash merges (and a merge commit, for carrying
+commits the checkout has that origin lacks), and refuses deleting main or a
+force-push to it. It has no bypass: sessions push as the owner's own login, so a
+bypass for the owner would be one for every session too. The owner can change or
+disable it under the repository's Settings, Rules. No status checks or "up to
+date" rule yet: there is no CI. The repository deletes a merged branch itself,
+and a squash commit takes the PR's title and body, so main's history carries
+each PR's account.
 
 **Enforced by helm**
 

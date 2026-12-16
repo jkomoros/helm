@@ -95,19 +95,25 @@ Each sub-agent, in its own worktree:
    the page is tried in a browser against a second helm, which gets its own
    config through HELM_CONFIG, with its own port and dataDir. Never point one
    at the live data directory.
-5. Lands it: rebases onto ${helmDir}'s branch, runs the checks again, commits,
-   and runs \`git -C ${helmDir} merge --ff-only <branch>\`. If that fails because
-   another feature landed first, it rebases and tries again. If that checkout
-   has uncommitted changes in the way, or is on an unexpected branch, it
-   stops and reports instead. It removes its worktree and branch once landed.
+5. Lands it through a pull request, as CLAUDE.md's "Working here" lays out:
+   commits, rebases onto origin/main, runs the checks again, pushes its
+   branch, opens a PR with \`gh pr create\` (what the user asked for, what
+   changed and why, how it was checked, screenshots), squash-merges it with
+   \`gh pr merge --squash\`, then runs
+   \`git -C ${helmDir} pull --ff-only origin main\`. Nothing commits, merges
+   or pushes to main any other way; helm refuses it. If the merge is refused
+   because another feature landed first, it rebases, checks, force-pushes its
+   branch and tries again. If that checkout has uncommitted changes in the
+   way, is on an unexpected branch, or has commits origin lacks, it stops and
+   reports instead. It removes its worktree and branch once landed.
 6. Reports what it changed and how it checked it, or what is stopping it.
 
-${wait} Do not push unless the
-user asks.
+${wait} Landing pushes the
+feature's branch and merges its PR; push nothing else unless the user asks.
 
 ## Deploying
 
-Landing commits in ${helmDir} is the whole of your part. When the checkout moves
+A landed PR, pulled into ${helmDir}, is the whole of your part. When the checkout moves
 and you are not mid-turn, helm checks the new code. If it changes only the page
 (files under src/client/ that the server does not import, tests, documents),
 helm serves the new page at once without restarting and open pages reload onto

@@ -1,8 +1,9 @@
 /**
  * Keeps agents' hands off helm's live checkout: the directory the running
  * helm was started from, and what launchd would start again if it exited.
- * Work on helm goes through a linked worktree and lands with
- * `git merge --ff-only`.
+ * Work on helm goes through a linked worktree and lands through a pull
+ * request, squash-merged on GitHub; the checkout then takes it with
+ * `git pull --ff-only`. So main moves in one way only: from origin.
  *
  * The Claude driver asks this before every file edit and shell command, as a
  * PreToolUse hook, for every session, the orchestrator included.
@@ -17,9 +18,15 @@
  *   `rm`, `mv`, `touch`, `sed -i` and the like is refused, as is copying into
  *   it. Command substitution, variables, scripts and other programs' own
  *   file writes are not seen.
+ * - Also best-effort: in helm's repository (the checkout or any linked
+ *   worktree of it), nothing pushes to main or moves main locally. In the
+ *   checkout, main moves only by `git pull --ff-only` or
+ *   `git merge --ff-only origin/main`. Pushing other branches goes ahead.
+ * - `gh pr merge` in the checkout without `--repo` is refused: gh would
+ *   switch and pull branches there itself.
  */
 
-import { existsSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
@@ -58,11 +65,16 @@ export function realPath(path: string, cwd: string): string {
 
 export class CheckoutGuard {
   readonly dir: string;
+  /** The branch the checkout serves, which moves only from origin. */
+  readonly main: string;
   #real: string;
+  #common: string;
 
-  constructor(dir: string) {
+  constructor(dir: string, main = "main") {
     this.dir = resolve(dir);
+    this.main = main;
     this.#real = existsSync(dir) ? realpathSync(dir) : this.dir;
+    this.#common = realPath(".git", this.#real);
   }
 
   /** Whether `path`, as `cwd` would resolve it, is inside the checkout. */
@@ -77,8 +89,117 @@ export class CheckoutGuard {
       `That checkout is what the running helm starts from, so no session ` +
       `changes files in it. Work in a linked worktree of it instead (for ` +
       `example \`git -C ${this.dir} worktree add -b <branch> ` +
-      `~/Code/worktrees/${basename(this.dir)}/<branch>\`), and land with ` +
-      `\`git -C ${this.dir} merge --ff-only <branch>\`.`;
+      `~/Code/worktrees/${basename(this.dir)}/<branch>\`). ${this.main} ` +
+      `changes only through a pull request: push the branch, \`gh pr create\`, ` +
+      `\`gh pr merge --squash\`, then ` +
+      `\`git -C ${this.dir} pull --ff-only origin ${this.main}\`.`;
+  }
+
+  /**
+   * Whether `dir` is in helm's repository, the checkout or a linked worktree
+   * of it, by the files git keeps there; with the branch it has checked out.
+   */
+  repository(dir: string): { branch: string | null } | null {
+    const found = gitDirs(realPath(dir, dir));
+    if (!found || realPath(found.common, dir) !== this.#common) return null;
+    let head = "";
+    try {
+      head = readFileSync(join(found.gitDir, "HEAD"), "utf8");
+    } catch {
+      // No HEAD to read: no branch.
+    }
+    const branch = /^ref: refs\/heads\/(.+)$/m.exec(head)?.[1]?.trim() ?? null;
+    return { branch };
+  }
+
+  /** Whether `ref` names main as a branch. */
+  #isMain(ref: string): boolean {
+    const name = ref.replace(/^refs\/heads\//, "");
+    return name === this.main || name.includes("*");
+  }
+
+  /**
+   * What in a git command, run in helm's repository on `branch`, moves
+   * main other than from origin, or null.
+   */
+  #movesMain(
+    command: string,
+    args: string[],
+    branch: string | null,
+  ): string | null {
+    const positional = operands(args);
+    const flags = args.filter((arg) => arg.startsWith("-"));
+    switch (command) {
+      case "push":
+        return this.#push(args, branch);
+      case "update-ref": {
+        const ref = positional[0];
+        return ref !== undefined && this.#isMain(ref)
+          ? `\`git update-ref ${ref}\` would move ${this.main} in the repository of`
+          : null;
+      }
+      case "branch":
+        return flags.some((flag) =>
+            ["-f", "--force", "-m", "-M", "-c", "-C", "-d", "-D", "--delete"]
+              .includes(flag)
+          ) && positional.some((name) => this.#isMain(name))
+          ? `\`git branch\` would move ${this.main} in the repository of`
+          : null;
+      case "fetch":
+        // A refspec that writes a local branch.
+        return positional.slice(1).some((spec) => {
+            const colon = spec.indexOf(":");
+            return colon >= 0 && this.#isMain(spec.slice(colon + 1));
+          })
+          ? `\`git fetch\` into ${this.main} would move it in the repository of`
+          : null;
+    }
+    return null;
+  }
+
+  #push(args: string[], branch: string | null): string | null {
+    const valued = [
+      "-o",
+      "--push-option",
+      "--repo",
+      "--receive-pack",
+      "--exec",
+    ];
+    const positional: string[] = [];
+    for (let index = 0; index < args.length; index++) {
+      const arg = args[index];
+      if (arg === "--") {
+        positional.push(...args.slice(index + 1));
+        break;
+      }
+      if (valued.includes(arg)) {
+        index++;
+      } else if (["--all", "--mirror", "--branches"].includes(arg)) {
+        return `\`git push ${arg}\` would push ${this.main} from the repository of`;
+      } else if (!arg.startsWith("-")) {
+        positional.push(arg);
+      }
+    }
+    const refspecs = positional.slice(1);
+    // No refspec: the branch checked out goes to its namesake.
+    if (refspecs.length === 0) {
+      return branch === this.main
+        ? `\`git push\` on ${this.main} would push it from the repository of`
+        : null;
+    }
+    for (const refspec of refspecs) {
+      const spec = refspec.replace(/^\+/, "");
+      const colon = spec.indexOf(":");
+      let target = colon < 0 ? spec : spec.slice(colon + 1);
+      if (colon < 0 && (target === "HEAD" || target === "@")) {
+        target = branch ?? "";
+      }
+      if (this.#isMain(target)) {
+        return `\`git push ${refspec}\` would move ${this.main} on the remote ` +
+          `without a pull request, from the repository of`;
+      }
+    }
+    return null;
   }
 
   /**
@@ -220,11 +341,18 @@ export class CheckoutGuard {
         index++;
       }
     }
-    if (!this.inside(dir, dir) && !elsewhere) return null;
     const command = args[index];
     const rest = args.slice(index + 1);
     if (command === undefined) return null;
-    if (readOnlyGit(command, rest)) {
+    const repository = elsewhere
+      ? this.repository(this.dir)
+      : this.repository(dir);
+    if (repository) {
+      const problem = this.#movesMain(command, rest, repository.branch);
+      if (problem) return problem;
+    }
+    if (!this.inside(dir, dir) && !elsewhere) return null;
+    if (readOnlyGit(command, rest, this.main)) {
       // A worktree goes beside the checkout, not in it.
       if (command === "worktree" && rest[0] === "add") {
         const path = rest.slice(1).filter((arg, at, all) =>
@@ -586,6 +714,13 @@ function reads(name: string, args: string[]): boolean {
         ["--version", "-V", "--help", "-h"].includes(args[0]);
     case "gh": {
       const sub = operands(args).slice(0, 2).join(" ");
+      // Merging a pull request from a local repository switches, pulls and
+      // deletes branches there; with `--repo` it touches nothing local.
+      if (sub === "pr merge") {
+        return args.some((arg) =>
+          arg === "-R" || arg === "--repo" || arg.startsWith("--repo=")
+        );
+      }
       return !GH_WRITES.includes(sub);
     }
   }
@@ -593,7 +728,7 @@ function reads(name: string, args: string[]): boolean {
 }
 
 /** git subcommands that read, and the few that write only beside the tree. */
-function readOnlyGit(command: string, args: string[]): boolean {
+function readOnlyGit(command: string, args: string[], main: string): boolean {
   const flags = args.filter((arg) => arg.startsWith("-"));
   const positional = operands(args);
   const writesFile = args.some((arg) => arg.startsWith("--output"));
@@ -618,7 +753,7 @@ function readOnlyGit(command: string, args: string[]): boolean {
     case "show-ref":
     case "help":
     case "version":
-    // Moves refs on the remote only.
+    // Moves refs on the remote only; one that moves main is refused before.
     case "push":
       return !writesFile;
     case "reflog":
@@ -650,14 +785,65 @@ function readOnlyGit(command: string, args: string[]): boolean {
         (positional[0] === "remove" &&
           !flags.some((flag) => flag === "-f" || flag === "--force"));
     case "merge":
-      // Fast-forward only: the checkout moves to a commit that was landed
-      // whole, as a deploy expects.
+      // Fast-forward only, and only to what origin has: the checkout moves
+      // to a commit that was landed whole, through a pull request, as a
+      // deploy expects.
       return flags.includes("--ff-only") &&
         !flags.some((flag) =>
           ["--abort", "--continue", "--quit"].includes(flag)
-        );
+        ) && positional.length === 1 && upstream(positional[0], main);
+    case "pull":
+      return flags.includes("--ff-only") &&
+        !flags.some((flag) =>
+          flag === "-r" || flag.startsWith("--rebase") ||
+          flag === "--no-ff" || flag === "--squash"
+        ) &&
+        (positional.length <= 1 ||
+          (positional.length === 2 &&
+            positional[1].replace(/^refs\/heads\//, "") === main));
   }
   return false;
+}
+
+/** Whether `ref` is a remote's copy of `main`, or the upstream. */
+function upstream(ref: string, main: string): boolean {
+  return ["@{u}", "@{upstream}"].includes(ref) ||
+    new RegExp(`^(refs/remotes/)?[^/]+/${main}$`).test(ref);
+}
+
+/**
+ * The git directory of the repository `dir` is in, and the directory it
+ * shares with the repository's other worktrees, as git's files name them.
+ */
+function gitDirs(dir: string): { gitDir: string; common: string } | null {
+  let at = dir;
+  for (;;) {
+    const dotGit = join(at, ".git");
+    try {
+      const info = statSync(dotGit);
+      if (info.isDirectory()) return { gitDir: dotGit, common: dotGit };
+      if (info.isFile()) {
+        const line = /^gitdir:\s*(.+)$/m.exec(readFileSync(dotGit, "utf8"));
+        if (!line) return null;
+        const gitDir = resolve(at, line[1].trim());
+        let common = gitDir;
+        try {
+          common = resolve(
+            gitDir,
+            readFileSync(join(gitDir, "commondir"), "utf8").trim(),
+          );
+        } catch {
+          // No commondir: a repository of its own.
+        }
+        return { gitDir, common };
+      }
+    } catch {
+      // Not here: look further up.
+    }
+    const parent = dirname(at);
+    if (parent === at) return null;
+    at = parent;
+  }
 }
 
 /** Where a session's tools start, for a hook given no directory. */

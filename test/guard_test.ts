@@ -98,6 +98,14 @@ Deno.test("Bash: what changes helm's checkout is refused", () => {
       [`FOO=1 env BAR=2 git -C ${helm} checkout main`, tree],
       // A worktree put inside the checkout.
       [`git -C ${helm} worktree add -b x inner`, tree],
+      // main moves only from origin, never from a local branch.
+      [`git -C ${helm} merge --ff-only feature`, tree],
+      [`git -C ${helm} merge feature`, tree],
+      [`git -C ${helm} pull origin main`, tree],
+      [`git -C ${helm} pull --ff-only origin feature`, tree],
+      [`git -C ${helm} pull --rebase --ff-only`, tree],
+      // gh would switch and pull branches in the checkout itself.
+      [`cd ${helm} && gh pr merge 12 --squash --delete-branch`, tree],
     ] as const
   ) {
     assert(bash(command, cwd), `${command} (from ${cwd})`);
@@ -115,11 +123,9 @@ Deno.test("Bash: reading helm's checkout, and landing in it, goes ahead", () => 
         `git -C ${helm} worktree add -b feature ${base}/worktrees/helm/f main`,
         tree,
       ],
-      [`git -C ${helm} merge --ff-only feature`, tree],
-      [
-        `cd ${helm} && git merge --ff-only feature && git push origin main`,
-        tree,
-      ],
+      [`git -C ${helm} merge --ff-only origin/main`, tree],
+      [`git -C ${helm} pull --ff-only origin main`, tree],
+      [`cd ${helm} && git fetch origin && git merge --ff-only @{u}`, tree],
       [`git -C ${helm} rev-parse HEAD`, tree],
       [`git -C ${helm} fetch origin`, tree],
       [`git -C ${helm} worktree remove ${tree}`, tree],
@@ -224,4 +230,110 @@ Deno.test("a path not made yet is placed where its real directory is", () => {
     realPath("../helm/./x", tree + "/.."),
     `${base}/worktrees/helm/x`,
   );
+});
+
+// A real repository, with a linked worktree, for what moves main.
+function sh(cwd: string, ...args: string[]) {
+  const { success, stderr } = new Deno.Command("git", {
+    args,
+    cwd,
+    stdout: "null",
+    stderr: "piped",
+    env: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" },
+  }).outputSync();
+  if (!success) throw new Error(new TextDecoder().decode(stderr));
+}
+const repo = `${base}/repo`;
+const linked = `${base}/worktrees/repo/feature`;
+const other = `${base}/other`;
+Deno.mkdirSync(repo);
+Deno.mkdirSync(other);
+sh(repo, "init", "--quiet", "-b", "main");
+sh(
+  repo,
+  "-c",
+  "user.name=t",
+  "-c",
+  "user.email=t@t",
+  "commit",
+  "--quiet",
+  "--allow-empty",
+  "-m",
+  "x",
+);
+sh(repo, "worktree", "add", "--quiet", "-b", "feature", linked);
+sh(other, "init", "--quiet", "-b", "main");
+Deno.mkdirSync(`${linked}/src`);
+const repoGuard = new CheckoutGuard(repo);
+const inRepo = (command: string, cwd = linked) =>
+  repoGuard.verdict("Bash", { command }, cwd);
+
+Deno.test("Bash: nothing in helm's repository pushes to main or moves it", () => {
+  for (
+    const [command, cwd] of [
+      ["git push origin main", repo],
+      ["git push", repo],
+      ["git push origin HEAD", repo],
+      ["git push origin HEAD:main", linked],
+      ["git push origin feature:main", linked],
+      ["git push origin HEAD:refs/heads/main", linked],
+      ["git push --force origin main", linked],
+      ["git push -f origin +feature:main", linked],
+      ["git push origin main", linked],
+      ["git push --all origin", linked],
+      ["git push --mirror origin", linked],
+      ["git push origin --delete main", linked],
+      ["git push origin :main", linked],
+      ["git push origin 'refs/heads/*:refs/heads/*'", linked],
+      ["git push -o ci.skip origin HEAD:main", linked],
+      // From a subdirectory, and by naming the worktree.
+      ["git push origin HEAD:main", `${linked}/src`],
+      [`git -C ${linked} push origin HEAD:main`, other],
+      [`cd ${linked} && git push origin feature:main`, other],
+      [`git -C ${repo} push origin main`, other],
+      // Moving main locally from a worktree.
+      ["git update-ref refs/heads/main HEAD", linked],
+      ["git branch -f main HEAD", linked],
+      ["git fetch origin feature:main", linked],
+      // In the checkout: only from origin.
+      ["git commit --allow-empty -m x", repo],
+      ["git merge --ff-only feature", repo],
+    ] as const
+  ) {
+    assert(inRepo(command, cwd), `${command} (from ${cwd})`);
+  }
+});
+
+Deno.test("Bash: pushing a branch, landing from origin, and other repositories go ahead", () => {
+  for (
+    const [command, cwd] of [
+      ["git push -u origin feature", linked],
+      ["git push", linked],
+      ["git push origin HEAD", linked],
+      ["git push --force-with-lease origin feature", linked],
+      ["git push origin HEAD:feature", linked],
+      ["git push origin --delete feature", linked],
+      ["git push --tags origin", linked],
+      ["gh pr create --base main --title x --body y", linked],
+      ["gh pr merge --squash", linked],
+      [`gh pr merge feature --squash -R owner/repo`, repo],
+      ["git fetch origin", linked],
+      ["git branch -d feature", repo],
+      [`git -C ${repo} pull --ff-only origin main`, linked],
+      [`git -C ${repo} pull --ff-only`, linked],
+      [`git -C ${repo} merge --ff-only origin/main`, linked],
+      // Another repository's main is its own business.
+      ["git push origin main", other],
+      ["git push origin HEAD:main", "/tmp"],
+    ] as const
+  ) {
+    assertEquals(inRepo(command, cwd), null, `${command} (from ${cwd})`);
+  }
+});
+
+Deno.test("a worktree is known as helm's repository, with its branch", () => {
+  assertEquals(repoGuard.repository(linked), { branch: "feature" });
+  assertEquals(repoGuard.repository(`${linked}/src`), { branch: "feature" });
+  assertEquals(repoGuard.repository(repo), { branch: "main" });
+  assertEquals(repoGuard.repository(other), null);
 });

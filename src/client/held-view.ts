@@ -24,6 +24,7 @@ import {
   type TreeNode,
 } from "./held-model.ts";
 import { renderMarkdown } from "./markdown.ts";
+import { copyable } from "./copy.ts";
 
 export interface HeldCardContext {
   /** An answer to this act is on its way. */
@@ -106,7 +107,11 @@ export function heldCard(
         : nothing}
       <details class="held-raw">
         <summary>Show raw input</summary>
-        <pre class="held-input">${JSON.stringify(act.input, null, 2)}</pre>
+        ${copyable(
+          html`<pre class="held-input">${
+            JSON.stringify(act.input, null, 2)
+          }</pre>`,
+        )}
       </details>
       <div class="held-actions">
         <input
@@ -146,7 +151,7 @@ function body(
         ${fold(
           "command",
           lineCount(view.command),
-          html`<pre class="held-command">${view.command}</pre>`,
+          copyable(html`<pre class="held-command">${view.command}</pre>`),
         )}
         ${view.cwd
           ? html`<div class="held-line">
@@ -180,7 +185,7 @@ function body(
         ${fold(
           "content",
           lineCount(view.content),
-          html`<pre class="held-input">${view.content}</pre>`,
+          copyable(html`<pre class="held-input">${view.content}</pre>`),
         )}
       `;
     case "lookup":

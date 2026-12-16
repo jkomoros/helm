@@ -9,6 +9,7 @@ import { guard } from "lit/directives/guard.js";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { renderMarkdown } from "./markdown.ts";
+import { copyable, splitCommand } from "./copy.ts";
 import {
   type DraftBlock,
   isSubagentTool,
@@ -350,6 +351,9 @@ export class TranscriptView extends LitElement {
         const subagent = isSubagentTool(item.name) || item.childCount > 0;
         const agentRunning = state === "running" ||
           this.runningCalls.has(item.id);
+        const split = open
+          ? splitCommand(item.input)
+          : { rest: undefined, command: undefined };
         return html`
           <details
             class="item fold tool ${state}"
@@ -368,14 +372,28 @@ export class TranscriptView extends LitElement {
             ${open
               ? html`
                 <div class="fold-body">
-                  <div class="label">Input</div>
-                  <pre>${JSON.stringify(item.input, null, 2)}</pre>
+                  ${split.command !== undefined
+                    ? html`
+                      <div class="label">Command</div>
+                      ${copyable(html`<pre>${split.command}</pre>`)}
+                    `
+                    : nothing}
+                  ${split.rest !== undefined
+                    ? html`
+                      <div class="label">Input</div>
+                      ${copyable(
+                        html`<pre>${JSON.stringify(split.rest, null, 2)}</pre>`,
+                      )}
+                    `
+                    : nothing}
                   ${item.result
                     ? html`
                       <div class="label">
                         ${item.result.isError ? "Error" : "Output"}
                       </div>
-                      <pre>${clip(item.result.text) || "(empty)"}</pre>
+                      ${copyable(
+                        html`<pre>${clip(item.result.text) || "(empty)"}</pre>`,
+                      )}
                     `
                     : html`<div class="label">${
                       state === "running" ? "Running…" : "No result"

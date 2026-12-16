@@ -170,6 +170,57 @@ pre code {
   font-size: inherit;
 }
 
+/*
+ * A block of code, with its copy button in the corner: see
+ * src/client/copy.ts. Quiet until the pointer is over the block; always shown
+ * where there is no hover.
+ */
+.code-block {
+  position: relative;
+}
+
+.code-block > .copy-code {
+  position: absolute;
+  top: 8px;
+  right: 6px;
+  z-index: 1;
+  padding: 1px 7px;
+  font: 11.5px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  color: var(--muted);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.code-block:hover > .copy-code,
+.code-block > .copy-code:focus-visible,
+.code-block > .copy-code.done {
+  opacity: 1;
+}
+
+.code-block > .copy-code:hover {
+  color: var(--text);
+}
+
+.code-block > .copy-code.done {
+  color: var(--working);
+  border-color: var(--working);
+}
+
+@media (hover: none), (pointer: coarse) {
+  .code-block > .copy-code {
+    opacity: 0.85;
+    padding: 3px 9px;
+  }
+
+  /* Always shown, it keeps clear of the block's first line. */
+  .code-block > pre {
+    padding-right: 64px;
+  }
+}
+
 /* Sidebar */
 
 /*
@@ -2126,6 +2177,7 @@ option.reserve {
 }
 
 .clamp > pre,
+.clamp > .code-block > pre,
 .clamp .held-input,
 .held .diff {
   max-height: none;

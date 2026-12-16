@@ -196,3 +196,34 @@ Deno.test("an archived session waits on no one, and its held acts stay", async (
     assertEquals(waitingCount(sessions, (id) => held[id] ?? 0), 4);
   });
 });
+
+Deno.test("a parked session is out of Needs you and the tab's count", async () => {
+  const { waitsOnYou, waitingCount, parkedLast } = await import(
+    "../src/client/attention.ts"
+  );
+  const base = {
+    id: "a",
+    archived: false,
+    asks: true,
+    overage: null,
+    busVets: 1,
+    parked: false,
+  };
+  assertEquals(waitsOnYou(base, 1), true);
+  assertEquals(waitsOnYou({ ...base, parked: true }, 1), false);
+  assertEquals(
+    waitingCount(
+      [base, { ...base, id: "b", parked: true }],
+      () => 1,
+    ),
+    3,
+  );
+  // Parked rows go to the bottom of their group, each part in its order.
+  const rows = [
+    { id: "p1", parked: true },
+    { id: "a" },
+    { id: "p2", parked: true },
+    { id: "b", parked: false },
+  ];
+  assertEquals(parkedLast(rows).map((row) => row.id), ["a", "b", "p1", "p2"]);
+});

@@ -66,6 +66,8 @@ export interface SessionActions {
   copy(text: string, what: string): void;
   feedback(): void;
   archive(archived: boolean): void;
+  /** Parks it ("not now") or unparks it. See docs/parking.md. */
+  park(parked: boolean): void;
   /** Lets it run commands on a linked machine, or no longer. */
   setMachine(machine: string, allowed: boolean): void;
   /** Clears these sub-agents from the sidebar. */
@@ -417,6 +419,18 @@ export function sessionMenu(
         "Feedback about this session…",
         actions.feedback,
         key("feedback"),
+      ),
+    ]),
+    ...(session.archived || claims ? [] : [
+      action(
+        session.parked ? "Unpark" : "Park",
+        () => actions.park(!session.parked),
+        {
+          title: session.parked
+            ? "Put it back in Needs you and the next key."
+            : "Not now: keep it, dimmed, out of Needs you and the next key " +
+              "until something new needs you.",
+        },
       ),
     ]),
     action(

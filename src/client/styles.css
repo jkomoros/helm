@@ -4771,3 +4771,55 @@ nav[tabindex="-1"]:focus,
   color: var(--muted);
   font-size: 13px;
 }
+
+/*
+ * Parked: "not now". The row stays in its group, dimmed, its dot a ring in
+ * the tone it would have. See docs/parking.md.
+ */
+.session-row.parked .session-title,
+.session-row.parked .session-meta .needs {
+  color: var(--muted);
+}
+
+.session-row.parked .session-title.unread {
+  font-weight: normal;
+}
+
+.parked-mark {
+  margin-right: 4px;
+  font-size: 0.85em;
+}
+
+.dot.ring,
+.under-dots .dot.ring {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--idle);
+}
+
+.dot.ring.waiting,
+.dot.ring.asks {
+  box-shadow: inset 0 0 0 1.5px var(--waiting);
+}
+
+.dot.ring.unread {
+  box-shadow: inset 0 0 0 1.5px var(--unread);
+}
+
+.dot.ring.error {
+  box-shadow: inset 0 0 0 1.5px var(--error);
+}
+
+.needs-you .parked-line {
+  display: block;
+  padding: 2px var(--rail-pad-x, 10px);
+  font-size: var(--rail-meta);
+  color: var(--muted);
+}
+
+button.plain.parked-chip {
+  padding: 1px 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: var(--rail-meta);
+  color: var(--muted);
+}

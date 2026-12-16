@@ -242,6 +242,7 @@ Deno.test("an idle session's menu offers what helm can do with it", () => {
     "Copy working directory",
     "--",
     "Feedback about this session…",
+    "Park",
     "Archive",
   ]);
 });
@@ -828,4 +829,16 @@ Deno.test("the header menu shows the sounds key", () => {
     ),
     ["sounds"],
   );
+});
+
+Deno.test("Park and Unpark sit beside Archive, and call park", () => {
+  const { calls, actions } = recorder();
+  choose(sessionMenu(session(), context(actions)), "Park");
+  choose(sessionMenu(session({ parked: true }), context(actions)), "Unpark");
+  assertEquals(calls, [["park", true], ["park", false]]);
+  const labels = (changes: Partial<SessionRecord>) =>
+    outline(sessionMenu(session(changes), context(actions)));
+  // An archived session, or helm's own claims call, is not parked.
+  assertEquals(labels({ archived: true }).includes("Park"), false);
+  assertEquals(labels({ role: "claims" }).includes("Park"), false);
 });

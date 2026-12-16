@@ -6356,14 +6356,16 @@ export class AgentHost implements HostApi {
     }
     this.#scheduleRelease(sessionId, status);
     if (session.status === status && session.statusDetail === detail) return;
-    this.#updateSession(sessionId, { status, statusDetail: detail }, true);
-    // A turn that ends on a new question is something new for the user.
-    if (session.parked && session.status === "working") {
-      const now = this.#store.session(sessionId);
-      if (now && attentionOf(now, this.#store.attention(sessionId)).asks) {
-        this.#unparkFor(sessionId, "new");
-      }
+    // A turn that ends on a new question is something new for the user:
+    // unparked first, so the page chimes for it as for any other.
+    if (
+      session.parked && session.status === "working" &&
+      attentionOf({ ...session, status }, this.#store.attention(sessionId))
+        .asks
+    ) {
+      this.#unparkFor(sessionId, "new");
     }
+    this.#updateSession(sessionId, { status, statusDetail: detail }, true);
     this.#bus?.statusChanged(
       { ...session, status, statusDetail: detail },
       session.status,

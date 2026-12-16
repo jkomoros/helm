@@ -168,7 +168,13 @@ import {
   underLine,
 } from "./subagents.ts";
 import { inAppWindow, openInBrowser } from "./app-window.ts";
-import { rowTone, TONE_LABEL, waitingCount, waitsOnYou } from "./attention.ts";
+import {
+  parkedLast,
+  rowTone,
+  TONE_LABEL,
+  waitingCount,
+  waitsOnYou,
+} from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 import { copyable } from "./copy.ts";
@@ -666,11 +672,14 @@ export class HelmApp extends LitElement {
       case "session": {
         const before = this.#sessions.get(message.session.id)?.status;
         // Live, unlike the statuses `hello` hands over: these may chime.
-        this.#sounds.observe(
-          message.session.id,
-          before,
-          message.session.status,
-        );
+        // A parked one does not: what is new enough unparks it first.
+        if (!message.session.parked) {
+          this.#sounds.observe(
+            message.session.id,
+            before,
+            message.session.status,
+          );
+        }
         this.#sessions.set(message.session.id, message.session);
         // A turn that ended may have opened or pushed to a pull request.
         if (
@@ -1211,13 +1220,13 @@ export class HelmApp extends LitElement {
 
   /**
    * Unread sessions as the sidebar lists them, outside Needs you: not
-   * archived, and no child whose parent is in view, as its words go to the
+   * archived or parked, and no child whose parent is in view, as its words go to the
    * parent. Folded children have no row; unfolded ones are `.child` rows.
    */
   #unreadIds(): string[] {
     return this.#rowIds(".sidebar a.session-row:not(.child)").filter((id) => {
       const session = this.#sessions.get(id)!;
-      return session.unread && !session.archived;
+      return session.unread && !session.archived && !session.parked;
     });
   }
 
@@ -2634,6 +2643,9 @@ export class HelmApp extends LitElement {
         ]);
       }
     }
+    for (const [root, list] of groups) groups.set(root, parkedLast(list));
+    const parkedCount =
+      sessions.filter((session) => session.parked && !session.archived).length;
     const row = (session: SessionRecord, depth = 0): TemplateResult => {
       const held = this.#heldCount(session);
       const needs = this.#needs(session);
@@ -2767,7 +2779,9 @@ export class HelmApp extends LitElement {
               `
               : html`
                 <a
-                  class="session-row ${mark} ${depth > 0 ? "child" : ""}"
+                  class="session-row ${mark} ${depth > 0
+                    ? "child"
+                    : ""} ${session.parked ? "parked" : ""}"
                   aria-current="${mark === "current" ? "page" : "false"}"
                   title="${mark === "holds-current"
                     ? "Back to the session from its sub-agent"
@@ -2786,7 +2800,7 @@ export class HelmApp extends LitElement {
                   @click="${(event: Event) => this.#longPress.swallow(event)}"
                 >
                   <span
-                    class="dot ${tone}"
+                    class="dot ${tone} ${session.parked ? "ring" : ""}"
                     title="${toneLabel ??
                       (session.status === "listening" &&
                           session.statusDetail
@@ -2796,7 +2810,9 @@ export class HelmApp extends LitElement {
                   <span class="session-title ${tone === "unread"
                     ? "unread"
                     : ""}">
-                    ${session.title}
+                    ${session.parked
+                      ? html`<span class="parked-mark" title="Parked">⏸</span>`
+                      : nothing}${session.title}
                     <span class="session-meta" title="${meta}">${needs
                       ? html`<span class="needs">${needsView(needs)}</span>`
                       : tone === "asks"
@@ -2903,11 +2919,21 @@ export class HelmApp extends LitElement {
                 Number(a.role === "claims") - Number(b.role === "claims")
               ).map((session) => row(session))}</section>`
             : nothing}
-          ${needsYou.length > 0
+          ${needsYou.length > 0 || parkedCount > 0
             ? html`
               <section class="needs-you">
                 <h2>Needs you</h2>
                 ${needsYou.map((session) => row(session))}
+                ${parkedCount > 0
+                  ? html`
+                    <button
+                      class="plain parked-line"
+                      title="Parked: not now. Show the first parked row."
+                      @click="${() =>
+                        this.#focusRow(".sidebar a.session-row.parked", null)}"
+                    >${parkedCount} parked</button>
+                  `
+                  : nothing}
               </section>
             `
             : nothing}
@@ -3275,6 +3301,7 @@ export class HelmApp extends LitElement {
         copy: (text, what) => this.#copy(text, what),
         feedback: () => this.#openFeedback(session.id),
         archive: (archived) => this.#archive(session, archived),
+        park: (parked) => this.#park(session, parked),
         clearSubagents: (ids) => this.#clearSubagents(session.id, ids, true),
         showCleared: (show) => this.#setShowCleared(session.id, show),
         setRead: (state) => this.#setRead(session, state),
@@ -3604,6 +3631,32 @@ export class HelmApp extends LitElement {
             this.#quietOpen = quiet;
             location.hash = `#/s/${session.id}`;
           }
+        });
+      },
+    });
+  }
+
+  /**
+   * Parks a session or unparks it, with Undo in the note. See
+   * docs/parking.md.
+   */
+  async #park(session: SessionRecord, parked: boolean): Promise<void> {
+    const receipt = await this.#command(
+      { kind: "set-parked", sessionId: session.id, parked },
+      `park:${session.id}`,
+    );
+    if (receipt.status !== "succeeded") return;
+    this.#note(`${parked ? "Parked" : "Unparked"} ${session.title}`, {
+      label: "Undo",
+      run: () => {
+        clearTimeout(this.#noticeTimer);
+        this.#notice = null;
+        this.#noticeAction = null;
+        this.requestUpdate();
+        this.#command({
+          kind: "set-parked",
+          sessionId: session.id,
+          parked: !parked,
         });
       },
     });
@@ -5504,6 +5557,16 @@ export class HelmApp extends LitElement {
                 >${needsView(needs)}</button>
               `
               : html`<span>${STATUS_LABEL[session.status]}</span>`}
+            ${session.parked
+              ? html`
+                <button
+                  class="plain parked-chip"
+                  title="Parked: out of Needs you and the next key. Unpark it."
+                  ?disabled="${this.#busy.has(`park:${session.id}`)}"
+                  @click="${() => this.#park(session, false)}"
+                >Parked · Unpark</button>
+              `
+              : nothing}
             ${session.parentId
               ? html`
                 <a

@@ -516,11 +516,11 @@ between providers:
   edits gets a Codex child in Read only, since Codex has nothing between. Where
   every mode is wider the spawn is refused. `send_message`'s width check
   compares on the same scale.
-- **Sandbox.** helm's sandbox switch is Claude's. A parent with a confined
-  session at or above it starts no child of another provider. A Codex child in
-  `auto` would be confined by Codex's own sandbox, but how far that reaches is
-  Codex's config, not helm's (see Known gaps), so the spawn stays refused; a
-  move, which is the user's act, is held to the width rule instead.
+- **Sandbox.** Under a confined session a child of another provider is held as a
+  move holds one ("Sandbox across providers" under Authority): a Claude child is
+  sandboxed, a Codex child keeps a mode Codex confines itself, and an
+  Antigravity child, which helm cannot sandbox, starts in `plan`. This default
+  replaced refusing the spawn; it is provisional until the user decides it.
 - **Cost.** No provider says what its models cost against another's, so a child
   of another provider runs on its provider's default model, and a `model` named
   for one is refused. The user can change it.
@@ -613,9 +613,6 @@ note, with a link, where a child of its was taken over.
   own `config.toml` (`[sandbox_workspace_write]`: `network_access`,
   `writable_roots`), which helm does not read or pin. A user who widens it there
   widens every Codex session in `auto`.
-- A session the user narrows directly to `plan` or `default`, under a confined
-  one, keeps letting its sandboxed commands through until its process next
-  starts: only a narrowing that follows a session above closes it.
 - The user moving a child to another directory (main's move) is the user's act
   and is not checked against the rule for where a spawn may start.
 - The limits on forging a relay at the level of the model: see "What remains

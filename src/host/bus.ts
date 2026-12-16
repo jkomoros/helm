@@ -392,12 +392,13 @@ that does not share your blind spots. Such a child:
 - runs on its provider's default model: helm cannot compare what two
   providers' models cost, so leave \`model\` out;
 - takes the widest of its provider's modes that is no wider than yours,
-  which may be a read-only one, so brief it for what it can do;
+  which may be a read-only one, so brief it for what it can do. Under a
+  sandbox, one helm cannot sandbox (Gemini) only plans;
 - has none of helm's tools: it cannot message you mid-turn, start
   sessions or read others. Its final message each turn is its report, so
   say in the brief what that message should hold;
 - starts only in a repository where the user has run a session of that
-  provider before, and not while you are sandboxed.`;
+  provider before.`;
 }
 
 /**
@@ -879,15 +880,9 @@ export class Bus {
       );
     }
     if (named === parent.provider) return;
-    // Anything above confined counts: a session moved between providers
-    // may have lost the switch its own parent still has.
-    if (this.lineage(parent.id).some(confined)) {
-      throw new BusError(
-        `you or a session above you is sandboxed, and helm's sandbox does not confine a ` +
-          `${PROVIDERS[named].label} session, so you may start one only of ` +
-          `your own provider.`,
-      );
-    }
+    // Under a confined session it is held as a move holds it: sandboxed
+    // where its provider has the switch, else in a mode that is confined or
+    // only reads (`#modeWithin` in host.ts).
     return named;
   }
 

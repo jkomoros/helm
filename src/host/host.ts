@@ -588,6 +588,12 @@ export class AgentHost implements HostApi {
   #waiters = new Map<string, (decision: PermissionDecision) => void>();
   /** Per-session tails of the ordered command queue. */
   #chains = new Map<string, Promise<unknown>>();
+  /**
+   * Whether each agent helm started is letting its sandboxed commands
+   * through unasked: what `sandboxAsks` was when its process started. A
+   * session with none recorded is taken to let them through.
+   */
+  #startedAsks = new Map<string, boolean>();
   /** Commands being carried out now, by id, with their eventual receipts. */
   #running = new Map<string, Promise<Receipt>>();
   #idleTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -1931,6 +1937,15 @@ export class AgentHost implements HostApi {
       (this.#bus?.lineage(session.id).slice(1).some(confined) ?? false);
   }
 
+  /**
+   * Whether a session's live agent lets sandboxed commands through that its
+   * record now says must ask: it was started before they had to.
+   */
+  #asksStale(session: StoredSession): boolean {
+    return this.#driverFor(session.provider).isLive(session.id) &&
+      this.#sandboxAsks(session) && this.#startedAsks.get(session.id) !== true;
+  }
+
   #context(session: StoredSession): SessionContext {
     // Codex has no in-process tools, and a call made for claims only
     // answers: neither has the bus.
@@ -2325,8 +2340,10 @@ export class AgentHost implements HostApi {
       await this.#enqueue(sessionId, () => bus.give(sessionId));
     } else {
       this.#setStatus(sessionId, "working");
+      const context = this.#context(session);
+      this.#startedAsks.set(sessionId, !!context.sandboxAsks);
       const result = await driver.startSession(sessionId, {
-        ...this.#context(session),
+        ...context,
         ...this.#input(prompt, origin),
       });
       this.#keepProviderSessionId(sessionId, result);
@@ -2477,7 +2494,10 @@ export class AgentHost implements HostApi {
           mode: across
             ? this.#modeWithin(provider, this.#bus?.lineage(parent.id) ?? [])
             : parent.mode,
-          sandbox: parent.sandbox,
+          // Sandboxed where its provider has the switch and anything above
+          // is confined, by whatever confines it.
+          sandbox: this.#bus?.lineage(parent.id).some(confined) ??
+            parent.sandbox,
           model,
           title: request.title,
           ...(request.worktree ? { worktree: request.worktree } : {}),
@@ -2578,8 +2598,10 @@ export class AgentHost implements HostApi {
     this.#requireNotHeldForCredits(this.#store.session(session.id) ?? session);
     const driver = this.#driverFor(session.provider);
     const context = this.#context(session);
-    const known = driver.isLive(session.id) ||
+    const live = driver.isLive(session.id);
+    const known = live ||
       this.#store.sessionResumeState(session.id)?.providerStarted;
+    if (!live) this.#startedAsks.set(session.id, !!context.sandboxAsks);
     const from = origin ? this.#input(text, origin) : { text };
     if (known) {
       const result = await driver.prompt(
@@ -3429,13 +3451,34 @@ export class AgentHost implements HostApi {
       await this.#driverFor(provider).setMode(sessionId, mode),
     );
     this.#updateSession(sessionId, { mode }, false);
+    const stale = this.#asksStale(this.#store.session(sessionId)!);
     this.#append(
       sessionId,
-      helmEvent("helm.mode", "system", `Permission mode: ${mode}`, {
-        mode,
-        issuedBy,
-      }),
+      helmEvent(
+        "helm.mode",
+        "system",
+        `Permission mode: ${mode}${
+          stale
+            ? " (its turn was stopped and its process closed, so that " +
+              "sandboxed commands ask)"
+            : ""
+        }`,
+        { mode, issuedBy },
+      ),
     );
+    if (stale) {
+      // Already in this session's queue: closed here, it starts again as
+      // recorded.
+      await this.#interrupt(sessionId, HELM_ISSUER, {
+        kind: "system",
+        reason: FAMILY_STOPPED,
+      }).catch((error) =>
+        console.error("helm: stopping a session failed", sessionId, error)
+      );
+      await this.#driverFor(provider).release(sessionId).catch((error) =>
+        console.error("helm: closing a session failed", sessionId, error)
+      );
+    }
     this.#narrowFamily(sessionId);
     return {};
   }
@@ -3474,7 +3517,11 @@ export class AgentHost implements HostApi {
       if (
         sandbox === session.sandbox &&
         !above.some((one) => wider(session, one))
-      ) continue;
+      ) {
+        // No wider, but its agent may still let through what must ask now.
+        if (this.#asksStale(session)) this.#restartQueued(id, sessionId);
+        continue;
+      }
       const fit = fitMode(
         session.provider,
         modes,
@@ -3487,7 +3534,7 @@ export class AgentHost implements HostApi {
       // Which process is running is not known here, so one whose sandboxed
       // commands must now ask is started again to be sure they do.
       const restart = fit === null || sandbox !== session.sandbox ||
-        this.#sandboxAsks(this.#store.session(id)!);
+        this.#asksStale(this.#store.session(id)!);
       const what = [
         `Permission mode: ${mode}`,
         ...(sandbox !== session.sandbox ? ["sandbox on"] : []),
@@ -3555,6 +3602,41 @@ export class AgentHost implements HostApi {
         console.error("helm: narrowing a child failed", id, error)
       );
     }
+  }
+
+  /** Closes a descendant's process in its own queue, so it starts as recorded. */
+  #restartQueued(id: string, following: string): void {
+    this.#enqueue(id, async () => {
+      const now = this.#store.session(id);
+      if (!now || !this.#asksStale(now)) return;
+      const driver = this.#driverFor(now.provider);
+      await this.#interrupt(id, HELM_ISSUER, {
+        kind: "system",
+        reason: FAMILY_STOPPED,
+      }).catch((error) =>
+        console.error("helm: stopping a narrowed child failed", id, error)
+      );
+      await driver.release(id).catch((error) =>
+        console.error("helm: closing a narrowed child failed", id, error)
+      );
+      this.#append(
+        id,
+        helmEvent(
+          "helm.mode",
+          "system",
+          `Permission mode: ${now.mode} (its turn was stopped and its ` +
+            `process closed, so that sandboxed commands ask)`,
+          {
+            mode: now.mode,
+            sandbox: now.sandbox,
+            issuedBy: HELM_ISSUER,
+            following,
+          },
+        ),
+      );
+    }).catch((error) =>
+      console.error("helm: restarting a child failed", id, error)
+    );
   }
 
   async #setModel(

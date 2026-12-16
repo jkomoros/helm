@@ -158,19 +158,21 @@ Deno.test("a child of another provider is refused where it would be wider, costl
   await r.host.stop();
 });
 
-Deno.test("a sandboxed lead starts no child of another provider", async () => {
+Deno.test("a sandboxed lead's child of another provider is held as a move holds it", async () => {
   const r = await crossRig(true);
   await r.trust("antigravity");
+  await r.trust("codex");
   const parent = await r.start();
-  const outcome = await r.driver.tool(parent, "spawn_session", {
-    prompt: "x",
-    provider: "antigravity",
-  });
-  assertEquals(outcome.isError, true);
-  assertStringIncludes(outcome.text, "sandboxed");
+  assertEquals(r.session(parent).sandbox, true);
+  // helm cannot sandbox Antigravity: it only plans.
+  const gemini = await r.spawn(parent, { provider: "gemini" });
+  assertEquals(r.session(gemini).mode, "plan");
+  assertEquals(started(r.other("antigravity").calls, gemini).mode, "plan");
+  // Codex's auto runs in Codex's own sandbox.
+  const codex = await r.spawn(parent, { provider: "codex" });
+  assertEquals(r.session(codex).mode, "auto");
   await r.host.stop();
 });
-
 Deno.test("every session with the bus is told which providers it may start", async () => {
   const r = await crossRig();
   const parent = await r.start();
@@ -222,18 +224,14 @@ Deno.test("narrowing the lead narrows its children of other providers to their o
   await r.host.stop();
 });
 
-Deno.test("a lead under a sandboxed session starts no child of another provider", async () => {
+Deno.test("a lead under a sandboxed session starts a child of another provider only planning", async () => {
   const r = await crossRig(true);
   await r.trust("antigravity");
   const lead = await r.start();
   const middle = await r.spawn(lead);
   // However the middle session lost its switch, the lead above has it.
   r.store.updateSession(middle, { sandbox: false }, { touch: false });
-  const outcome = await r.driver.tool(middle, "spawn_session", {
-    prompt: "x",
-    provider: "antigravity",
-  });
-  assertEquals(outcome.isError, true);
-  assertStringIncludes(outcome.text, "sandboxed");
+  const gemini = await r.spawn(middle, { provider: "gemini" });
+  assertEquals(r.session(gemini).mode, "plan");
   await r.host.stop();
 });

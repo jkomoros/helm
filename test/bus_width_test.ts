@@ -674,3 +674,92 @@ Deno.test("a parent's set-mode does not wait on a child's queue", async () => {
   assertEquals((await moving).status, "succeeded");
   await host.stop();
 });
+
+// ---------------------------------------------------------------------------
+// Final pass of the devil's-advocate review, on bus-width 53169ce.
+
+// Review finding F: `#narrowFamily` skips a descendant that is neither wider
+// nor needs its sandbox turned on, before it asks `#sandboxAsks`. So a
+// sandboxed child already in `plan`, whose process was started when its
+// sandboxed commands went ahead unasked, keeps that process when the session
+// above it becomes confined and reads only (Codex `read-only`). The restart
+// that `sandboxAsks` exists for never comes: the child's sandboxed Bash still
+// runs unasked, writing where the root may not.
+Deno.test({
+  name:
+    "review F: a sandboxed plan child under a root narrowed to read-only runs with sandboxed commands asking",
+  fn: async () => {
+    const { host, session, execute, start, spawn, move, claude } = await mixed({
+      defaultSandbox: true,
+    });
+    const root = await start({ sandbox: true });
+    const child = await spawn(root);
+    assertEquals(session(child).sandbox, true);
+    claude.emit(child, claudeEvents.result("done"));
+    claude.emit(root, claudeEvents.result("done"));
+    await settle();
+    // The user puts the child in plan; its process stays up.
+    const planned = await execute({
+      kind: "set-mode",
+      sessionId: child,
+      mode: "plan",
+    });
+    assertEquals(planned.status, "succeeded", JSON.stringify(planned));
+    await move(root, "codex");
+    const narrowed = await execute({
+      kind: "set-mode",
+      sessionId: root,
+      mode: "read-only",
+    });
+    assertEquals(narrowed.status, "succeeded", JSON.stringify(narrowed));
+    await settle();
+    assertEquals(session(root).mode, "read-only");
+    // The process the child has now was started with sandboxAsks, or it has
+    // none.
+    const calls = claude.calls.filter((c) => c.id === child);
+    const lastStart = calls.findLastIndex((c) => c.method === "startSession");
+    const lastRelease = calls.findLastIndex((c) => c.method === "release");
+    const live = claude.isLive(child) && lastRelease < lastStart;
+    const started = calls[lastStart] as { input: { sandboxAsks?: boolean } };
+    assert(
+      !live || started.input.sandboxAsks === true,
+      "the child's process still lets sandboxed commands through unasked",
+    );
+    await host.stop();
+  },
+});
+
+// Finding F, directly: the user sets a sandboxed child under a sandboxed
+// parent to plan; the process it had let sandboxed commands through, so it
+// is closed, and the next starts with them asking.
+Deno.test("setting a sandboxed child under a confined parent to plan restarts it with sandboxed commands asking", async () => {
+  const { host, execute, start, spawn, claude } = await mixed();
+  const parent = await start({ sandbox: true });
+  const child = await spawn(parent);
+  claude.emit(child, claudeEvents.result("done"));
+  await settle();
+  assert(claude.isLive(child));
+  claude.calls = [];
+  await execute({ kind: "set-mode", sessionId: child, mode: "plan" });
+  await settle();
+  assert(
+    claude.calls.some((c) => c.method === "release" && c.id === child),
+    JSON.stringify(claude.calls),
+  );
+  await execute({ kind: "prompt", sessionId: child, text: "go on" });
+  await settle();
+  const started = claude.calls.find((c) =>
+    c.id === child && (c.method === "startSession" || c.method === "prompt")
+  ) as
+    | { method: "startSession"; input: { sandboxAsks?: boolean } }
+    | { method: "prompt"; options: { resume: { sandboxAsks?: boolean } } }
+    | undefined;
+  assert(started, JSON.stringify(claude.calls));
+  assertEquals(
+    started.method === "startSession"
+      ? started.input.sandboxAsks
+      : started.options.resume.sandboxAsks,
+    true,
+  );
+  await host.stop();
+});

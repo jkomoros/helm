@@ -454,27 +454,25 @@ function saidBlock(
 }
 
 /**
- * Where the user's newest message goes: just before the reply to it, where
- * that reply is shown (the strip, else the pitch slot), or last when nothing
- * has answered it yet.
+ * Where the user's newest message goes, while it is still open: just before
+ * the reply streaming to it, else last. Once the agent has answered it and
+ * its turn is over, the message is not shown: the reply is what matters.
  */
 function saidPlace(
-  overview: SessionOverview,
   context: OverviewContext,
   strip: boolean,
-): "pitch" | "before-strip" | "last" | null {
+): { at: "before-strip" | "last"; waiting: boolean } | null {
   const said = context.said;
   if (!said) return null;
   const reply = context.reply;
-  if (strip && reply && (reply.streaming || reply.seq > said.seq)) {
-    return "before-strip";
-  }
-  if (!strip) {
-    const pitch = overview.marks.find((mark) => mark.label === "pitch");
-    const shown = pitch ? pitch.source?.to ?? 0 : overview.latest?.seq ?? 0;
-    if (shown > said.seq) return "pitch";
-  }
-  return "last";
+  const after = !!reply && (reply.streaming || reply.seq > said.seq);
+  const busy = context.session.status === "working" ||
+    context.session.status === "waiting";
+  if (after && !busy) return null;
+  return {
+    at: strip && after ? "before-strip" : "last",
+    waiting: !after && busy,
+  };
 }
 
 export function overviewView(context: OverviewContext): TemplateResult {
@@ -492,9 +490,7 @@ export function overviewView(context: OverviewContext): TemplateResult {
   const line = statusLine(overview);
   const strip = replyStrip(overview, context);
   const said = context.said;
-  const place = saidPlace(overview, context, strip !== nothing);
-  // Nothing shown answers it yet, and the agent is still at work on it.
-  const waiting = place === "last" && context.session.status === "working";
+  const place = saidPlace(context, strip !== nothing);
   return html`
     <section class="overview">
       <div class="ov-status" role="status">
@@ -504,12 +500,15 @@ export function overviewView(context: OverviewContext): TemplateResult {
           >${part}</span>`
         )}
       </div>
-      ${place === "pitch" ? saidBlock(said!, false, context) : nothing}
       <div class="ov-pitch">${pitchSlot(overview, context)}</div>
       ${workSection(overview, context)} ${needsSection(overview, context)}
-      ${place === "before-strip" ? saidBlock(said!, false, context) : nothing}
+      ${place?.at === "before-strip"
+        ? saidBlock(said!, false, context)
+        : nothing}
       ${strip}
-      ${place === "last" ? saidBlock(said!, waiting, context) : nothing}
+      ${place?.at === "last"
+        ? saidBlock(said!, place.waiting, context)
+        : nothing}
     </section>
   `;
 }

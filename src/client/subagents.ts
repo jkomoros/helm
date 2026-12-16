@@ -121,3 +121,78 @@ export class RailState {
     }
   }
 }
+
+/** What the page shows: a session, and the sub-agent open over it, if any. */
+export interface Place {
+  sessionId: string;
+  subagentId: string | null;
+}
+
+/**
+ * Reads a page address: `#/s/<session>`, or `#/s/<session>/a/<sub-agent>`
+ * while a sub-agent is open over it, so the browser's Back closes it.
+ */
+export function parsePlace(hash: string): Place | null {
+  const match = hash.match(/^#\/s\/([\w-]+)(?:\/a\/([^/]+))?$/);
+  if (!match) return null;
+  let subagentId: string | null = null;
+  if (match[2]) {
+    try {
+      subagentId = decodeURIComponent(match[2]);
+    } catch {
+      return null;
+    }
+  }
+  return { sessionId: match[1], subagentId };
+}
+
+/** The address of a session, or of a sub-agent open over it. */
+export function placeHash(
+  sessionId: string,
+  subagentId: string | null = null,
+): string {
+  return subagentId === null
+    ? `#/s/${sessionId}`
+    : `#/s/${sessionId}/a/${encodeURIComponent(subagentId)}`;
+}
+
+/** The sub-agents above one, nearest first. */
+export function ancestors(
+  subagents: SubagentSummary[],
+  id: string,
+): SubagentSummary[] {
+  const byId = new Map(subagents.map((agent) => [agent.id, agent]));
+  const found: SubagentSummary[] = [];
+  const seen = new Set([id]);
+  let parentId = byId.get(id)?.parentId ?? null;
+  while (parentId !== null && !seen.has(parentId)) {
+    const parent = byId.get(parentId);
+    if (!parent) break;
+    found.push(parent);
+    seen.add(parentId);
+    parentId = parent.parentId;
+  }
+  return found;
+}
+
+/**
+ * How a sidebar row stands to what the page shows: `current` is the one
+ * thing shown, the innermost; `holds-current` is a row it is under.
+ */
+export type RowMark = "current" | "holds-current" | "";
+
+export function rowMark(
+  row: Place,
+  at: Place | null,
+  subagents: SubagentSummary[],
+): RowMark {
+  if (!at || at.sessionId !== row.sessionId) return "";
+  if (row.subagentId === at.subagentId) return "current";
+  if (at.subagentId === null) return "";
+  if (row.subagentId === null) return "holds-current";
+  return ancestors(subagents, at.subagentId).some((agent) =>
+      agent.id === row.subagentId
+    )
+    ? "holds-current"
+    : "";
+}

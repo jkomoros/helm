@@ -218,6 +218,12 @@ pre code {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
 }
 
+/* A sub-agent of it is what is open: the row is the way back to it. */
+.session-row.holds-current,
+.subagent-row.holds-current {
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 70%, transparent);
+}
+
 .session-title {
   flex: 1;
   min-width: 0;
@@ -1173,6 +1179,29 @@ pre code {
   height: 100%;
   background: var(--bg);
   border-left: 1px solid var(--line);
+}
+
+.overlay-panel .crumbs {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 8px 16px 0;
+  font-size: 13px;
+  color: var(--muted);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.overlay-panel .crumbs a {
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.overlay-panel .crumbs a:hover {
+  color: var(--text);
 }
 
 .overlay-panel .pane-head {

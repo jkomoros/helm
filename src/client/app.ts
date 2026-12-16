@@ -54,9 +54,14 @@ import {
   serviceAndModel,
 } from "./session-model.ts";
 import {
+  ancestors,
+  parsePlace,
+  type Place,
+  placeHash,
   type RailNode,
   RailState,
   railTree,
+  rowMark,
   runningIn,
   SUBAGENT_STATE_LABEL,
   subagentTree,
@@ -100,7 +105,6 @@ interface SavedView {
   showArchived: boolean;
   showFeedback: boolean;
   renaming: boolean;
-  subagent: OpenSubagent | null;
   /** Oldest event held, so the reader's place is loaded again. */
   firstSeq: number;
   places: ReadingPlace[];
@@ -164,9 +168,10 @@ export class HelmApp extends LitElement {
   #currentId: string | null = null;
   #transcript: Transcript | null = null;
   #loadingOlder = false;
+  /** The sub-agent open over the session, as the address names it. */
   #subagent: OpenSubagent | null = null;
-  /** A sub-agent picked in the sidebar, to open once its session is. */
-  #pendingSubagent: OpenSubagent & { sessionId: string } | null = null;
+  /** What a link to a sub-agent called it, for one the session has not listed. */
+  #subagentTitles = new Map<string, string>();
   #rail = new RailState(tabStorage());
   /** Whether the details rail beside an open session is shown. */
   #detailsRail = new DetailsPreference(
@@ -257,16 +262,17 @@ export class HelmApp extends LitElement {
     addEventListener("hashchange", () => this.#route());
     this.addEventListener("need-older", () => this.#loadOlder());
     this.addEventListener("open-subagent", (event) => {
-      this.#subagent = (event as CustomEvent).detail;
-      this.requestUpdate();
+      const { id, title } = (event as CustomEvent).detail;
+      if (this.#currentId) this.#showSubagent(this.#currentId, id, title);
     });
     addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
       if (this.#showFeedback) {
         this.#showFeedback = false;
         this.#feedbackError = null;
-      } else if (this.#subagent) this.#subagent = null;
-      else if (
+      } else if (this.#subagent) {
+        if (this.#currentId) this.#showSubagent(this.#currentId, null);
+      } else if (
         this.#currentId && this.#detailsRail.open &&
         innerWidth < RAIL_BESIDE_MIN_WIDTH
       ) this.#detailsRail.toggle();
@@ -475,16 +481,20 @@ export class HelmApp extends LitElement {
   }
 
   #route(reconnected = false): void {
-    const match = location.hash.match(/^#\/s\/([\w-]+)$/);
-    const id = match && this.#sessions.has(match[1]) ? match[1] : null;
+    const place = parsePlace(location.hash);
+    const id = place && this.#sessions.has(place.sessionId)
+      ? place.sessionId
+      : null;
+    const subagentId = id ? place?.subagentId ?? null : null;
+    const opened = subagentId !== (this.#subagent?.id ?? null);
+    if (id !== this.#currentId || opened) {
+      this.#subagent = id && subagentId
+        ? this.#openSubagentFor(id, subagentId)
+        : null;
+    }
     if (id !== this.#currentId) {
       this.#currentId = id;
       this.#transcript = null;
-      const pending = this.#pendingSubagent;
-      this.#pendingSubagent = null;
-      this.#subagent = pending && pending.sessionId === id
-        ? { id: pending.id, title: pending.title, seq: pending.seq }
-        : null;
       this.#renaming = false;
       if (id) {
         this.#showNew = false;
@@ -496,6 +506,8 @@ export class HelmApp extends LitElement {
       }
     } else if (reconnected) {
       this.#follow();
+    } else if (opened) {
+      this.#reachSubagent();
     }
     if (!id && this.#loaded && this.#sessions.size === 0) this.#showNew = true;
     this.requestUpdate();
@@ -512,21 +524,43 @@ export class HelmApp extends LitElement {
     if (transcript.firstSeq > seq) this.#loadOlder();
   }
 
-  /** Opens a sub-agent picked in the sidebar, opening its session first. */
-  #openSubagent(sessionId: string, node: RailNode): void {
-    const target = {
-      id: node.agent.id,
-      title: node.agent.description,
-      seq: node.agent.seq,
+  /** What the overlay needs of a sub-agent the address names. */
+  #openSubagentFor(sessionId: string, id: string): OpenSubagent {
+    const agent = this.#sessions.get(sessionId)?.subagents.find((each) =>
+      each.id === id
+    );
+    return {
+      id,
+      title: agent?.description ?? this.#subagentTitles.get(id) ?? "",
+      seq: agent?.seq,
     };
-    if (sessionId === this.#currentId) {
-      this.#subagent = target;
-      this.#reachSubagent();
-      this.requestUpdate();
-      return;
-    }
-    this.#pendingSubagent = { ...target, sessionId };
-    location.hash = `#/s/${sessionId}`;
+  }
+
+  /**
+   * Shows a sub-agent over its session, or with null the session itself, by
+   * the address, so that Back returns to what was shown before.
+   */
+  #showSubagent(sessionId: string, id: string | null, title?: string): void {
+    if (id !== null && title) this.#subagentTitles.set(id, title);
+    const hash = placeHash(sessionId, id);
+    if (location.hash !== hash) location.hash = hash;
+  }
+
+  /**
+   * A sub-agent picked in the sidebar: opens it, with its session under it.
+   * Picked again while it is open, it closes, back to the session.
+   */
+  #openSubagent(sessionId: string, node: RailNode): void {
+    const open = this.#currentId === sessionId &&
+      this.#subagent?.id === node.agent.id;
+    this.#showSubagent(sessionId, open ? null : node.agent.id);
+  }
+
+  /** Where the page stands, for the sidebar to mark. */
+  #place(): Place | null {
+    return this.#currentId
+      ? { sessionId: this.#currentId, subagentId: this.#subagent?.id ?? null }
+      : null;
   }
 
   /**
@@ -594,7 +628,6 @@ export class HelmApp extends LitElement {
       showArchived: this.#showArchived,
       showFeedback: this.#showFeedback,
       renaming: this.#renaming,
-      subagent: this.#subagent,
       firstSeq: this.#transcript?.firstSeq ?? 0,
       places: this.#views().map((view) => view.place()),
       focus: draft
@@ -613,7 +646,6 @@ export class HelmApp extends LitElement {
     const view = this.#restoring;
     if (!view) return;
     if (this.#currentId) {
-      this.#subagent = view.subagent;
       this.#renaming = view.renaming;
     } else {
       this.#restoring = null;
@@ -1163,6 +1195,11 @@ export class HelmApp extends LitElement {
       const { nodes, hidden, showing } = this.#railOf(session);
       const gauge = contextGauge(session.context);
       const key = `session:${session.id}`;
+      const mark = rowMark(
+        { sessionId: session.id, subagentId: null },
+        this.#place(),
+        session.subagents,
+      );
       const menu = (at: Point | DOMRect, opener: HTMLElement) =>
         this.#openSessionMenu(session, at, opener);
       return html`
@@ -1193,9 +1230,11 @@ export class HelmApp extends LitElement {
               `
               : html`
                 <a
-                  class="session-row ${session.id === this.#currentId
-                    ? "current"
-                    : ""}"
+                  class="session-row ${mark}"
+                  aria-current="${mark === "current" ? "page" : "false"}"
+                  title="${mark === "holds-current"
+                    ? "Back to the session from its sub-agent"
+                    : nothing}"
                   href="#/s/${session.id}"
                   @contextmenu="${(event: MouseEvent) =>
                     this.#menuEvent(event, menu)}"
@@ -1381,13 +1420,15 @@ export class HelmApp extends LitElement {
     above: RailNode[] = [],
   ): TemplateResult | typeof nothing {
     if (nodes.length === 0 || !this.#rail.isOpen(parent)) return nothing;
-    const current = this.#currentId === sessionId ? this.#subagent?.id : null;
+    const place = this.#place();
+    const all = this.#sessions.get(sessionId)?.subagents ?? [];
     return html`
       <ul class="subagents">
         ${nodes.map((node) => {
           const { agent } = node;
           const dot = agent.state === "running" ? "working" : agent.state;
           const key = `subagent:${agent.id}`;
+          const mark = rowMark({ sessionId, subagentId: agent.id }, place, all);
           const menu = (at: Point | DOMRect, opener: HTMLElement) =>
             this.#openSubagentMenu(sessionId, node, above, at, opener);
           return html`
@@ -1396,9 +1437,8 @@ export class HelmApp extends LitElement {
                 ? "menu-open"
                 : ""}">
                 <button
-                  class="subagent-row ${agent.id === current
-                    ? "current"
-                    : ""} ${node.cleared ? "cleared" : ""}"
+                  class="subagent-row ${mark} ${node.cleared ? "cleared" : ""}"
+                  aria-current="${mark === "current" ? "page" : "false"}"
                   title="${agent.promotedTo
                     ? `${agent.description} (now a session of its own)`
                     : agent.description}"
@@ -2497,7 +2537,8 @@ export class HelmApp extends LitElement {
     sessionId: string,
     nodes: RailNode[],
   ): TemplateResult {
-    const current = this.#subagent?.id;
+    const place = this.#place();
+    const all = this.#sessions.get(sessionId)?.subagents ?? [];
     return html`
       <ul class="subagents">
         ${nodes.map((node) => {
@@ -2506,9 +2547,11 @@ export class HelmApp extends LitElement {
           return html`
             <li>
               <button
-                class="subagent-row ${agent.id === current
-                  ? "current"
-                  : ""} ${node.cleared ? "cleared" : ""}"
+                class="subagent-row ${rowMark(
+                  { sessionId, subagentId: agent.id },
+                  place,
+                  all,
+                )} ${node.cleared ? "cleared" : ""}"
                 title="${agent.description}"
                 @click="${() => this.#openSubagent(sessionId, node)}"
               >
@@ -2533,11 +2576,11 @@ export class HelmApp extends LitElement {
     session: SessionRecord,
     subagent: OpenSubagent,
   ): TemplateResult {
-    const close = () => {
-      this.#subagent = null;
-      this.requestUpdate();
-    };
+    const close = () => this.#showSubagent(session.id, null);
     const agent = session.subagents.find((agent) => agent.id === subagent.id);
+    const title = agent?.description || subagent.title || "Sub-agent";
+    // The way back: the session, then each sub-agent down to this one's.
+    const above = ancestors(session.subagents, subagent.id).reverse();
     const state = agent?.state;
     const transcript = this.#transcript;
     const loading = subagent.seq !== undefined && (!transcript ||
@@ -2547,8 +2590,21 @@ export class HelmApp extends LitElement {
         if (event.target === event.currentTarget) close();
       }}">
         <div class="overlay-panel">
+          <nav class="crumbs" aria-label="Where this sub-agent is">
+            <a href="${placeHash(
+              session.id,
+            )}" title="Back to the session">${session.title}</a>
+            ${above.map((parent) =>
+              html`<span aria-hidden="true">›</span><a href="${
+                placeHash(
+                  session.id,
+                  parent.id,
+                )
+              }">${parent.description}</a>`
+            )}
+          </nav>
           <div class="pane-head">
-            <h1>${subagent.title || "Sub-agent"}</h1>
+            <h1>${title}</h1>
             ${state
               ? html`<span class="subagent-state ${state}">${
                 SUBAGENT_STATE_LABEL[

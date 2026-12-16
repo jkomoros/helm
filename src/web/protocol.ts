@@ -52,6 +52,11 @@ export type ServerMessage =
     update: UpdateStatus | null;
   }
   | { type: "update"; update: UpdateStatus | null }
+  /**
+   * The server now serves a different page, without having restarted. A page
+   * on another version reloads, as on a `hello` that names one.
+   */
+  | { type: "version"; version: string }
   | { type: "session"; session: SessionRecord }
   | { type: "held"; sessionId: string; held: HeldAct[] }
   | { type: "limits"; limits: ProfileLimit[] }

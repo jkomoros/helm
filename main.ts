@@ -8,6 +8,8 @@ import { loadConfig } from "./src/config.ts";
 import { ClaudeDriver } from "./src/host/claude-driver.ts";
 import { CodexDriver } from "./src/host/codex-driver.ts";
 import {
+  changedFiles,
+  checkCheckout,
   commitSubjects,
   Deployer,
   isSupervised,
@@ -18,7 +20,13 @@ import { AgentHost } from "./src/host/host.ts";
 import { Store } from "./src/host/store.ts";
 import { headCommit, resolveVersion } from "./src/version.ts";
 import { loadLocalKey } from "./src/web/auth.ts";
-import { bundleClient } from "./src/web/bundle.ts";
+import {
+  buildPage,
+  PageAssets,
+  pageOnly,
+  serverModules,
+  watchPage,
+} from "./src/web/assets.ts";
 import { serve } from "./src/web/server.ts";
 
 const projectDir = import.meta.dirname!;
@@ -56,20 +64,14 @@ const host = new AgentHost({
 });
 await host.start();
 
-const [script, styles, favicon, touchIcon] = await Promise.all([
-  bundleClient(join(projectDir, "src/client/main.ts")),
-  Deno.readTextFile(join(projectDir, "src/client/styles.css")),
-  Deno.readTextFile(join(projectDir, "src/web/favicon.svg")),
-  Deno.readFile(join(projectDir, "src/web/apple-touch-icon.png")),
-]);
+const assets = new PageAssets(await buildPage(projectDir), version);
 const deployer = new Deployer({
   host,
   running,
   supervised: isSupervised(),
   automatic: config.updateAutomatically,
   head: () => headCommit(projectDir),
-  changes: (commit) =>
-    running ? commitSubjects(projectDir, running, commit) : [],
+  changes: (from, to) => commitSubjects(projectDir, from, to),
   preflight: () =>
     preflightCheckout({
       projectDir,
@@ -77,6 +79,19 @@ const deployer = new Deployer({
     }),
   // launchd starts helm again when it exits.
   restart: () => void stop(),
+  // An update to the page alone is served from this process, unrestarted.
+  page: {
+    only: async (from, to) =>
+      pageOnly(
+        await changedFiles(projectDir, from, to),
+        await serverModules(projectDir),
+      ),
+    preflight: () => checkCheckout(projectDir),
+    build: async () => {
+      const files = await buildPage(projectDir);
+      return () => assets.replace(files, headCommit(projectDir));
+    },
+  },
 });
 // A trial start of a newer version has no business looking for one itself.
 const unwatch = config.port === 0
@@ -89,12 +104,13 @@ const server = serve({
   port: config.port,
   allowedLogins: config.allowedLogins,
   localKey: loadLocalKey(config.dataDir),
-  version,
-  script,
-  styles,
-  favicon,
-  touchIcon,
+  assets,
 });
+// `deno task dev`: the process restarts on a change to its own code, and
+// the page is rebuilt in place on a change to the page's.
+const unwatchPage = Deno.args.includes("--dev")
+  ? watchPage(projectDir, assets, () => headCommit(projectDir))
+  : () => {};
 console.log("helm: open it on this machine with `deno task open`.");
 if (config.allowedLogins.length === 0) {
   console.log(
@@ -113,6 +129,7 @@ async function stop() {
   if (stopping) return;
   stopping = true;
   unwatch();
+  unwatchPage();
   deployer.stop();
   await server.stop();
   await host.stop();

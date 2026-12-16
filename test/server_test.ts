@@ -2,6 +2,7 @@ import { assert, assertEquals } from "@std/assert";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import type { ServerMessage } from "../src/web/protocol.ts";
+import { PageAssets } from "../src/web/assets.ts";
 import { serve, VERSION_HEADER } from "../src/web/server.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 
@@ -24,19 +25,22 @@ async function rig() {
     resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: null }),
   });
   await host.start();
-  const server = serve({
-    host,
-    port: 0,
-    allowedLogins: ["alice@example.com"],
-    version: "test-1",
+  const assets = new PageAssets({
     script: "/* script */",
     styles: "/* styles */",
     favicon: "<svg></svg>",
     touchIcon: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
+  }, "test-1");
+  const server = serve({
+    host,
+    port: 0,
+    allowedLogins: ["alice@example.com"],
+    assets,
   });
   const base = `127.0.0.1:${server.port}`;
   return {
     host,
+    assets,
     driver,
     base,
     async stop() {
@@ -296,9 +300,7 @@ Deno.test("with a local key, this machine's socket must present it", async () =>
     port: 0,
     allowedLogins: ["alice@example.com"],
     localKey: key,
-    version: "test-1",
-    script: "",
-    styles: "",
+    assets: new PageAssets({ script: "", styles: "" }, "test-1"),
   });
   const base = `127.0.0.1:${server.port}`;
   const opens = async (
@@ -332,4 +334,25 @@ Deno.test("with a local key, this machine's socket must present it", async () =>
   await server.stop();
   await host.stop();
   store.close();
+});
+
+Deno.test("a rebuilt page reaches open pages without the server restarting", async () => {
+  const { base, assets, stop } = await rig();
+  const login = { "tailscale-user-login": "alice@example.com" };
+  const page = await connect(base, login);
+  await page.next("hello");
+  const files = { ...assets.files, script: "/* new script */" };
+  assertEquals(assets.replace(files, "0123456789abcdef"), true);
+  const { version } = await page.next("version");
+  assert(version.startsWith("0123456-local-"));
+  const response = await fetch(`http://${base}/assets/app.js`, {
+    headers: login,
+  });
+  assertEquals(response.headers.get(VERSION_HEADER), version);
+  assertEquals(await response.text(), "/* new script */");
+  // The same page again is no new version.
+  assertEquals(assets.replace({ ...files }, "fedcba9876543210"), false);
+  assertEquals(assets.version, version);
+  await page.close();
+  await stop();
 });

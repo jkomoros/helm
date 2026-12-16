@@ -38,16 +38,17 @@ Needs [Deno](https://deno.com) 2.9 or later and a logged-in Claude Code
 nvm, or takes `codexExecutable` from the config.
 
 ```sh
-deno task dev     # serve on http://127.0.0.1:4780, restart on a source change
+deno task dev     # serve on http://127.0.0.1:4780; restart on a server change,
+                  # rebuild the page in place on a page change
 deno task start   # the same, without watching
 deno task open    # open it in this Mac's browser (at its tailnet address if served)
 deno task test
 deno task check   # fmt, lint, type-check
 ```
 
-There is no build step: the server bundles the page's TypeScript when it starts.
-A page that finds the server on different code than it was loaded from reloads
-itself.
+There is no build step: the server bundles the page's TypeScript when it starts,
+and again whenever an update changes the page alone. A page that finds the
+server on a different version than it was loaded from reloads itself.
 
 On the Mac itself, open helm with `deno task open`. Once helm is
 [on the tailnet](#on-the-tailnet), that opens its tailnet address, which works
@@ -176,6 +177,10 @@ process.
 
 - `server.ts`: the shell page, the bundled script, and one WebSocket per page.
   Nothing polls.
+- `assets.ts`: the page as served (script, styles, icons) under one version,
+  which can be rebuilt and swapped while the process runs, and which files count
+  as the page's: those under `src/client/` that the server's own module graph
+  (`deno info main.ts`) does not reach.
 - `auth.ts`: the login allowlist and origin checks.
 - `client/`: Lit elements without a framework. `model.ts` folds the event log
   into transcript items; `transcript-view.ts` renders a window of the newest
@@ -284,14 +289,29 @@ Refresh, and an answer is reused for 30 seconds otherwise.
 ### Updating
 
 helm watches the commit of the checkout it serves (`src/deploy.ts`). When that
-moves, whoever moved it, helm:
+moves, whoever moved it, and the orchestrator is not mid-turn, helm looks at
+which files changed since the code that is live, and takes one of two lanes.
 
-1. waits for the orchestrator to end its turn, if it is in one;
-2. runs `deno task check` and `deno task test`, then starts the new code on a
+**The page alone.** When every changed file is the page's (under `src/client/`,
+or its icons) or not run by helm at all (`test/`, `scripts/`, `docs/`, `*.md`),
+and none is a module the server process loads, helm runs `deno task check` and
+`deno task test`, rebuilds the page in its own process and serves it under a new
+version. Every open page is told and reloads onto it, keeping what it was
+showing and what was typed (below). Nothing restarts and nobody is asked, even
+without `updateAutomatically` or launchd: sessions do not notice. It takes about
+as long as the checks. A failure is handled as in the other lane, and the old
+page stays. A page file the server also imports (`src/client/model.ts`, through
+`handoff.ts`) is server code, and `deno.jsonc`, `deno.lock` and the config
+restart too. A later restart lists only the commits since the last update of
+either kind.
+
+**Everything else** restarts helm onto the new code. helm:
+
+1. runs `deno task check` and `deno task test`, then starts the new code on a
    spare port against a copy of the database;
-3. on a failure, keeps running the old code, says so in the page, and sends the
+2. on a failure, keeps running the old code, says so in the page, and sends the
    output to the orchestrator if there is one;
-4. otherwise shows **Update available** in every page. **Update** restarts helm
+3. otherwise shows **Update available** in every page. **Update** restarts helm
    at once: it does not wait for sessions that are working, waiting on an answer
    or running background work, because the next start picks them up (below). It
    waits only while the orchestrator has a sub-agent running: those are landing

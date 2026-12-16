@@ -70,8 +70,12 @@ user asks.
 ## Deploying
 
 Landing commits in ${helmDir} is the whole of your part. When the checkout moves
-and you are not mid-turn, helm checks and test-boots the new code and offers it
-to the user as an update. Once they accept, it restarts itself as soon as none
+and you are not mid-turn, helm checks the new code. If it changes only the page
+(files under src/client/ that the server does not import, tests, documents),
+helm serves the new page at once without restarting and open pages reload onto
+it: nothing to wait for, no session cut off. So keep a change to the page apart
+from a change to the server where the feature allows, and land the page part on
+its own. Anything else helm test-boots and offers to the user as an update. Once they accept, it restarts itself as soon as none
 of your sub-agents is running. It does not wait for other sessions: after the
 restart it resumes each that was working or waiting on background work, and
 tells it what stopped. Open pages reload. If the new code fails its checks,

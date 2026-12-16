@@ -313,12 +313,13 @@ export class HelmApp extends LitElement {
     // Only the reload is left for this page to do.
     if (this.#reloading) return;
     switch (message.type) {
+      case "version":
+        // helm rebuilt the page without restarting.
+        if (this.#outdated(message.version)) this.#reload();
+        return;
       case "hello": {
         // A server on different code than this page: load the new page.
-        const mine = document.querySelector<HTMLMetaElement>(
-          'meta[name="helm-version"]',
-        )?.content;
-        if (mine && mine !== message.version.replace(/[^\w.:+-]/g, "")) {
+        if (this.#outdated(message.version)) {
           this.#reload();
           return;
         }
@@ -629,6 +630,14 @@ export class HelmApp extends LitElement {
         field.setSelectionRange(focus.start, focus.end);
       }
     });
+  }
+
+  /** Whether the server serves a different page than this one. */
+  #outdated(version: string): boolean {
+    const mine = document.querySelector<HTMLMetaElement>(
+      'meta[name="helm-version"]',
+    )?.content;
+    return !!mine && mine !== version.replace(/[^\w.:+-]/g, "");
   }
 
   /**

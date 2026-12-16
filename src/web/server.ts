@@ -5,6 +5,7 @@
  */
 
 import type { HostApi, HostNotification } from "../host/types.ts";
+import type { PageAssets } from "./assets.ts";
 import {
   authorize,
   KEY_HEADER,
@@ -39,14 +40,11 @@ export interface WebServerOptions {
    * one, any local process may.
    */
   localKey?: string;
-  version: string;
-  /** The bundled page script. */
-  script: string;
-  styles: string;
-  /** The tab's icon, an SVG. */
-  favicon?: string;
-  /** The icon a phone puts on its home screen, a PNG. */
-  touchIcon?: Uint8Array<ArrayBuffer>;
+  /**
+   * The page and its version. They can change while the server runs, and
+   * every open page is told so it can reload.
+   */
+  assets: PageAssets;
 }
 
 /** The header every response carries, so a page can notice a new server. */
@@ -85,7 +83,7 @@ function shell(version: string): string {
 }
 
 export function createHandler(options: WebServerOptions) {
-  const { host, updates, version } = options;
+  const { host, updates, assets } = options;
   const connections = new Set<Connection>();
 
   const send = (connection: Connection, message: ServerMessage) => {
@@ -107,6 +105,14 @@ export function createHandler(options: WebServerOptions) {
       } else {
         send(connection, notification);
       }
+    }
+  });
+
+  // A new page: each open one loads it, as after a restart, but nothing else
+  // stops.
+  const unsubscribeAssets = assets.subscribe(() => {
+    for (const connection of connections) {
+      send(connection, { type: "version", version: assets.version });
     }
   });
 
@@ -207,7 +213,7 @@ export function createHandler(options: WebServerOptions) {
       connections.add(connection);
       send(connection, {
         type: "hello",
-        version,
+        version: assets.version,
         user,
         description: host.describe(),
         sessions: host.listSessions(),
@@ -246,7 +252,7 @@ export function createHandler(options: WebServerOptions) {
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
         `connect-src 'self'${wsHost}; base-uri 'none'; form-action 'none'; ` +
         "frame-ancestors 'none'",
-      [VERSION_HEADER]: version,
+      [VERSION_HEADER]: assets.version,
     };
   };
 
@@ -262,27 +268,29 @@ export function createHandler(options: WebServerOptions) {
     // A Tailscale login is its own proof. The local user has none, so it
     // presents the key.
     const needsKey = auth.user === "local" && localKey !== undefined;
+    const { version } = assets;
+    const files = assets.files;
     switch (url.pathname) {
       case "/":
         return new Response(shell(version), {
           headers: headers("text/html; charset=utf-8", hostHeader),
         });
       case "/assets/app.js":
-        return new Response(options.script, {
+        return new Response(files.script, {
           headers: headers("text/javascript; charset=utf-8", hostHeader),
         });
       case "/assets/app.css":
-        return new Response(options.styles, {
+        return new Response(files.styles, {
           headers: headers("text/css; charset=utf-8", hostHeader),
         });
       case "/favicon.svg":
-        if (options.favicon === undefined) break;
-        return new Response(options.favicon, {
+        if (files.favicon === undefined) break;
+        return new Response(files.favicon, {
           headers: headers("image/svg+xml", hostHeader),
         });
       case "/apple-touch-icon.png":
-        if (options.touchIcon === undefined) break;
-        return new Response(options.touchIcon, {
+        if (files.touchIcon === undefined) break;
+        return new Response(files.touchIcon, {
           headers: headers("image/png", hostHeader),
         });
       case "/version":
@@ -321,6 +329,7 @@ export function createHandler(options: WebServerOptions) {
     /** Closes every socket and stops listening to the host. */
     close() {
       unsubscribe();
+      unsubscribeAssets();
       unsubscribeUpdates?.();
       for (const { socket } of connections) {
         try {
@@ -341,7 +350,7 @@ export function serve(options: WebServerOptions) {
     hostname: "127.0.0.1",
     port: options.port,
     onListen: ({ port }) =>
-      console.log(`helm ${options.version} on http://127.0.0.1:${port}`),
+      console.log(`helm ${options.assets.version} on http://127.0.0.1:${port}`),
   }, web.handler);
   return {
     port: (server.addr as Deno.NetAddr).port,

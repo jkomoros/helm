@@ -12,7 +12,7 @@ const OLD = "aaaaaaaaaaaa";
 const NEW = "bbbbbbbbbbbb";
 
 async function rig(
-  options: { supervised?: boolean; automatic?: boolean } = {},
+  options: { supervised?: boolean; automatic?: boolean; page?: boolean } = {},
 ) {
   const store = new Store(":memory:");
   const driver = new FakeDriver();
@@ -35,19 +35,42 @@ async function rig(
     restarts: 0,
     preflights: 0,
     preflight: (): Promise<string | null> => Promise.resolve(null),
+    /** Commits whose changes since `from` touch only the page. */
+    pageOnly: new Set<string>(),
+    pageChecks: 0,
+    pageCheck: (): Promise<string | null> => Promise.resolve(null),
+    /** Whether a built page differs from the one served. */
+    pageDiffers: true,
+    swaps: 0,
+    changesFrom: [] as string[],
   };
   const deployer = new Deployer({
     host,
     running: OLD,
     supervised: options.supervised ?? true,
     automatic: options.automatic ?? true,
-    changes: () => ["Bigger buttons"],
+    changes: (from) => {
+      state.changesFrom.push(from);
+      return ["Bigger buttons"];
+    },
     head: () => state.head,
     preflight: () => {
       state.preflights++;
       return state.preflight();
     },
     restart: () => state.restarts++,
+    page: options.page === false ? undefined : {
+      only: (_from, to) => Promise.resolve(state.pageOnly.has(to)),
+      preflight: () => {
+        state.pageChecks++;
+        return state.pageCheck();
+      },
+      build: () =>
+        Promise.resolve(() => {
+          state.swaps++;
+          return state.pageDiffers;
+        }),
+    },
   });
   const receipt = await host.execute({
     id: "f1",
@@ -344,4 +367,101 @@ Deno.test("a commit in the checkout is noticed", async () => {
   unwatch();
   assertEquals(commitSubjects(repo, from, headCommit(repo)!), ["three", "two"]);
   Deno.removeSync(repo, { recursive: true });
+});
+
+Deno.test("a change to the page alone goes live without a restart or a question", async () => {
+  const { deployer, state, endTurn, notes, stop } = await rig({
+    automatic: false,
+  });
+  state.pageOnly.add(NEW);
+  state.head = NEW;
+  await endTurn();
+  assertEquals(
+    [state.pageChecks, state.swaps, state.preflights, state.restarts],
+    [1, 1, 0, 0],
+  );
+  assertEquals(deployer.status(), null);
+  assert(notes().some((note) => note.includes("open pages reload")));
+  await stop();
+});
+
+Deno.test("a page-only change needs nothing to start helm again", async () => {
+  const { state, endTurn, stop } = await rig({ supervised: false });
+  state.pageOnly.add(NEW);
+  state.head = NEW;
+  await endTurn();
+  assertEquals([state.swaps, state.restarts], [1, 0]);
+  await stop();
+});
+
+Deno.test("a change helm does not run is live without reloading pages", async () => {
+  const { state, endTurn, notes, stop } = await rig();
+  state.pageOnly.add(NEW);
+  state.pageDiffers = false;
+  state.head = NEW;
+  await endTurn();
+  assertEquals([state.swaps, state.restarts], [1, 0]);
+  assert(notes().some((note) => note.includes("changes nothing helm runs")));
+  await stop();
+});
+
+Deno.test("a page that fails its checks is not served, and the orchestrator hears", async () => {
+  const { host, id, deployer, state, endTurn, stop } = await rig();
+  state.pageOnly.add(NEW);
+  state.pageCheck = () => Promise.resolve("deno task check failed");
+  state.head = NEW;
+  await endTurn();
+  assertEquals([state.swaps, state.restarts], [0, 0]);
+  assertEquals(deployer.status()!.problem, "deno task check failed");
+  assert(
+    host.eventsAfter(id, 0).some((event) =>
+      event.kind === "helm.prompt" &&
+      (event.text ?? "").includes("deno task check failed")
+    ),
+  );
+  await stop();
+});
+
+Deno.test("a page checked while the checkout moved on is not served", async () => {
+  const { state, endTurn, stop } = await rig();
+  const LATER = "cccccccccccc";
+  state.pageOnly.add(NEW);
+  let finish = (_: string | null) => {};
+  state.pageCheck = () => new Promise((resolve) => (finish = resolve));
+  state.head = NEW;
+  await endTurn();
+  // The next commit changes the server too.
+  state.head = LATER;
+  finish(null);
+  await settle();
+  assertEquals(state.swaps, 0);
+  assertEquals([state.preflights, state.restarts], [1, 1]);
+  await stop();
+});
+
+Deno.test("after a page-only update, the next restart counts from it", async () => {
+  const { deployer, state, endTurn, stop } = await rig({ automatic: false });
+  const LATER = "cccccccccccc";
+  state.pageOnly.add(NEW);
+  state.head = NEW;
+  await endTurn();
+  state.head = LATER;
+  deployer.consider();
+  await settle();
+  assertEquals(state.changesFrom, [NEW]);
+  assertEquals(deployer.status()!.commit, LATER);
+  assertEquals(state.restarts, 0);
+  deployer.approve(LATER, true);
+  await settle();
+  assertEquals(state.restarts, 1);
+  await stop();
+});
+
+Deno.test("without a page lane every update restarts", async () => {
+  const { state, endTurn, stop } = await rig({ page: false });
+  state.pageOnly.add(NEW);
+  state.head = NEW;
+  await endTurn();
+  assertEquals([state.swaps, state.restarts], [0, 1]);
+  await stop();
 });

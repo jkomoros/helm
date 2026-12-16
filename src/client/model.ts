@@ -364,6 +364,8 @@ export class Transcript {
   #itemsByScope = new Map<string, Item[]>();
   /** Where the user last gave the family its bus turns back, while items are built. */
   #refilledAt = 0;
+  /** The refills that let a parked family go on. */
+  #releases = new Set<number>();
   /** Held messages that were answered or given, while items are built. */
   #settled = new Set<string>();
   /** Messages helm held for the user's yes, and those the agent was given. */
@@ -571,6 +573,17 @@ export class Transcript {
     const events = this.#events.get(scope) ?? [];
     this.#refilledAt =
       events.findLast((event) => event.kind === "helm.bus.refilled")?.seq ?? 0;
+    // A refill releases something only where a park came before it: the
+    // host writes one on every root prompt that had spent anything.
+    this.#releases = new Set();
+    let parked = false;
+    for (const event of events) {
+      if (event.kind === "helm.bus.parked") parked = true;
+      if (event.kind === "helm.bus.refilled" && parked) {
+        this.#releases.add(event.seq);
+        parked = false;
+      }
+    }
     const ids = (...kinds: string[]) =>
       new Set(
         events.filter((event) => kinds.includes(event.kind)).map((event) =>
@@ -758,8 +771,20 @@ export class Transcript {
         return;
       }
       case "helm.bus.refilled":
-        note("Sub-agents may go on: you gave them more turns");
+        if (this.#releases.has(seq)) {
+          note("Sub-agents may go on: you gave them more turns");
+        }
         return;
+      case "helm.bus.chatter": {
+        const from = typeof data.fromTitle === "string" ? data.fromTitle : "";
+        const to = typeof data.toTitle === "string" ? data.toTitle : "";
+        note(
+          `${from} and ${to} were stopped: ${
+            Number(data.messages) || 0
+          } messages between them with no work in between`,
+        );
+        return;
+      }
       case "helm.bus.vet": {
         const messageId = String(data.messageId ?? "");
         const open = !this.#settled.has(messageId);

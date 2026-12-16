@@ -51,6 +51,7 @@ import type { NewEvent, Store } from "./store.ts";
 import {
   type ArchiveRequest,
   type ArchiveRequestEvent,
+  type BusChatter,
   type BusDelivered,
   type BusMessageType,
   type BusParked,
@@ -97,6 +98,11 @@ export interface BusConfig {
    * is watching.
    */
   unattendedTurns: number;
+  /**
+   * Round trips two sessions may trade with no work on either side before
+   * helm refuses the next message between them. 0: no such rule.
+   */
+  chatterRounds: number;
 }
 
 export const DEFAULT_BUS_CONFIG: BusConfig = {
@@ -107,7 +113,8 @@ export const DEFAULT_BUS_CONFIG: BusConfig = {
   maxLiveSessions: 8,
   messagesPerMinute: 10,
   spawnsPerHour: 20,
-  unattendedTurns: 30,
+  unattendedTurns: 300,
+  chatterRounds: 3,
 };
 
 export const BUS_SENT = "helm.bus.sent";
@@ -120,6 +127,12 @@ export const BUS_TURN = "helm.bus.turn";
 export const BUS_PARKED = "helm.bus.parked";
 /** The user gave a family its allowance back; in its root's log. */
 export const BUS_REFILLED = "helm.bus.refilled";
+/**
+ * helm refused a message between two sessions that had traded messages
+ * with no work between them; in the root's log of each. `native` is
+ * `BusChatter`.
+ */
+export const BUS_CHATTER = "helm.bus.chatter";
 /** A message sent outside the sender's family; in the sender's log. */
 export const BUS_SPENT = "helm.bus.spent";
 /** helm holds a peer's message for the user's yes; in the receiver's log. */
@@ -511,13 +524,29 @@ To pass on the user's words yourself, do not retype them: retyped, they are
 only your word. Call owner_messages for the reference, and give it as
 \`relay\` to send_message or spawn_session.
 
+## Ending well
+
+A message to an idle session starts a turn and spends the user's quota, so
+wake one only to give it work or a decision. Do not answer a report, or a
+message from any session, that needs nothing more: no thanks, no "got it",
+no "standing by". When a child fails twice at the same thing, do not start it a
+third time: do it yourself or end your turn saying what you need from the
+user. As a child, finish the brief and end your turn; your final message is
+your report. Ask your parent only what you cannot decide yourself.
+
 ## Limits
 
 helm bounds what a family of sessions does without the user: sessions at
 most ${config.maxDepth} generation(s) below the one the user started, ${config.maxLiveChildren} children of yours
 and ${config.maxLiveSessions} sessions in all at work at once, ${config.messagesPerMinute} messages a minute from one
 session, ${config.spawnsPerHour} spawns an hour, and ${config.unattendedTurns} turns started by bus messages before
-the user must look in. A tool that answers "Refused:" names the limit or the
+the user must look in.${
+    config.chatterRounds > 0
+      ? ` Two sessions that trade ${config.chatterRounds} round trips of messages
+with neither using a tool between them are stopped: helm refuses the next
+message.`
+      : ""
+  } A tool that answers "Refused:" names the limit or the
 rule. Do not try another route around it: do the work yourself, wait, or
 end your turn saying what you need from the user. A message helm holds is
 not lost; it is delivered when what held it clears.${
@@ -1514,6 +1543,7 @@ export class Bus {
       this.#requireRoom(sessions);
     }
     this.#requireBudget(caller, sessions);
+    this.#requireProgress(caller, target, sessions);
     this.#countSend(caller.id);
     const messageId = this.#port.newId();
     let wasLive = false;
@@ -3126,6 +3156,105 @@ export class Bus {
     );
   }
 
+  /**
+   * Refuses a message between two sessions, of any relation, that have
+   * traded `chatterRounds` round trips in which neither did any work: talk
+   * that only begets talk. Read from the two logs alone, so a restart
+   * changes nothing. Only messages are checked: a report always goes up.
+   */
+  #requireProgress(
+    caller: StoredSession,
+    target: StoredSession,
+    sessions: StoredSession[],
+  ): void {
+    const rounds = this.#config.chatterRounds;
+    if (!(rounds > 0)) return;
+    const mine = this.#idleRounds(caller, target, rounds);
+    if (mine === null) return;
+    const theirs = this.#idleRounds(target, caller, rounds);
+    if (theirs === null) return;
+    const messages = 2 * rounds;
+    const note: BusChatter = {
+      from: caller.id,
+      fromTitle: caller.title,
+      to: target.id,
+      toTitle: target.title,
+      messages,
+      last: mine,
+    };
+    const { store } = this.#port;
+    const roots = new Set(
+      [caller, target].map((session) => this.#root(session, sessions).id),
+    );
+    const entries = [...roots]
+      .filter((root) =>
+        !store.newestOfKinds(root, [BUS_CHATTER], Number.MAX_SAFE_INTEGER, 20)
+          .some((event) => (event.native as BusChatter).last === mine)
+      )
+      .map((root): [string, NewEvent] => [
+        root,
+        ledgerEvent(
+          BUS_CHATTER,
+          `${caller.title} and ${target.title} stopped: ${messages} ` +
+            `messages between them with no work in between.`,
+          note,
+        ),
+      ]);
+    if (entries.length > 0) this.#port.append(entries);
+    throw new BusError(
+      `you and ${label(target)} have traded ${messages} messages with no ` +
+        `work in between, and helm stops passing them ` +
+        `(bus.chatterRounds). End your turn and say what you need, or do ` +
+        `the work yourself.`,
+    );
+  }
+
+  /**
+   * Whether the last `rounds` messages `session` was given from `other`
+   * each found it doing no work before it next wrote to `other` (or now):
+   * the id of the newest if so, null if not. Work is a tool call other
+   * than helm's talk; the user typing to the session clears the count.
+   */
+  #idleRounds(
+    session: StoredSession,
+    other: StoredSession,
+    rounds: number,
+  ): string | null {
+    const { store } = this.#port;
+    const events = store.newestOfKinds(
+      session.id,
+      ["helm.prompt", BUS_SENT, BUS_DELIVERED],
+      Number.MAX_SAFE_INTEGER,
+      500,
+    );
+    // Walked newest first: `end` is where the session next wrote to `other`.
+    let end = Number.MAX_SAFE_INTEGER;
+    const seen = new Set<string>();
+    let newest: string | null = null;
+    let idle = 0;
+    for (const event of events) {
+      if (humanTyped(event)) return null;
+      if (event.kind === BUS_SENT) {
+        if ((event.native as BusSent).to === other.id) end = event.seq;
+        continue;
+      }
+      if (event.kind !== BUS_DELIVERED) continue;
+      const { messageId } = event.native as BusDelivered;
+      if (seen.has(messageId)) continue;
+      seen.add(messageId);
+      const received = store.busReceived(session.id, messageId)
+        ?.native as BusReceived | undefined;
+      if (received?.from !== other.id) continue;
+      if (store.toolsCalled(session.id, event.seq, end).some(isWork)) {
+        return null;
+      }
+      newest ??= messageId;
+      if (++idle >= rounds) return newest;
+      end = event.seq;
+    }
+    return null;
+  }
+
   /** Records, once, that a family is parked: the card the user sees. */
   #park(root: StoredSession): void {
     const { store } = this.#port;
@@ -3897,6 +4026,15 @@ export class Bus {
     this.#graceTimers.clear();
     for (const waiter of [...this.#waiters]) waiter.finish("cancelled");
   }
+}
+
+/**
+ * Whether a tool call is work, for the chatter rule: any tool but helm's
+ * own talk among sessions. A command on another machine is work.
+ */
+export function isWork(toolName: string): boolean {
+  const bare = /^(?:mcp__helm__|helm[.:])(.+)$/.exec(toolName)?.[1];
+  return bare === undefined || bare === "run_on_machine";
 }
 
 /** The content blocks of a provider message. */

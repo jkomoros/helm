@@ -538,13 +538,42 @@ error the agent reads.
 | `maxLiveSessions`   | 8       | Sessions working at once before the bus refuses to start another. |
 | `messagesPerMinute` | 10      | Spawns and messages one session may send.                         |
 | `spawnsPerHour`     | 20      | Sessions started in one family tree.                              |
-| `unattendedTurns`   | 30      | Turns a family may start among itself before the user is asked.   |
+| `unattendedTurns`   | 300     | Turns a family may start among itself before the user is asked.   |
+| `chatterRounds`     | 3       | Round trips two sessions may trade with no work; 0 turns it off.  |
 | `nativeSubagents`   | true    | Whether the provider's built-in sub-agents stay.                  |
 | `enabled`           | true    | Off: no bus tools, built-in sub-agents stay.                      |
 
-The rates alone would let a parent and child thank each other all night, so
-`unattendedTurns` is a budget for the whole family (a session the user started
-and everything below it): each bus message given to an agent, a spawn's brief, a
+The rates alone would let a parent and child thank each other all night. Three
+things stop that, in order.
+
+**Instructions.** `busInstructions` has a section "Ending well": do not answer a
+report or message that needs nothing, wake an idle session only with work or a
+decision for it, and do not start a child a third time at what it failed twice.
+
+**The chatter rule.** Every round of a loop needs some agent's `send_message`
+(reports are automatic, but a report only answers a turn the bus started), so
+the send is where helm checks. Between two sessions, of any relation (a parent
+and its child, or two peers), `send_message` is refused once the last
+`chatterRounds` messages each side was given from the other each found it doing
+no work before it next wrote back (or, for the caller, before now): with the
+default 3, six messages traded with no work, so the seventh is refused. Work is
+any tool call in the receiver's log other than helm's own talk among sessions
+(`mcp__helm__*`, or `helm.*` as Codex names an MCP tool); `run_on_machine` is
+work. The user typing to either session clears the count, since the walk over
+that session's log stops at a `helm.prompt` the user typed. Reports and spawns
+are never checked: a child's last word always reaches its parent. Each side's
+count is read from its own log alone (`#idleRounds`: its `helm.bus.delivered`
+from the other, its `helm.bus.sent` to the other, and the `tool_name` of the
+events between), so a restart changes nothing and no order between two logs is
+assumed. A refusal is a tool error naming `bus.chatterRounds`, and helm appends
+one `helm.bus.chatter` to the root of each side's family, a note on its page;
+one note per stall, keyed by the newest message between them. A loop where each
+round does real work, such as a reviewer and a fixer going round, is never
+caught: that is the budget's.
+
+**The budget.** `unattendedTurns` is a backstop for the loops that do work each
+round. It is a budget for the whole family (a session the user started and
+everything below it): each bus message given to an agent, a spawn's brief, a
 message or a report, spends one. A message sent to a session of another family
 spends one of the sender's family too, as it is sent (`helm.bus.spent` in the
 sender's log): otherwise a session with no family could spend another's

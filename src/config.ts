@@ -355,6 +355,7 @@ function busConfig(raw: unknown): BusConfig {
       "messagesPerMinute",
       "spawnsPerHour",
       "unattendedTurns",
+      "chatterRounds",
     ] as const
   ) {
     const value = given[key];

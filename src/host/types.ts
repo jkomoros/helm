@@ -442,6 +442,22 @@ export interface BusTurn {
   report: string | null;
 }
 
+/**
+ * `native` of `helm.bus.chatter`, in a root's log: helm refused a message
+ * between two sessions that had traded messages with no work between them.
+ */
+export interface BusChatter {
+  /** The session whose message was refused, and the one it was to. */
+  from: string;
+  fromTitle: string;
+  to: string;
+  toTitle: string;
+  /** Messages traded with no work, both ways. */
+  messages: number;
+  /** The newest message between them: one note for one stall. */
+  last: string;
+}
+
 /** `native` of `helm.bus.parked` and `helm.bus.refilled`, in a root's log. */
 export interface BusParked {
   /** Turns the bus started in the family since the user last spoke to it. */

@@ -1,8 +1,27 @@
 # Bus convergence: ending loops without counting every turn
 
-Status: design, not built. Written 2026-12-16 at the user's request: runaway
-loops are an edge case. They want a simple cap for when things really go crazy,
-and the bus itself should converge and not ping-pong.
+Status: built 2026-12-16; `docs/agent-bus.md` describes what runs. Where the
+build departs from this design:
+
+- **Peers.** Since this was written, any session can message any other
+  (`send_message` to a peer). The chatter rule is about any two sessions, not
+  only a parent and its child, and "Ending well" speaks of a message from any
+  session, not only a report. So the "Sibling ping-pong: No" row below no longer
+  holds; the chatter rule is what stops it now, and the budget behind it.
+- **Counted per log.** A log's `seq` is its own, so the two logs of an edge have
+  no common order. Each side's count is read from its own log: the rule refuses
+  when the last `chatterRounds` messages each side was given from the other each
+  found it doing no work before it wrote back. For messages that alternate this
+  is the "last six with no work" below.
+- **Where the stop shows.** `helm.bus.chatter` is a note on the root's page (in
+  the root of each side's family, for peers), not a new "needs you" in the
+  overview: the refused agent's turn ends saying what it needs, and the overview
+  already picks that up.
+- **`run_on_machine`** is one of helm's tools, and counts as work.
+
+Written 2026-12-16 at the user's request: runaway loops are an edge case. They
+want a simple cap for when things really go crazy, and the bus itself should
+converge and not ping-pong.
 
 ## The short version
 

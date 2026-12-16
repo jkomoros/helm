@@ -916,6 +916,20 @@ export class Store {
     ).map(eventFromRow);
   }
 
+  /**
+   * The names of the tools a session's log shows called with `seq` in
+   * (`after`, `before`).
+   */
+  toolsCalled(sessionId: string, after: number, before: number): string[] {
+    return this.#all(
+      `SELECT DISTINCT tool_name FROM events
+       WHERE session_id = ? AND seq > ? AND seq < ? AND tool_name IS NOT NULL`,
+      sessionId,
+      after,
+      before,
+    ).map((row) => String(row.tool_name));
+  }
+
   /** The newest events of the kinds given, newest first. */
   newestOfKinds(
     sessionId: string,

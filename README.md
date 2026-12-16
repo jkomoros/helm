@@ -230,18 +230,21 @@ Two halves with a narrow boundary between them, in one process for now.
   another through tools helm gives every Claude session, so a sub-agent is a
   helm session with its own log and its own row in the sidebar. It carries the
   user's own words between sessions by reference, stamped by the host, keeps a
-  delivery ledger in the log, and parks a family that has spent its turns.
-  Claude's built-in sub-agents stay beside it, and each session's system prompt
-  says which to use for what (a convention, not enforced). A Claude session may
-  start a child of another provider (a Gemini critic, say); a Codex or
-  Antigravity session has no bus tools yet and keeps its own sub-agents. A
-  session done with its work can ask to be archived; its parent may archive it
-  if it is done and clean, and otherwise the user is offered a button.
-  `list_sessions` and `read_session` say when the user last spoke to a child and
-  whether after the caller's last message, and the system prompt tells a parent
-  not to retell what the overview already shows, not to steer a child the user
-  is working in, and never to re-ask a child's question. `docs/agent-bus.md` has
-  the design, the limits (`bus` in the config file) and the reasons.
+  delivery ledger in the log, refuses a message between two sessions that have
+  traded three round trips with no work on either side (`bus.chatterRounds`),
+  and parks a family that has spent its 300 unattended turns
+  (`bus.unattendedTurns`). Claude's built-in sub-agents stay beside it, and each
+  session's system prompt says which to use for what (a convention, not
+  enforced). A Claude session may start a child of another provider (a Gemini
+  critic, say); a Codex or Antigravity session has no bus tools yet and keeps
+  its own sub-agents. A session done with its work can ask to be archived; its
+  parent may archive it if it is done and clean, and otherwise the user is
+  offered a button. `list_sessions` and `read_session` say when the user last
+  spoke to a child and whether after the caller's last message, and the system
+  prompt tells a parent not to retell what the overview already shows, not to
+  steer a child the user is working in, and never to re-ask a child's question.
+  `docs/agent-bus.md` has the design, the limits (`bus` in the config file) and
+  the reasons.
 
 - `handoff.ts`: what a session's agent is given to go on after the session is
   moved to another account or directory. See

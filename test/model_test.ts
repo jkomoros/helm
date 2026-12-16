@@ -513,6 +513,67 @@ Deno.test("bus messages are items of their own, never the user's", () => {
   );
 });
 
+/** A ledger event in a root's log. */
+function ledger(
+  seq: number,
+  kind: string,
+  native: Record<string, unknown> = {},
+) {
+  return {
+    sessionId: "s",
+    seq,
+    ts: "",
+    source: "helm",
+    kind,
+    role: "system",
+    text: null,
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native,
+  } as EventRecord;
+}
+
+const notes = (transcript: Transcript) =>
+  transcript.items(MAIN_SCOPE).flatMap((item) =>
+    item.type === "note" ? [item.text] : []
+  );
+
+Deno.test("a refill notes that sub-agents may go on only when it lets a parked family go", () => {
+  const quiet = new Transcript();
+  quiet.add([ledger(1, "helm.bus.refilled", { baseline: 4 })], false);
+  assertEquals(notes(quiet), []);
+
+  const released = new Transcript();
+  released.add([
+    ledger(1, "helm.bus.parked", { spent: 3, allowance: 3 }),
+    ledger(2, "helm.bus.refilled", { baseline: 3 }),
+    ledger(3, "helm.bus.refilled", { baseline: 5 }),
+  ], false);
+  assertEquals(notes(released), [
+    "Sub-agents may go on: you gave them more turns",
+  ]);
+  const card = released.items(MAIN_SCOPE)[0];
+  assert(card.type === "bus-parked" && !card.open);
+});
+
+Deno.test("a chatter stop is a note naming both sessions", () => {
+  const transcript = new Transcript();
+  transcript.add([
+    ledger(1, "helm.bus.chatter", {
+      from: "a",
+      fromTitle: "Lead",
+      to: "b",
+      toTitle: "Critic",
+      messages: 6,
+      last: "m6",
+    }),
+  ], false);
+  assertEquals(notes(transcript), [
+    "Lead and Critic were stopped: 6 messages between them with no work in between",
+  ]);
+});
+
 Deno.test("a folded bus message shows its first sentence, plainly", () => {
   assertEquals(
     busGist("Done. Landed abc123 on main.\nMore detail here."),

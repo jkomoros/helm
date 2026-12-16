@@ -1703,8 +1703,10 @@ export class HelmApp extends LitElement {
         <div class="groups">
           ${orchestrators.length > 0
             ? html`<section class="pinned">${
-              orchestrators.map((session) => row(session))
-            }</section>`
+              // Fixed, not by activity: the orchestrator, then the gardener.
+              [...orchestrators].sort((a, b) =>
+                Number(a.role === "claims") - Number(b.role === "claims")
+              ).map((session) => row(session))}</section>`
             : nothing}
           ${needsYou.length > 0
             ? html`
@@ -3345,6 +3347,9 @@ export class HelmApp extends LitElement {
   #sessionView(session: SessionRecord): TemplateResult {
     const provider = this.#providerOf(session.provider);
     const modes = provider?.id === session.provider ? provider.modes : [];
+    // A session helm runs for its claims keeps the account, model and mode
+    // helm gave it: the server refuses to change them.
+    const helmsOwn = session.role === "claims";
     const label = provider?.id === session.provider
       ? provider.label
       : session.provider;
@@ -3428,7 +3433,12 @@ export class HelmApp extends LitElement {
             <span class="path" title="${session.cwd}">${shortPath(
               session.cwd,
             )}</span>
-            ${this.#accountSelect(session)}
+            ${helmsOwn
+              ? html`<span title="${this.#accountTitle(session.profile)}">${
+                this
+                  .#accountLabel(session.profile) ?? session.profile
+              }</span>`
+              : this.#accountSelect(session)}
             ${this.#isReserve(session.profile)
               ? html`
                 <span
@@ -3442,29 +3452,33 @@ export class HelmApp extends LitElement {
               : html`<span>${
                 session.sandbox ? "sandboxed" : "no sandbox"
               }</span>`}
-            ${this.#modelSelect(session)}
-            <select
-              title="Permission mode"
-              @change="${(event: Event) =>
-                this.#command({
-                  kind: "set-mode",
-                  sessionId: session.id,
-                  mode: (event.currentTarget as HTMLSelectElement).value,
-                })}"
-            >
-              ${modes.map((mode) =>
-                html`
-                  <option
-                    value="${mode.id}"
-                    .selected="${mode.id === session.mode}"
-                    title="${mode.description}"
-                  >${mode.label}</option>
-                `
-              )}
-              ${modes.some((mode) => mode.id === session.mode)
-                ? nothing
-                : html`<option selected disabled>${session.mode}</option>`}
-            </select>
+            ${helmsOwn
+              ? html`<span>${this.#modelName(session)}</span>`
+              : this.#modelSelect(session)}
+            ${helmsOwn ? nothing : html`
+              <select
+                title="Permission mode"
+                @change="${(event: Event) =>
+                  this.#command({
+                    kind: "set-mode",
+                    sessionId: session.id,
+                    mode: (event.currentTarget as HTMLSelectElement).value,
+                  })}"
+              >
+                ${modes.map((mode) =>
+                  html`
+                    <option
+                      value="${mode.id}"
+                      .selected="${mode.id === session.mode}"
+                      title="${mode.description}"
+                    >${mode.label}</option>
+                  `
+                )}
+                ${modes.some((mode) => mode.id === session.mode)
+                  ? nothing
+                  : html`<option selected disabled>${session.mode}</option>`}
+              </select>
+            `}
             <button
               class="plain"
               @click="${command({
@@ -3473,7 +3487,7 @@ export class HelmApp extends LitElement {
                 archived: !session.archived,
               })}"
             >${session.archived ? "Unarchive" : "Archive"}</button>
-            ${session.role === "orchestrator" ? nothing : html`
+            ${session.role !== null ? nothing : html`
               <button
                 class="plain"
                 title="Say what should change about helm"
@@ -3742,7 +3756,7 @@ export class HelmApp extends LitElement {
             <dd>${session.lastSeq.toLocaleString()}</dd>
           </dl>
           <p class="where-actions">
-            ${session.role === "orchestrator" ? nothing : html`
+            ${session.role !== null ? nothing : html`
               <button
                 class="plain"
                 title="Its agent works in another directory from its next message"

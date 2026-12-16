@@ -307,6 +307,28 @@ Deno.test("the orchestrator's menu leaves out what does not apply", () => {
   assert(items.includes("Show under >"));
 });
 
+Deno.test("a claims session's menu offers only what the server allows", () => {
+  const { actions } = recorder();
+  const items = outline(
+    sessionMenu(
+      session({ role: "claims", status: "working" }),
+      context(actions),
+    ),
+  );
+  for (
+    const refused of [
+      "Permission mode >",
+      "Model >",
+      "Move to account >",
+      "Move to directory…",
+      "Feedback about this session…",
+    ]
+  ) assert(!items.includes(refused), refused);
+  assert(items.includes("Stop"));
+  assert(items.includes("Archive"));
+  assert(items.includes("Show under >"));
+});
+
 Deno.test("a session listed under another group shows it, and can go back", () => {
   const { calls, actions } = recorder();
   const items = sessionMenu(

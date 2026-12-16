@@ -47,6 +47,7 @@ import {
   type ClaimsConfig,
   ClaimsEngine,
   ClaimsError,
+  GARDENER_TITLE,
 } from "./claims/engine.ts";
 import { ClaimsStore } from "./claims/store.ts";
 import type { ClaimsSnapshot, ClaimsSummary } from "./claims/types.ts";
@@ -2326,10 +2327,10 @@ export class AgentHost implements HostApi {
     const inView = call.kind === "garden";
     for (const before of this.#store.listSessions()) {
       // One gardener in view: the last pass is put away as this one starts.
-      // A claims session is in view only if it is a gardener's.
+      // Any other claims session the human brought back to read stays.
       if (
         inView && before.id !== sessionId && before.role === "claims" &&
-        !before.archived
+        before.title === GARDENER_TITLE && !before.archived
       ) this.#updateSession(before.id, { archived: true }, false);
     }
     // The extractor and the writer are kept out of the way of the sessions
@@ -3621,9 +3622,10 @@ export class AgentHost implements HostApi {
     const driver = this.#driverFor(session.provider);
     // A claims run stopped from the page ends as stopped, and whatever its
     // agent says after this is not read.
-    if (session.role === "claims") {
-      this.#agentCalls.get(sessionId)?.reject(new AgentStopped());
-    }
+    const call = session.role === "claims"
+      ? this.#agentCalls.get(sessionId)
+      : undefined;
+    call?.reject(new AgentStopped());
     this.#append(
       sessionId,
       helmEvent(
@@ -3638,8 +3640,15 @@ export class AgentHost implements HostApi {
       ),
     );
     this.#machines?.stopSession(sessionId);
-    const result = await driver.cancel(sessionId);
-    this.#requireSucceeded(result);
+    // A claims run already ended as stopped: a cancel that races its
+    // process's release has nothing left to stop.
+    const result: CommandExecutionResult = await driver.cancel(sessionId).catch(
+      (error) => {
+        if (call) return { status: "succeeded" };
+        throw error;
+      },
+    );
+    if (!call) this.#requireSucceeded(result);
     if (!driver.isLive(sessionId)) this.#setStatus(sessionId, "idle");
     return result.result ?? {};
   }

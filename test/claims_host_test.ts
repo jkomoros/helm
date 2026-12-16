@@ -687,3 +687,61 @@ Deno.test("a working gardener takes no place under the bus's limits", async () =
   assertEquals(spawned.isError, false, spawned.text);
   await host.stop();
 });
+
+// Review of gardener-session (nit): a gardener pass archives every claims
+// session in view, not only the last gardener's, so an extractor's session
+// the human unarchived to read is put away under them by the next pass.
+Deno.test({
+  name:
+    "review: a new gardener pass leaves a claims session the human unarchived",
+  fn: async () => {
+    const rigged = await rig(true, { maxGardenerRunsPerDay: 4 });
+    const { host, driver, run, start } = rigged;
+    await start("Never force push here.");
+    await run({ kind: "claims-run", run: "extract" });
+    const extractor = driver.calls.findLast((c) =>
+      c.method === "startSession"
+    )!.id;
+    driver.emit(extractor, claudeEvents.result(JSON.stringify({ steers: [] })));
+    await host.claimsEngine.settled();
+    const opened = await run({
+      kind: "archive",
+      sessionId: extractor,
+      archived: false,
+    });
+    assertEquals(opened.status, "succeeded");
+    await gardenerPass(rigged);
+    assertEquals(
+      host.listSessions().find((s) => s.id === extractor)!.archived,
+      false,
+    );
+    await host.stop();
+  },
+});
+
+Deno.test("a stop that races the gardener's release still succeeds once the run is stopped", async () => {
+  const rigged = await rig(true, { maxGardenerRunsPerDay: 4 });
+  const { host, driver, run } = rigged;
+  // The process is already going away: cancelling it fails, or throws.
+  const failing = [
+    () =>
+      Promise.resolve({
+        status: "failed" as const,
+        error: { code: "gone", message: "already closing", retryable: false },
+      }),
+    () => Promise.reject(new Error("already closing")),
+  ];
+  for (const [n, cancel] of failing.entries()) {
+    const id = await gardenerPass(rigged, n === 0);
+    driver.cancel = cancel;
+    const stopped = await run(
+      n === 0
+        ? { kind: "interrupt", sessionId: id }
+        : { kind: "archive", sessionId: id, archived: true },
+    );
+    assertEquals(stopped.status, "succeeded", JSON.stringify(stopped));
+    await host.claimsEngine.settled();
+    assertEquals(host.claims().runs[0].state, "stopped");
+  }
+  await host.stop();
+});

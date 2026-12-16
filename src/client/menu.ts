@@ -112,6 +112,9 @@ export function sessionMenu(
 ): MenuItem[] {
   const { actions } = context;
   const orchestrator = session.role === "orchestrator";
+  // A session helm runs for its claims keeps the account, model, mode and
+  // directory helm gave it, and uses no machine: the server refuses those.
+  const claims = session.role === "claims";
   const active = session.status === "working" || session.status === "waiting";
   const provider = context.providers.find((each) =>
     each.id === session.provider
@@ -276,7 +279,7 @@ export function sessionMenu(
         }),
       ]
       : []),
-    ...(modeItems.length > 0
+    ...(modeItems.length > 0 && !claims
       ? [
         {
           kind: "submenu",
@@ -285,10 +288,10 @@ export function sessionMenu(
         } as const,
       ]
       : []),
-    ...(modelItems.length > 0
+    ...(modelItems.length > 0 && !claims
       ? [{ kind: "submenu", label: "Model", items: modelItems } as const]
       : []),
-    ...(moveItems.length > 0
+    ...(moveItems.length > 0 && !claims
       ? [
         {
           kind: "submenu",
@@ -298,14 +301,14 @@ export function sessionMenu(
       ]
       : []),
     // The orchestrator works on helm's own checkout.
-    ...(orchestrator ? [] : [
+    ...(orchestrator || claims ? [] : [
       action("Move to directory…", actions.moveDirectory, {
         disabled: context.moving,
         title: "Its agent works in another directory from its next message.",
       }),
     ]),
     { kind: "submenu", label: "Show under", items: groupItems },
-    ...(machineItems.length > 0 && provider?.usesMachines
+    ...(machineItems.length > 0 && provider?.usesMachines && !claims
       ? [
         {
           kind: "submenu",
@@ -342,7 +345,7 @@ export function sessionMenu(
       { title: session.cwd },
     ),
     separator,
-    ...(orchestrator
+    ...(orchestrator || claims
       ? []
       : [action("Feedback about this session…", actions.feedback)]),
     action(

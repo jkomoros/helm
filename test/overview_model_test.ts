@@ -49,6 +49,7 @@ const overview = (
   latest: null,
   members: [],
   needs: [],
+  assumptions: [],
 });
 
 Deno.test("the status line says what runs, and which session below runs it", () => {

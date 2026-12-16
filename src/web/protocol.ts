@@ -395,6 +395,9 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         text: text(raw.text, "text", MAX_TEXT),
         files: attachedFiles(raw.files),
+        ...(raw.rejects === undefined
+          ? {}
+          : { rejects: text(raw.rejects, "rejects", 20) }),
       };
     case "feedback":
       return {
@@ -463,6 +466,19 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         kind: "decide",
         sessionId: sessionId(),
         mark: seq(raw.mark, "mark"),
+        verdict: raw.verdict,
+        note: optionalText(raw.note, "note", 20_000),
+      };
+    }
+    case "settle-assumption": {
+      if (raw.verdict !== "lock" && raw.verdict !== "reject") {
+        throw new Error("verdict must be lock or reject");
+      }
+      return {
+        ...base,
+        kind: "settle-assumption",
+        sessionId: sessionId(),
+        assumption: text(raw.assumption, "assumption", 20),
         verdict: raw.verdict,
         note: optionalText(raw.note, "note", 20_000),
       };

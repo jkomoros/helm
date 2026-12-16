@@ -12,6 +12,7 @@
  */
 
 import { basename } from "node:path";
+import { ASSUMPTION_KINDS, AssumptionFold } from "./assumptions.ts";
 import {
   DECIDED_KIND,
   type DecidedEvent,
@@ -46,6 +47,7 @@ export const OVERVIEW_KINDS = [
   BUS_SENT,
   BUS_PARKED,
   BUS_REFILLED,
+  ...ASSUMPTION_KINDS,
 ];
 /** The kinds it reads only since the newest turn end: open tool calls. */
 export const TOOL_KINDS = ["assistant", "tool_use", "tool_result", "user"];
@@ -205,10 +207,13 @@ export class OverviewFold {
   reviewers = new Map<number, string[]>();
   parked = 0;
   refilled = 0;
+  /** The judgement calls it noted, and how the user settled them. */
+  assumptions = new AssumptionFold();
   #open = new Map<string, OpenTool>();
 
   /** Takes one event in; true if anything an overview shows changed. */
   apply(event: EventRecord): boolean {
+    if (this.assumptions.apply(event)) return true;
     switch (event.kind) {
       case MARK_KIND:
         this.marks.push(logged(event as EventRecord & { native: MarkEvent }));
@@ -528,5 +533,6 @@ export function composeOverview(
     latest,
     members,
     needs,
+    assumptions: root.fold.assumptions.view(),
   };
 }

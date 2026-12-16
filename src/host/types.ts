@@ -626,6 +626,26 @@ export interface SessionOverview {
   members: OverviewMember[];
   /** What waits on the user here and below, apart from held acts. */
   needs: OverviewNeed[];
+  /** The session's own assumptions, in the order they were noted. */
+  assumptions: OverviewAssumption[];
+}
+
+/** A judgement call the agent noted, and where it stands with the user. */
+export interface OverviewAssumption {
+  /** `a1`, `a2`, … within the session. */
+  id: string;
+  seq: number;
+  /** The agent's words, never the user's. */
+  text: string;
+  at: string;
+  state: "open" | "locked" | "rejected" | "superseded";
+  replaces?: string;
+  supersededBy?: string;
+  settled: {
+    verdict: "lock" | "reject";
+    note?: string;
+    at: string;
+  } | null;
 }
 
 export interface OverviewStatus {
@@ -951,6 +971,12 @@ export interface PromptCommand extends CommandBase {
   text: string;
   /** Screenshots and the like. With any, `text` may be empty. */
   files?: AttachedFile[];
+  /**
+   * The id of an open assumption this message rejects, saying why. helm
+   * puts the agent's words before it in its own framing, and records the
+   * reject once the message has gone.
+   */
+  rejects?: string;
 }
 
 /**
@@ -1137,6 +1163,20 @@ export interface DecideCommand extends CommandBase {
   /** The seq of the `helm.mark` decided on. */
   mark: number;
   verdict: "approve" | "revise";
+  note?: string;
+}
+
+/**
+ * The user settles an agent's assumption: locks it (a record, and a note to
+ * the agent on helm's channel), or rejects it, once their message saying why
+ * has been sent.
+ */
+export interface SettleAssumptionCommand extends CommandBase {
+  kind: "settle-assumption";
+  sessionId: string;
+  /** Its id, `a1`, `a2`, … */
+  assumption: string;
+  verdict: "lock" | "reject";
   note?: string;
 }
 
@@ -1389,6 +1429,7 @@ export type Command =
   | DismissArchiveRequestCommand
   | MarkMessageCommand
   | DecideCommand
+  | SettleAssumptionCommand
   | ClaimsCommand;
 
 /**

@@ -229,3 +229,11 @@ export function marked(overview: SessionOverview, seq: number): boolean {
     seq <= (mark.source.turnEnd ?? mark.source.to)
   );
 }
+
+/** An assumption the user's next message rejects. */
+export interface PendingReject {
+  sessionId: string;
+  assumption: string;
+  /** The agent's words, shown beside the composer, never put in it. */
+  text: string;
+}

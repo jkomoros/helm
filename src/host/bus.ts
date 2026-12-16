@@ -23,6 +23,13 @@ export { oneLine };
 import { spokenText, turnSucceeded } from "./dialect.ts";
 import type { SessionTool, ToolOutcome } from "./driver.ts";
 import {
+  AssumptionError,
+  type AssumptionEvent,
+  assumptionEvent,
+  type AssumptionFold,
+  MAX_ASSUMPTION,
+} from "./assumptions.ts";
+import {
   agentLabel,
   agentMarkOf,
   isApprovalNote,
@@ -203,6 +210,8 @@ export interface BusPort {
    * nothing, or when it is no linked worktree or is gone.
    */
   worktreeChanges(dir: string): { root: string; files: string[] } | null;
+  /** A session's assumptions, as its overview folds them. */
+  assumptions(sessionId: string): AssumptionFold;
 }
 
 /**
@@ -445,6 +454,9 @@ its questions. If you need it back, ask the user in your own session.
 Never re-ask a question a child asked the user. A child's AskUserQuestion
 and its panels are held in its own session, and the Overview's Needs you
 lists them for the user.
+When you make a judgement call the user has not decided and a wrong guess
+would be costly to undo, record it with note_assumption: one decision per
+call, in a sentence they can lock or reject. They see it on your overview.
 
 ## Sessions that are neither your parent nor your child
 
@@ -1172,6 +1184,29 @@ export class Bus {
           },
         },
         (args) => this.#markMessage(sessionId, args),
+      ),
+      tool(
+        "note_assumption",
+        "Records a judgement call you made, for the user to see on your " +
+          "overview and lock or reject. Note only one where a wrong guess " +
+          "would be costly to undo; one decision per call, in one sentence " +
+          "the user can lock or reject as it stands. With `replaces`, " +
+          "names an earlier one you now drop for this; one the user locked " +
+          "cannot be replaced. Not for what the user already decided.",
+        {
+          text: {
+            type: "string",
+            description: `The assumption, one sentence, at most ` +
+              `${MAX_ASSUMPTION} characters.`,
+          },
+          replaces: {
+            type: "string",
+            description: 'The id of one you noted before ("a2") that this ' +
+              "replaces.",
+            optional: true,
+          },
+        },
+        (args) => this.#noteAssumption(sessionId, args),
       ),
       tool(
         "archive_child",
@@ -2344,6 +2379,26 @@ export class Bus {
     return `Noted. When this turn ends, its final message is marked ` +
       `"${label}" for the user. Make that message the ${label} itself, ` +
       `whole, and say nothing after it.`;
+  }
+
+  /**
+   * An agent notes a judgement call of its own. helm writes the id and the
+   * origin; nothing the agent passes settles one or makes it the user's.
+   */
+  #noteAssumption(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    let native: AssumptionEvent;
+    try {
+      native = this.#port.assumptions(caller.id).note(args.text, args.replaces);
+    } catch (error) {
+      if (error instanceof AssumptionError) throw new BusError(error.message);
+      throw error;
+    }
+    this.#port.append([[caller.id, assumptionEvent(native)]]);
+    return `Noted as ${native.id}` +
+      (native.replaces ? `, replacing ${native.replaces}` : "") +
+      ". The user sees it on your overview and may lock or reject it; " +
+      "go on with it as assumed until they do.";
   }
 
   /**

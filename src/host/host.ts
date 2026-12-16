@@ -146,6 +146,13 @@ import {
   unmarkOf,
 } from "./marks.ts";
 import {
+  AssumptionError,
+  lockedNote,
+  rejectFrame,
+  settledEvent,
+  toldEvent,
+} from "./assumptions.ts";
+import {
   aboutOverview,
   composeOverview,
   type FamilyMember,
@@ -720,6 +727,8 @@ export class AgentHost implements HostApi {
    * on their cards.
    */
   #reviewsFor = new Map<string, Set<string>>();
+  /** Sessions whose agent is being told of locks now. */
+  #tellingLocks = new Set<string>();
   /** Sessions whose overviews changed since the last notification. */
   #overviewDirty = new Set<string>();
   /** The newest final message of each session, by the turn end it ends. */
@@ -815,6 +824,7 @@ export class AgentHost implements HostApi {
             return session ? this.#activityOf(session).running() : [];
           },
           worktreeChanges: options.worktreeChanges ?? worktreeChanges,
+          assumptions: (sessionId) => this.#overviewOf(sessionId).assumptions,
         },
         bus,
         options.now,
@@ -1872,7 +1882,8 @@ export class AgentHost implements HostApi {
         // The sidebar's own bookkeeping, which a turn need not finish first.
         command.kind === "clear-subagents" || command.kind === "set-read" ||
         // A record of the user's about the log, which no turn need finish.
-        command.kind === "mark-message" || command.kind === "decide";
+        command.kind === "mark-message" || command.kind === "decide" ||
+        command.kind === "settle-assumption";
       // The feedback that starts the orchestrator creates its session before
       // anything else can run, so a second one finds it; and it heads the
       // session's queue, so the second waits until the agent has the first.
@@ -2116,6 +2127,8 @@ export class AgentHost implements HostApi {
         return Promise.resolve(this.#mark(command, sessionId));
       case "decide":
         return Promise.resolve(this.#decide(command, sessionId));
+      case "settle-assumption":
+        return Promise.resolve(this.#settleAssumption(command, sessionId));
       case "dismiss-archive-request": {
         const session = this.#requireSession(sessionId);
         if (session.archiveRequest) {
@@ -2791,6 +2804,7 @@ export class AgentHost implements HostApi {
     origin: InputOrigin,
     typed?: string,
     attached: SavedAttachment[] = [],
+    rejects?: string,
   ): void {
     const human = origin.kind === "human";
     // Found before the prompt is appended: the agent's turn it answers.
@@ -2802,6 +2816,7 @@ export class AgentHost implements HostApi {
         issuedBy,
         origin,
         ...(human && typed !== undefined ? { typed } : {}),
+        ...(human && rejects !== undefined ? { rejects } : {}),
         ...(attached.length > 0
           ? {
             attachments: attached.map(({ name, ref }) => ({ name, ref })),
@@ -3389,6 +3404,8 @@ export class AgentHost implements HostApi {
     typed?: string,
     /** Files the person attached, which `text` names. */
     attached: SavedAttachment[] = [],
+    /** The assumption it rejects, which `text` frames. */
+    rejects?: string,
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
     if (!text.trim()) throw new CommandError("empty-prompt", "Write a prompt.");
@@ -3403,7 +3420,15 @@ export class AgentHost implements HostApi {
     }
     this.#requireNotHeldForCredits(session);
     const origin = promptOrigin(issuedBy);
-    this.#recordPrompt(session, text, issuedBy, origin, typed, attached);
+    this.#recordPrompt(
+      session,
+      text,
+      issuedBy,
+      origin,
+      typed,
+      attached,
+      rejects,
+    );
     if (session.archived) this.#archive(sessionId, false, issuedBy);
     // The user is here: the family's allowance is theirs to give back, and
     // what the bus held for this session follows what they typed.
@@ -3421,27 +3446,85 @@ export class AgentHost implements HostApi {
     sessionId: string,
   ): Promise<Record<string, unknown>> {
     const files = command.files ?? [];
-    if (files.length === 0) {
+    const rejects = command.rejects;
+    if (files.length === 0 && rejects === undefined) {
       return await this.#prompt(sessionId, command.text, command.issuedBy);
     }
     const session = this.#requireSession(sessionId);
-    const { dataDir } = this.#config;
-    if (!dataDir) {
-      throw new CommandError("no-attachments", "This helm cannot keep files.");
-    }
-    const attached = saveAttachments(dataDir, files);
     const typed = command.text.trim();
+    // Checked before anything is sent: a reject of one not open sends
+    // nothing, and the words stay in the box.
+    const rejected = rejects === undefined
+      ? null
+      : this.#rejection(sessionId, rejects, typed, command.issuedBy);
+    let attached: SavedAttachment[] = [];
+    if (files.length > 0) {
+      const { dataDir } = this.#config;
+      if (!dataDir) {
+        throw new CommandError(
+          "no-attachments",
+          "This helm cannot keep files.",
+        );
+      }
+      attached = saveAttachments(dataDir, files);
+    }
     const text = [
+      ...(rejected ? [rejectFrame(rejected.id, rejected.text)] : []),
       typed || "See what is attached.",
-      attachedNote(attached, session.provider),
+      ...(attached.length > 0
+        ? [attachedNote(attached, session.provider)]
+        : []),
     ].join("\n\n");
-    return await this.#prompt(
+    const result = await this.#prompt(
       sessionId,
       text,
       command.issuedBy,
       typed,
       attached,
+      rejected?.id,
     );
+    if (rejected) {
+      // The message has gone: the reject is recorded, with only the words
+      // the user typed as its note. One the agent replaced meanwhile is
+      // left as it is; the user's message said what they meant.
+      try {
+        const native = this.#overviewOf(sessionId).assumptions.settle(
+          rejected.id,
+          "reject",
+          typed,
+          command.issuedBy,
+        );
+        this.#append(sessionId, settledEvent(native));
+      } catch (error) {
+        if (!(error instanceof AssumptionError)) throw error;
+      }
+    }
+    return result;
+  }
+
+  /** The open assumption a message rejects, or why it cannot. */
+  #rejection(
+    sessionId: string,
+    id: string,
+    typed: string,
+    issuedBy: string,
+  ): { id: string; text: string } {
+    const fold = this.#overviewOf(sessionId).assumptions;
+    try {
+      fold.settle(id, "reject", typed, issuedBy);
+    } catch (error) {
+      if (error instanceof AssumptionError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+    if (!typed) {
+      throw new CommandError(
+        "empty-prompt",
+        "Say why you reject it: the agent is told your words.",
+      );
+    }
+    return { id, text: fold.text(id) ?? "" };
   }
 
   /**
@@ -3494,18 +3577,36 @@ export class AgentHost implements HostApi {
     else if (this.#startedAsks.get(session.id) !== !!context.sandboxAsks) {
       this.#startedAsks.delete(session.id);
     }
+    // A process that is not running takes no quiet note: what the user
+    // locked meanwhile goes first, in helm's words, with what starts it.
+    const locks = live || !text.trim()
+      ? []
+      : this.#overviewOf(session.id).assumptions.untold();
+    if (locks.length > 0) text = `[helm: ${lockedNote(locks)}]\n\n${text}`;
+    const told = (result: CommandExecutionResult) => {
+      if (locks.length === 0 || result.status !== "succeeded") return;
+      this.#append(
+        session.id,
+        toldEvent(
+          { settled: locks.map((lock) => lock.seq) },
+          locks.map((lock) => lock.id),
+        ),
+      );
+    };
     const from = {
       ...(origin ? this.#input(text, origin) : { text }),
       ...imagesOf(attached),
     };
     if (known) {
       if (live) await this.#tellChange(session, context);
+      if (live) await this.#tellLocks(session);
       const result = await driver.prompt(
         session.id,
         { ...from, text: this.#framed(session, from.text) },
         { resume: context },
       );
       this.#keepProviderSessionId(session.id, result);
+      told(result);
       if (!live && result.status === "succeeded") {
         this.#toldAtStart(session, "resume", context);
       }
@@ -3518,6 +3619,7 @@ export class AgentHost implements HostApi {
       ...opening,
     });
     this.#keepProviderSessionId(session.id, result);
+    told(result);
     if (result.status === "succeeded") {
       this.#toldAtStart(session, "start", context);
     }
@@ -4142,6 +4244,78 @@ export class AgentHost implements HostApi {
         throw new CommandError(error.code, error.message);
       }
       throw error;
+    }
+  }
+
+  /**
+   * The user locks or rejects an agent's assumption. A lock is a record, and
+   * the agent is told of it on helm's channel; a reject is recorded once the
+   * user's own message saying why has gone, which the page sends first.
+   */
+  #settleAssumption(
+    command: Extract<Command, { kind: "settle-assumption" }>,
+    sessionId: string,
+  ): Record<string, unknown> {
+    const session = this.#requireSession(sessionId);
+    let record: EventRecord;
+    try {
+      const native = this.#overviewOf(sessionId).assumptions.settle(
+        command.assumption,
+        command.verdict,
+        command.note,
+        command.issuedBy,
+      );
+      record = this.#append(sessionId, settledEvent(native));
+    } catch (error) {
+      if (error instanceof AssumptionError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+    if (command.verdict === "lock") {
+      this.#tellLocks(session).catch((error) =>
+        console.error("helm: telling a lock failed", sessionId, error)
+      );
+    }
+    return { seq: record.seq };
+  }
+
+  /**
+   * Tells a session's agent, on helm's channel and without starting a turn,
+   * of every lock it has not been told of. Only into a running process: one
+   * that is not running is told when its next input has started it
+   * (`#deliver`). The log records what was told, so a restart tells the
+   * rest and nothing twice.
+   */
+  async #tellLocks(session: StoredSession): Promise<void> {
+    if (this.#tellingLocks.has(session.id)) return;
+    const driver = this.#driverFor(session.provider);
+    if (!driver.isLive(session.id)) return;
+    const untold = this.#overviewOf(session.id).assumptions.untold();
+    if (untold.length === 0) return;
+    this.#tellingLocks.add(session.id);
+    try {
+      const result = await driver.prompt(
+        session.id,
+        {
+          text: lockedNote(untold),
+          quiet: true,
+          // helm's own words, never the user's: no steer is read from it.
+          origin: { kind: "system", reason: "assumption-locked" },
+        },
+        { resume: this.#context(session) },
+      ).catch(() => ({ status: "failed" as const }));
+      if (result.status === "succeeded") {
+        this.#append(
+          session.id,
+          toldEvent(
+            { settled: untold.map((lock) => lock.seq) },
+            untold.map((lock) => lock.id),
+          ),
+        );
+      }
+    } finally {
+      this.#tellingLocks.delete(session.id);
     }
   }
 

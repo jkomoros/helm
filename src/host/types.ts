@@ -1496,7 +1496,11 @@ export interface HostDescription {
   /** The login each profile is signed in to, once its provider has said. */
   accounts: Record<string, ProfileAccount>;
   defaultSandbox: boolean;
-  /** Directories offered for a new session, most recently used first. */
+  /**
+   * Folders offered for a new session, most recently used first: the
+   * repositories sessions ran in, by their primary checkouts, never a
+   * linked worktree.
+   */
   recentDirectories: string[];
   /** The other Macs linked to this helm; left out when none. */
   machines?: MachineDescription[];
@@ -1548,6 +1552,11 @@ export interface DirectoryInfo {
   primary: boolean;
   /** Whether it is helm's own checkout, or inside it. */
   helm: boolean;
+  /**
+   * Whether it is in a linked worktree, whose repository is `repoRoot`. The
+   * form offers the repository instead.
+   */
+  linkedWorktree: boolean;
   /** Linked worktrees there would go beside these. */
   worktreePlace: string | null;
 }

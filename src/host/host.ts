@@ -85,10 +85,12 @@ import { acpUpdate } from "./acp.ts";
 import {
   addWorktree,
   type CheckoutDirt,
+  folderChoices,
   GitError,
   HOME_BRANCH,
   inspectCheckout,
   isPrimaryCheckout,
+  linkedWorktreeTop,
   rescueCheckout,
   type RescueGroup,
   uniqueBranch,
@@ -1081,7 +1083,7 @@ export class AgentHost implements HostApi {
       models: Object.fromEntries(this.#models),
       accounts: Object.fromEntries(this.#accounts),
       defaultSandbox: this.#config.defaultSandbox,
-      recentDirectories: this.#store.recentDirectories(RECENT_DIRECTORIES),
+      recentDirectories: this.#folders(),
       ...(this.#config.topTierModels
         ? { topTierModels: this.#config.topTierModels }
         : {}),
@@ -1129,8 +1131,18 @@ export class AgentHost implements HostApi {
       repoRoot,
       primary,
       helm: this.#inHelm(dir),
+      linkedWorktree: !primary && linkedWorktreeTop(dir) !== null,
       worktreePlace: place,
     };
+  }
+
+  /** The folders a new session is offered: see `folderChoices`. */
+  #folders(): string[] {
+    return folderChoices(
+      this.#store.recentRepoRoots(),
+      this.#worktreesRoot(),
+      RECENT_DIRECTORIES,
+    );
   }
 
   #worktreesRoot(): string {
@@ -2050,7 +2062,7 @@ export class AgentHost implements HostApi {
           })),
         ]),
       ),
-      recentDirectories: this.#store.recentDirectories(RECENT_DIRECTORIES),
+      recentDirectories: this.#folders(),
     };
   }
 

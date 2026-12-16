@@ -1,6 +1,11 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { existsSync } from "node:fs";
-import { inspectCheckout, worktreePlace } from "../src/host/checkout.ts";
+import {
+  folderChoices,
+  inspectCheckout,
+  isLinkedWorktree,
+  worktreePlace,
+} from "../src/host/checkout.ts";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import type {
@@ -198,9 +203,76 @@ Deno.test("the form is told whether a directory is a primary checkout, and wheth
   await start(other.dir, { worktree: "wt" });
   const tree = host.directoryInfo(`${helm.worktreesRoot}/app/wt`)!;
   assertEquals([tree.primary, tree.repoRoot], [false, other.dir]);
+  assertEquals(tree.linkedWorktree, true);
+  const inTree = host.directoryInfo(`${helm.worktreesRoot}/app/wt/src`)!;
+  assertEquals([inTree.linkedWorktree, inTree.repoRoot], [true, other.dir]);
+  assertEquals(host.directoryInfo(other.dir)?.linkedWorktree, false);
+  assertEquals(sub.linkedWorktree, false);
   const plain = Deno.realPathSync(Deno.makeTempDirSync());
   assertEquals(host.directoryInfo(plain)?.repoRoot, null);
+  assertEquals(host.directoryInfo(plain)?.linkedWorktree, false);
   assertEquals(host.directoryInfo("/no/such/place"), undefined);
+  Deno.removeSync(plain);
+  await stop();
+});
+
+Deno.test("a linked worktree is told from a primary checkout, a submodule and a plain folder", () => {
+  const repo = tempRepo("app");
+  try {
+    git(repo.dir, "worktree", "add", "-b", "wt", `${repo.worktreesRoot}/wt`);
+    assertEquals(isLinkedWorktree(`${repo.worktreesRoot}/wt`), true);
+    assertEquals(isLinkedWorktree(repo.dir), false);
+    assertEquals(isLinkedWorktree(`${repo.dir}/src`), false);
+    const sub = `${repo.worktreesRoot}/../sub`;
+    Deno.mkdirSync(sub);
+    Deno.writeTextFileSync(`${sub}/.git`, "gitdir: ../app/.git/modules/sub\n");
+    assertEquals(isLinkedWorktree(sub), false);
+  } finally {
+    repo.remove();
+  }
+});
+
+Deno.test("the folders offered are repositories, each once, newest first, never a worktree", () => {
+  const there = new Set(["/r/a", "/r/b", "/plain", "/r/wt", "/w/a/x", "/w"]);
+  const chosen = folderChoices(
+    ["/r/a", "/w/a/x", "/plain", "/r/a", "/gone", "/r/wt", "/w", "/r/b"],
+    "/w/",
+    10,
+    (dir) => there.has(dir),
+    (dir) => dir === "/r/wt",
+  );
+  assertEquals(chosen, ["/r/a", "/plain", "/r/b"]);
+  // The limit counts what is kept, not what was passed over.
+  assertEquals(
+    folderChoices(["/w/x", "/r/a", "/r/b"], "/w", 1, () => true, () => false),
+    ["/r/a"],
+  );
+});
+
+Deno.test("a new session is offered the repositories sessions ran in, not their worktrees", async () => {
+  const { helm, other, host, start, stop } = await rig();
+  const plain = Deno.realPathSync(Deno.makeTempDirSync());
+  // Worktrees beside the repository, outside helm's worktreesRoot.
+  const beside = `${other.dir}/../trees`;
+  git(other.dir, "worktree", "add", "-b", "old", `${beside}/old`);
+  const pause = () => new Promise((done) => setTimeout(done, 5));
+  await start(other.dir, { worktree: "wt" });
+  await pause();
+  await start(plain);
+  await pause();
+  await start(Deno.realPathSync(`${beside}/old`));
+  await pause();
+  await start(helm.dir, { worktree: "feature" });
+  // A folder made under worktreesRoot by hand is not offered either.
+  Deno.mkdirSync(`${helm.worktreesRoot}/loose`, { recursive: true });
+  await pause();
+  await start(`${helm.worktreesRoot}/loose`);
+  assert(host.listSessions().some((s) => s.cwd.includes("/trees/old")));
+  assertEquals(host.describe().recentDirectories, [
+    helm.dir,
+    other.dir,
+    plain,
+  ]);
   Deno.removeSync(plain);
   await stop();
 });

@@ -153,6 +153,9 @@ interface OpenSubagent {
 }
 
 const VIEW_STORE = "helm.view";
+/** The folder list's last choice, a path to type: no path is relative. */
+const OTHER_FOLDER = "other";
+
 /** Refusals the page answers with a question of its own, then sends again. */
 const ASKED_FIRST = new Set(["untrusted-directory", "reserve-profile"]);
 
@@ -293,6 +296,10 @@ export class HelmApp extends LitElement {
   #directoryAsked = "";
   #directory: DirectoryInfo | null = null;
   #directoryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The new-session form shows a path to type, not the list of folders. */
+  #otherFolder = false;
+  /** Why the form's directory was changed from the one given, if it was. */
+  #folderNote: string | null = null;
   #drafts = new Drafts(tabStorage());
   #attachments = new Attachments(tabStorage(), () => this.requestUpdate());
   #outbox = new Outbox(this.#attachments.tab);
@@ -588,7 +595,17 @@ export class HelmApp extends LitElement {
         this.#checkout = message.checkout;
         break;
       case "directory":
-        if (message.cwd === this.#directoryAsked) {
+        if (message.cwd !== this.#directoryAsked) break;
+        if (message.info?.linkedWorktree && message.info.repoRoot) {
+          // The form never starts a session in a linked worktree: it
+          // offers the repository, which can make one of its own.
+          this.#folderNote = `${message.info.dir} is a linked worktree, ` +
+            `so this starts from its repository, ${message.info.repoRoot}.`;
+          this.#drafts.set("new:cwd", message.info.repoRoot);
+          // Back to the list, where the repository is, if it is there.
+          this.#otherFolder = false;
+          this.#directory = null;
+        } else {
           this.#directory = message.info;
         }
         break;
@@ -1242,6 +1259,8 @@ export class HelmApp extends LitElement {
       form.reset();
       this.#newProvider = null;
       this.#newProfile = null;
+      this.#otherFolder = false;
+      this.#folderNote = null;
       this.#drafts.clear("new:");
       this.#showNew = false;
       location.hash = `#/s/${receipt.sessionId}`;
@@ -1971,7 +1990,7 @@ export class HelmApp extends LitElement {
             title="New session"
             aria-label="New session"
             @click="${() => {
-              this.#showNew = true;
+              this.#openNew();
               location.hash = "";
               this.requestUpdate();
             }}"
@@ -2904,10 +2923,11 @@ export class HelmApp extends LitElement {
       ? leastUsed
       : null;
     const newReserve = `new:${provider.id}`;
-    const cwd = String(
-      this.#drafts.get("new:cwd") ?? description.recentDirectories[0] ?? "",
-    );
+    const folders = description.recentDirectories;
+    const cwd = String(this.#drafts.get("new:cwd") ?? folders[0] ?? "");
     this.#askDirectory(cwd);
+    const other = this.#otherFolder || folders.length === 0 ||
+      !folders.includes(cwd);
     const instructions = this.#drafts.get("new:instructions");
     // Made anew when a template is put in, so every field is filled again.
     return html`
@@ -2928,29 +2948,7 @@ export class HelmApp extends LitElement {
                 <h1>New session</h1>
               </div>
               ${this.#templateBar(description.templates)}
-              <label>
-                Directory
-                <input
-                  name="cwd"
-                  data-draft="new:cwd"
-                  required
-                  autocomplete="off"
-                  autocapitalize="off"
-                  spellcheck="false"
-                  placeholder="~/Code/project"
-                  list="recent-directories"
-                  .value="${cwd}"
-                  @input="${(event: Event) =>
-                    this.#askDirectory(
-                      (event.currentTarget as HTMLInputElement).value,
-                    )}"
-                >
-                <datalist id="recent-directories">
-                  ${description.recentDirectories.map((dir) =>
-                    html`<option value="${dir}"></option>`
-                  )}
-                </datalist>
-              </label>
+              ${this.#folderField(folders, cwd, other)}
               ${this.#worktreeOption(cwd)}
               ${description.providers.length > 1
                 ? html`
@@ -3220,6 +3218,8 @@ export class HelmApp extends LitElement {
     );
     for (const prefix of changes.clear) this.#drafts.clear(prefix);
     for (const [key, value] of changes.set) this.#drafts.set(key, value);
+    this.#otherFolder = false;
+    this.#folderNote = null;
     if (template) {
       this.#newProvider = provider.id;
       this.#newProfile = profile;
@@ -3335,6 +3335,102 @@ export class HelmApp extends LitElement {
       this.#showNew = false;
       location.hash = `#/s/${receipt.sessionId}`;
     }
+  }
+
+  /**
+   * Opens the new-session form on the repository of the session open now,
+   * if one is: a new session most often goes where the last one was.
+   */
+  #openNew(): void {
+    const from = this.#currentId
+      ? this.#sessions.get(this.#currentId)
+      : undefined;
+    if (from && from.role !== "claims") {
+      this.#drafts.set("new:cwd", from.repoRoot);
+      this.#otherFolder = false;
+      this.#folderNote = null;
+    }
+    this.#showNew = true;
+  }
+
+  /**
+   * The new session's directory: one of the folders sessions have run in,
+   * or another typed in. Only the hidden or typed `cwd` is sent.
+   */
+  #folderField(
+    folders: string[],
+    cwd: string,
+    other: boolean,
+  ): TemplateResult {
+    const pick = (event: Event) => {
+      const value = (event.currentTarget as HTMLSelectElement).value;
+      this.#folderNote = null;
+      if (value === OTHER_FOLDER) {
+        this.#otherFolder = true;
+        this.requestUpdate();
+        this.updateComplete.then(() =>
+          this.querySelector<HTMLInputElement>(
+            ".new-session input[name=cwd]",
+          )?.focus()
+        );
+        return;
+      }
+      this.#otherFolder = false;
+      this.#drafts.set("new:cwd", value);
+      this.requestUpdate();
+    };
+    return html`
+      ${folders.length > 0
+        ? html`
+          <label>
+            Directory
+            <select class="folder" @change="${pick}">
+              ${folders.map((dir) =>
+                html`
+                  <option value="${dir}" .selected="${!other && dir === cwd}">
+                    ${dir}
+                  </option>
+                `
+              )}
+              <option value="${OTHER_FOLDER}" .selected="${other}">
+                Choose another folder…
+              </option>
+            </select>
+          </label>
+        `
+        : nothing}
+      ${other
+        ? html`
+          <label>
+            ${folders.length > 0 ? "Path" : "Directory"}
+            <input
+              name="cwd"
+              data-draft="new:cwd"
+              required
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+              placeholder="~/Code/project"
+              .value="${cwd}"
+              @input="${(event: Event) => {
+                // Stays a path to type even when it names a listed folder.
+                this.#otherFolder = true;
+                if (this.#folderNote) {
+                  this.#folderNote = null;
+                  this.requestUpdate();
+                }
+                this.#askDirectory(
+                  (event.currentTarget as HTMLInputElement).value,
+                );
+              }}"
+            >
+          </label>
+        `
+        : html`<input type="hidden" name="cwd" .value="${cwd}">`}
+      ${this.#folderNote
+        ? html`<p class="hint">${this.#folderNote}</p>`
+        : nothing}
+    `;
   }
 
   /** What helm said of `cwd`, if that is what it was asked last. */

@@ -769,13 +769,16 @@ export class Store {
     ) !== undefined;
   }
 
-  /** Directories sessions have run in, most recently used first. */
-  recentDirectories(limit: number): string[] {
+  /**
+   * The repositories sessions have run in, most recently used first: each
+   * session's primary checkout, never the linked worktree it worked in, and
+   * a directory outside git as it is.
+   */
+  recentRepoRoots(): string[] {
     return this.#all(
-      `SELECT cwd FROM sessions WHERE role IS NOT 'claims'
-       GROUP BY cwd ORDER BY max(updated_at) DESC LIMIT ?`,
-      limit,
-    ).map((row) => row.cwd as string);
+      `SELECT repo_root FROM sessions WHERE role IS NOT 'claims'
+       GROUP BY repo_root ORDER BY max(updated_at) DESC`,
+    ).map((row) => row.repo_root as string);
   }
 
   // Events

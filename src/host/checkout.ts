@@ -56,6 +56,51 @@ export function isPrimaryCheckout(dir: string): boolean {
   }
 }
 
+/**
+ * Whether `dir` is the top of a linked worktree: its `.git` is a file that
+ * points into a repository's `worktrees/`. Read without running git, so a
+ * list of folders can be checked cheaply. A submodule's `.git` is a file
+ * too, but points into `modules/`.
+ */
+export function isLinkedWorktree(dir: string): boolean {
+  try {
+    const text = Deno.readTextFileSync(join(dir, ".git"));
+    const gitdir = /^gitdir:\s*(.+?)\s*$/m.exec(text)?.[1];
+    return !!gitdir && /\/worktrees\/[^/]+\/?$/.test(gitdir);
+  } catch {
+    return false;
+  }
+}
+
+/** The top of the linked worktree `dir` is in, or null when it is in none. */
+export function linkedWorktreeTop(dir: string): string | null {
+  const top = git(dir, ["rev-parse", "--show-toplevel"], true).trim();
+  return top && isLinkedWorktree(top) ? top : null;
+}
+
+/**
+ * The folders a new session is offered, from the repositories sessions ran
+ * in (most recent first): each once, only those still there, and never a
+ * linked worktree or anything under the directory helm makes worktrees in.
+ */
+export function folderChoices(
+  roots: Iterable<string>,
+  worktreesRoot: string,
+  limit: number,
+  exists: (dir: string) => boolean = existsSync,
+  linked: (dir: string) => boolean = isLinkedWorktree,
+): string[] {
+  const under = worktreesRoot.replace(/\/+$/, "");
+  const chosen: string[] = [];
+  for (const root of new Set(roots)) {
+    if (chosen.length >= limit) break;
+    if (root === under || root.startsWith(`${under}/`)) continue;
+    if (!exists(root) || linked(root)) continue;
+    chosen.push(root);
+  }
+  return chosen;
+}
+
 /** The linked worktrees git lists for a repository, without the primary. */
 export function listWorktrees(repoRoot: string): string[] {
   const out = git(repoRoot, ["worktree", "list", "--porcelain"], true);

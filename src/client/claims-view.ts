@@ -1093,7 +1093,15 @@ export class ClaimsPane {
               )}
             </ul>
           `
-          : nothing}
+          : html`
+            <p class="claim-note">
+              ${state.option === undefined
+                ? "Nothing"
+                : "Your pick is noted, but nothing"}
+              changes until you choose, above, what happens to at least one of
+              these claims.
+            </p>
+          `}
         <div class="claim-actions">
           <button
             class="primary"

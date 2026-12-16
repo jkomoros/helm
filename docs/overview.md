@@ -67,13 +67,25 @@ From the top:
    whole while they are open: they are the point. A mark the user decided on
    folds to one quiet line below the open ones, in the same order: "pitch v1 ·
    you pushed back · 2 turns ago ▸" or "plan v1 · approved ✓ ▸", which opens the
-   whole card under it. A new version of the label replaces it, open again.
-   Every mark has ✕, which **dismisses** it from the overview: the card goes,
-   with its reviews and progress, and a note "Dismissed pitch v1 · Undo" stays
-   about 8 seconds; Undo puts it back as it was. A card whose text has list
-   items shows **progress**: "3/7 done" in its header once the agent has said
-   any, each item drawn as done (✓), under way (●) or to do (○), and the agent's
-   one-line note under the text.
+   whole card under it. A new version of the label replaces it, open again. A
+   mark gone **stale** folds the same way, so nothing on the overview reads as
+   something the user still owes when it may no longer hold (`markStale` in
+   `src/host/mark-stale.ts`): a report or other label the agent marked (not a
+   pitch or plan, which wait on a decision) once the user has typed to the
+   session since its turn ended, "report v2 · you replied since ▸"; and any mark
+   10 turns back, or over 24 hours old once the session has had a turn since,
+   "report v2 · 35 turns ago ▸". The newest turn's mark never ages out by the
+   clock alone: it is where the session stands. A pitch or plan ages out only
+   once the user has typed since: until then it still waits on them, as the
+   sidebar says. Only the agent's marks go stale; the user's own are theirs to
+   keep. Opened, a stale card is drawn muted, without Approve, with "From 35
+   turns ago, may be out of date" under its header. A descendant's stale pitch
+   is not listed in Needs you. Every mark has ✕, which **dismisses** it from the
+   overview: the card goes, with its reviews and progress, and a note "Dismissed
+   pitch v1 · Undo" stays about 8 seconds; Undo puts it back as it was. A card
+   whose text has list items shows **progress**: "3/7 done" in its header once
+   the agent has said any, each item drawn as done (✓), under way (●) or to do
+   (○), and the agent's one-line note under the text.
 
 3. **Reviews**, a line under each mark card's header: "3 reviews before v3 · 1
    since · 1 running ▸", the children started to review the draft that became

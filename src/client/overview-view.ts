@@ -20,6 +20,7 @@ import type {
   SessionRecord,
   SubagentSummary,
 } from "../host/types.ts";
+import type { markStale } from "../host/mark-stale.ts";
 import { asksLabel } from "./attention.ts";
 import { pullBadges } from "./details.ts";
 import { lifecycleStrip } from "./lifecycle-view.ts";
@@ -37,6 +38,7 @@ import {
   overviewLayout,
   redline,
   settledLine,
+  staleNote,
   statusLine,
   tail,
   turnsAgo,
@@ -370,25 +372,29 @@ function dismissButton(
 }
 
 /**
- * A mark the user decided on, folded to one line that opens to the whole
- * card: "pitch v1 · you pushed back · 2 turns ago ▸".
+ * A mark folded to one line that opens to the whole card: one the user
+ * decided on, "pitch v1 · you pushed back · 2 turns ago ▸", or one gone
+ * stale, "report v2 · 35 turns ago ▸", which opens muted, as history.
  */
 function settledCard(
   mark: OverviewMark,
+  stale: ReturnType<typeof markStale>,
   context: OverviewContext,
 ): TemplateResult {
   const key = `settled:${mark.seq}`;
   const open = context.open.has(key);
   return html`
-    <div class="ov-settled ${mark.decision?.verdict ?? ""}">
+    <div class="ov-settled ${mark.decision?.verdict ?? ""} ${stale
+      ? "stale"
+      : ""}">
       <button
         class="plain settled-line"
         aria-expanded="${open}"
         @click="${() => context.toggle(key)}"
-      >${settledLine(mark)} ${open ? "▾" : "▸"}</button>
+      >${settledLine(mark, stale)} ${open ? "▾" : "▸"}</button>
       ${open ? nothing : dismissButton(mark, context)}
     </div>
-    ${open ? markCard(mark, context) : nothing}
+    ${open ? markCard(mark, context, stale !== null) : nothing}
   `;
 }
 
@@ -396,16 +402,19 @@ function settledCard(
 function markCard(
   mark: OverviewMark,
   context: OverviewContext,
+  /** Opened from a stale mark's line: drawn muted, as history. */
+  stale = false,
 ): TemplateResult {
   const changesKey = `changes:${mark.seq}`;
   const showing = context.open.has(changesKey);
   const pitch = mark.label === "pitch";
   const decision = mark.decision;
   return html`
-    <article class="ov-card mark ${KNOWN_CARDS.has(mark.label)
-      ? mark.label
-      : "custom"} by-${mark.origin} said-by-${mark
-      .author ?? "none"}">
+    <article
+      class="ov-card mark ${KNOWN_CARDS.has(mark.label)
+        ? mark.label
+        : "custom"} by-${mark.origin} said-by-${mark
+        .author ?? "none"} ${stale ? "stale" : ""}">
       <header>
         <span class="mark-label">${mark.label} v${mark.version}</span>
         ${progressBadge(mark.progress)}
@@ -427,6 +436,9 @@ function markCard(
           : nothing}
         ${dismissButton(mark, context)}
       </header>
+      ${stale
+        ? html`<p class="stale-note muted">${staleNote(mark)}</p>`
+        : nothing}
       ${reviewsLine(mark, context)}
       ${showing && mark.previous
         ? html`
@@ -449,7 +461,7 @@ function markCard(
       ${mark.progress?.note
         ? html`<p class="progress-note muted">${mark.progress.note}</p>`
         : nothing}
-      ${pitch
+      ${pitch && !stale
         ? html`
           <footer>
             ${decision
@@ -488,10 +500,10 @@ function markCards(
   const marks = markOrder(overview.marks);
   if (marks.length === 0) return nothing;
   return html`<div class="ov-marks">${
-    marks.map(({ mark, settled }) =>
+    marks.map(({ mark, settled, stale }) =>
       keyed(
         mark.seq,
-        settled ? settledCard(mark, context) : markCard(mark, context),
+        settled ? settledCard(mark, stale, context) : markCard(mark, context),
       )
     )
   }</div>`;

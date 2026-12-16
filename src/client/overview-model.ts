@@ -14,6 +14,7 @@ import type {
   SessionOverview,
   SessionStatus,
 } from "../host/types.ts";
+import { markStale } from "../host/mark-stale.ts";
 import { MAIN_SCOPE, type Transcript } from "./model.ts";
 
 export type SessionView = "overview" | "chat";
@@ -71,17 +72,27 @@ export function turnsAgo(turns: number): string {
 
 /**
  * The marks in the order the overview draws them: the open ones first, full
- * (the pitch, then the rest newest first), then those the user decided on,
- * folded to one line, in the same order. A new version of a label replaces
- * its card, decided or not, so it opens again.
+ * (the pitch, then the rest newest first), then those folded to one line, in
+ * the same order: those the user decided on, and those gone stale
+ * (`markStale`), which may no longer hold and must not read as something
+ * the user still owes. A new version of a label replaces its card, decided
+ * or not, so it opens again.
  */
 export function markOrder(
   marks: OverviewMark[],
-): { mark: OverviewMark; settled: boolean }[] {
+  now: number = Date.now(),
+): {
+  mark: OverviewMark;
+  settled: boolean;
+  stale: ReturnType<typeof markStale>;
+}[] {
   const ordered = [
     ...marks.filter((mark) => mark.label === "pitch"),
     ...marks.filter((mark) => mark.label !== "pitch"),
-  ].map((mark) => ({ mark, settled: mark.decision !== null }));
+  ].map((mark) => {
+    const stale = markStale(mark, now);
+    return { mark, settled: mark.decision !== null || stale !== null, stale };
+  });
   return [
     ...ordered.filter((each) => !each.settled),
     ...ordered.filter((each) => each.settled),
@@ -89,18 +100,35 @@ export function markOrder(
 }
 
 /**
- * A decided mark folded to one line: "pitch v1 · you pushed back · 2 turns
- * ago", "pitch v1 · approved ✓".
+ * A mark folded to one line: "pitch v1 · you pushed back · 2 turns ago",
+ * "pitch v1 · approved ✓", or, stale and undecided, "report v2 · 35 turns
+ * ago", "report v2 · you replied since".
  */
-export function settledLine(mark: OverviewMark): string {
+export function settledLine(
+  mark: OverviewMark,
+  stale: ReturnType<typeof markStale> = null,
+): string {
   const name = `${mark.label} v${mark.version}`;
   const decision = mark.decision;
-  if (!decision) return name;
+  if (!decision) {
+    if (!stale) return name;
+    return stale === "replied"
+      ? `${name} · you replied since`
+      : `${name} · ${turnsAgo(mark.turnsAgo)}`;
+  }
   if (decision.verdict === "approve") return `${name} · approved ✓`;
   const turns = decision.turnsAgo ?? 0;
   return `${name} · you pushed back · ${
     turns <= 0 ? "just now" : turnsAgo(turns)
   }`;
+}
+
+/** The note over a stale mark opened from its line: it reads as history. */
+export function staleNote(mark: OverviewMark): string {
+  const when = mark.turnsAgo > 0
+    ? `from ${turnsAgo(mark.turnsAgo)}`
+    : "earlier";
+  return `${when[0].toUpperCase()}${when.slice(1)}, may be out of date`;
 }
 
 /**

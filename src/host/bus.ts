@@ -528,6 +528,10 @@ they will show as having informed the pitch you then mark.
 Write a plan as a list. As its items land, call mark_progress with the
 numbers done and under way; the user sees them ticked off on the plan.
 
+When a pitch or report you marked is superseded, or what it asked of the
+user is done, mark a new one or let it fold away as it ages: never let an
+old "Needs you" stand as if it were still owed.
+
 ## One place for each status and question
 
 The Overview already shows the user each child's status and report, so do

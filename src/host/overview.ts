@@ -15,6 +15,7 @@ import { basename } from "node:path";
 import { ASSUMPTION_KINDS, AssumptionFold } from "./assumptions.ts";
 import { checksProgress } from "./checks.ts";
 import { GOAL_KINDS, GoalFold } from "./goal.ts";
+import { markStale } from "./mark-stale.ts";
 import {
   DECIDED_KIND,
   type DecidedEvent,
@@ -57,6 +58,7 @@ export const OVERVIEW_KINDS = [
   MARK_DISMISSED_KIND,
   "result",
   "helm.error",
+  "helm.prompt",
   BUS_SENT,
   BUS_PARKED,
   BUS_REFILLED,
@@ -224,6 +226,8 @@ export class OverviewFold {
   points: number[] = [];
   /** Its own newest turn end. */
   lastTurnEnd = 0;
+  /** The newest prompt the user typed to it. */
+  lastTyped = 0;
   report: Logged<BusSent> | null = null;
   /**
    * The children it started to review a label of its marks, in the order
@@ -283,6 +287,20 @@ export class OverviewFold {
         }
         if (sent?.type !== "report") return false;
         this.report = logged(event as EventRecord & { native: BusSent });
+        return true;
+      }
+      case "helm.prompt": {
+        // Only what the user typed: helm's and other sessions' prompts are
+        // not the user moving on. (As the bus's `humanTyped`, kept a leaf.)
+        const native = event.native;
+        if (!isRecord(native)) return false;
+        const human = isRecord(native.origin)
+          ? native.origin.kind === "human"
+          : typeof native.issuedBy === "string" && native.issuedBy !== "" &&
+            native.issuedBy !== "helm" &&
+            !native.issuedBy.startsWith("session:");
+        if (!human) return false;
+        this.lastTyped = event.seq;
         return true;
       }
       case BUS_PARKED:
@@ -457,6 +475,8 @@ export class OverviewFold {
         source: last.native.source,
         at: last.ts,
         turnsAgo: this.turnsSince(last.native.source?.to ?? last.seq),
+        repliedSince: this.lastTyped >
+          (last.native.source?.turnEnd ?? last.native.source?.to ?? last.seq),
         previous: before
           ? { version: versions.length - 1, text: before.native.text }
           : null,
@@ -636,8 +656,9 @@ export function composeOverview(
     }
     // The session's own pitch is decided on its card; a descendant's is
     // listed here, with the way to it.
+    // A stale one is history, not something the user owes.
     const pitch = fold.view().find((mark) => mark.label === "pitch");
-    if (pitch && !pitch.decision) {
+    if (pitch && !pitch.decision && !markStale(pitch)) {
       needs.push({
         kind: "decide",
         sessionId: session.id,

@@ -467,3 +467,30 @@ Deno.test("a worktree only fast-forwarded to main has nothing landed", async () 
     repo.remove();
   }
 });
+
+Deno.test("a mark knows whether the user typed to the session after its turn", () => {
+  const said = event("assistant", claudeEvents.assistant("Done. Run x."));
+  const end = event("result", claudeEvents.result("Done. Run x."));
+  const report = event("helm.mark", {
+    label: "report",
+    op: "mark",
+    text: "Done. Run x.",
+    source: { from: said.seq, to: said.seq, turnEnd: end.seq },
+    author: "agent",
+    origin: { kind: "agent" },
+    supersedes: null,
+  });
+  const fold = foldOverview([said, end, report]);
+  assertEquals(fold.view()[0].repliedSince, false);
+  // helm's own prompt and another session's are not the user moving on.
+  fold.apply(event("helm.prompt", { text: "x", origin: { kind: "system" } }));
+  fold.apply(event("helm.prompt", { text: "y", issuedBy: "session:abc" }));
+  assertEquals(fold.view()[0].repliedSince, false);
+  fold.apply(
+    event("helm.prompt", {
+      text: "done that",
+      origin: { kind: "human", issuedBy: "alice" },
+    }),
+  );
+  assertEquals(fold.view()[0].repliedSince, true);
+});

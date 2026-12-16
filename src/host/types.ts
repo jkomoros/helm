@@ -987,8 +987,13 @@ export interface OverviewMark {
   origin: "human" | "agent";
   source: { from: number; to: number; turnEnd?: number } | null;
   at: string;
-  /** Turn ends and prompts the user typed since the message. */
+  /** Its own turn ends since the message's turn. */
   turnsAgo: number;
+  /**
+   * The user has typed to the session since the message's turn ended (see
+   * `markStale`). Absent reads as false.
+   */
+  repliedSince?: boolean;
   /** The version before, to show what changed. */
   previous: { version: number; text: string } | null;
   /** The user's newest decision on this version. */

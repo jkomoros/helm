@@ -4376,6 +4376,26 @@ helm-info[open] .info-bubble {
   margin-top: -4px;
 }
 
+/* A stale mark, opened from its line: history, not a to-do. Nothing in it
+   keeps the accent or weight of something the user still owes. */
+.ov-card.mark.stale {
+  border-color: var(--line);
+  background: transparent;
+  color: var(--muted);
+  opacity: 0.8;
+  filter: grayscale(1);
+}
+
+.ov-card.mark.stale .ov-text strong {
+  font-weight: inherit;
+}
+
+.ov-card .stale-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  font-style: italic;
+}
+
 .ov-card > footer {
   display: flex;
   flex-wrap: wrap;

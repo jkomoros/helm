@@ -21,6 +21,8 @@ import type {
   ProviderId,
   PullSummary,
   Receipt,
+  RedCiCard,
+  RedCiStatus,
   SessionDetails,
   SessionOverview,
   SessionRecord,
@@ -70,6 +72,7 @@ import { formTemplate, templateDrafts } from "./templates.ts";
 import { matchTemplates } from "./template-match.ts";
 import { Tab } from "./tab.ts";
 import { type BannerText, checkoutText, updateText } from "./banner-text.ts";
+import { newlyRed, offFor, redCardText, redWaiting } from "./red-ci.ts";
 import "./info-bubble.ts";
 import {
   headerMenu,
@@ -348,6 +351,8 @@ export class HelmApp extends LitElement {
   #update: UpdateStatus | null = null;
   /** What is out of place in helm's own checkout, if anything. */
   #checkout: CheckoutReport | null = null;
+  /** Red default branches, and repositories the watch is off for. */
+  #redCi: RedCiStatus = { cards: [], off: [] };
   /** The directory the new-session form last asked about, and the answer. */
   #directoryAsked = "";
   #directory: DirectoryInfo | null = null;
@@ -634,6 +639,7 @@ export class HelmApp extends LitElement {
         this.#watchResets();
         this.#update = message.update;
         this.#checkout = message.description.checkout ?? null;
+        this.#redCi = message.description.redCi ?? { cards: [], off: [] };
         this.#directoryAsked = "";
         this.#claims = message.claims;
         // What it held may be from before the connection dropped.
@@ -658,6 +664,16 @@ export class HelmApp extends LitElement {
         break;
       case "checkout":
         this.#checkout = message.checkout;
+        break;
+      case "red-ci":
+        // A break newly offered chimes, as a session coming to need you does.
+        for (const repo of newlyRed(this.#redCi, message.redCi)) {
+          this.#sounds.observe(`red-ci:${repo}`, "idle", "idle", {
+            before: false,
+            after: true,
+          });
+        }
+        this.#redCi = message.redCi;
         break;
       case "directory":
         if (message.cwd !== this.#directoryAsked) break;
@@ -825,7 +841,7 @@ export class HelmApp extends LitElement {
     const held = waitingCount(
       this.#sessions.values(),
       (id) => this.#held.get(id)?.length ?? 0,
-    );
+    ) + redWaiting(this.#redCi).length;
     const session = this.#currentId
       ? this.#sessions.get(this.#currentId)
       : undefined;
@@ -1860,6 +1876,103 @@ export class HelmApp extends LitElement {
         ? `Moved to ${moved.map((group) => group.path).join(", ")}.`
         : "helm's checkout is back as it should be.",
     );
+  }
+
+  /**
+   * Red default branches (docs/red-ci.md). One offered waits on the user,
+   * with Fix it, Not now and Off for this repo; one being fixed or claimed
+   * elsewhere is a quiet line.
+   */
+  #redCiCards(): TemplateResult | typeof nothing {
+    const cards = this.#redCi.cards;
+    if (cards.length === 0) return nothing;
+    return html`${cards.map((card) => this.#redCiCard(card))}`;
+  }
+
+  #redCiCard(card: RedCiCard): TemplateResult {
+    const busy = `red-ci:${card.repo}`;
+    const text = redCardText(card);
+    const answer = (action: "fix" | "not-now" | "off") =>
+      this.#command({ kind: "red-ci", repo: card.repo, action }, busy).then(
+        (receipt) => {
+          const fixer = (receipt.result as { fixer?: string } | undefined)
+            ?.fixer;
+          if (receipt.status === "succeeded" && fixer) {
+            location.hash = `#/s/${fixer}`;
+          }
+          if (receipt.status === "succeeded" && action === "off") {
+            this.#note(
+              `Red CI watch off for ${card.repo}. Turn it back on from the ` +
+                "details of a session there.",
+            );
+          }
+        },
+      );
+    if (card.state !== "red") {
+      return html`
+        <div class="red-ci-line" title="${text}">
+          ${text}
+          ${card.state === "fixing" && card.fixer
+            ? html`<a href="#/s/${card.fixer.id}">${card.fixer.title} ›</a>`
+            : card.state === "fixing"
+            ? "a new session…"
+            : nothing}
+        </div>
+      `;
+    }
+    return html`
+      <div class="update checkout-alert red-ci" role="alert">
+        <span>
+          ${text}
+          ${card.workflows.map((w) =>
+            html`
+              <a href="${w.url}" target="_blank" rel="noopener">${w.name} ↗</a>
+            `
+          )}
+        </span>
+        <div class="red-ci-actions">
+          <button
+            class="primary"
+            ?disabled="${this.#busy.has(busy)}"
+            title="Start a session that claims it on Tickets, fixes it and lands the fix. This click approves those for this break."
+            @click="${() => answer("fix")}"
+          >${this.#busy.has(busy) ? "Starting…" : "Fix it"}</button>
+          <button
+            class="plain"
+            ?disabled="${this.#busy.has(busy)}"
+            title="Not this break. A new one after main is green comes back."
+            @click="${() => answer("not-now")}"
+          >Not now</button>
+          <button
+            class="plain"
+            ?disabled="${this.#busy.has(busy)}"
+            title="Stop watching ${card.repo}"
+            @click="${() => answer("off")}"
+          >Off for this repo</button>
+        </div>
+      </div>
+    `;
+  }
+
+  /** The watch turned off for the session's repository, with a way back. */
+  #redCiOffLine(session: SessionRecord): TemplateResult | typeof nothing {
+    const repo = offFor(this.#redCi, session.repoRoot);
+    if (!repo) return nothing;
+    const busy = `red-ci:${repo}`;
+    return html`
+      <section>
+        <h3>Red CI watch</h3>
+        <p class="muted">
+          Off for ${repo}.
+          <button
+            class="plain"
+            ?disabled="${this.#busy.has(busy)}"
+            @click="${() =>
+              this.#command({ kind: "red-ci", repo, action: "on" }, busy)}"
+          >Turn on</button>
+        </p>
+      </section>
+    `;
   }
 
   #updateBanner(): TemplateResult | typeof nothing {
@@ -3019,7 +3132,7 @@ export class HelmApp extends LitElement {
             "new-session",
           )}</button>
         </header>
-        ${this.#checkoutBanner()} ${this.#updateBanner()}
+        ${this.#checkoutBanner()} ${this.#updateBanner()} ${this.#redCiCards()}
         <div class="groups">
           ${orchestrators.length > 0
             ? html`<section class="pinned">${
@@ -6195,7 +6308,7 @@ export class HelmApp extends LitElement {
             : nothing}
         </section>
 
-        ${this.#contextSection(session)}
+        ${this.#contextSection(session)} ${this.#redCiOffLine(session)}
 
         <section>
           <h3>

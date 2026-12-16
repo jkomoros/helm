@@ -5026,3 +5026,34 @@ button.plain.parked-chip {
   font-size: var(--rail-meta);
   color: var(--muted);
 }
+
+/* A red default branch (docs/red-ci.md): a card waiting on the user. */
+.update.red-ci {
+  flex-wrap: wrap;
+}
+
+/* The words above, the buttons below: the sidebar is narrow. */
+.update.red-ci > span {
+  flex: 1 1 100%;
+}
+
+.update.red-ci a {
+  color: inherit;
+}
+
+.red-ci-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* A red default branch being fixed, or claimed elsewhere: one quiet line. */
+.red-ci-line {
+  margin: 0 10px 8px;
+  padding: 0 11px;
+  font-size: var(--rail-meta, 12px);
+  color: var(--muted);
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}

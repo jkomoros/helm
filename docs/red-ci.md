@@ -1,6 +1,7 @@
 # Red CI: notice a red main, claim it once, land a fix fast
 
-Status: design, 2026-12-16. Not built.
+Status: v1 built, 2026-12-16 (`src/host/red-ci.ts`). The user decided the
+questions in section 10; "As built" below says where v1 differs from the design.
 
 The user's words: CI for ACE and Tool is often red. When it is red, agents
 that notice should flag it, look whether anyone already called it on Tickets, and
@@ -253,17 +254,52 @@ minutes. Not in v1.
   (a worktree, a root session, the brief), and the green-stop. Roughly one
   session-day.
 
-## 10. Decisions for the user
+## 10. Decisions (the user's, 2026-12-16)
 
-1. **Approval:** one click per break in v1 (Fix it), with auto per repo later.
-   Or auto from the start for ACE and Tool?
-2. **Revert as the fallback:** may the fixer revert a teammate's commit when the
-   fix is not clear within about 30 minutes?
-3. **Merge:** may the fixer merge its own PR once green, where the repo's rules
-   allow it, or should it always stop at a PR for review?
-4. **Who checks Tickets:** the fixer (this design), and not helm itself. That
-   keeps the team identity out of helm, but helm can't show "already claimed"
-   until a fixer has looked.
+1. **Approval:** every break waits for the user's click on **Fix it**. That
+   click approves the fixer's writes to Tickets and GitHub for that break, and
+   nothing wider. Nothing is automatic in v1.
+2. **Revert:** yes. If the right fix is not clear in about 30 minutes, the fixer
+   may revert the teammate's breaking commit on its own, and says so on the
+   Topic and mentions the author.
+3. **Merge:** yes. The fixer merges its own PR once its checks pass, where the
+   repo allows it; the repo's own rules still gate it.
+4. **Tickets:** the fixer reads and writes Tickets, not helm. That keeps the team
+   identity key out of helm.
+
+## As built (v1)
+
+- **Active repositories** are the primary checkouts of non-archived sessions
+  changed in the last day that work in a linked worktree of it, plus the
+  repository of a running fixer. That stands in for "ahead of main or has an
+  open PR": working in a worktree is how work here lands, and it costs no git or
+  `gh` call.
+- **The lock** is the `fixer` column of the repository's row in `red_ci`, not a
+  tag on the session. A row holds one break at a time: `red` (offered),
+  `not-now`, `fixing`, `claimed` (until 2 hours on), `spent` (its fixer was
+  archived) or `green`. Only `red` waits on the user. A break left any other way
+  is not offered again; only green and then red again makes a new card.
+- **Already claimed** is read from the fixer's final message: a line "already
+  claimed: <link> by <who>". The card then reads "claimed: …" as a quiet line.
+- **Green:** when main goes green, the row goes back to `green` and the lock is
+  released. A fixer still working with no pull request in its log is stopped,
+  with a note "main went green on its own".
+- **The card** sits under the sidebar's header, beside the checkout banner, with
+  links to each red workflow's run. It counts in the tab's title and chimes when
+  it appears. "Fixing in <session> ›" and "claimed: …" are quiet lines that
+  count for nothing.
+- **Off for this repo** sets `off` on the row; a session there shows "Red CI
+  watch: off for owner/name [Turn on]" in its details rail. `redCi.off` in the
+  config is the other way, and `redCi.enabled: false` turns the whole watch off.
+  A trial start (port 0) never polls.
+- **The fixer** is a root session started by `#startSession` with the click's
+  `issuedBy`, so only the user's own command can start one, on the least-used
+  non-reserve account as any start is, in the user's default mode.
+
+Left out of v1: the hint of a session's PR opened since the break (section 3),
+and the one line sent to a running fixer when another workflow goes red. A key
+is the oldest red SHA among the 30 newest runs; a red streak longer than that
+keeps the key it had.
 
 ## Not done
 

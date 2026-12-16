@@ -23,6 +23,11 @@
     "spawnsPerHour": 20,
     "unattendedTurns": 30
   },
+  "redCi": {
+    "enabled": true,
+    "pollMinutes": 5,
+    "off": ["you/some-repo"]
+  },
   "lifecycle": {
     "~/Code/tool": {
       "stages": [

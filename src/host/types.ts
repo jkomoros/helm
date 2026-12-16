@@ -1711,6 +1711,50 @@ export interface RescueCheckoutCommand extends CommandBase {
 }
 
 /**
+ * The user's answer to a red CI card (docs/red-ci.md): `fix` starts the
+ * fixer, and is the user's approval of its outward acts for this break;
+ * `not-now` hides the break; `off` and `on` turn the watch off or back on
+ * for the repository.
+ */
+export interface RedCiCommand extends CommandBase {
+  kind: "red-ci";
+  /** `owner/name`. */
+  repo: string;
+  action: "fix" | "not-now" | "off" | "on";
+}
+
+/** A workflow red on a repository's default branch, by its newest run. */
+export interface RedCiWorkflow {
+  name: string;
+  url: string;
+}
+
+/**
+ * A red default branch, for the sidebar. `red`: offered, waiting on the
+ * user. `fixing`: a fixer holds it. `claimed`: the fixer found someone else
+ * on it, as `claim` says.
+ */
+export interface RedCiCard {
+  /** `owner/name`. */
+  repo: string;
+  state: "red" | "fixing" | "claimed";
+  workflows: RedCiWorkflow[];
+  /** The first red commit. */
+  sha: string;
+  /** When its first red run started. */
+  since: string;
+  fixer?: { id: string; title: string };
+  claim?: string;
+}
+
+/** The red CI watch's cards, and the repositories the user turned off. */
+export interface RedCiStatus {
+  cards: RedCiCard[];
+  /** Turned off from a card, by `owner/name` and primary checkout. */
+  off: { repo: string; root: string }[];
+}
+
+/**
  * Asks a profile's provider again whether it is signed in, and for its
  * limits: after the human signed in, or to see figures before any session
  * has run there. Spends no quota.
@@ -1758,6 +1802,7 @@ export type Command =
   | DecideCommand
   | DismissMarkCommand
   | SettleAssumptionCommand
+  | RedCiCommand
   | ClaimsCommand;
 
 /**
@@ -1896,6 +1941,8 @@ export interface HostDescription {
   /** Saved starts for a new session, by name. */
   templates: SessionTemplate[];
   suggestions: TemplateSuggestions;
+  /** Red default branches, and repositories the watch is off for. */
+  redCi: RedCiStatus;
 }
 
 /** A file out of place in helm's checkout, and who seems to have put it there. */
@@ -1959,7 +2006,8 @@ export type HostNotification =
   /** The overviews of these sessions changed: each named, and those above. */
   | { type: "overview"; sessionIds: string[] }
   | { type: "templates"; templates: SessionTemplate[] }
-  | { type: "template-suggestions"; suggestions: TemplateSuggestions };
+  | { type: "template-suggestions"; suggestions: TemplateSuggestions }
+  | { type: "red-ci"; redCi: RedCiStatus };
 
 export interface EventPage {
   events: EventRecord[];

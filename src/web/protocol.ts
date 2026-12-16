@@ -35,6 +35,7 @@ import {
   PROVIDER_IDS,
   type ProviderId,
   type Receipt,
+  type RedCiStatus,
   type SessionDetails,
   type SessionOverview,
   type SessionRecord,
@@ -117,6 +118,8 @@ export type ServerMessage =
   | { type: "login"; profile: string; signedIn: boolean }
   /** helm's checkout has things out of place, or (null) no longer has. */
   | { type: "checkout"; checkout: CheckoutReport | null }
+  /** The red CI watch's cards changed. */
+  | { type: "red-ci"; redCi: RedCiStatus }
   /** The answer to `directory`; `info` is null for no directory. */
   | { type: "directory"; cwd: string; info: DirectoryInfo | null }
   /** One live event of the session this socket has open. */
@@ -464,6 +467,21 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
       };
     case "rescue-checkout":
       return { ...base, kind: "rescue-checkout" };
+    case "red-ci": {
+      const action = raw.action;
+      if (
+        action !== "fix" && action !== "not-now" && action !== "off" &&
+        action !== "on"
+      ) {
+        throw new Error("action must be fix, not-now, off or on");
+      }
+      return {
+        ...base,
+        kind: "red-ci",
+        repo: text(raw.repo, "repo", 200),
+        action,
+      };
+    }
     case "prompt":
       return {
         ...base,

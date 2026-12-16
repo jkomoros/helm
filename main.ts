@@ -103,6 +103,11 @@ const host = new AgentHost({
       ...config.claims,
       agents: config.claims.agents && config.port !== 0,
     },
+    // Nor polls GitHub for red builds.
+    redCi: {
+      ...config.redCi,
+      enabled: config.redCi.enabled && config.port !== 0,
+    },
   },
 });
 await host.start();

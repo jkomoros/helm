@@ -150,6 +150,7 @@ import {
   sessionPullLinks,
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
+import { type RedCiConfig, RedCiError, RedCiWatch } from "./red-ci.ts";
 import {
   changeStages,
   checksFor,
@@ -259,6 +260,7 @@ import {
   type ProviderDescription,
   type ProviderId,
   type Receipt,
+  type RedCiCommand,
   type RescueCheckoutCommand,
   type SaveTemplateCommand,
   type SessionDetails,
@@ -341,6 +343,8 @@ export interface HostConfig {
    * none but helm's own built-in "deployed".
    */
   lifecycle?: LifecycleConfig;
+  /** The red CI watch (`red-ci.ts`). Left out, off. */
+  redCi?: RedCiConfig;
 }
 
 export interface RepoInfo {
@@ -837,6 +841,7 @@ export class AgentHost implements HostApi {
   /** Null when the bus is turned off. */
   #bus: Bus | null;
   #claims: ClaimsEngine;
+  #redCi: RedCiWatch;
   /** Sessions already told they run without claims. */
   #claimless = new Set<string>();
   /**
@@ -953,6 +958,49 @@ export class AgentHost implements HostApi {
       canSend: () => Boolean(options.config.helmDir),
       onChange: (summary) => this.#notify({ type: "claims", summary }),
     });
+    this.#redCi = new RedCiWatch({
+      db: options.store.database,
+      run: this.#git,
+      config: options.config.redCi ??
+        { enabled: false, pollMinutes: 5, off: [] },
+      now: this.#now,
+      sessions: () => this.#store.listSessions(),
+      start: async (start) => {
+        await this.#startSession(
+          {
+            id: `red-ci-${start.id}`,
+            issuedBy: start.issuedBy,
+            kind: "start",
+            cwd: start.cwd,
+            prompt: start.prompt,
+            title: start.title,
+            worktree: start.worktree,
+          },
+          start.id,
+        );
+      },
+      interrupt: async (sessionId, note) => {
+        this.#append(sessionId, helmEvent("helm.note", "system", note, {}));
+        await this.#interrupt(sessionId, HELM_ISSUER, {
+          kind: "system",
+          reason: "red-ci",
+        });
+      },
+      hasPull: (sessionId) => {
+        const { events, calls } = this.#store.eventsContaining(
+          sessionId,
+          "github.com/",
+          LINK_SCAN,
+        );
+        return sessionPullLinks(events, calls).length > 0;
+      },
+      changed: (redCi) => this.#notify({ type: "red-ci", redCi }),
+    });
+  }
+
+  /** The red CI watch, for tests. Pages go through `HostApi`. */
+  get redCiWatch(): RedCiWatch {
+    return this.#redCi;
   }
 
   /** The claims engine, for tests and scripts. Pages go through `HostApi`. */
@@ -1031,6 +1079,7 @@ export class AgentHost implements HostApi {
       });
     }
     this.#claims.start();
+    this.#redCi.start();
     if (!this.#config.resumeInterrupted) {
       this.#cutOff.clear();
       // What the bus owes is owed whether or not cut-off turns are resumed.
@@ -1209,6 +1258,7 @@ export class AgentHost implements HostApi {
     clearInterval(this.#burnTimer);
     this.#bus?.stop();
     this.#claims.stop();
+    this.#redCi.stop();
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
     this.#idleTimers.clear();
     await Promise.all(
@@ -1236,6 +1286,7 @@ export class AgentHost implements HostApi {
       ...(this.#checkout ? { checkout: this.#checkout } : {}),
       templates: this.#store.templates(),
       suggestions: this.#suggestions(),
+      redCi: this.#redCi.status(),
     };
   }
 
@@ -2037,9 +2088,10 @@ export class AgentHost implements HostApi {
   async execute(command: Command): Promise<Receipt> {
     const sessionId = isClaimsCommand(command) ||
         command.kind === "rescue-checkout" ||
+        (command.kind === "red-ci" && command.action !== "fix") ||
         command.kind === "check-profile" || isTemplateCommand(command)
       ? null
-      : command.kind === "start"
+      : command.kind === "start" || command.kind === "red-ci"
       ? this.#newId()
       : command.kind === "feedback"
       ? this.#store.orchestrator()?.id ?? this.#newId()
@@ -2085,7 +2137,10 @@ export class AgentHost implements HostApi {
     // and an answer to a held act are for the turn that is running now, so
     // they do not wait behind it.
     let outcome: Promise<Record<string, unknown>>;
-    if (command.kind === "rescue-checkout") {
+    if (command.kind === "red-ci") {
+      // Belongs to a repository, not a session; a fix starts one of its own.
+      outcome = this.#answerRedCi(command, sessionId);
+    } else if (command.kind === "rescue-checkout") {
       // Belongs to no session, and changes nothing any session holds.
       outcome = (async () => {
         if (this.#stopped) {
@@ -2469,6 +2524,7 @@ export class AgentHost implements HostApi {
       Command,
       | ClaimsCommand
       | RescueCheckoutCommand
+      | RedCiCommand
       | CheckProfileCommand
       | TemplateCommand
     >,
@@ -3597,6 +3653,43 @@ export class AgentHost implements HostApi {
         ? event.result.trim().slice(0, 200)
         : String(event.subtype);
       call.reject(new Error(`The agent did not answer: ${said}`));
+    }
+  }
+
+  async #answerRedCi(
+    command: RedCiCommand,
+    sessionId: string | null,
+  ): Promise<Record<string, unknown>> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    try {
+      switch (command.action) {
+        case "fix": {
+          // The user's click is the approval the fixer's brief records.
+          if (!fromHuman(command.issuedBy)) {
+            throw new CommandError(
+              "red-ci-human",
+              "Only the user starts a red CI fixer.",
+            );
+          }
+          const fixer = await this.#redCi.fix(
+            command.repo,
+            command.issuedBy,
+            sessionId ?? this.#newId(),
+          );
+          return { fixer };
+        }
+        case "not-now":
+          this.#redCi.notNow(command.repo);
+          return {};
+        default:
+          this.#redCi.setOff(command.repo, command.action === "off");
+          return {};
+      }
+    } catch (error) {
+      if (error instanceof RedCiError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
     }
   }
 
@@ -6053,7 +6146,18 @@ export class AgentHost implements HostApi {
     this.#trackStatus(session, view, event);
     // A result that lands after the session went idle is a turn end the
     // status change could not have reported.
-    if (view.kind === "result") this.#bus?.turnEnded(session.id);
+    if (view.kind === "result") {
+      this.#bus?.turnEnded(session.id);
+      this.#redCi.turnEnded(
+        session.id,
+        () =>
+          turnSpoken(
+            this.#store,
+            session.id,
+            ownTurnEnd(this.#store, session.id),
+          )?.text ?? "",
+      );
+    }
   }
 
   #onClaudeEvent(

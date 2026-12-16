@@ -15,6 +15,7 @@ import {
   DEFAULT_CLAIMS_CONFIG,
 } from "./host/claims/engine.ts";
 import { type LifecycleConfig, lifecycleConfig } from "./host/lifecycle.ts";
+import { DEFAULT_RED_CI_CONFIG, type RedCiConfig } from "./host/red-ci.ts";
 
 export interface HelmConfig {
   /** Loopback port. helm never binds any other interface. */
@@ -181,6 +182,11 @@ export interface HelmConfig {
    * helm's own repository needs none: its "deployed" is built in.
    */
   lifecycle: LifecycleConfig;
+  /**
+   * The red CI watch (docs/red-ci.md): `enabled` (true), `pollMinutes` (5)
+   * and `off`, the `owner/name`s it never watches.
+   */
+  redCi: RedCiConfig;
 }
 
 export function expandHome(path: string): string {
@@ -348,6 +354,33 @@ function stringList(value: unknown, name: string): string[] | undefined {
     throw new Error(`helm config: ${name} must be a list of strings`);
   }
   return value as string[];
+}
+
+export function redCiConfig(raw: unknown): RedCiConfig {
+  const config = { ...DEFAULT_RED_CI_CONFIG, off: [] as string[] };
+  if (raw === undefined) return config;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("helm config: redCi must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  for (const key of Object.keys(given)) {
+    if (!(key in config)) throw new Error(`helm config: unknown redCi.${key}`);
+  }
+  if (given.enabled !== undefined) {
+    if (typeof given.enabled !== "boolean") {
+      throw new Error("helm config: redCi.enabled must be true or false");
+    }
+    config.enabled = given.enabled;
+  }
+  if (given.pollMinutes !== undefined) {
+    const minutes = given.pollMinutes;
+    if (typeof minutes !== "number" || !(minutes >= 1 && minutes <= 1440)) {
+      throw new Error("helm config: redCi.pollMinutes must be from 1 to 1440");
+    }
+    config.pollMinutes = minutes;
+  }
+  config.off = stringList(given.off, "redCi.off") ?? [];
+  return config;
 }
 
 function profileColors(raw: unknown): Record<string, number> | null {
@@ -598,6 +631,7 @@ export function resolveConfig(
     topTierModels: stringList(raw.topTierModels, "topTierModels") ?? null,
     profileColors: profileColors(raw.profileColors),
     lifecycle: lifecycleConfig(raw.lifecycle),
+    redCi: redCiConfig(raw.redCi),
   };
 }
 

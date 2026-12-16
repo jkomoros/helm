@@ -1,0 +1,443 @@
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { DatabaseSync } from "node:sqlite";
+import {
+  activeRoots,
+  assessRuns,
+  type RedCiOptions,
+  RedCiWatch,
+  type RunRow,
+} from "../src/host/red-ci.ts";
+import { AgentHost } from "../src/host/host.ts";
+import { runCommand, type Runner } from "../src/host/pulls.ts";
+import { Store } from "../src/host/store.ts";
+import type { Command, RedCiStatus, StoredSession } from "../src/host/types.ts";
+import { redCiConfig } from "../src/config.ts";
+import { newlyRed, redCardText } from "../src/client/red-ci.ts";
+import { FakeDriver } from "./fake-driver.ts";
+import { git, tempRepo } from "./git-repo.ts";
+
+let runId = 0;
+function run(
+  workflowName: string,
+  headSha: string,
+  createdAt: string,
+  conclusion: string,
+  status = "completed",
+): RunRow {
+  return {
+    databaseId: ++runId,
+    workflowName,
+    headSha,
+    status,
+    conclusion: status === "completed" ? conclusion : "",
+    createdAt,
+    url: `https://github.com/acme/app/actions/runs/${runId}`,
+  };
+}
+
+Deno.test("a workflow whose newest finished run failed is red, from the first of its streak", () => {
+  const verdict = assessRuns([
+    run("lint", "ccc", "2026-12-16T14:30:00Z", "failure"),
+    run("lint", "bbb", "2026-12-16T14:10:00Z", "failure"),
+    run("lint", "aaa", "2026-12-16T14:00:00Z", "success"),
+    // Cancelled runs say nothing either way.
+    run("e2e", "ccc", "2026-12-16T14:31:00Z", "cancelled"),
+    run("e2e", "bbb", "2026-12-16T14:11:00Z", "timed_out"),
+    run("docs", "ccc", "2026-12-16T14:32:00Z", "success"),
+  ]);
+  assertEquals(verdict.state, "red");
+  assertEquals(verdict.workflows.map((w) => w.name), ["e2e", "lint"]);
+  assertEquals(verdict.sha, "bbb");
+  assertEquals(verdict.since, "2026-12-16T14:10:00Z");
+});
+
+Deno.test("a newer run going on a red workflow waits; all passing is green", () => {
+  assertEquals(
+    assessRuns([
+      run("lint", "ccc", "2026-12-16T14:30:00Z", "", "in_progress"),
+      run("lint", "bbb", "2026-12-16T14:10:00Z", "failure"),
+    ]).state,
+    "pending",
+  );
+  assertEquals(
+    assessRuns([
+      run("lint", "ccc", "2026-12-16T14:30:00Z", "success"),
+      run("lint", "bbb", "2026-12-16T14:10:00Z", "failure"),
+    ]).state,
+    "green",
+  );
+  assertEquals(assessRuns([]).state, "green");
+});
+
+function session(
+  id: string,
+  extra: Partial<StoredSession> = {},
+): StoredSession {
+  return {
+    id,
+    provider: "claude",
+    title: id,
+    cwd: "/w/app/feature",
+    repoRoot: "/r/app",
+    groupRoot: null,
+    profile: "p",
+    mode: "auto",
+    model: null,
+    sandbox: false,
+    status: "idle",
+    statusDetail: null,
+    createdAt: "2026-12-16T10:00:00Z",
+    updatedAt: "2026-12-16T14:00:00Z",
+    archived: false,
+    lastSeq: 0,
+    heldCount: 0,
+    role: null,
+    parentId: null,
+    overage: null,
+    archiveRequest: null,
+    instructions: null,
+    makesTemplates: false,
+    parked: false,
+    ...extra,
+  };
+}
+
+Deno.test("a repository is active while a recent session lands into it from a worktree", () => {
+  const now = Date.parse("2026-12-16T15:00:00Z");
+  assertEquals(
+    activeRoots([
+      session("a"),
+      // In the primary checkout: not landing.
+      session("b", { cwd: "/r/other", repoRoot: "/r/other" }),
+      session("c", { repoRoot: "/r/old", updatedAt: "2026-12-14T10:00:00Z" }),
+      session("d", { repoRoot: "/r/gone", archived: true }),
+    ], now),
+    ["/r/app"],
+  );
+});
+
+/** A watcher over one repository, with gh answering `runs`. */
+function watcher(extra: Partial<RedCiOptions> = {}) {
+  const state = {
+    runs: [] as RunRow[],
+    ghError: "",
+    sessions: [session("worker")],
+    started: [] as { id: string; prompt: string; worktree: string }[],
+    interrupted: [] as string[],
+    pulls: new Set<string>(),
+    status: { cards: [], off: [] } as RedCiStatus,
+    ghCalls: 0,
+  };
+  const now = Date.parse("2026-12-16T15:00:00Z");
+  let clock = now;
+  const fake: Runner = (program, args) => {
+    if (program === "git") {
+      return Promise.resolve({
+        ok: true,
+        stdout: "git@github.com:acme/app.git\n",
+        stderr: "",
+      });
+    }
+    state.ghCalls++;
+    if (state.ghError) {
+      return Promise.resolve({ ok: false, stdout: "", stderr: state.ghError });
+    }
+    if (args[0] === "repo") {
+      return Promise.resolve({ ok: true, stdout: "main\n", stderr: "" });
+    }
+    return Promise.resolve({
+      ok: true,
+      stdout: JSON.stringify(state.runs),
+      stderr: "",
+    });
+  };
+  const watch = new RedCiWatch({
+    db: new DatabaseSync(":memory:"),
+    run: fake,
+    config: { enabled: true, pollMinutes: 5, off: [] },
+    now: () => clock,
+    sessions: () => state.sessions,
+    start: (start) => {
+      state.started.push(start);
+      state.sessions = [
+        ...state.sessions,
+        session(start.id, { title: start.title, status: "working" }),
+      ];
+      return Promise.resolve();
+    },
+    interrupt: (id) => {
+      state.interrupted.push(id);
+      return Promise.resolve();
+    },
+    hasPull: (id) => state.pulls.has(id),
+    changed: (status) => state.status = status,
+    ...extra,
+  });
+  return {
+    state,
+    watch,
+    advance: (ms: number) => clock += ms,
+  };
+}
+
+const red = () => [
+  run("lint", "abc1234def", "2026-12-16T14:02:00Z", "failure"),
+  run("lint", "0000000", "2026-12-16T13:00:00Z", "success"),
+];
+
+Deno.test("a red main is offered once; Fix it starts one fixer, with the user's approvals in its brief", async () => {
+  const { state, watch } = watcher();
+  state.runs = red();
+  await watch.tick();
+  assertEquals(state.status.cards.map((c) => [c.repo, c.state, c.sha]), [
+    ["acme/app", "red", "abc1234def"],
+  ]);
+  assertStringIncludes(
+    redCardText(state.status.cards[0], new Date("2026-12-16T15:00:00Z")),
+    "acme/app main is red · lint · since abc1234",
+  );
+  // Still red, a newer failure: the same break, the same card.
+  state.runs = [
+    run("lint", "fff", "2026-12-16T14:40:00Z", "failure"),
+    ...red(),
+  ];
+  await watch.tick();
+  assertEquals(state.status.cards[0].sha, "abc1234def");
+
+  const id = await watch.fix("acme/app", "local", "fixer-1");
+  assertEquals(id, "fixer-1");
+  assertEquals(state.started.length, 1);
+  const { prompt, worktree } = state.started[0];
+  assertEquals(worktree, "red-ci/abc1234");
+  assertStringIncludes(prompt, "The user approved this");
+  assertStringIncludes(prompt, "revert the breaking commit instead");
+  assertStringIncludes(prompt, "merge it yourself as soon as its checks pass");
+  assertStringIncludes(prompt, "already claimed:");
+  assertEquals(state.status.cards[0].state, "fixing");
+  assertEquals(state.status.cards[0].fixer?.title, "Fix red main: acme/app");
+  // The lock: no second fixer for the same break.
+  await watch.fix("acme/app", "local", "fixer-2").then(
+    () => assert(false, "a second fixer started"),
+    (error) => assertEquals(error.code, "red-ci-gone"),
+  );
+  assertEquals(state.started.length, 1);
+});
+
+Deno.test("main green before the fixer has a PR stops it; a new break is offered afresh", async () => {
+  const { state, watch } = watcher();
+  state.runs = red();
+  await watch.tick();
+  await watch.fix("acme/app", "local", "fixer-1");
+  state.runs = [
+    run("lint", "fixed", "2026-12-16T14:50:00Z", "success"),
+    ...red(),
+  ];
+  await watch.tick();
+  assertEquals(state.interrupted, ["fixer-1"]);
+  assertEquals(state.status.cards, []);
+
+  // With a PR of its own, a green main leaves it to finish.
+  state.runs = [
+    run("lint", "again", "2026-12-16T15:10:00Z", "failure"),
+    ...state.runs,
+  ];
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "red");
+  assertEquals(state.status.cards[0].sha, "again");
+  await watch.fix("acme/app", "local", "fixer-2");
+  state.pulls.add("fixer-2");
+  state.runs = [
+    run("lint", "ok", "2026-12-16T15:30:00Z", "success"),
+    ...state.runs,
+  ];
+  await watch.tick();
+  assertEquals(state.interrupted, ["fixer-1"]);
+});
+
+Deno.test("a fixer that finds the break claimed shows the claim, and it is offered again 2 hours on", async () => {
+  const { state, watch, advance } = watcher();
+  state.runs = red();
+  await watch.tick();
+  await watch.fix("acme/app", "local", "fixer-1");
+  watch.turnEnded("someone-else", () => "already claimed: nope");
+  assertEquals(state.status.cards[0].state, "fixing");
+  watch.turnEnded("fixer-1", () => "Looked.\n\nalready claimed: top/42 by bob");
+  assertEquals(state.status.cards[0].state, "claimed");
+  assertEquals(state.status.cards[0].claim, "top/42 by bob");
+  advance(60 * 60 * 1000);
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "claimed");
+  advance(61 * 60 * 1000);
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "red");
+});
+
+Deno.test("Not now hides the break; Off stops the watch for the repo until turned on", async () => {
+  const { state, watch } = watcher();
+  state.runs = red();
+  await watch.tick();
+  watch.notNow("acme/app");
+  assertEquals(state.status.cards, []);
+  await watch.tick();
+  assertEquals(state.status.cards, []);
+
+  watch.setOff("acme/app", true);
+  assertEquals(state.status.off, [{ repo: "acme/app", root: "/r/app" }]);
+  const calls = state.ghCalls;
+  await watch.tick();
+  assertEquals(state.ghCalls, calls);
+  watch.setOff("acme/app", false);
+  assertEquals(state.status.off, []);
+});
+
+Deno.test("a fixer archived lets go of its break, which is not offered again", async () => {
+  const { state, watch } = watcher();
+  state.runs = red();
+  await watch.tick();
+  await watch.fix("acme/app", "local", "fixer-1");
+  state.sessions = state.sessions.map((s) =>
+    s.id === "fixer-1" ? { ...s, archived: true } : s
+  );
+  await watch.tick();
+  assertEquals(state.status.cards, []);
+});
+
+Deno.test("config off, a logged-out gh and a non-GitHub origin are quiet", async () => {
+  const off = watcher({
+    config: { enabled: true, pollMinutes: 5, off: ["ACME/app"] },
+  });
+  off.state.runs = red();
+  await off.watch.tick();
+  assertEquals(off.state.ghCalls, 0);
+  assertEquals(off.state.status.cards, []);
+
+  const out = watcher();
+  out.state.ghError =
+    "To get started with GitHub CLI, please run: gh auth login";
+  await out.watch.tick();
+  assertEquals(out.state.status.cards, []);
+
+  const local = watcher({
+    run: () =>
+      Promise.resolve({ ok: true, stdout: "/srv/app.git", stderr: "" }),
+  });
+  await local.watch.tick();
+  assertEquals(local.state.status.cards, []);
+});
+
+Deno.test("the redCi config", () => {
+  assertEquals(redCiConfig(undefined), {
+    enabled: true,
+    pollMinutes: 5,
+    off: [],
+  });
+  assertEquals(redCiConfig({ enabled: false, off: ["a/b"] }).off, ["a/b"]);
+  let thrown = "";
+  try {
+    redCiConfig({ auto: ["a/b"] });
+  } catch (error) {
+    thrown = String(error);
+  }
+  assertStringIncludes(thrown, "unknown redCi.auto");
+});
+
+Deno.test("the page chimes for a break newly offered, not for one it knew", () => {
+  const card = {
+    repo: "acme/app",
+    state: "red" as const,
+    workflows: [],
+    sha: "abc",
+    since: "2026-12-16T14:02:00Z",
+  };
+  const empty = { cards: [], off: [] };
+  assertEquals(newlyRed(empty, { cards: [card], off: [] }), ["acme/app"]);
+  assertEquals(
+    newlyRed({ cards: [card], off: [] }, { cards: [card], off: [] }),
+    [],
+  );
+  assertEquals(
+    newlyRed(empty, { cards: [{ ...card, state: "fixing" }], off: [] }),
+    [],
+  );
+});
+
+Deno.test("through the host: Fix it starts a root fixer in a red-ci worktree, only at the user's word", async () => {
+  const app = tempRepo("app");
+  git(app.dir, "remote", "add", "origin", "https://github.com/acme/app.git");
+  const sha = git(app.dir, "rev-parse", "HEAD");
+  const runs = [
+    run("ci", sha, "2026-12-16T14:02:00Z", "failure"),
+  ];
+  // git for real; gh stubbed.
+  const fake: Runner = (program, args, cwd) =>
+    program === "git" ? runCommand(program, args, cwd) : Promise.resolve(
+      args[0] === "repo"
+        ? { ok: true, stdout: "main\n", stderr: "" }
+        : { ok: true, stdout: JSON.stringify(runs), stderr: "" },
+    );
+  const store = new Store(":memory:");
+  const driver = new FakeDriver();
+  let next = 0;
+  const host = new AgentHost({
+    store,
+    drivers: [driver],
+    run: fake,
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: false,
+      idleReleaseMinutes: 0,
+      nameSessions: false,
+      worktreesRoot: app.worktreesRoot,
+      redCi: { enabled: true, pollMinutes: 60, off: [] },
+    },
+    newId: () => `id-${++next}`,
+  });
+  await host.start();
+  let commands = 0;
+  const execute = (command: object, issuedBy = "local") =>
+    host.execute({ id: `c${++commands}`, issuedBy, ...command } as Command);
+  try {
+    const worker = await execute({
+      kind: "start",
+      cwd: app.dir,
+      prompt: "work",
+      trustDirectory: true,
+      worktree: "feature",
+    });
+    assertEquals(worker.status, "succeeded", JSON.stringify(worker));
+    await host.redCiWatch.tick();
+    assertEquals(host.describe().redCi.cards.map((c) => c.state), ["red"]);
+
+    const agent = await execute(
+      { kind: "red-ci", repo: "acme/app", action: "fix" },
+      "session:id-1",
+    );
+    assertEquals(agent.error?.code, "red-ci-human");
+
+    const fix = await execute({
+      kind: "red-ci",
+      repo: "acme/app",
+      action: "fix",
+    });
+    assertEquals(fix.status, "succeeded", JSON.stringify(fix));
+    const fixerId = (fix.result as { fixer: string }).fixer;
+    assertEquals(fix.sessionId, fixerId);
+    const fixer = host.listSessions().find((s) => s.id === fixerId)!;
+    assertEquals(fixer.title, "Fix red main: acme/app");
+    assertEquals(fixer.parentId, null);
+    assertEquals(
+      fixer.cwd,
+      `${app.worktreesRoot}/app/red-ci-${sha.slice(0, 7)}`,
+    );
+    const started = driver.calls.filter((c) => c.method === "startSession");
+    assertEquals(started.length, 2);
+    const card = host.describe().redCi.cards[0];
+    assertEquals([card.state, card.fixer?.id], ["fixing", fixerId]);
+  } finally {
+    await host.stop();
+    store.close();
+    app.remove();
+  }
+});

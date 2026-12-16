@@ -473,6 +473,25 @@ commit has the landed one (`src/host/lifecycle.ts`).
 }
 ```
 
+### Red CI
+
+When the default branch of a repository your sessions are landing into goes red
+on GitHub Actions, helm offers one card at the top of the sidebar, counted in
+the tab and chimed: "owner/name main is red · lint · since abc1234, 14:02", with
+**Fix it**, **Not now** and **Off for this repo**. Fix it starts one root
+session, "Fix red main: owner/name", in a `red-ci-<sha>` worktree on the least
+used account; the click is the user's approval, for that break only, of what it
+does outward: it checks Tickets and open PRs for someone already on it, claims or
+files a Topic, fixes the cause (or reverts the breaking commit if the fix is not
+clear in about 30 minutes), and merges its own PR once green where the repo's
+rules allow. helm reads only `gh run list`, every 5 minutes per active
+repository; the fixer, not helm, reads and writes Tickets. A break is offered
+once; a main gone green before the fixer has a PR stops it. Turn it off per
+repository from the card (back on from the details rail of a session there), or
+in config:
+`"redCi": {"enabled": true, "pollMinutes": 5, "off": ["owner/name"]}`.
+`docs/red-ci.md` has the design and what is not built (`src/host/red-ci.ts`).
+
 ### Claims
 
 helm keeps what you have said about how agents should work as claims, each with

@@ -422,8 +422,9 @@ problem, why the design is elegant and well layered, and why it will not be
 regretted in six months. Do not mark routine replies.
 
 When you run adversarial or critical reviews of a pitch or plan, mark it
-first, then start each reviewer with spawn_session's \`reviews\` set to its
-label ("pitch"): the overview shows under it who reviewed which version.
+first (the mark settles when that turn ends), then in a later turn start
+each reviewer with spawn_session's \`reviews\` set to its label ("pitch"):
+the overview shows under it who reviewed which version.
 
 ## Sessions that are neither your parent nor your child
 
@@ -988,8 +989,8 @@ export class Bus {
             type: "string",
             description: 'The label of a mark of yours ("pitch", ' +
               '"plan") this child reviews: its current version. The ' +
-              "overview shows the review under that mark. Mark first: a " +
-              "label you have not marked yet is refused.",
+              "overview shows the review under that mark. Mark first, in " +
+              "an earlier turn: a label with no settled mark is refused.",
             optional: true,
           },
           ...relay,
@@ -1306,39 +1307,42 @@ export class Bus {
    * would review the version that mark is about to replace.
    */
   #reviewed(parent: StoredSession, asked: unknown): BusReview | undefined {
-    if (asked === undefined || asked === null || asked === "") return;
-    let label: string;
+    if (asked === undefined || asked === null) return;
+    if (typeof asked === "string" && !asked.trim()) return;
+    const raw = this.#text(asked, "reviews");
+    let names: Set<string>;
     try {
-      label = markLabel(this.#text(asked, "reviews").normalize("NFKC"));
+      // As the user's marks keep it, and as an agent's do (NFKC).
+      names = new Set([markLabel(raw), markLabel(raw.normalize("NFKC"))]);
     } catch (error) {
       if (error instanceof MarkError) throw new BusError(error.message);
       throw error;
     }
     const { store } = this.#port;
-    const marks = store.eventsOfKinds(
-      parent.id,
-      [MARK_KIND],
-      0,
-      Infinity,
-      100_000,
-    ).filter((event) => (event.native as MarkEvent).label === label);
+    const all = (kinds: string[]) =>
+      store.eventsOfKinds(parent.id, kinds, 0, Infinity, 100_000);
+    const marks = all([MARK_KIND]).filter((event) =>
+      names.has((event.native as MarkEvent).label)
+    );
     const current = marks.at(-1);
-    const after = current?.seq ?? 0;
+    const label = current
+      ? (current.native as MarkEvent).label
+      : markLabel(raw.normalize("NFKC"));
+    // A request is settled by the mark or the refusal that names it.
     const settled = new Set(
-      store.eventsOfKinds(parent.id, [MARK_REFUSED_KIND], after).map((event) =>
-        (event.native as MarkRefused).request
+      all([MARK_KIND, MARK_REFUSED_KIND]).map((event) =>
+        (event.native as Partial<MarkEvent & MarkRefused>).request
       ),
     );
-    const pending = store.eventsOfKinds(parent.id, [MARK_REQUESTED_KIND], after)
-      .some((event) =>
-        (event.native as MarkRequested).label === label &&
-        !settled.has(event.seq)
-      );
+    const pending = all([MARK_REQUESTED_KIND]).some((event) =>
+      names.has((event.native as MarkRequested).label) &&
+      !settled.has(event.seq)
+    );
     if (pending) {
       throw new BusError(
         `your mark of "${label}" settles only when this turn ends, on its ` +
           `final message. End the turn with the ${label}, then start its ` +
-          `reviewers in the next one.`,
+          `reviewers in a later turn.`,
       );
     }
     if (!current || (current.native as MarkEvent).op !== "mark") {

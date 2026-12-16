@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { Store } from "../src/host/store.ts";
-import type { BusSent } from "../src/host/types.ts";
+import type { BusSent, HostNotification } from "../src/host/types.ts";
 import { rig, settle } from "./bus-rig.ts";
 
 type Rig = Awaited<ReturnType<typeof rig>>;
@@ -153,4 +153,53 @@ Deno.test("a review spawned before a restart is still counted", async () => {
   assertEquals(after.reviews[0].state, "done");
   assertEquals(after.reviews[0].report?.text, "Holds up.");
   await second.host.stop();
+});
+
+Deno.test("a detached reviewer's change still tells the reviewed overview", async () => {
+  const r = await rig();
+  const lead = await r.start();
+  await pitch(r, lead, "Pitch one.");
+  const reviewer = await r.spawn(lead, { reviews: "pitch" });
+  await settle();
+  r.finish(lead, "Waiting on the review.");
+  await settle();
+  await r.execute({ kind: "detach-session", sessionId: reviewer });
+  await settle();
+  assertEquals(card(r, lead).reviews[0].state, "running");
+  const notes: HostNotification[] = [];
+  r.host.subscribe((note) => notes.push(note));
+  r.finish(reviewer, "Done.");
+  await settle();
+  assert(
+    notes.some((note) =>
+      note.type === "overview" && note.sessionIds.includes(lead)
+    ),
+  );
+  assertEquals(card(r, lead).reviews[0].state, "idle");
+  await r.host.stop();
+});
+
+Deno.test("an unsettled request under a newer mark of the user's still refuses", async () => {
+  const r = await rig();
+  const lead = await r.start();
+  await r.driver.tool(lead, "mark_message", { label: "pitch" });
+  // The user marks the opening prompt as the pitch, mid-turn.
+  const prompt = r.host.eventsAfter(lead, 0).find((event) =>
+    event.kind === "helm.prompt"
+  )!;
+  const marked = await r.execute({
+    kind: "mark-message",
+    sessionId: lead,
+    label: "pitch",
+    op: "mark",
+    seq: prompt.seq,
+  });
+  assertEquals(marked.status, "succeeded", JSON.stringify(marked));
+  const call = await r.driver.tool(lead, "spawn_session", {
+    prompt: "attack it",
+    reviews: "pitch",
+  });
+  assert(call.isError);
+  assertStringIncludes(call.text, "settles only when this turn ends");
+  await r.host.stop();
 });

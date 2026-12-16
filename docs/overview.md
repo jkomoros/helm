@@ -260,7 +260,12 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   failed report, done once it has reported, else idle. Its report is its newest
   to its parent, so a reviewer given more work later shows that.
 - A reviewer the user took over (detached) still counts: it did review that
-  version. An archived one does not, on this version or an earlier.
+  version. An archived one does not, on this version or an earlier. A detached
+  one's state is its own as it is now, the user's turns included, and its report
+  the last it sent before; the host keeps which cards each reviewer is on, so
+  its changes still reach them.
+- A review is pinned to a settled mark: an agent cannot pitch and start its
+  reviewers in one turn, nor review a draft it has not marked.
 - "v2 was reviewed" names the newest earlier version with a reviewer left.
 - A review is linked only by `spawn_session`; a child cannot be made a reviewer
   after it starts, nor the user mark one.

@@ -710,6 +710,12 @@ export class AgentHost implements HostApi {
   #git: Runner;
   /** Each session's share of overviews, folded from its log when first asked. */
   #overview = new Map<string, OverviewFold>();
+  /**
+   * The sessions each reviewer reviews for, as overviews found them: a
+   * detached reviewer is no longer below them, and its changes still show
+   * on their cards.
+   */
+  #reviewsFor = new Map<string, Set<string>>();
   /** Sessions whose overviews changed since the last notification. */
   #overviewDirty = new Set<string>();
   /** The newest final message of each session, by the turn end it ends. */
@@ -1475,7 +1481,13 @@ export class AgentHost implements HostApi {
     const root = member(session);
     const head = this.#lineage(sessionId).at(-1)!;
     // Its reviewers, wherever they are now: a detached one still reviewed.
-    const reviewers = [...new Set([...root.fold.reviewers.values()].flat())]
+    const reviewerIds = new Set([...root.fold.reviewers.values()].flat());
+    for (const id of reviewerIds) {
+      const reviewed = this.#reviewsFor.get(id) ?? new Set();
+      reviewed.add(sessionId);
+      this.#reviewsFor.set(id, reviewed);
+    }
+    const reviewers = [...reviewerIds]
       .map((id) => this.#store.session(id))
       .filter((each): each is StoredSession => !!each && !each.archived)
       .map(member);
@@ -1504,6 +1516,12 @@ export class AgentHost implements HostApi {
     // Read now, while the store is surely open.
     for (const each of this.#lineage(sessionId)) {
       this.#overviewDirty.add(each.id);
+      // And the cards it is a reviewer on, wherever it is now.
+      for (const reviewed of this.#reviewsFor.get(each.id) ?? []) {
+        for (const above of this.#lineage(reviewed)) {
+          this.#overviewDirty.add(above.id);
+        }
+      }
     }
   }
 

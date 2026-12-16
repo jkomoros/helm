@@ -218,6 +218,13 @@ user is the one who can tell a fair question from an escalation. So:
   `helm.bus.vetted`. Allowed, the message is given like any other. Discarded, it
   is never given, to a restarted session neither, and it is left out of the
   record a session is handed when it moves to another provider.
+- While it waits, the receiver's row in the sidebar is among those that need the
+  user ("pass on a message?"), and it counts in the tab's number, as a held act
+  does (`busVets` on the session's record).
+- A sender whose message is discarded is told, in helm's words and through the
+  ledger (a `helm.bus.received` of type `declined`, which no agent wrote), with
+  the start of its own message, so that it neither waits for an answer nor asks
+  again. That word spends a turn like any other.
 - One session may have one message waiting on the user for any one receiver. A
   second is refused, so a session cannot fill another's page with cards.
 
@@ -789,10 +796,8 @@ link, where a child of its was taken over.
 - Which kind of sub-agent a session uses is asked of it, not enforced (see "Two
   kinds of sub-agent").
 - A detached child cannot be given back to its parent.
-- A message waiting for the user's yes is seen only on the receiver's page: the
-  sidebar does not flag the session, and the sender is not told what the user
-  answered. It is told at the send that the message is held, and to say so in
-  its turn.
+- A sender whose held message the user lets pass is not told so; the answer, if
+  one comes, is what tells it.
 - Every session can be found and read by every other, an archived one through
   `find_archived_sessions`. There is no way to keep one out.
 - An agent can bring back a session the user archived, without the user's yes.

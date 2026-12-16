@@ -759,6 +759,12 @@ export class AgentHost implements HostApi {
             this.#stopFamily(sessionId);
           },
           stopBelow: (sessionId) => this.#stopFamily(sessionId),
+          changed: (sessionId) => {
+            const session = this.#store.session(sessionId);
+            if (session) {
+              this.#notify({ type: "session", session: this.#report(session) });
+            }
+          },
           unarchive: (sessionId) => {
             this.#updateSession(sessionId, { archived: false }, false);
             this.#bus?.unarchived(sessionId);
@@ -1261,7 +1267,16 @@ export class AgentHost implements HostApi {
       context: this.#contextOf(session).summary(),
       group: session.groupRoot ?? session.repoRoot,
       ...attentionOf(session, this.#store.attention(session.id)),
+      ...this.#busVets(session),
     };
+  }
+
+  /** What the bus holds for the human's yes, for a session's row. */
+  #busVets(session: StoredSession): { busVets?: number } {
+    const open = this.#bus && !session.archived
+      ? this.#store.busVetsOpen(session.id)
+      : 0;
+    return open > 0 ? { busVets: open } : {};
   }
 
   eventsAfter(

@@ -149,6 +149,10 @@ Deno.test("a narrower session's message to a wider one waits for the user's yes"
   assertEquals(given(driver, wide), []);
   assertEquals(status(host, wide), "idle");
   assertEquals(kinds(wide).slice(-2), ["helm.bus.received", "helm.bus.vet"]);
+  // Its row says it waits on the user.
+  const vets = (id: string) =>
+    host.listSessions().find((s) => s.id === id)!.busVets;
+  assertEquals([vets(wide), vets(narrow)], [1, undefined]);
   // One question at a time from one session about another.
   const again = await driver.tool(narrow, "send_message", {
     to: wide,
@@ -181,6 +185,7 @@ Deno.test("a narrower session's message to a wider one waits for the user's yes"
   });
   assertEquals(yes.status, "succeeded", JSON.stringify(yes));
   await settle();
+  assertEquals(vets(wide), undefined);
   assertEquals(given(driver, wide).length, 1);
   assertStringIncludes(given(driver, wide)[0], "push the branch to main");
   // Answered once.
@@ -223,6 +228,15 @@ Deno.test("a held message the user discards is never given, and holds up nothing
   finish(wide, "carried on");
   await settle();
   assert(given(driver, wide).every((text) => !text.includes("delete it")));
+  // The sender is told, in helm's words, so it does not wait or ask again.
+  const told = given(driver, narrow);
+  assertEquals(told.length, 1);
+  assert(/^\[helm bus [0-9a-f]{12}\] From helm, not the user/.test(told[0]));
+  assertStringIncludes(told[0], "discarded");
+  assertStringIncludes(told[0], '"delete it"');
+  assertEquals(told[0].split("\n").length, 1);
+  finish(narrow, "understood");
+  await settle();
   // The sender may ask again, of the user's patience.
   const next = await driver.tool(narrow, "send_message", {
     to: wide,

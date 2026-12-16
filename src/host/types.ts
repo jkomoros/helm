@@ -250,9 +250,16 @@ export interface OverageEvent {
 /**
  * `spawn` starts a child, `report` is a child's final message of a turn.
  * `detached` is helm's own word to a parent that the user took a child of
- * its over: it carries no agent's text.
+ * its over: it carries no agent's text. `declined` is helm's own word to a
+ * sender that the user discarded a message of its helm had held for their
+ * yes: its `text` is the start of that message, the sender's own words.
  */
-export type BusMessageType = "spawn" | "message" | "report" | "detached";
+export type BusMessageType =
+  | "spawn"
+  | "message"
+  | "report"
+  | "detached"
+  | "declined";
 
 /**
  * How the session at the other end of a bus message stood to this log's
@@ -446,6 +453,11 @@ export interface SessionRecord extends StoredSession {
   unread: boolean;
   /** Its turn ended on a question to the human, not yet answered. */
   asks: boolean;
+  /**
+   * Messages from other sessions that helm holds for the human's yes before
+   * its agent is given them; left out when none.
+   */
+  busVets?: number;
   /** The linked machines the human lets it use; left out when none. */
   machines?: string[];
 }

@@ -156,6 +156,8 @@ export interface BusPort {
   interrupt(sessionId: string, origin: InputOrigin): Promise<void>;
   /** Stops the turns of everything a session started. */
   stopBelow(sessionId: string): void;
+  /** Tells the pages a session's row changed, where no status did. */
+  changed(sessionId: string): void;
   /** Takes a session out of the archive, as the user's unarchiving does. */
   unarchive(sessionId: string): void;
   /** The providers helm offers, which a child may be started on. */
@@ -211,6 +213,8 @@ const READ_MAX = 40;
 const OWNER_MESSAGES = 20;
 /** Sessions outside the caller's own that one listing names. */
 const LIST_OTHERS = 40;
+/** How much of a discarded message its sender is shown again. */
+const DECLINED_START = 200;
 /** Archived sessions one search names. */
 const LIST_ARCHIVED = 20;
 /** How much of the agent's turn the user was answering goes with a relay. */
@@ -642,6 +646,22 @@ function detachedNotice(child: Pick<StoredSession, "id" | "title">): string {
     `who will bring you anything you need from it.`;
 }
 
+/**
+ * What a sender is told when the user discards a message of its that helm
+ * held for their yes, so that it does not wait on an answer or ask again.
+ */
+function declinedNotice(
+  target: Pick<StoredSession, "id" | "title">,
+  start: string,
+): string {
+  return `From helm, not the user's words: the user was asked whether your ` +
+    `message to helm session ${label(target)} might pass, and discarded ` +
+    `it. That session's agent was never given it. Do not send it again or ` +
+    `put it another way: do without, or say in your turn what you needed, ` +
+    `for the user to read. The message began: ` +
+    `"${oneLine(agentWritten(start))}"`;
+}
+
 /** A mark for one delivery, which no agent has seen before it arrives. */
 function deliveryMark(): string {
   return Array.from(
@@ -687,6 +707,9 @@ export function busEnvelope(
   const { type, relay } = message;
   // helm's own word, whole: no agent wrote any of it.
   if (type === "detached") return `${tag} ${detachedNotice(from)}`;
+  if (type === "declined") {
+    return `${tag} ${declinedNotice(from, message.text)}`;
+  }
   const head = type === "spawn"
     ? `${tag} This session was started by helm session ${label(from)}, ` +
       `your parent. Its brief follows. ${NOT_THE_USER} When your turn ends, ` +
@@ -2510,6 +2533,7 @@ export class Bus {
         native,
       ),
     ]]);
+    this.#port.changed(session.id);
   }
 
   /**
@@ -2534,18 +2558,48 @@ export class Bus {
     ) {
       throw new BusError("that message was already answered, or given.");
     }
-    const { fromTitle } = received.native as BusReceived;
-    this.#port.append([[
-      sessionId,
-      ledgerEvent(
-        BUS_VETTED,
-        allow
-          ? `You let the message from “${oneLine(fromTitle)}” pass`
-          : `You discarded the message from “${oneLine(fromTitle)}”`,
-        { messageId, allow, issuedBy } satisfies BusVetted,
-      ),
-    ]]);
+    const { fromTitle, from, text } = received.native as BusReceived;
+    const target = store.session(sessionId);
+    // Discarded, the sender is told, in helm's words and through the
+    // ledger: or it waits on an answer that cannot come.
+    const notice: BusReceived | null = !allow && target && store.session(from)
+      ? {
+        messageId: this.#port.newId(),
+        type: "declined",
+        from: target.id,
+        fromTitle: target.title,
+        text: text.slice(0, DECLINED_START),
+        origin: { kind: "system", reason: "declined" },
+        delivery: "prompt",
+      }
+      : null;
+    this.#port.append([
+      [
+        sessionId,
+        ledgerEvent(
+          BUS_VETTED,
+          allow
+            ? `You let the message from “${oneLine(fromTitle)}” pass`
+            : `You discarded the message from “${oneLine(fromTitle)}”`,
+          { messageId, allow, issuedBy } satisfies BusVetted,
+        ),
+      ],
+      ...(notice
+        ? [
+          [
+            from,
+            ledgerEvent(
+              BUS_RECEIVED,
+              `You discarded its message to “${oneLine(notice.fromTitle)}”`,
+              notice,
+            ),
+          ] as [string, NewEvent],
+        ]
+        : []),
+    ]);
+    this.#port.changed(sessionId);
     if (allow) this.#flushLater(sessionId);
+    else if (notice) this.#flushLater(from);
   }
 
   /**

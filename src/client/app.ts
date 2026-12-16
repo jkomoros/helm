@@ -705,6 +705,7 @@ export class HelmApp extends LitElement {
     // A question a session's turn ended on waits on the human too.
     for (const each of this.#sessions.values()) {
       if (each.asks && !each.archived) held++;
+      held += each.busVets ?? 0;
     }
     const session = this.#currentId
       ? this.#sessions.get(this.#currentId)
@@ -1623,7 +1624,7 @@ export class HelmApp extends LitElement {
         orchestrators.push(session);
       } else if (
         this.#heldCount(session) > 0 || session.overage === "held" ||
-        (session.asks && !session.archived)
+        (session.asks && !session.archived) || (session.busVets ?? 0) > 0
       ) needsYou.push(session);
       else if (nested(session)) {
         children.set(session.parentId!, [
@@ -3148,8 +3149,12 @@ export class HelmApp extends LitElement {
     const acts = this.#held.get(session.id) ?? [];
     if (acts.length > 0) return sessionNeeds(acts);
     // Counted by the host, not yet sent to this page.
-    return session.heldCount > 0
-      ? { text: "answer a request", more: session.heldCount - 1 }
+    if (session.heldCount > 0) {
+      return { text: "answer a request", more: session.heldCount - 1 };
+    }
+    // A message another session sent it, held for the human's yes.
+    return session.busVets
+      ? { text: "pass on a message?", more: session.busVets - 1 }
       : null;
   }
 

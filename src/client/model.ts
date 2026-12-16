@@ -660,6 +660,20 @@ export class Transcript {
           });
           return;
         }
+        if (data.type === "declined") {
+          // helm's word to a sender that the user discarded its message.
+          push({
+            type: "note",
+            key: `${seq}`,
+            seq,
+            tone: "muted",
+            text: event.text ?? "You discarded a message it sent",
+            ...(typeof data.from === "string"
+              ? { link: { href: `#/s/${data.from}`, label: "Open it" } }
+              : {}),
+          });
+          return;
+        }
         const message = data.type === "spawn" || data.type === "report"
           ? data.type
           : "message";

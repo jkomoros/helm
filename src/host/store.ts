@@ -878,6 +878,22 @@ export class Store {
     return row && eventFromRow(row);
   }
 
+  /** How many messages helm holds for the user's yes, still unanswered. */
+  busVetsOpen(sessionId: string): number {
+    return this.#get(
+      `SELECT count(*) AS n FROM events a
+       WHERE a.session_id = ? AND a.kind = 'helm.bus.vet'
+         AND NOT EXISTS (
+           SELECT 1 FROM events d
+           WHERE d.session_id = a.session_id
+             AND d.kind IN ('helm.bus.vetted', 'helm.bus.delivered')
+             AND json_extract(d.native, '$.messageId') =
+               json_extract(a.native, '$.messageId')
+         )`,
+      sessionId,
+    )!.n as number;
+  }
+
   /** Whether helm has already asked the user about a message it holds. */
   busVetAsked(sessionId: string, messageId: string): boolean {
     return this.#get(

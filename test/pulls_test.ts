@@ -143,9 +143,19 @@ Deno.test("a pull request from gh is made small", () => {
       failed: 0,
       pending: 0,
       updatedAt: "2026-12-15T10:00:00Z",
+      mergeCommit: null,
     },
   );
   assertEquals(pullFrom(ghPull(URL_A, { state: "MERGED" }))?.state, "merged");
+  assertEquals(
+    pullFrom(ghPull(URL_A, { mergeCommit: { oid: "abc1234" } }))?.mergeCommit,
+    "abc1234",
+  );
+  // Only a commit id is taken as one.
+  assertEquals(
+    pullFrom(ghPull(URL_A, { mergeCommit: { oid: "--exec=x" } }))?.mergeCommit,
+    null,
+  );
   assertEquals(pullFrom({ title: "no url" }), null);
 });
 

@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, isAbsolute, join } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { branchName, validBranchName } from "../branch-name.ts";
 import { expandHome } from "../config.ts";
 import {
@@ -146,6 +146,13 @@ import {
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
 import {
+  changeStages,
+  checksFor,
+  helmDeployed,
+  LifecycleChecker,
+  type LifecycleConfig,
+} from "./lifecycle.ts";
+import {
   approvalNote,
   APPROVED_REASON,
   decidedEvent,
@@ -212,6 +219,7 @@ import {
   type HostDescription,
   type HostNotification,
   type InputOrigin,
+  type LifecycleStage,
   type MemberLanding,
   type MessageSubagentCommand,
   type ModelDescription,
@@ -312,6 +320,11 @@ export interface HostConfig {
    * still does.
    */
   suggestTemplates?: boolean;
+  /**
+   * The checks after landing, per repository (`lifecycle.ts`). Left out,
+   * none but helm's own built-in "deployed".
+   */
+  lifecycle?: LifecycleConfig;
 }
 
 export interface RepoInfo {
@@ -340,6 +353,13 @@ export interface HostOptions {
   pulls?: PullFinder;
   /** Runs git for the overview's landing. Left out, for real. */
   run?: Runner;
+  /** Runs the configured lifecycle checks. Left out, for real. */
+  lifecycle?: LifecycleChecker;
+  /**
+   * The commit the running helm's code is live at, for helm's own
+   * "deployed" stage. Left out, that stage stays pending.
+   */
+  liveCommit?: () => string | null;
 }
 
 const TEXT_PREVIEW = 400;
@@ -753,6 +773,8 @@ export class AgentHost implements HostApi {
   #accounts = new Map<string, ProfileAccount>();
   #pulls: PullFinder;
   #git: Runner;
+  #lifecycle: LifecycleChecker;
+  #liveCommit: () => string | null;
   /** Each session's share of overviews, folded from its log when first asked. */
   #overview = new Map<string, OverviewFold>();
   /**
@@ -868,6 +890,8 @@ export class AgentHost implements HostApi {
       : null;
     this.#pulls = options.pulls ?? new PullFinder();
     this.#git = options.run ?? runCommand;
+    this.#lifecycle = options.lifecycle ?? new LifecycleChecker();
+    this.#liveCommit = options.liveCommit ?? (() => null);
     this.#claims = new ClaimsEngine({
       store: new ClaimsStore(options.store.database),
       config: options.config.claims,
@@ -1628,12 +1652,13 @@ export class AgentHost implements HostApi {
         const where = await looked.get(each.cwd)!;
         const details = await this.sessionDetails(each.id, fresh);
         const shared = !first && index > 0;
-        return {
+        const member: MemberLanding = {
           sessionId: each.id,
           ...where,
           ...(shared ? { state: "shared" as const } : {}),
           pulls: details?.pulls ?? [],
         };
+        return { ...member, lifecycle: await this.#lifecycleOf(member) };
       }),
     );
     const landing = {
@@ -1643,6 +1668,51 @@ export class AgentHost implements HostApi {
     };
     this.#landing.set(sessionId, { at: this.#now(), landing });
     return landing;
+  }
+
+  /**
+   * A change's lifecycle line: PR, CI and landed from what was just looked
+   * up, then the repository's checks after landing, which run only once it
+   * has landed (`lifecycle.ts`).
+   */
+  async #lifecycleOf(member: MemberLanding): Promise<LifecycleStage[]> {
+    if (member.state === "shared" || member.state === "unknown") return [];
+    const { stages, commit } = changeStages(member);
+    if (stages.length === 0 || !member.repo) return stages;
+    try {
+      return [...stages, ...await this.#afterLanding(member.repo, commit)];
+    } catch (error) {
+      console.error("helm: lifecycle checks failed:", error);
+      return stages;
+    }
+  }
+
+  /** The repository's stages after landing: configured, or helm's own. */
+  async #afterLanding(
+    repo: string,
+    commit: string | null,
+  ): Promise<LifecycleStage[]> {
+    const config = this.#config.lifecycle ?? {};
+    // The origin is asked only when a key could be an `owner/name`.
+    const named = Object.keys(config).some((key) =>
+      !key.startsWith("/") && !key.startsWith("~")
+    );
+    const origin = named
+      ? await this.#git("git", ["remote", "get-url", "origin"], repo)
+      : null;
+    const checks = checksFor(
+      config,
+      repo,
+      origin?.ok ? origin.stdout.trim() : null,
+    );
+    if (checks) return await this.#lifecycle.stages(checks, repo, commit);
+    const { helmDir } = this.#config;
+    if (helmDir && resolve(helmDir) === resolve(repo)) {
+      return [
+        await helmDeployed(this.#git, helmDir, commit, this.#liveCommit()),
+      ];
+    }
+    return [];
   }
 
   claimsSummary(): ClaimsSummary {

@@ -14,6 +14,7 @@ import {
   type ClaimsConfig,
   DEFAULT_CLAIMS_CONFIG,
 } from "./host/claims/engine.ts";
+import { type LifecycleConfig, lifecycleConfig } from "./host/lifecycle.ts";
 
 export interface HelmConfig {
   /** Loopback port. helm never binds any other interface. */
@@ -153,6 +154,33 @@ export interface HelmConfig {
    * takes the colour its name hashes to (`src/client/identity-colors.ts`).
    */
   profileColors: Record<string, number> | null;
+  /**
+   * What "deployed" and "active" mean for a repository, for the lifecycle
+   * line on the overview (`src/host/lifecycle.ts`). Keyed by the
+   * repository's primary checkout (`~/Code/tool`) or the GitHub
+   * `owner/name` its `origin` names; each has a list of stages after
+   * landing, in order:
+   *
+   * ```json
+   * "lifecycle": {
+   *   "~/Code/tool": { "stages": [
+   *     { "name": "deployed", "command": ["~/bin/tool-installed"] },
+   *     { "name": "active", "command": ["~/bin/dans-build-has"],
+   *       "timeoutSeconds": 30 }
+   *   ] }
+   * }
+   * ```
+   *
+   * helm runs each `command` itself, with no shell, once the change has
+   * landed, in `cwd` (relative to the repository; left out, its root), with
+   * the landed commit in `HELM_COMMIT` and the repository in `HELM_REPO`, and
+   * the environment stripped as a session's is. Exit 0 is done, 1 is not yet,
+   * anything else or `timeoutSeconds` (20; at most 60) is failed. The first
+   * line it prints is shown beside the stage. Only here, never in a file in
+   * the repository: a repository's own file could make helm run anything.
+   * helm's own repository needs none: its "deployed" is built in.
+   */
+  lifecycle: LifecycleConfig;
 }
 
 export function expandHome(path: string): string {
@@ -562,6 +590,7 @@ export function resolveConfig(
     claims: claimsConfig(raw.claims),
     topTierModels: stringList(raw.topTierModels, "topTierModels") ?? null,
     profileColors: profileColors(raw.profileColors),
+    lifecycle: lifecycleConfig(raw.lifecycle),
   };
 }
 

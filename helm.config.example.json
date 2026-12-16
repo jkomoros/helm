@@ -23,5 +23,21 @@
     "messagesPerMinute": 10,
     "spawnsPerHour": 20,
     "unattendedTurns": 30
+  },
+  "lifecycle": {
+    "~/Code/tool": {
+      "stages": [
+        {
+          "name": "deployed",
+          "command": ["/path/to/is-tool-installed"]
+        },
+        {
+          "name": "active",
+          "command": ["/path/to/has-dans-build-picked-up"],
+          "cwd": ".",
+          "timeoutSeconds": 30
+        }
+      ]
+    }
   }
 }

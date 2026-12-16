@@ -44,6 +44,8 @@ const running = headCommit(projectDir);
 Deno.mkdirSync(config.dataDir, { recursive: true });
 const store = new Store(join(config.dataDir, "helm.db"));
 const machines = new Machines(new Enrolment(config.dataDir));
+// Made once the host is: until then helm's own "deployed" is not known.
+const live: { deployer?: Deployer } = {};
 const host = new AgentHost({
   store,
   machines,
@@ -73,6 +75,8 @@ const host = new AgentHost({
       ]
       : []),
   ],
+  // Called only once pages ask, by when the deployer exists.
+  liveCommit: (): string | null => live.deployer?.liveCommit() ?? null,
   config: {
     ...config,
     helmDir: projectDir,
@@ -98,7 +102,7 @@ const checkoutTimer = setInterval(
 );
 
 const assets = new PageAssets(await buildPage(projectDir), version);
-const deployer = new Deployer({
+const deployer: Deployer = new Deployer({
   host,
   running,
   supervised: isSupervised(),
@@ -130,6 +134,7 @@ const deployer = new Deployer({
     },
   },
 });
+live.deployer = deployer;
 // A trial start of a newer version has no business looking for one itself.
 const unwatch = config.port === 0 ? () => {} : watchHead(projectDir, () => {
   host.inspectCheckout();

@@ -611,6 +611,8 @@ export interface PullSummary {
   failed: number;
   pending: number;
   updatedAt: string | null;
+  /** The commit its merge made on the base branch, once merged. */
+  mergeCommit?: string | null;
 }
 
 /**
@@ -795,6 +797,27 @@ export interface MemberLanding {
   /** Commits on its branch the primary checkout does not have. */
   ahead: number;
   pulls: PullSummary[];
+  /** The branch's head commit, when it has landed. */
+  commit?: string | null;
+  /** The repository's primary checkout, when git knows it. */
+  repo?: string | null;
+  /**
+   * The change's stages, PR → CI → landed → deployed → active, those that
+   * apply (`src/host/lifecycle.ts`). Empty when there is no change to follow.
+   */
+  lifecycle?: LifecycleStage[];
+}
+
+export type StageState = "done" | "pending" | "failed";
+
+/** One stage of a change's lifecycle line. */
+export interface LifecycleStage {
+  /** "PR", "CI", "landed", "deployed", "active", or a label of the user's. */
+  name: string;
+  state: StageState;
+  /** One line: "#12 open", "3 passed", "v1.4.2 installed". */
+  detail: string | null;
+  url?: string;
 }
 
 /** The kind of the event that records a session's move. */

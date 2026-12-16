@@ -18,6 +18,7 @@ import type {
   SessionRecord,
 } from "../host/types.ts";
 import { pullBadges } from "./details.ts";
+import { lifecycleStrip } from "./lifecycle-view.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { busGist } from "./model.ts";
 import {
@@ -391,6 +392,8 @@ function memberRow(
   const native = record?.subagents.filter((agent) => !agent.cleared) ?? [];
   const running = native.filter((agent) => agent.state === "running").length;
   const label = landingLabel(landing);
+  // The lifecycle line says what the landing and pull badges would.
+  const staged = (landing?.lifecycle?.length ?? 0) > 0;
   return html`
     <li class="member ${member.status} ${member.archived ? "archived" : ""}"
       style="--depth: ${member.depth - 1}">
@@ -413,10 +416,12 @@ function memberRow(
               : "s"
           }${running ? `, ${running} running` : ""}</span>`
           : nothing}
-        ${label
+        ${staged
+          ? nothing
+          : label
           ? html`<span class="badge landing ${landing!.state}">${label}</span>`
           : nothing}
-        ${(landing?.pulls ?? []).slice(0, 2).map((pull) =>
+        ${(staged ? [] : landing?.pulls ?? []).slice(0, 2).map((pull) =>
           html`
             <a class="badge pull ${pull.state}" href="${pull.url}"
               target="_blank" rel="noopener"
@@ -425,6 +430,7 @@ function memberRow(
           `
         )}
       </div>
+      ${lifecycleStrip(landing, true)}
       ${failed && member.statusDetail
         ? html`<div class="member-error">${member.statusDetail}</div>`
         : nothing}
@@ -703,6 +709,11 @@ export function overviewView(context: OverviewContext): TemplateResult {
           >${part}</span>`
         )}
       </div>
+      ${lifecycleStrip(
+        context.landing?.members.find((each) =>
+          each.sessionId === context.session.id
+        ),
+      )}
       ${place?.at === "before-pitch"
         ? saidBlock(said!, false, context)
         : nothing}

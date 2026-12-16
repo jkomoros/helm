@@ -431,6 +431,29 @@ session's share from its log (`src/host/overview.ts`) and looks landing up in
 git on demand (`src/host/landing.ts`). `docs/overview.md` has the design and
 what is not built.
 
+**Lifecycle.** Under the status line, and small on each Work row, a change reads
+left to right as stages: PR → CI → landed → deployed → active, each ✓ done, ○
+not yet or ✗ failed (red, with why), and left out where it does not apply (no
+CI, no pull request). PR, CI and landed come from the pull request and landing
+above. What deployed and active mean is the user's to say per repository, in
+`helm.config.json`'s `lifecycle`, never in a file in the repository: each stage
+is a command helm runs itself with no shell, once the change has landed, with
+the landed commit in `HELM_COMMIT`, the repository in `HELM_REPO`, and a
+session's stripped environment. Exit 0 is done, 1 not yet, anything else or a
+timeout failed; the first line it prints is shown. Each runs at most once per
+repository and commit a minute, when a page asks for landing; nothing polls.
+helm's own repository needs nothing: it is deployed once the running helm's live
+commit has the landed one (`src/host/lifecycle.ts`).
+
+```json
+"lifecycle": {
+  "~/Code/tool": { "stages": [
+    { "name": "deployed", "command": ["~/bin/tool-installed"] },
+    { "name": "active", "command": ["~/bin/dans-build-has"], "timeoutSeconds": 30 }
+  ] }
+}
+```
+
 ### Claims
 
 helm keeps what you have said about how agents should work as claims, each with

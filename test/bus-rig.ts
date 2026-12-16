@@ -1,6 +1,11 @@
 import { assertEquals } from "@std/assert";
 import { type BusConfig, DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
 import { AgentHost } from "../src/host/host.ts";
+import type {
+  LifecycleChecker,
+  LifecycleConfig,
+} from "../src/host/lifecycle.ts";
+import { PullFinder, type Runner } from "../src/host/pulls.ts";
 import { Store } from "../src/host/store.ts";
 import type { ProviderId } from "../src/host/types.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
@@ -41,6 +46,12 @@ export interface Options {
   providers?: ProviderId[];
   /** What a linked worktree holds uncommitted. Left out, nothing anywhere. */
   worktreeChanges?: (dir: string) => { root: string; files: string[] } | null;
+  /** Runs git and gh for landing and pull requests. Left out, for real. */
+  run?: Runner;
+  /** The lifecycle's checks after landing, and what runs them. */
+  lifecycle?: LifecycleConfig;
+  checker?: LifecycleChecker;
+  liveCommit?: () => string | null;
 }
 
 export async function rig(options: Options = {}) {
@@ -64,6 +75,7 @@ export async function rig(options: Options = {}) {
       resumeInterrupted: options.resume ?? false,
       bus: { ...DEFAULT_BUS_CONFIG, ...options.bus },
       ...(options.helmDir ? { helmDir: options.helmDir } : {}),
+      ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
       ...(options.worktreesRoot
         ? { worktreesRoot: options.worktreesRoot }
         : {}),
@@ -76,6 +88,11 @@ export async function rig(options: Options = {}) {
     linkedWorktrees: options.linkedWorktrees ?? (() => []),
     worktreeChanges: options.worktreeChanges ?? (() => null),
     now: () => clock.now,
+    ...(options.run
+      ? { run: options.run, pulls: new PullFinder(options.run) }
+      : {}),
+    ...(options.checker ? { lifecycle: options.checker } : {}),
+    ...(options.liveCommit ? { liveCommit: options.liveCommit } : {}),
   });
   await host.start();
   // Unlike across rigs on one store: a receipt answers a repeated command id.

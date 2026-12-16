@@ -37,6 +37,7 @@ const FIELDS = [
   "statusCheckRollup",
   "headRefName",
   "updatedAt",
+  "mergeCommit",
 ].join(",");
 
 /** A pull request's address on GitHub, as a session's log may hold it. */
@@ -246,6 +247,11 @@ export function pullFrom(raw: unknown): PullSummary | null {
     conflicting: raw.mergeable === "CONFLICTING",
     ...summarizeChecks(raw.statusCheckRollup),
     updatedAt: typeof raw.updatedAt === "string" ? raw.updatedAt : null,
+    mergeCommit: isRecord(raw.mergeCommit) &&
+        typeof raw.mergeCommit.oid === "string" &&
+        /^[0-9a-f]{7,64}$/.test(raw.mergeCommit.oid)
+      ? raw.mergeCommit.oid
+      : null,
   };
 }
 

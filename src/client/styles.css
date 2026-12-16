@@ -4217,3 +4217,63 @@ helm-info[open] .info-bubble {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+
+/* A change's lifecycle: PR → CI → landed → deployed → active. */
+.lifecycle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 0;
+  margin: 6px 0 10px;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+}
+
+.lifecycle .stage {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lifecycle .stage + .stage::before {
+  content: "→";
+  margin: 0 8px;
+  color: var(--muted);
+}
+
+.lifecycle .stage a {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 4px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.lifecycle .stage-detail {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.lifecycle .stage.done .stage-mark {
+  color: var(--working);
+}
+
+.lifecycle .stage.pending {
+  color: var(--muted);
+}
+
+.lifecycle .stage.failed,
+.lifecycle .stage.failed .stage-detail {
+  color: var(--error);
+}
+
+.lifecycle.small {
+  margin: 2px 0 0 16px;
+  font-size: 12px;
+}
+
+.lifecycle.small .stage + .stage::before {
+  margin: 0 5px;
+}

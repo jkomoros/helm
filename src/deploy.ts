@@ -171,6 +171,11 @@ export class Deployer {
     this.#listeners.clear();
   }
 
+  /** The commit whose code is live now: started from, or page-updated to. */
+  liveCommit(): string | null {
+    return this.#running;
+  }
+
   /** What the pages show. Null when there is nothing newer to run. */
   status(): UpdateStatus | null {
     const canRestart = this.#options.supervised;

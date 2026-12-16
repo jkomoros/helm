@@ -40,7 +40,8 @@ From the top:
    newest open tool call ("Working · running deno task test", "editing bus.ts");
    while it rests and a session below works, which one and on what; then how the
    family below stands ("below: 2 working, 3 done, 1 failed"). Deterministic, no
-   model (`statusLine`, `activityOf`).
+   model (`statusLine`, `activityOf`). Under it, the session's own **lifecycle**
+   line (see Lifecycle below).
 2. **Pitch.** The newest version of the `pitch` mark: "PITCH v3 · marked by the
    agent · 2 turns ago" (or "marked by you" for the user's override, with "your
    words" on a prompt of theirs), the text as helm copied it, and "what changed
@@ -69,10 +70,12 @@ From the top:
 5. **Work.** Every session below over the bus, parents before children, indented
    by generation: its state or current activity, its newest report to its parent
    folded to one line (opens in place; a failed one is open with its error), how
-   many of the provider's own sub-agents it has, and its landing. Then the
-   session's own provider sub-agents. A summary line counts sessions and
-   landings, and Refresh looks landing up again. Each row links to its session;
-   a child's "sub-agent of …" link takes the user back to the parent's overview.
+   many of the provider's own sub-agents it has, and its landing (its lifecycle
+   line in small form, where it has one, in place of the landing and pull
+   request badges). Then the session's own provider sub-agents. A summary line
+   counts sessions and landings, and Refresh looks landing up again. Each row
+   links to its session; a child's "sub-agent of …" link takes the user back to
+   the parent's overview.
 6. **Needs you**, only when there is something: every held act in the family
    (permission requests, questions, `wait: true` panels), drawn with the real
    held card so it is answered in place, with "in <session> ↗" for one that is
@@ -90,6 +93,57 @@ the composer in the chat, never both on one screen (the drawer's overview leaves
 the open session's own held acts out). A descendant's state is its row in Work;
 what it needs is in Needs you, linked to its home. The session's own pitch is
 decided on its card; only a descendant's is listed in Needs you.
+
+## Lifecycle
+
+One line per change, read left to right: **PR → CI → landed → deployed →
+active**. Each stage is done (✓), pending (○, not yet) or failed (✗, red, with
+its detail), and a stage that does not apply is not shown. It is worked out with
+landing (`HostApi.familyLanding`, `MemberLanding.lifecycle`), on demand, never
+in the log (`src/host/lifecycle.ts`), and drawn by
+`src/client/lifecycle-view.ts`: large under the status line, small on each Work
+row (a failed stage's detail shown, the rest on hover). On a phone it wraps.
+
+- **PR**: the pull request whose head is the session's branch, never one the log
+  merely links (an agent could name a merged one to make its work read as
+  landed). Open or draft is pending, merged done, closed failed. No pull
+  request, no stage.
+- **CI**: that pull request's checks (`summarizeChecks`): passing, pending,
+  failing. With no checks at all the repository has no CI, and no stage.
+- **landed**: the pull request merged, or landing reads `landed` (the branch's
+  commits are in the primary checkout). Pending while there are commits not
+  landed, changes uncommitted, or an open pull request. The landed commit is the
+  merge commit gh reports, else the branch's head.
+- **deployed, active, or any label of the user's**: per repository, checks the
+  user configures in `helm.config.json` (`lifecycle`, see `src/config.ts`),
+  matched by the repository's primary checkout path (`~` allowed) or the GitHub
+  `owner/name` its `origin` remote names; never by a folder's name alone, which
+  a directory an agent made could share. Never from a file inside the
+  repository: helm runs these itself, outside any session, and a repository's
+  file could make helm run anything. Each is a command run with no shell, `~`
+  expanded in the program and `cwd` (relative to the repository root, default
+  the root), stdin closed, stderr dropped, with only a session's stripped
+  environment (`childEnv`) plus `HELM_COMMIT` (the landed commit) and
+  `HELM_REPO` (the primary checkout). Exit 0 is done, 1 pending, anything else,
+  a signal, a failure to start or `timeoutSeconds` (default 20, at most 60,
+  since landing waits on it; then killed) is failed. A program is a bare name
+  (found on PATH) or a full path, never relative. Only the program itself is
+  killed on a timeout: a check that starts others should bound them itself. A
+  check runs in the repository as the user would, so one that runs the
+  repository's own tools there (`npm`, `make`) runs its code. The first
+  non-empty line of stdout is the detail. Before landing they show pending and
+  nothing runs.
+- **helm itself** needs no config: its `deployed` is built in, done when the
+  running helm's live commit (`Deployer.liveCommit`, the commit started from or
+  page-updated to) is the landed commit or has it
+  (`git merge-base
+  --is-ancestor`). A `lifecycle` entry for helm's repository
+  replaces it.
+
+**When it runs.** With landing: when the overview is shown, when the session's
+turn ends, and on Refresh. A check runs at most once per (repository, commit,
+check) a minute (`CHECK_REUSE_MS`), Refresh included; two asks at once share one
+run. Nothing polls.
 
 ## Records
 
@@ -367,8 +421,21 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   faintly on touch. It offers pitch, plan, report and a typed label, and
   `done-when` on the user's own messages. The overview has no marking control.
 
+- Lifecycle: helm's own `active` stage is left out. Every open page reloads onto
+  a new version by itself, and which pages have not yet is not tracked;
+  `deployed` (the running helm has the commit) is what is shown.
+- Lifecycle checks are reused for a minute even on Refresh, so a deploy that
+  just finished may take up to a minute to show.
+- A stage's detail is its first line of stdout, at most 120 characters; stderr
+  is dropped.
+- The change's pull request is the newest on the session's branch; a detached
+  HEAD has none.
+
 ## Not done
 
+- **Lifecycle beyond one commit**: a change that landed as several pull requests
+  follows only one; and nothing tells the user when a stage changes while they
+  are not looking (nothing polls).
 - **Reviews of a label never marked.** A reviewer spawned with a label the
   session never marks is shown nowhere yet, not even in Work as a reviewer.
 - **Assumptions.** `note_assumption` for an agent to record one, and lock and

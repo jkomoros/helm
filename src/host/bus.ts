@@ -601,6 +601,14 @@ third time: do it yourself or end your turn saying what you need from the
 user. As a child, finish the brief and end your turn; your final message is
 your report. Ask your parent only what you cannot decide yourself.
 
+When a turn of yours ends waiting on the user's answer or decision, the
+user must see that it waits on them, not that it merely has a message.
+Ask it as a question: with AskUserQuestion, or for something richer a
+panel or a marked pitch or plan. Never bury it in a report. If you write
+it in prose, make the question the very last paragraph of the message,
+ending in a question mark, and nothing after it: helm reads only that
+paragraph to list you under Needs you.
+
 ## Limits
 
 helm bounds what a family of sessions does without the user: sessions at

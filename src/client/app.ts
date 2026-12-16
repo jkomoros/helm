@@ -5440,6 +5440,26 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /**
+   * The question a session's last words ended on, when that is why it waits
+   * on the user: a bar quoting it under its last message, so they see what
+   * it wants, with "Not a question" to mark it done when helm read wrong.
+   */
+  #questionBar(session: SessionRecord): TemplateResult | typeof nothing {
+    if (!session.asks || session.awaits || !session.question) return nothing;
+    return html`
+      <section class="waiting-bar" aria-label="Asks you">
+        <span class="waiting-text">
+          <strong>Asks you:</strong> ${session.question}
+        </span>
+        <button
+          title="It asks nothing: mark it done, as Mark as done does"
+          @click="${() => this.#setRead(session, "done")}"
+        >Not a question</button>
+      </section>
+    `;
+  }
+
   #heldCard(act: HeldAct): TemplateResult {
     return heldCard(act, {
       busy: this.#busy.has(act.id),
@@ -6125,6 +6145,7 @@ export class HelmApp extends LitElement {
         ${session.overage === "held" ? this.#overageCard(session) : nothing}
         ${this.#archiveAskBar(session)}
         ${this.#waitingBar(session)}
+        ${this.#questionBar(session)}
         ${(held.length > 0 || panels.length > 0) && view === "chat"
           ? html`<div class="held-list">${
             held.map((act) => this.#heldCard(act))

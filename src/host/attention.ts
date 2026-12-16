@@ -30,6 +30,8 @@ export interface Attention {
   unread: boolean;
   asks: boolean;
   awaits?: Awaits;
+  /** The sentence it asked, when it asks by its last words. */
+  question?: string;
 }
 
 export function attentionOf(
@@ -72,32 +74,63 @@ export function attentionOf(
       awaits: { kind: marked.label, mark: marked.seq },
     };
   }
-  return {
-    unread,
-    asks: session.parentId === null && open(words.seq) &&
-      asksUser(words.text),
-  };
+  const question = session.parentId === null && open(words.seq)
+    ? askingSentence(words.text)
+    : null;
+  return question === null
+    ? { unread, asks: false }
+    : { unread, asks: true, question };
 }
 
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/;
+const CLOSERS = `["'”’)\\]*_]*`;
+const ENDS_ASKING = new RegExp(`\\?+${CLOSERS}$`);
 
 /**
- * Whether an agent's message ends by asking something: its last paragraph
- * has a sentence that ends in a question mark. A closing list of choices
- * counts with the paragraph that leads into it. Code is not read.
+ * Whether an agent's message ends by asking something: see `askingSentence`.
  */
 export function asksUser(text: string): boolean {
+  return askingSentence(text) !== null;
+}
+
+/**
+ * The sentence an agent's message ends by asking, or null: the last
+ * sentence of its last paragraph that ends in a question mark. A closing
+ * list of choices counts with the paragraph that leads into it. Code,
+ * quoted words ("Status?") and quoted lines are not read as asking, but
+ * are given back as written in the sentence.
+ */
+export function askingSentence(text: string): string | null {
+  const kept: string[] = [];
+  // Each span not read stands in as a mark that holds its place.
+  const keep = (span: string) => `${kept.push(span) - 1}`;
   const prose = text
     .replace(/```[\s\S]*?(?:```|$)/g, "\n\n")
-    .replace(/`[^`\n]*`/g, "code");
+    .replace(/^\s*>.*$/gm, "")
+    .replace(/`[^`\n]*`/g, keep)
+    .replace(/"[^"\n]*"|“[^”\n]*”/g, keep)
+    // A single quote opens only after a space or bracket, and closes only
+    // before one or punctuation, so "don't" and "it's" are not quotes.
+    .replace(
+      /(^|[\s([])(['‘][^'‘’\n]*['’])(?=$|[\s.,;:!?)\]])/gm,
+      (_, lead: string, span: string) => lead + keep(span),
+    );
   const paragraphs = prose.split(/\n\s*\n/).map((each) => each.trim())
     .filter((each) => each.length > 0);
   let last = paragraphs.at(-1);
-  if (last === undefined) return false;
+  if (last === undefined) return null;
   const isList = (paragraph: string) =>
     paragraph.split("\n").every((line) => LIST_ITEM.test(line));
   if (isList(last) && paragraphs.length > 1) {
     last = `${paragraphs.at(-2)}\n${last}`;
   }
-  return /\?+["'”’)\]*_]*(?:\s|$)/.test(last);
+  const sentence = last
+    .split(new RegExp(`(?<=[.!?]${CLOSERS})\\s+|\\n+`))
+    .map((each) => each.trim())
+    .filter((each) => ENDS_ASKING.test(each)).at(-1);
+  if (sentence === undefined) return null;
+  return sentence
+    .replace(LIST_ITEM, "")
+    .replace(/(\d+)/g, (_, index: string) => kept[Number(index)])
+    .replaceAll("**", "");
 }

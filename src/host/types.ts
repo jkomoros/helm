@@ -581,6 +581,11 @@ export interface SessionRecord extends StoredSession {
   /** What else than a question it waits on; left out for a question. */
   awaits?: Awaits;
   /**
+   * The sentence its last words asked, when that is why it `asks`: shown so
+   * the human sees what it wants.
+   */
+  question?: string;
+  /**
    * Messages from other sessions that helm holds for the human's yes before
    * its agent is given them; left out when none.
    */

@@ -33,7 +33,7 @@ export function rowTone(
  * to decide on. Null when it waits on nothing of the kind.
  */
 export function asksLabel(
-  session: Pick<SessionRecord, "asks" | "awaits">,
+  session: Pick<SessionRecord, "asks" | "awaits" | "question">,
 ): string | null {
   if (!session.asks) return null;
   switch (session.awaits?.kind) {
@@ -44,8 +44,14 @@ export function asksLabel(
     case "plan":
       return "Plan to approve";
     default:
-      return "Asks you something";
+      return session.question
+        ? `Asks you: “${clip(session.question)}”`
+        : "Asks you something";
   }
+}
+
+function clip(text: string, length = 140): string {
+  return text.length > length ? `${text.slice(0, length - 1)}…` : text;
 }
 
 /** What a dot's tooltip says of a tone the status label does not cover. */

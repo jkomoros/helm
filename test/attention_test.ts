@@ -1,9 +1,13 @@
 import { assertEquals } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
-import { asksUser, attentionOf } from "../src/host/attention.ts";
+import {
+  askingSentence,
+  asksUser,
+  attentionOf,
+} from "../src/host/attention.ts";
 import { Store } from "../src/host/store.ts";
 import type { NewEvent } from "../src/host/store.ts";
-import { rowTone } from "../src/client/attention.ts";
+import { asksLabel, rowTone } from "../src/client/attention.ts";
 
 function words(text: string, parentToolUseId: string | null = null): NewEvent {
   return {
@@ -62,7 +66,52 @@ Deno.test("a question is the last paragraph asking something", () => {
   assertEquals(asksUser("Fixed the `isReady?` check."), false);
   assertEquals(asksUser("Done.\n\n```js\nconst a = b ? c : d;\n```"), false);
   assertEquals(asksUser("See https://x.test/?q=1 for it."), false);
+  assertEquals(
+    asksUser("**Not verified**\n- the prompts\n\nWant me to merge `x`?"),
+    true,
+  );
+  assertEquals(asksUser("Which do you want: A or B?\n"), true);
+  assertEquals(asksUser("Why did it fail? A stale lock.\n\nFixed."), false);
+  // Quoted words and lines ask nothing.
+  assertEquals(
+    asksUser(
+      'On "Status?": suggested templates are merged, but they\'re only live ' +
+        "once you press **Now** on the update banner.",
+    ),
+    false,
+  );
+  assertEquals(asksUser("Fixed the “Ready?” label."), false);
+  assertEquals(asksUser("Renamed the 'Ready?' tab."), false);
+  assertEquals(asksUser("You wrote:\n\n> Can it wait?"), false);
+  // An apostrophe is not a quote.
+  assertEquals(asksUser("It's done, and it's live. Shall I tell them?"), true);
+  assertEquals(asksUser('Should I rename it to "Ready"?'), true);
   assertEquals(asksUser(""), false);
+});
+
+Deno.test("the asking sentence is the last question of the last paragraph", () => {
+  assertEquals(askingSentence("Done.\n\nAll landed."), null);
+  assertEquals(
+    askingSentence("Pushed it. Should I **land it?** Or wait."),
+    "Should I land it?",
+  );
+  assertEquals(
+    askingSentence("Merged. Want me to remove `x`?\n"),
+    "Want me to remove `x`?",
+  );
+  assertEquals(
+    askingSentence("Two ways.\n\nWhich one?\n\n- the red\n- the blue"),
+    "Which one?",
+  );
+  assertEquals(
+    askingSentence("Is it A? Or is it B?"),
+    "Or is it B?",
+  );
+  assertEquals(
+    asksLabel({ asks: true, question: "Shall I land it?" }),
+    "Asks you: “Shall I land it?”",
+  );
+  assertEquals(asksLabel({ asks: true }), "Asks you something");
 });
 
 Deno.test("a session is unread when its turn ended with words not yet seen", () => {
@@ -98,6 +147,7 @@ Deno.test("a question waits until something is said to the session, or it is don
   assertEquals(attentionOf(idle, store.attention("s")), {
     unread: false,
     asks: true,
+    question: "Want me to push?",
   });
   // Another session's child asks that one, not the human.
   assertEquals(
@@ -109,6 +159,33 @@ Deno.test("a question waits until something is said to the session, or it is don
   store.appendEvent("s", words("Or shall I wait?"));
   assertEquals(attentionOf(idle, store.attention("s")).asks, true);
   store.appendEvent("s", prompt);
+  assertEquals(attentionOf(idle, store.attention("s")).asks, false);
+});
+
+Deno.test("a long report's closing question is read from the whole message", () => {
+  // The stored text is a 400-character preview; the question is past it.
+  const whole = `${"Landed and checked. ".repeat(40)}\n\n` +
+    "Want me to squash-merge pull request 36?";
+  const store = storeWith();
+  store.appendEvent("s", {
+    ...words(`${whole.slice(0, 400)}…`),
+    native: {
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "text", text: whole }] },
+    },
+  });
+  assertEquals(attentionOf(idle, store.attention("s")).asks, true);
+  // A report past the preview that asks nothing does not.
+  store.appendEvent("s", {
+    ...words("Done."),
+    native: {
+      type: "assistant",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Is it right? Yes.\n\nAll landed." }],
+      },
+    },
+  });
   assertEquals(attentionOf(idle, store.attention("s")).asks, false);
 });
 

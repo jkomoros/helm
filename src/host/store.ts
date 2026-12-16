@@ -19,6 +19,7 @@ import {
   CODEX_USAGE_KIND,
 } from "./context.ts";
 import { DELTA_KIND, DELTA_SUPERSEDING_KINDS } from "./normalize.ts";
+import { spokenText } from "./dialect.ts";
 import {
   type ArchiveRequest,
   type Command,
@@ -808,7 +809,7 @@ export class Store {
     );
     if (!row) return undefined;
     const words = this.#get(
-      `SELECT seq, text FROM events
+      `SELECT seq, text, native FROM events
        WHERE session_id = ? AND kind = 'assistant' AND source = 'provider'
          AND parent_tool_use_id IS NULL AND text IS NOT NULL AND text <> ''
        ORDER BY seq DESC LIMIT 1`,
@@ -854,8 +855,10 @@ export class Store {
     return {
       seenSeq: row.seen_seq as number,
       doneSeq: row.done_seq as number,
+      // The whole message, not the column's 400-character preview: a long
+      // report's question is in its last lines.
       lastWords: words
-        ? { seq: words.seq as number, text: words.text as string }
+        ? { seq: words.seq as number, text: wholeText(words) }
         : null,
       lastPromptSeq: (prompt?.seq as number | undefined) ?? 0,
       waiting: waiting
@@ -1909,4 +1912,15 @@ export class Store {
       ).map((row) => row.subagent_id as string),
     );
   }
+}
+
+/** An event's whole spoken text from its native, else its stored preview. */
+function wholeText(row: Record<string, unknown>): string {
+  try {
+    const whole = spokenText(JSON.parse(String(row.native)));
+    if (whole) return whole;
+  } catch {
+    // A native that is not JSON keeps its preview.
+  }
+  return row.text as string;
 }

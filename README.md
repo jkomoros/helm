@@ -448,43 +448,47 @@ out, the rail says so. Nothing polls: a page asks when it shows the rail, when
 the session's turn ends, and on Refresh, and an answer is reused for 30 seconds
 otherwise.
 
-**The overview.** A session opens on its overview, not its chat: a status line
-(what it is doing now, from its newest open tool call, and which session below
-it is working), then what the agent marked for the user (the pitch, the plan,
-the report), then its assumptions, the work below it with each sub-agent's
-state, report and landing in git, and what needs the user anywhere in the family
-(held acts answered in place); at the bottom, above the composer, the user's
-newest message until it is answered and the latest reply, clamped to a few
-lines, when no mark already shows it. A plan's list items are ticked off as the
-agent says with the bus tool `mark_progress` (`helm.mark.progress`). The user
-can select any words of a mark, the latest reply or any message in the chat and
-comment on them, sent at once, or add them to the message as a chip above the
-composer, kept with its draft, to go with more. helm frames each quote with who
-said it and when, and counts only what the user typed as theirs.
-`Overview | Chat` in the header opens the transcript: a drawer on a wide window,
-the whole pane on a phone, kept per session in the tab. The agent marks its own
-pitch, plan or report with the bus tool `mark_message`, which marks its turn's
-final message when the turn ends; the user can override from a message's quiet
-"⋯" menu in the transcript, and alone marks what done means. A mark is a
-`helm.mark` event holding helm's copy of the message and who marked it, and
-Approve and Push back record a `helm.decided`, the user's alone. Approve also
-tells the agent, once per mark, in a note drawn as helm's words; Push back sends
-the user's own message. A mark the user decided on folds to one quiet line below
-the open ones ("pitch v1 · you pushed back · 2 turns ago ▸"), and ✕ on any mark
-dismisses it from the overview, with Undo for a few seconds: a
-`helm.mark.dismissed` record of the user's view, of which the agent is told
-nothing. Codex and Antigravity sessions have no bus tools, so make no marks:
-their overview shows the latest reply. A child the agent starts with
-`spawn_session`'s `reviews: "pitch"` reviews the draft that becomes the next
-pitch, or the current one; the card says who reviewed this version before and
-since it was marked, how each stands and what each reported, or that it is not
-reviewed since an earlier version. Under the pitch, **Assumptions** lists the
-judgement calls the agent noted with the bus tool `note_assumption`, one
-sentence each: the user locks one (✓, a record, and a note to the agent on
-helm's channel) or rejects one (✗, with a message of their own saying why), and
-an agent can neither settle one nor replace one the user locked
-(`src/host/assumptions.ts`). The host folds each session's share from its log
-(`src/host/overview.ts`) and looks landing up in git on demand
+**The overview.** A session opens on its overview, not its chat: at the very
+top, its **goal**, a short paragraph of what must be true before the session is
+done, which the agent sets with the bus tool `set_goal` and the user can rewrite
+in place (the agent is told on helm's channel, and the user's words stay theirs
+to relay); helm reminds the agent of it when it resumes or wakes it, never on an
+ordinary turn (`src/host/goal.ts`). Then a status line (what it is doing now,
+from its newest open tool call, and which session below it is working), then
+what the agent marked for the user (the pitch, the plan, the report), then its
+assumptions, the work below it with each sub-agent's state, report and landing
+in git, and what needs the user anywhere in the family (held acts answered in
+place); at the bottom, above the composer, the user's newest message until it is
+answered and the latest reply, clamped to a few lines, when no mark already
+shows it. A plan's list items are ticked off as the agent says with the bus tool
+`mark_progress` (`helm.mark.progress`). The user can select any words of a mark,
+the latest reply or any message in the chat and comment on them, sent at once,
+or add them to the message as a chip above the composer, kept with its draft, to
+go with more. helm frames each quote with who said it and when, and counts only
+what the user typed as theirs. `Overview | Chat` in the header opens the
+transcript: a drawer on a wide window, the whole pane on a phone, kept per
+session in the tab. The agent marks its own pitch, plan or report with the bus
+tool `mark_message`, which marks its turn's final message when the turn ends;
+the user can override from a message's quiet "⋯" menu in the transcript, and
+alone marks what done means. A mark is a `helm.mark` event holding helm's copy
+of the message and who marked it, and Approve and Push back record a
+`helm.decided`, the user's alone. Approve also tells the agent, once per mark,
+in a note drawn as helm's words; Push back sends the user's own message. A mark
+the user decided on folds to one quiet line below the open ones ("pitch v1 · you
+pushed back · 2 turns ago ▸"), and ✕ on any mark dismisses it from the overview,
+with Undo for a few seconds: a `helm.mark.dismissed` record of the user's view,
+of which the agent is told nothing. Codex and Antigravity sessions have no bus
+tools, so make no marks: their overview shows the latest reply. A child the
+agent starts with `spawn_session`'s `reviews: "pitch"` reviews the draft that
+becomes the next pitch, or the current one; the card says who reviewed this
+version before and since it was marked, how each stands and what each reported,
+or that it is not reviewed since an earlier version. Under the pitch,
+**Assumptions** lists the judgement calls the agent noted with the bus tool
+`note_assumption`, one sentence each: the user locks one (✓, a record, and a
+note to the agent on helm's channel) or rejects one (✗, with a message of their
+own saying why), and an agent can neither settle one nor replace one the user
+locked (`src/host/assumptions.ts`). The host folds each session's share from its
+log (`src/host/overview.ts`) and looks landing up in git on demand
 (`src/host/landing.ts`). `docs/overview.md` has the design and what is not
 built.
 

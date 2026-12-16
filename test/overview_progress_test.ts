@@ -326,6 +326,7 @@ const overview = (marks: number[], latest: number | null): SessionOverview =>
     members: [],
     needs: [],
     assumptions: [],
+    goal: null,
   }) as SessionOverview;
 
 Deno.test("marks go at the top, the latest reply and what the user said at the bottom", () => {

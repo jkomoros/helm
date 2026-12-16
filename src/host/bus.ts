@@ -30,6 +30,13 @@ import {
   MAX_ASSUMPTION,
 } from "./assumptions.ts";
 import {
+  GOAL_KIND,
+  GoalError,
+  goalEvent,
+  humanGoal,
+  MAX_GOAL,
+} from "./goal.ts";
+import {
   agentLabel,
   agentMarkOf,
   isApprovalNote,
@@ -537,6 +544,11 @@ its questions. If you need it back, ask the user in your own session.
 Never re-ask a question a child asked the user. A child's AskUserQuestion
 and its panels are held in its own session, and the Overview's Needs you
 lists them for the user.
+Set your session's goal with set_goal early on: one to three sentences of
+what must be true before this session is done. Re-read it before ending a
+turn, and keep your work within it, or update it if the user widened the
+scope. It is not for progress: marks and plan progress are for that.
+
 When you make a judgement call the user has not decided and a wrong guess
 would be costly to undo, record it with note_assumption: one decision per
 call, in a sentence they can lock or reject. They see it on your overview.
@@ -1487,6 +1499,25 @@ export class Bus {
         (args) => this.#noteAssumption(sessionId, args),
       ),
       tool(
+        "set_goal",
+        "Sets this session's goal: what must be true before this session " +
+          "is done, in one to three sentences. It heads your overview, so " +
+          "the user can reorient at a glance, and helm reminds you of it " +
+          "when it resumes or wakes you. Set it early in the session. " +
+          "Update it when the scope changes, not for progress (marks and " +
+          "plan progress are for that). Keep it about the outcome, not the " +
+          "steps. If the user set it, refine it only when they widened or " +
+          "changed the scope.",
+        {
+          text: {
+            type: "string",
+            description: `The goal, one to three sentences, at most ` +
+              `${MAX_GOAL} characters.`,
+          },
+        },
+        (args) => this.#setGoal(sessionId, args),
+      ),
+      tool(
         "rename_session",
         "Renames this session, the one you are in, in the user's sidebar. " +
           "Use it only when its title is wrong or too ambiguous for what " +
@@ -1973,8 +2004,8 @@ export class Bus {
     if (of.sessionId === caller.id) {
       const event = store.event(caller.id, of.seq);
       if (
-        !event || !humanTyped(event) || !isRecord(event.native) ||
-        !typedWords(event.native).trim()
+        !event || !(humanTyped(event) || humanGoal(event)) ||
+        !isRecord(event.native) || !typedWords(event.native).trim()
       ) {
         throw refuse();
       }
@@ -2055,7 +2086,7 @@ export class Bus {
     const lines: string[] = [];
     const events = this.#port.store.newestOfKinds(
       caller.id,
-      ["helm.prompt", BUS_RECEIVED],
+      ["helm.prompt", BUS_RECEIVED, GOAL_KIND],
       Number.MAX_SAFE_INTEGER,
       400,
     );
@@ -2067,6 +2098,10 @@ export class Bus {
       if (humanTyped(event) && isRecord(event.native)) {
         ref = `${caller.id}#${event.seq}`;
         how = `typed to you at ${event.ts}`;
+        text = typedWords(event.native);
+      } else if (humanGoal(event) && isRecord(event.native)) {
+        ref = `${caller.id}#${event.seq}`;
+        how = `written as this session's goal at ${event.ts}`;
         text = typedWords(event.native);
       } else {
         const relay = event.kind === BUS_RECEIVED
@@ -2772,6 +2807,29 @@ export class Bus {
       (native.replaces ? `, replacing ${native.replaces}` : "") +
       ". The user sees it on your overview and may lock or reject it; " +
       "go on with it as assumed until they do.";
+  }
+
+  /**
+   * An agent sets its own session's goal. helm writes the origin: nothing
+   * the agent passes makes it the user's.
+   */
+  #setGoal(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    const fold = this.#port.overview(caller.id).goal;
+    const before = fold.view();
+    let native;
+    try {
+      native = fold.agentSet(args.text);
+    } catch (error) {
+      if (error instanceof GoalError) throw new BusError(error.message);
+      throw error;
+    }
+    if (before && before.text === native.text) {
+      return "That is the goal already; nothing changed.";
+    }
+    this.#port.append([[caller.id, goalEvent(native)]]);
+    return (before ? "Goal updated" : "Goal set") +
+      ". The user sees it at the top of your overview.";
   }
 
   /**

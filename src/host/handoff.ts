@@ -261,6 +261,8 @@ export interface Handoff {
   text: string;
   /** What is marked in the session (the pitch, the plan), current only. */
   marks?: CarriedMark[];
+  /** The session's goal as it stands, and who wrote it. */
+  goal?: { text: string; origin: "agent" | "human" } | null;
 }
 
 /** A mark as a moved session's agent is told of it. */
@@ -302,6 +304,19 @@ export function marksText(marks: CarriedMark[]): string {
     each.join("\n\n");
 }
 
+/** The goal, for the top of the record: what the session is for. */
+export function goalText(
+  goal: { text: string; origin: "agent" | "human" },
+): string {
+  return `This session's goal (${
+    goal.origin === "human" ? "set by the user" : "set by the agent"
+  }), what must be true before it is done:\n<goal>\n` +
+    // The text cannot close the block and open one of its own.
+    `${goal.text.replace(/<(\/?)goal/gi, "<$1not-goal")}\n</goal>\n` +
+    "Keep your work within it, or update it with set_goal, where you have " +
+    "it, if the user widens the scope.";
+}
+
 /** The first prompt of a session's agent in the place it was moved to. */
 export function handoffPrompt(handoff: Handoff): string {
   const { from, to, record, recordPath, interrupted } = handoff;
@@ -338,6 +353,7 @@ export function handoffPrompt(handoff: Handoff): string {
         "when you need what is missing here."
       : shortened,
   );
+  if (handoff.goal) parts.push(goalText(handoff.goal));
   const marked = marksText(handoff.marks ?? []);
   if (marked) parts.push(marked);
   parts.push(

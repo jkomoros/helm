@@ -591,6 +591,13 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         note: optionalText(raw.note, "note", 20_000),
       };
     }
+    case "set-goal":
+      return {
+        ...base,
+        kind: "set-goal",
+        sessionId: sessionId(),
+        text: text(raw.text, "text", 2000),
+      };
     case "answer-burn":
       if (typeof raw.throttle !== "boolean") {
         throw new Error("throttle must be true or false");

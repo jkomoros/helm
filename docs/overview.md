@@ -40,6 +40,15 @@ newest last, just above the composer, where a chat has it (`overviewLayout` in
 
 From the top:
 
+0. **Goal.** Above everything, always shown and never folded: a short quiet
+   paragraph of what must be true before this session is done, so the user can
+   reorient at a glance. Its label says who wrote the version shown: "goal · set
+   by you", "goal · set by the agent" or "goal · updated by the agent", and
+   "Previous" shows the version before it. Clicking it, or Edit, opens it for
+   the user to rewrite in place (⌘↵ saves, Esc cancels). With none, a muted "No
+   goal yet" opens the same box. A child's goal is on its Work row: on hover of
+   its name, and at the top of its report when opened. The sidebar row's tooltip
+   has it too.
 1. **Status line.** The session's state and what it is doing now, from its
    newest open tool call ("Working · running deno task test", "editing bus.ts");
    while it rests and a session below works, which one and on what; then how the
@@ -302,6 +311,18 @@ Nine event kinds, in the session's own log, append-only like every other:
   already sent its message.
 - `helm.assumption.told {settled}`: the seqs of the locks helm told the agent
   of, on its own channel.
+- `helm.goal {text, origin, supersedes, typed?, issuedBy?}`: the session's goal,
+  one to three sentences, at most 500 characters, collapsed to one line.
+  `supersedes` is the seq of the version it replaces (null for the first), so
+  every version stays in the log and the newest stands. From an agent's
+  `set_goal(text)`, `origin {kind: "agent"}`, whatever else it passes. From the
+  user's `set-goal {sessionId, text}` command,
+  `origin {kind: "human",
+  issuedBy}` and `typed`, their words, which
+  `owner_messages` lists and `relay` passes on as the user's ("written as this
+  session's goal"); helm refuses the command from a session or from helm
+  (`fromHuman`). An agent's goal is never relayable.
+- `helm.goal.told {goal}`: the seq of the user's edit helm told the agent of.
 - `helm.mark.progress {mark, version, done, doing, note?}`: an agent's
   `mark_progress(label, done?, doing?, note?)`, against its current mark of the
   label (`mark` its seq). The items are the list items of the mark's text, at
@@ -334,6 +355,23 @@ session without a speaker. The `helm.prompt` keeps that text for the agent;
 `said`, the message alone; and `comments`, the quotes with `by` and `at`, kept
 apart from the user's words. The transcript draws the quotes in italics above
 the user's words, with who said each on hover.
+
+**Goal.** The agent is told to set it early with `set_goal`, to update it when
+the scope changes and not for progress, and to re-read it before ending a turn.
+The user's edit is told to the agent once, as a lock is: a quiet note on helm's
+channel (`origin {kind: "system", reason: "goal-changed"}`) into a running
+process, "The user changed this session's goal to: “…”", or, for one not
+running, in helm's framing ahead of the input that next starts it; the log
+records it (`helm.goal.told`). A provider that takes no quiet input (Codex,
+Antigravity) is told in helm's framing ahead of its next input, live or not, so
+a restart tells it once. An agent's later `set_goal` may refine it, and the card
+then says the agent updated it. helm puts the goal before an agent's input again
+only where it may have lost the thread: when the input resumes a process that
+was not running (after a restart or an idle release), when it is a `park_until`
+wake, and at the top of the record a moved session's agent starts from
+(`handoffPrompt`). Never on an ordinary turn. Inside helm's framing the goal's
+brackets and curly quotes are made plain, so it cannot close the frame or open
+one of its own.
 
 **Assumptions.** Each is open, locked, rejected or superseded (replaced by a
 later one; a rejected one the agent replaced reads as superseded, with its
@@ -399,6 +437,10 @@ end.
   marks by seq; each reviewer's state from its record and its report from its
   own fold, as a Work row has them. `sessionOverview` looks each reviewer up by
   id, wherever it is now.
+- **Goal**: the two `helm.goal` kinds, in a `GoalFold` inside the session's fold
+  (`src/host/goal.ts`): the newest version, the one before it, and which of the
+  user's edits the agent was told. The row's tooltip reads it from the session's
+  `phase.goal`; a Work row from its member's `goal`.
 - **Assumptions**: the three `helm.assumption` kinds, in an `AssumptionFold`
   inside the session's fold (`src/host/assumptions.ts`). Only the session's own:
   a descendant's are on its own overview, and an archived one's nowhere but its
@@ -657,6 +699,9 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 - **Reviews.** A slot for adversarial reviews of the pitch, and `reviews:` on
   `spawn_session` to say a child is one, so its report lands there.
 - **Assumptions for Codex and Antigravity**, which have no bus tools.
+- **`set_goal` for Codex and Antigravity**, which have no bus tools: the user's
+  edit is how they get a goal, and they are reminded of it on a resume or wake
+  as Claude is.
 - **Agent marks for Codex and Antigravity**, which have no bus tools.
 - **Done-when progress**: reading the work against what done was said to be.
 - **Progress for Codex and Antigravity**, which have no bus tools.

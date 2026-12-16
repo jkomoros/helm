@@ -71,6 +71,8 @@ export interface OverviewContext {
   reject: (assumption: OverviewAssumption) => void;
   /** Opens claims' add box beside a locked assumption's words. */
   claim: (assumption: OverviewAssumption) => void;
+  /** The user writes the session's goal; resolves true once it is kept. */
+  setGoal: (text: string) => Promise<boolean>;
   refreshLanding: () => void;
   refill: (sessionId: string) => void;
   /** The user is done with a session's change notice, without opening it. */
@@ -692,7 +694,9 @@ function memberRow(
       style="--depth: ${member.depth - 1}">
       <div class="member-line">
         <span class="dot ${member.status}"></span>
-        <a href="${placeHash(member.sessionId)}">${member.title}</a>
+        <a href="${placeHash(member.sessionId)}" title="${member.goal
+          ? `Goal: ${member.goal}`
+          : nothing}">${member.title}</a>
         ${activityView(
           member.sessionId,
           member.activity,
@@ -735,6 +739,9 @@ function memberRow(
         ? open
           ? html`
             <div class="member-report">
+              ${member.goal
+                ? html`<p class="member-goal muted">Goal: ${member.goal}</p>`
+                : nothing}
               ${markdown(member.report.text)}
               ${failed ? nothing : html`
                 <button class="plain" @click="${() => context.toggle(key)}">
@@ -971,6 +978,111 @@ function needsSection(
   `;
 }
 
+/** Who wrote a version of the goal, as its card says it. */
+function goalBy(origin: "agent" | "human", updated: boolean): string {
+  return origin === "human"
+    ? "set by you"
+    : updated
+    ? "updated by the agent"
+    : "set by the agent";
+}
+
+/**
+ * The goal, at the very top: a short quiet paragraph, always shown, which
+ * the user can edit in place. With none, a muted line to write one.
+ */
+function goalSection(
+  overview: SessionOverview,
+  context: OverviewContext,
+): TemplateResult {
+  const goal = overview.goal;
+  const editKey = `goal:edit:${overview.sessionId}`;
+  const previousKey = `goal:previous:${overview.sessionId}`;
+  const busy = context.busy(`goal:${overview.sessionId}`);
+  if (context.open.has(editKey)) {
+    const save = async (event: Event) => {
+      event.preventDefault();
+      const form = event.currentTarget as HTMLFormElement;
+      const text = String(new FormData(form).get("goal") ?? "").trim();
+      if (!text || text === goal?.text) {
+        context.toggle(editKey);
+        return;
+      }
+      if (await context.setGoal(text)) {
+        if (context.open.has(editKey)) context.toggle(editKey);
+      }
+    };
+    return html`
+      <form class="ov-goal editing" @submit="${save}">
+        <span class="mark-label">goal</span>
+        <textarea
+          name="goal"
+          rows="3"
+          maxlength="500"
+          aria-label="This session's goal"
+          placeholder="What must be true before this session is done, in a sentence or three."
+          .value="${goal?.text ?? ""}"
+          @keydown="${(event: KeyboardEvent) => {
+            if (event.key === "Escape") {
+              event.stopPropagation();
+              context.toggle(editKey);
+            } else if (
+              event.key === "Enter" && (event.metaKey || event.ctrlKey)
+            ) {
+              event.preventDefault();
+              (event.currentTarget as HTMLTextAreaElement).form
+                ?.requestSubmit();
+            }
+          }}"
+        ></textarea>
+        <span class="goal-actions">
+          <button type="submit" ?disabled="${busy}">Save</button>
+          <button type="button" class="plain" @click="${() =>
+            context.toggle(editKey)}">Cancel</button>
+          <span class="muted">The agent is told.</span>
+        </span>
+      </form>
+    `;
+  }
+  if (!goal) {
+    return html`
+      <div class="ov-goal empty">
+        <button class="plain goal-empty" title="Write this session's goal"
+          @click="${() => context.toggle(editKey)}">No goal yet</button>
+      </div>
+    `;
+  }
+  const showPrevious = context.open.has(previousKey);
+  return html`
+    <div class="ov-goal ${goal.origin === "human" ? "by-user" : ""}">
+      <span class="mark-label">goal · ${goalBy(
+        goal.origin,
+        goal.previous !== null,
+      )}</span>
+      <p class="goal-text" title="Edit the goal"
+        @click="${() => context.toggle(editKey)}">${goal.text}</p>
+      <span class="goal-actions">
+        <button class="plain" @click="${() =>
+          context.toggle(editKey)}">Edit</button>
+        ${goal.previous
+          ? html`
+            <button class="plain" aria-expanded="${showPrevious}"
+              @click="${() => context.toggle(previousKey)}">${showPrevious
+                ? "Hide previous"
+                : "Previous"}</button>
+          `
+          : nothing}
+      </span>
+      ${showPrevious && goal.previous
+        ? html`<p class="goal-previous muted">
+          <span>Before (${goalBy(goal.previous.origin, false)}):</span>
+          ${goal.previous.text}
+        </p>`
+        : nothing}
+    </div>
+  `;
+}
+
 /** The user's own newest message, drawn as theirs, clamped until opened. */
 function saidBlock(
   said: NonNullable<OverviewContext["said"]>,
@@ -1027,6 +1139,7 @@ export function overviewView(context: OverviewContext): TemplateResult {
   const bottom = new Set(["said", "reply"]);
   return html`
     <section class="overview">
+      ${goalSection(overview, context)}
       <div class="ov-status" role="status">
         <span class="dot ${overview.status.status}"></span>
         ${line.map((part, index) =>

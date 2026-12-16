@@ -753,6 +753,8 @@ export interface SessionPhase {
   pitch?: { version: number; decided: boolean };
   /** Assumptions the user has not locked or rejected. */
   assumptions?: number;
+  /** Its goal, for the row's tooltip; no chip shows it. */
+  goal?: string;
   /** Its current plan's progress, while items are left to do. */
   plan?: { version: number; done: number; total: number };
   /**
@@ -916,6 +918,22 @@ export interface SessionOverview {
   needs: OverviewNeed[];
   /** The session's own assumptions, in the order they were noted. */
   assumptions: OverviewAssumption[];
+  /** The session's goal as it stands; null until one is set. */
+  goal: OverviewGoal | null;
+}
+
+/**
+ * What must be true before a session is done, in one to three sentences:
+ * set by the agent (`set_goal`) or the user (`set-goal`). See `goal.ts`.
+ */
+export interface OverviewGoal {
+  seq: number;
+  text: string;
+  /** Who wrote this version. */
+  origin: "agent" | "human";
+  at: string;
+  /** The version it replaced, one tap away on the card. */
+  previous: { text: string; origin: "agent" | "human"; at: string } | null;
 }
 
 /** A judgement call the agent noted, and where it stands with the user. */
@@ -1035,6 +1053,8 @@ export interface OverviewMember {
   activity: string | null;
   /** Its newest report to its parent, as the bus recorded it. */
   report: { text: string; at: string; outcome?: "completed" | "failed" } | null;
+  /** Its goal's text, if it has one. */
+  goal?: string;
 }
 
 export type OverviewNeed =
@@ -1615,6 +1635,16 @@ export interface SettleAssumptionCommand extends CommandBase {
   note?: string;
 }
 
+/**
+ * The user writes a session's goal on its overview. The agent is told on
+ * helm's channel; an agent's later `set_goal` may refine it.
+ */
+export interface SetGoalCommand extends CommandBase {
+  kind: "set-goal";
+  sessionId: string;
+  text: string;
+}
+
 export interface DismissArchiveRequestCommand extends CommandBase {
   kind: "dismiss-archive-request";
   sessionId: string;
@@ -1981,6 +2011,7 @@ export type Command =
   | DecideCommand
   | DismissMarkCommand
   | SettleAssumptionCommand
+  | SetGoalCommand
   | RedCiCommand
   | ClaimsCommand;
 

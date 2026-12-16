@@ -14,6 +14,7 @@
 import { basename } from "node:path";
 import { ASSUMPTION_KINDS, AssumptionFold } from "./assumptions.ts";
 import { checksProgress } from "./checks.ts";
+import { GOAL_KINDS, GoalFold } from "./goal.ts";
 import {
   DECIDED_KIND,
   type DecidedEvent,
@@ -60,6 +61,7 @@ export const OVERVIEW_KINDS = [
   BUS_PARKED,
   BUS_REFILLED,
   ...ASSUMPTION_KINDS,
+  ...GOAL_KINDS,
 ];
 /** The kinds it reads only since the newest turn end: open tool calls. */
 export const TOOL_KINDS = ["assistant", "tool_use", "tool_result", "user"];
@@ -232,11 +234,14 @@ export class OverviewFold {
   refilled = 0;
   /** The judgement calls it noted, and how the user settled them. */
   assumptions = new AssumptionFold();
+  /** What must be true before it is done, and who last said so. */
+  goal = new GoalFold();
   #open = new Map<string, OpenTool>();
 
   /** Takes one event in; true if anything an overview shows changed. */
   apply(event: EventRecord): boolean {
     if (this.assumptions.apply(event)) return true;
+    if (this.goal.apply(event)) return true;
     switch (event.kind) {
       case MARK_KIND:
         this.marks.push(logged(event as EventRecord & { native: MarkEvent }));
@@ -592,6 +597,7 @@ export function composeOverview(
               : {}),
           }
           : null,
+        ...(fold.goal.text() ? { goal: fold.goal.text()! } : {}),
       });
       walk(session.id, depth + 1);
     }
@@ -656,6 +662,7 @@ export function composeOverview(
     members,
     needs,
     assumptions: root.fold.assumptions.view(),
+    goal: root.fold.goal.view(),
   };
 }
 
@@ -689,6 +696,8 @@ export function phaseFacts(
   const open = fold.assumptions.view()
     .filter((each) => each.state === "open").length;
   if (open > 0) phase.assumptions = open;
+  const goal = fold.goal.text();
+  if (goal) phase.goal = goal;
   const plan = marks.find((mark) => mark.label === "plan");
   const items = plan?.progress?.items.length ?? 0;
   if (plan?.progress && plan.progress.done < items) {

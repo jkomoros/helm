@@ -204,6 +204,13 @@ import {
   settledEvent,
   toldEvent,
 } from "./assumptions.ts";
+import {
+  changedGoalNote,
+  GoalError,
+  goalEvent,
+  goalReminder,
+  goalToldEvent,
+} from "./goal.ts";
 import { type Quoted, quotesFrame, speakerOf } from "./quotes.ts";
 import {
   aboutOverview,
@@ -894,6 +901,7 @@ export class AgentHost implements HostApi {
   #reviewsFor = new Map<string, Set<string>>();
   /** Sessions whose agent is being told of locks now. */
   #tellingLocks = new Set<string>();
+  #tellingGoal = new Set<string>();
   /** Sessions whose overviews changed since the last notification. */
   #overviewDirty = new Set<string>();
   /** Each session's phase as last pushed with its record, as JSON. */
@@ -2766,6 +2774,7 @@ export class AgentHost implements HostApi {
         // A record of the user's about the log, which no turn need finish.
         command.kind === "mark-message" || command.kind === "decide" ||
         command.kind === "settle-assumption" ||
+        command.kind === "set-goal" ||
         command.kind === "dismiss-mark";
       // The feedback that starts the orchestrator creates its session before
       // anything else can run, so a second one finds it; and it heads the
@@ -3155,6 +3164,8 @@ export class AgentHost implements HostApi {
         return Promise.resolve(this.#decide(command, sessionId));
       case "settle-assumption":
         return Promise.resolve(this.#settleAssumption(command, sessionId));
+      case "set-goal":
+        return Promise.resolve(this.#setGoal(command, sessionId));
       case "dismiss-mark":
         return Promise.resolve(this.#dismissMark(command, sessionId));
       case "dismiss-archive-request": {
@@ -4967,12 +4978,44 @@ export class AgentHost implements HostApi {
       ? []
       : this.#overviewOf(session.id).assumptions.untold();
     if (locks.length > 0) text = `[helm: ${lockedNote(locks)}]\n\n${text}`;
+    // The goal, only where the agent may have lost the thread: a process
+    // started again (a restart, an idle release) or a wake. Never on an
+    // ordinary turn. The user's edit it was not told of goes as that.
+    // A running process is told on helm's quiet channel first; a provider
+    // that takes no quiet input (Codex, ACP) is told in front of this input.
+    if (live) await this.#tellGoal(session);
+    const goals = this.#overviewOf(session.id).goal;
+    // One being told on the quiet channel now is not told twice.
+    const goalUntold = text.trim() && !this.#tellingGoal.has(session.id)
+      ? goals.untold()
+      : null;
+    const goalNow = goals.view();
+    const woken = origin?.kind === "system" && origin.reason === WAKE_REASON;
+    // A moved session's first start carries the goal in its record or with
+    // its transcript: not again here.
+    const carried = !known &&
+      this.#store.lastEventOfKind(session.id, MOVED_KIND) !== undefined;
+    if (carried) {
+      // Nothing to add.
+    } else if (goalUntold) {
+      text = `[helm: ${
+        changedGoalNote(goalUntold.text, this.#canSetGoal(session))
+      }]\n\n${text}`;
+    } else if (
+      goalNow && text.trim() && ((!live && known) || woken)
+    ) {
+      text = `[helm: ${goalReminder(goalNow, this.#canSetGoal(session))}]` +
+        `\n\n${text}`;
+    }
     const ciNote = text.trim() ? this.#ciNotes.get(session.id) : undefined;
     if (ciNote) {
       this.#ciNotes.delete(session.id);
       text = `${ciNote}\n\n${text}`;
     }
     const told = (result: CommandExecutionResult) => {
+      if (goalUntold && result.status === "succeeded") {
+        this.#append(session.id, goalToldEvent({ goal: goalUntold.seq }));
+      }
       if (locks.length === 0 || result.status !== "succeeded") return;
       this.#append(
         session.id,
@@ -5043,7 +5086,16 @@ export class AgentHost implements HostApi {
     if (
       carry === "transcript" && continues && !(failed && failed.seq > moved.seq)
     ) {
-      return { text: movedText(native, text), continues };
+      const goal = this.#overviewOf(session.id).goal.view();
+      const moved = movedText(native, text);
+      return {
+        text: goal
+          ? `[helm: ${
+            goalReminder(goal, this.#canSetGoal(session))
+          }]\n\n${moved}`
+          : moved,
+        continues,
+      };
     }
     return { text: this.#withHandoff(session, moved, text) };
   }
@@ -5108,6 +5160,7 @@ export class AgentHost implements HostApi {
         text: mark.text,
         decision: mark.decision?.verdict ?? null,
       })),
+      goal: this.#overviewOf(session.id).goal.view(),
     });
   }
 
@@ -5733,6 +5786,76 @@ export class AgentHost implements HostApi {
       }
     } finally {
       this.#tellingLocks.delete(session.id);
+    }
+  }
+
+  /**
+   * The user writes a session's goal. The agent is told on helm's channel,
+   * now if its process runs, else before the input that next starts it.
+   */
+  #setGoal(
+    command: Extract<Command, { kind: "set-goal" }>,
+    sessionId: string,
+  ): Record<string, unknown> {
+    const session = this.#requireSession(sessionId);
+    if (session.role === "claims") {
+      throw new CommandError("helm-session", "This session has no goal.");
+    }
+    let record: EventRecord;
+    try {
+      const native = this.#overviewOf(sessionId).goal.userSet(
+        command.text,
+        command.issuedBy,
+      );
+      record = this.#append(sessionId, goalEvent(native));
+    } catch (error) {
+      if (error instanceof GoalError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+    this.#tellGoal(session).catch((error) =>
+      console.error("helm: telling a goal failed", sessionId, error)
+    );
+    return { seq: record.seq };
+  }
+
+  /** Whether a session's agent has helm's tools, `set_goal` among them. */
+  #canSetGoal(session: StoredSession): boolean {
+    return this.#driverFor(session.provider).source.capabilities
+      .sessionTools === true;
+  }
+
+  /**
+   * Tells a running agent, on helm's channel and without starting a turn,
+   * of the user's edit of its goal it has not been told of. As with locks,
+   * a process that is not running is told with its next input.
+   */
+  async #tellGoal(session: StoredSession): Promise<void> {
+    if (this.#tellingGoal.has(session.id)) return;
+    const driver = this.#driverFor(session.provider);
+    if (!driver.isLive(session.id)) return;
+    this.#tellingGoal.add(session.id);
+    try {
+      // An edit made while the last was being told is told after it.
+      for (let told = 0; told < 3; told++) {
+        const untold = this.#overviewOf(session.id).goal.untold();
+        if (!untold || !driver.isLive(session.id)) return;
+        const result = await driver.prompt(
+          session.id,
+          {
+            text: changedGoalNote(untold.text, this.#canSetGoal(session)),
+            quiet: true,
+            // helm's own words, never the user's: no steer is read from it.
+            origin: { kind: "system", reason: "goal-changed" },
+          },
+          { resume: this.#context(session) },
+        ).catch(() => ({ status: "failed" as const }));
+        if (result.status !== "succeeded") return;
+        this.#append(session.id, goalToldEvent({ goal: untold.seq }));
+      }
+    } finally {
+      this.#tellingGoal.delete(session.id);
     }
   }
 

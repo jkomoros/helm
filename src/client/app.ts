@@ -3083,11 +3083,14 @@ export class HelmApp extends LitElement {
                     ? "child"
                     : ""} ${quiet(session) ? "parked" : ""}"
                   aria-current="${mark === "current" ? "page" : "false"}"
-                  title="${mark === "holds-current"
-                    ? "Back to the session from its sub-agent"
-                    : depth > 0
-                    ? "Started by the session above"
-                    : nothing}"
+                  title="${[
+                    mark === "holds-current"
+                      ? "Back to the session from its sub-agent"
+                      : depth > 0
+                      ? "Started by the session above"
+                      : "",
+                    session.phase?.goal ? `Goal: ${session.phase.goal}` : "",
+                  ].filter(Boolean).join("\n\n") || nothing}"
                   href="#/s/${session.id}"
                   @contextmenu="${(event: MouseEvent) =>
                     this.#menuEvent(event, menu)}"
@@ -6668,6 +6671,11 @@ export class HelmApp extends LitElement {
         }, `assume:${assumption.id}`),
       reject: (assumption) => this.#rejectOn(id, assumption),
       claim: (assumption) => this.#claimFrom(assumption),
+      setGoal: async (text) =>
+        (await this.#command(
+          { kind: "set-goal", sessionId: id, text },
+          `goal:${id}`,
+        )).status === "succeeded",
       refreshLanding: () => this.#askLanding(true),
       dismissLifecycle: (sessionId) =>
         this.#command(

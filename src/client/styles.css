@@ -4104,6 +4104,82 @@ helm-info[open] .info-bubble {
   color: var(--muted);
 }
 
+/* The goal: a short quiet paragraph at the very top, always shown. */
+.ov-goal {
+  margin: 0 0 10px;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--line);
+  font-size: 13.5px;
+}
+
+.ov-goal.by-user {
+  border-left-color: var(--accent);
+}
+
+.ov-goal .mark-label {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+
+.ov-goal .goal-text {
+  margin: 2px 0 0;
+  line-height: 1.45;
+  cursor: text;
+  overflow-wrap: anywhere;
+}
+
+.ov-goal .goal-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  font-size: 12px;
+}
+
+.ov-goal .goal-actions .plain {
+  padding: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.ov-goal .goal-previous {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+}
+
+.ov-goal .goal-previous > span {
+  font-weight: 600;
+}
+
+.ov-goal.empty {
+  border-left-style: dashed;
+}
+
+.ov-goal .goal-empty {
+  padding: 0;
+  font-size: 13px;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.ov-goal.editing {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ov-goal.editing textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  resize: vertical;
+}
+
+.member-goal {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+}
+
 .ov-status {
   display: flex;
   flex-wrap: wrap;

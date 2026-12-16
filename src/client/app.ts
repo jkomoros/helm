@@ -108,6 +108,7 @@ import {
   underDots,
   underLine,
 } from "./subagents.ts";
+import { inAppWindow, openInBrowser } from "./app-window.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 
@@ -435,8 +436,8 @@ export class HelmApp extends LitElement {
       <button
         class="icon-button header-more"
         title="${waiting > 0
-          ? `More: Claims (${waiting} waiting), sounds`
-          : "More: Claims, sounds"}"
+          ? `More: Claims (${waiting} waiting), sounds, link`
+          : "More: Claims, sounds, link"}"
         aria-label="More"
         aria-haspopup="menu"
         aria-expanded="${this.#menuFor === key}"
@@ -449,6 +450,10 @@ export class HelmApp extends LitElement {
               sounds: this.#sounds.enabled,
               openClaims: () => location.hash = "#/claims",
               toggleSounds: () => this.#sounds.toggle(),
+              copyLink: () => this.#copy(location.href, "the link"),
+              openInBrowser: inAppWindow()
+                ? () => openInBrowser(location.href)
+                : undefined,
             }),
             button.getBoundingClientRect(),
             key,

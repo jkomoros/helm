@@ -72,6 +72,25 @@ interface Connection {
   openSession: string | null;
 }
 
+/**
+ * Lets a browser install helm as an app of its own: on a phone's home screen,
+ * in a Mac's Dock from Safari, or from Chrome. It then opens in a window with
+ * no browser around it, which the system's window management treats as any
+ * other app's.
+ */
+const MANIFEST = {
+  name: "helm",
+  short_name: "helm",
+  id: "/",
+  start_url: "/",
+  scope: "/",
+  display: "standalone",
+  icons: [
+    { src: "/apple-touch-icon.png", sizes: "180x180", type: "image/png" },
+    { src: "/favicon.svg", sizes: "any", type: "image/svg+xml" },
+  ],
+};
+
 function shell(version: string): string {
   const v = encodeURIComponent(version);
   return `<!doctype html>
@@ -84,6 +103,10 @@ function shell(version: string): string {
 <title>helm</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="helm">
 <link rel="stylesheet" href="/assets/app.css?v=${v}">
 <script type="module" src="/assets/app.js?v=${v}"></script>
 </head>
@@ -314,7 +337,7 @@ export function createHandler(options: WebServerOptions) {
       // a hostile transcript cannot send anything out through an image or a
       // script.
       "content-security-policy": "default-src 'none'; script-src 'self'; " +
-        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; " +
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; " +
         `connect-src 'self'${wsHost}; base-uri 'none'; form-action 'none'; ` +
         "frame-ancestors 'none'",
       [VERSION_HEADER]: assets.version,
@@ -357,6 +380,10 @@ export function createHandler(options: WebServerOptions) {
         if (files.touchIcon === undefined) break;
         return new Response(files.touchIcon, {
           headers: headers("image/png", hostHeader),
+        });
+      case "/manifest.webmanifest":
+        return new Response(JSON.stringify(MANIFEST), {
+          headers: headers("application/manifest+json", hostHeader),
         });
       case "/version":
         return Response.json({ version }, {

@@ -1,0 +1,435 @@
+// helm as a Mac app: the page in windows of their own, so it has a Dock icon,
+// takes part in Cmd-Tab, Mission Control and Stage Manager, and keeps its
+// windows where they were left. It is only a window onto the helm that runs
+// already; it starts nothing, and quitting it stops nothing.
+//
+// It finds helm as `deno task open` does, by asking that script for the
+// address (`--print`): the tailnet one when `tailscale serve` has helm, else
+// loopback with the local key in the fragment. scripts/mac-app.sh builds it.
+
+import AppKit
+import WebKit
+
+let info = Bundle.main.infoDictionary ?? [:]
+/** The helm checkout whose `deno task open` names the address. */
+let projectDir = info["HelmProjectDir"] as? String ?? ""
+let denoPath = info["HelmDeno"] as? String ?? "deno"
+
+struct Failure: Error { let message: String }
+
+/** Asks `deno task open --print` where helm is. */
+func findAddress() -> Result<URL, Failure> {
+  let process = Process()
+  process.executableURL = URL(fileURLWithPath: denoPath)
+  process.arguments = ["task", "-q", "open", "--print"]
+  process.currentDirectoryURL = URL(fileURLWithPath: projectDir)
+  let out = Pipe()
+  let err = Pipe()
+  process.standardOutput = out
+  process.standardError = err
+  do {
+    try process.run()
+  } catch {
+    return .failure(Failure(message: "Could not run \(denoPath): \(error.localizedDescription)"))
+  }
+  let output = out.fileHandleForReading.readDataToEndOfFile()
+  let errors = err.fileHandleForReading.readDataToEndOfFile()
+  process.waitUntilExit()
+  let text = String(decoding: output, as: UTF8.self)
+    .trimmingCharacters(in: .whitespacesAndNewlines)
+  guard process.terminationStatus == 0, let url = URL(string: text),
+    url.scheme != nil
+  else {
+    let why = String(decoding: errors, as: UTF8.self)
+    return .failure(
+      Failure(message: "deno task open --print in \(projectDir) failed. \(why)"))
+  }
+  return .success(url)
+}
+
+/** The address with no fragment: what is safe to show or hand on. */
+func withoutKey(_ url: URL) -> URL {
+  guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+    parts.fragment?.hasPrefix("key=") == true
+  else { return url }
+  parts.fragment = nil
+  return parts.url ?? url
+}
+
+func sameOrigin(_ a: URL, _ b: URL) -> Bool {
+  a.scheme == b.scheme && a.host == b.host && a.port == b.port
+}
+
+func escape(_ text: String) -> String {
+  text.replacingOccurrences(of: "&", with: "&amp;")
+    .replacingOccurrences(of: "<", with: "&lt;")
+}
+
+func notice(_ message: String) -> String {
+  """
+  <!doctype html><meta name="color-scheme" content="light dark">
+  <body style="font: 14px -apple-system; padding: 2em; color: GrayText">
+  \(escape(message))</body>
+  """
+}
+
+/** One window onto helm. */
+final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
+  WKScriptMessageHandler, NSWindowDelegate
+{
+  static let configuration: WKWebViewConfiguration = {
+    let configuration = WKWebViewConfiguration()
+    // One store for every window, kept between launches: the page keeps the
+    // local key and its drafts there.
+    configuration.websiteDataStore = .default()
+    configuration.applicationNameForUserAgent = "helm-mac"
+    return configuration
+  }()
+
+  let window: NSWindow
+  let webView: WKWebView
+  let app: AppDelegate
+  private var titleObservation: NSKeyValueObservation?
+  private var retry: Timer?
+  /** Where this window was sent, to go back to when helm answers again. */
+  private var target: URL?
+
+  init(app: AppDelegate, first: Bool) {
+    self.app = app
+    let configuration = HelmWindow.configuration.copy() as! WKWebViewConfiguration
+    configuration.userContentController = WKUserContentController()
+    webView = WKWebView(frame: .zero, configuration: configuration)
+    webView.allowsBackForwardNavigationGestures = false
+    window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 1200, height: 820),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable],
+      backing: .buffered, defer: false)
+    super.init()
+    // The page's bridge (src/client/app-window.ts). The handler is held
+    // weakly, so the window can go.
+    configuration.userContentController.add(WeakHandler(self), name: "helm")
+    webView.navigationDelegate = self
+    webView.uiDelegate = self
+    window.contentView = webView
+    window.title = "helm"
+    window.tabbingMode = .preferred
+    window.delegate = self
+    window.isReleasedWhenClosed = false
+    if first {
+      window.setFrameAutosaveName("helm")
+      if !window.setFrameUsingName("helm") { window.center() }
+    } else if let key = NSApp.keyWindow {
+      window.setFrame(key.frame.offsetBy(dx: 24, dy: -24), display: false)
+    } else {
+      window.center()
+    }
+    titleObservation = webView.observe(\.title) { [weak self] view, _ in
+      let title = view.title ?? ""
+      self?.window.title = title.isEmpty ? "helm" : title
+    }
+  }
+
+  func load(_ url: URL) {
+    target = url
+    webView.load(URLRequest(url: url))
+  }
+
+  func show(_ message: String) {
+    webView.loadHTMLString(notice(message), baseURL: nil)
+  }
+
+  /** The address of what is open, as the page itself would copy it. */
+  var link: URL? {
+    guard let url = webView.url, url.scheme?.hasPrefix("http") == true
+    else { return app.address.map(withoutKey) }
+    return withoutKey(url)
+  }
+
+  // Navigation: helm's own pages stay here, everything else goes to the
+  // browser.
+
+  func webView(
+    _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+    decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+  ) {
+    guard let url = action.request.url, let home = app.address else {
+      return decisionHandler(.allow)
+    }
+    if url.scheme == "about" || sameOrigin(url, home) {
+      return decisionHandler(.allow)
+    }
+    if action.navigationType == .linkActivated || action.targetFrame == nil {
+      NSWorkspace.shared.open(url)
+      return decisionHandler(.cancel)
+    }
+    decisionHandler(action.targetFrame?.isMainFrame == true ? .cancel : .allow)
+  }
+
+  /** `window.open` and links to a new tab: helm's own get a window here. */
+  func webView(
+    _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
+    for action: WKNavigationAction, windowFeatures: WKWindowFeatures
+  ) -> WKWebView? {
+    guard let url = action.request.url else { return nil }
+    if let home = app.address, sameOrigin(url, home) {
+      app.openWindow(at: url)
+    } else {
+      NSWorkspace.shared.open(url)
+    }
+    return nil
+  }
+
+  func webView(
+    _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
+    withError error: Error
+  ) {
+    waitForHelm(error)
+  }
+
+  func webView(
+    _ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error
+  ) {
+    if (error as NSError).code == NSURLErrorCancelled { return }
+    waitForHelm(error)
+  }
+
+  /** helm is restarting, or not running: try again until it answers. */
+  private func waitForHelm(_ error: Error) {
+    if (error as NSError).code == NSURLErrorCancelled { return }
+    let place = target.map { withoutKey($0).absoluteString } ?? "helm"
+    show("helm is not answering at \(place) (\(error.localizedDescription)). Trying again…")
+    retry?.invalidate()
+    retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) {
+      [weak self] _ in
+      guard let self, let target = self.target else { return }
+      self.load(target)
+    }
+  }
+
+  // What a browser would otherwise do for the page.
+
+  func webView(
+    _ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+    initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void
+  ) {
+    let alert = NSAlert()
+    alert.messageText = message
+    alert.beginSheetModal(for: window) { _ in completionHandler() }
+  }
+
+  func webView(
+    _ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping (Bool) -> Void
+  ) {
+    let alert = NSAlert()
+    alert.messageText = message
+    alert.addButton(withTitle: "OK")
+    alert.addButton(withTitle: "Cancel")
+    alert.beginSheetModal(for: window) { response in
+      completionHandler(response == .alertFirstButtonReturn)
+    }
+  }
+
+  func webView(
+    _ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters,
+    initiatedByFrame frame: WKFrameInfo,
+    completionHandler: @escaping ([URL]?) -> Void
+  ) {
+    let panel = NSOpenPanel()
+    panel.allowsMultipleSelection = parameters.allowsMultipleSelection
+    panel.canChooseDirectories = parameters.allowsDirectories
+    panel.beginSheetModal(for: window) { response in
+      completionHandler(response == .OK ? panel.urls : nil)
+    }
+  }
+
+  func userContentController(
+    _ controller: WKUserContentController, didReceive message: WKScriptMessage
+  ) {
+    guard let body = message.body as? [String: Any],
+      body["type"] as? String == "open-in-browser",
+      let text = body["url"] as? String, let url = URL(string: text),
+      url.scheme?.hasPrefix("http") == true
+    else { return }
+    NSWorkspace.shared.open(withoutKey(url))
+  }
+
+  func windowWillClose(_ notification: Notification) {
+    retry?.invalidate()
+    app.closed(self)
+  }
+}
+
+/** Keeps the content controller from holding its window alive. */
+final class WeakHandler: NSObject, WKScriptMessageHandler {
+  weak var target: WKScriptMessageHandler?
+  init(_ target: WKScriptMessageHandler) { self.target = target }
+  func userContentController(
+    _ controller: WKUserContentController, didReceive message: WKScriptMessage
+  ) {
+    target?.userContentController(controller, didReceive: message)
+  }
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+  var address: URL?
+  var windows: [HelmWindow] = []
+
+  func applicationDidFinishLaunching(_ notification: Notification) {
+    NSApp.mainMenu = mainMenu()
+    let first = openWindow(at: nil)
+    first.show("Finding helm…")
+    DispatchQueue.global().async {
+      let found = findAddress()
+      DispatchQueue.main.async {
+        switch found {
+        case .success(let url):
+          self.address = url
+          for window in self.windows { window.load(url) }
+        case .failure(let why):
+          for window in self.windows { window.show(why.message) }
+        }
+      }
+    }
+  }
+
+  @discardableResult
+  func openWindow(at url: URL?) -> HelmWindow {
+    let window = HelmWindow(app: self, first: windows.isEmpty)
+    windows.append(window)
+    if let url = url ?? address { window.load(url) }
+    window.window.makeKeyAndOrderFront(nil)
+    return window
+  }
+
+  func closed(_ window: HelmWindow) {
+    windows.removeAll { $0 === window }
+  }
+
+  /** The Dock icon clicked with every window closed opens one. */
+  func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool)
+    -> Bool
+  {
+    if !hasVisibleWindows { openWindow(at: nil) }
+    return true
+  }
+
+  var current: HelmWindow? {
+    windows.first { $0.window == NSApp.keyWindow } ?? windows.first
+  }
+
+  @objc func newWindow(_ sender: Any?) { openWindow(at: nil) }
+
+  @objc func copyLink(_ sender: Any?) {
+    guard let link = current?.link else { return }
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(link.absoluteString, forType: .string)
+  }
+
+  @objc func openInBrowser(_ sender: Any?) {
+    guard let link = current?.link else { return }
+    NSWorkspace.shared.open(link)
+  }
+
+  @objc func reload(_ sender: Any?) {
+    guard let window = current else { return }
+    if window.webView.url?.scheme?.hasPrefix("http") == true {
+      window.webView.reload()
+    } else if let address {
+      window.load(address)
+    }
+  }
+
+  @objc func zoomIn(_ sender: Any?) { current?.webView.pageZoom += 0.1 }
+  @objc func zoomOut(_ sender: Any?) {
+    if let view = current?.webView { view.pageZoom = max(0.5, view.pageZoom - 0.1) }
+  }
+  @objc func actualSize(_ sender: Any?) { current?.webView.pageZoom = 1 }
+
+  func mainMenu() -> NSMenu {
+    let main = NSMenu()
+    func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+      let menu = NSMenu(title: title)
+      items.forEach(menu.addItem)
+      let holder = NSMenuItem()
+      holder.submenu = menu
+      main.addItem(holder)
+      return menu
+    }
+    func item(
+      _ title: String, _ action: Selector?, _ key: String,
+      _ modifiers: NSEvent.ModifierFlags = .command
+    ) -> NSMenuItem {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+      item.keyEquivalentModifierMask = modifiers
+      return item
+    }
+    let shift: NSEvent.ModifierFlags = [.command, .shift]
+    _ = submenu(
+      "helm",
+      [
+        item("About helm", #selector(NSApplication.orderFrontStandardAboutPanel(_:)), ""),
+        .separator(),
+        item("Hide helm", #selector(NSApplication.hide(_:)), "h"),
+        item(
+          "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h",
+          [.command, .option]),
+        item("Show All", #selector(NSApplication.unhideAllApplications(_:)), ""),
+        .separator(),
+        item("Quit helm", #selector(NSApplication.terminate(_:)), "q"),
+      ])
+    _ = submenu(
+      "File",
+      [
+        item("New Window", #selector(newWindow(_:)), "n"),
+        .separator(),
+        item("Copy Link", #selector(copyLink(_:)), "c", shift),
+        item("Open in Browser", #selector(openInBrowser(_:)), "o", shift),
+        .separator(),
+        item("Close Window", #selector(NSWindow.performClose(_:)), "w"),
+      ])
+    // Without these the page gets no copy and paste: WebKit answers the
+    // standard actions, but only a menu sends them.
+    _ = submenu(
+      "Edit",
+      [
+        item("Undo", Selector(("undo:")), "z"),
+        item("Redo", Selector(("redo:")), "z", shift),
+        .separator(),
+        item("Cut", #selector(NSText.cut(_:)), "x"),
+        item("Copy", #selector(NSText.copy(_:)), "c"),
+        item("Paste", #selector(NSText.paste(_:)), "v"),
+        item("Select All", #selector(NSText.selectAll(_:)), "a"),
+      ])
+    _ = submenu(
+      "View",
+      [
+        item("Reload", #selector(reload(_:)), "r"),
+        .separator(),
+        item("Actual Size", #selector(actualSize(_:)), "0"),
+        item("Zoom In", #selector(zoomIn(_:)), "+"),
+        item("Zoom Out", #selector(zoomOut(_:)), "-"),
+        .separator(),
+        item(
+          "Enter Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f",
+          [.command, .control]),
+      ])
+    let window = submenu(
+      "Window",
+      [
+        item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+        item("Zoom", #selector(NSWindow.performZoom(_:)), ""),
+        .separator(),
+        item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:)), ""),
+      ])
+    NSApp.windowsMenu = window
+    return main
+  }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.regular)
+app.run()

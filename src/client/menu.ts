@@ -527,6 +527,10 @@ export interface HeaderMenuContext {
   sounds: boolean;
   openClaims(): void;
   toggleSounds(): void;
+  /** Copies the address of what is open, to open it elsewhere. */
+  copyLink(): void;
+  /** Present when the page has a window of its own, without a browser's. */
+  openInBrowser?: () => void;
 }
 
 /**
@@ -552,5 +556,20 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
         : "No chime when a session finishes or needs you",
       run: context.toggleSounds,
     },
+    separator,
+    {
+      kind: "action",
+      label: "Copy link",
+      title: "The address of what is open here, to open it on another device",
+      run: context.copyLink,
+    },
+    ...(context.openInBrowser
+      ? [{
+        kind: "action" as const,
+        label: "Open in browser",
+        title: "Open what is open here in the system's browser",
+        run: context.openInBrowser,
+      }]
+      : []),
   ];
 }

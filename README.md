@@ -85,6 +85,22 @@ without it is accepted only when it is plainly local: no proxy headers and a
 loopback `Host`. WebSocket upgrades get the same check, must come from the
 page's own origin, and from the local user must carry the local key.
 
+### As an app
+
+Optional: helm can have windows of its own, with a Dock or home-screen icon, so
+the system's window management treats it as any other app.
+
+- **Mac:** `scripts/mac-app.sh install` builds `apps/macos` (one Swift file,
+  needs Xcode's command line tools) into `~/Applications/helm.app`. It only
+  shows the helm already running, finding it as `deno task open` does, and waits
+  for helm when helm is restarting. File › Copy Link and Open in Browser give
+  the address of what is open. Safari's File › Add to Dock does nearly as well
+  without building anything.
+- **iPhone and iPad:** open helm's tailnet address in Safari, then Share › Add
+  to Home Screen. It opens full screen, with no browser around it.
+
+In any of these the sidebar's ⋯ menu has **Copy link**, and **Open in browser**.
+
 ### Keep it running
 
 `scripts/launchd.sh install` installs a launchd agent that starts helm at login

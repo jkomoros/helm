@@ -124,6 +124,19 @@ Deno.test("pages are served to this machine and refused to strangers", async () 
     (await get("/", { "tailscale-user-login": "alice@example.com" })).status,
     200,
   );
+  // A browser may install the page as an app, and the policy lets it read
+  // how.
+  assert(
+    page.headers.get("content-security-policy")!.includes(
+      "manifest-src 'self'",
+    ),
+  );
+  const manifest = await fetch(`http://${base}/manifest.webmanifest`);
+  assertEquals(
+    manifest.headers.get("content-type"),
+    "application/manifest+json",
+  );
+  assertEquals((await manifest.json()).display, "standalone");
   const icon = await get("/favicon.svg");
   assertEquals(icon.status, 200);
   assertEquals(icon.headers.get("content-type"), "image/svg+xml");

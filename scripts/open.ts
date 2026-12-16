@@ -23,6 +23,10 @@ if (!url) {
   const key = loadLocalKey(config.dataDir);
   url = `http://127.0.0.1:${config.port}/#key=${key}`;
 }
+if (Deno.args.includes("--print")) {
+  console.log(url);
+  Deno.exit(0);
+}
 const { success } = await new Deno.Command("open", { args: [url] }).output();
 if (!success) {
   console.error("helm: could not open a browser.");

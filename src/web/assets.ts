@@ -128,6 +128,7 @@ export function pageOnly(
       path.startsWith("test/") ||
       path.startsWith("docs/") ||
       path.startsWith("scripts/") ||
+      path.startsWith("apps/") ||
       path.endsWith(".md")
     )
   );

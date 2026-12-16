@@ -596,8 +596,6 @@ export class Bus {
    * been read, which `#unread` sorts out.
    */
   #takenHere = new Set<string>();
-  /** Wait calls this process has tied a take to. */
-  #calls = new Set<string>();
   /**
    * When each session lately sent something, for the rate limit. The one
    * limit kept in memory: a restart forgets at most a minute of it. Every
@@ -1469,9 +1467,9 @@ export class Bus {
 
   /**
    * The tool-use id of the wait call running now, read from the caller's
-   * log: Claude logs the call before the tool runs. The newest call of
-   * wait_for_session on this child that has no result yet and that no
-   * other wait in this process has claimed. Undefined if none is logged.
+   * log: Claude logs the call before the tool runs. The one call of
+   * wait_for_session on this child that has no result yet; undefined if
+   * there is none, or more than one.
    */
   #waitCall(caller: StoredSession, child: StoredSession): string | undefined {
     const { store } = this.#port;
@@ -1480,25 +1478,21 @@ export class Bus {
       events.filter((event) => event.kind === "tool_result")
         .flatMap((event) => toolResultIds(event.native)),
     );
-    for (const event of events.reverse()) {
-      if (
-        event.kind !== "assistant" || event.source !== "provider" ||
-        event.parentToolUseId || !isRecord(event.native)
-      ) continue;
-      for (const block of contentBlocks(event.native.message)) {
-        if (
-          block.type === "tool_use" && typeof block.id === "string" &&
-          typeof block.name === "string" &&
-          block.name.endsWith("wait_for_session") &&
-          isRecord(block.input) && block.input.sessionId === child.id &&
-          !answered.has(block.id) && !this.#calls.has(block.id)
-        ) {
-          this.#calls.add(block.id);
-          return block.id;
-        }
-      }
-    }
-    return undefined;
+    const calls = events.flatMap((event) =>
+      event.kind === "assistant" && event.source === "provider" &&
+        !event.parentToolUseId && isRecord(event.native)
+        ? contentBlocks(event.native.message)
+        : []
+    ).filter((block) =>
+      block.type === "tool_use" && typeof block.id === "string" &&
+      typeof block.name === "string" &&
+      block.name.endsWith("wait_for_session") &&
+      isRecord(block.input) && block.input.sessionId === child.id &&
+      !answered.has(block.id)
+    );
+    // With more than one that could be this call, none is named: the take
+    // is then never counted as read, at worst a duplicate after a restart.
+    return calls.length === 1 ? calls[0].id as string : undefined;
   }
 
   async #stop(callerId: string, args: Record<string, unknown>) {

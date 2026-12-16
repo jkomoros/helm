@@ -110,18 +110,19 @@ Delivery is a ledger in the log, and nothing about it lives only in memory:
   sent as a message, so it is spent from the family's budget the same, and its
   `helm.bus.delivered` says `via: "wait"`, which `helm.bus.received` it took,
   and the tool-use id of the wait call (found in the caller's log, where Claude
-  logs a call before running it). A report a wait took or made counts as read
-  only once the provider has logged that call's own tool result. Any other taken
-  by an earlier process, whatever its age, is given again as a message, once,
-  and a plain `helm.bus.delivered` after the take records that: helm may have
-  stopped before the agent read it (`Bus.#unread`, read from the whole log
-  whenever a session is given anything). What a wait takes or repeats is read
-  from the same ledger (the parent's owed `helm.bus.received` reports from that
-  child, and whether any `helm.bus.turn` of the child's names a report), so it
-  holds across a restart. Only a delivery in flight is kept in memory, and none
-  outlives the process. `Bus.give` checks, as it reaches each message, that it
-  is still owed, unless the session had it before the call began and it is given
-  again on purpose: a wait may take one while an earlier one is being given.
+  logs a call before running it; none if more than one unanswered wait on that
+  child could be it). A report a wait took or made counts as read only once the
+  provider has logged that call's own tool result. Any other taken by an earlier
+  process, whatever its age, is given again as a message, once, and a plain
+  `helm.bus.delivered` after the take records that: helm may have stopped before
+  the agent read it (`Bus.#unread`, read from the whole log whenever a session
+  is given anything). What a wait takes or repeats is read from the same ledger
+  (the parent's owed `helm.bus.received` reports from that child, and whether
+  any `helm.bus.turn` of the child's names a report), so it holds across a
+  restart. Only a delivery in flight is kept in memory, and none outlives the
+  process. `Bus.give` checks, as it reaches each message, that it is still owed,
+  unless the session had it before the call began and it is given again on
+  purpose: a wait may take one while an earlier one is being given.
 
 ## Authority
 

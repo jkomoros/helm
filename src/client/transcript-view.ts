@@ -9,6 +9,7 @@ import { guard } from "lit/directives/guard.js";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { renderMarkdown } from "./markdown.ts";
+import { MARK_CHOICES, markMenu } from "./overview-view.ts";
 import { copyable, splitCommand } from "./copy.ts";
 import {
   busGist,
@@ -104,6 +105,21 @@ export class TranscriptView extends LitElement {
     this.#stuck =
       this.scrollHeight - this.scrollTop - this.clientHeight < STICK_DISTANCE;
   };
+
+  /**
+   * The menu that marks a message (the pitch, the plan, what done means),
+   * on the session's own messages only: a sub-agent's are not the session's.
+   */
+  #markMenu(seq: number, labels?: readonly string[]) {
+    if (this.scope !== "") return nothing;
+    return markMenu((label) =>
+      this.dispatchEvent(
+        new CustomEvent("mark-message", {
+          bubbles: true,
+          detail: { seq, label },
+        }),
+      ), labels);
+  }
 
   /** Shows a different transcript or scope from its end. */
   show(transcript: Transcript | null, scope: string): void {
@@ -241,6 +257,7 @@ export class TranscriptView extends LitElement {
       case "user":
         return html`
           <div class="item user" data-key="${item.key}">
+            ${this.#markMenu(item.seq, ["done-when", ...MARK_CHOICES])}
             <div class="bubble">${item.text}</div>
           </div>
         `;
@@ -334,9 +351,11 @@ export class TranscriptView extends LitElement {
       }
       case "text":
         return html`
-          <div class="item md" data-key="${item.key}">${unsafeHTML(
-            renderMarkdown(item.text),
-          )}</div>
+          <div class="item md markable"
+            data-key="${item.key}">${this
+              .#markMenu(item.seq)}${unsafeHTML(
+                renderMarkdown(item.text),
+              )}</div>
         `;
       case "note":
         return html`

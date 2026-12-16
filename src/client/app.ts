@@ -9,15 +9,18 @@ import { PROVIDER_IDS } from "../host/types.ts";
 import type {
   CheckoutReport,
   DirectoryInfo,
+  FamilyLanding,
   HeldAct,
   HostDescription,
   ModelDescription,
+  OverviewMark,
   ProfileLimit,
   ProviderDescription,
   ProviderId,
   PullSummary,
   Receipt,
   SessionDetails,
+  SessionOverview,
   SessionRecord,
   SubagentSummary,
 } from "../host/types.ts";
@@ -58,6 +61,8 @@ import {
   sessionNeeds,
 } from "./held-model.ts";
 import { heldCard, needsView } from "./held-view.ts";
+import { newestReply, type SessionView, ViewChoice } from "./overview-model.ts";
+import { overviewView } from "./overview-view.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { Sounds } from "./sounds.ts";
@@ -237,6 +242,17 @@ export class HelmApp extends LitElement {
   #details = new Map<string, SessionDetails>();
   /** Sessions whose details have been asked for and not yet answered. */
   #detailsPending = new Set<string>();
+  /** Which view each session is shown in: its overview, or its chat. */
+  #viewChoice = new ViewChoice(tabStorage());
+  /** The open session's overview, as helm last sent it. */
+  #overviews = new Map<string, SessionOverview>();
+  /** Where each family's work stands in git, as last asked. */
+  #landing = new Map<string, FamilyLanding>();
+  #landingPending = new Set<string>();
+  /** Parts of the overview the user opened. */
+  #overviewOpen = new Set<string>();
+  /** The pitch the next message sends back, if the user pushed back on one. */
+  #pushBack: { sessionId: string; mark: OverviewMark } | null = null;
   #showNew = false;
   /** The provider chosen in the new-session form, whose choices it offers. */
   #newProvider: ProviderId | null = null;
@@ -312,7 +328,10 @@ export class HelmApp extends LitElement {
       (connected) => {
         this.#connected = connected;
         // An answer the old socket owed will not come.
-        if (!connected) this.#detailsPending.clear();
+        if (!connected) {
+          this.#detailsPending.clear();
+          this.#landingPending.clear();
+        }
         this.requestUpdate();
       },
     );
@@ -368,6 +387,10 @@ export class HelmApp extends LitElement {
     this.addEventListener("refill-bus", () => {
       const sessionId = this.#currentId;
       if (sessionId) this.#command({ kind: "refill-bus-budget", sessionId });
+    });
+    this.addEventListener("mark-message", (event) => {
+      const { seq, label } = (event as CustomEvent).detail;
+      if (this.#currentId) this.#markMessage(this.#currentId, seq, label);
     });
     this.addEventListener("open-subagent", (event) => {
       const { id, title } = (event as CustomEvent).detail;
@@ -526,6 +549,7 @@ export class HelmApp extends LitElement {
         this.#restoreView();
         this.#resumeOutbox();
         this.#askDetails();
+        this.#askLanding();
         break;
       }
       case "claims":
@@ -562,12 +586,22 @@ export class HelmApp extends LitElement {
           (before === "working" || before === "waiting") &&
           message.session.status !== "working" &&
           message.session.status !== "waiting"
-        ) this.#askDetails(true);
+        ) {
+          this.#askDetails(true);
+          this.#askLanding(true);
+        }
         break;
       }
       case "details":
         this.#details.set(message.details.sessionId, message.details);
         this.#detailsPending.delete(message.details.sessionId);
+        break;
+      case "overview":
+        this.#overviews.set(message.overview.sessionId, message.overview);
+        break;
+      case "landing":
+        this.#landing.set(message.landing.sessionId, message.landing);
+        this.#landingPending.delete(message.landing.sessionId);
         break;
       case "held":
         this.#held.set(message.sessionId, message.held);
@@ -709,6 +743,7 @@ export class HelmApp extends LitElement {
         this.#focusComposer = true;
         this.#follow();
         this.#askDetails();
+        this.#askLanding();
       } else {
         this.#connection.send({ type: "close" });
       }
@@ -807,6 +842,41 @@ export class HelmApp extends LitElement {
     this.#detailsPending.add(id);
     this.#connection.send({ type: "details", sessionId: id, fresh });
     this.requestUpdate();
+  }
+
+  /**
+   * Asks where the open session's family stands in git, if its overview is
+   * showing. Unless `fresh`, helm may answer with what it found a moment ago.
+   */
+  #askLanding(fresh = false): void {
+    const id = this.#currentId;
+    if (!id || this.#viewChoice.of(id) !== "overview" || !this.#connected) {
+      return;
+    }
+    this.#landingPending.add(id);
+    this.#connection.send({ type: "landing", sessionId: id, fresh });
+    this.requestUpdate();
+  }
+
+  #setView(sessionId: string, view: SessionView): void {
+    this.#viewChoice.set(sessionId, view);
+    if (view === "overview") this.#askLanding();
+    this.requestUpdate();
+    if (view === "chat") {
+      this.updateComplete.then(() => this.#views()[0]?.scrollToEnd());
+    }
+  }
+
+  #markMessage(sessionId: string, seq: number, label: string): void {
+    this.#command({ kind: "mark-message", sessionId, seq, label, op: "mark" });
+  }
+
+  #pushBackOn(sessionId: string, mark: OverviewMark): void {
+    this.#pushBack = { sessionId, mark };
+    this.requestUpdate();
+    this.updateComplete.then(() =>
+      this.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus()
+    );
   }
 
   #toggleDetails = (): void => {
@@ -1115,6 +1185,20 @@ export class HelmApp extends LitElement {
     box.value = "";
     this.#autosize(box);
     this.#views()[0]?.scrollToEnd();
+    // Sent as a push-back, the decision is recorded first, with the words.
+    const pushBack = this.#pushBack?.sessionId === sessionId
+      ? this.#pushBack
+      : null;
+    if (pushBack) {
+      this.#pushBack = null;
+      await this.#command({
+        kind: "decide",
+        sessionId,
+        mark: pushBack.mark.seq,
+        verdict: "revise",
+        note: text,
+      });
+    }
     // Its draft stays until helm has the message, unless more is typed.
     const receipt = await this.#command({ kind: "prompt", sessionId, text });
     const showing = box.isConnected && box.dataset.draft === draft;
@@ -3491,6 +3575,10 @@ export class HelmApp extends LitElement {
     const needs = this.#needs(session);
     const active = session.status === "working" || session.status === "waiting";
     const command = (command: NewCommand) => () => this.#command(command);
+    const view = this.#viewChoice.of(session.id);
+    const pushBack = this.#pushBack?.sessionId === session.id
+      ? this.#pushBack
+      : null;
     const rename = (event: Event) => {
       // Taking the field off the page blurs it too, after Escape gave up.
       if (!this.#renaming) return;
@@ -3537,6 +3625,17 @@ export class HelmApp extends LitElement {
                 Rename
               </button>
             `}
+          <div class="view-toggle" role="group" aria-label="View">
+            ${(["overview", "chat"] as const).map((each) =>
+              html`
+                <button
+                  class="${view === each ? "on" : ""}"
+                  aria-pressed="${view === each}"
+                  @click="${() => this.#setView(session.id, each)}"
+                >${each === "overview" ? "Overview" : "Chat"}</button>
+              `
+            )}
+          </div>
           <div class="session-facts">
             <span class="dot ${session.status}"></span>
             ${needs
@@ -3553,6 +3652,8 @@ export class HelmApp extends LitElement {
                 <a
                   href="#/s/${session.parentId}"
                   title="The session that started this one over the bus"
+                  @click="${() =>
+                    this.#viewChoice.set(session.parentId!, "overview")}"
                 >sub-agent of ${this.#sessions.get(session.parentId)?.title ??
                   session.parentId}</a>
                 <button
@@ -3646,16 +3747,35 @@ export class HelmApp extends LitElement {
             </div>
           `
           : nothing}
-        <helm-transcript
-          class="transcript"
-          .working="${session.status === "working"}"
-        ></helm-transcript>
+        <div class="session-body ${view}">
+          ${this.#overviewOf(session, view)}
+          <helm-transcript
+            class="transcript"
+            .working="${session.status === "working"}"
+          ></helm-transcript>
+        </div>
         ${session.overage === "held" ? this.#overageCard(session) : nothing}
         ${this.#archiveAskBar(session)}
-        ${held.length > 0
+        ${held.length > 0 && view === "chat"
           ? html`<div class="held-list">${
             held.map((act) => this.#heldCard(act))
           }</div>`
+          : nothing}
+        ${pushBack
+          ? html`
+            <div class="push-back">
+              Your next message pushes back on ${pushBack.mark.label}
+              v${pushBack.mark.version}.
+              <button
+                class="plain"
+                aria-label="Do not push back"
+                @click="${() => {
+                  this.#pushBack = null;
+                  this.requestUpdate();
+                }}"
+              >✕</button>
+            </div>
+          `
           : nothing}
         ${session.role === "claims"
           ? html`
@@ -3711,6 +3831,47 @@ export class HelmApp extends LitElement {
           : nothing}
       </main>
     `;
+  }
+
+  /**
+   * The overview: what the session is doing, its pitch, its family's work
+   * and what waits on the user. In the chat view, on a wide window, it stays
+   * behind the transcript's drawer, so held acts are drawn there instead.
+   */
+  #overviewOf(session: SessionRecord, view: SessionView): TemplateResult {
+    const id = session.id;
+    return overviewView({
+      session,
+      overview: this.#overviews.get(id) ?? null,
+      sessions: this.#sessions,
+      held: (each) =>
+        view === "chat" && each === id ? [] : this.#held.get(each) ?? [],
+      heldCard: (act) => this.#heldCard(act),
+      landing: this.#landing.get(id) ?? null,
+      landingPending: this.#landingPending.has(id),
+      reply: this.#currentId === id ? newestReply(this.#transcript) : null,
+      open: this.#overviewOpen,
+      toggle: (key) => {
+        if (!this.#overviewOpen.delete(key)) this.#overviewOpen.add(key);
+        this.requestUpdate();
+      },
+      mark: (seq, label) => this.#markMessage(id, seq, label),
+      approve: (mark) =>
+        this.#command({
+          kind: "decide",
+          sessionId: id,
+          mark: mark.seq,
+          verdict: "approve",
+        }, `decide:${mark.seq}`),
+      pushBack: (mark) => this.#pushBackOn(id, mark),
+      refreshLanding: () => this.#askLanding(true),
+      refill: (sessionId) =>
+        this.#command(
+          { kind: "refill-bus-budget", sessionId },
+          `refill:${sessionId}`,
+        ),
+      busy: (key) => this.#busy.has(key),
+    });
   }
 
   /** The rail beside the open session: what is not in its header. */

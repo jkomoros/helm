@@ -861,13 +861,16 @@ export class Bus {
     // The checks above ran in one step; the place they found is held until
     // the session exists, so spawns asked for side by side cannot all take it.
     this.#spawning.set(parent.id, (this.#spawning.get(parent.id) ?? 0) + 1);
-    const epoch = this.#epoch(parent.id);
+    // The lineage as it is now: a stop made above the parent while the spawn
+    // is in flight must hold, even if the parent is detached before it lands.
+    const line = this.lineage(parent.id).map((session) => session.id);
+    const epoch = this.#epoch(line);
     let childId: string;
     try {
       childId = await this.#port.spawn({
         still: () => {
           this.#director(parent.id, "start a sub-agent");
-          if (this.#epoch(parent.id) !== epoch) {
+          if (this.#epoch(line) !== epoch) {
             throw new BusError(
               "this session's work was stopped while the sub-agent was " +
                 "being started, so it was not started.",
@@ -1569,10 +1572,14 @@ export class Bus {
     this.#stops.set(sessionId, (this.#stops.get(sessionId) ?? 0) + 1);
   }
 
-  /** Changes whenever a session, or one above it, has its family stopped. */
-  #epoch(sessionId: string): number {
-    return this.lineage(sessionId).reduce(
-      (sum, session) => sum + (this.#stops.get(session.id) ?? 0),
+  /**
+   * Changes whenever one of the sessions named has its family stopped. Given
+   * a lineage taken once and kept, it holds over a stop made above a session
+   * that has since been detached from what was stopped.
+   */
+  #epoch(sessionIds: string[]): number {
+    return sessionIds.reduce(
+      (sum, id) => sum + (this.#stops.get(id) ?? 0),
       0,
     );
   }

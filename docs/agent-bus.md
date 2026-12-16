@@ -496,7 +496,6 @@ note, with a link, where a child of its was taken over.
   the bus drove it. The parent may try again.
 - The human's own sessions count toward `maxLiveSessions`, so a busy afternoon
   of the user's own work can leave the bus refusing to start anything.
-- A child may name any offered model, a costlier one than its parent's included.
 - A child of another provider cannot report mid-turn or ask its parent a
   question; it speaks only through its final message each turn.
 - Antigravity's `plan` counts as width 0 like Claude's, but its own words for it

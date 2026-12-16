@@ -4945,6 +4945,17 @@ helm-info[open] .info-bubble {
   margin: 0 0 12px;
 }
 
+/* A chip per attached file, small: the chat shows them bigger. */
+.ov-said .sent-files {
+  margin-bottom: 0;
+}
+
+.ov-said .sent-files img {
+  height: 52px;
+  max-width: 96px;
+  border: 1px solid var(--line);
+}
+
 .ov-said .bubble.clamped {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -5329,12 +5340,15 @@ helm-info[open] .info-bubble {
   margin-bottom: 0;
 }
 
+/* A fixed height, cropped to fit: a wide screenshot is no sliver. */
 .sent-files img {
   display: block;
+  height: 96px;
+  width: auto;
   max-width: 160px;
-  max-height: 120px;
   border-radius: 8px;
   object-fit: cover;
+  object-position: left top;
 }
 
 .sent-file {

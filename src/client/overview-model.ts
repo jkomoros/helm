@@ -15,7 +15,7 @@ import type {
   SessionStatus,
 } from "../host/types.ts";
 import { markStale } from "../host/mark-stale.ts";
-import { MAIN_SCOPE, type Transcript } from "./model.ts";
+import { MAIN_SCOPE, type SentFile, type Transcript } from "./model.ts";
 
 export type SessionView = "overview" | "chat";
 
@@ -234,7 +234,7 @@ export function newestReply(
  */
 export function lastSaid(
   transcript: Transcript | null,
-): { text: string; seq: number } | null {
+): { text: string; seq: number; files?: SentFile[] } | null {
   if (!transcript) return null;
   const items = transcript.items(MAIN_SCOPE);
   for (let index = items.length - 1; index >= 0; index--) {
@@ -244,7 +244,11 @@ export function lastSaid(
       // agent's words they quote, which are not the user's.
       const text = item.text.trim() ||
         (item.comments ?? []).map((each) => each.text).join("\n");
-      return { text, seq: item.seq };
+      return {
+        text,
+        seq: item.seq,
+        ...(item.files?.length ? { files: item.files } : {}),
+      };
     }
   }
   return null;

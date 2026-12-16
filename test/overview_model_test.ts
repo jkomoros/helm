@@ -1,4 +1,5 @@
 import { assertEquals } from "@std/assert";
+import { attachedHref } from "../src/client/sent-files.ts";
 import {
   foldedMembers,
   landingSummary,
@@ -164,6 +165,38 @@ Deno.test("the overview finds what the user said last, not helm's own words", ()
   add("helm.prompt", { text: "Build it", origin: { kind: "human" } });
   add("helm.prompt", { text: "You were cut off", origin: { kind: "system" } });
   assertEquals(lastSaid(transcript), { text: "Build it", seq: 1 });
+  // A message with a file: the overview is given the file, to show it.
+  add("helm.prompt", {
+    text: "Look at this (saved to /x/1-shot.png)",
+    typed: "Look at this",
+    attachments: [{ name: "shot.png", ref: "s/1-shot.png" }],
+    origin: { kind: "human" },
+  });
+  assertEquals(lastSaid(transcript), {
+    text: "Look at this",
+    seq: 3,
+    files: [{ name: "shot.png", ref: "s/1-shot.png" }],
+  });
+  // A file sent alone, with nothing typed, is still what the user said.
+  add("helm.prompt", {
+    text: "(saved to /x/2-notes.txt)",
+    typed: "",
+    attachments: [{ name: "notes.txt", ref: "s/2-notes.txt" }],
+    origin: { kind: "human" },
+  });
+  assertEquals(lastSaid(transcript), {
+    text: "",
+    seq: 4,
+    files: [{ name: "notes.txt", ref: "s/2-notes.txt" }],
+  });
+});
+
+Deno.test("an attached image is asked for by its ref; another file is not", () => {
+  assertEquals(
+    attachedHref({ name: "a b.png", ref: "s/1-a b.png" }),
+    "/attachments/s/1-a%20b.png",
+  );
+  assertEquals(attachedHref({ name: "n.txt", ref: "s/2-n.txt" }), undefined);
 });
 
 Deno.test("a reply a mark already shows is known as marked", () => {

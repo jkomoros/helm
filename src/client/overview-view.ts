@@ -46,6 +46,7 @@ import {
 import { keycap, tip } from "./keycaps.ts";
 import { steerBox } from "./decision-view.ts";
 import { placeHash } from "./subagents.ts";
+import { sentFilesView } from "./sent-files.ts";
 
 export interface OverviewContext {
   session: SessionRecord;
@@ -1279,7 +1280,12 @@ function saidBlock(
       <span class="mark-label">${waiting
         ? "you said · waiting for a reply"
         : "you said"}</span>
-      <div class="bubble ${long && !open ? "clamped" : ""}">${said.text}</div>
+      ${said.files ? sentFilesView(said.files) : nothing}
+      ${said.text
+        ? html`<div class="bubble ${
+          long && !open ? "clamped" : ""
+        }">${said.text}</div>`
+        : nothing}
       ${long
         ? html`<button class="plain" @click="${() => context.toggle(key)}">
           ${open ? "Less" : "More"}

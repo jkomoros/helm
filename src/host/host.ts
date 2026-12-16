@@ -169,12 +169,12 @@ import {
 } from "./marks.ts";
 import {
   AssumptionError,
-  commentsFrame,
   lockedNote,
   rejectFrame,
   settledEvent,
   toldEvent,
 } from "./assumptions.ts";
+import { type Quoted, quotesFrame, speakerOf } from "./quotes.ts";
 import {
   aboutOverview,
   composeOverview,
@@ -249,7 +249,6 @@ import {
   type PromotedEvent,
   type PromoteSubagentCommand,
   type PromptCommand,
-  type PromptComment,
   type ProviderDescription,
   type ProviderId,
   type Receipt,
@@ -3350,7 +3349,7 @@ export class AgentHost implements HostApi {
     typed?: string,
     attached: SavedAttachment[] = [],
     rejects?: string,
-    commented?: { comments: PromptComment[]; said: string },
+    commented?: { comments: Quoted[]; said: string },
   ): void {
     const human = origin.kind === "human";
     // Found before the prompt is appended: the agent's turn it answers.
@@ -3363,14 +3362,17 @@ export class AgentHost implements HostApi {
         origin,
         ...(human && typed !== undefined ? { typed } : {}),
         ...(human && rejects !== undefined ? { rejects } : {}),
-        // The quotes are kept apart, as the agent's: `typed` holds only
-        // the user's words, and `said` what they wrote besides comments.
+        // The quotes are kept apart, with who said them: `typed` holds
+        // only what the user typed now, and `said` what they wrote besides
+        // comments. A quote of their own earlier words is no exception.
         ...(human && commented
           ? {
             comments: commented.comments.map((each) => ({
-              ...(each.mark !== undefined ? { mark: each.mark } : {}),
               quote: each.quote,
               text: each.text.trim(),
+              by: each.by,
+              ...(each.peer ? { peer: each.peer } : {}),
+              ...(each.at ? { at: each.at } : {}),
             })),
             said: commented.said,
           }
@@ -3967,8 +3969,8 @@ export class AgentHost implements HostApi {
     attached: SavedAttachment[] = [],
     /** The assumption it rejects, which `text` frames. */
     rejects?: string,
-    /** The user's comments on the agent's words, which `text` frames. */
-    commented?: { comments: PromptComment[]; said: string },
+    /** The passages the user points at, which `text` frames. */
+    commented?: { comments: Quoted[]; said: string },
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
     if (!text.trim()) throw new CommandError("empty-prompt", "Write a prompt.");
@@ -4011,26 +4013,43 @@ export class AgentHost implements HostApi {
   ): Promise<Record<string, unknown>> {
     const files = command.files ?? [];
     const rejects = command.rejects;
+    // A passage may come bare, with nothing written about it: "look at
+    // this". One with no words selected is nothing.
     const comments = (command.comments ?? []).filter((each) =>
-      each.text.trim() && each.quote.trim()
+      each.quote.trim()
     );
     if (files.length === 0 && rejects === undefined && comments.length === 0) {
       return await this.#prompt(sessionId, command.text, command.issuedBy);
     }
     const session = this.#requireSession(sessionId);
+    // Who said each passage, and when, is helm's to say, from its own log:
+    // a mark of this session's whose words are the agent's, or the event
+    // the words were selected in.
+    const passages: Quoted[] = [];
     if (comments.length > 0) {
-      // A quote is framed as the agent's words: only from a mark of this
-      // session's whose words are the agent's, or from its latest reply.
       const marks = this.#overviewOf(sessionId).marks;
-      for (const { mark } of comments) {
-        if (mark === undefined) continue;
-        const found = marks.find((each) => each.seq === mark);
-        if (!found || found.native.author !== "agent") {
-          throw new CommandError(
-            "not-the-agents-words",
-            "A comment quotes a mark that is not the agent's words here.",
-          );
+      for (const { mark, seq, quote, text } of comments) {
+        let passage: Quoted = { quote, text, by: "unknown" };
+        if (mark !== undefined) {
+          const found = marks.find((each) => each.seq === mark);
+          if (!found || found.native.author !== "agent") {
+            throw new CommandError(
+              "not-the-agents-words",
+              "A comment quotes a mark that is not the agent's words here.",
+            );
+          }
+          passage = { ...passage, by: "agent" };
+          const event = this.#store.event(sessionId, mark);
+          if (event) passage.at = event.ts;
+        } else if (seq !== undefined) {
+          // One helm cannot find is still sent, as words of this session's
+          // whose speaker helm does not vouch for.
+          const event = this.#store.event(sessionId, seq);
+          if (event) {
+            passage = { ...passage, ...speakerOf(event), at: event.ts };
+          }
         }
+        passages.push(passage);
       }
     }
     const said = command.text.trim();
@@ -4056,9 +4075,13 @@ export class AgentHost implements HostApi {
     }
     const text = [
       ...(rejected ? [rejectFrame(rejected.id, rejected.text)] : []),
-      ...(comments.length > 0 ? [commentsFrame(comments)] : []),
-      ...(comments.length > 0
-        ? (said ? ["What they wrote besides:", said] : [])
+      ...(passages.length > 0 ? [quotesFrame(passages)] : []),
+      ...(passages.length > 0
+        ? (said
+          ? ["What they wrote besides:", said]
+          : typed
+          ? []
+          : ["They wrote nothing besides: look at these."])
         : [typed || "See what is attached."]),
       ...(attached.length > 0
         ? [attachedNote(attached, session.provider)]
@@ -4071,7 +4094,7 @@ export class AgentHost implements HostApi {
       typed,
       attached,
       rejected?.id,
-      comments.length > 0 ? { comments, said } : undefined,
+      passages.length > 0 ? { comments: passages, said } : undefined,
     );
     if (rejected) {
       // The message has gone: the reject is recorded, with only the words

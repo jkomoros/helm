@@ -246,24 +246,37 @@ export interface PendingReject {
 }
 
 /**
- * A comment the user is writing on the agent's words, not yet sent. `quote`
- * is the agent's text as selected; only `text` is the user's.
+ * A passage the user points the agent at, not yet sent: a chip above the
+ * composer. `quote` is the words as selected, the agent's or anyone's; only
+ * `text`, what the user wrote about it (empty for a bare quote), is theirs.
  */
 export interface CommentDraft {
-  /** The `helm.mark` the quote is from; absent for the latest reply. */
+  /** The `helm.mark` the quote is from, if from a mark's card. */
   mark?: number;
-  /** The reply's seq, for a comment on the latest reply; not sent. */
+  /** The reply's seq, for a comment on the overview's latest reply. */
   reply?: number;
+  /** The event the quote was selected in, in the chat. */
+  seq?: number;
+  /** Who said it, for the chip: helm says so to the agent from its log. */
+  who?: string;
+  /** When it was said (ISO), for the chip. */
+  at?: string;
   quote: string;
   text: string;
 }
 
-/** Comments as a `prompt` carries them: the mark, the quote, the words. */
+/**
+ * Passages as a `prompt` carries them: where each is from, the quote, the
+ * user's words. Who said it is not sent: helm reads that from its log.
+ */
 export function forHelm(
   comments: CommentDraft[],
-): { mark?: number; quote: string; text: string }[] {
-  return comments.map(({ mark, quote, text }) => ({
+): { mark?: number; seq?: number; quote: string; text: string }[] {
+  return comments.map(({ mark, reply, seq, quote, text }) => ({
     ...(mark !== undefined ? { mark } : {}),
+    ...(mark === undefined && (seq ?? reply) !== undefined
+      ? { seq: seq ?? reply }
+      : {}),
     quote,
     text,
   }));
@@ -277,10 +290,13 @@ interface DraftStore {
 }
 
 const MAX_QUOTE = 4000;
+/** As many as one `prompt` carries. */
+const MAX_CHIPS = 50;
 
 /**
- * The user's unsent comments, per session, kept in the drafts store so a
- * reload of the page (helm reloads it when it updates) loses none.
+ * The passages the user has picked and not sent, per session, in order:
+ * kept in the drafts store with the composer's text, so a reload of the
+ * page (helm reloads it when it updates) loses none.
  */
 export class CommentDrafts {
   #drafts: DraftStore;
@@ -301,29 +317,21 @@ export class CommentDrafts {
       if (!Array.isArray(parsed)) return [];
       return parsed.filter((each) =>
         typeof each?.quote === "string" && typeof each?.text === "string"
-      ).map((each) => ({
-        ...(typeof each.mark === "number" ? { mark: each.mark } : {}),
-        ...(typeof each.reply === "number" ? { reply: each.reply } : {}),
-        quote: each.quote,
-        text: each.text,
-      }));
+      ).map(clean);
     } catch {
       return [];
     }
   }
 
+  /** Adds a passage at the end; false if there are no words to quote. */
   add(sessionId: string, comment: CommentDraft): boolean {
     const quote = comment.quote.trim().slice(0, MAX_QUOTE);
-    const text = comment.text.trim();
-    if (!quote || !text) return false;
+    if (!quote) return false;
+    const list = this.list(sessionId);
+    if (list.length >= MAX_CHIPS) return false;
     this.#write(sessionId, [
-      ...this.list(sessionId),
-      {
-        ...(comment.mark !== undefined ? { mark: comment.mark } : {}),
-        ...(comment.reply !== undefined ? { reply: comment.reply } : {}),
-        quote,
-        text,
-      },
+      ...list,
+      clean({ ...comment, quote, text: comment.text.trim() }),
     ]);
     return true;
   }
@@ -336,7 +344,7 @@ export class CommentDrafts {
   }
 
   /**
-   * Forgets the comments that went with a message, keeping any added while
+   * Forgets the passages that went with a message, keeping any added while
    * it was on its way.
    */
   sent(sessionId: string, sent: CommentDraft[]): void {
@@ -346,7 +354,8 @@ export class CommentDrafts {
       this.list(sessionId).filter((each) => {
         const at = left.findIndex((one) =>
           one.quote === each.quote && one.text === each.text &&
-          one.mark === each.mark
+          one.mark === each.mark && one.seq === each.seq &&
+          one.reply === each.reply
         );
         if (at < 0) return true;
         left.splice(at, 1);
@@ -360,6 +369,21 @@ export class CommentDrafts {
     if (list.length === 0) this.#drafts.clear(key);
     else this.#drafts.set(key, JSON.stringify(list));
   }
+}
+
+/** A draft with only the fields it should have, of the right types. */
+function clean(each: Record<string, unknown> & CommentDraft): CommentDraft {
+  const number = (value: unknown) =>
+    typeof value === "number" && Number.isInteger(value) && value > 0;
+  return {
+    ...(number(each.mark) ? { mark: each.mark } : {}),
+    ...(number(each.reply) ? { reply: each.reply } : {}),
+    ...(number(each.seq) ? { seq: each.seq } : {}),
+    ...(typeof each.who === "string" ? { who: each.who } : {}),
+    ...(typeof each.at === "string" ? { at: each.at } : {}),
+    quote: each.quote,
+    text: each.text,
+  };
 }
 
 /**

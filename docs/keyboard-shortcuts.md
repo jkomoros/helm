@@ -111,6 +111,7 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 | Keys        | Does                                               | Protection                                                                                                                    |
 | ----------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | **`r`**     | Reply: focus the composer                          | —                                                                                                                             |
+| `q`         | Add the selected words to your message             | Only while Add to message shows by a selection                                                                                |
 | **`e`**     | Archive / unarchive                                | Toast with Undo; `z` undoes                                                                                                   |
 | **`z`**     | Undo the last archive or read-state change         | Only within the toast's life (8 s)                                                                                            |
 | **`.`**     | Open its session menu                              | Everything else (mode, model, account, directory, show under, machines, copy ID…) is reached here, with the menu's arrow keys |

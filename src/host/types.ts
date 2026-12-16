@@ -1115,20 +1115,23 @@ export interface PromptCommand extends CommandBase {
    */
   rejects?: string;
   /**
-   * The user's comments on the agent's words: each a quote of the agent's
-   * text and what the user typed about it. helm frames each quote as the
-   * agent's own; only `text` is the user's.
+   * Passages of this session the user points at: each a quote, selected on
+   * a card of the overview or in the chat, and what the user typed about
+   * it, if anything. helm frames each quote with who said it and when; only
+   * `text` is the user's words, never the quote, even of their own words.
    */
   comments?: PromptComment[];
 }
 
-/** A comment of the user's on a passage of the agent's. */
+/** A passage of the session the user points at, with their comment. */
 export interface PromptComment {
   /** The `helm.mark` the quote is from, if from a mark's card. */
   mark?: number;
-  /** The agent's words, as the user selected them. Never the user's. */
+  /** The event the quote is from, which says who said it and when. */
+  seq?: number;
+  /** The words, as the user selected them. Never the user's typed words. */
   quote: string;
-  /** What the user typed about it. */
+  /** What the user typed about it; empty for a bare quote. */
   text: string;
 }
 

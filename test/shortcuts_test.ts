@@ -48,7 +48,8 @@ Deno.test("single keys run their shortcut", () => {
   assertEquals(match(state(), press("e")), { run: "archive" });
   assertEquals(match(state(), press("z")), { run: "undo" });
   assertEquals(match(state(), press("?")), { run: "help" });
-  assertEquals(match(state(), press("q")), null);
+  assertEquals(match(state(), press("q")), { run: "quote" });
+  assertEquals(match(state(), press("x")), null);
 });
 
 Deno.test("phase 3: the rest of the session's keys", () => {

@@ -1783,7 +1783,10 @@ export class Bus {
     let words: RelayedWords;
     if (of.sessionId === caller.id) {
       const event = store.event(caller.id, of.seq);
-      if (!event || !humanTyped(event) || !isRecord(event.native)) {
+      if (
+        !event || !humanTyped(event) || !isRecord(event.native) ||
+        !typedWords(event.native).trim()
+      ) {
         throw refuse();
       }
       const { issuedBy } = event.native;
@@ -1886,6 +1889,8 @@ export class Bus {
           `to you`;
         text = relay.text;
       }
+      // A message of quotes alone has no words of the user's to pass on.
+      if (!text.trim()) continue;
       if (seen.has(ref)) continue;
       seen.add(ref);
       lines.unshift(

@@ -285,7 +285,12 @@ export class TranscriptView extends LitElement {
           <div class="bus-head">The agent's own words:</div>
         `
         : nothing}
-      <div class="bus-body">${item.text}</div>
+      <div class="bus-body" data-quote-seq="${item.seq}"
+        data-quote-who="${item.direction === "in"
+          ? item.peerTitle || item.peer
+          : this.scope
+          ? "sub-agent"
+          : "agent"}">${item.text}</div>
     `;
   }
 
@@ -302,11 +307,27 @@ export class TranscriptView extends LitElement {
               : nothing}${item.comments
               ? html`<ul class="sent-comments">${
                 item.comments.map((comment) =>
-                  html`<li><q class="agent-quote" title="The agent's words"
-                    >${comment.quote}</q><div>${comment.text}</div></li>`
+                  html`<li><q class="agent-quote" title="${
+                    quotedWho(
+                      comment.by,
+                    )
+                  }">${comment.quote}</q>${
+                    comment.text ? html`<div>${comment.text}</div>` : nothing
+                  }</li>`
                 )
               }</ul>`
-              : nothing}${item.text}</div>
+              : nothing}${item.text
+              ? html`
+                <span
+                  data-quote-seq="${item.seq}"
+                  data-quote-who="${item.by?.startsWith("session:")
+                    ? "another session"
+                    : item.by === "helm"
+                    ? "helm"
+                    : "you"}"
+                >${item.text}</span>
+              `
+              : nothing}</div>
           </div>
         `;
       case "bus": {
@@ -366,7 +387,12 @@ export class TranscriptView extends LitElement {
               <span class="bus-who">told the agent</span>
               <span class="bus-gist">${busGist(item.text)}</span>
             </summary>
-            ${open ? html`<div class="bus-body">${item.text}</div>` : nothing}
+            ${open
+              ? html`
+                <div class="bus-body" data-quote-seq="${item.seq}"
+                  data-quote-who="helm">${item.text}</div>
+              `
+              : nothing}
           </details>
         `;
       }
@@ -434,6 +460,8 @@ export class TranscriptView extends LitElement {
       case "text":
         return html`
           <div class="item md markable"
+            data-quote-seq="${item.seq}"
+            data-quote-who="${this.scope ? "sub-agent" : "agent"}"
             data-key="${item.key}">${this
               .#markMenu(item.seq)}${unsafeHTML(
                 renderMarkdown(item.text),
@@ -634,4 +662,25 @@ function sentFilesView(files: SentFile[]): TemplateResult {
       `;
     })
   }</div>`;
+}
+
+/** Who said a quoted passage, as the transcript's tooltip says it. */
+function quotedWho(by: string | undefined): string {
+  switch (by) {
+    case "user":
+      return "Your own earlier words";
+    case "subagent":
+      return "A sub-agent's words";
+    case "peer":
+      return "Another session's words";
+    case "tool":
+      return "A tool's output";
+    case "helm":
+      return "helm's words";
+    case undefined:
+    case "agent":
+      return "The agent's words";
+    default:
+      return "Words from this session";
+  }
 }

@@ -159,6 +159,13 @@ export const SHORTCUTS = [
     scope: "session",
   },
   {
+    id: "quote",
+    keys: ["q"],
+    label: "Add the selected words to your message",
+    group: "This session",
+    scope: "session",
+  },
+  {
     id: "archive",
     keys: ["e"],
     label: "Archive / unarchive",

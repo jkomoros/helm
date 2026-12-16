@@ -412,14 +412,15 @@ state, report and landing in git, and what needs the user anywhere in the family
 newest message until it is answered and the latest reply, clamped to a few
 lines, when no mark already shows it. A plan's list items are ticked off as the
 agent says with the bus tool `mark_progress` (`helm.mark.progress`). The user
-can select any words of a mark or the latest reply and comment on them: the
-comments are kept as drafts and go to the agent as one message, each quote
-framed by helm as the agent's own words, and only what the user typed counted as
-theirs. `Overview | Chat` in the header opens the transcript: a drawer on a wide
-window, the whole pane on a phone, kept per session in the tab. The agent marks
-its own pitch, plan or report with the bus tool `mark_message`, which marks its
-turn's final message when the turn ends; the user can override from a message's
-quiet "⋯" menu in the transcript, and alone marks what done means. A mark is a
+can select any words of a mark, the latest reply or any message in the chat and
+comment on them, sent at once, or add them to the message as a chip above the
+composer, kept with its draft, to go with more. helm frames each quote with who
+said it and when, and counts only what the user typed as theirs.
+`Overview | Chat` in the header opens the transcript: a drawer on a wide window,
+the whole pane on a phone, kept per session in the tab. The agent marks its own
+pitch, plan or report with the bus tool `mark_message`, which marks its turn's
+final message when the turn ends; the user can override from a message's quiet
+"⋯" menu in the transcript, and alone marks what done means. A mark is a
 `helm.mark` event holding helm's copy of the message and who marked it, and
 Approve and Push back record a `helm.decided`, the user's alone. Approve also
 tells the agent, once per mark, in a note drawn as helm's words; Push back sends

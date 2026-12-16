@@ -97,20 +97,36 @@ From the top:
    agent said, streaming or whole, unless a mark's card already shows it, so the
    same text is never on the screen twice. A long one is clamped to about eight
    lines with "More": the chat has it whole. While it streams, its last lines.
-8. **The composer**, the page's own. When comments wait to be sent, a line above
-   it says they go with the next message.
+8. **The composer**, the page's own, shared with the chat. The passages the next
+   message points at sit above it as chips.
 
-**Comments.** On any mark card and on the latest reply the user can select
-words, with a mouse or a phone's selection handles. A "Comment" button shows
-just below the selection (a phone's own menu is above it) and opens a one-line
-box with the quote above it; on a phone the box sits at the top of the window,
-above the keyboard. Each comment is kept as a draft in the tab's drafts store
-(`CommentDrafts`), so a reload keeps it; its quote is lit up in the card (the
-CSS Custom Highlight API, where the browser has it) and it is listed under the
-card with × to remove it. A comment whose card is no longer shown (a reply since
-replaced) is listed at the bottom. "Send N comments" sends them all as one
-message; otherwise they go with the next message sent from the composer. Sent
-into a working session, the message joins the running turn, as any prompt does.
+**Quotes and comments.** On any mark card and on the latest reply, and in the
+chat on any message (the agent's, the user's own, a sub-agent's in its scope, a
+bus message, helm's), the user can select words, with a mouse or a phone's
+selection handles. Two actions show just below the selection (a phone's own menu
+is above it):
+
+- **Comment**, the default, opens a one-line box with the quote above it (on a
+  phone at the top of the window, above the keyboard). Enter or Send sends the
+  quote and what is typed to the agent at once, as one message; nothing waits
+  where it could be missed. With nothing typed it says "look at this". A failed
+  send keeps the box and its words.
+- **Add to message** (or `q`) puts the words in the composer as a chip, to go
+  with more: other chips and whatever is typed there. The box offers it too,
+  with its words.
+
+A chip shows who said the words and their first line, the whole on hover or tap,
+and × removes it. Chips keep the order they were added in, and are kept per
+session in the tab's drafts store (`CommentDrafts`), with the composer's text,
+so a reload keeps them. A quote from a card is lit up in it (the CSS Custom
+Highlight API, where the browser has it). The chips go with the next message
+sent from the composer, which may be chips alone. Sent into a working session,
+either message joins the running turn, as any prompt does.
+
+PR #13's buffer of comments under each card, with its "Send N comments" button,
+is gone: it was easy to miss that a comment had not been sent. A comment on a
+card and a quote from the chat are the same thing, a passage with or without the
+user's words, sent now or held as a chip in the one place a message is written.
 
 **One place each.** A held act is drawn in Needs you in the overview and above
 the composer in the chat, never both on one screen (the drawer's overview leaves
@@ -221,22 +237,27 @@ Eight event kinds, in the session's own log, append-only like every other:
   range; the result, and a refusal for range, lists the numbered items so the
   agent can check its numbering. An item in both lists is done.
 
-A comment is no event of its own: it is carried on the `prompt` command as
-`comments: [{mark?, quote, text}]` (`mark` the seq of the card's mark, none for
-the latest reply). helm sends the agent its framing first,
-`[helm: the user
-commented on 2 passages of yours. Each passage is your own words, as helm copied
-them, with "> " before every line of it; only the unmarked lines after each are
-the user's.]`,
-then for each `Passage N, your words:`, the quote with every line marked `>` (so
-nothing in it can pass for helm's words or the user's), and
-`The user's comment on it:` with what they typed; then what the user wrote
+A quote is no event of its own: it is carried on the `prompt` command as
+`comments: [{mark?, seq?, quote, text}]`: `mark` the seq of the card's mark,
+`seq` the event the words were selected in (the chat's message, or the latest
+reply), and `text` what the user typed about it, empty for a bare quote. The
+page sends no word of who said it: helm reads that, and when, from its own log
+(`speakerOf` in `src/host/quotes.ts`): the agent, a sub-agent (an event under a
+tool call), the user, another session, a tool's output or helm. helm sends the
+agent its framing first,
+`[helm: the user points you at 2 passages of this session, as helm copied them, with "> " before every line of each. helm names who said each and when. Only the unmarked lines after a passage are what the user typed now.]`,
+then for each `Passage N, your words, 5 minutes ago:` (or
+`the user's own earlier words`, `a sub-agent's words`, …), the quote with every
+line marked `>` (so nothing in it can pass for helm's words or the user's), and
+`The user's comment on it:` with what they typed, if anything; then what the
+user wrote besides, or, with nothing typed at all, that they wrote nothing
 besides. A comment naming a `mark` is refused unless that mark is this session's
-and of the agent's words. The `helm.prompt` keeps that text for the agent;
-`typed`, only the user's words (each comment's text, then the message); `said`,
-the message alone; and `comments`, the quotes kept apart from the user's words.
-The transcript draws the quotes as the agent's, in italics, above the user's
-words.
+and of the agent's words; a `seq` helm cannot find is sent as words of the
+session without a speaker. The `helm.prompt` keeps that text for the agent;
+`typed`, only what the user typed now (each comment's text, then the message);
+`said`, the message alone; and `comments`, the quotes with `by` and `at`, kept
+apart from the user's words. The transcript draws the quotes in italics above
+the user's words, with who said each on hover.
 
 **Assumptions.** Each is open, locked, rejected or superseded (replaced by a
 later one; a rejected one the agent replaced reads as superseded, with its
@@ -390,13 +411,15 @@ record.
   label and numbers, and is checked against the caller's own current mark, of
   the agent's own words (not a prompt of the user's that they marked). It cannot
   reach another session's marks, a mark's text or a decision.
-- A comment's quote is the agent's text, never the user's: helm frames it as the
-  agent's own words in the message, and keeps it out of `typed`, so claims
-  capture, a relay of the user's words (`owner_messages`), and the user's mark
-  of the prompt all read only what the user typed. The page never puts a quote
-  in the composer. Only the text of a card is selectable for a comment (not its
-  header, the redline or the comments under it), and only on a mark of the
-  agent's words or the latest reply.
+- A quote is never what the user typed, even a quote of their own earlier words:
+  helm frames it with who said it, from its log, and keeps it out of `typed`, so
+  claims capture, a relay of the user's words (`owner_messages`), and the user's
+  mark of the prompt all read only what the user typed now. A message of chips
+  alone has empty `typed`: `owner_messages` does not list it and a relay of it
+  is refused. The page never puts a quote in the composer's text box, only in a
+  chip. On the overview only the text of a card is selectable (not its header or
+  the redline), and only on a mark of the agent's words or the latest reply; in
+  the chat, the text of one message.
 - "Make it a claim…" never puts the agent's words in claims' add box: a claim
   added from the page is held as typed by the user (`owner`), so the words go
   beside an empty box and the user writes the claim (claims rule 1).
@@ -489,15 +512,19 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   page's rendered list items do not number as helm's do (a list in raw HTML),
   the count shows and the items are not drawn.
 - A long latest reply is clamped at about eight lines or 700 characters.
-- Comments are kept per session in the tab, like every draft: another tab or
-  device does not see them. A comment's quote is cut at 4000 characters.
-- A comment whose quote no longer matches its card's text (a new version) is
-  still listed and sent; it is only not lit up. A comment on the latest reply
-  keeps the reply it was on: after a newer reply it is listed at the bottom.
-- On a phone the Comment button sits low in the window, above the composer, away
-  from the selection's handles and the phone's own menu; it stays 1.5 seconds
-  after the selection is cleared, so a tap on it lands.
-- "Send N comments" sends only the comments, not what is in the composer.
+- Chips are kept per session in the tab, like every draft: another tab or device
+  does not see them. A quote is cut at 4000 characters, and a message carries at
+  most 50.
+- A selection must lie within one card or one message; one across two offers
+  nothing.
+- A quote whose card's text changed (a new version) is still sent; it is only
+  not lit up. Quotes from the chat are not lit up in it.
+- The page sends the words as the browser selected them, from the rendered text:
+  Markdown's marks are gone, and helm does not check the words against the
+  event, only names who said it.
+- On a phone Comment and Add to message sit low in the window, above the
+  composer, away from the selection's handles and the phone's own menu; they
+  stay 1.5 seconds after the selection is cleared, so a tap lands.
 - The user's override is a "⋯" menu on a transcript message, shown on hover, and
   faintly on touch. It offers pitch, plan, report and a typed label, and
   `done-when` on the user's own messages. The overview has no marking control.

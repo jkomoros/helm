@@ -293,32 +293,6 @@ export function rejectFrame(id: string, text: string): string {
     "What they typed about it follows.]";
 }
 
-/**
- * helm's framing of the user's comments on the agent's words: each quote
- * named as the agent's, in helm's voice, and after it only what the user
- * typed about it.
- */
-export function commentsFrame(
-  comments: { quote: string; text: string }[],
-): string {
-  // Every line of a quote starts with "> ", so nothing in the agent's words
-  // can pass for helm's or the user's.
-  const quoted = (text: string) =>
-    text.trim().split("\n").map((line) => `> ${line}`).join("\n");
-  return [
-    `[helm: the user commented on ${
-      comments.length === 1 ? "a passage" : `${comments.length} passages`
-    } of yours. Each passage is your own words, as helm copied them, with ` +
-    '"> " before every line of it; only the unmarked lines after each ' +
-    "are the user's.]",
-    ...comments.map((comment, index) =>
-      `Passage ${index + 1}, your words:\n${
-        quoted(comment.quote)
-      }\nThe user's comment on it:\n${comment.text.trim()}`
-    ),
-  ].join("\n\n");
-}
-
 /** What helm tells the agent, on its own channel, of a lock. */
 export function lockedNote(locks: { id: string; text: string }[]): string {
   const lines = locks.map((lock) =>

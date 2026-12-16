@@ -336,7 +336,10 @@ function attachedFiles(value: unknown): AttachedFile[] | undefined {
 
 const MAX_COMMENTS = 50;
 
-/** The user's comments on the agent's words, as a `prompt` carries them. */
+/**
+ * Passages of the session the user points at, each with what they wrote
+ * about it if anything, as a `prompt` carries them.
+ */
 function promptComments(value: unknown): PromptComment[] {
   if (!Array.isArray(value) || value.length > MAX_COMMENTS) {
     throw new Error(`comments must be a list of at most ${MAX_COMMENTS}`);
@@ -350,10 +353,20 @@ function promptComments(value: unknown): PromptComment[] {
     ) {
       throw new Error("a comment's mark must be a seq");
     }
+    const seq = comment.seq;
+    if (
+      seq !== undefined && (typeof seq !== "number" ||
+        !Number.isInteger(seq) || seq < 1)
+    ) {
+      throw new Error("a quote's seq must be a seq");
+    }
     return {
       ...(mark !== undefined ? { mark: mark as number } : {}),
+      ...(seq !== undefined ? { seq: seq as number } : {}),
       quote: text(comment.quote, "quote", 4000),
-      text: text(comment.text, "comment", 8000),
+      text: comment.text === undefined
+        ? ""
+        : text(comment.text, "comment", 8000),
     };
   });
 }

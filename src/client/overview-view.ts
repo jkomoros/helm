@@ -24,7 +24,6 @@ import { lifecycleStrip } from "./lifecycle-view.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { busGist } from "./model.ts";
 import {
-  type CommentDraft,
   findQuote,
   landingLabel,
   landingSummary,
@@ -37,6 +36,7 @@ import {
   tail,
   turnsAgo,
 } from "./overview-model.ts";
+import { tip } from "./keycaps.ts";
 import { placeHash } from "./subagents.ts";
 
 export interface OverviewContext {
@@ -67,35 +67,46 @@ export interface OverviewContext {
   refreshLanding: () => void;
   refill: (sessionId: string) => void;
   busy: (key: string) => boolean;
-  /** The user's unsent comments on this session's words. */
-  comments: CommentDraft[];
-  removeComment: (index: number) => void;
-  sendComments: () => void;
-  /** The Comment button, or the comment box, by the selection. */
-  popover: TemplateResult | typeof nothing;
 }
 
-/** Selected words of the agent's, and where on the screen they end. */
+/**
+ * Selected words, on a card of the overview or in the chat, and where on
+ * the screen they end.
+ */
 export interface CommentSpot {
   sessionId: string;
-  /** The mark's seq; absent for the latest reply. */
+  /** The mark's seq, for words on a mark's card. */
   mark?: number;
-  /** The reply's seq, for the latest reply. */
+  /** The reply's seq, for the overview's latest reply. */
   reply?: number;
+  /** The event's seq, for words in the chat. */
+  seq?: number;
+  /** Who said them, for the chip. */
+  who: string;
   quote: string;
   x: number;
   y: number;
 }
 
 /**
- * The Comment button by a selection, or the one-line box it opens. Fixed to
- * the window, just below the selection: a phone's own menu for a selection
- * is above it. On a phone the box sits at the top, above the keyboard.
+ * Comment and Add to message by a selection, or the one-line box Comment
+ * opens. Comment is the default: its box sends the words, with what the user
+ * types, to the agent at once. Add to message puts them in the composer as
+ * a chip instead, to go with more. Fixed to the window, just below the
+ * selection: a phone's own menu for a selection is above it. On a phone the
+ * box sits at the top, above the keyboard.
  */
 export function commentPopover(options: {
   selected: CommentSpot | null;
   commenting: CommentSpot | null;
+  /** Adds the selection to the composer as a chip. */
+  quote: () => void;
+  /** Opens the box on the selection. */
   start: () => void;
+  /** Sends the box's quote and words now. */
+  send: () => void;
+  sending: boolean;
+  /** Adds the box's quote and words to the composer as a chip. */
   add: () => void;
   cancel: () => void;
 }): TemplateResult | typeof nothing {
@@ -104,18 +115,28 @@ export function commentPopover(options: {
   const width = globalThis.innerWidth ?? 800;
   const height = globalThis.innerHeight ?? 600;
   // Centred on the selection, kept whole inside the window.
-  const half = options.commenting ? Math.min(210, width / 2 - 8) + 8 : 60;
+  const half = options.commenting ? Math.min(210, width / 2 - 8) + 8 : 110;
   const left = Math.min(Math.max(spot.x, half), width - half);
   const top = Math.min(spot.y + 10, height - 70);
   if (!options.commenting) {
+    // Pressing a button must not clear the selection before its click.
+    const keep = (event: Event) => event.preventDefault();
     return html`
-      <button
+      <div
         class="comment-pop"
         style="left: ${left}px; top: ${top}px"
-        @pointerdown="${(event: Event) => event.preventDefault()}"
-        @mousedown="${(event: Event) => event.preventDefault()}"
-        @click="${options.start}"
-      >Comment</button>
+        @pointerdown="${keep}"
+        @mousedown="${keep}"
+      >
+        <button class="primary"
+          title="Say something about these words to the agent now"
+          @click="${options.start}">Comment</button>
+        <button
+          title="${tip("Add them to your message, to send with more", "quote")}"
+          aria-keyshortcuts="q"
+          @click="${options.quote}"
+        >Add to message</button>
+      </div>
     `;
   }
   const quote = spot.quote.length > 140
@@ -124,25 +145,30 @@ export function commentPopover(options: {
   return html`
     <div class="comment-pop box" data-chord
       style="left: ${left}px; top: ${top}px">
-      <q class="agent-quote" title="The agent's words">${quote}</q>
+      <q class="agent-quote" title="${spot.who}">${quote}</q>
       <div class="comment-row">
         <input
           type="text"
-          enterkeyhint="done"
+          enterkeyhint="send"
           placeholder="Your comment for the agent…"
           data-draft="comment-box:${spot.sessionId}"
+          maxlength="8000"
+          ?disabled="${options.sending}"
           @keydown="${(event: KeyboardEvent) => {
             if (event.key === "Enter" && !event.isComposing) {
               event.preventDefault();
               event.stopPropagation();
-              options.add();
+              options.send();
             } else if (event.key === "Escape") {
               event.stopPropagation();
               options.cancel();
             }
           }}"
         />
-        <button class="primary" data-sends @click="${options.add}">Add</button>
+        <button class="primary" data-sends ?disabled="${options.sending}"
+          @click="${options.send}">Send</button>
+        <button class="plain" @click="${options.add}"
+          title="Put it in your message, to send with more">Add to message</button>
         <button class="plain" aria-label="Cancel" @click="${options
           .cancel}">✕</button>
       </div>
@@ -237,46 +263,6 @@ function progressBadge(
       ? "all"
       : ""
   }">${progress.done}/${progress.items.length} done</span>`;
-}
-
-/**
- * The comments the user has written on a card and not yet sent: each the
- * agent's words, quoted as theirs, and the user's own beside it.
- */
-function commentList(
-  on: (comment: CommentDraft) => boolean,
-  context: OverviewContext,
-): TemplateResult | typeof nothing {
-  const mine = context.comments
-    .map((comment, index) => ({ comment, index }))
-    .filter(({ comment }) => on(comment));
-  if (mine.length === 0) return nothing;
-  const all = context.comments.length;
-  return html`
-    <div class="ov-comments">
-      <ul>
-        ${mine.map(({ comment, index }) =>
-          html`
-            <li>
-              <q class="agent-quote" title="The agent's words">${comment
-                .quote}</q>
-              <span class="comment-text">${comment.text}</span>
-              <button class="plain comment-remove" aria-label="Remove comment"
-                title="Remove" @click="${() =>
-                  context.removeComment(index)}">×</button>
-            </li>
-          `
-        )}
-      </ul>
-      <div class="ov-comments-send">
-        <button class="primary" ?disabled="${context.busy("comments")}"
-          @click="${context.sendComments}">Send ${all} comment${all === 1
-            ? ""
-            : "s"}</button>
-        <span class="muted">or they go with your next message</span>
-      </div>
-    </div>
-  `;
 }
 
 /**
@@ -405,7 +391,6 @@ function markCard(
       ${mark.progress?.note
         ? html`<p class="progress-note muted">${mark.progress.note}</p>`
         : nothing}
-      ${commentList((comment) => comment.mark === mark.seq, context)}
       ${pitch
         ? html`
           <footer>
@@ -481,9 +466,6 @@ function replyCard(
         ? html`<button class="plain more" @click="${() =>
           context.toggle(key)}">${open ? "Less" : "More"}</button>`
         : nothing}
-      ${reply.streaming
-        ? nothing
-        : commentList((comment) => onReply(comment, reply.seq), context)}
     </article>
   `;
 }
@@ -882,36 +864,6 @@ function saidBlock(
   `;
 }
 
-/**
- * Comments whose card is not on the screen (a reply since replaced): listed
- * at the bottom, so none is lost from view.
- */
-function strayComments(
-  overview: SessionOverview,
-  /** The seq of the reply shown whole, if one is. */
-  shownReply: number | null,
-  context: OverviewContext,
-): TemplateResult | typeof nothing {
-  const marks = new Set(
-    overview.marks.filter((mark) => mark.author === "agent").map((mark) =>
-      mark.seq
-    ),
-  );
-  return commentList(
-    (comment) =>
-      comment.mark === undefined
-        ? shownReply === null || !onReply(comment, shownReply)
-        : !marks.has(comment.mark),
-    context,
-  );
-}
-
-/** Whether a comment is on the reply at `seq`. */
-function onReply(comment: CommentDraft, seq: number): boolean {
-  return comment.mark === undefined &&
-    (comment.reply === undefined || comment.reply === seq);
-}
-
 export function overviewView(context: OverviewContext): TemplateResult {
   const { overview } = context;
   if (!overview) {
@@ -966,13 +918,7 @@ export function overviewView(context: OverviewContext): TemplateResult {
         ${layout.sections.filter((each) => bottom.has(each)).map((each) =>
           parts[each]()
         )}
-        ${strayComments(
-          overview,
-          reply && !reply.streaming ? reply.seq : null,
-          context,
-        )}
       </div>
-      ${context.popover}
     </section>
   `;
 }

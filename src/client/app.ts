@@ -355,9 +355,12 @@ export class HelmApp extends LitElement {
   /** Why the form's directory was changed from the one given, if it was. */
   #folderNote: string | null = null;
   #drafts = new Drafts(tabStorage());
-  /** The user's unsent comments on the agent's words, kept as drafts. */
+  /**
+   * The passages the user has quoted or commented on and not sent: chips
+   * above the composer, kept as drafts.
+   */
   #comments = new CommentDrafts(this.#drafts);
-  /** Selected words of the agent's that a Comment button is offered by. */
+  /** Selected words that Quote and Comment are offered by. */
   #selected: CommentSpot | null = null;
   /** The comment box, open on a quote. */
   #commenting: CommentSpot | null = null;
@@ -1383,6 +1386,11 @@ export class HelmApp extends LitElement {
       enabled: () => this.#currentId !== null,
       run: () => this.#setView(this.#currentId!, "chat"),
     },
+    quote: {
+      enabled: () =>
+        this.#selected !== null && this.#selected.sessionId === this.#currentId,
+      run: () => this.#quoteSelected(),
+    },
     reply: {
       enabled: () => this.#currentId !== null,
       run: () => {
@@ -2077,6 +2085,7 @@ export class HelmApp extends LitElement {
       this.#sendingComments.delete(sessionId);
       if (receipt.status === "succeeded") {
         this.#comments.sent(sessionId, comments);
+        this.requestUpdate();
       }
     }
     if (receipt.status === "succeeded") attachments.sent();
@@ -2111,34 +2120,17 @@ export class HelmApp extends LitElement {
     }
   }
 
-  /** Sends the user's comments on their own, as one message. */
-  async #sendComments(sessionId: string): Promise<void> {
-    if (this.#sendingComments.has(sessionId)) return;
-    const comments = this.#comments.list(sessionId);
-    if (comments.length === 0) return;
-    this.#sendingComments.add(sessionId);
-    const receipt = await this.#command(
-      { kind: "prompt", sessionId, text: "", comments: forHelm(comments) },
-      "comments",
-    );
-    this.#sendingComments.delete(sessionId);
-    // A failed send keeps them all for the next try.
-    if (receipt.status === "succeeded") {
-      this.#comments.sent(sessionId, comments);
-    }
-    this.requestUpdate();
-  }
-
   /**
-   * Offers a Comment button by selected words of the agent's: within one
-   * card of the open session's overview that takes comments.
+   * Offers Quote and Comment by selected words: within one card of the open
+   * session's overview that takes comments, or one message of its chat, at
+   * any depth.
    */
   #onSelection(): void {
     const selection = document.getSelection();
     const sessionId = this.#currentId;
     const card = (node: Node | null) =>
       (node instanceof Element ? node : node?.parentElement)?.closest(
-        ".overview [data-comment-on]",
+        ".overview [data-comment-on], helm-transcript [data-quote-seq]",
       ) ?? null;
     const range = selection && selection.rangeCount > 0 &&
         !selection.isCollapsed
@@ -2146,7 +2138,8 @@ export class HelmApp extends LitElement {
       : null;
     const on = range ? card(range.startContainer) : null;
     const quote = selection?.toString().trim() ?? "";
-    const where = on?.getAttribute("data-comment-on") ?? "";
+    const where = on?.getAttribute("data-comment-on") ??
+      on?.getAttribute("data-quote-seq") ?? "";
     if (
       !range || !sessionId || !on || !where || !quote ||
       on !== card(range.endContainer) || !this.contains(on)
@@ -2165,16 +2158,50 @@ export class HelmApp extends LitElement {
     if (this.#selectionTimer) clearTimeout(this.#selectionTimer);
     this.#selectionTimer = null;
     const rect = range.getBoundingClientRect();
+    const chat = on.hasAttribute("data-quote-seq");
     this.#selected = {
       sessionId,
-      ...(where === "reply"
+      ...(chat
+        ? { seq: Number(where) }
+        : where === "reply"
         ? { reply: Number(on.getAttribute("data-reply")) }
         : { mark: Number(where) }),
+      who: on.getAttribute("data-quote-who") || "agent",
       quote,
       x: rect.left + rect.width / 2,
       y: rect.bottom,
     };
     this.requestUpdate();
+  }
+
+  /** Puts the selected words in the composer as a chip. */
+  #quoteSelected(): void {
+    const spot = this.#selected;
+    if (!spot) return;
+    if (!this.#comments.add(spot.sessionId, this.#chip(spot, ""))) {
+      this.#note("No more quotes fit in one message.");
+      return;
+    }
+    this.#selected = null;
+    if (this.#selectionTimer) clearTimeout(this.#selectionTimer);
+    this.#selectionTimer = null;
+    document.getSelection()?.removeAllRanges();
+    // A sub-agent's panel covers the session's composer the chip is in.
+    if (this.#subagent) this.#note("Added to your message to the session");
+    this.requestUpdate();
+  }
+
+  /** A selection as a chip's draft, with what the user wrote about it. */
+  #chip(spot: CommentSpot, text: string): CommentDraft {
+    return {
+      ...(spot.mark !== undefined ? { mark: spot.mark } : {}),
+      ...(spot.reply !== undefined ? { reply: spot.reply } : {}),
+      ...(spot.seq !== undefined ? { seq: spot.seq } : {}),
+      who: spot.who,
+      // As much as one message carries, as Add to message keeps it.
+      quote: spot.quote.trim().slice(0, 4000),
+      text: text.slice(0, 8000),
+    };
   }
 
   #startComment(): void {
@@ -2191,16 +2218,39 @@ export class HelmApp extends LitElement {
     );
   }
 
+  /**
+   * Sends the quote in the comment box, with what is typed there, to the
+   * agent now, as a message of its own. Chips waiting in the composer stay
+   * for the composer's message.
+   */
+  async #sendComment(): Promise<void> {
+    const spot = this.#commenting;
+    const box = this.querySelector<HTMLInputElement>(".comment-pop input");
+    if (!spot || !box || this.#busy.has("comment-send")) return;
+    const receipt = await this.#command({
+      kind: "prompt",
+      sessionId: spot.sessionId,
+      text: "",
+      comments: forHelm([this.#chip(spot, box.value)]),
+    }, "comment-send");
+    // A failed send keeps the box and its words for another try.
+    if (receipt.status === "succeeded" && this.#commenting === spot) {
+      this.#closeComment();
+      // A sub-agent's panel is open: the words went to the session's agent.
+      if (this.#subagent) this.#note("Sent to the session's agent");
+    }
+  }
+
+  /** Adds the quote in the comment box, with its words, as a chip. */
   #addComment(): void {
     const spot = this.#commenting;
     const box = this.querySelector<HTMLInputElement>(".comment-pop input");
     if (!spot || !box) return;
-    const added = this.#comments.add(spot.sessionId, {
-      ...(spot.mark !== undefined ? { mark: spot.mark } : {}),
-      ...(spot.reply !== undefined ? { reply: spot.reply } : {}),
-      quote: spot.quote,
-      text: box.value,
-    });
+    // Without words of the user's, it is a bare quote.
+    const added = this.#comments.add(
+      spot.sessionId,
+      this.#chip(spot, box.value),
+    );
     if (!added) return box.focus();
     this.#closeComment();
   }
@@ -2228,6 +2278,7 @@ export class HelmApp extends LitElement {
       : [];
     const ranges: Range[] = [];
     for (const comment of comments) {
+      if (comment.seq !== undefined) continue;
       const on = comment.mark ?? "reply";
       const text = this.querySelector<HTMLElement>(
         `.overview [data-comment-on="${on}"]`,
@@ -2404,6 +2455,48 @@ export class HelmApp extends LitElement {
     if (files.length === 0) return;
     const refused = await into.add(files);
     if (refused) this.#fail(refused);
+  }
+
+  /**
+   * The passages the next message points at, as chips above the composer:
+   * who said each and its first line, the whole on hover or tap.
+   */
+  #chipsView(sessionId: string): TemplateResult | typeof nothing {
+    const chips = this.#comments.list(sessionId);
+    if (chips.length === 0) return nothing;
+    return html`
+      <ul class="quote-chips">
+        ${chips.map((chip, index) => {
+          const first = chip.quote.split("\n")[0];
+          const whole = `${chip.quote}${
+            chip.text ? `\n\nYour comment: ${chip.text}` : ""
+          }`;
+          return html`
+            <li class="quote-chip">
+              <details>
+                <summary title="${whole}">
+                  <span class="chip-who">${chipWho(chip.who)}</span>
+                  <q>${first}</q>${chip.text
+                    ? html`<span class="chip-text">${chip.text}</span>`
+                    : nothing}
+                </summary>
+                <div class="chip-whole">${chip.quote}</div>
+              </details>
+              <button
+                type="button"
+                class="plain"
+                aria-label="Remove this quote"
+                title="Remove"
+                @click="${() => {
+                  this.#comments.remove(sessionId, index);
+                  this.requestUpdate();
+                }}"
+              >✕</button>
+            </li>
+          `;
+        })}
+      </ul>
+    `;
   }
 
   #attachment(
@@ -5706,17 +5799,6 @@ export class HelmApp extends LitElement {
             </div>
           `
           : nothing}
-        ${this.#comments.list(session.id).length > 0 &&
-            session.role !== "claims"
-          ? html`
-            <div class="push-back comments-pending">
-              ${this.#comments.list(session.id)
-                .length} comment${this.#comments.list(session.id).length === 1
-                ? ""
-                : "s"} on the agent's words go with your next message.
-            </div>
-          `
-          : nothing}
         ${rejecting
           ? html`
             <div class="push-back reject">
@@ -5771,6 +5853,7 @@ export class HelmApp extends LitElement {
                 this.#attach([...event.dataTransfer.files], attachments);
               }}"
             >
+              ${this.#chipsView(session.id)}
               ${attachments.files.length > 0
                 ? html`
                   <ul class="attachments">
@@ -5846,6 +5929,20 @@ export class HelmApp extends LitElement {
               >Send ${keycap("send")}</button>
             </div>
           `}
+        ${session.role === "claims" ? nothing : commentPopover({
+          selected: this.#selected?.sessionId === session.id
+            ? this.#selected
+            : null,
+          commenting: this.#commenting?.sessionId === session.id
+            ? this.#commenting
+            : null,
+          quote: () => this.#quoteSelected(),
+          start: () => this.#startComment(),
+          send: () => this.#sendComment(),
+          sending: this.#busy.has("comment-send"),
+          add: () => this.#addComment(),
+          cancel: () => this.#closeComment(),
+        })}
         ${this.#subagent
           ? this.#subagentView(session, this.#subagent)
           : nothing}
@@ -5905,21 +6002,6 @@ export class HelmApp extends LitElement {
           `refill:${sessionId}`,
         ),
       busy: (key) => this.#busy.has(key),
-      comments: this.#comments.list(id),
-      removeComment: (index) => {
-        this.#comments.remove(id, index);
-        this.requestUpdate();
-      },
-      sendComments: () => this.#sendComments(id),
-      popover: commentPopover({
-        selected: this.#selected?.sessionId === id ? this.#selected : null,
-        commenting: this.#commenting?.sessionId === id
-          ? this.#commenting
-          : null,
-        start: () => this.#startComment(),
-        add: () => this.#addComment(),
-        cancel: () => this.#closeComment(),
-      }),
     });
   }
 
@@ -6540,4 +6622,9 @@ function sentFiles(files: Attachment[]): { name: string; data: string }[] {
     name: name.slice(-200),
     data: base64Of(url),
   }));
+}
+
+/** Who said a chip's words, in a word or two. */
+function chipWho(who: string | undefined): string {
+  return !who || who === "agent" ? "agent" : who;
 }

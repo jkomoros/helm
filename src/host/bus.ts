@@ -1295,6 +1295,8 @@ export class Bus {
       MAX_WAIT_SECONDS,
       Math.max(1, Number(args.timeoutSeconds) || DEFAULT_WAIT_SECONDS),
     );
+    // One limit for the whole call, however many things it waits on.
+    const deadline = performance.now() + seconds * 1000;
     if (live(child.status)) {
       const outcome = await new Promise<
         "settled" | "timeout" | "cancelled" | "detached"
@@ -1333,12 +1335,35 @@ export class Bus {
           `turn: its final message is delivered to you when it finishes.`;
       }
     }
-    // Taken here, the report is this call's result and is not also sent as
-    // a message.
+    // A report of the child's on its way as a message now is waited for
+    // first, so none is taken or made ahead of it: they reach the agent in
+    // the order they were made.
+    const flying = this.#flying(caller, child);
+    if (flying.length > 0) {
+      const outcome = await this.#hold(
+        caller.id,
+        Promise.allSettled(flying),
+        deadline,
+      );
+      if (outcome === "cancelled") {
+        // Nothing reads this call's result now: a turn end it was to
+        // report goes as a message instead, behind what is on its way.
+        this.#deliverReport(child.id);
+        throw new BusError("the wait ended because your own turn ended.");
+      }
+      if (this.#flying(caller, child).length > 0) {
+        this.#deliverReport(child.id);
+        return `${label(child)} (${child.status}): its report is reaching ` +
+          `you as a message now, and any newer one follows it as a message, ` +
+          `in order, so neither is repeated here.`;
+      }
+    }
+    // Taken here, the reports are this call's result and are not also sent
+    // as messages: any still owed from earlier turns, oldest first, then
+    // the turn that just ended.
+    const taken = this.#take(caller, child);
     const fresh = this.#report(child, "wait");
-    const taken = await this.#take(caller, child, seconds);
-    // Reports still owed from earlier turns come first, oldest first.
-    const reports = [...taken.texts, ...(fresh ? [fresh.text] : [])];
+    const reports = [...taken, ...(fresh ? [fresh.text] : [])];
     if (reports.length > 0) {
       return `${label(child)} ended its turn (${child.status}). ` +
         (reports.length === 1
@@ -1348,11 +1373,6 @@ export class Bus {
         reports.map(agentWritten).join("\n\n---\n\n");
     }
     // Each report reaches the agent once: one it has had is not repeated.
-    if (taken.inFlight) {
-      return `${label(child)} has ended no turn since its last report ` +
-        `(${child.status}), and that report is reaching you as a message ` +
-        `now, so it is not repeated here.`;
-    }
     return this.#reported(child)
       ? `${label(child)} has ended no turn since its last report ` +
         `(${child.status}), and that report has already been given to you, ` +
@@ -1369,53 +1389,66 @@ export class Bus {
       .some((event) => (event.native as BusTurn).report);
   }
 
+  /** A child's reports to its parent that are owed, oldest first. */
+  #owedReports(parent: StoredSession, child: StoredSession): EventRecord[] {
+    return this.#port.store.undeliveredBus(parent.id).filter((event) => {
+      const message = event.native as BusReceived;
+      return message.type === "report" && message.from === child.id;
+    });
+  }
+
+  /** The deliveries in flight of a child's owed reports to its parent. */
+  #flying(parent: StoredSession, child: StoredSession): Promise<unknown>[] {
+    return this.#owedReports(parent, child).map((event) =>
+      this.#giving.get((event.native as BusReceived).messageId)
+    ).filter((delivery) => delivery !== undefined);
+  }
+
+  /**
+   * Waits for `what` until the deadline, or until the caller's own turn
+   * ends: then nothing will read what the call returns.
+   */
+  #hold(
+    callerId: string,
+    what: Promise<unknown>,
+    deadline: number,
+  ): Promise<"settled" | "timeout" | "cancelled"> {
+    return new Promise((resolve) => {
+      const timer = setTimeout(
+        () => waiter.finish("timeout"),
+        Math.max(0, deadline - performance.now()),
+      );
+      // A wait must not keep the process from exiting.
+      if (typeof timer === "object") timer.unref();
+      else Deno.unrefTimer(timer);
+      const waiter: Waiter = {
+        parentId: callerId,
+        // On no child: only the caller's turn ending, or helm stopping,
+        // finishes it early.
+        childId: "",
+        finish: (outcome) => {
+          clearTimeout(timer);
+          this.#waiters.delete(waiter);
+          resolve(outcome === "detached" ? "settled" : outcome);
+        },
+      };
+      this.#waiters.add(waiter);
+      what.then(() => waiter.finish("settled"));
+    });
+  }
+
   /**
    * The reports a child made that the waiting parent has not been given,
    * oldest first, taken as a wait's result: each is marked delivered, as
-   * the wait's, so it is spent once and never also given as a message. One
-   * being given as a message right now is waited for, up to the wait's own
-   * time; if that delivery fails, the wait takes it, and if it is still
-   * on its way, the wait leaves it be and says so.
+   * the wait's, so it is spent once and never also given as a message.
+   * Called once none of them is on its way as a message.
    */
-  async #take(
-    parent: StoredSession,
-    child: StoredSession,
-    seconds: number,
-  ): Promise<{ texts: string[]; inFlight: boolean }> {
-    const owed = () =>
-      this.#port.store.undeliveredBus(parent.id).filter((event) => {
-        const message = event.native as BusReceived;
-        return message.type === "report" && message.from === child.id;
-      });
-    const flying = owed().map((event) =>
-      this.#giving.get((event.native as BusReceived).messageId)
-    ).filter((delivery) => delivery !== undefined);
-    if (flying.length > 0) {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        Promise.allSettled(flying),
-        new Promise((resolve) => {
-          timer = setTimeout(resolve, seconds * 1000);
-          // A wait must not keep the process from exiting.
-          if (typeof timer === "object") timer.unref();
-          else Deno.unrefTimer(timer);
-        }),
-      ]);
-      clearTimeout(timer);
-    }
-    const texts: string[] = [];
-    let inFlight = false;
-    for (const event of owed()) {
+  #take(parent: StoredSession, child: StoredSession): string[] {
+    return this.#owedReports(parent, child).map((event) => {
       const message = event.native as BusReceived;
-      // What is still on its way, and anything after it, arrives in order.
-      if (inFlight || this.#giving.has(message.messageId)) {
-        inFlight = true;
-        continue;
-      }
       this.delivered(parent.id, message.messageId, "wait");
-      texts.push(message.text);
-    }
-    return { texts, inFlight };
+      return message.text;
+    });
   }
 
   async #stop(callerId: string, args: Record<string, unknown>) {
@@ -1884,16 +1917,29 @@ export class Bus {
     const { store } = this.#port;
     const owed = store.undeliveredBus(sessionId);
     const session = store.session(sessionId);
-    // A report a wait took was its tool's result, never input to give
-    // again after a restart.
-    const taken = new Set(
-      again.length === 0 ? [] : store.eventsOfKinds(
-        sessionId,
-        [BUS_DELIVERED],
-        Math.min(...again.map((event) => event.seq)),
-      ).filter((event) => (event.native as BusDelivered).via === "wait")
-        .map((event) => (event.native as BusDelivered).messageId),
-    );
+    // A report a wait took was its tool's result, not input to give again
+    // after a restart, once the log shows the provider had a tool's result
+    // after it. If helm stopped before that, the agent may never have read
+    // it, and it is given again as a message: twice rather than never.
+    const taken = new Set<string>();
+    if (again.length > 0) {
+      let pending: string[] = [];
+      for (
+        const event of store.eventsOfKinds(
+          sessionId,
+          [BUS_DELIVERED, "tool_result"],
+          Math.min(...again.map((one) => one.seq)),
+        )
+      ) {
+        if (event.kind === BUS_DELIVERED) {
+          const native = event.native as BusDelivered;
+          if (native.via === "wait") pending.push(native.messageId);
+        } else if (event.source === "provider" && !event.parentToolUseId) {
+          for (const messageId of pending) taken.add(messageId);
+          pending = [];
+        }
+      }
+    }
     return [
       ...again.filter((event) =>
         !owed.some((one) => one.seq === event.seq) &&
@@ -2014,13 +2060,15 @@ export class Bus {
    * changes, and at the next start.
    */
   async give(sessionId: string, again: EventRecord[] = []): Promise<void> {
-    const repeat = new Set(again.map((event) => event.seq));
+    const id = (event: EventRecord) => (event.native as BusReceived).messageId;
+    // What it had before this began is given again on purpose; anything
+    // else a wait may take while an earlier one is being given.
+    const had = new Set(
+      again.filter((event) => this.#acked(sessionId, id(event)))
+        .map((event) => event.seq),
+    );
     for (const event of this.#owed(sessionId, again)) {
-      // While one was being given, a wait may have taken a later one.
-      if (
-        !repeat.has(event.seq) &&
-        this.#acked(sessionId, (event.native as BusReceived).messageId)
-      ) continue;
+      if (!had.has(event.seq) && this.#acked(sessionId, id(event))) continue;
       if (!(await this.#give(sessionId, event))) return;
     }
   }
@@ -2141,8 +2189,12 @@ export class Bus {
       after,
       ended,
     );
-    const bus = given.filter((event) => event.kind === BUS_DELIVERED)
-      .map((event) => (event.native as BusDelivered).messageId);
+    // A report it took as a wait's result was asked for, and drove nothing:
+    // in a turn the user started it does not make that turn the bus's.
+    const bus = given.filter((event) =>
+      event.kind === BUS_DELIVERED &&
+      (event.native as BusDelivered).via !== "wait"
+    ).map((event) => (event.native as BusDelivered).messageId);
     const human = given.some(humanTyped);
     // A family stop covers the turn it stopped. One the provider never
     // confirmed, with more given to the session after it, does not cover

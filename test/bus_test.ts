@@ -306,29 +306,45 @@ Deno.test("a wait takes every report it has not had from a child, oldest first",
   await host.stop();
 });
 
-Deno.test("a report a wait took is not given again when a restart cuts the parent's turn off", async () => {
-  const store = new Store(":memory:");
-  const before = await rig({ store, bus: { unattendedTurns: 1 } });
-  const parent = await before.start();
-  const child = await before.spawn(parent);
-  before.finish(child, "TAKEN-REPORT");
-  await settle();
-  const wait = await before.driver.tool(parent, "wait_for_session", {
-    sessionId: child,
-  });
-  assertStringIncludes(wait.text, "TAKEN-REPORT");
-  // helm stops before the parent's agent says anything more.
-  await before.host.stop();
-  const after = await rig({ store, resume: true });
-  await settle();
-  assertEquals(
-    after.driver.calls.filter((c) =>
-      c.id === parent && JSON.stringify(c).includes("TAKEN-REPORT")
-    ),
-    [],
+for (const read of [true, false]) {
+  Deno.test(
+    `a report a wait took is ${
+      read ? "not given again" : "given again"
+    } when a restart cuts the parent's turn off ${
+      read ? "after" : "before"
+    } the provider had the tool's result`,
+    async () => {
+      const store = new Store(":memory:");
+      const before = await rig({ store, bus: { unattendedTurns: 1 } });
+      const parent = await before.start();
+      const child = await before.spawn(parent);
+      before.finish(child, "TAKEN-REPORT");
+      await settle();
+      const wait = await before.driver.tool(parent, "wait_for_session", {
+        sessionId: child,
+      });
+      assertStringIncludes(wait.text, "TAKEN-REPORT");
+      // The provider logs the tool's result, or helm stops before it does.
+      // Either way the parent's agent says nothing more.
+      if (read) {
+        before.driver.emit(
+          parent,
+          claudeEvents.toolResult("toolu_w", wait.text),
+        );
+      }
+      await before.host.stop();
+      const after = await rig({ store, resume: true });
+      await settle();
+      assertEquals(
+        after.driver.calls.filter((c) =>
+          c.id === parent && JSON.stringify(c).includes("TAKEN-REPORT")
+        ).length,
+        read ? 0 : 1,
+      );
+      await after.host.stop();
+    },
   );
-  await after.host.stop();
-});
+}
 
 Deno.test("a wait takes a report that was recorded and held, and it is not given again", async () => {
   const { host, driver, start, spawn, finish, execute, kinds } = await rig({
@@ -1175,4 +1191,33 @@ Deno.test("a restart reports no turn twice and none that was the user's alone", 
     );
     await again.host.stop();
   }
+});
+
+Deno.test("a report a wait takes in a turn the user drove does not make that turn reportable", async () => {
+  const { host, driver, start, spawn, finish, execute } = await rig();
+  const root = await start();
+  const middle = await spawn(root);
+  const below = await spawn(middle);
+  finish(middle, "set my child going");
+  await settle();
+  finish(root, "noted");
+  await settle();
+  // The user talks to the middle session, which waits on its own child.
+  await execute({ kind: "prompt", sessionId: middle, text: "how is it?" });
+  const waiting = driver.tool(middle, "wait_for_session", { sessionId: below });
+  await settle();
+  finish(below, "BELOW-DONE");
+  const wait = await waiting;
+  assertStringIncludes(wait.text, "BELOW-DONE");
+  driver.calls = [];
+  finish(middle, "ANSWER-TO-THE-USER");
+  await settle();
+  // That turn was the user's: the root is not woken with its answer.
+  assertEquals(
+    driver.calls.filter((c) =>
+      c.id === root && JSON.stringify(c).includes("ANSWER-TO-THE-USER")
+    ),
+    [],
+  );
+  await host.stop();
 });

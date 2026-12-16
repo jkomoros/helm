@@ -47,11 +47,16 @@ Delivery:
   it arrives once. A wait also takes, as its result, every report of that
   child's that was made and not yet given (held while the family is parked, or
   whose delivery failed), oldest first, and each is then never given as a
-  message, after a restart either. A report being given as a message at that
-  moment is waited for, up to the wait's own time: if it arrives, or the time
-  runs out first, the wait says so and does not repeat it; if its delivery
-  fails, the wait takes it. A wait on a child whose reports the parent has all
-  had says so and does not repeat them.
+  message. A report of the child's being given as a message at that moment is
+  waited for first, within the same time limit, so reports reach the agent in
+  the order they were made: if it arrives, the wait goes on as above; if its
+  delivery fails, the wait takes it; if the time runs out, the wait takes and
+  makes nothing, says the report is on its way, and any newer report follows it
+  as a message. If the caller's own turn ends meanwhile, the wait takes nothing,
+  since nothing would read its result. A wait on a child whose reports the
+  parent has all had says so and does not repeat them. A report taken by a wait
+  does not count as bus input that drove the parent's turn: a turn the user
+  started in the parent stays the user's, and is not reported further up.
 - A turn that only the human drove (the human typed to the child, and nothing
   came over the bus since the last report) is not reported: talking to a child
   directly does not wake its parent. The exception is a child whose last report
@@ -103,13 +108,17 @@ Delivery is a ledger in the log, and nothing about it lives only in memory:
   starts no new ones.
 - A report read as the result of `wait_for_session` is marked delivered like one
   sent as a message, so it is spent from the family's budget the same, and its
-  `helm.bus.delivered` says `via: "wait"`, so a restart that cuts the parent's
-  turn off does not give it again as a message. What a wait takes or repeats is
-  read from the same ledger (the parent's owed `helm.bus.received` reports from
-  that child, and whether any `helm.bus.turn` of the child's names a report), so
-  it holds across a restart. Only a delivery in flight is kept in memory, and
-  none outlives the process. `Bus.give` checks each message is still owed as it
-  reaches it, since a wait may take one while an earlier one is being given.
+  `helm.bus.delivered` says `via: "wait"`. After a restart that cut the parent's
+  turn off, such a report is not given again once the log shows a tool's result
+  after it (the agent had it); without one, helm may have stopped before the
+  agent read it, so it is given again as a message. What a wait takes or repeats
+  is read from the same ledger (the parent's owed `helm.bus.received` reports
+  from that child, and whether any `helm.bus.turn` of the child's names a
+  report), so it holds across a restart. Only a delivery in flight is kept in
+  memory, and none outlives the process. `Bus.give` checks, as it reaches each
+  message, that it is still owed, unless the session had it before the call
+  began and it is given again on purpose: a wait may take one while an earlier
+  one is being given.
 
 ## Authority
 
@@ -533,6 +542,11 @@ note, with a link, where a child of its was taken over.
   already running, so it is given and spent past the allowance. It takes them
   ahead of anything else the parent is owed and is held from, so they may reach
   the parent before older messages from others.
+- If helm stops after a wait took a report and before the provider logged the
+  tool's result, the report is given again as a message after the restart: the
+  agent may see it twice, which helm prefers to never. A tool's result logged
+  after it is taken as proof it was read, even if it was another tool's in the
+  same step.
 - Which families were stopped is kept in memory: a spawn in flight across a
   restart of helm is lost with the process, so nothing needs it after one.
 - A message held because the user widened the child past its sender stays held

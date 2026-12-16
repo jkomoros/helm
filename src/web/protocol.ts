@@ -20,6 +20,7 @@ import {
   type EventRecord,
   type HeldAct,
   type HostDescription,
+  type MachineDescription,
   type ModelDescription,
   type ProfileAccount,
   type ProfileLimit,
@@ -76,6 +77,7 @@ export type ServerMessage =
   | { type: "held"; sessionId: string; held: HeldAct[] }
   | { type: "limits"; limits: ProfileLimit[] }
   | { type: "models"; profile: string; models: ModelDescription[] }
+  | { type: "machines"; machines: MachineDescription[] }
   | { type: "account"; profile: string; account: ProfileAccount }
   /** One live event of the session this socket has open. */
   | { type: "event"; event: EventRecord }
@@ -368,6 +370,17 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         kind: raw.kind,
         sessionId: sessionId(),
         subagentId: text(raw.subagentId, "subagentId", 200),
+      };
+    case "set-machine":
+      if (typeof raw.allowed !== "boolean") {
+        throw new Error("allowed must be true or false");
+      }
+      return {
+        ...base,
+        kind: "set-machine",
+        sessionId: sessionId(),
+        machine: text(raw.machine, "machine", 100),
+        allowed: raw.allowed,
       };
     case "answer-held-act": {
       if (raw.decision !== "allow" && raw.decision !== "deny") {

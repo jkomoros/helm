@@ -421,6 +421,9 @@ export class HelmApp extends LitElement {
           this.#description.models[message.profile] = message.models;
         }
         break;
+      case "machines":
+        if (this.#description) this.#description.machines = message.machines;
+        break;
       case "account":
         if (this.#description) {
           this.#description.accounts[message.profile] = message.account;
@@ -1622,7 +1625,15 @@ export class HelmApp extends LitElement {
       showingCleared: showing,
       moving: this.#busy.has(`move:${session.id}`),
       groups: this.#groups(),
+      machines: this.#description?.machines ?? [],
       actions: {
+        setMachine: (machine, allowed) =>
+          this.#command({
+            kind: "set-machine",
+            sessionId: session.id,
+            machine,
+            allowed,
+          }),
         open: () => {
           location.hash = `#/s/${session.id}`;
         },

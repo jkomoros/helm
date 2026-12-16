@@ -518,3 +518,45 @@ Deno.test("set-group and a move to a directory are checked like any command", ()
   assertEquals(moved.command.profile, undefined);
   assertThrows(() => parse({ kind: "move", sessionId: "s1", cwd: 5 }));
 });
+
+Deno.test("a session's menu gives it a linked machine and takes it back", () => {
+  const { calls, actions } = recorder();
+  const items = (
+    record: SessionRecord,
+    provider: ProviderDescription = { ...claude, usesMachines: true },
+  ) => {
+    const menu = sessionMenu(record, {
+      current: false,
+      providers: [provider],
+      models: [],
+      profileLabel: (profile) => profile,
+      rail: [],
+      hiddenSubagents: 0,
+      showingCleared: false,
+      moving: false,
+      groups: [],
+      machines: [
+        { name: "laptop", connected: true, host: "mbp" },
+        { name: "mini", connected: false, host: null },
+      ],
+      actions,
+    }).find((item) =>
+      item.kind === "submenu" && item.label === "Machines it may use"
+    );
+    return menu?.kind === "submenu"
+      ? menu.items.filter((item) => item.kind === "action")
+      : null;
+  };
+  const [laptop, mini] = items(session({ machines: ["mini"] }))!;
+  assertEquals([laptop.label, laptop.checked], ["laptop", false]);
+  assertEquals([mini.label, mini.checked], ["mini (not connected)", true]);
+  laptop.run();
+  mini.run();
+  assertEquals(calls, [
+    ["setMachine", "laptop", true],
+    ["setMachine", "mini", false],
+  ]);
+  assertEquals(items(session({ sandbox: true }))![0].disabled, true);
+  // A provider whose sessions cannot use one is offered none.
+  assertEquals(items(session(), claude), null);
+});

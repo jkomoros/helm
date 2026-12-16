@@ -15,10 +15,11 @@ of a self-update that goes wrong.
 
 The design is worth revisiting when any of these stops being true:
 
-- **One person, one Mac.** There is one operator, and every allowed login has
-  the same full power. A second person, or a second machine hosting sessions,
-  needs real per-user authority and a host that is not in the web server's
-  process.
+- **One person, one home.** There is one operator, and every allowed login has
+  the same full power; a second person needs real per-user authority. Sessions
+  all run on the Mac helm runs on. They can act on another Mac
+  ([docs/machines.md](docs/machines.md)), but running them there is designed and
+  not built.
 - **The vendor's binary does the work.** helm drives the installed, unmodified
   Claude Code through the Claude Agent SDK, and the installed Codex CLI through
   `codex app-server`, each on the subscription login already on the machine. If
@@ -85,6 +86,23 @@ page's own origin, and from the local user must carry the local key.
 
 `scripts/launchd.sh install` installs a launchd agent that starts helm at login
 and restarts it if it exits; `scripts/launchd.sh uninstall` removes it.
+
+### Other Macs
+
+A Mac can be linked to helm so that agents can run commands on it: with helm on
+a Mac that stays on, they can still install an app on the laptop you are at, or
+look after what runs there.
+
+```sh
+deno task machine add laptop            # where helm runs; prints a code
+deno task machine join https://…:4780   # on the laptop, which asks for it
+scripts/launchd.sh install machine      # on the laptop, to keep it linked
+```
+
+No session may use it until you say so, in the session's menu under **Machines
+it may use**; then each command is subject to the session's permission mode.
+[docs/machines.md](docs/machines.md) has the design, how to move helm itself to
+another Mac, and what comes next.
 
 ### Back it up
 
@@ -575,6 +593,9 @@ What v0 enforces in its own code, and what it leaves to the provider.
   is to put the host out of the agents' reach: its own macOS user or a socket
   only a broker can open, or sessions sandboxed so they cannot read the data
   directory or connect to helm's port.
+- **A linked Mac is within the same reach.** An agent that gets to helm as above
+  can let itself use a linked machine, and then run anything there. Link only
+  Macs you would let this one's agents use.
 - A repository trusted once stays trusted. Settings, hooks and MCP servers it
   gains later load without a new question, and its permission rules can still
   let acts through without a held act.

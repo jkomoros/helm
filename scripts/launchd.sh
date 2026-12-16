@@ -7,14 +7,21 @@
 # runs with the PATH of the shell that installs it, which is the PATH helm's
 # agents see, so install from a shell where `claude`, `git` and `deno` resolve.
 #
-#   scripts/launchd.sh install
-#   scripts/launchd.sh uninstall
-#   scripts/launchd.sh status
+#   scripts/launchd.sh install     [machine]
+#   scripts/launchd.sh uninstall   [machine]
+#   scripts/launchd.sh status      [machine]
 #
-# Output goes to data/helm.log.
+# With `machine` it is not helm that is kept running but this Mac's link to a
+# helm on another Mac (docs/machines.md).
+#
+# Output goes to data/helm.log, or data/machine.log.
 set -euo pipefail
 
-label="dev.helm.server"
+case "${2:-}" in
+  '') label="dev.helm.server" task="start" log="helm.log" ;;
+  machine) label="dev.helm.machine" task="machine run" log="machine.log" ;;
+  *) echo "the second argument is \`machine\` or nothing" >&2; exit 2 ;;
+esac
 plist="$HOME/Library/LaunchAgents/$label.plist"
 domain="gui/$(id -u)"
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,7 +50,7 @@ case "${1:-}" in
   <array>
     <string>$(escape "$deno")</string>
     <string>task</string>
-    <string>start</string>
+$(for word in $task; do echo "    <string>$word</string>"; done)
   </array>
   <key>EnvironmentVariables</key>
   <dict>
@@ -53,13 +60,13 @@ case "${1:-}" in
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
-  <key>StandardOutPath</key><string>$(escape "$root/data/helm.log")</string>
-  <key>StandardErrorPath</key><string>$(escape "$root/data/helm.log")</string>
+  <key>StandardOutPath</key><string>$(escape "$root/data/$log")</string>
+  <key>StandardErrorPath</key><string>$(escape "$root/data/$log")</string>
 </dict>
 </plist>
 EOF
     launchctl bootstrap "$domain" "$plist"
-    echo "Installed $label, running $root. Log: $root/data/helm.log"
+    echo "Installed $label, running $root. Log: $root/data/$log"
     ;;
   uninstall)
     launchctl bootout "$domain/$label" 2>/dev/null || true
@@ -71,7 +78,7 @@ EOF
       echo "$label is not installed."
     ;;
   *)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

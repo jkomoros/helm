@@ -14,6 +14,7 @@ import {
   SOCKET_PROTOCOL,
   socketKey,
 } from "./auth.ts";
+import { MACHINE_HEADER, MACHINE_KEY_HEADER } from "../machines/protocol.ts";
 import {
   MAX_CATCH_UP,
   PAGE_SIZE,
@@ -29,8 +30,16 @@ export interface Updates {
   subscribe(listener: () => void): () => void;
 }
 
+/** Where linked machines are let in. */
+export interface MachineDoor {
+  authenticate(name: string | null, key: string | null): Promise<boolean>;
+  attach(name: string, socket: WebSocket): void;
+}
+
 export interface WebServerOptions {
   host: HostApi;
+  /** Absent, no other Mac can be linked. */
+  machines?: MachineDoor;
   /** Absent where helm cannot update itself. */
   updates?: Updates;
   port: number;
@@ -240,6 +249,41 @@ export function createHandler(options: WebServerOptions) {
     return response;
   };
 
+  /** A linked machine connecting. `authorize()` has already passed it. */
+  const machine = async (
+    request: Request,
+    door: MachineDoor,
+    needsKey: boolean,
+  ): Promise<Response> => {
+    // Browsers always say where a WebSocket comes from, and no page has
+    // business here.
+    if (request.headers.has("origin")) {
+      return new Response("Not for pages", { status: 403 });
+    }
+    if (
+      needsKey &&
+      !keyMatches(request.headers.get(KEY_HEADER), options.localKey!)
+    ) {
+      return new Response("A machine connects over the tailnet", {
+        status: 403,
+      });
+    }
+    const name = request.headers.get(MACHINE_HEADER);
+    if (
+      !await door.authenticate(name, request.headers.get(MACHINE_KEY_HEADER))
+    ) {
+      return new Response("This machine is not linked, or its code is wrong", {
+        status: 403,
+      });
+    }
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+      return new Response("Expected a WebSocket", { status: 426 });
+    }
+    const { socket, response } = Deno.upgradeWebSocket(request);
+    door.attach(name!, socket);
+    return response;
+  };
+
   const headers = (contentType: string, hostHeader: string | null) => {
     // Safari does not let `'self'` cover WebSockets, so the socket's origin
     // is named. The host is echoed only if it is plainly a host.
@@ -263,7 +307,7 @@ export function createHandler(options: WebServerOptions) {
     };
   };
 
-  const handler = (request: Request): Response => {
+  const handler = (request: Request): Response | Promise<Response> => {
     const auth = authorize(request.headers, options.allowedLogins);
     if (!auth.ok) return new Response(auth.reason, { status: 403 });
     if (request.method !== "GET") {
@@ -327,6 +371,9 @@ export function createHandler(options: WebServerOptions) {
           });
         }
         return upgrade(request, auth.user);
+      case "/machine":
+        if (!options.machines) break;
+        return machine(request, options.machines, needsKey);
     }
     return new Response("Not found", { status: 404 });
   };

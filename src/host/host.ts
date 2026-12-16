@@ -45,7 +45,10 @@ import type {
   PermissionDecision,
   PermissionRequest,
   SessionContext,
+  SessionTool,
 } from "./driver.ts";
+import { machineTools } from "./machine-tools.ts";
+import type { Machines } from "../machines/machines.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import { PullFinder, pullLinks } from "./pulls.ts";
@@ -94,6 +97,7 @@ import {
   type SessionRole,
   type SessionStatus,
   type SetGroupCommand,
+  type SetMachineCommand,
   type StartCommand,
   type StopSubagentCommand,
   type StoredSession,
@@ -144,6 +148,8 @@ export interface HostOptions {
   /** One per provider offered, in the order the page lists them. */
   drivers: AgentDriver[];
   config: HostConfig;
+  /** The other Macs linked to this helm. Left out, there are none. */
+  machines?: Machines;
   newId?: () => string;
   resolveRepo?: (cwd: string) => RepoInfo;
   /** Looks up pull requests for the details rail. Left out, with `gh`. */
@@ -485,6 +491,7 @@ export class AgentHost implements HostApi {
   #store: Store;
   #drivers = new Map<ProviderId, AgentDriver>();
   #config: HostConfig;
+  #machines: Machines | null;
   #newId: () => string;
   #resolveRepo: (cwd: string) => RepoInfo;
   #listeners = new Set<(notification: HostNotification) => void>();
@@ -527,6 +534,13 @@ export class AgentHost implements HostApi {
       this.#drivers.set(driver.source.id as ProviderId, driver);
     }
     this.#config = options.config;
+    this.#machines = options.machines ?? null;
+    this.#machines?.guard((sessionId, machine) =>
+      this.#usableMachines(sessionId).includes(machine)
+    );
+    this.#machines?.subscribe(() =>
+      this.#notify({ type: "machines", machines: this.#machines!.list() })
+    );
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#resolveRepo = options.resolveRepo ?? resolveRepoWithGit;
     this.#pulls = options.pulls ?? new PullFinder();
@@ -691,7 +705,9 @@ export class AgentHost implements HostApi {
   }
 
   describe(): HostDescription {
+    const machines = this.#machines?.list() ?? [];
     return {
+      ...(machines.length > 0 ? { machines } : {}),
       providers: [...this.#drivers.keys()].map((id) => this.#describe(id)),
       models: Object.fromEntries(this.#models),
       accounts: Object.fromEntries(this.#accounts),
@@ -719,6 +735,7 @@ export class AgentHost implements HostApi {
       defaultMode: this.#defaultMode(provider),
       sandbox: driver.source.capabilities.sandbox,
       carriesTranscript: driver.carrySession !== undefined,
+      usesMachines: driver.source.capabilities.sessionTools === true,
     };
   }
 
@@ -772,8 +789,10 @@ export class AgentHost implements HostApi {
   #report(session: StoredSession): SessionRecord {
     const activity = this.#activityOf(session);
     const cleared = this.#store.clearedSubagents(session.id);
+    const machines = this.#machinesOf(session.id);
     return {
       ...session,
+      ...(machines.length > 0 ? { machines } : {}),
       running: activity.running(),
       subagents: activity.subagents().map((agent) =>
         cleared.has(agent.id) ? { ...agent, cleared: true } : agent
@@ -908,6 +927,8 @@ export class AgentHost implements HostApi {
     } else {
       const immediate = command.kind === "interrupt" ||
         command.kind === "stop-subagent" ||
+        // Taking a machine back must not wait for what is using it.
+        command.kind === "set-machine" ||
         command.kind === "answer-held-act" || command.kind === "start" ||
         // The sidebar's own bookkeeping, which a turn need not finish first.
         command.kind === "clear-subagents";
@@ -1057,8 +1078,11 @@ export class AgentHost implements HostApi {
       case "archive": {
         this.#requireSession(sessionId);
         this.#updateSession(sessionId, { archived: command.archived }, false);
+        if (command.archived) this.#machines?.stopSession(sessionId);
         return Promise.resolve({});
       }
+      case "set-machine":
+        return Promise.resolve(this.#setMachine(command));
       case "move":
         return this.#move(command, sessionId);
       case "set-group":
@@ -1209,7 +1233,100 @@ export class AgentHost implements HostApi {
     }
   }
 
+  /** Lets a session use a machine, or stops it. Only the human asks this. */
+  #setMachine(command: SetMachineCommand): Record<string, unknown> {
+    const { sessionId, machine, allowed, issuedBy } = command;
+    const session = this.#requireSession(sessionId);
+    if (allowed) {
+      if (session.role === "claims") {
+        throw new CommandError(
+          "machines-not-offered",
+          "This session only answers helm; it has no tools.",
+        );
+      }
+      if (!this.#machines?.list().some(({ name }) => name === machine)) {
+        throw new CommandError(
+          "no-machine",
+          `${machine} is not linked to helm.`,
+        );
+      }
+      if (
+        !this.#driverFor(session.provider).source.capabilities.sessionTools
+      ) {
+        throw new CommandError(
+          "machines-not-offered",
+          `${
+            PROVIDER_LABELS[session.provider]
+          } sessions cannot use other machines yet.`,
+        );
+      }
+      if (session.sandbox) {
+        throw new CommandError(
+          "sandboxed",
+          "A sandboxed session cannot use another machine: commands there " +
+            "run outside its sandbox.",
+        );
+      }
+      this.#store.grantMachine(sessionId, machine, issuedBy);
+    } else {
+      this.#store.revokeMachine(sessionId, machine);
+      this.#machines?.stopSession(sessionId, machine);
+    }
+    this.#append(
+      sessionId,
+      helmEvent(
+        "helm.machine",
+        "system",
+        allowed
+          ? `This session may now use ${machine}`
+          : `This session may no longer use ${machine}`,
+        { machine, allowed, issuedBy },
+      ),
+    );
+    this.#updateSession(sessionId, {}, false);
+    return {};
+  }
+
+  /** The machines the human lets a session use. */
+  #machinesOf(sessionId: string): string[] {
+    const machines = this.#machines;
+    return machines
+      ? this.#store.sessionMachines(sessionId)
+        .filter((grant) => machines.covers(grant.machine, grant.grantedAt))
+        .map((grant) => grant.machine)
+      : [];
+  }
+
+  /** Those of them it may use as it stands now. */
+  #usableMachines(sessionId: string): string[] {
+    const session = this.#store.session(sessionId);
+    return !session || session.sandbox || session.archived
+      ? []
+      : this.#machinesOf(sessionId);
+  }
+
+  /**
+   * helm's own tools for a session. It has them with no machine linked too: a
+   * live process cannot be given them later, when one is.
+   */
+  #tools(session: StoredSession): SessionTool[] {
+    const machines = this.#machines;
+    if (
+      // A session that works out claims only answers.
+      !machines || session.role === "claims" ||
+      !this.#driverFor(session.provider).source.capabilities.sessionTools
+    ) return [];
+    return machineTools({
+      machines,
+      sessionId: session.id,
+      // Asked at each call: the human can change it while the agent works.
+      allowed: () => this.#usableMachines(session.id),
+      newId: this.#newId,
+    });
+  }
+
   #context(session: StoredSession): SessionContext {
+    const tools = this.#tools(session);
     const resume = this.#store.sessionResumeState(session.id);
     const instructions = [
       session.role === "orchestrator" && this.#config.helmDir
@@ -1232,6 +1349,7 @@ export class AgentHost implements HostApi {
       sandboxWritePaths: resume?.sandboxWritePaths ?? [],
       title: session.title,
       instructions: instructions || undefined,
+      ...(tools.length > 0 ? { tools } : {}),
     };
   }
 
@@ -2251,6 +2369,7 @@ export class AgentHost implements HostApi {
       sessionId,
       helmEvent("helm.interrupt", "system", "Interrupted", { issuedBy }),
     );
+    this.#machines?.stopSession(sessionId);
     const result = await driver.cancel(sessionId);
     this.#requireSucceeded(result);
     if (!driver.isLive(sessionId)) this.#setStatus(sessionId, "idle");

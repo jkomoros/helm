@@ -184,6 +184,16 @@ export interface SessionRecord extends StoredSession {
   context: ContextUsage | null;
   /** The group it is listed under: `groupRoot`, else `repoRoot`. */
   group: string;
+  /** The linked machines the human lets it use; left out when none. */
+  machines?: string[];
+}
+
+/** Another Mac linked to this helm. See `docs/machines.md`. */
+export interface MachineDescription {
+  name: string;
+  connected: boolean;
+  /** What the Mac calls itself; null while it is not connected. */
+  host: string | null;
 }
 
 /**
@@ -572,6 +582,14 @@ export interface SetGroupCommand extends CommandBase {
   group: string | null;
 }
 
+/** Lets a session run commands on a linked machine, or no longer. */
+export interface SetMachineCommand extends CommandBase {
+  kind: "set-machine";
+  sessionId: string;
+  machine: string;
+  allowed: boolean;
+}
+
 export interface AnswerHeldActCommand extends CommandBase {
   kind: "answer-held-act";
   sessionId: string;
@@ -726,6 +744,7 @@ export type Command =
   | ArchiveCommand
   | MoveCommand
   | SetGroupCommand
+  | SetMachineCommand
   | ClearSubagentsCommand
   | MessageSubagentCommand
   | StopSubagentCommand
@@ -818,6 +837,8 @@ export interface ProviderDescription {
    * provider's own transcript, and so its memory.
    */
   carriesTranscript: boolean;
+  /** Whether its sessions can be let use linked machines. */
+  usesMachines?: boolean;
 }
 
 export interface HostDescription {
@@ -830,6 +851,8 @@ export interface HostDescription {
   defaultSandbox: boolean;
   /** Directories offered for a new session, most recently used first. */
   recentDirectories: string[];
+  /** The other Macs linked to this helm; left out when none. */
+  machines?: MachineDescription[];
 }
 
 export type HostNotification =
@@ -838,6 +861,7 @@ export type HostNotification =
   | { type: "held"; sessionId: string; held: HeldAct[] }
   | { type: "limits"; limits: ProfileLimit[] }
   | { type: "models"; profile: string; models: ModelDescription[] }
+  | { type: "machines"; machines: MachineDescription[] }
   | { type: "account"; profile: string; account: ProfileAccount }
   | { type: "claims"; summary: ClaimsSummary };
 

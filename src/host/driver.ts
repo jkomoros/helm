@@ -27,6 +27,8 @@ export interface DriverCapabilities {
   modes: string[];
   /** Whether the provider can confine a session's commands itself. */
   sandbox: boolean;
+  /** Whether a session can be given helm's own tools (`tools`). */
+  sessionTools?: boolean;
   /** Whether `prompt()` can reach a running turn. */
   midTurnInput: boolean;
   /**
@@ -48,6 +50,36 @@ export interface SourceDescriptor {
   driver: "claude-agent-sdk" | "codex-app-server" | "fake";
   version?: string;
   capabilities: DriverCapabilities;
+}
+
+export interface ToolParameter {
+  type: "string" | "number";
+  description: string;
+  optional?: boolean;
+}
+
+export interface ToolOutcome {
+  text: string;
+  /** The call was refused or failed; `text` says why, for the agent. */
+  isError?: boolean;
+}
+
+/**
+ * A tool helm itself gives a session, described without reference to any
+ * provider. The driver exposes it however its provider allows (for Claude, an
+ * in-process MCP server), and calls `run` when the agent uses it.
+ */
+export interface SessionTool {
+  name: string;
+  description: string;
+  parameters: Record<string, ToolParameter>;
+  /**
+   * The provider decides whether each call needs the human's permission, as
+   * it does for a command of its own. Left out, the tool runs unasked, which
+   * is only for one that does nothing a session's permissions would hold.
+   */
+  asksPermission?: boolean;
+  run(args: Record<string, unknown>): Promise<ToolOutcome>;
 }
 
 /** Where and how a session runs; the same for its start and every resume. */
@@ -84,6 +116,8 @@ export interface SessionContext {
    * prompt. For calls helm makes on its own behalf.
    */
   bare?: boolean;
+  /** helm's own tools for this session, already bound to it. */
+  tools?: SessionTool[];
 }
 
 export interface PromptInput {

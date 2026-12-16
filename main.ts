@@ -18,6 +18,8 @@ import {
 } from "./src/deploy.ts";
 import { AgentHost } from "./src/host/host.ts";
 import { Store } from "./src/host/store.ts";
+import { Enrolment } from "./src/machines/enrolment.ts";
+import { Machines } from "./src/machines/machines.ts";
 import { headCommit, resolveVersion } from "./src/version.ts";
 import { loadLocalKey } from "./src/web/auth.ts";
 import {
@@ -37,8 +39,10 @@ const running = headCommit(projectDir);
 
 Deno.mkdirSync(config.dataDir, { recursive: true });
 const store = new Store(join(config.dataDir, "helm.db"));
+const machines = new Machines(new Enrolment(config.dataDir));
 const host = new AgentHost({
   store,
+  machines,
   drivers: [
     new ClaudeDriver({
       executable: config.claudeExecutable,
@@ -105,6 +109,7 @@ const unwatch = config.port === 0
 
 const server = serve({
   host,
+  machines,
   updates: deployer,
   port: config.port,
   allowedLogins: config.allowedLogins,
@@ -136,6 +141,7 @@ async function stop() {
   unwatch();
   unwatchPage();
   deployer.stop();
+  machines.close();
   await server.stop();
   await host.stop();
   store.close();

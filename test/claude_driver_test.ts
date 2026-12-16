@@ -670,3 +670,53 @@ Deno.test("one sub-agent is stopped by its task id; a quiet word starts no turn"
   assertEquals(sdk.opened[0].interrupts, 0);
   await driver.stop();
 });
+
+Deno.test("helm's tools reach the model, and only some run unasked", async () => {
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(collector().callbacks);
+  const tool = (name: string, asksPermission: boolean) => ({
+    name,
+    description: "",
+    parameters: { what: { type: "string" as const, description: "" } },
+    asksPermission,
+    run: (args: Record<string, unknown>) =>
+      Promise.resolve({ text: `ran ${args.what}`, isError: true }),
+  });
+  await driver.startSession("s1", {
+    ...context,
+    text: "hi",
+    tools: [tool("asks", true), tool("looks", false)],
+  });
+  const { options } = sdk.opened[0];
+  assertEquals(options.allowedTools, ["mcp__helm__looks"]);
+  const servers = options.mcpServers as Record<string, {
+    instance: {
+      _registeredTools: Record<string, {
+        handler: (args: unknown, extra: unknown) => Promise<unknown>;
+      }>;
+    };
+  }>;
+  const registered = servers.helm.instance._registeredTools;
+  assertEquals(Object.keys(registered), ["asks", "looks"]);
+  assertEquals(await registered.asks.handler({ what: "it" }, {}), {
+    content: [{ type: "text", text: "ran it" }],
+    isError: true,
+  });
+  await driver.startSession("s2", { ...context, text: "hi" });
+  assertEquals("mcpServers" in sdk.opened[1].options, false);
+  await driver.startSession("s3", {
+    ...context,
+    text: "hi",
+    bare: true,
+    tools: [tool("asks", true)],
+  });
+  assertEquals(sdk.opened[2].options.mcpServers, {});
+  assertEquals("allowedTools" in sdk.opened[2].options, false);
+  await driver.stop();
+});

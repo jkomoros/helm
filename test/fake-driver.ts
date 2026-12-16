@@ -116,6 +116,7 @@ export class FakeDriver implements AgentDriver {
           ? ["read-only", "auto"]
           : ["auto", "acceptEdits", "default", "plan"],
         sandbox: provider === "claude",
+        sessionTools: provider === "claude",
         midTurnInput: true,
         callerSessionId: provider === "claude",
         resumesElsewhere: provider === "codex",

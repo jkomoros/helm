@@ -126,6 +126,14 @@ CREATE TABLE IF NOT EXISTS cleared_subagents (
   cleared_at TEXT NOT NULL,
   PRIMARY KEY (session_id, subagent_id)
 ) WITHOUT ROWID;
+-- The linked machines a human lets a session run commands on.
+CREATE TABLE IF NOT EXISTS session_machines (
+  session_id TEXT NOT NULL,
+  machine TEXT NOT NULL,
+  granted_by TEXT NOT NULL,
+  granted_at TEXT NOT NULL,
+  PRIMARY KEY (session_id, machine)
+) WITHOUT ROWID;
 `;
 
 type Row = Record<string, unknown>;
@@ -914,6 +922,39 @@ export class Store {
   }
 
   /** The ids of a session's sub-agents cleared from the sidebar. */
+  // Machines
+
+  grantMachine(sessionId: string, machine: string, grantedBy: string): void {
+    this.#run(
+      "INSERT OR REPLACE INTO session_machines VALUES (?, ?, ?, ?)",
+      sessionId,
+      machine,
+      grantedBy,
+      this.#timestamp(),
+    );
+  }
+
+  revokeMachine(sessionId: string, machine: string): void {
+    this.#run(
+      "DELETE FROM session_machines WHERE session_id = ? AND machine = ?",
+      sessionId,
+      machine,
+    );
+  }
+
+  sessionMachines(
+    sessionId: string,
+  ): { machine: string; grantedAt: string }[] {
+    return this.#all(
+      "SELECT machine, granted_at FROM session_machines " +
+        "WHERE session_id = ? ORDER BY machine",
+      sessionId,
+    ).map((row) => ({
+      machine: row.machine as string,
+      grantedAt: row.granted_at as string,
+    }));
+  }
+
   clearedSubagents(sessionId: string): Set<string> {
     return new Set(
       this.#all(

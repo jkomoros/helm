@@ -18,7 +18,12 @@
 
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { query as sdkQuery } from "@anthropic-ai/claude-agent-sdk";
+import {
+  createSdkMcpServer,
+  query as sdkQuery,
+  tool as sdkTool,
+} from "@anthropic-ai/claude-agent-sdk";
+import { z } from "zod";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -26,6 +31,7 @@ import type {
   PromptInput,
   PromptOptions,
   SessionContext,
+  SessionTool,
   SourceDescriptor,
   StartInput,
   SubagentAddress,
@@ -79,6 +85,49 @@ export interface ClaudeDriverOptions {
   /** The environment provider processes start from. */
   baseEnv?: Record<string, string>;
   query?: QueryFunction;
+}
+
+/** The MCP server helm's own tools are offered under. */
+export const HELM_TOOL_SERVER = "helm";
+/**
+ * How long one call of a helm tool may take. The longest is a command on
+ * another machine, whose own limit is an hour (`machine-tools.ts`).
+ */
+const TOOL_TIMEOUT_MS = 65 * 60_000;
+
+/** The name the model calls one of helm's tools by. */
+export function helmToolName(name: string): string {
+  return `mcp__${HELM_TOOL_SERVER}__${name}`;
+}
+
+/** helm's tools for one session, as an in-process MCP server. */
+function toolServer(tools: SessionTool[]) {
+  return createSdkMcpServer({
+    name: HELM_TOOL_SERVER,
+    version: "0.1.0",
+    alwaysLoad: true,
+    timeout: TOOL_TIMEOUT_MS,
+    tools: tools.map((tool) =>
+      sdkTool(
+        tool.name,
+        tool.description,
+        Object.fromEntries(
+          Object.entries(tool.parameters).map(([name, parameter]) => {
+            const type = (parameter.type === "number" ? z.number() : z.string())
+              .describe(parameter.description);
+            return [name, parameter.optional ? type.optional() : type];
+          }),
+        ),
+        async (args: Record<string, unknown>) => {
+          const outcome = await tool.run(args);
+          return {
+            content: [{ type: "text" as const, text: outcome.text }],
+            ...(outcome.isError ? { isError: true } : {}),
+          };
+        },
+      )
+    ),
+  });
 }
 
 /** The modes helm offers, in the order the UI lists them. */
@@ -232,6 +281,7 @@ export class ClaudeDriver implements AgentDriver {
           ? [...CLAUDE_MODES, BYPASS_MODE]
           : [...CLAUDE_MODES],
         sandbox: true,
+        sessionTools: true,
         midTurnInput: true,
         callerSessionId: true,
         resumesElsewhere: false,
@@ -638,6 +688,13 @@ export class ClaudeDriver implements AgentDriver {
       ...(context.model ? { model: context.model } : {}),
       ...(context.mode === BYPASS_MODE
         ? { allowDangerouslySkipPermissions: true }
+        : {}),
+      ...(context.tools?.length && !context.bare
+        ? {
+          mcpServers: { [HELM_TOOL_SERVER]: toolServer(context.tools) },
+          allowedTools: context.tools.filter((tool) => !tool.asksPermission)
+            .map((tool) => helmToolName(tool.name)),
+        }
         : {}),
       sandbox: context.sandbox
         ? {

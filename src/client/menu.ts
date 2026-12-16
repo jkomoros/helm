@@ -5,6 +5,7 @@
  */
 
 import type {
+  MachineDescription,
   ModelDescription,
   ProviderDescription,
   ProviderId,
@@ -46,6 +47,8 @@ export interface SessionActions {
   copy(text: string, what: string): void;
   feedback(): void;
   archive(archived: boolean): void;
+  /** Lets it run commands on a linked machine, or no longer. */
+  setMachine(machine: string, allowed: boolean): void;
   /** Clears these sub-agents from the sidebar. */
   clearSubagents(ids: string[]): void;
   /** Shows or hides the cleared sub-agents under the row. */
@@ -69,6 +72,8 @@ export interface SessionMenuContext {
   moving: boolean;
   /** The groups the sidebar shows now, by their directories. */
   groups: string[];
+  /** The other Macs linked to helm; left out when none. */
+  machines?: MachineDescription[];
   actions: SessionActions;
 }
 
@@ -173,6 +178,26 @@ export function sessionMenu(
       title: session.repoRoot,
     }),
   ];
+  const given = session.machines ?? [];
+  const machineItems: MenuItem[] = (context.machines ?? []).map(
+    ({ name, connected }) => {
+      const allowed = given.includes(name);
+      return action(
+        connected ? name : `${name} (not connected)`,
+        () => actions.setMachine(name, !allowed),
+        {
+          checked: allowed,
+          disabled: !allowed && session.sandbox,
+          title: session.sandbox
+            ? "A sandboxed session cannot use another machine."
+            : allowed
+            ? "Takes it back, and stops what this session is running there."
+            : "Lets this session run commands there, as its permission mode " +
+              "allows.",
+        },
+      );
+    },
+  );
 
   const finished = everyNode(context.rail)
     .filter((node) => node.agent.state !== "running" && !node.cleared)
@@ -215,6 +240,15 @@ export function sessionMenu(
       }),
     ]),
     { kind: "submenu", label: "Show under", items: groupItems },
+    ...(machineItems.length > 0 && provider?.usesMachines
+      ? [
+        {
+          kind: "submenu",
+          label: "Machines it may use",
+          items: machineItems,
+        } as const,
+      ]
+      : []),
     separator,
     ...(finished.length > 0
       ? [

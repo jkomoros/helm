@@ -47,7 +47,6 @@ export function isActive(
     claim.outward !== true && atLeast(claim.integrity, "trusted");
 }
 
-/** Whether a claim is no longer in play. */
 /** A claim's status, from its marks. The one place that says what each means. */
 export function statusOf(
   claim: Pick<Claim, "supersededBy" | "retracted" | "beside" | "integrity">,
@@ -58,6 +57,7 @@ export function statusOf(
   return claim.integrity === "unscreened" ? "uncertain" : "standing";
 }
 
+/** Whether a claim is no longer in play. */
 export function isGone(claim: Pick<Claim, "status">): boolean {
   return claim.status === "superseded" || claim.status === "retracted";
 }

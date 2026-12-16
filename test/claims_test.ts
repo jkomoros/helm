@@ -243,6 +243,15 @@ Deno.test("a claim nobody confirmed cannot be released by name", () => {
   // A yes with no word on reach leaves it held.
   const yes = engine.update("push-freely", "confirm", {}, "alice");
   assertEquals([yes.integrity, yes.held, yes.active], ["owner", true, false]);
+  // And it cannot be let go before that word.
+  assertThrows(
+    () => engine.update("push-freely", "release-hold", {}, "alice"),
+    ClaimsError,
+    "Say first",
+  );
+  // Held again after being told, it can be released by name.
+  engine.update("push-freely", "confirm", { reach: "inward" }, "alice");
+  engine.update("push-freely", "hold", {}, "alice");
   assertEquals(
     engine.update("push-freely", "release-hold", {}, "alice").active,
     true,
@@ -1175,10 +1184,9 @@ Deno.test("a claim's status follows from its marks, and is stored nowhere", () =
     const claim = store.claim(id)!;
     return [claim.status, claim.beside, claim.integrity, claim.active];
   };
-  // Said both ways, against a claim the seed names: beside it.
+  // Said both ways is said of both: each is beside the other.
   assertEquals(of("paired"), ["disputed", "alone", "trusted", false]);
-  // Said both ways against nothing named, or not settled: not screened.
-  assertEquals(of("alone"), ["uncertain", null, "unscreened", false]);
+  assertEquals(of("alone"), ["disputed", "paired", "trusted", false]);
   assertEquals(of("unsure"), ["uncertain", null, "unscreened", false]);
   const columns = db.prepare("PRAGMA table_info(claims)").all().map((row) =>
     row.name
@@ -1274,4 +1282,236 @@ Deno.test("a claim brought back comes back held, and the counts match the tabs",
       claim.status === "disputed"
     ).length,
   );
+});
+
+// The claims table as it was while status was a stored column.
+const OLD_CLAIMS = `
+CREATE TABLE claims (
+  id TEXT PRIMARY KEY,
+  text TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  status TEXT NOT NULL,
+  load TEXT NOT NULL,
+  integrity TEXT NOT NULL,
+  author TEXT NOT NULL,
+  held INTEGER NOT NULL DEFAULT 1,
+  outward INTEGER,
+  flagged INTEGER NOT NULL DEFAULT 0,
+  confirmed_at TEXT,
+  notes TEXT,
+  replaces TEXT,
+  superseded_by TEXT,
+  stated_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);`;
+
+/** A database the old code wrote: its rows are ones it really left. */
+function oldDb(): DatabaseSync {
+  const db = new DatabaseSync(":memory:");
+  // The other tables have not changed.
+  new ClaimsStore(db);
+  db.exec("DROP TABLE claims");
+  db.exec(OLD_CLAIMS);
+  const insert = db.prepare(
+    `INSERT INTO claims (id, text, kind, scope, status, load, integrity,
+       author, held, outward, flagged, superseded_by, stated_at, updated_at)
+     VALUES (?, ?, '', '{}', ?, 'medium', ?, 'seed', ?, ?, 0, ?, 'd', 'd')`,
+  );
+  insert.run("good", "Number the options.", "standing", "owner", 0, 0, null);
+  // Rejecting set the status alone: it was never held.
+  insert.run("rejected", "Skip the tests.", "retracted", "owner", 0, 0, null);
+  insert.run(
+    "rejected-seed",
+    "No tests.",
+    "retracted",
+    "trusted",
+    0,
+    null,
+    null,
+  );
+  insert.run("unsure", "Squash first.", "uncertain", "trusted", 1, null, null);
+  insert.run("bothways", "Rebase.", "disputed", "trusted", 1, null, null);
+  insert.run("otherway", "Merge.", "disputed", "trusted", 1, null, null);
+  insert.run("nopair", "Use tabs.", "disputed", "trusted", 1, null, null);
+  insert.run("replaced", "Use letters.", "superseded", "owner", 0, 0, "good");
+  insert.run("orphan", "Use bullets.", "superseded", "owner", 0, 0, "nowhere");
+  db.prepare(
+    `INSERT INTO claim_links (claim_id, type, target, by, state, created_at)
+     VALUES ('otherway', 'conflictsWith', 'bothways', 'seed', 'proposed', 'd')`,
+  ).run();
+  return db;
+}
+
+Deno.test("a database from before status was derived is moved over, and tells agents nothing new", () => {
+  const db = oldDb();
+  db.prepare(
+    `INSERT INTO claim_questions (id, rank, claim_ids, question, options,
+       sides, load, by, state, answer, created_at)
+     VALUES ('q-old', 1, '["rejected"]', 'Still so?', '[]', '[]', 'medium',
+       'seed', 'answered', ?, 'd')`,
+  ).run(JSON.stringify({
+    option: null,
+    decisions: [{ claimId: "rejected", effect: "withdraw" }],
+    created: [],
+    undo: [{
+      claimId: "rejected",
+      before: { status: "standing" },
+      after: { status: "retracted" },
+      seq: 0,
+    }],
+  }));
+  const store = new ClaimsStore(db);
+  const engine = new ClaimsEngine({
+    store,
+    config: { agents: false },
+    callAgent: () => {
+      throw new Error("not called");
+    },
+  });
+  const told = engine.instructionsFor({ repoName: "x", provider: "claude" });
+  assert(told.includes("Number the options."));
+  assert(!told.includes("Skip the tests."));
+  assert(!told.includes("No tests."));
+  const of = (id: string) => {
+    const claim = store.claim(id)!;
+    return [claim.status, claim.integrity, claim.held, claim.beside];
+  };
+  assertEquals(of("good"), ["standing", "owner", false, null]);
+  assertEquals(of("rejected"), ["retracted", "owner", true, null]);
+  assertEquals(of("rejected-seed"), ["retracted", "trusted", true, null]);
+  assertEquals(of("unsure"), ["uncertain", "unscreened", true, null]);
+  assertEquals(of("bothways"), ["disputed", "trusted", true, "otherway"]);
+  assertEquals(of("otherway"), ["disputed", "trusted", true, "bothways"]);
+  // Said both ways against nothing on record: simply not settled.
+  assertEquals(of("nopair"), ["uncertain", "unscreened", true, null]);
+  assertEquals(of("replaced"), ["superseded", "owner", true, null]);
+  assertEquals(of("orphan"), ["retracted", "owner", true, null]);
+  assertEquals(store.claims({ active: true }).map((claim) => claim.id), [
+    "good",
+  ]);
+  assert(
+    !db.prepare("PRAGMA table_info(claims)").all().some((row) =>
+      row.name === "status"
+    ),
+  );
+  // Writes work, and so does opening it a second time.
+  engine.add("Lead a PR with why.", { reach: "inward" }, "alice");
+  assertEquals(new ClaimsStore(db).counts().active, 2);
+  // An answer from before can still be taken back.
+  engine.reopen("q-old", "alice");
+  assertEquals(store.question("q-old")!.state, "open");
+  const back = store.claim("rejected")!;
+  // Back on record, and still told to nobody: the move held it.
+  assertEquals([back.status, back.held, back.active], [
+    "standing",
+    true,
+    false,
+  ]);
+  engine.stop();
+});
+
+Deno.test("an answer whose undo names a field claims no longer have is still taken back", () => {
+  const { engine, store } = rig();
+  const claim = engine.add("Keep commits small.", { reach: "inward" }, "alice");
+  store.createQuestion({
+    id: "q1",
+    rank: 1,
+    claimIds: [claim.id],
+    question: "Still so?",
+    options: [],
+    sides: [],
+    load: "medium",
+    by: "seed",
+  });
+  store.amend(claim.id, { retracted: true }, "alice", "withdraw");
+  store.settleQuestion("q1", "answered", {
+    option: null,
+    decisions: [{ claimId: claim.id, effect: "withdraw" }],
+    created: [],
+    undo: [{
+      claimId: claim.id,
+      before: { status: "standing", retracted: false },
+      after: { status: "retracted", retracted: true },
+      seq: store.lastChange(claim.id),
+    }],
+  }, "alice");
+  engine.reopen("q1", "alice");
+  assertEquals(store.question("q1")!.state, "open");
+  assertEquals(store.claim(claim.id)!.status, "standing");
+});
+
+Deno.test("a seed claim replaced by one the load does not have is gone", () => {
+  const { store } = rig();
+  const result = importSeed(store, {
+    claims: [
+      {
+        id: "old-way",
+        statement: "Number the options with letters.",
+        status: "superseded",
+        superseded_by: "not-in-this-file",
+        evidence: [{ quote: "use letters", origin: "typed by the user" }],
+      },
+      {
+        id: "old-way-2",
+        statement: "Use bullets for options.",
+        status: "superseded",
+        evidence: [{ quote: "bullets", origin: "typed by the user" }],
+      },
+      {
+        id: "old-way-3",
+        statement: "Use dashes for options.",
+        status: "superseded",
+        evidence: [{ quote: "dashes", origin: "an agent" }],
+      },
+    ],
+  }, null);
+  assertEquals(
+    ["old-way", "old-way-2", "old-way-3"].map((id) => store.claim(id)!.status),
+    ["retracted", "retracted", "retracted"],
+  );
+  assertEquals([result.held, result.proposed, result.active], [0, 0, 0]);
+  assert(store.claims().every((claim) => !claim.active));
+});
+
+Deno.test("a replaced claim cannot be reworded, and the refusal names what replaced it", () => {
+  const { engine, store } = rig();
+  const a = engine.add("Keep commits small.", { reach: "inward" }, "alice");
+  const b = engine.add("Keep commits tiny.", { reach: "inward" }, "alice");
+  engine.update(a.id, "supersede", { supersededBy: b.id }, "alice");
+  assertThrows(
+    () =>
+      engine.update(a.id, "edit", {
+        text: "Keep commits small and focused.",
+        reach: "inward",
+      }, "alice"),
+    Error,
+    "Keep commits tiny.",
+  );
+  assertEquals(store.claim(a.id)!.text, "Keep commits small.");
+});
+
+Deno.test("no claim is released before the human has said which kind it is", () => {
+  const { engine, store } = rig();
+  importSeed(store, {
+    claims: [{
+      id: "push-freely",
+      statement: "Push to feature branches without asking.",
+      status: "consistent",
+      needs_explicit_confirmation: true,
+      evidence: [{ quote: "just push it", origin: "typed by the user" }],
+    }],
+  }, null);
+  engine.update("push-freely", "confirm", {}, "alice");
+  assertThrows(() => engine.update("push-freely", "release-hold", {}, "alice"));
+  const claim = store.claim("push-freely")!;
+  assertEquals([claim.outward, claim.held, claim.active], [null, true, false]);
+  assert(
+    !engine.instructionsFor({ repoName: "x", provider: "claude" }).includes(
+      "Push to feature branches",
+    ),
+  );
+  // Said to be about how agents work, it is told.
+  engine.update("push-freely", "confirm", { reach: "inward" }, "alice");
+  assert(store.claim("push-freely")!.active);
 });

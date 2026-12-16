@@ -190,6 +190,17 @@ export function importSeed(
           "supersede",
         );
         if (was.active) result.active--;
+      } else if (seed.status === "superseded") {
+        // Replaced by something this load does not have: gone all the same.
+        const was = store.claim(id)!;
+        store.amend(
+          id,
+          { retracted: true, held: true },
+          SEED_ACTOR,
+          "supersede",
+        );
+        if (was.integrity === "unscreened") result.proposed--;
+        else result.held--;
       }
       const clashes = Array.isArray(seed.conflicts_with)
         ? seed.conflicts_with
@@ -207,7 +218,9 @@ export function importSeed(
           why: null,
         });
         if (link) result.links++;
+        // Said both ways is said of both: each stands beside the other.
         if (disputed.has(id) && !besides.has(id)) besides.set(id, other);
+        if (disputed.has(other) && !besides.has(other)) besides.set(other, id);
       }
     }
     const asked = [...list(questions?.questions), ...list(questions?.rest)]
@@ -227,7 +240,7 @@ export function importSeed(
     for (const id of disputed) {
       const beside = besides.get(id);
       const was = store.claim(id)!;
-      if (was.supersededBy !== null) continue;
+      if (was.supersededBy !== null || was.retracted) continue;
       if (beside) store.amend(id, { beside }, SEED_ACTOR, "dispute");
       else if (was.integrity !== "unscreened") {
         // Nothing says what it goes against, so it is simply not settled.

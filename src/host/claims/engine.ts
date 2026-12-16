@@ -258,6 +258,9 @@ class SeedPreview extends Error {
   result: SeedResult | undefined;
 }
 
+/** What a claim shows that is worked out, not stored. */
+const DERIVED = new Set<string>(["status", "active"]);
+
 export class ClaimsEngine {
   #store: ClaimsStore;
   #config: ClaimsConfig;
@@ -630,8 +633,25 @@ export class ClaimsEngine {
             "A claim about an outward act is kept, and not told to agents.",
           );
         }
+        if (claim.outward !== false) {
+          // No claim reaches agents before the human has said which kind
+          // it is.
+          throw new ClaimsError(
+            "no-reach",
+            "Say first whether it is about how agents work or touches an outward act.",
+          );
+        }
         return this.#store.amend(id, { held: false }, by, action, note);
       case "edit": {
+        if (claim.supersededBy !== null) {
+          const next = this.#store.claim(claim.supersededBy);
+          throw new ClaimsError(
+            "superseded",
+            `This claim was replaced by “${
+              (next?.text ?? claim.supersededBy).slice(0, 200)
+            }”. Edit that one, or bring this one back first.`,
+          );
+        }
         const text = fields.text === undefined
           ? undefined
           : this.#words(fields.text);
@@ -861,6 +881,8 @@ export class ClaimsEngine {
         }
         const back: Record<string, unknown> = {};
         for (const key of Object.keys(entry.after) as (keyof ClaimFields)[]) {
+          // An answer from before a field existed, or after it went.
+          if (!(key in claim) || DERIVED.has(key)) continue;
           if (JSON.stringify(claim[key]) === JSON.stringify(entry.after[key])) {
             back[key] = entry.before[key];
           }

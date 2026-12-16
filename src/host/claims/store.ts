@@ -35,6 +35,81 @@ import type {
   Wording,
 } from "./types.ts";
 
+/**
+ * A claims table from before status was derived from marks kept it in a
+ * `status` column, with no `retracted` or `beside`. This moves such a
+ * database over, once, in the caller's transaction: each old status becomes
+ * the marks that derive it, and anything the old code left tellable only
+ * because of its status (a rejected claim was never held) stays untold. The
+ * column goes last, so a move that fails part way is tried again whole.
+ */
+function migrateStatus(db: DatabaseSync): void {
+  const columns = (db.prepare("PRAGMA table_info(claims)").all() as Row[])
+    .map((row) => row.name as string);
+  if (!columns.includes("status")) return;
+  if (!columns.includes("retracted")) {
+    db.exec(
+      "ALTER TABLE claims ADD COLUMN retracted INTEGER NOT NULL DEFAULT 0",
+    );
+  }
+  if (!columns.includes("beside")) {
+    db.exec("ALTER TABLE claims ADD COLUMN beside TEXT");
+  }
+  db.exec(`
+    UPDATE claims SET retracted = 1, held = 1 WHERE status = 'retracted';
+    UPDATE claims SET retracted = 1, held = 1, superseded_by = NULL
+      WHERE status = 'superseded'
+        AND (superseded_by IS NULL OR superseded_by = ''
+          OR superseded_by NOT IN (SELECT id FROM claims));
+    UPDATE claims SET held = 1 WHERE status = 'superseded';
+    UPDATE claims SET superseded_by = NULL
+      WHERE status NOT IN ('superseded', 'retracted');
+    UPDATE claims SET integrity = 'unscreened', held = 1
+      WHERE status = 'uncertain';
+    UPDATE claims SET held = 1, beside = (
+        SELECT CASE WHEN l.claim_id = claims.id THEN l.target ELSE l.claim_id END
+        FROM claim_links l
+        WHERE l.type = 'conflictsWith' AND l.state != 'rejected'
+          AND (l.claim_id = claims.id OR l.target = claims.id)
+        ORDER BY l.id LIMIT 1
+      ) WHERE status = 'disputed';
+    UPDATE claims SET integrity = 'unscreened'
+      WHERE status = 'disputed' AND beside IS NULL;
+  `);
+  // What an answer changed, kept so it can be taken back, named `status`.
+  const answered = db.prepare(
+    "SELECT id, answer FROM claim_questions WHERE answer IS NOT NULL",
+  ).all() as Row[];
+  const save = db.prepare("UPDATE claim_questions SET answer = ? WHERE id = ?");
+  for (const row of answered) {
+    let answer: { undo?: { before?: Row; after?: Row }[] };
+    try {
+      answer = JSON.parse(row.answer as string);
+    } catch {
+      continue;
+    }
+    let changed = false;
+    for (const entry of answer.undo ?? []) {
+      const before = entry.before?.status;
+      const after = entry.after?.status;
+      if (before === undefined && after === undefined) continue;
+      changed = true;
+      delete entry.before?.status;
+      delete entry.after?.status;
+      // Withdrawing is the one change of status alone that marks now say.
+      if (
+        entry.before && entry.after &&
+        (before === "retracted") !== (after === "retracted")
+      ) {
+        entry.before.retracted = before === "retracted";
+        entry.after.retracted = after === "retracted";
+      }
+    }
+    if (changed) save.run(JSON.stringify(answer), row.id as string);
+  }
+  db.exec("ALTER TABLE claims DROP COLUMN status");
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS claims (
   id TEXT PRIMARY KEY,
@@ -309,7 +384,7 @@ function claimFromRow(row: Row, sources: Source[]): Claim {
     replaces: row.replaces as string | null,
     supersededBy: row.superseded_by as string | null,
     retracted: row.retracted === 1,
-    beside: row.beside as string | null,
+    beside: (row.beside ?? null) as string | null,
     statedAt: row.stated_at as string,
     updatedAt: row.updated_at as string,
     sources,
@@ -426,6 +501,7 @@ export class ClaimsStore implements ClaimLedger {
     this.#db = db;
     this.#now = now;
     this.#db.exec(SCHEMA);
+    this.transaction(() => migrateStatus(this.#db));
   }
 
   #timestamp(): string {

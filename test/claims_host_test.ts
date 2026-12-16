@@ -360,3 +360,22 @@ Deno.test("what the human types to a sub-agent is queued for claims like a promp
   assertEquals(host.claims().summary.queued, before + 1);
   await host.stop();
 });
+
+Deno.test("a session starts and resumes even when the claims cannot be read, and says so", async () => {
+  const { host, store, start, run, driver } = await rig(false);
+  store.database.exec("DROP TABLE claims");
+  const id = await start("Fix the login bug.");
+  const call = driver.calls.findLast((call) => call.method === "startSession")!;
+  assert(call.method === "startSession");
+  const notes = () =>
+    host.eventsAfter(id, 0).filter((event) =>
+      event.kind === "helm.note" && event.text?.includes("could not read")
+    );
+  assertEquals(notes().length, 1);
+  driver.emit(id, claudeEvents.init());
+  driver.emit(id, claudeEvents.result("done"));
+  const again = await run({ kind: "prompt", sessionId: id, text: "And now?" });
+  assertEquals(again.status, "succeeded", JSON.stringify(again));
+  // Said once in a session, not at every turn.
+  assertEquals(notes().length, 1);
+});

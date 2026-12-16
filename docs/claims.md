@@ -219,6 +219,16 @@ of SQLite's.
    `disputed` from `beside`, `uncertain` from `unscreened` integrity, and
    `standing` otherwise. helm's `retracted` is a boolean set by the user's no, kept
    so the claim is not proposed again; ACE's carries who and when.
+
+   A database written while helm stored `status` as a column is moved over when
+   the store opens (`migrateStatus` in `store.ts`), in one transaction that
+   drops the column last: rejected or withdrawn becomes `retracted`, uncertain
+   becomes `unscreened` and held, disputed stands `beside` the claim it is
+   linked against (or is `unscreened` when there is none), and a superseded
+   claim with no replacement on record becomes `retracted`. Everything the move
+   touches ends held, so it tells agents nothing new. Whatever goes wrong
+   reading claims, a session still starts: it is given none of them and its
+   transcript says so (`#claimsFor` in `host.ts`).
 5. **`load` and links.** `load` is helm's own: ACE has no ranking of claims yet
    ("ranking by a standing shaper" is not built there). The links share type
    names only. A ACE link lives on the claim (at most eight), targets a record

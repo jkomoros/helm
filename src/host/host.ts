@@ -516,6 +516,8 @@ export class AgentHost implements HostApi {
   #pulls: PullFinder;
   #stopped = false;
   #claims: ClaimsEngine;
+  /** Sessions already told they run without claims. */
+  #claimless = new Set<string>();
   /** Calls to an agent for claims that have not answered yet, by session. */
   #agentCalls = new Map<string, AgentCallWaiter>();
 
@@ -1181,6 +1183,32 @@ export class AgentHost implements HostApi {
     }
   }
 
+  /**
+   * The claims that reach a session. Claims never stand between the human
+   * and a session: if they cannot be read, the session runs without them
+   * and says so in its transcript.
+   */
+  #claimsFor(session: StoredSession): string {
+    try {
+      return this.#claims.instructionsFor({
+        repoName: basename(session.repoRoot),
+        provider: session.provider,
+      });
+    } catch (error) {
+      console.error("helm: reading the claims for a session failed", error);
+      if (!this.#claimless.has(session.id)) {
+        this.#claimless.add(session.id);
+        this.note(
+          session.id,
+          "helm could not read your claims, so this session was given none " +
+            `of them (${error instanceof Error ? error.message : error}). ` +
+            "See the Claims view.",
+        );
+      }
+      return "";
+    }
+  }
+
   #context(session: StoredSession): SessionContext {
     const resume = this.#store.sessionResumeState(session.id);
     const instructions = [
@@ -1190,10 +1218,7 @@ export class AgentHost implements HostApi {
       // What the human has said about how agents should work, as it stands
       // now: worked out again for every start and resume. A call made for
       // claims is given none of it.
-      session.role === "claims" ? "" : this.#claims.instructionsFor({
-        repoName: basename(session.repoRoot),
-        provider: session.provider,
-      }),
+      session.role === "claims" ? "" : this.#claimsFor(session),
     ].filter(Boolean).join("\n\n");
     return {
       cwd: session.cwd,

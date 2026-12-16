@@ -135,7 +135,7 @@ export interface Claim {
   /**
    * Not given to agents. Every new or reworded claim is held until the human
    * says which it is: about how agents work (then it is let go), or touching
-   * an outward act (then it stays held until released by name).
+   * an outward act (then it is kept on record and told to no agent).
    */
   held: boolean;
   /** The human's word on whether it touches an outward act. Null: not said. */
@@ -146,7 +146,10 @@ export interface Claim {
    * the human makes that choice.
    */
   flagged: boolean;
-  /** Derived: standing, not held, and not unscreened. Only these reach agents. */
+  /**
+   * Derived: standing, not held, not unscreened and not outward. Only these
+   * reach agents.
+   */
   active: boolean;
   /** When the human last said yes to these words. */
   confirmedAt: string | null;

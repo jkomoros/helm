@@ -1613,9 +1613,20 @@ export interface RescueCheckoutCommand extends CommandBase {
   kind: "rescue-checkout";
 }
 
+/**
+ * Asks a profile's provider again whether it is signed in, and for its
+ * limits: after the human signed in, or to see figures before any session
+ * has run there. Spends no quota.
+ */
+export interface CheckProfileCommand extends CommandBase {
+  kind: "check-profile";
+  profile: string;
+}
+
 export type Command =
   | StartCommand
   | RescueCheckoutCommand
+  | CheckProfileCommand
   | SaveTemplateCommand
   | DeleteTemplateCommand
   | AcceptSuggestionCommand
@@ -1712,6 +1723,12 @@ export interface ProfileDescription {
   models: ModelDescription[];
   /** Null when the provider would not say. */
   account: ProfileAccount | null;
+  /**
+   * Whether the profile is signed in, as its provider reports it. False only
+   * when the provider says plainly that it is not; left out or null when it
+   * cannot tell.
+   */
+  signedIn?: boolean | null;
 }
 
 /** One provider a session can run on, and the choices it offers. */
@@ -1754,6 +1771,11 @@ export interface HostDescription {
   models: Record<string, ModelDescription[]>;
   /** The login each profile is signed in to, once its provider has said. */
   accounts: Record<string, ProfileAccount>;
+  /**
+   * The profiles whose provider says they are not signed in: at a check of
+   * the profile, or when a session on it was refused for its login.
+   */
+  signedOut: string[];
   defaultSandbox: boolean;
   /**
    * Folders offered for a new session, most recently used first: the
@@ -1831,6 +1853,8 @@ export type HostNotification =
   | { type: "models"; profile: string; models: ModelDescription[] }
   | { type: "machines"; machines: MachineDescription[] }
   | { type: "account"; profile: string; account: ProfileAccount }
+  /** A profile was found signed out, or signed in again. */
+  | { type: "login"; profile: string; signedIn: boolean }
   | { type: "claims"; summary: ClaimsSummary }
   | { type: "checkout"; checkout: CheckoutReport | null }
   /** The overviews of these sessions changed: each named, and those above. */

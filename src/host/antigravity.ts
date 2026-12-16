@@ -88,12 +88,17 @@ export const ANTIGRAVITY: AcpAgent = {
       ? { antigravity: { systemPrompt: { append: instructions } } }
       : undefined,
   async describe(run: RunCli): Promise<ProfileDescription> {
-    const [models, account] = await Promise.all([
+    const [models, status] = await Promise.all([
       run(["models"]).then(parseModels),
-      // Models without an account are still worth having.
-      run(["login", "--status"]).then(parseAccount, () => null),
+      // Models without an account are still worth having. `--status` fails
+      // (exits 1) when no one is signed in.
+      run(["login", "--status"]).catch(() => null),
     ]);
-    return { models, account };
+    return {
+      models,
+      account: status === null ? null : parseAccount(status),
+      signedIn: status !== null,
+    };
   },
   usage: (run: RunCli) => run(["usage", "--json"]).then(parseUsage),
 };

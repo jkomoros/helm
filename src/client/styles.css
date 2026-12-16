@@ -1252,6 +1252,80 @@ option.reserve {
   background: var(--error);
 }
 
+/* A profile not signed in: said plainly, with what to do about it. */
+.usage-signin {
+  grid-column: span 2;
+  text-align: right;
+  color: var(--waiting);
+  font-weight: 600;
+}
+
+.usage-profile.signed-out .usage-account {
+  color: var(--waiting);
+}
+
+.usage-login {
+  display: grid;
+  gap: 4px;
+  padding: 1px 0 2px 20px;
+  font-size: var(--rail-meta);
+}
+
+.usage-login p {
+  margin: 0;
+  color: var(--muted);
+}
+
+.usage-login .code-block > pre {
+  margin: 0;
+  padding: 4px 52px 4px 6px;
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+}
+
+.usage-login .code-block > .copy-code {
+  top: 3px;
+  right: 4px;
+  opacity: 1;
+}
+
+/* Signed in, or not known to be out, but no figures heard yet. */
+.usage-window.usage-unused {
+  position: relative;
+  grid-template-columns: auto auto minmax(0, 1fr);
+}
+
+.usage-window.usage-unused .usage-none {
+  grid-column: auto;
+}
+
+.usage button.usage-check {
+  justify-self: start;
+  padding: 1px 0;
+  font-size: var(--rail-small);
+  color: var(--accent);
+}
+
+.usage-unused button.usage-check {
+  justify-self: start;
+  margin-left: 4px;
+}
+
+.usage button.usage-check:hover {
+  text-decoration: underline;
+}
+
+.usage button.usage-check:disabled {
+  color: var(--muted);
+  cursor: default;
+  text-decoration: none;
+}
+
 @media (pointer: coarse) {
   .usage-head,
   button.usage-line,

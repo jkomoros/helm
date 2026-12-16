@@ -335,10 +335,15 @@ export interface AgentDriver {
    */
   describeProfile(configDir: string | undefined): Promise<ProfileDescription>;
   /**
-   * The subscription limits of a profile's account, from a provider whose
-   * events do not report them. Null when it said nothing. Spends no quota.
+   * The subscription limits of a profile's account, read now. Null when it
+   * said nothing. Spends no quota.
    */
   readUsage?(configDir: string | undefined): Promise<UsageReport | null>;
+  /**
+   * Whether the provider's own events report the limits as a session runs,
+   * so they need not be read again after each turn.
+   */
+  readonly limitsInEvents?: boolean;
   /**
    * A short name for a session, from the prompt it was started with, by a
    * small model on the profile's login. Spends a little quota. Null when the

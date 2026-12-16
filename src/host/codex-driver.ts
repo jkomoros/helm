@@ -36,6 +36,8 @@ import type {
   SourceDescriptor,
   StartInput,
   SubagentAddress,
+  UsageLimit,
+  UsageReport,
 } from "./driver.ts";
 import type {
   ModelDescription,
@@ -527,10 +529,35 @@ export class CodexDriver implements AgentDriver {
   async describeProfile(
     configDir: string | undefined,
   ): Promise<ProfileDescription> {
+    return await this.#ask(
+      configDir,
+      (connection) => this.#describe(connection),
+    );
+  }
+
+  /** `account/rateLimits/updated` reports the limits as a session runs. */
+  readonly limitsInEvents = true;
+
+  /** The account's limits, as app-server reads them for its own status. */
+  async readUsage(configDir: string | undefined): Promise<UsageReport | null> {
+    return await this.#ask(
+      configDir,
+      async (connection) =>
+        parseCodexUsage(
+          await connection.request("account/rateLimits/read", {}),
+        ),
+    );
+  }
+
+  /** Asks a live app-server of the profile, or else one started to answer. */
+  async #ask<T>(
+    configDir: string | undefined,
+    question: (connection: RpcConnection) => Promise<T>,
+  ): Promise<T> {
     const live = [...this.#live.values()].find((session) =>
       session.configDir === configDir && !session.closing
     );
-    if (live) return await this.#describe(live.connection);
+    if (live) return await question(live.connection);
     const process = this.#spawn({
       executable: this.#options.executable,
       cwd: tmpdir(),
@@ -548,7 +575,7 @@ export class CodexDriver implements AgentDriver {
     );
     try {
       await this.#initialize(connection);
-      return await this.#describe(connection);
+      return await question(connection);
     } finally {
       this.#probes.delete(process);
       process.kill();
@@ -557,32 +584,16 @@ export class CodexDriver implements AgentDriver {
   }
 
   async #describe(connection: RpcConnection): Promise<ProfileDescription> {
-    const [models, account] = await Promise.all([
+    const [models, read] = await Promise.all([
       this.#models(connection),
       // Models without an account are still worth having.
-      this.#account(connection).catch(() => null),
+      connection.request("account/read", {}).catch(() => undefined),
     ]);
-    return { models, account };
-  }
-
-  /**
-   * The login app-server reports. Never asks it to refresh a token, so this
-   * only reads what Codex already holds.
-   */
-  async #account(connection: RpcConnection): Promise<ProfileAccount | null> {
-    const read = await connection.request("account/read", {});
-    const account = isRecord(read) && isRecord(read.account)
-      ? read.account
-      : null;
-    if (!account) return null;
-    const email = typeof account.email === "string" ? account.email : null;
-    const plan = typeof account.planType === "string"
-      ? account.planType
-      : account.type === "apiKey"
-      ? "API key"
-      : null;
-    if (!email && !plan) return null;
-    return { email, plan, organization: null };
+    return {
+      models,
+      account: describeCodexAccount(read),
+      signedIn: codexSignedIn(read),
+    };
   }
 
   /**
@@ -892,4 +903,92 @@ export class CodexDriver implements AgentDriver {
       () => live.approvals.delete(key),
     );
   }
+}
+
+/**
+ * The login `account/read` reports. helm never asks app-server to refresh a
+ * token, so this is only what Codex already holds.
+ */
+export function describeCodexAccount(read: unknown): ProfileAccount | null {
+  const account = isRecord(read) && isRecord(read.account)
+    ? read.account
+    : null;
+  if (!account) return null;
+  const email = typeof account.email === "string" ? account.email : null;
+  const plan = typeof account.planType === "string"
+    ? account.planType
+    : account.type === "apiKey"
+    ? "API key"
+    : null;
+  if (!email && !plan) return null;
+  return { email, plan, organization: null };
+}
+
+/**
+ * Whether `account/read` shows a login: false only when it has no account and
+ * says one is needed; null when it did not answer.
+ */
+export function codexSignedIn(read: unknown): boolean | null {
+  if (!isRecord(read)) return null;
+  if (isRecord(read.account)) return true;
+  return read.requiresOpenaiAuth === true ? false : null;
+}
+
+/** One window of a Codex rate-limit snapshot, named as Claude's are. */
+export interface CodexWindow {
+  window: string;
+  status: "allowed" | "rejected";
+  /** 0 to 100. */
+  usedPercent: number;
+  /** Seconds since the epoch. */
+  resetsAt: number | null;
+}
+
+/**
+ * The windows of a Codex rate-limit snapshot. Each limit has a primary and a
+ * secondary window, known by its length; a limit other than `codex` keeps its
+ * id as a prefix.
+ */
+export function codexWindows(snapshot: unknown): CodexWindow[] {
+  if (!isRecord(snapshot)) return [];
+  const limit = typeof snapshot.limitId === "string" &&
+      snapshot.limitId !== "codex"
+    ? `${snapshot.limitId}_`
+    : "";
+  const status = snapshot.rateLimitReachedType ? "rejected" : "allowed";
+  const windows: CodexWindow[] = [];
+  for (const key of ["primary", "secondary"]) {
+    const data = snapshot[key];
+    if (!isRecord(data) || typeof data.usedPercent !== "number") continue;
+    const minutes = data.windowDurationMins;
+    const window = minutes === 300
+      ? "five_hour"
+      : minutes === 10080
+      ? "seven_day"
+      : `${String(minutes ?? key)}_minutes`;
+    windows.push({
+      window: `${limit}${window}`,
+      status,
+      usedPercent: data.usedPercent,
+      resetsAt: typeof data.resetsAt === "number" ? data.resetsAt : null,
+    });
+  }
+  return windows;
+}
+
+/** The limits `account/rateLimits/read` reports, every bucket of them. */
+export function parseCodexUsage(native: unknown): UsageReport | null {
+  if (!isRecord(native)) return null;
+  const byId = isRecord(native.rateLimitsByLimitId)
+    ? Object.values(native.rateLimitsByLimitId)
+    : [native.rateLimits];
+  const limits = byId.flatMap(codexWindows).map((each): UsageLimit => ({
+    window: each.window,
+    usedPercent: each.usedPercent,
+    resetsAt: each.resetsAt === null
+      ? null
+      : new Date(each.resetsAt * 1000).toISOString(),
+    status: each.status,
+  }));
+  return limits.length > 0 ? { limits, native } : null;
 }

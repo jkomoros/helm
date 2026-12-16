@@ -75,6 +75,13 @@ export class FakeDriver implements AgentDriver {
   carrySession?: AgentDriver["carrySession"];
   /** Set by a test to make this provider report limits when asked. */
   readUsage?: AgentDriver["readUsage"];
+  /** Set by a test to say limits come in this provider's events. */
+  limitsInEvents?: boolean;
+  /**
+   * Set by a test: whether the profile with this configuration directory is
+   * signed in (undefined for the default one). Left out, it does not say.
+   */
+  signedIn?: (configDir: string | undefined) => boolean | null;
   /** When set, the next start or prompt fails with this message. */
   failNext: string | null = null;
   /** While set, every start or prompt fails with this message. */
@@ -215,8 +222,13 @@ export class FakeDriver implements AgentDriver {
     return Promise.resolve({ status: "succeeded" });
   }
 
-  describeProfile(): Promise<ProfileDescription> {
-    return Promise.resolve({ models: this.models, account: this.account });
+  describeProfile(configDir?: string): Promise<ProfileDescription> {
+    const signedIn = this.signedIn?.(configDir);
+    return Promise.resolve({
+      models: this.models,
+      account: signedIn === false ? null : this.account,
+      ...(signedIn === undefined ? {} : { signedIn }),
+    });
   }
 
   release(id: string): Promise<void> {

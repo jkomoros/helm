@@ -107,6 +107,9 @@ import { Sounds } from "./sounds.ts";
 import {
   current as currentLimit,
   leastUsedProfile,
+  loginCommand,
+  type LoginState,
+  loginState,
   nextReset,
   percentOf,
   profileLoad,
@@ -167,6 +170,7 @@ import { inAppWindow, openInBrowser } from "./app-window.ts";
 import { rowTone, TONE_LABEL, waitingCount, waitsOnYou } from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
+import { copyable } from "./copy.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
@@ -203,6 +207,11 @@ function reserveAgreed(profile: string | undefined): boolean {
       "this session?",
   );
 }
+/** What the usage panel says of a profile it has no figures for. */
+const UNUSED_ABOUT = "Figures appear once a session runs on this account, " +
+  "or when helm asks its provider: at start, and on Refresh. Neither spends " +
+  "any usage.";
+
 /** A reload waits until nothing has been typed for this long. */
 const TYPING_PAUSE_MS = 1500;
 /** And at most this long for commands already sent to be answered. */
@@ -719,6 +728,16 @@ export class HelmApp extends LitElement {
       case "account":
         if (this.#description) {
           this.#description.accounts[message.profile] = message.account;
+        }
+        break;
+      case "login":
+        if (this.#description) {
+          const out = this.#description.signedOut.filter((profile) =>
+            profile !== message.profile
+          );
+          this.#description.signedOut = message.signedIn
+            ? out
+            : [...out, message.profile];
         }
         break;
       case "event":
@@ -2904,6 +2923,14 @@ export class HelmApp extends LitElement {
   }
 
   /** Who a profile is signed in as: the email, else the plan. */
+  /** Whether a profile is signed in, as far as helm has heard. */
+  #login = (profile: string): LoginState =>
+    loginState(
+      profile,
+      this.#description?.accounts ?? {},
+      this.#description?.signedOut ?? [],
+    );
+
   #accountLabel(profile: string): string | null {
     const account = this.#description?.accounts[profile];
     return account?.email ?? account?.plan ?? null;
@@ -3590,10 +3617,16 @@ export class HelmApp extends LitElement {
    * window that binds it first; expanded, every window with when it resets.
    */
   #limitsView(): TemplateResult | typeof nothing {
-    if (this.#limits.length === 0) return nothing;
+    const all = profileUsage(
+      this.#description?.providers ?? [],
+      this.#limits,
+      undefined,
+      this.#login,
+    );
+    if (all.length === 0) return nothing;
     // Reserve accounts wait behind one muted line at the foot.
     const { everyday: rows, reserve } = splitReserve(
-      profileUsage(this.#description?.providers ?? [], this.#limits),
+      all,
       (row) => this.#isReserve(row.profile),
     );
     const expanded = this.#usage.expanded;
@@ -3626,11 +3659,17 @@ export class HelmApp extends LitElement {
         ${rows.map((row) =>
           expanded ? this.#usageDetail(row) : html`
             <button
-              class="usage-line ${usageLevel(row.tightest)}"
+              class="usage-line ${row.state === "signed-out"
+                ? "signed-out"
+                : usageLevel(row.tightest)}"
               title="${this.#usageTitle(row)}"
               @click="${() => toggle(true)}"
             >
-              ${this.#usageName(row)} ${this.#usageMeter(row.tightest)}
+              ${this.#usageName(row)} ${row.state === "signed-out"
+                ? html`<span class="usage-signin">Sign in</span>`
+                : row.state === "unused"
+                ? html`<span class="usage-none">no usage yet</span>`
+                : this.#usageMeter(row.tightest)}
             </button>
           `
         )}
@@ -3685,11 +3724,14 @@ export class HelmApp extends LitElement {
 
   /** Who the profile is, and each window with when it resets. */
   #usageTitle(row: ProfileUsage): string {
+    if (row.state === "signed-out") {
+      return `${row.profile} is not signed in. Open to see how to sign in.`;
+    }
     return [
       this.#accountTitle(row.profile),
       "",
       ...row.limits.map((limit) => this.#windowTitle(limit)),
-      row.limits.length === 0 ? "No usage reported yet" : "",
+      row.state === "unused" ? `No usage seen yet. ${UNUSED_ABOUT}` : "",
     ].join("\n").trim();
   }
 
@@ -3705,17 +3747,73 @@ export class HelmApp extends LitElement {
     ].join("");
   }
 
-  #usageDetail(row: ProfileUsage): TemplateResult {
-    const account = this.#accountLabel(row.profile);
+  /** Asks the provider again about a profile: its login, and its limits. */
+  async #checkProfile(profile: string): Promise<void> {
+    const receipt = await this.#command(
+      { kind: "check-profile", profile },
+      `check:${profile}`,
+    );
+    if (receipt.status !== "succeeded") return;
+    const result = receipt.result as { signedIn?: boolean } | undefined;
+    if (result?.signedIn === false) {
+      this.#note(`${this.#profileName(profile)} is still not signed in.`);
+    }
+  }
+
+  #checkButton(profile: string, label: string): TemplateResult {
+    const busy = this.#busy.has(`check:${profile}`);
     return html`
-      <div class="usage-profile">
+      <button
+        type="button"
+        class="usage-check"
+        ?disabled="${busy}"
+        @click="${() => this.#checkProfile(profile)}"
+      >${busy ? "Checking…" : label}</button>
+    `;
+  }
+
+  /** What to do about a profile that is not signed in. */
+  #signInView(row: ProfileUsage): TemplateResult {
+    const command = row.provider && loginCommand(row.provider, row.profile);
+    return html`
+      <div class="usage-login">
+        <p>Not signed in. ${command
+          ? "Run this in a terminal and sign in, then check again:"
+          : "Sign in with its provider's CLI, then check again."}</p>
+        ${command ? copyable(html`<pre>${command}</pre>`) : nothing}
+        ${this.#checkButton(row.profile, "Check again")}
+      </div>
+    `;
+  }
+
+  /** A profile signed in, or not known to be signed out, with no figures. */
+  #unusedView(row: ProfileUsage): TemplateResult {
+    return html`
+      <div class="usage-window usage-unused">
+        <span class="usage-none">No usage seen yet</span>
+        <helm-info
+          .label="${"About usage figures"}"
+          .content="${UNUSED_ABOUT}"
+        ></helm-info>
+        ${this.#checkButton(row.profile, "Refresh")}
+      </div>
+    `;
+  }
+
+  #usageDetail(row: ProfileUsage): TemplateResult {
+    const account = row.state === "signed-out"
+      ? "signed out"
+      : this.#accountLabel(row.profile);
+    return html`
+      <div class="usage-profile ${row.state}">
         <div class="usage-line" title="${this.#accountTitle(row.profile)}">
           ${this.#usageName(row)}
           <span class="usage-account">${account ?? ""}</span>
         </div>
-        ${row.limits.length === 0
-          ? html`<div class="usage-window"><span class="usage-none"
-            >—</span></div>`
+        ${row.state === "signed-out"
+          ? this.#signInView(row)
+          : row.state === "unused"
+          ? this.#unusedView(row)
           : row.limits.map((limit) =>
             html`
               <div
@@ -3842,16 +3940,17 @@ export class HelmApp extends LitElement {
       provider.profiles,
       this.#limits,
       (each) => this.#isReserve(each),
-      provider.defaultProfile,
+      { preferred: provider.defaultProfile, login: this.#login },
     );
     const profile = chosen ?? leastUsed ?? provider.defaultProfile;
-    // Said only when helm knows how used it is, not when it was first of
-    // several it knows nothing of.
+    // Said only when helm knows how used it is (signed in with no figures is
+    // unused), not when it was first of several it knows nothing of.
     const marked = !chosen && leastUsed !== null &&
         provider.profiles.length > 1 &&
-        profileLoad(
-            this.#limits.filter((limit) => limit.profile === leastUsed),
-          ) !== null
+        (this.#login(leastUsed) === "signed-in" ||
+          profileLoad(
+              this.#limits.filter((limit) => limit.profile === leastUsed),
+            ) !== null)
       ? leastUsed
       : null;
     const newReserve = `new:${provider.id}`;
@@ -4181,7 +4280,7 @@ export class HelmApp extends LitElement {
           provider.profiles,
           this.#limits,
           (each) => this.#isReserve(each),
-          provider.defaultProfile,
+          { preferred: provider.defaultProfile, login: this.#login },
         ) ?? provider.defaultProfile);
     const typed = this.querySelector<HTMLTextAreaElement>(
       ".new-session textarea[name=prompt]",

@@ -586,8 +586,26 @@ Wherever the page names a profile (the sidebar's limits, the new-session form, a
 session's header) it shows the account the profile is signed in to, beside it.
 helm asks the provider, in the same probe that lists the profile's models: the
 SDK's `accountInfo()` for Claude, app-server's `account/read` (never with a
-token refresh) for Codex. It reads no file of either's to find out. A profile
-that is not signed in shows none.
+token refresh) for Codex, `agy login --status` for Antigravity. It reads no file
+of any of them to find out.
+
+A profile the provider says plainly is not signed in (Claude with no account,
+key or token; Codex with no account where one is required; `agy login --status`
+failing), or one whose session was refused for its login (Claude's
+`authentication_failed`, Codex's `unauthorized`), shows in the usage panel as
+**Sign in**. Opened, it gives the provider's own command to run in a terminal,
+with a copy button (`CLAUDE_CONFIG_DIR=~/.claude-x claude auth login`,
+`CODEX_HOME=~/.codex-x codex login`, `agy login`; the variable left out for the
+provider's default directory), and **Check again**. helm never runs a login
+itself, though Codex's app-server offers one, so a login stays between the human
+and the provider. helm looks again at a signed-out profile every ten minutes.
+
+The panel's figures come from the provider: from its events as a session runs,
+and read with no prompt sent, so no usage spent, at start, after each turn where
+events do not report them (Antigravity), and on **Refresh**: the SDK's
+experimental `/usage` call for Claude (a binary without it gives no figures,
+nothing worse), app-server's `account/rateLimits/read` for Codex, `agy usage`
+for Antigravity. A profile signed in with no figures yet says "no usage yet".
 
 ### And like `codex` in a terminal
 
@@ -597,7 +615,7 @@ CLI does there; the session's profile as `CODEX_HOME` (left unset for
 `~/.codex`, Codex's own default); and the mode's sandbox and approval policy on
 `thread/start` and `thread/resume`. Codex profiles are `~/.codex` and any
 `~/.codex-*` directory Codex has used (or `codexProfiles` in the config). Codex
-reports its usage windows (weekly, on a Pro plan) after each turn, and the
+reports its usage windows (weekly, on a Pro plan) as a session runs, and the
 sidebar shows them under the profile beside Claude's.
 
 ### And like `agy` in a terminal
@@ -685,11 +703,13 @@ the provider's everyday profile with the most room: `leastUsedProfile` in
 `src/client/usage.ts`, one rule for the page and the host. A profile's load is
 its fullest usage window still running, a refusing window counting as full and
 one past its reset as spent. Profiles known to be under 80% come first, least
-used first; then those helm has no figures for (fresh, used elsewhere, or signed
-out: it cannot tell); then those at 80% or more. Ties go to the configured
-default, then to the order profiles are listed in, so with no figures at all the
-configured default stands. A reserve profile is never chosen. The form marks its
-pick "least used", and keeps a profile chosen by hand. A sub-agent is picked for
+used first, one signed in with no figures counting as 0% (it has very likely not
+been used); then those helm knows nothing of, neither figures nor login (fresh,
+used elsewhere, or signed out: it cannot tell); then those at 80% or more. One
+known to be signed out is never chosen. Ties go to the configured default, then
+to the order profiles are listed in, so with no figures at all the configured
+default stands. A reserve profile is never chosen. The form marks its pick
+"least used", and keeps a profile chosen by hand. A sub-agent is picked for
 afresh, so a family's work spreads across the everyday accounts; spawn_session
 cannot name a profile. The provider's own in-process sub-agents (Claude's Agent
 tool, Codex's collaboration threads) run inside their session and stay on its

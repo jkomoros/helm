@@ -27,6 +27,7 @@ import {
 import { z } from "zod";
 import { childEnv } from "./child-env.ts";
 import { CheckoutGuard, hookCwd } from "./guard.ts";
+import { isRecord } from "./json-rpc.ts";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -38,6 +39,8 @@ import type {
   SourceDescriptor,
   StartInput,
   SubagentAddress,
+  UsageLimit,
+  UsageReport,
 } from "./driver.ts";
 import type {
   ModelDescription,
@@ -60,7 +63,14 @@ export interface SdkAccount {
   email?: string;
   organization?: string;
   subscriptionType?: string;
+  tokenSource?: string;
+  apiKeySource?: string;
+  apiProvider?: string;
 }
+
+/** The SDK's experimental `/usage` call, under the name it has today. */
+export const SDK_USAGE =
+  "usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET";
 
 /** The part of the SDK's `Query` this driver uses. */
 export interface SdkQuery extends AsyncIterable<unknown> {
@@ -71,6 +81,11 @@ export interface SdkQuery extends AsyncIterable<unknown> {
   setModel(model: string): Promise<void>;
   supportedModels(): Promise<SdkModel[]>;
   accountInfo(): Promise<SdkAccount>;
+  /**
+   * The data behind `/usage`, plan limits among it. Experimental in the SDK,
+   * so optional here: a binary without it gives no figures, nothing worse.
+   */
+  [SDK_USAGE]?(opts?: { skipBehaviors?: boolean }): Promise<unknown>;
   close(): void;
 }
 
@@ -463,18 +478,44 @@ export class ClaudeDriver implements AgentDriver {
   async describeProfile(
     configDir: string | undefined,
   ): Promise<ProfileDescription> {
+    return await this.#ask(configDir, describe);
+  }
+
+  /** Rate-limit events report the limits as a session runs. */
+  readonly limitsInEvents = true;
+
+  /**
+   * The plan's limits, as `/usage` shows them: asked of the binary, which
+   * reads them from its own login. No prompt is sent.
+   */
+  async readUsage(configDir: string | undefined): Promise<UsageReport | null> {
+    return await this.#ask(configDir, async (query) => {
+      const read = query[SDK_USAGE];
+      if (!read) return null;
+      return parseClaudeUsage(await read.call(query, { skipBehaviors: true }));
+    });
+  }
+
+  /** Asks a live session of the profile, or else a probe. */
+  async #ask<T>(
+    configDir: string | undefined,
+    question: (query: SdkQuery) => Promise<T>,
+  ): Promise<T> {
     const live = [...this.#live.values()].find((session) =>
       session.configDir === configDir && !session.closing
     );
-    if (live) return await describe(live.query);
-    return await this.#probe(configDir);
+    if (live) return await question(live.query);
+    return await this.#probe(configDir, question);
   }
 
   /**
    * Asks the binary with no session open. It answers from its start-up
    * handshake; no prompt is sent, and no settings load, so no hook runs.
    */
-  async #probe(configDir: string | undefined): Promise<ProfileDescription> {
+  async #probe<T>(
+    configDir: string | undefined,
+    question: (query: SdkQuery) => Promise<T>,
+  ): Promise<T> {
     const input = new InputQueue<unknown>();
     const probe = this.#query({
       prompt: input,
@@ -491,7 +532,7 @@ export class ClaudeDriver implements AgentDriver {
     });
     this.#probes.add(probe);
     try {
-      return await describe(probe);
+      return await question(probe);
     } finally {
       this.#probes.delete(probe);
       input.end();
@@ -943,12 +984,59 @@ function userMessage(sessionId: string, input: PromptInput) {
 
 /** The models and account a query reports for its profile. */
 async function describe(query: SdkQuery): Promise<ProfileDescription> {
-  const [models, account] = await Promise.all([
+  const [models, info] = await Promise.all([
     query.supportedModels().then(describeModels),
     // Models without an account are still worth having.
-    query.accountInfo().then(describeAccount, () => null),
+    query.accountInfo().catch(() => null),
   ]);
-  return { models, account };
+  return {
+    models,
+    account: info && describeAccount(info),
+    signedIn: info && claudeSignedIn(info),
+  };
+}
+
+/**
+ * Whether the binary holds a login for the profile. Signed out is a
+ * first-party profile with no account, no plan, no key and no token: what
+ * `accountInfo` reports when `claude auth login` has not been run.
+ */
+export function claudeSignedIn(info: SdkAccount): boolean {
+  if (info.email || info.subscriptionType || info.organization) return true;
+  // Bedrock, Vertex and the like sign in outside Claude Code.
+  if (info.apiProvider && info.apiProvider !== "firstParty") return true;
+  const held = (source: string | undefined) =>
+    source !== undefined && source !== "" && source !== "none";
+  return held(info.apiKeySource) || held(info.tokenSource);
+}
+
+/** The windows `/usage` reports, by the names rate-limit events give them. */
+const CLAUDE_WINDOWS = [
+  "five_hour",
+  "seven_day",
+  "seven_day_opus",
+  "seven_day_sonnet",
+];
+
+/**
+ * The plan limits in the SDK's `/usage` answer. Null when it gave none: an
+ * API key, or a binary whose answer has changed shape.
+ */
+export function parseClaudeUsage(native: unknown): UsageReport | null {
+  if (!isRecord(native) || !isRecord(native.rate_limits)) return null;
+  const windows = native.rate_limits;
+  const limits = CLAUDE_WINDOWS.flatMap((window): UsageLimit[] => {
+    const data = windows[window];
+    if (!isRecord(data)) return [];
+    const used = typeof data.utilization === "number" ? data.utilization : null;
+    return [{
+      window,
+      usedPercent: used,
+      resetsAt: typeof data.resets_at === "string" ? data.resets_at : null,
+      status: used !== null && used >= 100 ? "rejected" : "allowed",
+    }];
+  });
+  return limits.length > 0 ? { limits, native } : null;
 }
 
 function describeAccount(info: SdkAccount): ProfileAccount | null {

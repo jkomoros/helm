@@ -112,6 +112,7 @@ export type ServerMessage =
   /** Suggested templates, or the look for them, changed. */
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "account"; profile: string; account: ProfileAccount }
+  | { type: "login"; profile: string; signedIn: boolean }
   /** helm's checkout has things out of place, or (null) no longer has. */
   | { type: "checkout"; checkout: CheckoutReport | null }
   /** The answer to `directory`; `info` is null for no directory. */

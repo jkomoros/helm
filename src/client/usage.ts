@@ -4,7 +4,8 @@
  * Pure, so it is tested apart from the page.
  */
 
-import type { ProfileLimit } from "../host/types.ts";
+import { PROVIDERS } from "../host/providers.ts";
+import type { ProfileLimit, ProviderId } from "../host/types.ts";
 
 /** The windows the page shows, by their full names. Others are left out. */
 export const WINDOW_LABEL: Record<string, string> = {
@@ -103,26 +104,52 @@ export function profileLoad(
 }
 
 /**
+ * Whether a profile is signed in, as far as helm knows: its provider named
+ * the account, or said plainly that no one is signed in, or neither yet.
+ */
+export type LoginState = "signed-in" | "signed-out" | "unknown";
+
+/** A profile's login state, from what its provider has said of it. */
+export function loginState(
+  profile: string,
+  accounts: Readonly<Record<string, unknown>>,
+  signedOut: readonly string[],
+): LoginState {
+  if (signedOut.includes(profile)) return "signed-out";
+  return profile in accounts ? "signed-in" : "unknown";
+}
+
+/**
  * Below this a profile is known to have room, and is chosen before one helm
  * knows nothing of; from it on (where the panel turns to warn), after.
  */
 export const ROOMY = 0.8;
 
+export interface ProfileChoice {
+  /** The configured default, which wins ties. */
+  preferred?: string;
+  /** Left out, every profile's login is unknown. */
+  login?: (profile: string) => LoginState;
+  now?: number;
+}
+
 /**
  * The profile a new session starts on when none is chosen: of `profiles`,
- * not the reserve ones, the least used by its tightest window still running.
- * One helm has heard nothing of comes after any known to be under `ROOMY`
- * and before any known to be over: it may be fresh, or used elsewhere, or
- * signed out. Ties go to `preferred` (the configured default), then to the
- * one listed first, so with no figures at all the configured default stands.
- * Null when every one is in reserve: the caller falls back to its default.
+ * not the reserve ones and not one signed out, the one with the most room by
+ * its tightest window still running. One signed in that helm has no figures
+ * for has very likely not been used, so it counts as 0%. One helm knows
+ * nothing of, neither figures nor login, comes after any known to be under
+ * `ROOMY` and before any known to be over: it may be fresh, or used
+ * elsewhere, or signed out. Ties go to `preferred` (the configured default),
+ * then to the one listed first, so with nothing known at all the configured
+ * default stands. Null when none can be chosen: the caller falls back to its
+ * default.
  */
 export function leastUsedProfile(
   profiles: readonly string[],
   limits: readonly ProfileLimit[],
   isReserve: (profile: string) => boolean,
-  preferred?: string,
-  now = Date.now(),
+  { preferred, login = () => "unknown", now = Date.now() }: ProfileChoice = {},
 ): string | null {
   const rank = (load: number | null): [number, number] =>
     load === null ? [1, 0] : load < ROOMY ? [0, load] : [2, load];
@@ -132,8 +159,12 @@ export function leastUsedProfile(
     : profiles;
   for (const profile of order) {
     if (isReserve(profile)) continue;
+    const state = login(profile);
+    if (state === "signed-out") continue;
     const own = limits.filter((limit) => limit.profile === profile);
-    const mine = rank(profileLoad(own, now));
+    const load = profileLoad(own, now) ??
+      (state === "signed-in" ? 0 : null);
+    const mine = rank(load);
     if (
       !best || mine[0] < best.rank[0] ||
       (mine[0] === best.rank[0] && mine[1] < best.rank[1])
@@ -201,6 +232,58 @@ export interface ProfileUsage {
    */
   limits: ProfileLimit[];
   tightest: ProfileLimit | null;
+  login: LoginState;
+  /**
+   * What the panel says of it: signed out, with what to do; figures; or that
+   * no session has reported any yet.
+   */
+  state: UsageState;
+}
+
+export type UsageState = "signed-out" | "figures" | "unused";
+
+/**
+ * Signed out comes first, whatever figures were heard before: they are of a
+ * login that is gone, and nothing more will come until the human signs in.
+ */
+export function usageState(
+  limits: readonly ProfileLimit[],
+  login: LoginState,
+): UsageState {
+  if (login === "signed-out") return "signed-out";
+  return limits.length > 0 ? "figures" : "unused";
+}
+
+/**
+ * The command that signs a profile in, for the human to run in a terminal:
+ * helm never handles a login itself. Each provider's own, as its CLI's help
+ * gives it; the profile is named only when it is not the provider's default
+ * directory. Null for a provider helm knows no command for.
+ */
+export function loginCommand(
+  provider: string,
+  profile: string,
+): string | null {
+  const dir = shellPath(profile);
+  const named = profile !== PROVIDERS[provider as ProviderId]?.configDir;
+  switch (provider) {
+    case "claude":
+      return `${named ? `CLAUDE_CONFIG_DIR=${dir} ` : ""}claude auth login`;
+    case "codex":
+      return `${named ? `CODEX_HOME=${dir} ` : ""}codex login`;
+    case "antigravity":
+      return "agy login";
+    default:
+      return null;
+  }
+}
+
+/** A path as a shell reads it, `~` still expanded where it leads. */
+function shellPath(path: string): string {
+  if (/^[\w~./+-]+$/.test(path)) return path;
+  const home = path.startsWith("~/") ? '"$HOME"' : "";
+  const rest = home ? path.slice(1) : path;
+  return `${home}'${rest.replaceAll("'", `'\\''`)}'`;
 }
 
 const WINDOW_ORDER = Object.keys(WINDOW_LABEL);
@@ -214,6 +297,7 @@ export function profileUsage(
   providers: readonly { id: string; profiles: readonly string[] }[],
   limits: readonly ProfileLimit[],
   now = Date.now(),
+  login: (profile: string) => LoginState = () => "unknown",
 ): ProfileUsage[] {
   const owner = new Map<string, string>();
   for (const provider of providers) {
@@ -230,11 +314,14 @@ export function profileUsage(
       .sort((a, b) =>
         WINDOW_ORDER.indexOf(a.window) - WINDOW_ORDER.indexOf(b.window)
       );
+    const state = login(profile);
     return {
       profile,
       provider: owner.get(profile) ?? null,
       limits: own,
       tightest: tightest(own),
+      login: state,
+      state: usageState(own, state),
     };
   });
 }

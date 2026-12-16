@@ -534,6 +534,34 @@ Deno.test("a child of a session on a reserve profile runs on the least used", as
   await host.stop();
 });
 
+Deno.test("a child goes to a signed-in profile with no figures before a used one", async () => {
+  const { host, store, claude, start, session } = await rig({
+    defaultProfile: "~/.claude",
+  });
+  const parent = await start({ profile: "~/.claude" });
+  store.writeLimit({
+    profile: "~/.claude",
+    window: "five_hour",
+    status: "allowed",
+    utilization: 0.04,
+    resetsAt: Math.floor(Date.now() / 1000) + 3600,
+  });
+  // Asked after ~/.claude-second, its provider names its account.
+  await host.execute({
+    id: "check",
+    kind: "check-profile",
+    profile: "~/.claude-second",
+    issuedBy: "local",
+  });
+  const outcome = await claude.tool(parent, "spawn_session", {
+    prompt: "do the part",
+  });
+  assertEquals(outcome.isError, false, outcome.text);
+  const child = host.listSessions().find((one) => one.parentId === parent)!;
+  assertEquals(session(child.id).profile, "~/.claude-second");
+  await host.stop();
+});
+
 Deno.test("a child on its parent's provider runs on the least used everyday profile", async () => {
   const { host, store, claude, start, session } = await rig();
   const later = Math.floor(Date.now() / 1000) + 3600;
@@ -575,6 +603,8 @@ Deno.test("with no figures, a child runs on the configured default, not its pare
   const { host, claude, start, session } = await rig({
     defaultProfile: "~/.claude-second",
   });
+  // Nor any login: one known signed in with no figures would count as unused.
+  claude.account = null;
   const parent = await start({ profile: "~/.claude" });
   const outcome = await claude.tool(parent, "spawn_session", {
     prompt: "do the part",

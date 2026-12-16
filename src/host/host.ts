@@ -139,6 +139,7 @@ import type { Machines } from "../machines/machines.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import { claudeSpendsCredits, codexSpendsCredits } from "./overage.ts";
+import { codexWindows } from "./codex-driver.ts";
 import { leastUsedProfile } from "../client/usage.ts";
 import {
   PullFinder,
@@ -205,6 +206,7 @@ import {
   type BusReceived,
   CARRY_FAILED_KIND,
   type CheckoutReport,
+  type CheckProfileCommand,
   CLAIMS_COMMAND_KINDS,
   type ClaimsCommand,
   type ClearSubagentsCommand,
@@ -709,6 +711,9 @@ function isTemplateCommand(command: Command): command is TemplateCommand {
     command.kind === "suggest-templates";
 }
 
+/** How often a profile found signed out is looked at again. */
+const LOGIN_RECHECK_MS = 10 * 60_000;
+
 /** A call helm made to an agent for claims, waiting for its answer. */
 interface AgentCallWaiter {
   resolve(answer: AgentAnswer): void;
@@ -793,6 +798,10 @@ export class AgentHost implements HostApi {
   #models = new Map<string, ModelDescription[]>();
   /** The login each profile's provider last said it is signed in to. */
   #accounts = new Map<string, ProfileAccount>();
+  /** The profiles last found signed out. */
+  #signedOut = new Set<string>();
+  /** Looks again, now and then, at the profiles found signed out. */
+  #loginTimer: ReturnType<typeof setInterval> | undefined;
   #pulls: PullFinder;
   #git: Runner;
   #lifecycle: LifecycleChecker;
@@ -1044,6 +1053,13 @@ export class AgentHost implements HostApi {
         this.#refreshUsage(provider, profile);
       }
     }
+    // The human may sign in at a terminal without telling helm.
+    this.#loginTimer = setInterval(() => {
+      for (const profile of this.#signedOut) {
+        const provider = this.#providerOfProfile(profile);
+        if (provider) this.#checkProfile(provider, profile);
+      }
+    }, LOGIN_RECHECK_MS);
     this.#bus?.recover();
   }
 
@@ -1162,6 +1178,7 @@ export class AgentHost implements HostApi {
 
   async stop(): Promise<void> {
     this.#stopped = true;
+    clearInterval(this.#loginTimer);
     this.#bus?.stop();
     this.#claims.stop();
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
@@ -1179,6 +1196,7 @@ export class AgentHost implements HostApi {
       providers: [...this.#drivers.keys()].map((id) => this.#describe(id)),
       models: Object.fromEntries(this.#models),
       accounts: Object.fromEntries(this.#accounts),
+      signedOut: [...this.#signedOut],
       defaultSandbox: this.#config.defaultSandbox,
       recentDirectories: this.#folders(),
       ...(this.#config.topTierModels
@@ -1315,15 +1333,23 @@ export class AgentHost implements HostApi {
 
   /**
    * The profile a new session starts on when none is named: the least used
-   * of the provider's everyday profiles, by the limits it last reported
-   * (`leastUsedProfile`, the same rule the page's form follows).
+   * of the provider's everyday profiles signed in, by the limits it last
+   * reported (`leastUsedProfile`, the same rule the page's form follows).
    */
   #startProfile(provider: ProviderId): string {
     return leastUsedProfile(
       this.#profiles(provider),
       this.#store.limits(),
       (profile) => this.#isReserve(profile),
-      this.#defaultProfile(provider),
+      {
+        preferred: this.#defaultProfile(provider),
+        login: (profile) =>
+          this.#signedOut.has(profile)
+            ? "signed-out"
+            : this.#accounts.has(profile)
+            ? "signed-in"
+            : "unknown",
+      },
     ) ?? this.#defaultProfile(provider);
   }
 
@@ -1959,7 +1985,8 @@ export class AgentHost implements HostApi {
 
   async execute(command: Command): Promise<Receipt> {
     const sessionId = isClaimsCommand(command) ||
-        command.kind === "rescue-checkout" || isTemplateCommand(command)
+        command.kind === "rescue-checkout" ||
+        command.kind === "check-profile" || isTemplateCommand(command)
       ? null
       : command.kind === "start"
       ? this.#newId()
@@ -2014,6 +2041,22 @@ export class AgentHost implements HostApi {
           throw new CommandError("stopped", "helm is stopping.");
         }
         return await Promise.resolve(this.#rescueCheckout());
+      })();
+    } else if (command.kind === "check-profile") {
+      // Asks the provider only; changes no session.
+      outcome = (async () => {
+        if (this.#stopped) {
+          throw new CommandError("stopped", "helm is stopping.");
+        }
+        const provider = this.#providerOfProfile(command.profile);
+        if (!provider) {
+          throw new CommandError(
+            "unknown-profile",
+            `${command.profile} is not a profile helm uses.`,
+          );
+        }
+        await this.#checkProfile(provider, command.profile);
+        return { signedIn: !this.#signedOut.has(command.profile) };
       })();
     } else if (isTemplateCommand(command)) {
       // Templates belong to no session, and change none that has started.
@@ -2374,6 +2417,7 @@ export class AgentHost implements HostApi {
       Command,
       | ClaimsCommand
       | RescueCheckoutCommand
+      | CheckProfileCommand
       | TemplateCommand
     >,
     sessionId: string,
@@ -2680,8 +2724,10 @@ export class AgentHost implements HostApi {
    */
   async #refreshModels(provider: ProviderId, profile: string): Promise<void> {
     try {
-      const { models, account } = await this.#driverFor(provider)
+      const { models, account, signedIn } = await this.#driverFor(provider)
         .describeProfile(this.#configDir(provider, profile));
+      if (signedIn === false) this.#setSignedIn(profile, false);
+      else if (signedIn || account) this.#setSignedIn(profile, true);
       if (
         account &&
         JSON.stringify(account) !==
@@ -2699,6 +2745,33 @@ export class AgentHost implements HostApi {
       if (this.#stopped) return;
       console.error(`helm: listing the models of ${profile} failed`, error);
     }
+  }
+
+  /** Whether it is signed in, and its limits, asked of its provider now. */
+  async #checkProfile(provider: ProviderId, profile: string): Promise<void> {
+    await this.#refreshModels(provider, profile);
+    if (!this.#signedOut.has(profile)) {
+      await this.#refreshUsage(provider, profile);
+    }
+  }
+
+  /** The provider a profile belongs to; undefined for one helm does not use. */
+  #providerOfProfile(profile: string): ProviderId | undefined {
+    return [...this.#drivers.keys()].find((provider) =>
+      this.#profiles(provider).includes(profile)
+    );
+  }
+
+  /**
+   * Records whether a profile is signed in, as its provider just showed:
+   * by a check of it, by limits reported for it, or by refusing a session
+   * on it for its login.
+   */
+  #setSignedIn(profile: string, signedIn: boolean): void {
+    if (signedIn !== this.#signedOut.has(profile)) return;
+    if (signedIn) this.#signedOut.delete(profile);
+    else this.#signedOut.add(profile);
+    this.#notify({ type: "login", profile, signedIn });
   }
 
   /**
@@ -5891,6 +5964,11 @@ export class AgentHost implements HostApi {
     ) {
       this.#updateSession(sessionId, { mode: event.permissionMode }, false);
     }
+    // The binary was refused for its login: signed out, or signed in to
+    // something that has since been revoked.
+    if (event.type === "assistant" && event.error === "authentication_failed") {
+      this.#setSignedIn(session.profile, false);
+    }
     if (view.kind === "rate_limit") {
       this.#recordLimits(session, event);
       if (claudeSpendsCredits(event.rate_limit_info)) {
@@ -5965,6 +6043,10 @@ export class AgentHost implements HostApi {
         model: params.threadSettings.model,
       }, false);
     }
+    if (
+      event.method === "error" && isRecord(params.error) &&
+      params.error.codexErrorInfo === "unauthorized"
+    ) this.#setSignedIn(session.profile, false);
     if (view.kind === "rate_limit" && isRecord(params.rateLimits)) {
       this.#recordCodexLimits(session, params.rateLimits);
       if (codexSpendsCredits(params.rateLimits)) {
@@ -6000,7 +6082,10 @@ export class AgentHost implements HostApi {
       mode !== session.mode &&
       this.#driverFor(session.provider).source.capabilities.modes.includes(mode)
     ) this.#updateSession(session.id, { mode }, false);
-    if (view.kind === "result") {
+    if (
+      view.kind === "result" &&
+      !this.#driverFor(session.provider).limitsInEvents
+    ) {
       this.#refreshUsage(session.provider, session.profile);
     }
   }
@@ -6044,6 +6129,8 @@ export class AgentHost implements HostApi {
       const report = await this.#driverFor(provider)
         .readUsage?.(this.#configDir(provider, profile));
       if (!report || this.#stopped) return;
+      // Only a login has limits to report.
+      this.#setSignedIn(profile, true);
       for (const limit of report.limits) {
         this.#store.writeLimit({
           profile,
@@ -6078,6 +6165,7 @@ export class AgentHost implements HostApi {
         resetsAt: typeof data.resetsAt === "number" ? data.resetsAt : null,
       });
     };
+    this.#setSignedIn(session.profile, true);
     if (typeof info.rateLimitType === "string") write(info.rateLimitType, info);
     // Newer binaries also report every window at once.
     if (isRecord(info.unifiedWindows)) {
@@ -6097,31 +6185,19 @@ export class AgentHost implements HostApi {
     session: StoredSession,
     snapshot: Record<string, unknown>,
   ): void {
-    const limit = typeof snapshot.limitId === "string" &&
-        snapshot.limitId !== "codex"
-      ? `${snapshot.limitId}_`
-      : "";
-    const status = snapshot.rateLimitReachedType ? "rejected" : "allowed";
-    let wrote = false;
-    for (const key of ["primary", "secondary"]) {
-      const data = snapshot[key];
-      if (!isRecord(data) || typeof data.usedPercent !== "number") continue;
-      const minutes = data.windowDurationMins;
-      const window = minutes === 300
-        ? "five_hour"
-        : minutes === 10080
-        ? "seven_day"
-        : `${String(minutes ?? key)}_minutes`;
+    const windows = codexWindows(snapshot);
+    for (const each of windows) {
       this.#store.writeLimit({
         profile: session.profile,
-        window: `${limit}${window}`,
-        status,
-        utilization: data.usedPercent / 100,
-        resetsAt: typeof data.resetsAt === "number" ? data.resetsAt : null,
+        window: each.window,
+        status: each.status,
+        utilization: each.usedPercent / 100,
+        resetsAt: each.resetsAt,
       });
-      wrote = true;
     }
-    if (wrote) this.#notify({ type: "limits", limits: this.#store.limits() });
+    if (windows.length === 0) return;
+    this.#setSignedIn(session.profile, true);
+    this.#notify({ type: "limits", limits: this.#store.limits() });
   }
 
   #onSessionClosed(sessionId: string, error?: string): void {

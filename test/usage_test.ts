@@ -5,6 +5,8 @@ import {
   current,
   isExpired,
   leastUsedProfile,
+  loginCommand,
+  loginState,
   nextReset,
   profileLoad,
   profileUsage,
@@ -16,6 +18,7 @@ import {
   tightest,
   usageLevel,
   UsagePreference,
+  usageState,
 } from "../src/client/usage.ts";
 
 function limit(
@@ -186,7 +189,7 @@ Deno.test("a new session starts on the least used profile", () => {
     on("c", "seven_day", 0.3),
   ];
   assertEquals(
-    leastUsedProfile(["a", "b", "c"], limits, none, undefined, NOW),
+    leastUsedProfile(["a", "b", "c"], limits, none, { now: NOW }),
     "c",
   );
 });
@@ -195,26 +198,26 @@ Deno.test("a reserve profile is never the least used", () => {
   const limits = [on("a", "five_hour", 0.9), on("r", "five_hour", 0)];
   const reserve = (profile: string) => profile === "r";
   assertEquals(
-    leastUsedProfile(["a", "r"], limits, reserve, undefined, NOW),
+    leastUsedProfile(["a", "r"], limits, reserve, { now: NOW }),
     "a",
   );
-  assertEquals(leastUsedProfile(["r"], limits, reserve, undefined, NOW), null);
-  assertEquals(leastUsedProfile([], limits, reserve, undefined, NOW), null);
+  assertEquals(leastUsedProfile(["r"], limits, reserve, { now: NOW }), null);
+  assertEquals(leastUsedProfile([], limits, reserve, { now: NOW }), null);
 });
 
 Deno.test("a profile with no figures comes between roomy and tight", () => {
   const roomy = [on("a", "five_hour", 0.79)];
-  assertEquals(leastUsedProfile(["a", "u"], roomy, none, undefined, NOW), "a");
+  assertEquals(leastUsedProfile(["a", "u"], roomy, none, { now: NOW }), "a");
   const tight = [on("a", "five_hour", 0.8)];
-  assertEquals(leastUsedProfile(["a", "u"], tight, none, undefined, NOW), "u");
+  assertEquals(leastUsedProfile(["a", "u"], tight, none, { now: NOW }), "u");
   // Unknown ones tie: the first listed.
-  assertEquals(leastUsedProfile(["u", "v"], [], none, undefined, NOW), "u");
+  assertEquals(leastUsedProfile(["u", "v"], [], none, { now: NOW }), "u");
 });
 
 Deno.test("ties go to the profile listed first", () => {
   const limits = [on("b", "five_hour", 0.2), on("a", "five_hour", 0.2)];
-  assertEquals(leastUsedProfile(["a", "b"], limits, none, undefined, NOW), "a");
-  assertEquals(leastUsedProfile(["b", "a"], limits, none, undefined, NOW), "b");
+  assertEquals(leastUsedProfile(["a", "b"], limits, none, { now: NOW }), "a");
+  assertEquals(leastUsedProfile(["b", "a"], limits, none, { now: NOW }), "b");
 });
 
 Deno.test("a window past its reset no longer counts against a profile", () => {
@@ -222,10 +225,10 @@ Deno.test("a window past its reset no longer counts against a profile", () => {
     on("a", "five_hour", 0.95, { resetsAt: EARLIER }),
     on("b", "five_hour", 0.3),
   ];
-  assertEquals(leastUsedProfile(["a", "b"], limits, none, undefined, NOW), "a");
+  assertEquals(leastUsedProfile(["a", "b"], limits, none, { now: NOW }), "a");
   // Until then, it does.
   assertEquals(
-    leastUsedProfile(["a", "b"], limits, none, undefined, EARLIER * 1000 - 1),
+    leastUsedProfile(["a", "b"], limits, none, { now: EARLIER * 1000 - 1 }),
     "b",
   );
 });
@@ -242,8 +245,7 @@ Deno.test("each provider picks among its own profiles", () => {
       ["~/.claude-primary", "~/.claude-second"],
       limits,
       none,
-      undefined,
-      NOW,
+      { now: NOW },
     ),
     "~/.claude-second",
   );
@@ -252,23 +254,37 @@ Deno.test("each provider picks among its own profiles", () => {
       ["~/.codex-a", "~/.codex-b"],
       limits,
       none,
-      undefined,
-      NOW,
+      { now: NOW },
     ),
     "~/.codex-b",
   );
 });
 
 Deno.test("ties, and no figures at all, go to the configured default", () => {
-  assertEquals(leastUsedProfile(["a", "b"], [], none, "b", NOW), "b");
+  assertEquals(
+    leastUsedProfile(["a", "b"], [], none, { preferred: "b", now: NOW }),
+    "b",
+  );
   const even = [on("a", "five_hour", 0.2), on("b", "five_hour", 0.2)];
-  assertEquals(leastUsedProfile(["a", "b"], even, none, "b", NOW), "b");
+  assertEquals(
+    leastUsedProfile(["a", "b"], even, none, { preferred: "b", now: NOW }),
+    "b",
+  );
   const less = [on("a", "five_hour", 0.1), on("b", "five_hour", 0.2)];
-  assertEquals(leastUsedProfile(["a", "b"], less, none, "b", NOW), "a");
+  assertEquals(
+    leastUsedProfile(["a", "b"], less, none, { preferred: "b", now: NOW }),
+    "a",
+  );
   // A reserve default is passed over; an unlisted one is ignored.
   const reserve = (profile: string) => profile === "b";
-  assertEquals(leastUsedProfile(["a", "b"], [], reserve, "b", NOW), "a");
-  assertEquals(leastUsedProfile(["a", "b"], [], none, "z", NOW), "a");
+  assertEquals(
+    leastUsedProfile(["a", "b"], [], reserve, { preferred: "b", now: NOW }),
+    "a",
+  );
+  assertEquals(
+    leastUsedProfile(["a", "b"], [], none, { preferred: "z", now: NOW }),
+    "a",
+  );
 });
 
 Deno.test("a window past its reset stands fresh, without a reset", () => {
@@ -348,5 +364,98 @@ Deno.test("the next reset is the earliest still to come", () => {
   assertEquals(
     nextReset([on("a", "five_hour", 0.5, { resetsAt: EARLIER })], NOW),
     null,
+  );
+});
+
+Deno.test("a profile's login state is what its provider said", () => {
+  const accounts = { a: { email: "a@example.com" } };
+  assertEquals(loginState("a", accounts, []), "signed-in");
+  assertEquals(loginState("b", accounts, []), "unknown");
+  // Signed out wins over an account heard of before.
+  assertEquals(loginState("a", accounts, ["a"]), "signed-out");
+});
+
+Deno.test("the panel tells signed out, figures and no figures apart", () => {
+  const figures = [on("a", "seven_day", 0.4)];
+  assertEquals(usageState(figures, "signed-in"), "figures");
+  assertEquals(usageState([], "signed-in"), "unused");
+  assertEquals(usageState([], "unknown"), "unused");
+  assertEquals(usageState([], "signed-out"), "signed-out");
+  // Old figures do not hide that the login is gone.
+  assertEquals(usageState(figures, "signed-out"), "signed-out");
+  const login = (profile: string) =>
+    profile === "out" ? "signed-out" as const : "signed-in" as const;
+  const rows = profileUsage(
+    [{ id: "claude", profiles: ["a", "fresh", "out"] }],
+    figures,
+    NOW,
+    login,
+  );
+  assertEquals(rows.map((row) => [row.profile, row.state]), [
+    ["a", "figures"],
+    ["fresh", "unused"],
+    ["out", "signed-out"],
+  ]);
+});
+
+Deno.test("a signed-in profile with no figures counts as unused", () => {
+  const none = () => false;
+  const limits = [on("used", "seven_day", 0.04)];
+  // Known signed in: 0%, before one at 4%.
+  const login = () => "signed-in" as const;
+  assertEquals(
+    leastUsedProfile(["used", "fresh"], limits, none, {
+      preferred: "used",
+      login,
+      now: NOW,
+    }),
+    "fresh",
+  );
+  // Login unknown: the middle rank, after one known to have room.
+  assertEquals(
+    leastUsedProfile(["used", "fresh"], limits, none, {
+      preferred: "used",
+      now: NOW,
+    }),
+    "used",
+  );
+});
+
+Deno.test("a signed-out profile is never picked", () => {
+  const none = () => false;
+  const login = (profile: string) =>
+    profile === "out" ? "signed-out" as const : "unknown" as const;
+  const tight = [on("a", "five_hour", 0.99)];
+  assertEquals(
+    leastUsedProfile(["out", "a"], tight, none, {
+      preferred: "out",
+      login,
+      now: NOW,
+    }),
+    "a",
+  );
+  assertEquals(
+    leastUsedProfile(["out"], [], none, { login, now: NOW }),
+    null,
+  );
+});
+
+Deno.test("the login command names the profile unless it is the default", () => {
+  assertEquals(
+    loginCommand("claude", "~/.claude-primary"),
+    "CLAUDE_CONFIG_DIR=~/.claude-primary claude auth login",
+  );
+  assertEquals(loginCommand("claude", "~/.claude"), "claude auth login");
+  assertEquals(
+    loginCommand("codex", "~/.codex-work"),
+    "CODEX_HOME=~/.codex-work codex login",
+  );
+  assertEquals(loginCommand("codex", "~/.codex"), "codex login");
+  assertEquals(loginCommand("antigravity", "~/.gemini"), "agy login");
+  assertEquals(loginCommand("other", "~/x"), null);
+  // A path the shell would split is quoted, its home still expanded.
+  assertEquals(
+    loginCommand("claude", "~/My Profiles/claude"),
+    `CLAUDE_CONFIG_DIR="$HOME"'/My Profiles/claude' claude auth login`,
   );
 });

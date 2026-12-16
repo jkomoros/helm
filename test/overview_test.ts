@@ -388,3 +388,57 @@ Deno.test("landing tells uncommitted, committed and landed apart", async () => {
     repo.remove();
   }
 });
+
+Deno.test("a message marked mid-turn is this turn's, then one turn per exchange", () => {
+  const said = event("assistant", claudeEvents.assistant("The pitch."));
+  const fold = foldOverview([said, mark("pitch", "The pitch.", said.seq)]);
+  assertEquals(fold.view()[0].turnsAgo, 0);
+  fold.apply(event("result", claudeEvents.result("The pitch.")));
+  assertEquals(fold.view()[0].turnsAgo, 0);
+  fold.apply(
+    event("helm.prompt", {
+      text: "and?",
+      origin: { kind: "human", issuedBy: "alice" },
+    }),
+  );
+  fold.apply(event("assistant", claudeEvents.assistant("More.")));
+  fold.apply(event("result", claudeEvents.result("More.")));
+  assertEquals(fold.view()[0].turnsAgo, 1);
+});
+
+Deno.test("a turn that said nothing leaves the latest reply where it was", async () => {
+  const r = await rig();
+  const id = await r.start();
+  r.finish(id, "A real answer.");
+  await settle();
+  r.store.appendEvent(id, {
+    source: "helm",
+    kind: "helm.error",
+    role: "system",
+    text: "Could not deliver",
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native: { message: "Could not deliver" },
+  });
+  // A fresh host reads it from the log.
+  const again = await rig({ store: r.store });
+  assertEquals(again.host.sessionOverview(id)!.latest?.text, "A real answer.");
+  await r.host.stop();
+  await again.host.stop();
+});
+
+Deno.test("a worktree only fast-forwarded to main has nothing landed", async () => {
+  const repo = tempRepo();
+  try {
+    const wt = `${repo.worktreesRoot}/idle`;
+    git(repo.dir, "worktree", "add", "--quiet", "-b", "idle", wt);
+    Deno.writeTextFileSync(`${repo.dir}/more.ts`, "y\n");
+    git(repo.dir, "add", ".");
+    git(repo.dir, "commit", "--quiet", "-m", "main moves");
+    git(wt, "merge", "--quiet", "--ff-only", "main");
+    assertEquals((await landingOf(runCommand, wt)).state, "nothing");
+  } finally {
+    repo.remove();
+  }
+});

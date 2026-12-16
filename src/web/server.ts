@@ -130,6 +130,15 @@ export function createHandler(options: WebServerOptions) {
   };
 
   const unsubscribe = host.subscribe((notification: HostNotification) => {
+    // Each overview is put together once, however many pages show it.
+    const overviews = new Map<
+      string,
+      ReturnType<typeof host.sessionOverview>
+    >();
+    const overviewOf = (id: string) => {
+      if (!overviews.has(id)) overviews.set(id, host.sessionOverview(id));
+      return overviews.get(id);
+    };
     for (const connection of connections) {
       if (notification.type === "event") {
         if (connection.openSession === notification.event.sessionId) {
@@ -138,7 +147,7 @@ export function createHandler(options: WebServerOptions) {
       } else if (notification.type === "overview") {
         const open = connection.openSession;
         if (open && notification.sessionIds.includes(open)) {
-          const overview = host.sessionOverview(open);
+          const overview = overviewOf(open);
           if (overview) send(connection, { type: "overview", overview });
         }
       } else {

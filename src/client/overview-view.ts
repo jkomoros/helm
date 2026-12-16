@@ -429,9 +429,12 @@ function replyStrip(
 export function overviewView(context: OverviewContext): TemplateResult {
   const { overview } = context;
   if (!overview) {
+    // Until helm sends it, what waits on the user is still shown.
+    const held = context.held(context.session.id);
     return html`
       <section class="overview">
         <p class="muted">Loading…</p>
+        ${held.map((act) => context.heldCard(act))}
       </section>
     `;
   }

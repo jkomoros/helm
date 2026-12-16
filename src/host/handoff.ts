@@ -283,7 +283,8 @@ export function marksText(marks: CarriedMark[]): string {
       : "";
     return `<mark label="${mark.label}" version="${mark.version}">\n` +
       `(${whose}${decided})\n` +
-      `${mark.text}\n</mark>`;
+      // The agent's text cannot close the block and open one of its own.
+      `${mark.text.replace(/<(\/?)mark/gi, "<$1not-mark")}\n</mark>`;
   });
   return "The user has marked these messages in the session, newest first. " +
     "Each is helm's copy of the message as it was when marked.\n\n" +

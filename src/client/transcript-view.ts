@@ -257,7 +257,9 @@ export class TranscriptView extends LitElement {
       case "user":
         return html`
           <div class="item user" data-key="${item.key}">
-            ${this.#markMenu(item.seq, ["done-when", ...MARK_CHOICES])}
+            ${item.by?.startsWith("session:") || item.by === "helm"
+              ? nothing
+              : this.#markMenu(item.seq, ["done-when", ...MARK_CHOICES])}
             <div class="bubble">${item.text}</div>
           </div>
         `;

@@ -42,7 +42,6 @@ export const OVERVIEW_KINDS = [
   DECIDED_KIND,
   "result",
   "helm.error",
-  "helm.prompt",
   BUS_SENT,
   BUS_PARKED,
   BUS_REFILLED,
@@ -59,14 +58,6 @@ export function aboutOverview(event: Pick<EventRecord, "kind">): boolean {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function humanPrompt(event: EventRecord): boolean {
-  if (event.kind !== "helm.prompt" || !isRecord(event.native)) return false;
-  const { origin, issuedBy } = event.native;
-  if (isRecord(origin)) return origin.kind === "human";
-  return typeof issuedBy === "string" && issuedBy !== "" &&
-    issuedBy !== "helm" && !issuedBy.startsWith("session:");
 }
 
 interface OpenTool {
@@ -204,7 +195,7 @@ export function activityOf(
 export class OverviewFold {
   marks: Logged<MarkEvent>[] = [];
   decisions: Logged<DecidedEvent>[] = [];
-  /** Its own turn ends and the prompts the user typed, ascending. */
+  /** Its own turn ends, ascending. */
   points: number[] = [];
   /** Its own newest turn end. */
   lastTurnEnd = 0;
@@ -223,10 +214,6 @@ export class OverviewFold {
         this.decisions.push(
           logged(event as EventRecord & { native: DecidedEvent }),
         );
-        return true;
-      case "helm.prompt":
-        if (!humanPrompt(event)) return false;
-        this.points.push(event.seq);
         return true;
       case BUS_SENT: {
         const sent = event.native as BusSent;
@@ -267,7 +254,10 @@ export class OverviewFold {
     return newest ? activityOf(newest.name, newest.input, newest.text) : null;
   }
 
-  /** Turn ends and prompts of the user's after `seq`. */
+  /**
+   * Turns since the one the event at `seq` was in: the turn ends after it,
+   * less the one that closed its own turn.
+   */
   turnsSince(seq: number): number {
     let low = 0, high = this.points.length;
     while (low < high) {
@@ -275,7 +265,9 @@ export class OverviewFold {
       if (this.points[mid] <= seq) low = mid + 1;
       else high = mid;
     }
-    return this.points.length - low;
+    const after = this.points.length - low;
+    const ownEnd = this.points[low - 1] === seq;
+    return Math.max(0, ownEnd ? after : after - 1);
   }
 
   /** Whether the family it heads is parked, waiting for more turns. */

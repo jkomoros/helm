@@ -20,7 +20,9 @@ import { expandHome } from "../config.ts";
 import { saveAttachments } from "./attachments.ts";
 import {
   Bus,
+  BUS_PARKED,
   BUS_RECEIVED,
+  BUS_REFILLED,
   BUS_TOOL_INSTRUCTIONS,
   type BusConfig,
   BusError,
@@ -129,7 +131,7 @@ import {
   type OverviewFold,
   TOOL_KINDS,
 } from "./overview.ts";
-import { turnSpoken } from "./turns.ts";
+import { ownTurnEnd, turnSpoken } from "./turns.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
   ACTIVITY_KINDS,
@@ -281,6 +283,8 @@ export interface HostOptions {
 const TEXT_PREVIEW = 400;
 /** How long a family's landing is reused before git is asked again. */
 const LANDING_REUSE_MS = 30_000;
+/** Turns looked back through for a session's newest reply. */
+const LATEST_LOOKBACK = 20;
 const TITLE_LENGTH = 60;
 const RECENT_DIRECTORIES = 12;
 const ORCHESTRATOR_TITLE = "helm orchestrator";
@@ -1332,7 +1336,17 @@ export class AgentHost implements HostApi {
         turnsAgo: fold.turnsSince(cached.reply.seq),
       };
     }
-    const spoken = ended ? turnSpoken(this.#store, sessionId, ended) : null;
+    // A turn that said nothing (an error before a word, a stop) leaves the
+    // newest reply where it was: look back through a few turns for it.
+    let spoken = null;
+    for (
+      let end = ended, tries = 0;
+      end > 0 && !spoken && tries < LATEST_LOOKBACK;
+      tries++
+    ) {
+      spoken = turnSpoken(this.#store, sessionId, end);
+      end = ownTurnEnd(this.#store, sessionId, end);
+    }
     const event = spoken && this.#store.event(sessionId, spoken.to);
     const reply = spoken && event
       ? {
@@ -1433,7 +1447,11 @@ export class AgentHost implements HostApi {
     if (!fresh && cached && this.#now() - cached.at < LANDING_REUSE_MS) {
       return cached.landing;
     }
-    const family = [session, ...this.#below(sessionId)];
+    // An archived session's work is the user's to look up on its own page.
+    const family = [
+      session,
+      ...this.#below(sessionId).filter((each) => !each.archived),
+    ];
     // One look per directory: a child working in its parent's directory
     // shares its landing.
     const looked = new Map<
@@ -4994,6 +5012,13 @@ export class AgentHost implements HostApi {
     if (!aboutOverview(record)) return;
     if (this.#overview.get(record.sessionId)?.apply(record)) {
       this.#overviewChanged(record.sessionId);
+      // A family's budget is in its head's log and shows in every overview
+      // below it.
+      if (record.kind === BUS_PARKED || record.kind === BUS_REFILLED) {
+        for (const below of this.#below(record.sessionId)) {
+          this.#overviewChanged(below.id);
+        }
+      }
     }
   }
 

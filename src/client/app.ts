@@ -1189,18 +1189,22 @@ export class HelmApp extends LitElement {
     const pushBack = this.#pushBack?.sessionId === sessionId
       ? this.#pushBack
       : null;
-    if (pushBack) {
-      this.#pushBack = null;
-      await this.#command({
-        kind: "decide",
-        sessionId,
-        mark: pushBack.mark.seq,
-        verdict: "revise",
-        note: text,
-      });
-    }
+    if (pushBack) this.#pushBack = null;
     // Its draft stays until helm has the message, unless more is typed.
     const receipt = await this.#command({ kind: "prompt", sessionId, text });
+    if (pushBack) {
+      // Recorded once the agent has the words; a failed send pushes back
+      // nothing, and the next try still does.
+      if (receipt.status === "succeeded") {
+        await this.#command({
+          kind: "decide",
+          sessionId,
+          mark: pushBack.mark.seq,
+          verdict: "revise",
+          note: text,
+        });
+      } else if (!this.#pushBack) this.#pushBack = pushBack;
+    }
     const showing = box.isConnected && box.dataset.draft === draft;
     if (receipt.status === "succeeded") {
       if (this.#drafts.get(draft) === text && !(showing && box.value)) {

@@ -106,10 +106,14 @@ end.
 
 - **Marks and decisions**: the `helm.mark` and `helm.decided` events.
 - **N turns ago**: the session's own turn ends (`result`, `helm.error`, not a
-  sub-agent's) and the prompts the user typed, after the marked message.
-- **Latest reply**: the final message of the newest turn, read on demand by
-  `turnSpoken` (`src/host/turns.ts`): what the turn end carries, else the last
-  whole message the agent said in that turn. Cached per turn end.
+  sub-agent's) after the one that closed the marked message's turn. One exchange
+  with the user is one turn; a prompt is not counted apart from the turn it
+  starts.
+- **Latest reply**: the final message of the newest turn that said something,
+  read on demand by `turnSpoken` (`src/host/turns.ts`): what the turn end
+  carries, else the last whole message the agent said in that turn. A turn that
+  said nothing (an error before a word, a stop) is passed over, up to 20 turns
+  back. Cached per turn end.
 - **Activity**: the newest tool call still open in the session's own thread.
   Claude's calls are blocks of an assistant message and close with a
   `tool_result` block; Codex's and ACP's are `tool_use` and `tool_result`
@@ -123,12 +127,11 @@ end.
 - **Landing**, on demand, never in the log (`src/host/landing.ts`, through
   `HostApi.familyLanding`): per directory, `uncommitted` (changes in the
   worktree), `committed` (commits the primary checkout's HEAD does not have),
-  `landed` (none, and the branch moved since it was made, by its reflog),
-  `nothing`, or `shared` (the primary checkout itself, or a directory another
-  session of the family already accounts for). Pull requests come from
-  `pulls.ts`, as the details rail has them. Reused for 30 seconds unless
-  refreshed; asked when the overview is shown, when the session's turn ends, and
-  on Refresh.
+  `landed` (none, and its reflog has a commit made on the branch), `nothing`, or
+  `shared` (the primary checkout itself, or a directory another session of the
+  family already accounts for). Pull requests come from `pulls.ts`, as the
+  details rail has them. Reused for 30 seconds unless refreshed; asked when the
+  overview is shown, when the session's turn ends, and on Refresh.
 
 `HostApi.sessionOverview(id)` puts the folds of the session and everything below
 it together (`composeOverview`). The host announces a change with an `overview`
@@ -172,15 +175,18 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 - Labels are kept in lower case, so "Pitch" and "pitch" are one label.
 - Unmarking does not restart the version count.
 - Approve does not message the agent.
-- Push back records `revise` before the message is sent; if the message then
-  fails to send, the decision stands and the words stay in the composer.
+- Push back records `revise` once the message has gone; if it fails to send,
+  nothing is recorded, and the words and the push-back stay for the next try.
 - A session whose turn was cut off without a turn end (a restart) shows the
   activity it had open until its next turn ends; the status line shows activity
   only while the session is working or waiting.
-- "Landed" is read from the branch's reflog; a branch made elsewhere and
-  fetched, or with its reflog expired, reads as `nothing` once it is merged.
-- Landing is looked up for every session of the family on each ask, one git
-  lookup per distinct directory.
+- "Landed" is read from the branch's reflog: a commit made on it, and nothing
+  the primary checkout's HEAD lacks. A branch whose commits were made elsewhere,
+  or whose reflog expired, reads as `nothing` once merged; one merged on GitHub
+  by squash or rebase stays "N commits not landed". The target is whatever the
+  primary checkout has checked out.
+- Landing is looked up for every session of the family that is not archived, on
+  each ask, one git lookup per distinct directory, and `gh` per session.
 - Pull request badges show two per row at most.
 - The "Mark as…" menu on a transcript message shows on hover, and always on
   touch.

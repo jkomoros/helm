@@ -48,20 +48,17 @@ export async function landingOf(
   const ahead = count.ok ? Number(count.stdout.trim()) || 0 : 0;
   if (dirty) return { branch, state: "uncommitted", ahead };
   if (ahead > 0) return { branch, state: "committed", ahead };
-  // Nothing beyond the primary checkout: landed if the branch ever moved
-  // past where it was made, else it holds no work of its own. The reflog's
-  // oldest entry is where it was made.
+  // Nothing beyond the primary checkout: landed if work was committed on
+  // the branch, by its reflog (a fast-forward or a reset is not work of its
+  // own), else it holds none.
   if (!branch) return { branch, state: "nothing", ahead };
   const log = await git(
     "reflog",
     "show",
-    "--format=%H",
+    "--format=%gs",
     `refs/heads/${branch}`,
   );
-  const entries = log.ok ? log.stdout.trim().split("\n").filter(Boolean) : [];
-  const made = entries.at(-1);
-  const head2 = await git("rev-parse", "HEAD");
-  const moved = made !== undefined && head2.ok &&
-    head2.stdout.trim() !== made;
-  return { branch, state: moved ? "landed" : "nothing", ahead };
+  const worked = log.ok &&
+    log.stdout.split("\n").some((entry) => entry.startsWith("commit"));
+  return { branch, state: worked ? "landed" : "nothing", ahead };
 }

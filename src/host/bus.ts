@@ -104,7 +104,10 @@ export interface BusConfig extends BurnThresholds {
   nativeSubagents: boolean;
   /** Generations allowed below a session the human started. */
   maxDepth: number;
-  /** Children of one parent that may be working at once. */
+  /**
+   * Children of one parent that may be working at once. 0, the default:
+   * no limit; the burn watch flags a family that runs too many.
+   */
   maxLiveChildren: number;
   /** Spawns and messages one session may send in a minute. */
   messagesPerMinute: number;
@@ -128,7 +131,7 @@ export const DEFAULT_BUS_CONFIG: BusConfig = {
   enabled: true,
   nativeSubagents: true,
   maxDepth: 2,
-  maxLiveChildren: 4,
+  maxLiveChildren: 0,
   messagesPerMinute: 10,
   spawnsPerHour: 20,
   unattendedTurns: 300,
@@ -612,8 +615,12 @@ paragraph to list you under Needs you.
 ## Limits
 
 helm bounds what a family of sessions does without the user: sessions at
-most ${config.maxDepth} generation(s) below the one the user started, ${config.maxLiveChildren} children of yours
-at work at once, ${config.messagesPerMinute} messages a minute from one session, ${config.spawnsPerHour} spawns an
+most ${config.maxDepth} generation(s) below the one the user started, ${
+    config.maxLiveChildren > 0
+      ? `${config.maxLiveChildren} children of yours
+at work at once, `
+      : ""
+  }${config.messagesPerMinute} messages a minute from one session, ${config.spawnsPerHour} spawns an
 hour, and ${config.unattendedTurns} turns started by bus messages before the user must look in.
 helm also watches for a family burning quota suspiciously fast, and may
 flag it to the user or hold its spawns and messages until they look in.${
@@ -3387,6 +3394,7 @@ export class Bus {
   }
 
   #requireChildRoom(parent: StoredSession, sessions: StoredSession[]): void {
+    if (this.#config.maxLiveChildren <= 0) return;
     const children =
       sessions.filter((session) =>
         session.parentId === parent.id && occupies(session)

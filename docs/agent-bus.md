@@ -536,7 +536,7 @@ error the agent reads.
 | Key                 | Default | Bounds                                                           |
 | ------------------- | ------- | ---------------------------------------------------------------- |
 | `maxDepth`          | 2       | Generations below a session the human started.                   |
-| `maxLiveChildren`   | 4       | Children of one parent working at once.                          |
+| `maxLiveChildren`   | 0       | Children of one parent working at once; 0, no limit.             |
 | `messagesPerMinute` | 10      | Spawns and messages one session may send.                        |
 | `spawnsPerHour`     | 20      | Sessions started in one family tree.                             |
 | `unattendedTurns`   | 300     | Turns a family may start among itself before the user is asked.  |
@@ -602,9 +602,15 @@ refusing to start anything. The burn watch takes its place: it flags, and at an
 extreme throttles, a family burning suspiciously fast. See
 [bus-convergence.md](bus-convergence.md), "Burn watch".
 
-`maxLiveChildren` also applies to a message that would wake an idle child. A
-`listening` session (its turn over, a background task of its own still running)
-counts if the bus started it: it can start its next turn by itself, and
+Nor, by default, is there a cap on the children of one parent at work
+(`maxLiveChildren` 0; it was 4). A fan-out of parallel sub-agents is what the
+user wants, and the burn watch already flags a family with more than
+`burnWorking` agent-started sessions at work, or spawning past
+`burnSpawnsPerHour` (the user's call, 2026-12-16).
+
+Set above 0, `maxLiveChildren` also applies to a message that would wake an idle
+child. A `listening` session (its turn over, a background task of its own still
+running) counts if the bus started it: it can start its next turn by itself, and
 uncounted, a parent could hold any number of them. One the user started and left
 listening, on a dev server say, takes no place, or it would use up the room for
 as long as it ran.

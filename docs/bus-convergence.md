@@ -63,7 +63,7 @@ Here is what can actually loop, and what already stops it.
 | **Courtesy ping-pong.** A child reports; the parent says "thanks"; that wakes the child; the child says "you're welcome"; and so on. | Yes. Every round needs the parent to choose to send, since reports are automatic.                                                    | The 30-turn budget. Nothing else.                                               |
 | **Q&A without work.** The parent asks, a critic answers from memory, and the parent asks again.                                      | Yes.                                                                                                                                 | The budget.                                                                     |
 | **Non-converging review/fix.** A reviewer keeps finding issues and the fixer keeps fixing them.                                      | Yes. Each round does real work.                                                                                                      | The budget. It looks exactly like productive work (see Evidence).               |
-| **Re-spawn of a failing child.** A child fails, so the parent spawns another with the same brief.                                    | Yes.                                                                                                                                 | `spawnsPerHour` 20, `maxLiveChildren` 4, and the budget.                        |
+| **Re-spawn of a failing child.** A child fails, so the parent spawns another with the same brief.                                    | Yes.                                                                                                                                 | `spawnsPerHour` 20, the burn watch, and the budget.                             |
 | **Two-level relay.** A grandchild reports to a child, whose turn ends in a report to the root.                                       | Yes. One grandchild turn becomes at most one root turn, so there is no amplification beyond fan-out.                                 | Depth 2, the budget.                                                            |
 | **Child asks, parent answers.** The child's `send_message` wakes the idle parent, and the reply joins the child's running turn.      | Two parent turns per child turn at most: the question, then the report.                                                              | The child must be working to send, so this is bounded by the child's own turns. |
 | **Sibling ping-pong.**                                                                                                               | No. Siblings cannot address each other; only the parent routes between them.                                                         | Structural.                                                                     |
@@ -201,8 +201,10 @@ Revisit it if 300 turns proves either too loose or too tight.
 
 The helm-wide cap on working sessions (`maxLiveSessions` 8) is gone: it counted
 the user's own sessions, and on busy days refused the parallel sub-agents the
-user wanted. In its place, a meta-process that looks for suspiciously high burn
-and flags it, or throttles it (the user's call, 2026-12-16).
+user wanted. The per-parent cap (`maxLiveChildren` 4) went the same way and for
+the same reason; it is now 0, no limit, unless a config sets it. In their place,
+a meta-process that looks for suspiciously high burn and flags it, or throttles
+it (the user's call, 2026-12-16).
 
 About once a minute the host runs `Bus.checkBurn`. It samples, in memory, the
 turns each family was given (`helm.bus.delivered`) and each account's usage

@@ -184,3 +184,37 @@ Deno.test("agents are told to be an orchestrator or an executor", () => {
       "all of the execution tasks",
   );
 });
+
+Deno.test("a parent may run many children at once, and the burn watch flags too many", async () => {
+  assertEquals(DEFAULT_BUS_CONFIG.maxLiveChildren, 0);
+  // An old config naming a cap still loads, and keeps it.
+  assertEquals(busConfig({ maxLiveChildren: 4 }).maxLiveChildren, 4);
+  const text = busInstructions(DEFAULT_BUS_CONFIG).replace(/\s+/g, " ");
+  assert(!text.includes("children of yours at work"));
+  assertStringIncludes(
+    busInstructions({ ...DEFAULT_BUS_CONFIG, maxLiveChildren: 4 })
+      .replace(/\s+/g, " "),
+    "4 children of yours at work at once",
+  );
+
+  const { host, driver, start, spawn } = await rig();
+  const parent = await start();
+  for (let i = 0; i < 6; i++) await spawn(parent);
+  const more = await driver.tool(parent, "spawn_session", { prompt: "x" });
+  assertEquals(more.isError, false, more.text);
+  await host.stop();
+
+  // One family alone, past burnWorking, is flagged; at twice it, throttled.
+  const one = assessBurn([family("a", 0, 0, { work: 21 })], [], {
+    ...DEFAULT_BUS_CONFIG,
+    burnSpawnsPerHour: 0,
+  });
+  assertEquals(one.map((f) => [f.root, f.signal, f.extreme]), [
+    ["a", "working", false],
+  ]);
+  const runaway = assessBurn([family("a", 0, 0, { work: 40 })], [], {
+    ...DEFAULT_BUS_CONFIG,
+    burnSpawnsPerHour: 0,
+  });
+  assertEquals(runaway[0].extreme, true);
+});

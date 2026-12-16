@@ -1475,7 +1475,7 @@ export class HelmApp extends LitElement {
             ? html`
               <section>
                 <button
-                  class="plain"
+                  class="plain show-archived"
                   @click="${() => {
                     this.#showArchived = !this.#showArchived;
                     this.requestUpdate();

@@ -93,7 +93,13 @@ function entryOf(item: Item, limits: RecordLimits): Entry | null {
         block: true,
         user: false,
       };
+    case "bus-vet":
+      // helm's question to the user, which the agent was never shown.
+      return null;
     case "bus":
+      // What helm held for the user's yes the agent never read, and the
+      // record must not hand it on by another road.
+      if (item.withheld) return null;
       // Another session's words, or this agent's to it: never the user's.
       return {
         text: `## ${

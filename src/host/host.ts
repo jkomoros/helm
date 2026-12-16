@@ -34,6 +34,7 @@ import {
   FAMILY_STOPPED,
   fitMode,
   fromHuman,
+  hasBusTools,
   humanTyped,
   modelCost,
   modeWidth,
@@ -758,6 +759,10 @@ export class AgentHost implements HostApi {
             this.#stopFamily(sessionId);
           },
           stopBelow: (sessionId) => this.#stopFamily(sessionId),
+          unarchive: (sessionId) => {
+            this.#updateSession(sessionId, { archived: false }, false);
+            this.#bus?.unarchived(sessionId);
+          },
           providers: () => [...this.#drivers.keys()],
           setArchiveRequest: (sessionId, request, event) => {
             this.#updateSession(sessionId, { archiveRequest: request }, false);
@@ -2001,6 +2006,34 @@ export class AgentHost implements HostApi {
         this.#bus?.refill(sessionId, command.issuedBy);
         return Promise.resolve({});
       }
+      case "vet-bus-message": {
+        this.#requireSession(sessionId);
+        // The user's own tap, as a permission is: never an agent's or helm's.
+        if (
+          promptOrigin(command.issuedBy).kind !== "human" ||
+          command.issuedBy.startsWith("session:")
+        ) {
+          throw new CommandError(
+            "not-the-user",
+            "Only the user says whether a held message may pass.",
+          );
+        }
+        if (!this.#bus) {
+          throw new CommandError("no-bus", "The bus is turned off.");
+        }
+        try {
+          this.#bus.vet(
+            sessionId,
+            command.messageId,
+            command.allow,
+            command.issuedBy,
+          );
+        } catch (error) {
+          if (!(error instanceof BusError)) throw error;
+          throw new CommandError("not-held", error.message);
+        }
+        return Promise.resolve({});
+      }
       case "set-machine":
         return Promise.resolve(this.#setMachine(command));
       case "move":
@@ -2514,9 +2547,7 @@ export class AgentHost implements HostApi {
   #context(session: StoredSession): SessionContext {
     // Codex has no in-process tools, and a call made for claims only
     // answers: neither has the bus.
-    const bus = session.provider === "claude" && session.role !== "claims"
-      ? this.#bus
-      : null;
+    const bus = hasBusTools(session) ? this.#bus : null;
     const tools = [
       ...this.#tools(session),
       ...(bus ? bus.toolsFor(session.id) : []),

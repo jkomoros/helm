@@ -13,29 +13,37 @@ messages it, waits for it and stops it through helm, so every agent has its own
 event log, its own row in the sidebar and its own composer, and the same
 primitives will serve a session of any provider.
 
+Any session can also find and reach any other, not only the one that started it
+and the ones it started: see "Reaching any session".
+
 Revisit this design when Codex sessions join the bus (the tool transport below),
-when agents need to reach sessions outside their own family, or when the limits
-prove too tight for real swarms.
+when the user wants a session nobody else may reach, or when the limits prove
+too tight for real swarms.
 
 ## Primitives
 
-Nine tools, offered to every Claude session by an in-process MCP server named
+Eleven tools, offered to every Claude session by an in-process MCP server named
 `helm` (`mcp__helm__<name>` to Claude):
 
-| Tool               | What it does                                                                                   |
-| ------------------ | ---------------------------------------------------------------------------------------------- |
-| `spawn_session`    | Starts a child: `prompt`, optional `cwd`, `provider`, `model`, `name`, `relay`, `quote`.       |
-| `send_message`     | Sends text to the parent (`to: "parent"`) or a child, optionally with a `relay` and a `quote`. |
-| `owner_messages`   | Lists what the user typed to the caller, or had relayed to it, each with its reference.        |
-| `list_sessions`    | The caller, its parent and its children, with status.                                          |
-| `read_session`     | A parent's or child's status and recent transcript, without what the user typed there.         |
-| `wait_for_session` | Blocks until a child's turn ends; returns its final message.                                   |
-| `stop_session`     | Interrupts a child's turn, unless the user started that turn.                                  |
-| `request_archive`  | Asks for the caller to be archived, with a one-line `reason`. See below.                       |
-| `archive_child`    | Archives a child that is done and clean, for the user. See below.                              |
+| Tool                     | What it does                                                                                   |
+| ------------------------ | ---------------------------------------------------------------------------------------------- |
+| `spawn_session`          | Starts a child: `prompt`, optional `cwd`, `provider`, `model`, `name`, `relay`, `quote`.       |
+| `send_message`           | Sends text to the parent (`to: "parent"`), a child or any other session, with `relay`/`quote`. |
+| `owner_messages`         | Lists what the user typed to the caller, or had relayed to it, each with its reference.        |
+| `list_sessions`          | The caller, its parent and its children; with `scope: "all"`, every other session too.         |
+| `read_session`           | Any session's status and recent transcript, without what the user typed there.                 |
+| `find_archived_sessions` | Searches the sessions the user archived, which no listing shows.                               |
+| `revive_session`         | Brings an archived session back, for a `reason` the user is shown.                             |
+| `wait_for_session`       | Blocks until a child's turn ends; returns its final message.                                   |
+| `stop_session`           | Interrupts a child's turn, unless the user started that turn.                                  |
+| `request_archive`        | Asks for the caller to be archived, with a one-line `reason`. See below.                       |
+| `archive_child`          | Archives a child that is done and clean, for the user. See below.                              |
 
-Sessions are named by helm session ids. A session can address its parent and its
-own children and nobody else: the lead routes between siblings.
+Sessions are named by helm session ids. To any session, every other is one of
+three things: its **parent**, its **child**, or a **peer** (a sibling, a session
+of another family, anything else). Parent and child are the near relations, and
+most of this document is about them. What a peer may do is less, and is set out
+in "Reaching any session".
 
 Delivery:
 
@@ -96,10 +104,11 @@ Delivery is a ledger in the log, and nothing about it lives only in memory:
   message or report given as it arrives or later, and one given again after a
   restart. `Bus.#held` beside it is the only list of reasons to hold one (the
   receiver or one above it is archived, the user is driving its turn, it is
-  wider than the sender, the sender is under `plan`, the family is parked). A
-  held message stays in the ledger and those after it wait behind it. The host
-  starts a spawned child and resumes an interrupted one by calling `bus.give`,
-  and builds no bus input of its own.
+  wider than the sender, the sender is under `plan`, the family is parked, a
+  peer's message waits for the user's yes). A held message stays in the ledger
+  and those after it wait behind it, except behind a peer's message held for a
+  reason of its own. The host starts a spawned child and resumes an interrupted
+  one by calling `bus.give`, and builds no bus input of its own.
 - A message whose turn was cut off by a restart is given again as its sender's,
   with the origin it was received with, never as the user's. What helm had
   written itself (a failed deploy's output) is repeated as helm's, apart from
@@ -125,6 +134,114 @@ Delivery is a ledger in the log, and nothing about it lives only in memory:
   process. `Bus.give` checks, as it reaches each message, that it is still owed,
   unless the session had it before the call began and it is given again on
   purpose: a wait may take one while an earlier one is being given.
+
+## Reaching any session
+
+Work in one session often turns on another: it wrote the code this one calls, it
+is changing the same file, it knows what was decided. Before, the only road
+between two such sessions was the user, or a lead that started both. Now any
+session can find any other and ask.
+
+**Near is easy, far is possible.** The two kinds of reach are kept apart on
+purpose, so that reaching across is a deliberate act and the family stays the
+unit of work:
+
+|              | Parent and child                               | Peer                                             |
+| ------------ | ---------------------------------------------- | ------------------------------------------------ |
+| Found by     | `list_sessions`, as it always answered         | `list_sessions` with `scope: "all"` or `query`   |
+| Named by     | `"parent"`, or a child's id                    | Its id                                           |
+| A message is | A parent's direction; a child's word upward    | A request, which the receiver may decline        |
+| Answered by  | The child's report, with no call of its        | Only a `send_message` the receiver chooses       |
+| Waited on    | `wait_for_session` on a child                  | Never: the answer starts a turn when it comes    |
+| Stopped      | `stop_session` on a child                      | Never                                            |
+| Width        | A child is never wider; a wider one is refused | A wider receiver takes it only on the user's yes |
+| Reported     | The turn it drove is reported to the parent    | The turn it drove is reported to nobody          |
+
+**Discovery.** `list_sessions` with no argument answers as before and adds one
+line saying how many other sessions there are. With `scope: "all"` it lists,
+most lately active first, every session that is not archived, not under an
+archived one, and not a call helm made for its claims: title, id, status, mode,
+provider, directory, who started it, whether it is a sibling or in the caller's
+family, whether a message to it would wait on the user, and whether it can
+answer. `query` narrows the list by title, directory, repository or id.
+`read_session` takes any session's id, so a session can read what another has
+been doing before it asks. A read shows what an agent said, never what the user
+typed.
+
+**The archive has a door of its own.** The user put archived sessions away, so
+they are in neither listing, and no listing counts them. But an old session may
+hold what is needed now, and each step toward one is a separate, deliberate act:
+
+1. `find_archived_sessions` searches them, by `query` or the most lately active,
+   and names at most twenty. It is its own tool so that looking in the archive
+   is something an agent sets out to do, never something a listing hands it.
+2. `read_session` reads one. An archived session, or one under it, takes no
+   message.
+3. `revive_session` brings one back, with a `reason` the caller must give.
+   Archiving was the user's act and this undoes it, so the tool says to use it
+   only when reading is not enough, and helm writes `helm.bus.revived` to the
+   revived session's log: which session did it and why, shown to the user on
+   that page. It is refused to a session in or under `plan`, to one that is
+   archived or under an archived session, and where the archived session is
+   wider than the caller (only the user brings that one back). It names the
+   session that was archived, not one put away beneath it. It starts nothing:
+   what the session was owed while away is given, as when the user unarchives
+   one, and from there it is a session like any other, reached as a peer or a
+   child by the rules above.
+
+**A peer's message is a request.** The envelope's first line says the sender is
+neither the receiver's parent nor its child, that the receiver does not work for
+it, and how to answer (`send_message` to its id), since nothing the receiver
+writes in its turn reaches the sender. The system prompt says the same of both
+ends. The log records what each end was to the other (`relation` on
+`helm.bus.sent` and `helm.bus.received`).
+
+**What changes for the receiver's family.** A turn a peer alone drove in a child
+is not its parent's work: it is not reported, or every word between two siblings
+would cost their lead a turn (`helm.bus.delivered` carries `peer: true`, and
+`helm.bus.turn` says a peer drove it). A turn the parent's message drove is
+reported as ever, whatever a peer added to it.
+
+**The width rule, kept.** "Never directed by a narrower one" is the rule that
+keeps a session in `plan`, or in a sandbox, from getting done by another what it
+may not do itself. Across families it matters more, not less: without it one
+session that read a poisoned page could ask any session in helm to act. But a
+refusal would break the promise that any session can reach any other, and the
+user is the one who can tell a fair question from an escalation. So:
+
+- A peer's message to a session that is **no wider** than its sender (the
+  narrowest mode in the sender's line, and sandboxed if any session in that line
+  is) is given at once.
+- To a **wider** one it is recorded and held, and helm appends `helm.bus.vet` to
+  the receiver's log: a card on its page, under the message, with the two modes
+  and two buttons. `vet-bus-message` from the web half, the user's alone, writes
+  `helm.bus.vetted`. Allowed, the message is given like any other. Discarded, it
+  is never given, to a restarted session neither, and it is left out of the
+  record a session is handed when it moves to another provider.
+- One session may have one message waiting on the user for any one receiver. A
+  second is refused, so a session cannot fill another's page with cards.
+
+**Other holds.** A peer's message does not cut into a turn the user started in
+the receiver; it is given when that turn ends, as a parent's is. Both of these
+holds are the message's own: unlike every other hold, they keep nothing behind
+them waiting, so a stranger's held message cannot stop a child's report from
+reaching its parent. An archived session, and one under an archived session,
+takes no peer's message.
+
+**A session the user took over** stays closed to the session it was taken from:
+that session's `send_message` to it is refused, as before. The user took it to
+direct it themselves, and the peer road does not undo that. Everyone else may
+reach it, and it may reach its old parent.
+
+**Budget.** See Limits: a message outside the sender's family spends a turn of
+the sender's family as it is sent, beside the one its delivery spends of the
+receiver's.
+
+**What this leans on.** Equal modes are not equal reach: a session in Accept
+edits in one repository can ask one in Accept edits in another to edit there,
+which it could not do unasked itself. The envelope and the receiver's own
+judgement are the defence there, as they are for a child's report to its parent;
+every act is still gated by the receiver's own mode.
 
 ## Authority
 
@@ -400,11 +517,14 @@ error the agent reads.
 The rates alone would let a parent and child thank each other all night, so
 `unattendedTurns` is a budget for the whole family (a session the user started
 and everything below it): each bus message given to an agent, a spawn's brief, a
-message or a report, spends one. What is spent is counted from the
-`helm.bus.delivered` events in the family's logs, less the baseline in the
-root's newest `helm.bus.refilled`, so a restart resets nothing. When it is
-spent, spawns and sends are refused, messages already sent are held, and helm
-appends `helm.bus.parked` to the root: a card on its page that says the
+message or a report, spends one. A message sent to a session of another family
+spends one of the sender's family too, as it is sent (`helm.bus.spent` in the
+sender's log): otherwise a session with no family could spend another's
+allowance and none of its own. What is spent is counted from the
+`helm.bus.delivered` and `helm.bus.spent` events in the family's logs, less the
+baseline in the root's newest `helm.bus.refilled`, so a restart resets nothing.
+When it is spent, spawns and sends are refused, messages already sent are held,
+and helm appends `helm.bus.parked` to the root: a card on its page that says the
 sub-agents are paused, with a button that lets them go on. The user typing to
 the root also refills it; typing to a child does not, since the child's page is
 not where the family is steered from. The refill command is refused to anyone
@@ -614,10 +734,12 @@ Children are listed under their parent in the sidebar, after the parent's own
 built-in sub-agents and background tasks where it has any. Bus messages in and
 out are drawn apart from the human's messages, each naming the other session and
 linking to it; the user's relayed words have their own block inside one, and a
-parked family shows a card with its refill button. A child is an ordinary
-session: the human can message it, stop it and answer its held acts from its own
-page, and take it over from its row's menu or its header. A parent's log shows a
-note, with a link, where a child of its was taken over.
+parked family shows a card with its refill button. A peer's message held for the
+user's yes shows a card under it with "Pass it on" and "Discard", and is marked
+as not given to the agent until it is. A child is an ordinary session: the human
+can message it, stop it and answer its held acts from its own page, and take it
+over from its row's menu or its header. A parent's log shows a note, with a
+link, where a child of its was taken over.
 
 ## Known gaps
 
@@ -667,5 +789,20 @@ note, with a link, where a child of its was taken over.
 - Which kind of sub-agent a session uses is asked of it, not enforced (see "Two
   kinds of sub-agent").
 - A detached child cannot be given back to its parent.
+- A message waiting for the user's yes is seen only on the receiver's page: the
+  sidebar does not flag the session, and the sender is not told what the user
+  answered. It is told at the send that the message is held, and to say so in
+  its turn.
+- Every session can be found and read by every other, an archived one through
+  `find_archived_sessions`. There is no way to keep one out.
+- An agent can bring back a session the user archived, without the user's yes.
+  The user is shown who and why, and can archive it again; a session that was
+  wider than the caller is the user's alone to bring back.
+- A peer in another repository with the same mode can be asked to act where the
+  sender could not unasked (see "Reaching any session").
+- A session of another provider can be sent a peer's message and cannot answer
+  it; the sender is told so.
+- A child's message to its parent, not yet given when the child is taken over,
+  is still dropped, though a peer's would now be given.
 - A report the parent had not yet been given when its child was detached is
   still given, before the word that the child was taken over.

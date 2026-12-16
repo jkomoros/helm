@@ -255,6 +255,13 @@ export interface OverageEvent {
 export type BusMessageType = "spawn" | "message" | "report" | "detached";
 
 /**
+ * How the session at the other end of a bus message stood to this log's
+ * session when the message was sent. `peer`: neither its parent nor its
+ * child, whether a sibling or a session of another family altogether.
+ */
+export type BusRelation = "parent" | "child" | "peer";
+
+/**
  * Words the user typed in one session, as helm carries them to another.
  * Every field is the host's: read from the log, never taken from the agent
  * that asked for the relay.
@@ -289,6 +296,8 @@ export interface BusSent {
   type: BusMessageType;
   to: string;
   toTitle: string;
+  /** What the receiver was to the sender. Absent in logs from before peers. */
+  relation?: BusRelation;
   /** What the sending agent wrote. */
   text: string;
   /** The user's words helm carried with it, if the sender asked for any. */
@@ -306,6 +315,8 @@ export interface BusReceived {
   type: BusMessageType;
   from: string;
   fromTitle: string;
+  /** What the sender was to the receiver. Absent in logs from before peers. */
+  relation?: BusRelation;
   /** What the sending agent wrote. */
   text: string;
   /** The user's words helm carried with it. */
@@ -333,6 +344,56 @@ export interface BusDelivered {
   received?: number;
   /** With `via`: the tool-use id of the wait call, where it was logged. */
   call?: string;
+  /**
+   * The message was a peer's. A turn only a peer drove in a child is not
+   * its parent's work, and is not reported to it.
+   */
+  peer?: true;
+}
+
+/**
+ * `native` of `helm.bus.spent`, in the sender's log: a message sent outside
+ * the sender's family, which spends a turn of that family's allowance as it
+ * is sent, beside the one its delivery spends of the receiver's.
+ */
+export interface BusSpent {
+  messageId: string;
+}
+
+/**
+ * `native` of `helm.bus.revived`, in the log of a session an agent brought
+ * back from the archive: which session did, and the reason it gave.
+ */
+export interface BusRevived {
+  by: string;
+  byTitle: string;
+  /** An agent's words, held to one line. */
+  reason: string;
+}
+
+/**
+ * `native` of `helm.bus.vet`, in the receiver's log: helm holds a peer's
+ * message for the user's yes, the receiver being wider than its sender.
+ */
+export interface BusVet {
+  messageId: string;
+  from: string;
+  fromTitle: string;
+  /** Both ends as they stood, for the card that asks. */
+  senderMode: string;
+  senderSandbox: boolean;
+  receiverMode: string;
+  receiverSandbox: boolean;
+}
+
+/**
+ * `native` of `helm.bus.vetted`, in the receiver's log: the user's answer.
+ * Allowed, the message is given like any other. Otherwise it never is.
+ */
+export interface BusVetted {
+  messageId: string;
+  allow: boolean;
+  issuedBy: string;
 }
 
 /**
@@ -344,8 +405,12 @@ export interface BusTurn {
   /** The `seq` of the turn end this settles. */
   ended: number;
   outcome: "completed" | "failed";
-  /** Bus messages that drove the turn, and whether the user typed into it. */
-  drivenBy: { bus: string[]; human: boolean };
+  /**
+   * Bus messages of its family (its parent's, its children's reports) that
+   * drove the turn, whether the user typed into it, and whether a peer's
+   * message was given in it.
+   */
+  drivenBy: { bus: string[]; human: boolean; peer?: boolean };
   /** The report made of it. Null: none was owed, the user alone drove it. */
   report: string | null;
 }
@@ -888,6 +953,17 @@ export interface RefillBusBudgetCommand extends CommandBase {
 }
 
 /**
+ * The user's answer to a peer's message helm held for it (`helm.bus.vet`):
+ * pass it on to `sessionId`'s agent, or never. Only the user may issue it.
+ */
+export interface VetBusMessageCommand extends CommandBase {
+  kind: "vet-bus-message";
+  sessionId: string;
+  messageId: string;
+  allow: boolean;
+}
+
+/**
  * Moves a session to another account: another profile of its provider, or a
  * profile of another provider; or to another working directory; or both. It
  * stays the same helm session, with the same log. See `handoff.ts` for what
@@ -1196,6 +1272,7 @@ export type Command =
   | ArchiveCommand
   | DetachSessionCommand
   | RefillBusBudgetCommand
+  | VetBusMessageCommand
   | MoveCommand
   | SetGroupCommand
   | SetReadCommand

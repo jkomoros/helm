@@ -503,6 +503,7 @@ Deno.test("bus messages are items of their own, never the user's", () => {
     peerTitle: "Part one",
     text: "do the part",
     delivery: null,
+    withheld: false,
     relay: null,
   });
   assert(items[1].type === "bus");

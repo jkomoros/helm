@@ -441,7 +441,7 @@ Deno.test("a wait ends when the waiting session's own turn does", async () => {
   await host.stop();
 });
 
-Deno.test("messages pass between parent and child and nobody else", async () => {
+Deno.test("messages pass between parent and child, and only they wait on or stop one another", async () => {
   const { host, driver, start, spawn, finish, kinds } = await rig();
   const parent = await start();
   const other = await start("another family");
@@ -474,21 +474,27 @@ Deno.test("messages pass between parent and child and nobody else", async () => 
   ]);
   for (
     const [from, to] of [
-      [child, sibling],
-      [child, other],
-      [other, parent],
-      [parent, other],
       [parent, "no-such-session"],
       [parent, "parent"],
+      [parent, parent],
     ]
   ) {
     const refused = await driver.tool(from, "send_message", { to, text: "x" });
     assertEquals(refused.isError, true, `${from} to ${to}`);
     assertStringIncludes(refused.text, "Refused");
   }
-  for (const name of ["read_session", "wait_for_session", "stop_session"]) {
-    const refused = await driver.tool(child, name, { sessionId: sibling });
-    assertEquals(refused.isError, true, name);
+  // Any session may be read; only a parent waits on a session or stops it.
+  for (const target of [sibling, other]) {
+    for (const name of ["wait_for_session", "stop_session"]) {
+      const refused = await driver.tool(child, name, { sessionId: target });
+      assertEquals(refused.isError, true, name);
+      assertStringIncludes(refused.text, "only a session's parent");
+    }
+    const read = await driver.tool(child, "read_session", {
+      sessionId: target,
+    });
+    assertEquals(read.isError, false, read.text);
+    assertStringIncludes(read.text, "neither your parent nor your child");
   }
   // A message to an idle session starts a turn.
   finish(child, "done");
@@ -644,6 +650,8 @@ Deno.test("no bus tool answers a held act, and a child's goes to the human", asy
       "send_message",
       "owner_messages",
       "list_sessions",
+      "find_archived_sessions",
+      "revive_session",
       "read_session",
       "wait_for_session",
       "request_archive",

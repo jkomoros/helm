@@ -395,6 +395,13 @@ export class HelmApp extends LitElement {
       const { seq, label } = (event as CustomEvent).detail;
       if (this.#currentId) this.#markMessage(this.#currentId, seq, label);
     });
+    this.addEventListener("vet-bus", (event) => {
+      const sessionId = this.#currentId;
+      const { messageId, allow } = (event as CustomEvent).detail;
+      if (sessionId) {
+        this.#command({ kind: "vet-bus-message", sessionId, messageId, allow });
+      }
+    });
     this.addEventListener("open-subagent", (event) => {
       const { id, title } = (event as CustomEvent).detail;
       if (this.#currentId) this.#showSubagent(this.#currentId, id, title);

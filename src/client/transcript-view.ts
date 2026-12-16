@@ -277,6 +277,8 @@ export class TranscriptView extends LitElement {
           ? "Taken by its wait."
           : item.delivery === "logged"
           ? "Not delivered: this session is archived."
+          : item.withheld
+          ? "Not given to this agent."
           : "";
         const open = this.#open.has(item.key);
         return html`
@@ -344,6 +346,38 @@ export class TranscriptView extends LitElement {
                     >
                       Let them go on
                     </button>
+                  </div>
+                `
+                : nothing}
+            </div>
+          </div>
+        `;
+      }
+      case "bus-vet": {
+        const answer = (allow: boolean) => () =>
+          this.dispatchEvent(
+            new CustomEvent("vet-bus", {
+              bubbles: true,
+              detail: { messageId: item.messageId, allow },
+            }),
+          );
+        return html`
+          <div class="item bus parked" data-key="${item.key}">
+            <div class="bus-head">
+              <span class="bus-mark">bus</span>
+              ${item.open ? "Held for your yes" : "Was held for your yes"}
+            </div>
+            <div class="bus-body">
+              The message above is from
+              <a href="#/s/${item.from}">${item.fromTitle || item.from}</a>,
+              a session that is neither this one's parent nor its child, and
+              that may do less unasked (${item.sender}) than this one
+              (${item.receiver}). This agent is given it only if you say so.
+              ${item.open
+                ? html`
+                  <div>
+                    <button @click="${answer(true)}">Pass it on</button>
+                    <button @click="${answer(false)}">Discard</button>
                   </div>
                 `
                 : nothing}

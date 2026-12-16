@@ -811,7 +811,8 @@ export class Store {
 
   /**
    * Bus messages a session was sent and its agent has not been given: those
-   * with no `helm.bus.delivered` beside them. Oldest first.
+   * with no `helm.bus.delivered` beside them, less any the user declined to
+   * pass on (`helm.bus.vetted` with `allow` false). Oldest first.
    */
   undeliveredBus(sessionId: string): EventRecord[] {
     return this.#all(
@@ -824,20 +825,68 @@ export class Store {
              AND json_extract(d.native, '$.messageId') =
                json_extract(r.native, '$.messageId')
          )
+         AND NOT EXISTS (
+           SELECT 1 FROM events v
+           WHERE v.session_id = r.session_id AND v.kind = 'helm.bus.vetted'
+             AND json_extract(v.native, '$.messageId') =
+               json_extract(r.native, '$.messageId')
+             AND NOT json_extract(v.native, '$.allow')
+         )
        ORDER BY r.seq`,
       sessionId,
     ).map(eventFromRow);
   }
 
-  /** How many bus messages these sessions' agents have ever been given. */
+  /**
+   * How many turns of the bus's allowance these sessions have ever spent:
+   * each message one of their agents was given, and each one of them sent
+   * outside its family.
+   */
   busDeliveries(sessionIds: string[]): number {
     if (sessionIds.length === 0) return 0;
     return this.#get(
       `SELECT count(*) AS n FROM events
        WHERE session_id IN (${sessionIds.map(() => "?").join(", ")})
-         AND kind = 'helm.bus.delivered'`,
+         AND kind IN ('helm.bus.delivered', 'helm.bus.spent')`,
       ...sessionIds,
     )!.n as number;
+  }
+
+  /** A session's record of one message it was sent, by the message's id. */
+  busReceived(sessionId: string, messageId: string): EventRecord | undefined {
+    const row = this.#get(
+      `SELECT * FROM events
+       WHERE session_id = ? AND kind = 'helm.bus.received'
+         AND json_extract(native, '$.messageId') = ?
+       ORDER BY seq DESC LIMIT 1`,
+      sessionId,
+      messageId,
+    );
+    return row && eventFromRow(row);
+  }
+
+  /** The user's answer to a message helm held for it, if they gave one. */
+  busVetted(sessionId: string, messageId: string): EventRecord | undefined {
+    const row = this.#get(
+      `SELECT * FROM events
+       WHERE session_id = ? AND kind = 'helm.bus.vetted'
+         AND json_extract(native, '$.messageId') = ?
+       ORDER BY seq DESC LIMIT 1`,
+      sessionId,
+      messageId,
+    );
+    return row && eventFromRow(row);
+  }
+
+  /** Whether helm has already asked the user about a message it holds. */
+  busVetAsked(sessionId: string, messageId: string): boolean {
+    return this.#get(
+      `SELECT 1 AS n FROM events
+       WHERE session_id = ? AND kind = 'helm.bus.vet'
+         AND json_extract(native, '$.messageId') = ? LIMIT 1`,
+      sessionId,
+      messageId,
+    ) !== undefined;
   }
 
   /** The newest message a session received that carried these words of the user. */

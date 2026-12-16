@@ -787,24 +787,30 @@ not done.
   `allow_once` and `reject_once` options, never an "always" one. Where it offers
   more than one way to allow, it is asking a question, not permission; helm has
   no card for that, answers `cancelled`, and the agent asks in words instead.
-- What one agent may do to another. A session reaches only its parent and its
-  own children over the bus. A child takes its parent's profile (the provider's
-  default in place of a reserve one), permission mode and sandbox setting, and
-  works only in its parent's repository; no bus tool answers a held act, changes
-  a mode or trusts a directory, so a child's permission requests are held for a
-  human like any other. A bus message is logged under its own event kinds with a
-  `bus` origin, never as a `helm.prompt`, which only the human and helm itself
-  produce. The user's words reach another session as the user's only when helm
-  copies them from its log at an agent's reference (a `relay` origin); relayed,
-  they answer no held act and carry no permission with them. Depth, live
-  children, live sessions and send rate are capped. The one thing a parent may
-  do to a child beyond directing and stopping it is archive it
-  (`archive_child`), and only once the child is done (nothing working, waiting
-  or running, nothing held for it, no descendant at work) and clean (nothing
-  uncommitted in the linked worktree it works in). Archiving is reversible and
-  logged with who did it. A session may ask to be archived (`request_archive`);
-  without a parent, or when the parent does not or cannot, the user is offered a
-  button.
+- What one agent may do to another. A session directs only its own children over
+  the bus, and waits on or stops no other. It can find, read and message any
+  other session, but to one that is neither its parent nor its child the message
+  is a request, and where that session may do more unasked than the sender, helm
+  holds it until the user says on that session's page that it may pass. A child
+  takes its parent's profile (the provider's default in place of a reserve one),
+  permission mode and sandbox setting, and works only in its parent's
+  repository; no bus tool answers a held act, changes a mode or trusts a
+  directory, so a child's permission requests are held for a human like any
+  other. A bus message is logged under its own event kinds with a `bus` origin,
+  never as a `helm.prompt`, which only the human and helm itself produce. The
+  user's words reach another session as the user's only when helm copies them
+  from its log at an agent's reference (a `relay` origin); relayed, they answer
+  no held act and carry no permission with them. Depth, live children, live
+  sessions and send rate are capped. The one thing a parent may do to a child
+  beyond directing and stopping it is archive it (`archive_child`), and only
+  once the child is done (nothing working, waiting or running, nothing held for
+  it, no descendant at work) and clean (nothing uncommitted in the linked
+  worktree it works in). Archiving is reversible and logged with who did it. A
+  session may ask to be archived (`request_archive`); without a parent, or when
+  the parent does not or cannot, the user is offered a button. Any session may
+  search the archive (`find_archived_sessions`), read what it finds, and bring a
+  session back (`revive_session`) for a reason the user is shown, unless that
+  session may do more unasked than it may itself.
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
   every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,

@@ -39,6 +39,11 @@ export type Item =
     /** For a message in: how it reached the agent. */
     delivery: string | null;
     /**
+     * A message in that helm held for the user's yes and has not given the
+     * agent: still waiting, or discarded. The agent never read it.
+     */
+    withheld: boolean;
+    /**
      * Words of the user that helm itself copied into the message, apart
      * from what the agent wrote.
      */
@@ -68,6 +73,23 @@ export type Item =
     seq: number;
     allowance: number;
     /** Whether the user has yet to give it more. */
+    open: boolean;
+  }
+  | {
+    /**
+     * helm holds a message from a session narrower than this one, which is
+     * neither its parent nor its child, until the user says it may pass.
+     */
+    type: "bus-vet";
+    key: string;
+    seq: number;
+    messageId: string;
+    from: string;
+    fromTitle: string;
+    /** How far each end may act unasked, in a few words. */
+    sender: string;
+    receiver: string;
+    /** Whether the user has yet to answer, the message not being given. */
     open: boolean;
   }
   | { type: "text"; key: string; seq: number; text: string }
@@ -319,6 +341,11 @@ export class Transcript {
   #itemsByScope = new Map<string, Item[]>();
   /** Where the user last gave the family its bus turns back, while items are built. */
   #refilledAt = 0;
+  /** Held messages that were answered or given, while items are built. */
+  #settled = new Set<string>();
+  /** Messages helm held for the user's yes, and those the agent was given. */
+  #asked = new Set<string>();
+  #given = new Set<string>();
   #firstSeq = 0;
 
   /** Sequence number of the oldest complete event held; 0 when none. */
@@ -521,6 +548,15 @@ export class Transcript {
     const events = this.#events.get(scope) ?? [];
     this.#refilledAt =
       events.findLast((event) => event.kind === "helm.bus.refilled")?.seq ?? 0;
+    const ids = (...kinds: string[]) =>
+      new Set(
+        events.filter((event) => kinds.includes(event.kind)).map((event) =>
+          isRecord(event.native) ? String(event.native.messageId) : ""
+        ),
+      );
+    this.#settled = ids("helm.bus.vetted", "helm.bus.delivered");
+    this.#asked = ids("helm.bus.vet");
+    this.#given = ids("helm.bus.delivered");
     for (const event of events) this.#itemsOf(event, scope, push);
     this.#itemsByScope.set(scope, items);
     return items;
@@ -627,8 +663,11 @@ export class Transcript {
         const message = data.type === "spawn" || data.type === "report"
           ? data.type
           : "message";
+        const withheld = incoming && this.#asked.has(text(data.messageId)) &&
+          !this.#given.has(text(data.messageId));
         push({
           type: "bus",
+          withheld,
           key: `${seq}`,
           seq,
           direction: incoming ? "in" : "out",
@@ -656,7 +695,7 @@ export class Transcript {
                 : [],
             }
             : null,
-        });
+        }, `${withheld}`);
         return;
       }
       case "helm.bus.parked": {
@@ -672,6 +711,46 @@ export class Transcript {
       }
       case "helm.bus.refilled":
         note("Sub-agents may go on: you gave them more turns");
+        return;
+      case "helm.bus.vet": {
+        const messageId = String(data.messageId ?? "");
+        const open = !this.#settled.has(messageId);
+        const reach = (mode: unknown, sandbox: unknown) =>
+          `${typeof mode === "string" ? mode : "?"}${
+            sandbox === true ? ", sandboxed" : ""
+          }`;
+        push({
+          type: "bus-vet",
+          key: `${seq}`,
+          seq,
+          messageId,
+          from: typeof data.from === "string" ? data.from : "",
+          fromTitle: typeof data.fromTitle === "string" ? data.fromTitle : "",
+          sender: reach(data.senderMode, data.senderSandbox),
+          receiver: reach(data.receiverMode, data.receiverSandbox),
+          open,
+        }, `${open}`);
+        return;
+      }
+      case "helm.bus.revived":
+        push({
+          type: "note",
+          key: `${seq}`,
+          seq,
+          tone: "muted",
+          text: event.text ?? "Brought back from the archive by an agent",
+          ...(typeof data.by === "string"
+            ? { link: { href: `#/s/${data.by}`, label: "Open it" } }
+            : {}),
+        });
+        return;
+      case "helm.bus.vetted":
+        note(
+          event.text ??
+            (data.allow === true
+              ? "You let a held message pass"
+              : "You discarded a held message"),
+        );
         return;
       case "user": {
         // In a sub-agent's scope this is the task it was given. On the main

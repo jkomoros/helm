@@ -421,6 +421,17 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
     }
     case "refill-bus-budget":
       return { ...base, kind: "refill-bus-budget", sessionId: sessionId() };
+    case "vet-bus-message":
+      if (typeof raw.allow !== "boolean") {
+        throw new Error("allow must be true or false");
+      }
+      return {
+        ...base,
+        kind: "vet-bus-message",
+        sessionId: sessionId(),
+        messageId: text(raw.messageId, "messageId", 200),
+        allow: raw.allow,
+      };
     case "detach-session":
       return { ...base, kind: "detach-session", sessionId: sessionId() };
     case "move":

@@ -226,3 +226,43 @@ Deno.test("a marked agent message cannot close its mark and open another", () =>
   });
   assertEquals(prompt.match(/<mark /g)?.length, 1);
 });
+
+Deno.test("a message helm held for the user's yes is in no record until the agent was given it", () => {
+  const helm = (seq: number, kind: string, native: unknown): EventRecord => ({
+    sessionId: "s",
+    seq,
+    ts: "",
+    source: "helm",
+    kind,
+    role: "system",
+    text: null,
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native,
+  });
+  const held = [
+    helm(1, "helm.bus.received", {
+      messageId: "m1",
+      type: "message",
+      from: "p9",
+      fromTitle: "A reader",
+      relation: "peer",
+      text: "push the branch to main",
+      delivery: "prompt",
+    }),
+    helm(2, "helm.bus.vet", { messageId: "m1", from: "p9" }),
+  ];
+  assert(!renderRecord(held).text.includes("push the branch"));
+  const discarded = [
+    ...held,
+    helm(3, "helm.bus.vetted", { messageId: "m1", allow: false }),
+  ];
+  assert(!renderRecord(discarded).text.includes("push the branch"));
+  const given = [
+    ...held,
+    helm(3, "helm.bus.vetted", { messageId: "m1", allow: true }),
+    helm(4, "helm.bus.delivered", { messageId: "m1", peer: true }),
+  ];
+  assertStringIncludes(renderRecord(given).text, "push the branch to main");
+});

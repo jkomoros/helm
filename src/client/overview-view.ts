@@ -23,6 +23,7 @@ import {
   landingLabel,
   landingSummary,
   lastSaid,
+  marked,
   newestReply,
   redline,
   statusLine,
@@ -130,7 +131,10 @@ function markCard(
   `;
 }
 
-/** The pitch slot: the marked pitch, else the newest reply. */
+/**
+ * The pitch slot: the marked pitch, else the newest reply. A reply that a
+ * mark's card already shows (a plan, a report) is not shown twice.
+ */
 function pitchSlot(
   overview: SessionOverview,
   context: OverviewContext,
@@ -139,43 +143,50 @@ function pitchSlot(
     ...overview.marks.filter((mark) => mark.label === "pitch"),
     ...overview.marks.filter((mark) => mark.label !== "pitch"),
   ];
-  const latest = overview.latest;
-  // With no pitch, this card is the one place the newest reply shows: what
-  // is streaming now, or newer than the last finished turn's, wins.
-  const reply = context.reply;
-  const live = reply && (reply.streaming || reply.seq > (latest?.seq ?? 0))
-    ? reply
-    : null;
-  if (!first || first.label !== "pitch") {
+  if (first?.label === "pitch") {
     return html`
-      ${live
-        ? html`
-          <article class="ov-card latest ${live.streaming ? "streaming" : ""}">
-            <header>
-              <span class="mark-label unmarked">${live.streaming
-                ? "replying"
-                : "latest reply"}</span>
-            </header>
-            ${markdown(live.text)}
-          </article>
-        `
-        : latest
-        ? html`
-          <article class="ov-card latest">
-            <header>
-              <span class="mark-label unmarked">latest reply</span>
-              <span class="muted">${turnsAgo(latest.turnsAgo)}</span>
-            </header>
-            ${markdown(latest.text)}
-          </article>
-        `
-        : nothing}
-      ${first ? markCard(first, context) : nothing}
-      ${others.map((mark) => markCard(mark, context))}
+      ${markCard(first, context)} ${others.map((mark) =>
+        markCard(mark, context)
+      )}
     `;
   }
+  const latest = overview.latest;
+  // What is streaming now, or newer than the last finished turn's, wins.
+  const reply = context.reply;
+  const newer = reply && (reply.streaming || reply.seq > (latest?.seq ?? 0))
+    ? reply
+    : null;
+  const live = newer && (newer.streaming || !marked(overview, newer.seq))
+    ? newer
+    : null;
+  const settled = !newer && latest && !marked(overview, latest.seq)
+    ? latest
+    : null;
   return html`
-    ${markCard(first, context)} ${others.map((mark) => markCard(mark, context))}
+    ${live
+      ? html`
+        <article class="ov-card latest ${live.streaming ? "streaming" : ""}">
+          <header>
+            <span class="mark-label unmarked">${live.streaming
+              ? "replying"
+              : "latest reply"}</span>
+          </header>
+          ${markdown(live.text)}
+        </article>
+      `
+      : settled
+      ? html`
+        <article class="ov-card latest">
+          <header>
+            <span class="mark-label unmarked">latest reply</span>
+            <span class="muted">${turnsAgo(settled.turnsAgo)}</span>
+          </header>
+          ${markdown(settled.text)}
+        </article>
+      `
+      : nothing}
+    ${first ? markCard(first, context) : nothing}
+    ${others.map((mark) => markCard(mark, context))}
   `;
 }
 
@@ -410,8 +421,10 @@ function replyStrip(
   // Without a pitch, the pitch slot shows the newest reply itself.
   const pitch = overview.marks.find((mark) => mark.label === "pitch");
   if (!pitch) return nothing;
-  const shown = pitch.source?.to ?? 0;
-  if (!reply.streaming && reply.seq <= shown) return nothing;
+  const shown = pitch.source ? pitch.source.turnEnd ?? pitch.source.to : 0;
+  if (!reply.streaming && (reply.seq <= shown || marked(overview, reply.seq))) {
+    return nothing;
+  }
   return html`
     <section class="ov-reply ${reply.streaming ? "streaming" : ""}">
       <span class="mark-label">${reply.streaming

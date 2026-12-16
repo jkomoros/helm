@@ -218,3 +218,14 @@ export function landingSummary(landing: FamilyLanding | null): string {
   if (open > 0) parts.push(`${open} pull request${open === 1 ? "" : "s"} open`);
   return parts.join(", ");
 }
+
+/**
+ * Whether the message at `seq` is one a mark already shows: it falls within
+ * the turn whose final message was marked.
+ */
+export function marked(overview: SessionOverview, seq: number): boolean {
+  return overview.marks.some((mark) =>
+    !!mark.source && seq >= mark.source.from &&
+    seq <= (mark.source.turnEnd ?? mark.source.to)
+  );
+}

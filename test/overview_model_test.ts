@@ -2,6 +2,7 @@ import { assertEquals } from "@std/assert";
 import {
   landingSummary,
   lastSaid,
+  marked,
   newestReply,
   redline,
   statusLine,
@@ -156,4 +157,14 @@ Deno.test("the overview finds what the user said last, not helm's own words", ()
   add("helm.prompt", { text: "Build it", origin: { kind: "human" } });
   add("helm.prompt", { text: "You were cut off", origin: { kind: "system" } });
   assertEquals(lastSaid(transcript), { text: "Build it", seq: 1 });
+});
+
+Deno.test("a reply a mark already shows is known as marked", () => {
+  const overview = {
+    marks: [{ label: "plan", source: { from: 10, to: 12, turnEnd: 13 } }],
+  } as unknown as SessionOverview;
+  assertEquals(marked(overview, 12), true);
+  assertEquals(marked(overview, 13), true);
+  assertEquals(marked(overview, 9), false);
+  assertEquals(marked(overview, 14), false);
 });

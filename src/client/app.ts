@@ -107,10 +107,12 @@ import {
   quoteRange,
 } from "./overview-view.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
+import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { Sounds } from "./sounds.ts";
 import {
   current as currentLimit,
+  forecastLine,
   leastUsedProfile,
   loginCommand,
   type LoginState,
@@ -4086,6 +4088,7 @@ export class HelmApp extends LitElement {
         >
           Usage <span class="chevron" aria-hidden="true">▸</span>
         </button>
+        ${this.#forecastView(expanded)}
         ${rows.map((row) =>
           expanded ? this.#usageDetail(row) : html`
             <button
@@ -4114,6 +4117,33 @@ export class HelmApp extends LitElement {
           `
           : nothing}
       </section>
+    `;
+  }
+
+  /**
+   * Whether, at the pace of the last day, every everyday account of a
+   * provider runs dry before a reset: one line, its detail on hover, and
+   * written out when the panel is open. See docs/quota-forecast.md.
+   */
+  #forecastView(expanded: boolean): TemplateResult | typeof nothing {
+    const line = forecastLine(
+      forecastCoverage(
+        this.#description?.providers ?? [],
+        this.#limits,
+        (profile) =>
+          !this.#isReserve(profile) && this.#login(profile) !== "signed-out",
+        Date.now(),
+      ),
+      (provider) => this.#providerOf(provider)?.label ?? provider,
+    );
+    if (!line) return nothing;
+    return html`
+      <div class="usage-forecast ${line.level}" title="${line.title}">
+        ${line.text}
+      </div>
+      ${expanded
+        ? html`<div class="usage-forecast-detail">${line.title}</div>`
+        : nothing}
     `;
   }
 

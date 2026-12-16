@@ -1279,6 +1279,28 @@ option.reserve {
   font-variant-numeric: tabular-nums;
 }
 
+/* The quota forecast: muted while on track, amber when a provider runs dry. */
+.usage-forecast {
+  font-size: var(--rail-small);
+  color: var(--muted);
+  padding: 0 0 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usage-forecast.warn {
+  color: var(--waiting);
+  font-weight: 600;
+}
+
+.usage-forecast-detail {
+  font-size: var(--rail-small);
+  color: var(--muted);
+  white-space: pre-line;
+  padding: 0 0 6px;
+}
+
 /* When the window shown resets: tiny, muted, read at a glance. */
 .usage-when {
   font-size: var(--rail-small);

@@ -5,6 +5,7 @@
  */
 
 import { PROVIDERS } from "../host/providers.ts";
+import type { Gap, ProviderForecast } from "../host/forecast.ts";
 import type { ProfileLimit, ProviderId } from "../host/types.ts";
 
 /** The windows the page shows, by their full names. Others are left out. */
@@ -386,4 +387,62 @@ export class UsagePreference {
       // Kept for this page only.
     }
   }
+}
+
+/** A moment, as tightly as `resetGlance` puts it, or `now` once come. */
+export function whenGlance(at: number, now = Date.now()): string {
+  return at <= now + 60_000 ? "now" : resetGlance(at / 1000, now);
+}
+
+/** The forecast's one line under the Usage head, and its hover. */
+export interface ForecastLine {
+  level: "ok" | "warn";
+  text: string;
+  title: string;
+}
+
+/**
+ * What the forecast says in one line: the provider that runs dry soonest,
+ * with when, or that every provider is on track. Null with nothing to go on.
+ * `label` names a provider for the page.
+ */
+export function forecastLine(
+  forecasts: readonly ProviderForecast[],
+  label: (provider: string) => string,
+  now = Date.now(),
+): ForecastLine | null {
+  if (forecasts.length === 0) return null;
+  const span = (gap: Gap) =>
+    gap.end === null
+      ? `from ${whenGlance(gap.start, now)}`
+      : `${whenGlance(gap.start, now)}–${whenGlance(gap.end, now)}`;
+  const hours = (gap: Gap) =>
+    gap.end === null
+      ? ""
+      : ` (${Math.round((gap.end - gap.start) / 3_600_000)}h)`;
+  const details = forecasts.map((forecast) => {
+    const pace = Math.round(forecast.demand * 24 * 100);
+    const accounts = forecast.accounts === 1
+      ? "1 account"
+      : `${forecast.accounts} accounts`;
+    const outlook = forecast.gap
+      ? `all out ${span(forecast.gap)}${hours(forecast.gap)}`
+      : "lasts to its resets";
+    return `${label(forecast.provider)}: ~${pace}% of an account a day ` +
+      `across ${accounts}; ${outlook}`;
+  });
+  const title = [
+    ...details,
+    "",
+    "At the pace of the last day, weekly windows only; reserve accounts " +
+    "and credits not counted.",
+  ].join("\n");
+  const first = forecasts.filter((forecast) => forecast.gap)
+    .sort((a, b) => a.gap!.start - b.gap!.start)[0];
+  if (!first) return { level: "ok", text: "On track", title };
+  return {
+    level: "warn",
+    text: `⚠ ${label(first.provider)} dry ${span(first.gap!)}`,
+    title,
+  };
 }

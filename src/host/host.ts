@@ -94,6 +94,7 @@ import {
   relocated as movedDirectory,
   renderRecord,
 } from "./handoff.ts";
+import { FORECAST_WINDOW, usageRate } from "./forecast.ts";
 import { acpUpdate } from "./acp.ts";
 import { healCwd, healNote, healText, lostAction } from "./heal.ts";
 import {
@@ -1735,8 +1736,24 @@ export class AgentHost implements HostApi {
     return this.#bus?.checkBurn() ?? [];
   }
 
+  /** The newest limits, each weekly one with its pace for the forecast. */
   limits(): ProfileLimit[] {
-    return this.#store.limits();
+    const now = this.#now();
+    // Two days back: enough for a day's look back and the figure before it.
+    const samples = this.#store.limitSamples(
+      now - 2 * 24 * 3_600_000,
+      FORECAST_WINDOW,
+    );
+    return this.#store.limits().map((limit) =>
+      limit.window !== FORECAST_WINDOW ? limit : {
+        ...limit,
+        rate: usageRate(
+          samples.filter((sample) => sample.profile === limit.profile),
+          limit,
+          now,
+        ),
+      }
+    );
   }
 
   async sessionDetails(
@@ -6555,7 +6572,7 @@ export class AgentHost implements HostApi {
             : Math.floor(Date.parse(limit.resetsAt) / 1000),
         });
       }
-      this.#notify({ type: "limits", limits: this.#store.limits() });
+      this.#notify({ type: "limits", limits: this.limits() });
     } catch (error) {
       if (this.#stopped) return;
       console.error(`helm: reading the limits of ${profile} failed`, error);
@@ -6584,7 +6601,7 @@ export class AgentHost implements HostApi {
         if (isRecord(data)) write(window, data);
       }
     }
-    this.#notify({ type: "limits", limits: this.#store.limits() });
+    this.#notify({ type: "limits", limits: this.limits() });
   }
 
   /**
@@ -6608,7 +6625,7 @@ export class AgentHost implements HostApi {
     }
     if (windows.length === 0) return;
     this.#setSignedIn(session.profile, true);
-    this.#notify({ type: "limits", limits: this.#store.limits() });
+    this.#notify({ type: "limits", limits: this.limits() });
   }
 
   #onSessionClosed(sessionId: string, error?: string): void {

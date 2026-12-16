@@ -26,6 +26,7 @@ import {
   type EventRecord,
   type HeldAct,
   type HeldActStatus,
+  type LimitSample,
   MOVED_KIND,
   type OpenPanel,
   PANEL_SENDS_KEPT,
@@ -147,6 +148,17 @@ CREATE TABLE IF NOT EXISTS profile_limits (
   updated_at TEXT NOT NULL,
   PRIMARY KEY (profile, window)
 );
+-- Usage figures over time, for the quota forecast. Pruned after 8 days.
+-- See docs/quota-forecast.md.
+CREATE TABLE IF NOT EXISTS limit_samples (
+  profile TEXT NOT NULL,
+  window TEXT NOT NULL,
+  utilization REAL NOT NULL,
+  resets_at INTEGER,
+  at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS limit_samples_by_window
+  ON limit_samples (profile, window, at);
 -- Sub-agents a human cleared from the sidebar. Their events stay in the log.
 CREATE TABLE IF NOT EXISTS cleared_subagents (
   session_id TEXT NOT NULL,
@@ -405,6 +417,11 @@ function templateFromRow(row: Row): SessionTemplate {
     updatedBy: row.updated_by as string,
   };
 }
+
+/** A figure is kept at least this often while it is being reported. */
+const SAMPLE_EVERY_MS = 5 * 60_000;
+/** And for this long: past a week, so a day's look back always has a start. */
+const SAMPLES_KEPT_MS = 8 * 24 * 3_600_000;
 
 const SUPERSEDING = new Set<string>(DELTA_SUPERSEDING_KINDS);
 
@@ -1757,6 +1774,56 @@ export class Store {
       limit.resetsAt,
       this.#timestamp(),
     );
+    this.#sampleLimit(limit);
+  }
+
+  /**
+   * Keeps a figure for the forecast: when it or its reset changed, or the
+   * last kept is `SAMPLE_EVERY_MS` old. Prunes what is past `SAMPLES_KEPT_MS`.
+   */
+  #sampleLimit(limit: Omit<ProfileLimit, "updatedAt">): void {
+    if (limit.utilization === null) return;
+    const at = this.#now().getTime();
+    const last = this.#get(
+      `SELECT utilization, resets_at, at FROM limit_samples
+       WHERE profile = ? AND window = ? ORDER BY at DESC LIMIT 1`,
+      limit.profile,
+      limit.window,
+    );
+    if (
+      last && last.utilization === limit.utilization &&
+      last.resets_at === limit.resetsAt &&
+      at - (last.at as number) < SAMPLE_EVERY_MS
+    ) return;
+    this.#run(
+      `INSERT INTO limit_samples (profile, window, utilization, resets_at, at)
+       VALUES (?, ?, ?, ?, ?)`,
+      limit.profile,
+      limit.window,
+      limit.utilization,
+      limit.resetsAt,
+      at,
+    );
+    this.#run(
+      "DELETE FROM limit_samples WHERE at < ?",
+      at - SAMPLES_KEPT_MS,
+    );
+  }
+
+  /** The figures kept for a window since `since` (ms), oldest first. */
+  limitSamples(since: number, window: string): LimitSample[] {
+    return this.#all(
+      `SELECT * FROM limit_samples WHERE window = ? AND at >= ?
+       ORDER BY at`,
+      window,
+      since,
+    ).map((row) => ({
+      profile: row.profile as string,
+      window: row.window as string,
+      utilization: row.utilization as number,
+      resetsAt: row.resets_at as number | null,
+      at: row.at as number,
+    }));
   }
 
   limits(): ProfileLimit[] {

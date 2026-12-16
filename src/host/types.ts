@@ -1869,6 +1869,23 @@ export interface ProfileLimit {
   /** Seconds since the epoch. */
   resetsAt: number | null;
   updatedAt: string;
+  /**
+   * How fast it is being used, in fraction of the window an hour, as the
+   * forecast estimates it (docs/quota-forecast.md). Only for the windows it
+   * forecasts, and only once there is anything to go on.
+   */
+  rate?: number | null;
+}
+
+/** A usage figure as it was at one time, kept for the forecast. */
+export interface LimitSample {
+  profile: string;
+  window: string;
+  utilization: number;
+  /** Seconds since the epoch. */
+  resetsAt: number | null;
+  /** Milliseconds since the epoch. */
+  at: number;
 }
 
 export interface ModeDescription {

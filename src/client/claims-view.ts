@@ -66,10 +66,10 @@ const TABS: { tab: Tab; label: string; about: string }[] = [
     tab: "held",
     label: "Held",
     about: "Yours, and not given to agents: either you have not yet said " +
-      "which kind it is, or it touches an outward act (pushing, merging, " +
-      "posting, deleting, acting unasked) and waits for you to release that " +
-      "one claim. Releasing tells agents your preference. It never answers " +
-      "a permission card for you.",
+      "which kind it is, or you said it touches an outward act (pushing, " +
+      "merging, posting, deleting, acting unasked). Those are kept on " +
+      "record and told to no agent: a claim must not stand in for your go " +
+      "on each such act.",
   },
   { tab: "active", label: "Active", about: "What new sessions are told." },
   {
@@ -87,7 +87,7 @@ const TABS: { tab: Tab; label: string; about: string }[] = [
     label: "Gardener",
     about: "An agent that reads the claims most in doubt and suggests links, " +
       "merges, scopes and questions. It only proposes: nothing here changes " +
-      "a claim until you accept it, and accepting never releases a held claim.",
+      "a claim until you accept it, and accepting never lets a held claim go.",
   },
   {
     tab: "instructions",
@@ -165,8 +165,8 @@ export class ClaimsPane {
   #open = new Set<string>();
   /** The claim picked in the hotspot view. */
   #picked: string | null = null;
-  /** The held claim whose release is being confirmed. */
-  #releasing: string | null = null;
+  /** What loading the seed would do, once asked. */
+  #seedPreview: Record<string, unknown> | null = null;
   #answering = new Map<string, Answering>();
   #graph = true;
 
@@ -201,6 +201,58 @@ export class ClaimsPane {
     return receipt;
   }
 
+  /** Loading the seed takes two steps: count what it would do, then do it. */
+  #seedBanner(): TemplateResult {
+    const busy = this.#options.busy.has("claims:import");
+    const preview = this.#seedPreview;
+    const count = (key: string) =>
+      typeof preview?.[key] === "number" ? preview[key] : 0;
+    if (!preview) {
+      return html`
+        <button
+          ?disabled="${busy}"
+          @click="${async () => {
+            const receipt = await this.#run(
+              { kind: "claims-import", preview: true },
+              "claims:import",
+            );
+            if (receipt.status === "succeeded") {
+              this.#seedPreview = { ...receipt.result };
+              this.#redraw();
+            }
+          }}"
+        >See what loading them would do</button>
+      `;
+    }
+    return html`
+      <p>
+        Loading now would add <b>${count("claims")}</b> claims: <b>${count(
+          "active",
+        )}</b> told to agents at once, in the seed's wording, which you have not
+        read; <b>${count("held")}</b> held; <b>${count("proposed")}</b>
+        proposed. ${count("questions")} questions would be asked.
+      </p>
+      <div class="claim-actions">
+        <button
+          class="primary"
+          ?disabled="${busy}"
+          @click="${async () => {
+            await this.#run({ kind: "claims-import" }, "claims:import");
+            this.#seedPreview = null;
+            this.#redraw();
+          }}"
+        >Load them, and tell agents the ${count("active")}</button>
+        <button
+          class="plain"
+          @click="${() => {
+            this.#seedPreview = null;
+            this.#redraw();
+          }}"
+        >Not now</button>
+      </div>
+    `;
+  }
+
   #claimOf(id: string): Claim | undefined {
     return this.snapshot?.claims.find((claim) => claim.id === id);
   }
@@ -226,9 +278,9 @@ export class ClaimsPane {
       <button
         class="${claim.flagged ? "primary" : ""}"
         ?disabled="${busy}"
-        title="It touches pushing, merging, posting, deleting or acting unasked. It stays held until you release it by name."
+        title="It touches pushing, merging, posting, deleting or acting unasked. It is kept on record and told to no agent."
         @click="${() => send("outward")}"
-      >Yes, but outward: keep held</button>
+      >Yes, but outward: keep, tell no agent</button>
     `;
   }
 
@@ -498,9 +550,16 @@ export class ClaimsPane {
 
   #editForm(claim: Claim): TemplateResult {
     const key = `claims:edit:${claim.id}`;
+    // A field left alone keeps what the claim has. One emptied is sent
+    // empty: no words is refused, and no scope is everywhere.
+    const field = (name: string, kept: string) => {
+      const typed = this.#options.drafts.get(name);
+      return typeof typed === "string" ? typed : kept;
+    };
     const fields = () => ({
-      text: this.#draft(key) || claim.text,
-      scope: this.#draft(`${key}:scope`) || scopeLine(claim.scope),
+      text: field(key, claim.text),
+      scope: field(`${key}:scope`, scopeLine(claim.scope)).trim() ||
+        "everywhere",
     });
     const load = () =>
       (this.#draft(`${key}:load`) || claim.load) as Claim["load"];
@@ -572,47 +631,6 @@ export class ClaimsPane {
     `;
   }
 
-  #release(claim: Claim, busy: boolean): TemplateResult {
-    const mode = this.snapshot?.summary.sessionMode;
-    return html`
-      <div class="claim-release">
-        <p>
-          Releasing this tells every new session it reaches that this is your
-          preference. It is not a permission and answers no permission card.
-          ${mode
-            ? html`
-              New sessions here start in <b>${mode}</b> mode, and what an agent
-              may do without asking in that mode is decided there, not by this
-              claim. If that mode lets agents act unasked, expect them to act on
-              this.
-            `
-            : nothing}
-        </p>
-        <div class="claim-actions">
-          <button
-            class="primary"
-            ?disabled="${busy}"
-            @click="${() => {
-              this.#releasing = null;
-              this.#run({
-                kind: "claim-update",
-                claimId: claim.id,
-                action: "release-hold",
-              }, claim.id);
-            }}"
-          >Release this claim to agents</button>
-          <button
-            class="plain"
-            @click="${() => {
-              this.#releasing = null;
-              this.#redraw();
-            }}"
-          >Cancel</button>
-        </div>
-      </div>
-    `;
-  }
-
   #actions(claim: Claim, tab: Tab, busy: boolean): TemplateResult {
     const act = (
       action: "reject" | "hold",
@@ -662,15 +680,19 @@ export class ClaimsPane {
       `;
     }
     if (tab === "held" && claim.outward === true) {
+      // Kept, and told to no agent: there is nothing to release.
       return html`
         <button
-          class="primary"
           ?disabled="${busy}"
-          @click="${() => {
-            this.#releasing = claim.id;
-            this.#redraw();
-          }}"
-        >Release…</button>
+          title="It is about how agents work, not an act on the world: tell agents"
+          @click="${() =>
+            this.#run({
+              kind: "claim-update",
+              claimId: claim.id,
+              action: "confirm",
+              reach: "inward",
+            }, claim.id)}"
+        >Not outward after all: tell agents</button>
         ${edit} ${no}
       `;
     }
@@ -729,7 +751,17 @@ export class ClaimsPane {
               .id}</code>
           </div>
         </header>
-        ${this.#score(this.snapshot?.scores[claim.id], open)} ${claim.notes
+        ${this.#score(this.snapshot?.scores[claim.id], open)} ${claim
+                .outward === true && tab !== "gone"
+          ? html`
+            <p class="claim-note">
+              You said this touches an act on the world (pushing, merging,
+              posting, deleting and the like). It is kept on record and told to
+              no agent: a claim must not stand in for your go on each such act,
+              and helm cannot yet hold those acts for you in every session mode.
+            </p>
+          `
+          : nothing} ${claim.notes
           ? html`
             <p class="claim-note">${claim.notes}</p>
           `
@@ -739,8 +771,6 @@ export class ClaimsPane {
           `
           : nothing} ${this.#sources(claim)} ${this.#editing === claim.id
           ? this.#editForm(claim)
-          : this.#releasing === claim.id
-          ? this.#release(claim, busy)
           : html`
             <div class="claim-actions">
               ${this.#actions(claim, tab, busy)}
@@ -870,8 +900,9 @@ export class ClaimsPane {
                 </option>
                 <option value="inward" ?selected="${decision.reach ===
                   "inward"}">tell agents</option>
-                <option value="outward" ?selected="${decision.reach ===
-                  "outward"}">outward: keep held</option>
+                <option value="outward"
+                  ?selected="${decision.reach ===
+                    "outward"}">outward: keep, tell no agent</option>
               </select>
             `
             : nothing}
@@ -899,10 +930,16 @@ export class ClaimsPane {
       const reach = decision.reach === "inward"
         ? ", and agents are told it"
         : decision.reach === "outward"
-        ? ", marked outward and kept held"
+        ? ", marked outward: kept on record and told to no agent"
         : "";
+      const claim = this.#claimOf(claimId);
       switch (decision.effect) {
         case "keep":
+          if (claim && tabOf(claim) === "gone") {
+            return `${text} was withdrawn or replaced, and is brought back${
+              reach || ", held until you say which kind it is"
+            }.`;
+          }
           return `${text} is confirmed as written${reach}.`;
         case "withdraw":
           return `${text} is withdrawn.`;
@@ -930,7 +967,9 @@ export class ClaimsPane {
     );
     const pickOption = (option: Question["options"][number]) => {
       state.option = option.n;
-      // What the option says it does is filled in, to read before applying.
+      // What the option says it does is filled in, to read before applying,
+      // in place of whatever another option had filled in.
+      state.decisions.clear();
       for (const effect of option.effects ?? []) {
         state.decisions.set(effect.claimId, {
           effect: effect.effect,
@@ -1567,11 +1606,7 @@ export class ClaimsPane {
                 consistent, rest on words you typed and do not read as outward;
                 those are marked as not yet confirmed by you. Everything else
                 is held.
-                <button
-                  ?disabled="${this.#options.busy.has("claims:import")}"
-                  @click="${() =>
-                    this.#run({ kind: "claims-import" }, "claims:import")}"
-                >Load them</button>
+                ${this.#seedBanner()}
               </div>
             `
             : nothing}
@@ -1592,7 +1627,7 @@ export class ClaimsPane {
               <select data-draft="claims:new:reach" title="Which kind it is">
                 <option value="">Hold it until I say which kind</option>
                 <option value="inward">About how agents work: tell agents</option>
-                <option value="outward">Touches an outward act: keep held</option>
+                <option value="outward">Touches an outward act: keep, tell no agent</option>
               </select>
               <button
                 class="primary"

@@ -34,14 +34,15 @@ the point of the design, not an accident of it.
    the page.
 3. **Every new or reworded claim is held until the user says which kind it is.** At
    confirm time he picks: about how agents work (it is told to agents), or
-   touching an outward act (it stays held until he releases that one claim by
-   name). A word list (`looksOutward`) only pre-selects the second button and
-   never decides. New words, or the same words reaching somewhere new, are held
-   again. The one exception is the first seed load, below.
+   touching an outward act (it is kept on record and told to no agent; see rule
+   4). A word list (`looksOutward`) only pre-selects the second button and never
+   decides. New words, or the same words reaching somewhere new, are held again.
+   The one exception is the first seed load, below.
 4. **A claim is never a permission.** No code that answers a permission request
-   reads claims. Releasing a held claim tells agents his preference; the page
-   says, before he releases it, which permission mode new sessions start in,
-   because that mode and not the claim decides what an agent may do unasked.
+   reads claims. And a claim never stands in for his go on an outward act: one
+   he has marked outward is told to no agent, and cannot be released. See "An
+   outward claim and the tap" below for why, and for the design that would let
+   one be told.
 5. **helm never writes to a hand-written `CLAUDE.md` or `AGENTS.md`.** The
    instructions are a separate document, generated from the active claims and
    added to a session's system prompt (also written to
@@ -57,7 +58,8 @@ the point of the design, not an accident of it.
    `effects` (keep, withdraw, narrow, replace) per claim. Picking one fills in a
    preview; what is applied is a decision per claim, recorded with the answer. A
    narrowed claim is the words the user types. An answer can be taken back
-   (`reopen`), which restores each claim nothing has changed since.
+   (`reopen`), which restores each claim nothing has changed since and leaves
+   one that has (reworded, moved, released) exactly as it is.
 8. **The account rules hold.** The three agents (extractor, writer, gardener)
    run as ordinary sessions of the existing driver, on the existing login: no
    API key, no direct call, no `claude -p`. Their sessions have role `claims`,
@@ -112,7 +114,39 @@ consistent, it rests on words the user typed, and it does not read as outward. T
 are marked `trusted`: shown as "from seed, not yet confirmed by you", counted in
 uncertainty, and raised to `owner` only by his confirming them. Everything else
 is held or a question. A second load is refused as a first load; later seeds
-bring proposals only.
+bring proposals only. The page loads in two steps: it first counts what a load
+would do (how many claims would be told to agents at once, unread), and loads
+only on a second press. The label "typed by the user" on a seed quote is the seed
+file's own say-so; nothing checks it against a transcript, so whoever can write
+`data/claims-seed` before the first load can plant an active claim. That is the
+same trust helm places in its data directory everywhere.
+
+**An outward claim and the tap.** The user's ruling (2026-12-15): helm's default
+mode stays `auto`, and a released outward claim must never substitute for his
+tap; each act it covers (push, merge, open or close a PR, post, deploy, delete)
+must still raise a held-act card, even where the mode's classifier would have
+answered. This branch does not build that, so it takes the fallback he named:
+**every claim marked outward is kept on record and told to no agent**
+(`isActive` in `policy.ts`; `release-hold` refuses it). The design, for when it
+is built:
+
+- The host, not the claim, holds the act. The driver registers a `PreToolUse`
+  hook (it sees every tool call whatever the mode) for a session whose
+  instructions include an outward claim. A call the recogniser matches is sent
+  to the same held-act path a permission request takes, with the card naming the
+  claim, and waits for the tap.
+- The recogniser is a list in code over the tool name and input: `Bash` commands
+  that run `git push`, `git merge` into a default branch,
+  `gh pr
+  create|merge|close|comment`, `gh release`, `rm -r`, a deploy script;
+  any MCP tool not marked read-only. It will miss an act phrased another way (a
+  script that pushes, `curl` to an API, a tool helm has not seen).
+- A miss must fall to the mode's ordinary behaviour, never to "the claim allowed
+  it". So the claim's line would say in so many words that it grants nothing,
+  and no code path may consult the claim to answer a card.
+- Not built because it cannot be verified without live calls: whether a hook's
+  "ask" reaches helm's `canUseTool` in `auto` mode is a question about the
+  vendor binary, and Codex needs its own equivalent.
 
 **The gardener.** Propose-only, an ordinary helm session on the gardener model
 (Opus). It runs a while after the claims change (`gardenerDelayMinutes`) and on
@@ -138,18 +172,18 @@ uses its words wherever it has one and sits behind `ClaimLedger` (`write`,
 `amend`, `addSource`, `addLink`, `setLinkState`, `history`), which names nothing
 of SQLite's.
 
-| helm                                                   | ACE claim                                     | Note                                                                                                                                                                       |
-| ------------------------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `text`                                                 | `text`                                        | Same. helm caps it far below ACE's bound: a steer is a sentence or two.                                                                                                    |
-| `kind`                                                 | `kind`                                        | Same field. helm's values are free words for what a steer is about; ACE's come from the user model's item of understanding.                                                |
-| `sources[]`                                            | `sources[]`                                   | Same role. ACE names a source with revision and coverage; helm's is a verbatim quote with session and event seq, which is a stricter thing (only the owner's typed words). |
-| `author`                                               | author, and the want that owns it             | helm has no wants. `author` is `owner:<login>`, `seed` or `extractor`.                                                                                                     |
-| `integrity`                                            | `integrity`: `owner`, `trusted`, `unscreened` | Same three ranks, same order. helm: typed or confirmed by the user; seed wording resting on his quotes; worded by a model and unread.                                          |
-| `statedAt`                                             | time written                                  | Same.                                                                                                                                                                      |
-| `scope {repos, providers, when}`                       | `scope`                                       | Same shape (conditions that must all hold) over different facets.                                                                                                          |
-| `replaces`, `supersededBy`                             | `replaces`, `supersededBy`                    | Same. The old claim stays as history in both.                                                                                                                              |
-| links `{type, target}`                                 | `links` of `{type, target}`                   | `restsOn` and `related` are ACE's. `refines` and `conflictsWith` are helm's. ACE's `about` and `partOf` have no use here yet.                                              |
-| a source with `stance: against`, and status `disputed` | a claim stored `beside` the one it disputes   | Different shape, same fact. See the divergences.                                                                                                                           |
+| helm                                                   | ACE claim                                     | Note                                                                                                                                                                                                              |
+| ------------------------------------------------------ | --------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `text`                                                 | `text`                                        | Same. helm caps it far below ACE's bound: a steer is a sentence or two.                                                                                                                                           |
+| `kind`                                                 | `kind`                                        | Same field. helm's values are free words for what a steer is about; ACE's come from the user model's item of understanding.                                                                                       |
+| `sources[]`                                            | `sources[]`                                   | Same role. ACE names a source with revision and coverage; helm's is a verbatim quote with session and event seq, which is a stricter thing (only the owner's typed words).                                        |
+| `author`                                               | author, and the want that owns it             | helm has no wants. `author` is `owner:<login>`, `seed` or `extractor`.                                                                                                                                            |
+| `integrity`                                            | `integrity`: `owner`, `trusted`, `unscreened` | Same three names and order; `trusted` means something weaker here. helm: typed or confirmed by the user; seed wording resting on his quotes, unread (ACE would call that `unscreened`); worded by a model and unread. |
+| `statedAt`                                             | time written                                  | Same.                                                                                                                                                                                                             |
+| `scope {repos, providers, when}`                       | `scope`                                       | Same shape (conditions that must all hold) over different facets.                                                                                                                                                 |
+| `replaces`, `supersededBy`                             | `replaces`, `supersededBy`                    | Same. The old claim stays as history in both.                                                                                                                                                                     |
+| links `{type, target}`                                 | `links` of `{type, target}`                   | `restsOn` and `related` are ACE's. `refines` and `conflictsWith` are helm's. ACE's `about` and `partOf` have no use here yet.                                                                                     |
+| a source with `stance: against`, and status `disputed` | a claim stored `beside` the one it disputes   | Different shape, same fact. See the divergences.                                                                                                                                                                  |
 
 **Divergences, and why.**
 
@@ -157,7 +191,11 @@ of SQLite's.
    that claim's integrity. helm: only the user's act supersedes anything, whatever
    the writer's integrity, because here every writer but him is a model reading
    his words. helm's rule is the stricter case of ACE's with one owner and no
-   trusted writers, so moving loses nothing.
+   trusted writers. But helm also changes a claim in place (`amend`: an edit, an
+   accepted scope, an undo), where ACE only adds claims and supersedes by
+   `replaces`, and only the host writes at `owner`. Moving means every in-place
+   edit becomes a superseding claim, which changes the engine, not only the
+   store.
 2. **Dispute.** ACE stores the lower-integrity claim `beside` the one it
    disputes. helm keeps the disputing words as an `against` source on the claim
    and opens a question. To move: each `against` source becomes an `unscreened`
@@ -168,10 +206,14 @@ of SQLite's.
 4. **`status`.** ACE derives standing from supersession. helm stores
    `uncertain`, `disputed` and `retracted` as well, because a proposal nobody
    has read and a claim the user turned down must both be kept and never told.
-5. **`load` and link `state`.** helm's own: ACE has no ranking of claims yet
-   ("ranking by a standing shaper" is not built there) and its links are
-   host-checked at write, not proposed and confirmed.
-6. **Questions, wordings, proposals, context notes, runs.** helm's bookkeeping
+5. **`load` and links.** `load` is helm's own: ACE has no ranking of claims yet
+   ("ranking by a standing shaper" is not built there). The links share type
+   names only. A ACE link lives on the claim (at most eight), targets a record
+   or a person by name and is host-checked at write, and `restsOn` carries a
+   revision; helm's are rows between two claims with a proposed/confirmed state.
+6. **Not carried at all.** ACE's `audience` (A1a) and integrity decay (A1d) have
+   no counterpart here.
+7. **Questions, wordings, proposals, context notes, runs.** helm's bookkeeping
    around the ledger, not claims. They stay in helm whatever keeps the ledger.
 
 **What moving would need.** A person-scoped record in the wants engine to hold
@@ -179,9 +221,10 @@ these claims (one matter, "how I want agents to work"); a way to write at the
 owner's integrity from helm's confirm (ACE allows that only to the host); the
 `beside` conversion above; somewhere for `held`/`outward` to live, either as a
 label CFC compares or as a field the engine leaves alone; and helm's link types
-added to the fixed list or folded into `related`. Nothing in helm outside
-`store.ts` would change: the engine and the page talk to `ClaimLedger` and the
-snapshot. The two models do not conflict; helm's is the narrower one.
+added to the fixed list or folded into `related`. The page would not change (it
+talks to the snapshot); `store.ts` would be replaced; and the engine's in-place
+edits would have to become superseding writes (divergence 1). The vocabulary is
+aligned; the write model is not yet.
 
 ## CFC debt
 
@@ -190,9 +233,10 @@ the claims and quotes are private to him and leave the machine only inside
 ordinary driver calls. Who may learn what: an agent learns the active claims
 that reach its repository and provider, and nothing held, proposed, disputed or
 rejected. What is released, and when: a claim's line, once the user has confirmed
-its words and said its kind; an outward claim's line, only on his release of
-that claim. Integrity: only words with the owner's integrity may become or
-change a claim; a model's words carry `unscreened` until he endorses them.
+its words and said it is about how agents work; an outward claim's line, never
+(until helm can hold each act it covers for his tap). Integrity: only words with
+the owner's integrity may become or change a claim; a model's words carry
+`unscreened` until he endorses them.
 
 Each of those is enforced in ordinary code, not by labels:
 
@@ -240,6 +284,8 @@ explicit UI act, per item; and a label that a rewording invalidates.
   brings proposals only, so a re-mine is a new `claims.json` and one more load.
 - **Which instructions a session was told.** A session's log does not record the
   claims revision it started with.
+- **Holding outward acts for the tap**, so an outward claim can be told. The
+  design is under "An outward claim and the tap".
 - **Integrity decay with age.** The score counts an old confirmation as a little
   uncertainty; nothing demotes a claim.
 - **The gardener on the bus.** It is a claims session today, behind the one call

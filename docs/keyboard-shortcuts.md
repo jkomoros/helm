@@ -1,0 +1,560 @@
+# Keyboard shortcuts
+
+A design, not yet built. The goal, in the user's words: comprehensive, easy to
+use keyboard shortcuts for everything, easy to discover, Gmail as the gold
+standard (single keys without modifiers), and a way to escape a text box.
+
+The design comes down to four rules:
+
+1. **Single keys, Gmail's where Gmail has one.** `j`/`k`, `u`, `e`, `c`, `r`,
+   `z`, `.`, `?`, and `g` then a letter to jump somewhere.
+2. **Nothing fires while typing.** In a text box only `Esc` and `⌘↵` do
+   anything. `Esc` leaves the box with the draft kept.
+3. **Focus a card, then act on it.** Anything that approves, denies or decides
+   on the user's behalf (a held permission, a question, a pitch, a claim) takes
+   two steps: a key that focuses the card, then a key on it. A stray `y` can
+   never run a command.
+4. **One table.** One registry lists every shortcut. The key handler, the `?`
+   overlay, the menu keycaps and the button hints all read it, so they cannot
+   drift apart.
+
+## What exists today
+
+From reading `src/client`:
+
+- `app.ts` has one global `keydown` listener, which handles Escape only. Escape
+  closes, in order: the directory dialog, then Feedback, then the sub-agent
+  panel, then the details rail (narrow screens only), then the new session form.
+- The composer, the sub-agent composer and Feedback send on Return, but only
+  with a keyboard. Shift-Return makes a new line, and ⌘/Ctrl-Return always
+  sends. The new session prompt starts on ⌘/Ctrl-Return. Another sub-agent is
+  making ⌘↵ send everywhere, including the Claims box.
+- The rename fields (pane head and sidebar row) take Enter to save and Escape to
+  cancel.
+- A held card (`held-view.ts`) can take focus. Enter on the card allows; Escape
+  moves focus to Deny.
+- `context-menu.ts` has full arrow-key navigation: ↑ ↓ Home End → ← Enter Space
+  Esc Tab. It stops propagation of the keys it handles.
+- `info-bubble.ts` closes on Escape.
+- The nodes of the claims graph open on Enter.
+- Drafts (`drafts.ts`) persist every field with a `data-draft` key on each
+  keystroke, so blurring or closing loses nothing.
+- There is no search or filter, and no theme setting: the theme follows the
+  system through `prefers-color-scheme`.
+
+## Inventory of actions
+
+Every action the page offers, and where it lives now:
+
+| Area              | Actions                                                                                                                                                                                                                                                                                                                        |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Sidebar header    | Sound toggle, Feedback, Claims next (when waiting), ⋯ menu (Claims, Sounds, Copy link, Open in browser), + New                                                                                                                                                                                                                 |
+| Sidebar           | Pinned (orchestrator, gardener), Needs you, groups by repository, Show/Hide archived, row → open, row ⋯/right-click → session menu, sub-agent fold (count + chevron), dots per folded sub-agent, inline rename                                                                                                                 |
+| Session menu      | Open, Open in new tab, Mark read/unread/done, Rename, Stop, Make it a session of your own, Permission mode ▸, Model ▸, Move to account ▸, Move to directory…, Show under ▸, Machines ▸, Clear finished sub-agents, Show/Hide cleared, Copy session ID, Copy working directory, Feedback about this session…, Archive/Unarchive |
+| Sub-agent menu    | Open transcript, Open its session, Stop, Make it a session, Show in/Clear from sidebar, Copy description, Copy ID                                                                                                                                                                                                              |
+| Session pane head | Sessions (back), Rename, Overview / Chat, Needs (→ shows held card), sub-agent of… (parent), Detach, account, model, mode selects, Archive, Feedback, Details                                                                                                                                                                  |
+| Session body      | Overview sections (expand), pitch/plan Approve / Push back…, "what changed", reviews, pulls refresh; held cards (allow/deny, note, question options, raw input), overage card, archive-ask bar (Keep/Archive), push-back bar ✕                                                                                                 |
+| Composer          | Attach, textarea, Stop, Send; sub-agent panel with its own composer and Stop                                                                                                                                                                                                                                                   |
+| Banners           | Update / Not yet / Now, checkout alert, ⓘ info bubbles                                                                                                                                                                                                                                                                         |
+| Footer            | Usage (expand, per profile detail)                                                                                                                                                                                                                                                                                             |
+| New session       | Templates, directory, worktree option, prompt, Start                                                                                                                                                                                                                                                                           |
+| Claims            | Tabs (Next, Questions, Hotspots, Proposed, Held, Active, Unsettled, Gone, Gardener, Instructions), Graph/List, per card: Affirm (tell agents) / Affirm outward (record) / Tweak / No, Apply answer, Not worth asking, Take it back, notes, Add claim/link                                                                      |
+| Overlays          | Feedback (attach, send), directory dialog                                                                                                                                                                                                                                                                                      |
+
+## The shortcut map
+
+`⇧` means Shift. `g c` means press `g`, then `c` within 1.5 s. `⌘` is shown as
+Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
+
+### Anywhere (not typing)
+
+| Keys      | Does                                                        | Notes                                                    |
+| --------- | ----------------------------------------------------------- | -------------------------------------------------------- |
+| **`?`**   | Shortcut help                                               | Toggles                                                  |
+| **`Esc`** | Close the topmost thing / leave the box                     | See the Esc order below                                  |
+| **`c`**   | New session                                                 | Gmail's compose                                          |
+| `⇧C`      | New session here                                            | Prefills the open session's directory. Small new feature |
+| **`/`**   | Filter sessions                                             | New: a filter field at the top of the sidebar (phase 5)  |
+| `f`       | Feedback                                                    | About the open session, if one is open                   |
+| `⇧M`      | Sounds on/off                                               | "Mute"                                                   |
+| `⇧T`      | Theme: system → light → dark                                | New: a theme setting; until then not bound               |
+| `!`       | Press the update banner's primary button (Update, then Now) | Only while the banner offers it                          |
+
+### Moving through sessions
+
+| Keys          | Does                                              | Notes                                                                                             |
+| ------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| **`j` / `k`** | Open the next / previous session in sidebar order | Visible rows only, sub-agent rows skipped. Like Gmail in conversation view: opening is cheap here |
+| **`n`**       | Open the next session that needs you              | Walks Needs you and wraps. The most useful key in helm                                            |
+| **`u`**       | Back to the list                                  | Same as "Sessions": clears the hash; on a phone, shows the list                                   |
+| `o` / `↵`     | Open the focused row                              | When a row has keyboard focus (Tab, `g l`)                                                        |
+| `→` / `←`     | Unfold / fold the focused row's sub-agents        | Tree keys, on a focused row                                                                       |
+| `;`           | Fold / unfold the open session's sub-agents       | Gmail's `;` expands a thread                                                                      |
+
+### Jumps (`g` then a letter)
+
+| Keys      | Goes to                                                  |
+| --------- | -------------------------------------------------------- |
+| **`g n`** | Needs you: focus its first row                           |
+| **`g l`** | The list: focus the open session's row, or the first row |
+| **`g c`** | Claims                                                   |
+| `g h`     | The orchestrator, pinned at the top                      |
+| **`g o`** | The open session's Overview                              |
+| **`g t`** | The open session's Chat (transcript)                     |
+| `g p`     | The parent ("sub-agent of …")                            |
+| `g u`     | Usage: unfold it in the footer and scroll to it          |
+| `g a`     | Show/hide archived                                       |
+
+### The open session
+
+| Keys        | Does                                               | Protection                                                                                                                    |
+| ----------- | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| **`r`**     | Reply: focus the composer                          | —                                                                                                                             |
+| **`e`**     | Archive / unarchive                                | Toast with Undo; `z` undoes                                                                                                   |
+| **`z`**     | Undo the last archive or read-state change         | Only within the toast's life (8 s)                                                                                            |
+| **`.`**     | Open its session menu                              | Everything else (mode, model, account, directory, show under, machines, copy ID…) is reached here, with the menu's arrow keys |
+| `t`         | Rename (edit its title)                            | Esc cancels, as today                                                                                                         |
+| `v`         | Toggle Overview / Chat                             | —                                                                                                                             |
+| `i`         | Details rail                                       | —                                                                                                                             |
+| `⇧U` / `⇧I` | Mark unread / read                                 | Gmail's keys; undo with `z`                                                                                                   |
+| `⇧D`        | Mark done (clear its question unanswered)          | Undo with `z` where the host can reverse it                                                                                   |
+| `⇧S`        | Stop the turn                                      | Shifted so it is deliberate; a toast says it stopped. Not undoable, but cheap: the next message resumes                       |
+| `m`         | Session menu, opened on "Move to account ▸"        | A move takes two more keys in the menu                                                                                        |
+| `h`         | Focus the first held card (permission or question) | Same as the "Needs" button                                                                                                    |
+| `p`         | Focus the latest pitch or plan in Overview         | —                                                                                                                             |
+
+`Esc` never stops a turn. Someone who uses Claude Code in a terminal will expect
+it to; here Esc only ever leaves or closes, so it is always safe to press. Stop
+is `⇧S`, or the Stop button.
+
+### Cards: held permissions, questions, pitches, claims
+
+The safety model: these keys act only on the card that has focus, and a card
+gets focus only from a deliberate key (`h`, `p`, `j`/`k` on the Claims page) or
+a click. The focused card shows its own keycaps on its buttons (see the
+mockups).
+
+| Keys       | Held permission                    | Question                                  | Pitch / plan                | Claim (Claims, Next) |
+| ---------- | ---------------------------------- | ----------------------------------------- | --------------------------- | -------------------- |
+| `y` or `↵` | Allow (Run command, Apply edit, …) | Send answers                              | Approve                     | Yes, teach agents    |
+| `⇧Y`       | —                                  | —                                         | —                           | Yes, just record it  |
+| `x`        | Deny / Keep planning / Decline     | Skip all                                  | Push back… (opens the note) | No                   |
+| `1`–`9`    | —                                  | Choose option _n_ of the current question | —                           | —                    |
+| `t`        | —                                  | —                                         | —                           | Tweak the words      |
+| `↹` (Tab)  | Into the note field                | Into the note field                       | —                           | Into "Say more"      |
+| `j` / `k`  | Next / previous card               | same                                      | same                        | Next / previous card |
+| `Esc`      | Leave the card (back to page keys) | same                                      | same                        | same                 |
+
+Changes to what exists: on a focused held card, Esc now leaves the card rather
+than moving focus to Deny. `x` is the way to deny.
+
+On the Claims page, `j`/`k` move between cards in the current tab, and the first
+`j` focuses the first card. `[` / `]` move to the previous / next tab. `y`, `⇧Y`
+and `x` all have "Take it back", which stays the undo.
+
+### Typing (in any text box)
+
+| Keys      | Does                                                                                                                 |
+| --------- | -------------------------------------------------------------------------------------------------------------------- |
+| **`⌘↵`**  | Send / start / save, in every box (already being added)                                                              |
+| `↵`       | Sends in the composers with a keyboard, as now. On a phone it makes a new line                                       |
+| `⇧↵`      | New line                                                                                                             |
+| **`Esc`** | Leave the box. The draft stays (`drafts.ts` keeps every keystroke). In a rename field Esc cancels the rename, as now |
+
+### What is deliberately not bound
+
+- **Space and Backspace** keep scrolling and their browser meaning.
+- **Tab and Shift-Tab** keep normal focus order.
+- **Any key held with ⌘, Ctrl or Alt/⌥** goes to the browser and the OS
+  untouched (⌘L, ⌘W, ⌘[, ⌥-arrows, Ctrl-Tab…). The only exception is ⌘↵ in a
+  text box.
+- **The `'` key**, which is Firefox's quick find for links, is not used. `/` is
+  used, but default is prevented only when helm handles it.
+- **Selection keys** (Gmail's `x`, `*`): helm has no multi-select. If it ever
+  does, `x` moves to cards only.
+
+## Escape and focus
+
+### Shortcut mode and typing mode
+
+The page is in **typing mode** whenever focus is in an `input` (one that takes
+text, not a checkbox, radio or button), a `textarea`, a `select` or anything
+`contenteditable`. In typing mode the dispatcher handles only `Esc` and `⌘↵`,
+and leaves `⌘↵` to the field's own handler where it has one. Everything else is
+**shortcut mode**.
+
+The dispatcher also ignores:
+
+- events during IME composition (`event.isComposing`, or `keyCode === 229`);
+- repeats of a key held down (`event.repeat`), except `j`/`k`;
+- any key held with Ctrl, ⌘ or Alt (see above).
+
+### The Esc order
+
+The topmost thing goes first, one per press:
+
+1. IME composition in progress: ignored, so the IME cancels its own composition.
+2. A context menu or submenu: closes one level. `context-menu.ts` already does
+   this and stops propagation.
+3. An info bubble: closes. `info-bubble.ts` already does this.
+4. The help overlay: clears its search if there is any, else closes.
+5. A modal overlay (Feedback, the directory dialog): closes in one press, even
+   with focus in its text box. The draft is kept, so nothing is lost and a
+   second press is not needed.
+6. A text box (the composer, the Claims notes, a held note): blurs. Focus goes
+   to the box's nearest card or pane, so that `j`/`k` and `y`/`x` work from
+   there and Tab resumes from a sensible place. A rename field cancels.
+7. A focused card: blurs to its pane.
+8. Then today's chain: the sub-agent panel, the details rail (narrow screens),
+   the new session form.
+
+All of this becomes one `escape()` in the dispatcher that walks a list of
+`{ open(): boolean, close(): void }` layers in that order. Today's if/else-if
+becomes items in that list.
+
+### Keyboard layouts and IME
+
+- Keys match on `event.key`, the character the layout produced, not on
+  `event.code`. On Dvorak or AZERTY, `j` is wherever the user's `j` is, and `?`
+  is whatever they press to type `?`.
+- Fallback for layouts without Latin letters (Cyrillic, Greek, Hebrew…): if
+  `event.key` is a single non-ASCII letter, use the letter from `event.code`
+  (`KeyJ` → `j`). Shortcuts then still work in a Russian layout, on the physical
+  QWERTY positions, as in Gmail.
+- Shifted shortcuts match on the produced character (`U`, `?`, `!`), so shifted
+  punctuation follows the layout too.
+- The `g` sequence times out after 1.5 s. While it is pending, a small `g …`
+  keycap shows bottom-left. An unknown second key cancels it silently.
+
+## Discoverability
+
+### One keycap style
+
+One visual everywhere: a small key with a slightly heavier bottom edge, in the
+muted colour, so it reads as a key and not as text.
+
+```css
+kbd.key {
+  display: inline-block;
+  min-width: 1.4em;
+  padding: 0 0.35em;
+  font: 500 0.72em/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  text-align: center;
+  color: var(--muted);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-bottom-width: 2px;
+  border-radius: 4px;
+  vertical-align: 0.1em;
+}
+.key-seq {
+  white-space: nowrap;
+} /* "g" "c" with a thin gap */
+.key-seq kbd.key + kbd.key {
+  margin-left: 0.2em;
+}
+button.primary kbd.key {
+  /* faint on an accent button */
+  color: inherit;
+  background: transparent;
+  border-color: color-mix(in srgb, currentColor 35%, transparent);
+  opacity: 0.75;
+}
+/* Hidden on touch, unless a keyboard has been used on this device. */
+@media (hover: none), (pointer: coarse) {
+  :root:not([data-keyboard]) kbd.key {
+    display: none;
+  }
+}
+```
+
+- **Glyphs:** `⇧` for Shift, `⌘` on a Mac and `Ctrl` elsewhere, `↵` for Return,
+  `Esc`. A sequence is two caps with a small gap (`g` `c`); the help overlay
+  says "then" between them.
+- **Rendering:** a single helper renders keycaps, `keycap(id)` (or
+  `keys(["g","c"])`), so there is no hand-written `<kbd>` anywhere.
+
+### Where hints appear
+
+| Place                  | What it shows                                                               | Rule                                                                      |
+| ---------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------- |
+| **Tooltips** (`title`) | `Archive (e)`, `New session (c)`                                            | Every control with a shortcut. Plain text, since `title` cannot be styled |
+| **Menus**              | A right-aligned keycap on each item that has a shortcut                     | The session menu, the ⋯ menu. `MenuItem` gets `shortcut?: ShortcutId`     |
+| **Primary buttons**    | A faint inline keycap after the label: `+ New c`, `Send ⌘↵`, `Start ⌘↵`     | Only the main button of each area, to keep the page quiet                 |
+| **Focused card**       | Keycaps on its own buttons: `Run command y` `Deny x` `1` `2` `3` on options | Only while the card has focus, so they appear exactly when they work      |
+| **The update banner**  | `Update !`                                                                  | While it shows                                                            |
+| **Sidebar footer**     | A small `?` keycap button, "Shortcuts"                                      | Always (keyboard devices); opens the overlay                              |
+| **⋯ menu**             | "Keyboard shortcuts ?" and "Shortcuts on/off"                               | Always                                                                    |
+
+On a phone or tablet the keycaps are hidden. The first `keydown` that the
+dispatcher handles sets `data-keyboard` on `<html>` (and remembers it in
+`localStorage`), so an iPad with a keyboard shows them from then on.
+
+### The `?` overlay
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ Keyboard shortcuts                           [ Show all ]  ✕ │
+│ ┌──────────────────────────────────────────────────────────┐ │
+│ │ 🔍 Filter…                                                │ │
+│ └──────────────────────────────────────────────────────────┘ │
+│                                                              │
+│ GETTING AROUND                  THIS SESSION                 │
+│  [j] [k]   Next / previous       [r]     Reply               │
+│  [n]       Next that needs you   [e]     Archive             │
+│  [u]       Back to the list      [.]     All actions…        │
+│  [g] [n]   Go to Needs you       [t]     Rename              │
+│  [g] [c]   Go to Claims          [v]     Overview / Chat     │
+│  [g] [o]   Go to Overview        [⇧][S]  Stop the turn       │
+│  [/]       Filter sessions       [⇧][U]  Mark unread         │
+│                                  [h]     Go to what it asks  │
+│ WRITING                                                      │
+│  [⌘][↵]    Send                 APP                          │
+│  [Esc]     Leave the box,        [c]     New session         │
+│            draft kept            [f]     Feedback            │
+│                                  [⇧][M]  Sounds              │
+│                                  [?]     This help           │
+│ ─────────────────────────────────────────────────────────────│
+│ Not here: Cards (3), Claims (6). Show all to see them.       │
+└──────────────────────────────────────────────────────────────┘
+```
+
+- **Groups:** Getting around, This session, Cards, Claims, Writing, App. Two
+  columns on desktop, one on a narrow screen.
+- **Context:** by default it lists only what works here and now. A shortcut's
+  `when` decides: no "This session" without an open session, no Cards without a
+  held card or pitch. The footer names what is hidden, and "Show all" (or `?`
+  pressed again inside the overlay) shows everything, with what does not apply
+  dimmed. People learn keys they cannot use yet, so the full list must stay one
+  press away.
+- **Search:** the filter box has focus on open, so typing filters at once. It
+  matches labels and keys: "arch" finds Archive, and typing "e" finds the `e`
+  shortcut. Esc clears it, then closes.
+- **From the overlay:** clicking a row runs that shortcut.
+- **Look:** it is the existing `.overlay` / `.overlay-panel`, the same as
+  Feedback, so it costs no new chrome.
+
+### The first-run nudge
+
+```
+┌───────────────────────────────┐
+│ Tip: press [?] for shortcuts ✕│
+└───────────────────────────────┘
+```
+
+- **When:** once, on a keyboard device (`pointer: fine`), about 5 s after the
+  first load, as the existing toast in the bottom corner.
+- **Gone for good:** after ✕, after any use of `?`, or after it has been shown
+  three times. Stored as `helm.keys.nudge` in `localStorage`.
+- **Optional, later:** a one-time "next time, press `e`" toast after the user
+  clicks the same button three times. Only if the first four phases leave people
+  still clicking.
+
+### Mockups
+
+The session menu, with keycaps right-aligned:
+
+```
+┌──────────────────────────────┐
+│ Open in new tab              │
+│ ──────────────────────────── │
+│ Mark as unread          ⇧ U  │
+│ Mark as done            ⇧ D  │
+│ ──────────────────────────── │
+│ Rename                    t  │
+│ Stop                    ⇧ S  │
+│ Permission mode            ▸ │
+│ Move to account          m ▸ │
+│ ...                          │
+│ Feedback about this…      f  │
+│ Archive                   e  │
+└──────────────────────────────┘
+```
+
+A focused held card (the focus ring is the accent outline helm already uses):
+
+```
+┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓
+┃ Run a command                                     Bash     ┃
+┃ deno task test                                             ┃
+┃ [ Note to the agent (optional)          ] ⇥                ┃
+┃                        ( Deny  x )  ( ▶ Run command  y )   ┃
+┃ j/k next card · Esc leave                                  ┃
+┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛
+```
+
+The sidebar header and composer, with inline keycaps on the primary buttons
+only:
+
+```
+helm   🔊 💬 ⋯                 [ + New  c ]
+...
+┌────────────────────────────────────────────┐
+│ 📎  Message Claude…                         │ [ Send ⌘↵ ]
+└────────────────────────────────────────────┘
+```
+
+## Architecture
+
+### The registry: `src/client/shortcuts.ts`
+
+A pure module with no DOM, so it can be tested like `menu.ts`:
+
+```ts
+export type Scope = "page" | "session" | "card" | "claims" | "banner";
+
+export interface Shortcut {
+  id: ShortcutId;            // "archive", "next-session", "go-claims", …
+  keys: string[];            // ["e"], ["g", "c"], ["U"], ["?"]
+  label: string;             // "Archive"
+  group: "Getting around" | "This session" | "Cards" | "Claims"
+       | "Writing" | "App";
+  scope: Scope;
+  /** For the overlay and inline hints only; the handler is bound elsewhere. */
+  about?: string;
+}
+
+export const SHORTCUTS = [ … ] as const satisfies readonly Shortcut[];
+export type ShortcutId = typeof SHORTCUTS[number]["id"];
+
+/** Pure: what a key does given where focus is and what is pending. */
+export function match(
+  state: { pending: string | null; typing: boolean; scopes: Set<Scope> },
+  key: { key: string; code: string; ctrl: boolean; meta: boolean;
+         alt: boolean; composing: boolean; repeat: boolean },
+): { run: ShortcutId } | { pending: string } | { escape: true } | null;
+
+export function keycapText(id: ShortcutId, mac: boolean): string;  // "⇧U"
+export function helpGroups(context: Set<Scope>, enabled: (id) => boolean,
+                           query: string, all: boolean): HelpGroup[];
+```
+
+### The binding
+
+The handlers are bound in `app.ts`, typed so that none can be missing:
+
+```ts
+const bindings: Record<ShortcutId, { run(): void; enabled(): boolean }> = {
+  archive: { run: () => …, enabled: () => !!this.#currentId },
+  …
+};
+```
+
+`deno task check` then fails if a shortcut has no handler, or a handler has no
+shortcut. The table and the code cannot drift.
+
+### One dispatcher
+
+- **One listener.** A single `keydown` listener on `window` replaces the current
+  Escape-only one. It works out typing mode and the active scopes (`card` if
+  `document.activeElement.closest("[data-card]")`, `session` if a session is
+  open, `claims` on `#/claims`, `banner` while the update banner offers an
+  action), calls `match`, then calls `bindings[id].run()` if `enabled()`. It
+  calls `preventDefault` only when it handles the key.
+- **Card handlers.** Cards (`.held`, the pitch `article`, a claim card) carry
+  `data-card` and `tabindex="0"`. For `y`/`x`/digits/`t`, a card's handler
+  clicks the button carrying `data-key="y"` (and so on) inside the focused card.
+  The card templates stay the single place that knows what "yes" means for that
+  card, and the keycaps shown on the buttons come from the same attribute.
+- **Own keys.** `context-menu.ts` and `info-bubble.ts` keep their own key
+  handling. They already stop propagation, so the dispatcher never sees those
+  keys.
+
+### Hints from the same table
+
+- `MenuItem` (action) gains `shortcut?: ShortcutId`. `context-menu.ts` renders
+  `keycap(item.shortcut)` right-aligned.
+- `tip("Archive", "archive")` returns `"Archive (e)"` for `title` attributes.
+- `keycap(id)` is a Lit template helper
+  (`html\`<kbd class="key">…\``). It
+  fits the house style: light DOM, no new element, manual`requestUpdate()`
+  only when the overlay or nudge toggles.
+- The overlay is a function `helpOverlay(context)` rendered by `app.ts`, like
+  `#feedbackPanel()`. It is not a new custom element.
+
+### Tests (`test/shortcuts_test.ts`, pure, no browser)
+
+- No two shortcuts in overlapping scopes share keys. A sequence's first key
+  (`g`) is never also a shortcut of its own.
+- Every shortcut has a label and a group, and the map in this doc's tables
+  matches `SHORTCUTS`. A snapshot of `helpGroups(all)` is diffed in review.
+- `match`:
+  - does nothing while typing, except Esc and ⌘↵;
+  - lets every Ctrl, ⌘ and Alt combination through;
+  - ignores keys during composition;
+  - completes sequences, and cancels on an unknown second key and on timeout
+    (with an injected clock);
+  - maps Cyrillic `о` with code `KeyJ` to `j`;
+  - matches `?` whatever the layout.
+- `keycapText` on a Mac and elsewhere.
+- `helpGroups`: context filtering, "show all", and search by label and by key.
+- `menu_test.ts`: the session menu's items carry the expected `shortcut` ids.
+- The Esc order is a list, `ESCAPE_ORDER`, tested by giving it fake layers.
+
+There is no DOM test harness in the repo today. These tests keep the logic out
+of the DOM so none is needed. Each phase also gets a manual check in the running
+page.
+
+## Phased plan
+
+Each phase lands on its own and is useful by itself.
+
+### 1. Registry, dispatcher, Esc, the core keys
+
+- **What:** `shortcuts.ts`, the one listener, typing mode and the Esc order
+  (folding in the existing handler), plus `j` `k` `n` `u` `o`, `r`, `c`, `.`,
+  `e` with an Undo toast and `z`, `g n` `g l` `g c` `g o` `g t`, and a plain `?`
+  overlay listing everything from the table, grouped, with no search yet.
+- **Tests:** `match` (typing, modifiers, IME, sequences, layouts), the conflict
+  and completeness checks, the Esc order list.
+- **Value:** the user can triage the whole sidebar without the mouse, and Esc
+  out of the composer.
+
+### 2. Make them visible
+
+- **What:**
+  - the `kbd.key` style and the `keycap`/`tip` helpers;
+  - `MenuItem.shortcut` and keycaps in menus;
+  - titles on every control that has a shortcut;
+  - inline keycaps on + New, Send and Start;
+  - `data-keyboard` detection and hiding on touch;
+  - the sidebar footer `?` button, the ⋯ menu entries (with Shortcuts on/off),
+    and the first-run nudge.
+- **Tests:** `keycapText`, menu shortcut ids, nudge state as a pure function of
+  what is stored.
+
+### 3. The rest of the session
+
+- **What:**
+  - `t` rename, `v` view, `i` details, `⇧U`/`⇧I`/`⇧D` read state (with undo),
+    `⇧S` stop, `m` move;
+  - `;` and `→`/`←` for sub-agents;
+  - `f` feedback, `⇧M` sounds;
+  - `g h` `g p` `g u` `g a`, and `⇧C` new session here.
+- **Tests:** bindings completeness (by type), menu keycaps for these.
+
+### 4. Card mode
+
+- **What:**
+  - `data-card` on held cards, pitches and claim cards, and `data-key` on their
+    buttons;
+  - `h` and `p` to focus, `y` `⇧Y` `x` `t` `1`–`9` `j`/`k` on a card, and Esc to
+    leave;
+  - keycaps on the focused card's buttons;
+  - Claims `j`/`k` and `[`/`]`;
+  - `!` for the update banner.
+- **Tests:** the mapping from a card's key to its `data-key` button (a pure
+  function over the button list), digits mapping to options in `held-model.ts`,
+  and scope precedence (card over session).
+- **Review:** worth a fresh adversarial review, because these keys approve
+  things.
+
+### 5. Search and polish
+
+- **What:**
+  - the overlay's search, context filtering and "Show all";
+  - `/` with a sidebar filter field (new);
+  - `⇧T` with a theme setting (new, only if wanted);
+  - optionally, the "next time, press `e`" hint.
+- **Tests:** `helpGroups` filter and search, and the sidebar filter as a pure
+  function over the session list.

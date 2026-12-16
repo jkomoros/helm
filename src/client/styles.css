@@ -432,10 +432,6 @@ pre code {
   color: var(--text);
 }
 
-.sound-toggle.on {
-  color: var(--text);
-}
-
 .header-more {
   font-size: 18px;
   line-height: 1;
@@ -4551,24 +4547,31 @@ button.primary kbd.key {
   opacity: 0.75;
 }
 
-/* The `?` at the foot of the sidebar, beside usage. */
+/*
+ * The `?` at the foot of the sidebar: one compact row under usage, so the
+ * usage rows keep the full width for the account names.
+ */
 .sidebar footer {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
-}
-
-.sidebar footer > .usage {
-  flex: 1;
-  min-width: 0;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
 }
 
 .shortcuts-button {
-  flex: none;
-  margin-left: auto;
-  padding: 2px 4px;
-  font-size: 13px;
+  align-self: flex-start;
+  margin: 0;
+  padding: 1px 0;
+  font-size: var(--rail-small);
+  color: var(--muted);
+  opacity: 0.8;
+  text-align: left;
   cursor: pointer;
+}
+
+.shortcuts-button:hover {
+  color: var(--text);
+  opacity: 1;
 }
 
 .nudge .key-seq {

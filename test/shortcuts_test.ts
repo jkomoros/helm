@@ -51,6 +51,52 @@ Deno.test("single keys run their shortcut", () => {
   assertEquals(match(state(), press("q")), null);
 });
 
+Deno.test("phase 3: the rest of the session's keys", () => {
+  const runs = (key: string, over: Partial<KeyPress> = {}) =>
+    match(state(), press(key, over));
+  assertEquals(runs("t"), { run: "rename" });
+  assertEquals(runs("v"), { run: "toggle-view" });
+  assertEquals(runs("i"), { run: "details" });
+  assertEquals(runs("m"), { run: "move" });
+  assertEquals(runs(";"), { run: "fold" });
+  assertEquals(runs("f"), { run: "feedback" });
+  // Shifted letters are keys of their own: ⇧U is not u.
+  assertEquals(runs("U", { code: "KeyU" }), { run: "mark-unread" });
+  assertEquals(runs("u"), { run: "list" });
+  assertEquals(runs("I", { code: "KeyI" }), { run: "mark-read" });
+  assertEquals(runs("D", { code: "KeyD" }), { run: "mark-done" });
+  assertEquals(runs("S", { code: "KeyS" }), { run: "stop" });
+  assertEquals(runs("M", { code: "KeyM" }), { run: "sounds" });
+  assertEquals(runs("ArrowRight"), { run: "unfold-row" });
+  assertEquals(runs("ArrowLeft"), { run: "fold-row" });
+  const after = (key: string) =>
+    match(state({ pending: { key: "g", at: 10_000 } }), press(key));
+  assertEquals(after("h"), { run: "go-orchestrator" });
+  assertEquals(after("p"), { run: "go-parent" });
+  assertEquals(after("u"), { run: "go-usage" });
+  assertEquals(after("a"), { run: "go-archived" });
+  // A held arrow does not repeat a fold.
+  assertEquals(runs("ArrowRight", { repeat: true }), null);
+});
+
+Deno.test("the session's own keys wait for an open session", () => {
+  const noSession = state({ scopes: new Set<Scope>(["page"]) });
+  for (const key of ["t", "v", "i", "U", "I", "D", "S", "m", ";"]) {
+    assertEquals(match(noSession, press(key)), null, key);
+  }
+  assertEquals(
+    match({ ...noSession, pending: { key: "g", at: 10_000 } }, press("p")),
+    null,
+  );
+  // The app's keys work anywhere.
+  assertEquals(match(noSession, press("f")), { run: "feedback" });
+  assertEquals(match(noSession, press("M")), { run: "sounds" });
+  assertEquals(
+    match({ ...noSession, pending: { key: "g", at: 10_000 } }, press("h")),
+    { run: "go-orchestrator" },
+  );
+});
+
 Deno.test("session keys need an open session", () => {
   const noSession = state({ scopes: new Set<Scope>(["page"]) });
   assertEquals(match(noSession, press("e")), null);
@@ -154,8 +200,13 @@ Deno.test("every shortcut has a label and a group, and is in the doc", async () 
     assert(!ids.has(entry.id), `${entry.id} twice`);
     ids.add(entry.id);
     if (entry.scope === "typing") continue;
+    // As the table names them (`g c`) or as a keycap shows them (`⇧U`).
     const keys = `\`${entry.keys.join(" ")}\``;
-    assert(doc.includes(keys), `${keys} (${entry.id}) is not in the doc`);
+    const glyphs = `\`${keycapText(entry.id, true)}\``;
+    assert(
+      doc.includes(keys) || doc.includes(glyphs),
+      `${keys} (${entry.id}) is not in the doc`,
+    );
   }
 });
 
@@ -178,6 +229,9 @@ Deno.test("keycapText on a Mac and elsewhere", () => {
   assertEquals(keycapText("send", false), "Ctrl↵");
   assertEquals(keycapText("go-claims", true), "g c");
   assertEquals(keycapText("leave-box", false), "Esc");
+  assertEquals(keycapText("mark-unread", true), "⇧U");
+  assertEquals(keycapText("unfold-row", false), "→");
+  assertEquals(keycapText("go-orchestrator", false), "g h");
 });
 
 Deno.test("Esc closes the topmost open layer, one per press", () => {

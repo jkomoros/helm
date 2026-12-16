@@ -3,7 +3,7 @@
  * arrives over the WebSocket; this element holds the page's copy of it.
  */
 
-import { html, LitElement, nothing, svg, type TemplateResult } from "lit";
+import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
 import type {
@@ -504,34 +504,6 @@ export class HelmApp extends LitElement {
 
   protected override createRenderRoot() {
     return this;
-  }
-
-  #soundButton(): TemplateResult {
-    const on = this.#sounds.enabled;
-    return html`
-      <button
-        class="icon-button sound-toggle ${on ? "on" : "off"}"
-        aria-pressed="${on}"
-        aria-label="Sounds"
-        title="${on
-          ? "Sounds on: a chime when a session finishes or needs you, unless you are watching it. Click to mute."
-          : "Sounds off. Click for a chime when a session finishes or needs you."}"
-        @click="${() => this.#sounds.toggle()}"
-      >
-        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-          <path d="M2 6h3l4-3v10l-4-3H2z" fill="currentColor" />
-          ${on
-            ? svg`
-              <path d="M11 5.5a3.5 3.5 0 0 1 0 5M12.8 3.6a6 6 0 0 1 0 8.8" fill="none"
-                stroke="currentColor" stroke-width="1.4" stroke-linecap="round" />
-            `
-            : svg`
-              <path d="M11 6l4 4M15 6l-4 4" stroke="currentColor" stroke-width="1.4"
-                stroke-linecap="round" />
-            `}
-        </svg>
-      </button>
-    `;
   }
 
   /**
@@ -1225,6 +1197,94 @@ export class HelmApp extends LitElement {
     });
   }
 
+  /**
+   * Opens the open session's menu from a key, under its row when the
+   * sidebar shows it, else under the title; with `submenu` open at once.
+   */
+  #menuByKey(submenu?: string): void {
+    const session = this.#sessions.get(this.#currentId!);
+    if (!session) return;
+    const row = [
+      ...this.querySelectorAll<HTMLElement>(".sidebar a.session-row"),
+    ].find((each) =>
+      each.getAttribute("href") === `#/s/${session.id}` &&
+      each.getBoundingClientRect().width > 0
+    );
+    const opener = row ??
+      this.querySelector<HTMLElement>(".pane.session .pane-head h1") ??
+      this.querySelector<HTMLElement>(".pane.session .pane-head");
+    if (!opener) return;
+    this.#openSessionMenu(
+      session,
+      opener.getBoundingClientRect(),
+      opener,
+      submenu,
+    );
+  }
+
+  /** The open session, when it is one a read-state key may mark. */
+  #markable(): SessionRecord | null {
+    const session = this.#currentId
+      ? this.#sessions.get(this.#currentId)
+      : undefined;
+    if (!session || session.role === "claims" || session.archived) return null;
+    return session;
+  }
+
+  /**
+   * Marks the open session read, unread or done from a key, with a toast
+   * whose Undo (and `z`) puts back what it was. Done is put back by
+   * marking it unread, which brings its question back.
+   */
+  #markByKey(state: "read" | "unread" | "done"): void {
+    const session = this.#markable();
+    if (!session) return;
+    const wasUnread = this.#keptUnread === session.id ||
+      (session.unread && !this.#looking(session));
+    this.#setRead(session, state);
+    const back = state === "done"
+      ? "unread"
+      : state === "read"
+      ? (wasUnread ? "unread" : null)
+      : (wasUnread ? null : "read");
+    const said = state === "done" ? "done" : state;
+    this.#note(
+      `Marked ${session.title} ${said}`,
+      back === null ? null : {
+        label: "Undo",
+        run: () => {
+          clearTimeout(this.#noticeTimer);
+          this.#notice = null;
+          this.#noticeAction = null;
+          this.#setRead(session, back);
+          this.requestUpdate();
+        },
+      },
+    );
+  }
+
+  /** The id of the session row that has the keyboard's focus. */
+  #focusedRowId(): string | null {
+    const active = document.activeElement as Element | null;
+    if (!active?.matches?.(".sidebar a.session-row")) return null;
+    const id = active.getAttribute("href")?.replace(/^#\/s\//, "") ?? "";
+    return this.#sessions.has(id) ? id : null;
+  }
+
+  /** Whether a session's row has anything under it to fold. */
+  #hasUnder(id: string): boolean {
+    const session = this.#sessions.get(id);
+    if (!session) return false;
+    return this.#railOf(session).nodes.length > 0 ||
+      [...this.#sessions.values()].some((each) => each.parentId === id);
+  }
+
+  /** Folds or unfolds what is under a row; with null, toggles it. */
+  #foldRow(id: string, open: boolean | null): void {
+    if (open === null || this.#rail.isOpen(id) !== open) this.#rail.toggle(id);
+    this.requestUpdate();
+  }
+
   /** What each shortcut does; the type makes one for every shortcut. */
   #bindings: Record<ShortcutId, { run(): void; enabled(): boolean }> = {
     "next-session": {
@@ -1318,22 +1378,7 @@ export class HelmApp extends LitElement {
     },
     menu: {
       enabled: () => this.#currentId !== null,
-      run: () => {
-        const session = this.#sessions.get(this.#currentId!);
-        if (!session) return;
-        // Under its row when the sidebar shows it, else under the title.
-        const row = [
-          ...this.querySelectorAll<HTMLElement>(".sidebar a.session-row"),
-        ].find((each) =>
-          each.getAttribute("href") === `#/s/${session.id}` &&
-          each.getBoundingClientRect().width > 0
-        );
-        const opener = row ??
-          this.querySelector<HTMLElement>(".pane.session .pane-head h1") ??
-          this.querySelector<HTMLElement>(".pane.session .pane-head");
-        if (!opener) return;
-        this.#openSessionMenu(session, opener.getBoundingClientRect(), opener);
-      },
+      run: () => this.#menuByKey(),
     },
     "new-session": {
       enabled: () => true,
@@ -1347,6 +1392,145 @@ export class HelmApp extends LitElement {
     help: {
       enabled: () => true,
       run: () => this.#toggleHelp(),
+    },
+    "unfold-row": {
+      enabled: () => {
+        const id = this.#focusedRowId();
+        return id !== null && this.#hasUnder(id) && !this.#rail.isOpen(id);
+      },
+      run: () => this.#foldRow(this.#focusedRowId()!, true),
+    },
+    "fold-row": {
+      enabled: () => {
+        const id = this.#focusedRowId();
+        return id !== null && this.#rail.isOpen(id);
+      },
+      run: () => this.#foldRow(this.#focusedRowId()!, false),
+    },
+    "go-orchestrator": {
+      enabled: () => true,
+      run: () => {
+        const orchestrator = [...this.#sessions.values()].find((each) =>
+          each.role === "orchestrator" && !each.archived
+        );
+        if (orchestrator) this.#openByKey(orchestrator.id);
+        else this.#note("There is no orchestrator.");
+      },
+    },
+    "go-parent": {
+      enabled: () => this.#currentId !== null,
+      run: () => {
+        const parent = this.#sessions.get(this.#currentId!)?.parentId;
+        if (!parent) return this.#note("No session started this one.");
+        // As the "sub-agent of" link does: the parent's Overview.
+        this.#viewChoice.set(parent, "overview");
+        this.#openByKey(parent);
+      },
+    },
+    "go-usage": {
+      enabled: () => true,
+      run: () => {
+        if (this.#limits.length === 0) return this.#note("No usage yet.");
+        this.#usage.set(true);
+        this.requestUpdate();
+        this.updateComplete.then(() => {
+          const head = this.querySelector<HTMLElement>(".sidebar .usage-head");
+          head?.scrollIntoView({ block: "nearest" });
+          head?.focus({ preventScroll: true });
+        });
+      },
+    },
+    "go-archived": {
+      enabled: () => true,
+      run: () => {
+        if (![...this.#sessions.values()].some((each) => each.archived)) {
+          return this.#note("Nothing is archived.");
+        }
+        this.#showArchived = !this.#showArchived;
+        this.requestUpdate();
+        this.updateComplete.then(() => {
+          const button = this.querySelector<HTMLElement>(
+            ".sidebar .show-archived",
+          );
+          button?.scrollIntoView({ block: "nearest" });
+          button?.focus({ preventScroll: true });
+        });
+      },
+    },
+    rename: {
+      enabled: () => this.#currentId !== null && !this.#renaming,
+      run: () => this.#startRename(),
+    },
+    "toggle-view": {
+      enabled: () => this.#currentId !== null,
+      run: () => {
+        const id = this.#currentId!;
+        this.#setView(
+          id,
+          this.#viewChoice.of(id) === "overview" ? "chat" : "overview",
+        );
+      },
+    },
+    details: {
+      enabled: () => this.#currentId !== null,
+      run: () => this.#toggleDetails(),
+    },
+    "mark-unread": {
+      enabled: () => this.#markable() !== null,
+      run: () => this.#markByKey("unread"),
+    },
+    "mark-read": {
+      enabled: () => this.#markable() !== null,
+      run: () => this.#markByKey("read"),
+    },
+    "mark-done": {
+      enabled: () => this.#markable()?.asks === true,
+      run: () => this.#markByKey("done"),
+    },
+    stop: {
+      enabled: () => this.#currentId !== null,
+      run: () => {
+        const session = this.#sessions.get(this.#currentId!);
+        if (!session) return;
+        if (session.status !== "working" && session.status !== "waiting") {
+          return this.#note("It is not working on anything.");
+        }
+        this.#command({ kind: "interrupt", sessionId: session.id }).then(
+          (receipt) => {
+            if (receipt.status === "succeeded") {
+              this.#note(`Stopped ${session.title}`);
+            }
+          },
+        );
+      },
+    },
+    move: {
+      enabled: () => {
+        const session = this.#currentId
+          ? this.#sessions.get(this.#currentId)
+          : undefined;
+        return session !== undefined && session.role !== "claims";
+      },
+      run: () => this.#menuByKey("Move to account"),
+    },
+    fold: {
+      enabled: () => this.#currentId !== null,
+      run: () => {
+        const id = this.#currentId!;
+        if (this.#hasUnder(id)) this.#foldRow(id, null);
+        else this.#note("It has no sub-agents.");
+      },
+    },
+    feedback: {
+      enabled: () => true,
+      run: () => this.#openFeedback(),
+    },
+    sounds: {
+      enabled: () => true,
+      run: () => {
+        this.#sounds.toggle();
+        this.#note(this.#sounds.enabled ? "Sounds on" : "Sounds off");
+      },
     },
   };
 
@@ -2620,11 +2804,14 @@ export class HelmApp extends LitElement {
             class="link ${this.#connected ? "up" : "down"}"
             title="${this.#connected ? "Connected" : "Reconnecting"}"
           >${this.#connected ? "" : "reconnecting…"}</span>
-          ${this.#soundButton()}
           <button
             class="icon-button"
-            title="Feedback: say what should change about helm"
+            title="${tip(
+              "Feedback: say what should change about helm",
+              "feedback",
+            )}"
             aria-label="Feedback"
+            aria-keyshortcuts="f"
             @click="${() => this.#openFeedback()}"
           >
             <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
@@ -2682,6 +2869,10 @@ export class HelmApp extends LitElement {
               <section>
                 <button
                   class="plain show-archived"
+                  title="${tip(
+                    `${this.#showArchived ? "Hide" : "Show"} archived`,
+                    "go-archived",
+                  )}"
                   @click="${() => {
                     this.#showArchived = !this.#showArchived;
                     this.requestUpdate();
@@ -2755,7 +2946,7 @@ export class HelmApp extends LitElement {
           : ""} ${under.needsYou > 0 ? "needs" : ""}"
         aria-expanded="${open}"
         aria-label="${open ? "Hide" : "Show"} ${label}"
-        title="${label}"
+        title="${id === this.#currentId ? tip(label, "fold") : label}"
         @click="${() => {
           this.#rail.toggle(id);
           this.requestUpdate();
@@ -2932,6 +3123,7 @@ export class HelmApp extends LitElement {
     key: string,
     label: string,
     opener: HTMLElement,
+    submenu?: string,
   ): void {
     const menu = this.#menu();
     if (!menu) return;
@@ -2939,7 +3131,7 @@ export class HelmApp extends LitElement {
       this.#menuFor = null;
       this.requestUpdate();
     };
-    menu.open(items, at, { key, label, opener });
+    menu.open(items, at, { key, label, opener, submenu });
     this.#menuFor = key;
     this.requestUpdate();
   }
@@ -2970,6 +3162,7 @@ export class HelmApp extends LitElement {
     session: SessionRecord,
     at: Point | DOMRect,
     opener: HTMLElement,
+    submenu?: string,
   ): void {
     const { nodes, hidden, showing } = this.#railOf(session);
     const items = sessionMenu(session, {
@@ -3030,6 +3223,7 @@ export class HelmApp extends LitElement {
       `session:${session.id}`,
       `Actions for ${session.title}`,
       opener,
+      submenu,
     );
   }
 
@@ -3422,6 +3616,7 @@ export class HelmApp extends LitElement {
       <section class="usage ${expanded ? "expanded" : ""}">
         <button
           class="usage-head"
+          title="${tip("Usage", "go-usage")}"
           aria-expanded="${expanded}"
           @click="${() => toggle(!expanded)}"
         >
@@ -5093,10 +5288,15 @@ export class HelmApp extends LitElement {
             `
             : html`
               <h1
-                title="Rename"
+                title="${tip("Rename", "rename")}"
                 @click="${this.#startRename}"
               >${session.title}</h1>
-              <button class="plain" @click="${this.#startRename}">
+              <button
+                class="plain"
+                title="${tip("Rename", "rename")}"
+                aria-keyshortcuts="t"
+                @click="${this.#startRename}"
+              >
                 Rename
               </button>
             `}
@@ -5130,7 +5330,10 @@ export class HelmApp extends LitElement {
               ? html`
                 <a
                   href="#/s/${session.parentId}"
-                  title="The session that started this one over the bus"
+                  title="${tip(
+                    "The session that started this one over the bus",
+                    "go-parent",
+                  )}"
                   @click="${() =>
                     this.#viewChoice.set(session.parentId!, "overview")}"
                 >sub-agent of ${this.#sessions.get(session.parentId)?.title ??
@@ -5205,7 +5408,8 @@ export class HelmApp extends LitElement {
             ${session.role !== null ? nothing : html`
               <button
                 class="plain"
-                title="Say what should change about helm"
+                title="${tip("Say what should change about helm", "feedback")}"
+                aria-keyshortcuts="f"
                 @click="${() => this.#openFeedback()}"
               >Feedback</button>
             `}
@@ -5214,7 +5418,11 @@ export class HelmApp extends LitElement {
                 ? "open"
                 : ""}"
               aria-pressed="${this.#detailsRail.open}"
-              title="${this.#detailsRail.open ? "Hide" : "Show"} details"
+              title="${tip(
+                `${this.#detailsRail.open ? "Hide" : "Show"} details`,
+                "details",
+              )}"
+              aria-keyshortcuts="i"
               @click="${this.#toggleDetails}"
             >Details</button>
           </div>
@@ -5297,7 +5505,7 @@ export class HelmApp extends LitElement {
                 ? html`
                   <button
                     class="stop"
-                    title="Stop this run"
+                    title="${tip("Stop this run", "stop")}"
                     @click="${command({
                       kind: "interrupt",
                       sessionId: session.id,
@@ -5382,7 +5590,7 @@ export class HelmApp extends LitElement {
                 ? html`
                   <button
                     class="stop"
-                    title="Interrupt the turn"
+                    title="${tip("Interrupt the turn", "stop")}"
                     @click="${command({
                       kind: "interrupt",
                       sessionId: session.id,

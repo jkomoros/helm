@@ -34,7 +34,14 @@ export type MenuItem =
     /** The key that does the same, shown as a keycap at the right. */
     shortcut?: AnyShortcutId;
   }
-  | { kind: "submenu"; label: string; items: MenuItem[]; muted?: boolean }
+  | {
+    kind: "submenu";
+    label: string;
+    items: MenuItem[];
+    muted?: boolean;
+    /** The key that opens the menu on this submenu, shown at the right. */
+    shortcut?: AnyShortcutId;
+  }
   /** A label over the items that follow, not itself a choice. */
   | { kind: "heading"; label: string }
   | { kind: "separator" };
@@ -123,6 +130,7 @@ function readItems(
   session: SessionRecord,
   unread: boolean,
   actions: SessionActions,
+  key: (id: AnyShortcutId) => { shortcut?: AnyShortcutId },
   action: (
     label: string,
     run: () => void,
@@ -132,14 +140,16 @@ function readItems(
   if (session.role === "claims" || session.archived) return [];
   return [
     unread
-      ? action("Mark as read", () => actions.setRead("read"))
+      ? action("Mark as read", () => actions.setRead("read"), key("mark-read"))
       : action("Mark as unread", () => actions.setRead("unread"), {
         title: "Show it as new until it is opened again.",
+        ...key("mark-unread"),
       }),
     ...(session.asks
       ? [
         action("Mark as done", () => actions.setRead("done"), {
           title: "Clear its question without answering it.",
+          ...key("mark-done"),
         }),
       ]
       : []),
@@ -165,6 +175,8 @@ export function sessionMenu(
     run: () => void,
     extra: Partial<Extract<MenuItem, { kind: "action" }>> = {},
   ): MenuItem => ({ kind: "action", label, run, ...extra });
+  // The keys act on the open session only, so only its menu shows them.
+  const key = (id: AnyShortcutId) => context.current ? { shortcut: id } : {};
 
   const modes = provider?.modes ?? [];
   const modeItems: MenuItem[] = modes.map((mode) =>
@@ -312,12 +324,18 @@ export function sessionMenu(
       session,
       context.unread ?? (session.unread && !context.current),
       actions,
+      key,
       action,
     ),
     separator,
-    action("Rename", actions.rename),
+    action("Rename", actions.rename, key("rename")),
     ...(active
-      ? [action("Stop", actions.interrupt, { title: "Interrupt the turn" })]
+      ? [
+        action("Stop", actions.interrupt, {
+          title: "Interrupt the turn",
+          ...key("stop"),
+        }),
+      ]
       : []),
     ...(session.parentId && actions.detach
       ? [
@@ -345,6 +363,7 @@ export function sessionMenu(
           kind: "submenu",
           label: "Move to account",
           items: moveItems,
+          ...key("move"),
         } as const,
       ]
       : []),
@@ -393,14 +412,17 @@ export function sessionMenu(
       { title: session.cwd },
     ),
     separator,
-    ...(orchestrator || claims
-      ? []
-      : [action("Feedback about this session…", actions.feedback)]),
+    ...(orchestrator || claims ? [] : [
+      action(
+        "Feedback about this session…",
+        actions.feedback,
+        key("feedback"),
+      ),
+    ]),
     action(
       session.archived ? "Unarchive" : "Archive",
       () => actions.archive(!session.archived),
-      // `e` archives the open session only.
-      context.current ? { shortcut: "archive" } : {},
+      key("archive"),
     ),
   ]);
 }
@@ -608,6 +630,7 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
         ? "A chime when a session finishes or needs you, unless you are watching it"
         : "No chime when a session finishes or needs you",
       run: context.toggleSounds,
+      shortcut: "sounds",
     },
     {
       kind: "action",

@@ -715,7 +715,7 @@ Deno.test("the header menu leads to Claims, with its count, sounds and the link"
   // Keycaps come from the shortcuts table.
   assertEquals(actions.map((item) => item.shortcut), [
     "go-claims",
-    undefined,
+    "sounds",
     "help",
     undefined,
     undefined,
@@ -766,4 +766,65 @@ Deno.test("the session menu shows e on Archive for the open session only", () =>
   assertEquals(archive(true), ["archive"]);
   assertEquals(archive(true, true), ["archive"]);
   assertEquals(archive(false), [undefined]);
+});
+
+Deno.test("the open session's menu shows the keys that act on it", () => {
+  const { actions } = recorder();
+  const keys = (current: boolean, changes: Partial<SessionRecord>) => {
+    const items = sessionMenu(session(changes), context(actions, { current }));
+    return Object.fromEntries(
+      items.flatMap((item) =>
+        (item.kind === "action" || item.kind === "submenu") && item.shortcut
+          ? [[item.label, item.shortcut]]
+          : []
+      ),
+    );
+  };
+  assertEquals(
+    keys(true, { status: "working", asks: true }),
+    {
+      "Mark as unread": "mark-unread",
+      "Mark as done": "mark-done",
+      Rename: "rename",
+      Stop: "stop",
+      "Move to account": "move",
+      "Feedback about this session…": "feedback",
+      Archive: "archive",
+    },
+  );
+  assertEquals(
+    keys(true, { unread: true })["Mark as read"] ?? null,
+    null,
+    "the open session is read as it is shown",
+  );
+  assertEquals(
+    sessionMenu(
+      session({ unread: true }),
+      context(actions, { current: true, unread: true }),
+    ).flatMap((item) =>
+      item.kind === "action" && item.label === "Mark as read"
+        ? [item.shortcut]
+        : []
+    ),
+    ["mark-read"],
+  );
+  // A row's menu for another session: its keys would act on the open one.
+  assertEquals(keys(false, { status: "working", asks: true }), {});
+});
+
+Deno.test("the header menu shows the sounds key", () => {
+  const items = headerMenu({
+    claimsWaiting: 0,
+    sounds: true,
+    openClaims: () => {},
+    toggleSounds: () => {},
+    copyLink: () => {},
+    showShortcuts: () => {},
+  });
+  assertEquals(
+    items.flatMap((item) =>
+      item.kind === "action" && item.label === "Sounds" ? [item.shortcut] : []
+    ),
+    ["sounds"],
+  );
 });

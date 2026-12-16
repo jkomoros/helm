@@ -1,6 +1,6 @@
 # Keyboard shortcuts
 
-Phases 1 and 2 are built (`src/client/shortcuts.ts`, `keycaps.ts`); the later
+Phases 1 to 3 are built (`src/client/shortcuts.ts`, `keycaps.ts`); the later
 phases are a design. The goal, in the user's words: comprehensive, easy to use
 keyboard shortcuts for everything, easy to discover, Gmail as the gold standard
 (single keys without modifiers), and a way to escape a text box.
@@ -49,7 +49,7 @@ Every action the page offers, and where it lives now:
 
 | Area              | Actions                                                                                                                                                                                                                                                                                                                        |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Sidebar header    | Sound toggle, Feedback, Claims next (when waiting), ⋯ menu (Claims, Sounds, Copy link, Open in browser), + New                                                                                                                                                                                                                 |
+| Sidebar header    | Feedback, Claims next (when waiting), ⋯ menu (Claims, Sounds, Keyboard shortcuts, Copy link, Open in browser), + New                                                                                                                                                                                                           |
 | Sidebar           | Pinned (orchestrator, gardener), Needs you, groups by repository, Show/Hide archived, row → open, row ⋯/right-click → session menu, sub-agent fold (count + chevron), dots per folded sub-agent, inline rename                                                                                                                 |
 | Session menu      | Open, Open in new tab, Mark read/unread/done, Rename, Stop, Make it a session of your own, Permission mode ▸, Model ▸, Move to account ▸, Move to directory…, Show under ▸, Machines ▸, Clear finished sub-agents, Show/Hide cleared, Copy session ID, Copy working directory, Feedback about this session…, Archive/Unarchive |
 | Sub-agent menu    | Open transcript, Open its session, Stop, Make it a session, Show in/Clear from sidebar, Copy description, Copy ID                                                                                                                                                                                                              |
@@ -69,17 +69,17 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 
 ### Anywhere (not typing)
 
-| Keys      | Does                                                        | Notes                                                    |
-| --------- | ----------------------------------------------------------- | -------------------------------------------------------- |
-| **`?`**   | Shortcut help                                               | Toggles                                                  |
-| **`Esc`** | Close the topmost thing / leave the box                     | See the Esc order below                                  |
-| **`c`**   | New session                                                 | Gmail's compose                                          |
-| `⇧C`      | New session here                                            | Prefills the open session's directory. Small new feature |
-| **`/`**   | Filter sessions                                             | New: a filter field at the top of the sidebar (phase 5)  |
-| `f`       | Feedback                                                    | About the open session, if one is open                   |
-| `⇧M`      | Sounds on/off                                               | "Mute"                                                   |
-| `⇧T`      | Theme: system → light → dark                                | New: a theme setting; until then not bound               |
-| `!`       | Press the update banner's primary button (Update, then Now) | Only while the banner offers it                          |
+| Keys      | Does                                                        | Notes                                                   |
+| --------- | ----------------------------------------------------------- | ------------------------------------------------------- |
+| **`?`**   | Shortcut help                                               | Toggles                                                 |
+| **`Esc`** | Close the topmost thing / leave the box                     | See the Esc order below                                 |
+| **`c`**   | New session                                                 | Gmail's compose                                         |
+| `⇧C`      | New session here                                            | Not bound: `c` already prefills the open session's repo |
+| **`/`**   | Filter sessions                                             | New: a filter field at the top of the sidebar (phase 5) |
+| `f`       | Feedback                                                    | About the open session, if one is open                  |
+| `⇧M`      | Sounds on/off                                               | "Mute"                                                  |
+| `⇧T`      | Theme: system → light → dark                                | New: a theme setting; until then not bound              |
+| `!`       | Press the update banner's primary button (Update, then Now) | Only while the banner offers it                         |
 
 ### Moving through sessions
 
@@ -388,7 +388,7 @@ The sidebar header and composer, with inline keycaps on the primary buttons
 only:
 
 ```
-helm   🔊 💬 ⋯                 [ + New  c ]
+helm   💬 ⋯                    [ + New  c ]
 ...
 ┌────────────────────────────────────────────┐
 │ 📎  Message Claude…                         │ [ Send ⌘↵ ]
@@ -557,6 +557,27 @@ Each phase lands on its own and is useful by itself.
   - `f` feedback, `⇧M` sounds;
   - `g h` `g p` `g u` `g a`, and `⇧C` new session here.
 - **Tests:** bindings completeness (by type), menu keycaps for these.
+- **As built, where the code argued for a change:**
+  - No `⇧C`: `c` already opens the form on the open session's repository, so a
+    second key would do the same thing.
+  - `t` edits the title in the pane head, as its Rename button does. `f` opens
+    Feedback as the header's button does; it is about what is open.
+  - `⇧U` and `⇧I` offer Undo (and `z`) only when they changed something. `⇧D`
+    works only while the session asks something, and its Undo marks it unread,
+    which brings the question back.
+  - `m` opens the session menu with "Move to account" open and focused; with no
+    other account to move to, there is no such submenu and nothing happens.
+  - `→` / `←` act only on a focused session row that has something to unfold or
+    fold; anywhere else the arrows stay the browser's. `;` does the same for the
+    open session, wherever focus is.
+  - `⇧S` says "It is not working on anything." when there is no turn to stop,
+    and "Stopped …" once the host has stopped it.
+  - The session menu shows its keycaps only for the open session, since the keys
+    act on that one alone. The ⋯ menu's Sounds shows `⇧M`.
+  - The sound toggle left the sidebar header for the ⋯ menu, where Sounds
+    already was, so the header fits on one row with Claims waiting. The `?`
+    Shortcuts button is a compact row under usage, not a column beside it, so
+    the account names keep their width.
 
 ### 4. Card mode
 

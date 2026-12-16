@@ -108,6 +108,48 @@ export const SHORTCUTS = [
     group: "Getting around",
     scope: "session",
   },
+  {
+    id: "go-orchestrator",
+    keys: ["g", "h"],
+    label: "Go to the orchestrator",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "go-parent",
+    keys: ["g", "p"],
+    label: "Go to the parent session",
+    group: "Getting around",
+    scope: "session",
+  },
+  {
+    id: "go-usage",
+    keys: ["g", "u"],
+    label: "Go to Usage",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "go-archived",
+    keys: ["g", "a"],
+    label: "Show / hide archived",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "unfold-row",
+    keys: ["ArrowRight"],
+    label: "Unfold the focused row's sub-agents",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "fold-row",
+    keys: ["ArrowLeft"],
+    label: "Fold the focused row's sub-agents",
+    group: "Getting around",
+    scope: "page",
+  },
   // This session
   {
     id: "reply",
@@ -137,6 +179,69 @@ export const SHORTCUTS = [
     group: "This session",
     scope: "session",
   },
+  {
+    id: "rename",
+    keys: ["t"],
+    label: "Rename",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "toggle-view",
+    keys: ["v"],
+    label: "Overview / Chat",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "details",
+    keys: ["i"],
+    label: "Details",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "mark-unread",
+    keys: ["U"],
+    label: "Mark unread",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "mark-read",
+    keys: ["I"],
+    label: "Mark read",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "mark-done",
+    keys: ["D"],
+    label: "Mark done",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "stop",
+    keys: ["S"],
+    label: "Stop the turn",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "move",
+    keys: ["m"],
+    label: "Move to account…",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "fold",
+    keys: [";"],
+    label: "Fold / unfold its sub-agents",
+    group: "This session",
+    scope: "session",
+  },
   // Writing
   {
     id: "send",
@@ -157,6 +262,20 @@ export const SHORTCUTS = [
     id: "new-session",
     keys: ["c"],
     label: "New session",
+    group: "App",
+    scope: "page",
+  },
+  {
+    id: "feedback",
+    keys: ["f"],
+    label: "Feedback",
+    group: "App",
+    scope: "page",
+  },
+  {
+    id: "sounds",
+    keys: ["M"],
+    label: "Sounds on / off",
     group: "App",
     scope: "page",
   },
@@ -287,6 +406,10 @@ export function keyGlyph(key: string, mac: boolean): string {
       return "Esc";
     case "Shift":
       return "⇧";
+    case "ArrowRight":
+      return "→";
+    case "ArrowLeft":
+      return "←";
   }
   // A capital letter is the letter with Shift.
   return /^[A-Z]$/.test(key) ? `⇧${key}` : key;

@@ -60,7 +60,13 @@ export class ContextMenu extends LitElement {
   open(
     items: MenuItem[],
     at: Point | DOMRect,
-    options: { key: string; label: string; opener?: HTMLElement | null },
+    options: {
+      key: string;
+      label: string;
+      opener?: HTMLElement | null;
+      /** A submenu, by its label, to open at once with the focus in it. */
+      submenu?: string;
+    },
   ): void {
     if (this.isOpen && this.key === options.key) return;
     if (this.isOpen) this.close(false);
@@ -80,6 +86,12 @@ export class ContextMenu extends LitElement {
     addEventListener("scroll", this.#scrolled, true);
     addEventListener("resize", this.#dismiss);
     addEventListener("blur", this.#dismiss);
+    const sub = options.submenu === undefined
+      ? -1
+      : items.findIndex((item) =>
+        item.kind === "submenu" && item.label === options.submenu
+      );
+    if (sub >= 0) this.#openSubmenu(0, sub, true);
     this.requestUpdate();
   }
 
@@ -272,7 +284,7 @@ export class ContextMenu extends LitElement {
         <span class="menu-label ${item.kind === "action"
           ? item.tone ?? ""
           : ""}">${item.label}</span>
-        ${item.kind === "action" && item.shortcut
+        ${item.shortcut
           ? keycap(item.shortcut, { class: "menu-key" })
           : nothing}
         ${submenu

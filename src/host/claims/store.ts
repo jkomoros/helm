@@ -642,6 +642,7 @@ export class ClaimsStore implements ClaimLedger {
     active: number;
     proposed: number;
     held: number;
+    unsettled: number;
     unconfirmed: number;
   } {
     const gone = "superseded_by IS NULL AND retracted = 0";
@@ -651,8 +652,13 @@ export class ClaimsStore implements ClaimLedger {
         `SELECT count(*) AS n FROM claims WHERE integrity = 'unscreened'
            AND ${gone}`,
       ),
+      // On record and settled, and told to no agent: held, or outward.
       held: this.#count(
-        `SELECT count(*) AS n FROM claims WHERE held = 1
+        `SELECT count(*) AS n FROM claims WHERE NOT (${ACTIVE})
+           AND integrity != 'unscreened' AND beside IS NULL AND ${gone}`,
+      ),
+      unsettled: this.#count(
+        `SELECT count(*) AS n FROM claims WHERE beside IS NOT NULL
            AND integrity != 'unscreened' AND ${gone}`,
       ),
       unconfirmed: this.#count(
@@ -872,6 +878,33 @@ export class ClaimsStore implements ClaimLedger {
     return this.#count(
       "SELECT count(*) AS n FROM claim_questions WHERE state = 'open'",
     );
+  }
+
+  /**
+   * Records what one answer to an open question would do, where nobody has
+   * said yet. The human still reads it and presses; this fills the form in.
+   */
+  suggestEffects(
+    id: string,
+    n: number,
+    effects: NonNullable<QuestionOption["effects"]>,
+    by: string,
+  ): boolean {
+    const question = this.question(id);
+    const option = question?.options.find((option) => option.n === n);
+    if (
+      question?.state !== "open" || !option || option.effects?.length ||
+      effects.length === 0
+    ) return false;
+    option.effects = effects;
+    option.effectsBy = by;
+    this.#run(
+      "UPDATE claim_questions SET options = ? WHERE id = ? AND state = 'open'",
+      JSON.stringify(question.options),
+      id,
+    );
+    this.#touch();
+    return true;
   }
 
   /** Settles an open question. Returns undefined when it is not open. */

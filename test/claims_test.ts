@@ -1185,3 +1185,93 @@ Deno.test("a claim's status follows from its marks, and is stored nowhere", () =
   );
   assert(!columns.includes("status"));
 });
+
+Deno.test("the gardener reads what a seed question's answers would do, and that only fills the form", async () => {
+  const { engine, store, answer } = rig();
+  importSeed(store, SEED, QUESTIONS);
+  const before = JSON.stringify(
+    store.claims().map((claim) => [claim.id, claim.status, claim.held]),
+  );
+  const run = engine.garden();
+  answer(JSON.stringify({
+    answers: [
+      {
+        question: "q-tests",
+        option: 1,
+        effects: [
+          { claim: "tests-first", effect: "keep" },
+          { claim: "tests-first", effect: "withdraw" },
+          { claim: "push-freely", effect: "withdraw" },
+        ],
+      },
+      {
+        question: "q-tests",
+        option: 2,
+        effects: [{ claim: "tests-first", effect: "narrow" }],
+      },
+      { question: "q-tests", option: 9, effects: [] },
+      {
+        question: "not-asked",
+        option: 1,
+        effects: [{ claim: "tests-first", effect: "withdraw" }],
+      },
+    ],
+  }));
+  await run;
+  const question = store.question("q-tests")!;
+  // One effect per claim of the question, and none for another's claim.
+  assertEquals(question.options.map((option) => option.effects), [
+    [{ claimId: "tests-first", effect: "keep" }],
+    [{ claimId: "tests-first", effect: "narrow" }],
+  ]);
+  assertEquals(question.options[0].effectsBy, "gardener");
+  // Reading an answer settles nothing and changes no claim.
+  assertEquals(question.state, "open");
+  assertEquals(
+    JSON.stringify(
+      store.claims().map((claim) => [claim.id, claim.status, claim.held]),
+    ),
+    before,
+  );
+  // What is already said is not said over.
+  assertEquals(
+    store.suggestEffects("q-tests", 1, [{
+      claimId: "tests-first",
+      effect: "withdraw",
+    }], "gardener"),
+    false,
+  );
+});
+
+Deno.test("a claim brought back comes back held, and the counts match the tabs", () => {
+  const { engine, store } = rig();
+  importSeed(store, SEED, QUESTIONS);
+  const claim = store.claims().find((claim) => claim.active)!;
+  assertThrows(() => engine.update(claim.id, "restore", {}, "alice"));
+  engine.update(claim.id, "reject", {}, "alice");
+  const back = engine.update(claim.id, "restore", {}, "alice");
+  assertEquals([back.status, back.held, back.active, back.outward], [
+    "standing",
+    true,
+    false,
+    null,
+  ]);
+  const claims = store.claims();
+  const gone = (claim: (typeof claims)[number]) =>
+    claim.status === "superseded" || claim.status === "retracted";
+  const counts = store.counts();
+  assertEquals(
+    counts.held,
+    claims.filter((claim) =>
+      !gone(claim) && claim.integrity !== "unscreened" && !claim.active &&
+      claim.status === "standing"
+    ).length,
+  );
+  assertEquals(
+    counts.unsettled,
+    claims.filter((claim) =>
+      !gone(claim) && claim.integrity !== "unscreened" &&
+      claim.status === "disputed"
+    ).length,
+  );
+});

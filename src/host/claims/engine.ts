@@ -599,6 +599,19 @@ export class ClaimsEngine {
         );
       case "reject":
         return this.#store.amend(id, { retracted: true }, by, action, note);
+      case "restore":
+        if (claim.status !== "superseded" && claim.status !== "retracted") {
+          throw new ClaimsError("not-gone", "This claim is still on record.");
+        }
+        // Back on record, and told to no agent until the human says which
+        // kind it is, as with any claim they have not yet let go.
+        return this.#store.amend(
+          id,
+          { supersededBy: null, retracted: false, held: true, outward: null },
+          by,
+          action,
+          note,
+        );
       case "hold":
         return this.#store.amend(id, { held: true }, by, action, note);
       case "release-hold":
@@ -1432,7 +1445,12 @@ export class ClaimsEngine {
     const call = {
       model: this.#config.gardenerModel,
       system: GARDENER_SYSTEM,
-      prompt: gardenerPrompt(batch, links, this.#store.context()),
+      prompt: gardenerPrompt(
+        batch,
+        links,
+        this.#store.context(),
+        this.#store.questions(),
+      ),
       title: `Claims: tending ${batch.length} claims`,
     };
     if (batch.length < 2) {
@@ -1444,7 +1462,12 @@ export class ClaimsEngine {
     return this.#run("garden", call, {
       started: () => {},
       succeeded: (answer) => {
-        const found = readSuggestions(answer, batch, this.#store.links());
+        const found = readSuggestions(
+          answer,
+          batch,
+          this.#store.links(),
+          this.#store.questions(),
+        );
         const counts = this.#store.transaction(() => this.#suggest(found));
         if (this.#store.meta("gardener-dirty") === dirty) {
           this.#store.setMeta("gardener-dirty", "");
@@ -1452,6 +1475,9 @@ export class ClaimsEngine {
         return `Looked at ${batch.length} claims: ${counts.links} links, ` +
           `${counts.changes} changes and ${counts.questions} questions ` +
           "suggested" +
+          (counts.answers > 0
+            ? `, ${counts.answers} answers to open questions read`
+            : "") +
           (found.dropped.length > 0
             ? `. Left out: ${found.dropped.join("; ")}`
             : "");
@@ -1465,7 +1491,19 @@ export class ClaimsEngine {
    * This is all its answer can do: no claim's field is written here.
    */
   #suggest(found: ReturnType<typeof readSuggestions>) {
-    const counts = { links: 0, changes: 0, questions: 0 };
+    const counts = { links: 0, changes: 0, questions: 0, answers: 0 };
+    // What an answer would do is filled in for the human to read and change.
+    // It decides nothing: only their press on the question does.
+    for (const item of found.answers) {
+      if (
+        this.#store.suggestEffects(
+          item.questionId,
+          item.n,
+          item.effects,
+          GARDENER,
+        )
+      ) counts.answers++;
+    }
     // What already waits for the human bounds what is added: a run cannot
     // pile suggestions up faster than they are read.
     let waitingLinks =

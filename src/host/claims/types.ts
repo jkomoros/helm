@@ -221,6 +221,12 @@ export interface QuestionOption {
    * claim or a quote.
    */
   effects?: Pick<Decision, "claimId" | "effect" | "by">[];
+  /**
+   * Who said what the option does, when that was not whoever wrote it: the
+   * gardener reading an option the seed left as words only. It is a reading
+   * to fill the form in with, and the human's press is still the decision.
+   */
+  effectsBy?: string;
 }
 
 export interface QuestionSide {
@@ -317,7 +323,10 @@ export interface ClaimsSummary {
   active: number;
   /** Worded by a model, waiting for a yes or a no. */
   proposed: number;
+  /** On record and settled, and told to no agent: held, or outward. */
   held: number;
+  /** Said both ways, and not yet settled. */
+  unsettled: number;
   /** Active on the seed's word alone, not yet confirmed by the human. */
   unconfirmed: number;
   openQuestions: number;
@@ -388,6 +397,11 @@ export type ClaimAction =
    */
   | "confirm"
   | "reject"
+  /**
+   * Brings back a claim that was withdrawn or replaced. It comes back held,
+   * with its wording no more confirmed than it was.
+   */
+  | "restore"
   /** Changes `text`, `scope` or `load`. New words are held again. */
   | "edit"
   /** Replaced: by `supersededBy`, or by a new claim made from `text`. */

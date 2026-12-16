@@ -149,6 +149,7 @@ const MAX_CLAIM = 4000;
 const CLAIM_ACTIONS: ClaimAction[] = [
   "confirm",
   "reject",
+  "restore",
   "edit",
   "supersede",
   "release-hold",

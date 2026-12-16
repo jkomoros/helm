@@ -159,6 +159,15 @@ spent", and a "Look now" button. Its call goes through one function (`CallAgent`
 in `engine.ts`), which is the seam for running it as a bus-spawned session
 later.
 
+The seed's questions came with answers that are words only: nothing says what
+each would do to a claim. The gardener is shown up to 12 such open questions
+whose claims are all in its batch, and may say what each answer means for each
+claim. That is stored on the option (`effectsBy: "gardener"`) and does one
+thing: it fills in the card's per-claim choices when the user picks that answer, for
+him to change before Apply. So the seed's questions get filled in over several
+passes, and with `agents` off they are not filled in at all. A claim withdrawn
+or replaced can be brought back from the Gone tab; it comes back held.
+
 All numbers are in `helm.config.json` under `claims`, with bounds
 (`DEFAULT_CLAIMS_CONFIG`, `CLAIMS_CONFIG_BOUNDS`). One claims run at a time. A
 trial start (port 0) never runs agents.

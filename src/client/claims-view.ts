@@ -633,7 +633,7 @@ export class ClaimsPane {
 
   #actions(claim: Claim, tab: Tab, busy: boolean): TemplateResult {
     const act = (
-      action: "reject" | "hold",
+      action: "reject" | "hold" | "restore",
       label: string,
       title = "",
     ) =>
@@ -666,9 +666,11 @@ export class ClaimsPane {
     `;
     const no = act("reject", tab === "proposed" ? "No" : "Withdraw");
     if (tab === "gone") {
-      return html`
-        ${confirm}
-      `;
+      return act(
+        "restore",
+        "Bring back, held",
+        "Puts it back on record. No agent is told it until you say which kind it is.",
+      );
     }
     if (tab === "active") {
       return html`
@@ -733,7 +735,7 @@ export class ClaimsPane {
                   title="Its wording came from the seed. Agents are told it, and it counts as uncertain until you confirm it."
                 >from seed, not yet confirmed by you</span>
               `
-              : nothing} ${claim.held
+              : nothing} ${claim.held && tab !== "gone"
               ? html`
                 <span class="chip held-chip">${claim.outward
                   ? "held: outward"
@@ -1078,6 +1080,11 @@ export class ClaimsPane {
             <p class="claim-note">
               An option is a label for your decision. Its words never become a
               claim; what changes is what you set for each claim below.
+              ${question.options.some((option) => option.effectsBy)
+                ? `Picking one fills that in as the ${
+                  question.options.find((option) => option.effectsBy)?.effectsBy
+                } read it: check it before you apply.`
+                : nothing}
             </p>
           `
           : nothing}
@@ -1615,7 +1622,9 @@ export class ClaimsPane {
           <span class="muted">
             ${summary.active} told to agents${summary.unconfirmed > 0
               ? ` (${summary.unconfirmed} from the seed, not yet confirmed by you)`
-              : ""} · ${summary.held} held · ${summary.proposed} proposed
+              : ""} · ${summary.held} held${summary.unsettled > 0
+              ? ` · ${summary.unsettled} unsettled`
+              : ""} · ${summary.proposed} proposed
           </span>
         </header>
         <div class="claims-body">

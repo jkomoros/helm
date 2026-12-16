@@ -6,6 +6,7 @@ import type {
   LifecycleConfig,
 } from "../src/host/lifecycle.ts";
 import { PullFinder, type Runner } from "../src/host/pulls.ts";
+import type { RedCiConfig } from "../src/host/red-ci.ts";
 import { Store } from "../src/host/store.ts";
 import type { CoordinatorConfig } from "../src/host/coordinator.ts";
 import type { ProviderId } from "../src/host/types.ts";
@@ -57,6 +58,8 @@ export interface Options {
   coordinator?: CoordinatorConfig;
   /** The lifecycle watch's bounds. Left out, the default. */
   lifecycleWatch?: { max: number; tellAgent: boolean };
+  /** The red CI watch. Left out, off. */
+  redCi?: RedCiConfig;
 }
 
 export async function rig(options: Options = {}) {
@@ -85,6 +88,7 @@ export async function rig(options: Options = {}) {
       ...(options.lifecycleWatch
         ? { lifecycleWatch: options.lifecycleWatch }
         : {}),
+      ...(options.redCi ? { redCi: options.redCi } : {}),
       ...(options.worktreesRoot
         ? { worktreesRoot: options.worktreesRoot }
         : {}),

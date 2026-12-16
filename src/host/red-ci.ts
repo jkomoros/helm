@@ -41,6 +41,8 @@ export const DEFAULT_RED_CI_CONFIG: RedCiConfig = {
 export const ACTIVE_MS = 24 * 60 * 60 * 1000;
 /** A failure someone else claimed is offered again after this long. */
 export const CLAIMED_MS = 2 * 60 * 60 * 1000;
+/** A session's wait for a green main lapses after this long. */
+export const WAIT_MS = 24 * 60 * 60 * 1000;
 
 /** One run, as `gh run list --json` gives it. */
 export interface RunRow {
@@ -220,6 +222,13 @@ const SCHEMA = `CREATE TABLE IF NOT EXISTS red_ci (
   fixer TEXT,
   until INTEGER,
   updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS red_ci_waits (
+  session_id TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  root TEXT NOT NULL,
+  at INTEGER NOT NULL,
+  PRIMARY KEY (session_id, repo)
 )`;
 
 /** What a fixer is started with. */
@@ -247,6 +256,17 @@ export interface RedCiOptions {
   hasPull: (sessionId: string) => boolean;
   /** The cards changed. */
   changed: (status: RedCiStatus) => void;
+  /** Wakes a session that waited for `repo`'s main to go green. */
+  wake?: (sessionId: string, repo: string) => void;
+  /** A session's row changed: it began or stopped waiting. */
+  sessionChanged?: (sessionId: string) => void;
+}
+
+interface Wait {
+  sessionId: string;
+  repo: string;
+  root: string;
+  at: number;
 }
 
 export class RedCiError extends Error {
@@ -298,20 +318,34 @@ export class RedCiWatch {
 
   async #tick(): Promise<void> {
     const sessions = this.#options.sessions();
+    this.#lapseWaits(sessions);
     const roots = activeRoots(sessions, this.#now());
     // A running fixer keeps its repository watched, whatever else.
     for (const row of this.#rows()) {
       if (row.state === "fixing") roots.push(row.root);
     }
-    const active = new Set<string>();
+    const watched = new Map<string, string>();
     for (const root of new Set(roots)) {
       const repo = await this.#name(root);
-      if (!repo || active.has(repo)) continue;
-      active.add(repo);
-      if (this.#off(repo) || this.#row(repo)?.off) continue;
+      if (repo && !watched.has(repo)) watched.set(repo, root);
+    }
+    // A repository a session waits on is read whatever else, off or not.
+    const waited = new Map<string, string>();
+    for (const wait of this.#waits()) waited.set(wait.repo, wait.root);
+    const active = new Set(watched.keys());
+    // Each read once, even when both watched and waited on.
+    const read = new Set<string>();
+    for (const [repo, root] of [...watched, ...waited]) {
+      if (read.has(repo)) continue;
+      const shows = watched.has(repo) && !this.#off(repo) &&
+        !this.#row(repo)?.off;
+      if (!shows && !waited.has(repo)) continue;
+      read.add(repo);
       const verdict = await this.#look(repo, root);
       if (verdict === "gh-unusable") break;
-      if (verdict) await this.#apply(repo, root, verdict);
+      if (!verdict) continue;
+      if (shows) await this.#apply(repo, root, verdict);
+      if (verdict.state === "green") this.#fireWaits(repo);
     }
     this.#active = active;
     this.#settleFixers();
@@ -514,6 +548,104 @@ export class RedCiWatch {
     if (!row) throw new RedCiError("red-ci-unknown", `${repo} is not watched.`);
     this.#write({ ...row, off });
     this.#options.changed(this.status());
+  }
+
+  /**
+   * A session asks to be woken when `repo`'s main goes green; left out, the
+   * repository it works in. Says at once if it is green already. The wait
+   * outlives a restart, fires once, and lapses after a day.
+   */
+  async waitForGreen(sessionId: string, repo?: string): Promise<string> {
+    if (!this.#options.config.enabled) {
+      throw new RedCiError(
+        "red-ci-off",
+        "The red CI watch is off in this helm, so nothing would wake you.",
+      );
+    }
+    const session = this.#options.sessions().find((s) => s.id === sessionId);
+    if (!session) throw new RedCiError("no-session", "No such session.");
+    const own = await this.#name(session.repoRoot);
+    const named = repo?.trim() || own;
+    if (!named || !/^[\w.-]+\/[\w.-]+$/.test(named)) {
+      throw new RedCiError(
+        "red-ci-repo",
+        repo?.trim()
+          ? `"${repo}" is not a GitHub owner/name.`
+          : "This session's repository has no GitHub origin; name one as " +
+            "owner/name.",
+      );
+    }
+    // gh -R names the repository; any directory of the session's will do.
+    const root = named === own ? session.repoRoot : session.cwd;
+    const verdict = await this.#look(named, root);
+    if (verdict === "gh-unusable") {
+      throw new RedCiError(
+        "red-ci-gh",
+        `helm cannot read CI: ${this.#problem ?? "gh failed"}.`,
+      );
+    }
+    if (verdict?.state === "green") {
+      return `main of ${named} is green now: go ahead and land.`;
+    }
+    this.#options.db.prepare(
+      `INSERT INTO red_ci_waits (session_id, repo, root, at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (session_id, repo) DO UPDATE SET at = excluded.at,
+         root = excluded.root`,
+    ).run(sessionId, named, root, this.#now());
+    this.#options.sessionChanged?.(sessionId);
+    const now = verdict
+      ? verdict.state === "red"
+        ? `It is red now (${verdict.workflows.map((w) => w.name).join(", ")}).`
+        : "A run on it is going now."
+      : "helm could not read its runs just now, and will keep trying.";
+    const minutes = this.#options.config.pollMinutes;
+    return `${now} helm will wake you with a message when main of ${named} ` +
+      `goes green; it looks every ${minutes} minute${
+        minutes === 1 ? "" : "s"
+      }, and the wait lapses after 24 hours. End your turn now; do not poll.`;
+  }
+
+  /** The repository a session waits on to go green, if any. */
+  waitingFor(sessionId: string): string | null {
+    const row = this.#options.db.prepare(
+      "SELECT repo FROM red_ci_waits WHERE session_id = ? ORDER BY at LIMIT 1",
+    ).get(sessionId);
+    return row ? String(row.repo) : null;
+  }
+
+  #waits(): Wait[] {
+    return this.#options.db.prepare("SELECT * FROM red_ci_waits").all()
+      .map((row) => ({
+        sessionId: String(row.session_id),
+        repo: String(row.repo),
+        root: String(row.root),
+        at: Number(row.at),
+      }));
+  }
+
+  #dropWait(wait: Wait): void {
+    this.#options.db.prepare(
+      "DELETE FROM red_ci_waits WHERE session_id = ? AND repo = ?",
+    ).run(wait.sessionId, wait.repo);
+    this.#options.sessionChanged?.(wait.sessionId);
+  }
+
+  /** Waits a day old, or of a session archived or gone, are dropped. */
+  #lapseWaits(sessions: StoredSession[]): void {
+    const live = new Set(sessions.filter((s) => !s.archived).map((s) => s.id));
+    for (const wait of this.#waits()) {
+      if (!live.has(wait.sessionId) || this.#now() - wait.at > WAIT_MS) {
+        this.#dropWait(wait);
+      }
+    }
+  }
+
+  #fireWaits(repo: string): void {
+    for (const wait of this.#waits()) {
+      if (wait.repo !== repo) continue;
+      this.#dropWait(wait);
+      this.#options.wake?.(wait.sessionId, repo);
+    }
   }
 
   /** The cards, and the repositories turned off, for the page. */

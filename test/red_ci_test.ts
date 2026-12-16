@@ -152,7 +152,7 @@ function watcher(extra: Partial<RedCiOptions> = {}) {
     });
   };
   const watch = new RedCiWatch({
-    db: new DatabaseSync(":memory:"),
+    db: extra.db ?? new DatabaseSync(":memory:"),
     run: fake,
     config: { enabled: true, pollMinutes: 5, off: [] },
     now: () => clock,
@@ -440,4 +440,111 @@ Deno.test("through the host: Fix it starts a root fixer in a red-ci worktree, on
     store.close();
     app.remove();
   }
+});
+
+Deno.test("wait_for_green: green now answers at once; red registers, and green wakes it once", async () => {
+  const woken: string[] = [];
+  const { state, watch } = watcher({
+    wake: (id, repo) => woken.push(`${id}:${repo}`),
+  });
+  // A session in the primary checkout alone: nothing else makes it watched.
+  state.sessions = [session("waiter", { cwd: "/r/app" })];
+  const now = await watch.waitForGreen("waiter");
+  assertStringIncludes(now, "green now");
+  assertEquals(watch.waitingFor("waiter"), null);
+
+  state.runs = red();
+  const told = await watch.waitForGreen("waiter");
+  assertStringIncludes(told, "It is red now (lint)");
+  assertStringIncludes(told, "End your turn now");
+  assertEquals(watch.waitingFor("waiter"), "acme/app");
+  await watch.tick();
+  assertEquals(woken, []);
+  // No card for a repository no session lands into.
+  assertEquals(state.status.cards, []);
+
+  state.runs = [
+    run("lint", "fixed", "2026-12-16T14:50:00Z", "success"),
+    ...red(),
+  ];
+  await watch.tick();
+  assertEquals(woken, ["waiter:acme/app"]);
+  assertEquals(watch.waitingFor("waiter"), null);
+  await watch.tick();
+  assertEquals(woken.length, 1);
+});
+
+Deno.test("a wait survives a restart, is read when the repo is off, and lapses after a day", async () => {
+  const db = new DatabaseSync(":memory:");
+  const woken: string[] = [];
+  const first = watcher({ db });
+  first.state.runs = red();
+  await first.watch.waitForGreen("worker", "acme/app");
+  await first.watch.tick();
+  first.watch.setOff("acme/app", true);
+  // helm restarts: a new watch over the same file.
+  const second = watcher({ db, wake: (id) => woken.push(id) });
+  assertEquals(second.watch.waitingFor("worker"), "acme/app");
+  second.state.runs = [
+    run("lint", "fixed", "2026-12-16T14:50:00Z", "success"),
+  ];
+  await second.watch.tick();
+  assertEquals(woken, ["worker"]);
+
+  const third = watcher({ db, wake: (id) => woken.push(id) });
+  third.state.runs = red();
+  await third.watch.waitForGreen("worker", "other/repo");
+  third.advance(25 * 60 * 60 * 1000);
+  await third.watch.tick();
+  assertEquals(third.watch.waitingFor("worker"), null);
+  assertEquals(woken, ["worker"]);
+});
+
+Deno.test("wait_for_green through the bus: the row says so, not Needs you, and green wakes the agent", async () => {
+  const { rig, settle } = await import("./bus-rig.ts");
+  const { waitsOnYou } = await import("../src/client/attention.ts");
+  const { greenWaitLabel } = await import("../src/client/red-ci.ts");
+  let runs: RunRow[] = red();
+  const fake: Runner = (program, args) =>
+    Promise.resolve(
+      program === "git"
+        ? { ok: true, stdout: "https://github.com/acme/app.git\n", stderr: "" }
+        : args[0] === "repo"
+        ? { ok: true, stdout: "main\n", stderr: "" }
+        : args[0] === "run"
+        ? { ok: true, stdout: JSON.stringify(runs), stderr: "" }
+        : { ok: false, stdout: "", stderr: "no" },
+    );
+  const r = await rig({
+    run: fake,
+    redCi: { enabled: true, pollMinutes: 60, off: [] },
+  });
+  const id = await r.start();
+  r.finish(id, "Can't land: main is red.");
+  await settle();
+  const called = await r.driver.tool(id, "wait_for_green", {});
+  assertEquals(called.isError, false, called.text);
+  assertStringIncludes(called.text, "helm will wake you");
+  const row = () => r.host.listSessions().find((s) => s.id === id)!;
+  await settle();
+  assertEquals(row().waitsForGreen, "acme/app");
+  assertEquals(greenWaitLabel(row()), "Waiting for main to go green");
+  assertEquals(waitsOnYou(row(), 0), false);
+
+  runs = [run("lint", "fixed", "2026-12-16T14:50:00Z", "success"), ...runs];
+  const prompts = () =>
+    r.driver.calls.filter((c) => c.method === "prompt").length;
+  const before = prompts();
+  await r.host.redCiWatch.tick();
+  await settle();
+  assertEquals(prompts(), before + 1);
+  const said = r.host.eventsAfter(id, 0).filter((e) => e.kind === "helm.prompt")
+    .map((e) => e.text ?? "");
+  assertStringIncludes(said.at(-1)!, "main is green again in acme/app");
+  assertEquals(row().waitsForGreen, undefined);
+
+  // A bad name is refused, not registered.
+  const bad = await r.driver.tool(id, "wait_for_green", { repo: "not a repo" });
+  assertEquals(bad.isError, true);
+  await r.host.stop();
 });

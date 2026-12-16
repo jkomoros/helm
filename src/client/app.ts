@@ -72,7 +72,13 @@ import { formTemplate, templateDrafts } from "./templates.ts";
 import { matchTemplates } from "./template-match.ts";
 import { Tab } from "./tab.ts";
 import { type BannerText, checkoutText, updateText } from "./banner-text.ts";
-import { newlyRed, offFor, redCardText, redWaiting } from "./red-ci.ts";
+import {
+  greenWaitLabel,
+  newlyRed,
+  offFor,
+  redCardText,
+  redWaiting,
+} from "./red-ci.ts";
 import "./info-bubble.ts";
 import {
   headerMenu,
@@ -2893,8 +2899,10 @@ export class HelmApp extends LitElement {
       const toneLabel = tone === "asks"
         ? asksLabel(session) ?? TONE_LABEL[tone]
         : TONE_LABEL[tone];
+      const statusLabel = greenWaitLabel(session) ??
+        STATUS_LABEL[session.status];
       const meta = [
-        needs ? needsText(needs) : toneLabel ?? STATUS_LABEL[session.status],
+        needs ? needsText(needs) : toneLabel ?? statusLabel,
         ...details,
       ].join(" · ");
       const detailsView = [this.#modelName(session), ...(where ? [where] : [])]
@@ -3074,7 +3082,7 @@ export class HelmApp extends LitElement {
                       ? html`<span class="needs">${needsView(needs)}</span>`
                       : tone === "asks"
                       ? html`<span class="needs">${toneLabel}</span>`
-                      : STATUS_LABEL[session.status]}${detailsView}</span>
+                      : statusLabel}${detailsView}</span>
                   </span>
                   ${gauge && gauge.level !== "ok"
                     ? html`<span class="context-hot ${gauge.level}" title="${gauge.title}">${gauge.percent}%</span>`

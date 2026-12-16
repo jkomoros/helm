@@ -606,6 +606,11 @@ export interface SessionRecord extends StoredSession {
    */
   busVets?: number;
   /**
+   * The `owner/name` whose main it waits on to go green (`wait_for_green`).
+   * Not Needs you: helm wakes it. Left out when none.
+   */
+  waitsForGreen?: string;
+  /**
    * On a family's root: helm's burn watch flagged it, or throttled it for
    * burning fast, and the user has not answered. Left out otherwise.
    */

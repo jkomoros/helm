@@ -301,6 +301,22 @@ and the one line sent to a running fixer when another workflow goes red. A key
 is the oldest red SHA among the 30 newest runs; a red streak longer than that
 keeps the key it had.
 
+## Waiting for green (`wait_for_green`)
+
+An agent that cannot land because main is red calls the bus tool
+`wait_for_green` (with `repo` as `owner/name`, or left out for its own) and ends
+its turn, rather than polling. The bus instructions tell it to.
+
+- If main is green already, the tool says so at once.
+- Otherwise the wait is a row in `red_ci_waits`, so it survives a restart. Its
+  repository is read on every tick of the watch, even when no session lands
+  there and even when the card is turned off for it.
+- On the first green read, helm sends the session one message, "main is green
+  again in owner/name", which starts a turn. The wait is then dropped. It also
+  lapses after 24 hours, or when the session is archived.
+- While it waits, the session's row reads "Waiting for main to go green". That
+  is not Needs you: helm wakes it.
+
 ## Not done
 
 - Telling the other sessions working in a repo that main is red and being fixed,

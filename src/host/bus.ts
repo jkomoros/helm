@@ -276,6 +276,11 @@ export interface BusPort {
    * typing to its root, or a detach. Left out, nothing more happens.
    */
   released?(rootId: string, how: string): void;
+  /**
+   * Registers a session to be woken when a repository's main goes green
+   * (the red CI watch); what to tell its agent. Throws `BusError`.
+   */
+  waitForGreen(sessionId: string, repo?: string): Promise<string>;
 }
 
 /**
@@ -482,6 +487,8 @@ sessions at once. ${choice}
   (sign in, run a command on their machine, change a setting), call
   waiting_on_user with that one action first, not only say so in prose:
   helm then lists you under Needs you until they reply or press Done.
+- When you cannot land because main is red on CI, call wait_for_green and
+  end your turn, rather than polling: helm wakes you when it is green.
 - archive_child archives a child of yours whose work is over: one that
   asked, or one that cannot ask (another provider's). helm archives it only
   if it is not working, waiting or running anything, and nothing is left
@@ -1306,6 +1313,27 @@ export class Bus {
           },
         },
         (args) => this.#waitingOnUser(sessionId, args),
+      ),
+      tool(
+        "wait_for_green",
+        "Asks helm to wake this session with a message when a " +
+          "repository's main goes green again on CI. Use it when you " +
+          "cannot land because main is red, then end your turn: do not " +
+          "poll. Returns at once if main is green already. The wait fires " +
+          "once, survives a restart of helm, and lapses after 24 hours.",
+        {
+          repo: {
+            type: "string",
+            description: "The GitHub owner/name. Left out, the repository " +
+              "this session works in.",
+            optional: true,
+          },
+        },
+        (args) =>
+          this.#port.waitForGreen(
+            sessionId,
+            typeof args.repo === "string" ? args.repo : undefined,
+          ),
       ),
       tool(
         "mark_message",

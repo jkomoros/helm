@@ -989,6 +989,16 @@ export class AgentHost implements HostApi {
           worktreeChanges: options.worktreeChanges ?? worktreeChanges,
           assumptions: (sessionId) => this.#overviewOf(sessionId).assumptions,
           overview: (sessionId) => this.#overviewOf(sessionId),
+          waitForGreen: async (sessionId, repo) => {
+            try {
+              return await this.#redCi.waitForGreen(sessionId, repo);
+            } catch (error) {
+              if (error instanceof RedCiError) {
+                throw new BusError(error.message);
+              }
+              throw error;
+            }
+          },
           retitle: (sessionId, title) =>
             this.#updateSession(sessionId, { title }, false),
           released: (rootId, how) => this.#coordinator?.released(rootId, how),
@@ -1090,6 +1100,26 @@ export class AgentHost implements HostApi {
         return sessionPullLinks(events, calls).length > 0;
       },
       changed: (redCi) => this.#notify({ type: "red-ci", redCi }),
+      sessionChanged: (sessionId) => {
+        const session = this.#store.session(sessionId);
+        if (session) {
+          this.#notify({ type: "session", session: this.#report(session) });
+        }
+      },
+      wake: (sessionId, repo) => {
+        this.#enqueue(sessionId, async () => {
+          const session = this.#store.session(sessionId);
+          if (!session || session.archived || this.#stopped) return;
+          const origin: InputOrigin = { kind: "system", reason: "green" };
+          const note = `main is green again in ${repo}. You asked to be ` +
+            "woken for this (wait_for_green): rebase onto it and land.";
+          this.#recordPrompt(session, note, HELM_ISSUER, origin);
+          this.#setStatus(sessionId, "working");
+          await this.#give(this.#store.session(sessionId)!, note, origin);
+        }).catch((error) =>
+          console.error("helm: waking a session for green failed", error)
+        );
+      },
     });
   }
 
@@ -1643,6 +1673,7 @@ export class AgentHost implements HostApi {
       ...this.#busVets(session),
       ...this.#burnOf(session),
       ...this.#phaseOf(session),
+      ...this.#greenWait(session),
     };
   }
 
@@ -1689,6 +1720,13 @@ export class AgentHost implements HostApi {
       // Run after the change, the store may have closed since: the chip
       // waits for the next push.
     }
+  }
+
+  /** The repository whose main a session waits on to go green. */
+  #greenWait(session: StoredSession): { waitsForGreen?: string } {
+    // Made after the bus, which reports sessions while it starts.
+    const repo = this.#redCi?.waitingFor(session.id);
+    return repo && !session.archived ? { waitsForGreen: repo } : {};
   }
 
   /** A family's burn flag, for the overview of any session in it. */

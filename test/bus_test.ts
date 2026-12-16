@@ -659,6 +659,7 @@ Deno.test("no bus tool answers a held act, and a child's goes to the human", asy
       "wait_for_session",
       "request_archive",
       "waiting_on_user",
+      "wait_for_green",
       "mark_message",
       "mark_progress",
       "note_assumption",

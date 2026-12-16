@@ -81,15 +81,26 @@ export interface DeployerOptions {
   head: () => string | null;
   /** Subjects of the commits from `from` to `to`, newest first. */
   changes?: (from: string, to: string) => string[];
-  /** Tries the checkout's code. Resolves with what went wrong, or null. */
-  preflight: () => Promise<string | null>;
+  /**
+   * Tries a commit's code. Resolves with what went wrong, or null. Stopping
+   * the deployer aborts `signal`.
+   */
+  preflight: (commit: string, signal: AbortSignal) => Promise<string | null>;
+  /**
+   * A restart starts the commit handed to `restart`, from the deploy
+   * directory, rather than whatever the checkout has then. A commit that
+   * passed stays on offer while newer ones are checked, and a checkout with
+   * changes does not matter. Without it, what is offered is always the
+   * checkout's own commit.
+   */
+  deploys?: boolean;
   /**
    * What is out of place in the checkout (changes outside a worktree, or
    * another branch), said plainly, or null. A checkout that has any is not
-   * tried: what would start is not what was landed.
+   * tried: what would start is not what was landed. Not asked with `deploys`.
    */
   dirty?: () => string | null;
-  restart: () => void;
+  restart: (commit: string) => void;
   /** The lane that reloads the page alone. Without it, every update restarts. */
   page?: PageLane;
 }
@@ -99,15 +110,15 @@ export interface PageLane {
   /** Whether everything from `from` to `to` can go live without a restart. */
   only(from: string, to: string): Promise<boolean>;
   /**
-   * Checks the checkout's code, short of a trial start. Resolves with what
-   * went wrong, or null.
+   * Checks a commit's code, short of a trial start. Resolves with what went
+   * wrong, or null.
    */
-  preflight(): Promise<string | null>;
+  preflight(commit: string, signal: AbortSignal): Promise<string | null>;
   /**
-   * Builds the checkout's page. Resolves with what puts it in front of the
+   * Builds a commit's page. Resolves with what puts it in front of the
    * pages, which says whether it differs from the page served.
    */
-  build(): Promise<() => boolean>;
+  build(commit: string): Promise<() => boolean>;
 }
 
 export class Deployer {
@@ -140,6 +151,10 @@ export class Deployer {
   #restarting = false;
   #published = "null";
   #stopped = false;
+  /** Aborts a check under way when the deployer stops. */
+  #abort = new AbortController();
+  /** The look under way, if any. */
+  #looking: Promise<void> = Promise.resolve();
 
   constructor(options: DeployerOptions) {
     this.#options = options;
@@ -165,10 +180,13 @@ export class Deployer {
     });
   }
 
-  stop(): void {
+  /** Stops, cutting short a check under way. Resolves once it has ended. */
+  stop(): Promise<void> {
     this.#stopped = true;
+    this.#abort.abort();
     this.#unsubscribe();
     this.#listeners.clear();
+    return this.#looking;
   }
 
   /** The commit whose code is live now: started from, or page-updated to. */
@@ -246,6 +264,8 @@ export class Deployer {
   }
 
   #publish(): void {
+    // Nobody is listening.
+    if (this.#stopped) return;
     const status = JSON.stringify(this.status());
     if (status === this.#published) return;
     this.#published = status;
@@ -305,13 +325,17 @@ export class Deployer {
   /** Looks at whether the checkout has moved, and does what follows. */
   consider(): void {
     if (this.#stopped) return;
+    // With a deploy directory, what passed can start while newer code is
+    // still being checked.
+    this.#restartIfReady();
+    if (this.#stopped) return;
     if (this.#busy) {
       this.#again = true;
       return;
     }
     this.#busy = true;
     this.#again = false;
-    this.#run().catch((error) =>
+    this.#looking = this.#run().catch((error) =>
       console.error("helm: considering a deploy failed", error)
     ).finally(() => {
       this.#busy = false;
@@ -321,7 +345,12 @@ export class Deployer {
   }
 
   async #run(): Promise<void> {
-    const { supervised, head, restart } = this.#options;
+    await this.#look();
+    this.#restartIfReady();
+  }
+
+  async #look(): Promise<void> {
+    const { head } = this.#options;
     while (!this.#stopped) {
       const running = this.#running;
       const commit = head();
@@ -335,41 +364,53 @@ export class Deployer {
         this.#checking = null;
         return;
       }
-      if (commit !== this.#ready?.commit) {
-        // Checked whether or not the orchestrator is mid-turn: it can stay
-        // mid-turn for as long as its sub-agents are landing, and a check
-        // changes nothing. Commits landed in a burst are settled by
-        // `watchHead`, and one landed during a check is checked after it.
-        if (!await this.#try(running, commit)) continue;
-        if (this.#refused) return;
-        // Live already, without a restart.
-        if (this.#running === commit) continue;
-      }
-      if (!supervised || !this.#approved) return;
-      // Nothing is awaited between this look and the restart.
-      if (!this.#now && this.#landing().length > 0) return;
-      this.#note(`Restarting onto ${commit.slice(0, 7)}`);
-      // The pages hear it before their sockets close, and say so until they
-      // reload onto the new code.
-      this.#restarting = true;
-      this.#publish();
-      this.stop();
-      restart();
+      if (commit === this.#ready?.commit) return;
+      // Checked whether or not the orchestrator is mid-turn: it can stay
+      // mid-turn for as long as its sub-agents are landing, and a check
+      // changes nothing. Commits landed in a burst are settled by
+      // `watchHead`, and one landed during a check is checked after it.
+      if (!await this.#try(running, commit)) continue;
+      // Live already, without a restart.
+      if (this.#running === commit) continue;
+      return;
     }
   }
 
-  /** False when the checkout moved meanwhile, so that nothing was settled. */
+  /** Restarts onto what passed, if it is agreed to and nothing holds it. */
+  #restartIfReady(): void {
+    const { supervised, head, deploys, restart } = this.#options;
+    const ready = this.#ready;
+    if (this.#stopped || !ready || !supervised || !this.#approved) return;
+    // From the checkout, what would start is whatever it has now.
+    if (!deploys && head() !== ready.commit) return;
+    if (!this.#now && this.#landing().length > 0) return;
+    this.#note(`Restarting onto ${ready.commit.slice(0, 7)}`);
+    // The pages hear it before their sockets close, and say so until they
+    // reload onto the new code.
+    this.#restarting = true;
+    this.#publish();
+    void this.stop();
+    restart(ready.commit);
+  }
+
+  /**
+   * False when the checkout moved meanwhile, so that nothing was settled.
+   * Only from the checkout: a deploy directory checks a commit, not the
+   * checkout.
+   */
   async #try(running: string, commit: string): Promise<boolean> {
-    const { supervised, head, changes, automatic, preflight, page } =
+    const { supervised, changes, automatic, preflight, page, deploys } =
       this.#options;
     const name = commit.slice(0, 7);
     // Something was offered: the pages say newer code is being checked
-    // rather than drop the banner or offer what would no longer start.
-    const shown = this.#ready !== null || this.#checking !== null;
-    this.#ready = null;
+    // rather than drop the banner or offer what would no longer start. With
+    // a deploy directory, what was offered still starts, and stays on offer.
+    const shown = !deploys &&
+      (this.#ready !== null || this.#checking !== null);
+    if (!deploys) this.#ready = null;
     this.#checking = null;
     this.#refused = null;
-    const dirt = this.#options.dirty?.() ?? null;
+    const dirt = deploys ? null : this.#options.dirty?.() ?? null;
     if (dirt !== null) {
       this.#refused = { commit, problem: dirt, dirty: true };
       this.#approved = automatic ?? false;
@@ -389,9 +430,9 @@ export class Deployer {
       this.#checking = { commit, changes: listed };
       this.#publish();
     }
-    const problem = await preflight();
+    const problem = await preflight(commit, this.#abort.signal);
     // What was tried is not what would start.
-    if (this.#stopped || head() !== commit) return false;
+    if (this.#moved(commit)) return false;
     this.#checking = null;
     if (problem !== null) {
       this.#refused = { commit, problem };
@@ -422,21 +463,27 @@ export class Deployer {
     return true;
   }
 
+  /** Whether a check of `commit` no longer settles anything. */
+  #moved(commit: string): boolean {
+    if (this.#stopped) return true;
+    return !this.#options.deploys && this.#options.head() !== commit;
+  }
+
   /** The page lane: check, rebuild the page, and serve it. */
   async #tryPage(page: PageLane, commit: string): Promise<boolean> {
-    const { head, automatic } = this.#options;
+    const { automatic } = this.#options;
     const name = commit.slice(0, 7);
     this.#note(`Checking ${name}, which changes only the page`);
-    let problem = await page.preflight();
-    if (this.#stopped || head() !== commit) return false;
+    let problem = await page.preflight(commit, this.#abort.signal);
+    if (this.#moved(commit)) return false;
     let swap = () => false;
     if (problem === null) {
       try {
-        swap = await page.build();
+        swap = await page.build(commit);
       } catch (error) {
         problem = error instanceof Error ? error.message : String(error);
       }
-      if (this.#stopped || head() !== commit) return false;
+      if (this.#moved(commit)) return false;
     }
     if (problem !== null) {
       this.#refused = { commit, problem };
@@ -583,6 +630,7 @@ const CHECK_ENV = { XPC_SERVICE_NAME: "0", NO_COLOR: "1" };
  */
 export async function checkCheckout(
   projectDir: string,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   const decoder = new TextDecoder();
   for (const task of ["check", "test"]) {
@@ -594,8 +642,10 @@ export async function checkCheckout(
         env: CHECK_ENV,
         stdout: "piped",
         stderr: "piped",
+        signal,
       },
     ).output();
+    if (signal?.aborted) return "The check was stopped.";
     if (!success) {
       return tail(
         `deno task ${task} failed\n${decoder.decode(stdout)}\n${
@@ -611,14 +661,17 @@ export async function checkCheckout(
  * Tries the code in `projectDir` as it stands: its own check and tests, then a
  * real start on a spare port against a copy of the live database, so that a
  * change which cannot start, or cannot open the existing data, is found while
- * the old code is still up to say so.
+ * the old code is still up to say so. The config is the one `checkout` uses,
+ * which is `projectDir` unless that is a copy in the deploy directory.
  */
 export async function preflightCheckout(options: {
   projectDir: string;
+  checkout?: string;
   copyDatabase: (path: string) => Promise<void>;
+  signal?: AbortSignal;
 }): Promise<string | null> {
-  const { projectDir, copyDatabase } = options;
-  const checked = await checkCheckout(projectDir);
+  const { projectDir, copyDatabase, signal } = options;
+  const checked = await checkCheckout(projectDir, signal);
   if (checked !== null) return checked;
 
   // Readable by this user only, and outside the data directory, where a
@@ -628,7 +681,9 @@ export async function preflightCheckout(options: {
     await copyDatabase(join(scratch, "helm.db"));
     let raw: Record<string, unknown> = {};
     try {
-      raw = JSON.parse(await Deno.readTextFile(configPath(projectDir)));
+      raw = JSON.parse(
+        await Deno.readTextFile(configPath(options.checkout ?? projectDir)),
+      );
     } catch (error) {
       if (!(error instanceof Deno.errors.NotFound)) throw error;
     }
@@ -640,7 +695,11 @@ export async function preflightCheckout(options: {
       config,
       JSON.stringify({ ...raw, port: 0, dataDir: scratch }),
     );
-    return await tryStart(projectDir, { ...CHECK_ENV, HELM_CONFIG: config });
+    return await tryStart(
+      projectDir,
+      { ...CHECK_ENV, HELM_CONFIG: config },
+      signal,
+    );
   } catch (error) {
     return `The trial start could not be set up: ${error}`;
   } finally {
@@ -653,6 +712,7 @@ export async function preflightCheckout(options: {
 async function tryStart(
   projectDir: string,
   env: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<string | null> {
   // The same command launchd runs.
   const child = new Deno.Command(Deno.execPath(), {
@@ -679,6 +739,7 @@ async function tryStart(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<null>((resolve) => {
     timer = setTimeout(() => resolve(null), BOOT_TIMEOUT_MS);
+    signal?.addEventListener("abort", () => resolve(null));
   });
   let exited = false;
   const status = child.status.then(() => {
@@ -687,6 +748,7 @@ async function tryStart(
   });
   try {
     const port = await Promise.race([listening, status, timeout]);
+    if (signal?.aborted) return "The check was stopped.";
     if (port === null) {
       return tail(
         `The new code ${

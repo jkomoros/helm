@@ -104,7 +104,11 @@ In any of these the sidebar's ⋯ menu has **Copy link**, and **Open in browser*
 ### Keep it running
 
 `scripts/launchd.sh install` installs a launchd agent that starts helm at login
-and restarts it if it exits; `scripts/launchd.sh uninstall` removes it.
+and restarts it if it exits; `scripts/launchd.sh uninstall` removes it. It
+starts the last commit that passed helm's checks, from the checkout's deploy
+directory, or the checkout itself until there is one
+([docs/deploy-dir.md](docs/deploy-dir.md)). An agent installed before that
+starts the checkout: install it again to move it.
 
 ### Other Macs
 
@@ -488,9 +492,12 @@ the ACE wants engine, and what is not built.
 
 helm watches the commit of the checkout it serves (`src/deploy.ts`). When that
 moves, whoever moved it, and has stayed put for a few seconds, helm looks at
-which files changed since the code that is live, and takes one of two lanes. It
-does not wait for the orchestrator's turn to end: the orchestrator stays
-mid-turn for as long as its sub-agents are landing, and a check changes nothing.
+which files changed since the code that is live, and takes one of two lanes.
+Either way it checks a copy of that commit in the deploy directory
+(`.deploy/<commit>`, [docs/deploy-dir.md](docs/deploy-dir.md)), not the
+checkout, and what passes is what runs. It does not wait for the orchestrator's
+turn to end: the orchestrator stays mid-turn for as long as its sub-agents are
+landing, and a check changes nothing.
 
 **The page alone.** When every changed file is the page's (under `src/client/`,
 or its icons) or not run by helm at all (`test/`, `scripts/`, `docs/`, `*.md`),
@@ -517,11 +524,16 @@ either kind.
    waits only while the orchestrator has a sub-agent running: those are landing
    code, and each landing brings another update anyway. While it waits, the page
    names them and offers **Now**, which does not wait, and **Not yet**. launchd
-   starts helm again on the new code. When more lands while an update is
-   offered, the page says the newer code is being checked, and an answer already
-   given stands for it once it passes (a failed check clears it). An answer from
-   a page showing an update that is no longer offered is refused, and the page
-   says why.
+   starts helm again on the new code: the deploy directory's `current`, which
+   helm points at what passed just before it exits. When more lands while an
+   update is offered, the update offered stays on offer while the newer code is
+   checked, and **Update** restarts onto it at once; once the newer code passes
+   it is offered instead, and an answer already given stands for it (a failed
+   check clears it). An answer from a page showing an update that is no longer
+   offered is refused, and the page says why. With a launchd agent installed
+   before the deploy directory, launchd starts the checkout itself, so only its
+   own commit can be offered: the page says newer code is being checked and
+   waits for it, and a commit that lands during a check throws that check away.
 
 `updateAutomatically` in the config takes away the question, not the checks or
 the wait for the orchestrator's sub-agents. Without the launchd agent nothing
@@ -543,21 +555,23 @@ in a row with no word from the agent, helm leaves the session for a human. A
 start on port 0 is a trial and resumes nothing: never start a second helm on a
 copy of the live database with any other port.
 
-**A checkout with changes is not deployed.** Before it tries a new commit, helm
-looks at its checkout, and every 15 seconds besides. Changes to tracked files,
+**A checkout with changes is noticed.** helm looks at its checkout before it
+tries a new commit, and every 15 seconds besides. Changes to tracked files,
 untracked files that are not ignored, or a branch other than `main` mean
-something worked there rather than in a worktree, and what would start is not
-what was landed. Every page then shows "helm's checkout has changes outside a
-worktree", with the files and the sessions whose logs name them in a call that
-writes (a file edit, or a command; best-effort), and the update is held, saying
-so in plain words rather than with the checks' output. **Move to a worktree**
-(`rescue-checkout`) moves each session's files into a new worktree on a branch
-`helm-wip-<its title>`, and those of nobody's into one more: tracked changes by
-`git stash`, staged and unstaged as they were, untracked files by moving them,
-never over another file. Each worktree starts from the commit the checkout had.
-The checkout goes back to `main`; a branch it was on that has commits of its own
-is left as it is. Each session involved gets a line in its log saying where its
-files went, and the held update is tried at once. Nothing is discarded.
+something worked there rather than in a worktree. Every page then shows "helm's
+checkout has changes outside a worktree", with the files and the sessions whose
+logs name them in a call that writes (a file edit, or a command; best-effort).
+Updates go on: they run copies of commits, which the changes are not in. Only
+while launchd still starts the checkout itself is the update held, since what
+would start is not what was landed, saying so in plain words rather than with
+the checks' output. **Move to a worktree** (`rescue-checkout`) moves each
+session's files into a new worktree on a branch `helm-wip-<its title>`, and
+those of nobody's into one more: tracked changes by `git stash`, staged and
+unstaged as they were, untracked files by moving them, never over another file.
+Each worktree starts from the commit the checkout had. The checkout goes back to
+`main`; a branch it was on that has commits of its own is left as it is. Each
+session involved gets a line in its log saying where its files went, and the
+held update is tried at once. Nothing is discarded.
 
 **Pages carry on.** Every field names itself with `data-draft`, and each
 keystroke is stored in the tab as it is typed (`src/client/drafts.ts`); a new
@@ -799,10 +813,10 @@ What v0 enforces in its own code, and what it leaves to the provider.
 
 ### helm's own checkout
 
-The checkout helm runs from is what launchd starts after a crash, and what an
-update is tried from; work left in it half-done blocks every update and could
-start. Two sessions once worked there, one on a branch of its own, because
-nothing but instructions said not to. Now:
+The checkout helm serves is where landed code arrives, and holds the deploy
+directory helm runs from and launchd starts after a crash; work left in it
+half-done gets in the way of both. Two sessions once worked there, one on a
+branch of its own, because nothing but instructions said not to. Now:
 
 - **Enforced:** no session starts in it, moves into it, or is made of a
   sub-agent there, except the orchestrator, which stays there. The host refuses,
@@ -846,9 +860,9 @@ nothing but instructions said not to. Now:
 - **Noticed:** if the checkout has changes anyway, every page says so and offers
   to move them (see [Updating](#updating)).
 
-The real fix is for helm to run from a directory only helm updates, apart from
-the checkout agents land in; that means reinstalling the launchd agent, and is
-not done.
+helm runs from a directory only it writes, `.deploy` inside the checkout
+([docs/deploy-dir.md](docs/deploy-dir.md)), so work left in the checkout no
+longer starts after a crash. The rules above still hold for all of it.
 
 ### Landing on GitHub
 

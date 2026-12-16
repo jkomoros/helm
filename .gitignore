@@ -1,6 +1,8 @@
 # Local state: the SQLite event log and the machine's own configuration.
 /data/
 /helm.config.json
+# Copies of commits helm checks and runs (docs/deploy-dir.md).
+/.deploy/
 node_modules/
 .DS_Store
 *.log

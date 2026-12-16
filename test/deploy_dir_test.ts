@@ -1,0 +1,75 @@
+import { assert, assertEquals } from "@std/assert";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import {
+  checkoutOf,
+  currentDeploy,
+  deployedCommit,
+  deployPath,
+  exportCommit,
+  prune,
+  setCurrent,
+} from "../src/deploy-dir.ts";
+import { git, tempRepo } from "./git-repo.ts";
+
+Deno.test("a commit is copied whole, apart from the checkout, and knows where it came from", async () => {
+  const repo = tempRepo("helm");
+  try {
+    const first = git(repo.dir, "rev-parse", "HEAD");
+    // The checkout moves on, and has changes of its own: the copy is the commit.
+    Deno.writeTextFileSync(`${repo.dir}/src/app.ts`, "export const x = 2;\n");
+    git(repo.dir, "commit", "--quiet", "-am", "second");
+    Deno.writeTextFileSync(`${repo.dir}/src/app.ts`, "half done\n");
+    const path = await exportCommit(repo.dir, first);
+    assertEquals(path, deployPath(repo.dir, first));
+    assertEquals(
+      Deno.readTextFileSync(join(path, "src/app.ts")),
+      "export const x = 1;\n",
+    );
+    assertEquals(checkoutOf(path), repo.dir);
+    assertEquals(deployedCommit(path), first);
+    assertEquals(checkoutOf(repo.dir), repo.dir);
+    assertEquals(deployedCommit(repo.dir), null);
+    // Made once.
+    assertEquals(await exportCommit(repo.dir, first), path);
+    // Through `current`, as launchd starts it.
+    assertEquals(currentDeploy(repo.dir), null);
+    setCurrent(repo.dir, first);
+    assertEquals(currentDeploy(repo.dir), first);
+    const current = join(repo.dir, ".deploy/current");
+    assertEquals(checkoutOf(current), repo.dir);
+    assertEquals(deployedCommit(current), first);
+  } finally {
+    repo.remove();
+  }
+});
+
+Deno.test("old copies are pruned, never the current one or one kept", async () => {
+  const repo = tempRepo("helm");
+  try {
+    const commits = [git(repo.dir, "rev-parse", "HEAD")];
+    for (let i = 2; i <= 7; i++) {
+      Deno.writeTextFileSync(
+        `${repo.dir}/src/app.ts`,
+        `export const x = ${i};\n`,
+      );
+      git(repo.dir, "commit", "--quiet", "-am", `commit ${i}`);
+      commits.push(git(repo.dir, "rev-parse", "HEAD"));
+    }
+    await exportCommit(repo.dir, commits[0]);
+    setCurrent(repo.dir, commits[0]);
+    await exportCommit(repo.dir, commits[1]);
+    for (const commit of commits.slice(2)) {
+      // Copies a second apart, oldest first.
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      await exportCommit(repo.dir, commit, { keep: [commits[1]] });
+    }
+    prune(repo.dir, [commits[1]]);
+    const left = commits.filter((c) => existsSync(deployPath(repo.dir, c)));
+    // The four newest, the current one and the one kept.
+    assertEquals(left, [commits[0], commits[1], ...commits.slice(3)]);
+    assert(!existsSync(deployPath(repo.dir, commits[2])));
+  } finally {
+    repo.remove();
+  }
+});

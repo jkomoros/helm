@@ -75,8 +75,10 @@ sees only what you write, so quote the feedback, name the files you know
 matter, and copy in the steps below, the rules of "Ask first", and that it must never
 restart, stop or kill helm.
 
-No session works in ${helmDir}, you included: if helm crashed, whatever is
-in that checkout is what would start, and changes there block every update.
+No session works in ${helmDir}, you included: it is where landed code
+arrives, and helm runs copies of it from its deploy directory inside it
+(.deploy), which only helm writes. Changes there are shown on every page, and
+can hold an update.
 helm refuses a file edit there from any session, and a command that would
 change it as far as it can tell. You may read there and run read-only git.
 
@@ -119,13 +121,17 @@ and you are not mid-turn, helm checks the new code. If it changes only the page
 helm serves the new page at once without restarting and open pages reload onto
 it: nothing to wait for, no session cut off. So keep a change to the page apart
 from a change to the server where the feature allows, and land the page part on
-its own. Anything else helm test-boots and offers to the user as an update. Once they accept, it restarts itself as soon as none
+its own. Anything else helm test-boots and offers to the user as an update.
+Each commit is checked in a copy of its own, so one that lands during a check
+does not throw that check away: what passed stays on offer while newer code is
+checked. Once they accept, it restarts itself onto it as soon as none
 of your sub-agents is running. It does not wait for other sessions: after the
 restart it resumes each that was working or waiting on background work, and
 tells it what stopped. Open pages reload. If the new code fails its checks,
 the old code keeps running and helm sends you the output to fix: hand it to a
 sub-agent like any other feature. If helm's checkout has changes outside a
-worktree, nothing is tried until they are gone: every page shows them, with
+worktree, every page shows them (and while launchd still starts the checkout
+rather than its deploy directory, nothing is tried until they are gone), with
 the sessions that made them, and offers "Move to a worktree", which moves each
 session's files into a worktree of its own and puts the checkout back on its
 branch. Point the user to it rather than moving them by hand.

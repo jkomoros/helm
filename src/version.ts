@@ -25,12 +25,14 @@ export function headCommit(projectDir: string): string | null {
 }
 
 /**
- * The checkout's commit plus the process start time. The start time is part
- * of it because `deno task dev` restarts onto uncommitted edits, which the
- * commit alone would not show.
+ * The commit plus the process start time. The start time is part of it
+ * because `deno task dev` restarts onto uncommitted edits, which the commit
+ * alone would not show.
  */
-export function resolveVersion(projectDir: string, startedAt = new Date()) {
+export function resolveVersion(
+  commit: string | null,
+  startedAt = new Date(),
+): string {
   const local = processStartVersion(startedAt);
-  const commit = headCommit(projectDir);
   return commit ? `${commit.slice(0, 7)}-${local}` : local;
 }

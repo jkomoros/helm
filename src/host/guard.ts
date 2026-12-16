@@ -1,6 +1,7 @@
 /**
  * Keeps agents' hands off helm's live checkout: the directory the running
- * helm was started from, and what launchd would start again if it exited.
+ * helm serves, and holds the deploy directory (`.deploy`) whose copies of
+ * commits helm runs and launchd starts again if it exits.
  * Work on helm goes through a linked worktree and lands through a pull
  * request, squash-merged on GitHub; the checkout then takes it with
  * `git pull --ff-only`. So main moves in one way only: from origin.

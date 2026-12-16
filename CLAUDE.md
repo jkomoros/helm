@@ -27,10 +27,11 @@ debt section.
 ## Working here
 
 - No session works in helm's live checkout (the directory the running helm
-  serves, and what launchd would start after a crash). Every change goes through
-  a linked worktree, and lands through a pull request on GitHub, squash-merged:
-  never by a commit, merge or push to main. main moves in the checkout only from
-  origin, by a fast-forward. From the worktree (`<helm>` is the checkout):
+  serves, and whose deploy directory, `.deploy`, launchd starts after a crash).
+  Every change goes through a linked worktree, and lands through a pull request
+  on GitHub, squash-merged: never by a commit, merge or push to main. main moves
+  in the checkout only from origin, by a fast-forward. From the worktree
+  (`<helm>` is the checkout):
   1. Commit, `git fetch origin && git rebase origin/main`, and run the checks.
   2. `git push --force-with-lease -u origin <branch>`.
   3. `gh pr create --base main` with a title and a body: what the user asked

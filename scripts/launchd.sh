@@ -2,8 +2,11 @@
 # Installs or removes a launchd agent that keeps helm running for this user:
 # started at login, restarted if it exits.
 #
-# The agent runs this checkout, so install it from the checkout that should
-# serve (the primary one on `main`, not a worktree that will be deleted). It
+# The agent serves this checkout, so install it from the checkout that should
+# serve (the primary one on `main`, not a worktree that will be deleted). helm
+# itself runs the last commit that passed its checks, from the checkout's
+# deploy directory (.deploy/current), and the checkout until there is one
+# (docs/deploy-dir.md). It
 # runs with the PATH of the shell that installs it, which is the PATH helm's
 # agents see, so install from a shell where `claude`, `git` and `deno` resolve.
 #
@@ -18,8 +21,8 @@
 set -euo pipefail
 
 case "${2:-}" in
-  '') label="dev.helm.server" task="start" log="helm.log" ;;
-  machine) label="dev.helm.machine" task="machine run" log="machine.log" ;;
+  '') label="dev.helm.server" task="start" log="helm.log" deploy=1 ;;
+  machine) label="dev.helm.machine" task="machine run" log="machine.log" deploy= ;;
   *) echo "the second argument is \`machine\` or nothing" >&2; exit 2 ;;
 esac
 plist="$HOME/Library/LaunchAgents/$label.plist"
@@ -37,6 +40,15 @@ case "${1:-}" in
       exit 1
     }
     mkdir -p "$root/data" "$(dirname "$plist")"
+    if [ -n "$deploy" ]; then
+      # The deploy helm last restarted onto, or the checkout before there is
+      # one. HELM_START tells helm that a restart starts `current`.
+      program=(/bin/sh -c "if [ -f .deploy/current/main.ts ]; then cd .deploy/current; fi; exec \"\$0\" task $task" "$deno")
+      start="<key>HELM_START</key><string>deploy</string>"
+    else
+      program=("$deno" task $task)
+      start=""
+    fi
     # Replace a previous install rather than fail on it.
     launchctl bootout "$domain/$label" 2>/dev/null || true
     cat >"$plist" <<EOF
@@ -48,14 +60,13 @@ case "${1:-}" in
   <key>WorkingDirectory</key><string>$(escape "$root")</string>
   <key>ProgramArguments</key>
   <array>
-    <string>$(escape "$deno")</string>
-    <string>task</string>
-$(for word in $task; do echo "    <string>$word</string>"; done)
+$(for word in "${program[@]}"; do echo "    <string>$(escape "$word")</string>"; done)
   </array>
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key><string>$(escape "$PATH")</string>
     <key>HOME</key><string>$(escape "$HOME")</string>
+    $start
   </dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -66,7 +77,7 @@ $(for word in $task; do echo "    <string>$word</string>"; done)
 </plist>
 EOF
     launchctl bootstrap "$domain" "$plist"
-    echo "Installed $label, running $root. Log: $root/data/$log"
+    echo "Installed $label, serving $root. Log: $root/data/$log"
     ;;
   uninstall)
     launchctl bootout "$domain/$label" 2>/dev/null || true
@@ -78,7 +89,7 @@ EOF
       echo "$label is not installed."
     ;;
   *)
-    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'
     exit 2
     ;;
 esac

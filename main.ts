@@ -19,6 +19,12 @@ import {
   preflightCheckout,
   watchHead,
 } from "./src/deploy.ts";
+import {
+  checkoutOf,
+  deployedCommit,
+  exportCommit,
+  setCurrent,
+} from "./src/deploy-dir.ts";
 import { AgentHost } from "./src/host/host.ts";
 import { Store } from "./src/host/store.ts";
 import { Enrolment } from "./src/machines/enrolment.ts";
@@ -34,12 +40,19 @@ import {
 } from "./src/web/assets.ts";
 import { serve } from "./src/web/server.ts";
 
-const projectDir = import.meta.dirname!;
+// The code this process runs: helm's checkout, or a copy of one commit in its
+// deploy directory (docs/deploy-dir.md). Everything else (the config, the
+// data, the guard, the commits landed) is the checkout's.
+const codeDir = import.meta.dirname!;
+const projectDir = checkoutOf(codeDir);
 const CHECKOUT_INTERVAL_MS = 15_000;
 const config = loadConfig(projectDir);
-const version = resolveVersion(projectDir);
 // Read before anything slow, so a commit that lands during startup is noticed.
-const running = headCommit(projectDir);
+const running = deployedCommit(codeDir) ?? headCommit(projectDir);
+const version = resolveVersion(running);
+// launchd starts the deploy directory's `current`, not the checkout
+// (scripts/launchd.sh). Then an update restarts onto exactly what passed.
+const deploys = Deno.env.get("HELM_START") === "deploy";
 
 Deno.mkdirSync(config.dataDir, { recursive: true });
 const store = new Store(join(config.dataDir, "helm.db"));
@@ -101,36 +114,53 @@ const checkoutTimer = setInterval(
   CHECKOUT_INTERVAL_MS,
 );
 
-const assets = new PageAssets(await buildPage(projectDir), version);
+const assets = new PageAssets(await buildPage(codeDir), version);
+// A commit's copy, made once; the copies running are never pruned.
+const copy = (commit: string, signal?: AbortSignal) =>
+  exportCommit(projectDir, commit, {
+    keep: [deployedCommit(codeDir), live.deployer?.liveCommit() ?? null],
+    signal,
+  });
 const deployer: Deployer = new Deployer({
   host,
   running,
   supervised: isSupervised(),
   automatic: config.updateAutomatically,
+  deploys,
   head: () => headCommit(projectDir),
   changes: (from, to) => commitSubjects(projectDir, from, to),
   dirty: () => {
     const checkout = host.inspectCheckout();
     return checkout && describeCheckout(checkout);
   },
-  preflight: () =>
+  preflight: async (commit, signal) =>
     preflightCheckout({
-      projectDir,
+      projectDir: await copy(commit, signal),
+      checkout: projectDir,
       copyDatabase: (path) => store.copyTo(path),
+      signal,
     }),
-  // launchd starts helm again when it exits.
-  restart: () => void stop(),
+  // launchd starts helm again when it exits, on `current`.
+  restart: (commit) => {
+    setCurrent(projectDir, commit);
+    void stop();
+  },
   // An update to the page alone is served from this process, unrestarted.
   page: {
     only: async (from, to) =>
       pageOnly(
         await changedFiles(projectDir, from, to),
-        await serverModules(projectDir),
+        await serverModules(await copy(to)),
       ),
-    preflight: () => checkCheckout(projectDir),
-    build: async () => {
-      const files = await buildPage(projectDir);
-      return () => assets.replace(files, headCommit(projectDir));
+    preflight: async (commit, signal) =>
+      checkCheckout(await copy(commit, signal), signal),
+    build: async (commit) => {
+      const files = await buildPage(await copy(commit));
+      return () => {
+        // A crash then starts the page that is live.
+        setCurrent(projectDir, commit);
+        return assets.replace(files, commit);
+      };
     },
   },
 });
@@ -153,7 +183,7 @@ const server = serve({
 // `deno task dev`: the process restarts on a change to its own code, and
 // the page is rebuilt in place on a change to the page's.
 const unwatchPage = Deno.args.includes("--dev")
-  ? watchPage(projectDir, assets, () => headCommit(projectDir))
+  ? watchPage(codeDir, assets, () => headCommit(codeDir))
   : () => {};
 console.log("helm: open it on this machine with `deno task open`.");
 if (config.allowedLogins.length === 0) {
@@ -175,7 +205,7 @@ async function stop() {
   unwatch();
   unwatchPage();
   clearInterval(checkoutTimer);
-  deployer.stop();
+  await deployer.stop();
   machines.close();
   await server.stop();
   await host.stop();

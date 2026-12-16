@@ -26,7 +26,12 @@ const OLD = "aaaaaaaaaaaa";
 const NEW = "bbbbbbbbbbbb";
 
 async function rig(
-  options: { supervised?: boolean; automatic?: boolean; page?: boolean } = {},
+  options: {
+    supervised?: boolean;
+    automatic?: boolean;
+    page?: boolean;
+    deploys?: boolean;
+  } = {},
 ) {
   const store = new Store(":memory:");
   const driver = new FakeDriver();
@@ -48,6 +53,8 @@ async function rig(
   const state = {
     head: OLD,
     restarts: 0,
+    restartedOnto: null as string | null,
+    signals: [] as AbortSignal[],
     preflights: 0,
     preflight: (): Promise<string | null> => Promise.resolve(null),
     /** Commits whose changes since `from` touch only the page. */
@@ -64,6 +71,7 @@ async function rig(
     running: OLD,
     supervised: options.supervised ?? true,
     automatic: options.automatic ?? true,
+    deploys: options.deploys,
     changes: (from) => {
       state.changesFrom.push(from);
       return ["Bigger buttons"];
@@ -74,11 +82,15 @@ async function rig(
       const checkout = host.inspectCheckout();
       return checkout && describeCheckout(checkout);
     },
-    preflight: () => {
+    preflight: (_commit, signal) => {
       state.preflights++;
+      state.signals.push(signal);
       return state.preflight();
     },
-    restart: () => state.restarts++,
+    restart: (commit) => {
+      state.restarts++;
+      state.restartedOnto = commit;
+    },
     page: options.page === false ? undefined : {
       only: (_from, to) => Promise.resolve(state.pageOnly.has(to)),
       preflight: () => {
@@ -113,7 +125,7 @@ async function rig(
       host.eventsAfter(id, 0).filter((event) => event.kind === "helm.note")
         .map((event) => event.text ?? ""),
     async stop() {
-      deployer.stop();
+      await deployer.stop();
       await host.stop();
       store.close();
     },
@@ -683,5 +695,80 @@ Deno.test("Now is shown at once, and the restart is the last thing the pages hea
   assertEquals([last.now, last.restarting], [true, true]);
   // A second press, from a page that has not heard yet, is told why.
   assert(deployer.approve(NEW, true, true) !== null);
+  await stop();
+});
+
+Deno.test("with a deploy directory, Update restarts at once onto what passed while newer code is checked", async () => {
+  const { host, deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+    deploys: true,
+  });
+  state.head = NEW;
+  await endTurn();
+  assertEquals(deployer.status()!.commit, NEW);
+  await host.execute({
+    id: "f2",
+    kind: "feedback",
+    issuedBy: "local",
+    text: "one more thing",
+  });
+  let finish = (_: string | null) => {};
+  state.preflight = () => new Promise((resolve) => (finish = resolve));
+  const NEWER = "cccccccccccc";
+  state.head = NEWER;
+  deployer.consider();
+  await settle();
+  assertEquals(state.preflights, 2);
+  // What passed stays on offer, not "Checking newer code".
+  assertEquals(deployer.status()!.commit, NEW);
+  assertEquals(deployer.status()!.checking, undefined);
+  assertEquals(deployer.approve(NEW, true), null);
+  // At once, without waiting for the check, which is cut short.
+  assertEquals([state.restarts, state.restartedOnto], [1, NEW]);
+  assertEquals(state.signals[1].aborted, true);
+  finish(null);
+  await stop();
+});
+
+Deno.test("with a deploy directory, a commit that lands mid-check does not throw the check away", async () => {
+  const { deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+    deploys: true,
+  });
+  const NEWER = "cccccccccccc";
+  let finish = (_: string | null) => {};
+  state.preflight = () => new Promise((resolve) => (finish = resolve));
+  state.head = NEW;
+  await endTurn();
+  state.head = NEWER;
+  deployer.consider();
+  finish(null);
+  await settle();
+  // NEW passed and is offered while NEWER is checked.
+  assertEquals(deployer.status()!.commit, NEW);
+  assertEquals(state.preflights, 2);
+  finish(null);
+  await settle();
+  assertEquals(deployer.status()!.commit, NEWER);
+  assertEquals(deployer.approve(NEWER, true), null);
+  assertEquals([state.restarts, state.restartedOnto], [1, NEWER]);
+  await stop();
+});
+
+Deno.test("with a deploy directory, a newer commit that fails leaves the one that passed on offer", async () => {
+  const { deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+    deploys: true,
+  });
+  state.head = NEW;
+  await endTurn();
+  state.preflight = () => Promise.resolve("it broke");
+  state.head = "cccccccccccc";
+  deployer.consider();
+  await settle();
+  assertEquals(deployer.status()!.commit, NEW);
+  assertEquals(deployer.status()!.problem, null);
+  assertEquals(deployer.approve(NEW, true), null);
+  assertEquals(state.restartedOnto, NEW);
   await stop();
 });

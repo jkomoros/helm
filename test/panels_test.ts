@@ -153,8 +153,20 @@ Deno.test("a panel's page gets helm's bridge first, without quirks mode", () => 
   const bare = panelPage("<p>hi</p>");
   assert(bare.startsWith("<!doctype html><script>"));
   assert(bare.endsWith("<p>hi</p>"));
+  // The ready-made parts come after the bridge and before the agent's page.
+  for (
+    const part of ["helm-rank", "helm-choices", "helm-checklist", "helm-send"]
+  ) {
+    assertStringIncludes(bare, `customElements.define("${part}"`);
+  }
+  assert(bare.indexOf("__helmKit") < bare.indexOf("<p>hi</p>"));
+  // The page and the parts save into one envelope; an early save wins.
+  assertStringIncludes(
+    bare,
+    "JSON.stringify({ u: state ?? null, k: kitState })",
+  );
+  assertStringIncludes(bare, "if (!savedEarly)");
   // The page can save its state, to be given it back after a reload.
-  assertStringIncludes(bare, 'post({ helm: "save", state: text })');
   assertStringIncludes(bare, 'message.helm === "state"');
   // Its own policy: an opaque origin, and nothing goes out.
   assertStringIncludes(PANEL_CSP, "sandbox allow-scripts;");

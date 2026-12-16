@@ -52,6 +52,19 @@ export interface PanelToolsOptions {
   close(panelId: string, reason?: string): void;
 }
 
+/** The ready-made parts (`src/web/panel-kit.ts`), as the agent is told. */
+const KIT = " Ready-made parts save you writing the common ones, and keep " +
+  "what the user did across a reload by themselves: " +
+  '<helm-rank name="order" items=\'["a","b"]\'> to put items in ' +
+  'order; <helm-choices name="pick" options=\'[{"label":"A", ' +
+  '"description":"...", "preview":"<b>html</b>"}]\' multiple> ' +
+  'for option cards, one or several; <helm-checklist name="keep" ' +
+  "items='[...]' checked='[...]'> to tick items; and <helm-send " +
+  'label="Use these">, which sends one object of every named part\'s and ' +
+  "input's value, by name. Items are strings or {id, label, description}. " +
+  "Each part has `value` and fires `change`. A panel can be just these, " +
+  "with a line of text.";
+
 const DESCRIPTION = "Shows the user a page you write, and waits for what " +
   "they send back from it. Use it when a choice is richer than a few " +
   "options: ranking items, comparing layouts or mockups by sight, picking " +
@@ -69,7 +82,7 @@ const DESCRIPTION = "Shows the user a page you write, and waits for what " +
   "panel the user also has a box of helm's own, so they may answer with " +
   "words instead, or ask what you mean: then reply, and show the panel " +
   "again if you still need it. For a few plain options, AskUserQuestion is " +
-  "simpler.";
+  "simpler." + KIT;
 
 const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "the user can steer you with it while you work: each time they send from " +
@@ -83,7 +96,7 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "...)`, and `helm.data` holds the newest. Use it for a board of " +
   "priorities, a dial, a live list the user prunes. Close it with " +
   `close_panel when it has done its work. At most ${OPEN_PANELS_MAX} open ` +
-  "at once. To ask one thing and wait for the answer, use show_panel.";
+  "at once. To ask one thing and wait for the answer, use show_panel." + KIT;
 
 const UPDATE_DESCRIPTION = "Changes a panel you opened with open_panel: " +
   "`html` replaces the page (it reloads), `data` pushes a JSON value to the " +

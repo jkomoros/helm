@@ -4,6 +4,8 @@
  * Containing the agent's HTML.
  */
 
+import { PANEL_KIT } from "./panel-kit.ts";
+
 /**
  * The panel's own policy. `sandbox` gives the document an opaque origin even
  * when its address is opened on its own, so it can reach neither the page's
@@ -29,6 +31,30 @@ const BRIDGE = `<script>
   // What the page saved with helm.save, given back after a reload.
   let state;
   const stateListeners = [];
+  // The ready-made parts' own state, by name (panel-kit.ts), saved beside
+  // the page's in one envelope, so neither overwrites the other.
+  let kitState = {};
+  const kitRestored = [];
+  // What was saved before the saved state came back is newer than it, and
+  // wins over it.
+  let restoredYet = false;
+  let savedEarly = false;
+  const kitEarly = new Set();
+  const persist = () =>
+    post({ helm: "save", state: JSON.stringify({ u: state ?? null, k: kitState }) });
+  Object.defineProperty(window, "__helmKit", {
+    configurable: true,
+    value: {
+      save(name, value) {
+        if (!restoredYet) kitEarly.add(name);
+        kitState[name] = value;
+        persist();
+      },
+      onRestore(listener) {
+        kitRestored.push(listener);
+      },
+    },
+  });
   Object.defineProperty(window, "helm", {
     value: Object.freeze({
       send(value) {
@@ -39,8 +65,9 @@ const BRIDGE = `<script>
       save(value) {
         const text = JSON.stringify(value);
         if (text === undefined) throw new TypeError("helm.save needs a JSON value");
+        if (!restoredYet) savedEarly = true;
         state = value;
-        post({ helm: "save", state: text });
+        persist();
       },
       on(type, listener) {
         if (typeof listener !== "function") return;
@@ -75,12 +102,32 @@ const BRIDGE = `<script>
       return;
     }
     if (message.helm === "state") {
+      let saved = null;
       try {
-        state = typeof message.state === "string"
+        saved = typeof message.state === "string"
           ? JSON.parse(message.state)
           : null;
       } catch {
-        state = null;
+        saved = null;
+      }
+      const envelope = saved !== null && typeof saved === "object" &&
+        "u" in saved && "k" in saved;
+      if (!savedEarly) state = envelope ? saved.u : saved;
+      const kept = envelope && saved.k && typeof saved.k === "object"
+        ? saved.k
+        : {};
+      for (const name of kitEarly) kept[name] = kitState[name];
+      kitState = kept;
+      // A message arrives once per load; any later one is the same again.
+      const merged = !restoredYet && (savedEarly || kitEarly.size > 0);
+      restoredYet = true;
+      if (merged) persist();
+      for (const listener of kitRestored) {
+        try {
+          listener(kitState);
+        } catch (error) {
+          console.error(error);
+        }
       }
       for (const listener of stateListeners) {
         try {
@@ -122,8 +169,8 @@ export function panelPage(html: string): string {
     const match = pattern.exec(html);
     if (match) {
       const end = match.index + match[0].length;
-      return html.slice(0, end) + BRIDGE + html.slice(end);
+      return html.slice(0, end) + BRIDGE + PANEL_KIT + html.slice(end);
     }
   }
-  return `<!doctype html>${BRIDGE}${html}`;
+  return `<!doctype html>${BRIDGE}${PANEL_KIT}${html}`;
 }

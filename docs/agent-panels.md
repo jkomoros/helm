@@ -1,8 +1,8 @@
 # Agent panels
 
-Status: steps 1 to 3 built (see [Step 1, as built](#step-1-as-built),
-[Step 2, as built](#step-2-as-built) and [Step 3, as built](#step-3-as-built));
-the rest is design.
+Status: steps 1 to 4 built (see [Step 1, as built](#step-1-as-built),
+[Step 2, as built](#step-2-as-built), [Step 3, as built](#step-3-as-built) and
+[Step 4, as built](#step-4-as-built)); the rest is design.
 
 ## Step 1, as built
 
@@ -94,6 +94,31 @@ what is true.
   card. It is the same frame shown over the page, so nothing reloads; Escape
   puts it back.
 - **The theme** was already sent in step 1.
+
+## Step 4, as built
+
+Ready-made parts, so an agent builds a common panel in a few lines
+(`src/web/panel-kit.ts`, put in every panel's page after the bridge):
+
+- `<helm-rank name items='[...]'>`: put items in order, by dragging or with up
+  and down buttons (dragging does not work on a phone; the buttons do).
+- `<helm-choices name options='[{label, description, preview}]' multiple>`:
+  option cards, one or several, each with an optional preview in the agent's own
+  markup.
+- `<helm-checklist name items='[...]' checked='[...]'>` (`checked='true'` ticks
+  all): tick items.
+- `<helm-send label>`: sends one object of every named part's and named input's
+  value, by name.
+
+Items are strings or `{id, label, description}`; the value is the ids. Each part
+has `value` and fires `change`, and a named part keeps its value across a reload
+by itself. The parts and the page's own `helm.save` are kept in one envelope,
+`{u, k}`, so neither overwrites the other, and a save made at load, before the
+saved state comes back, wins over it.
+
+The question card stays helm's own drawing rather than becoming one of these:
+`AskUserQuestion` is the provider's tool, and its card already answers one at a
+time.
 
 ## Why
 

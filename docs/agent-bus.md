@@ -108,17 +108,20 @@ Delivery is a ledger in the log, and nothing about it lives only in memory:
   starts no new ones.
 - A report read as the result of `wait_for_session` is marked delivered like one
   sent as a message, so it is spent from the family's budget the same, and its
-  `helm.bus.delivered` says `via: "wait"`. After a restart that cut the parent's
-  turn off, such a report is not given again once the log shows a tool's result
-  after it (the agent had it); without one, helm may have stopped before the
-  agent read it, so it is given again as a message. What a wait takes or repeats
-  is read from the same ledger (the parent's owed `helm.bus.received` reports
-  from that child, and whether any `helm.bus.turn` of the child's names a
-  report), so it holds across a restart. Only a delivery in flight is kept in
-  memory, and none outlives the process. `Bus.give` checks, as it reaches each
-  message, that it is still owed, unless the session had it before the call
-  began and it is given again on purpose: a wait may take one while an earlier
-  one is being given.
+  `helm.bus.delivered` says `via: "wait"` and which `helm.bus.received` it took.
+  After a restart, helm reads the end of each session's log for such reports
+  taken by the process before (`Bus.#waitTaken`). One counts as read once the
+  provider logged the result of the wait call that took it (matched by its
+  tool-use id where the call was logged) or anything the agent said after it.
+  Any other is given again as a message, once, whatever its age, a report the
+  wait made as well as one it took: helm may have stopped before the agent read
+  it. What a wait takes or repeats is read from the same ledger (the parent's
+  owed `helm.bus.received` reports from that child, and whether any
+  `helm.bus.turn` of the child's names a report), so it holds across a restart.
+  Only a delivery in flight is kept in memory, and none outlives the process.
+  `Bus.give` checks, as it reaches each message, that it is still owed, unless
+  the session had it before the call began and it is given again on purpose: a
+  wait may take one while an earlier one is being given.
 
 ## Authority
 
@@ -542,11 +545,12 @@ note, with a link, where a child of its was taken over.
   already running, so it is given and spent past the allowance. It takes them
   ahead of anything else the parent is owed and is held from, so they may reach
   the parent before older messages from others.
-- If helm stops after a wait took a report and before the provider logged the
-  tool's result, the report is given again as a message after the restart: the
-  agent may see it twice, which helm prefers to never. A tool's result logged
-  after it is taken as proof it was read, even if it was another tool's in the
-  same step.
+- If helm stops after a wait took or made a report and before the provider
+  logged the wait's result, the report is given again as a message after the
+  restart: the agent may see it twice (the SDK may have kept the result without
+  helm logging it), which helm prefers to never. Only the last 400 events of a
+  session's log are read for this. Where the wait call itself was not logged,
+  any tool's result after it counts as proof it was read.
 - Which families were stopped is kept in memory: a spawn in flight across a
   restart of helm is lost with the process, so nothing needs it after one.
 - A message held because the user widened the child past its sender stays held

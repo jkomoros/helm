@@ -306,44 +306,86 @@ Deno.test("a wait takes every report it has not had from a child, oldest first",
   await host.stop();
 });
 
-for (const read of [true, false]) {
-  Deno.test(
-    `a report a wait took is ${
-      read ? "not given again" : "given again"
-    } when a restart cuts the parent's turn off ${
-      read ? "after" : "before"
-    } the provider had the tool's result`,
-    async () => {
-      const store = new Store(":memory:");
-      const before = await rig({ store, bus: { unattendedTurns: 1 } });
-      const parent = await before.start();
-      const child = await before.spawn(parent);
-      before.finish(child, "TAKEN-REPORT");
-      await settle();
-      const wait = await before.driver.tool(parent, "wait_for_session", {
-        sessionId: child,
-      });
-      assertStringIncludes(wait.text, "TAKEN-REPORT");
-      // The provider logs the tool's result, or helm stops before it does.
-      // Either way the parent's agent says nothing more.
-      if (read) {
+for (
+  const [result, given] of [
+    ["toolu_w", 0],
+    [null, 1],
+    ["toolu_other", 1],
+  ] as const
+) {
+  for (const held of [true, false]) {
+    Deno.test(
+      `a report a wait ${held ? "took" : "made"} is ${
+        given ? "" : "not "
+      }given again after a restart, with ${
+        result ? `a result for ${result}` : "no tool's result"
+      } logged`,
+      async () => {
+        const store = new Store(":memory:");
+        const before = await rig({ store, bus: { unattendedTurns: 1 } });
+        const parent = await before.start();
+        const child = await before.spawn(parent);
+        if (held) {
+          // The brief spent the family's one turn: the report is held.
+          before.finish(child, "TAKEN-REPORT");
+          await settle();
+        }
+        // The parent's agent calls wait_for_session, as Claude logs it.
         before.driver.emit(
           parent,
-          claudeEvents.toolResult("toolu_w", wait.text),
+          claudeEvents.toolUse("mcp__helm__wait_for_session", "toolu_w", {
+            sessionId: child,
+          }),
         );
-      }
-      await before.host.stop();
-      const after = await rig({ store, resume: true });
-      await settle();
-      assertEquals(
-        after.driver.calls.filter((c) =>
-          c.id === parent && JSON.stringify(c).includes("TAKEN-REPORT")
-        ).length,
-        read ? 0 : 1,
-      );
-      await after.host.stop();
-    },
-  );
+        const waiting = before.driver.tool(parent, "wait_for_session", {
+          sessionId: child,
+        });
+        if (!held) {
+          await settle();
+          before.finish(child, "TAKEN-REPORT");
+        }
+        const wait = await waiting;
+        assertStringIncludes(wait.text, "TAKEN-REPORT");
+        // The provider logs a tool's result, or helm stops before it does.
+        if (result) {
+          before.driver.emit(parent, claudeEvents.toolResult(result, "x"));
+        }
+        await before.host.stop();
+        const after = await rig({ store, resume: true });
+        await settle();
+        assertEquals(
+          after.driver.calls.filter((c) =>
+            c.id === parent && JSON.stringify(c).includes("TAKEN-REPORT")
+          ).length,
+          given,
+        );
+        // Once, however often the session is given what it is owed: a
+        // later report makes it given again.
+        await after.execute({
+          kind: "refill-bus-budget",
+          sessionId: parent,
+        });
+        const next = await after.spawn(parent);
+        after.finish(parent, "read it");
+        await settle();
+        after.finish(next, "NEXT-REPORT");
+        await settle();
+        assertEquals(
+          after.driver.calls.filter((c) =>
+            c.id === parent && JSON.stringify(c).includes("NEXT-REPORT")
+          ).length,
+          1,
+        );
+        assertEquals(
+          after.driver.calls.filter((c) =>
+            c.id === parent && JSON.stringify(c).includes("TAKEN-REPORT")
+          ).length,
+          given,
+        );
+        await after.host.stop();
+      },
+    );
+  }
 }
 
 Deno.test("a wait takes a report that was recorded and held, and it is not given again", async () => {

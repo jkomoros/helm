@@ -274,6 +274,8 @@ export interface BusDelivered {
   messageId: string;
   /** Taken as the result of `wait_for_session`, not given as a message. */
   via?: "wait";
+  /** With `via`: the seq of the `helm.bus.received` it took. */
+  received?: number;
 }
 
 /**

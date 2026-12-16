@@ -16,16 +16,37 @@ function git(cwd: string, ...args: string[]): string {
   return new TextDecoder().decode(stdout).trim();
 }
 
+/**
+ * After a commit, and after a push it receives, git starts `git maintenance
+ * run --auto --detach` in the background. Left on, it can still be writing
+ * into a test's directory while the test removes it.
+ */
+const NO_MAINTENANCE = [
+  ["maintenance.auto", "false"],
+  ["gc.auto", "0"],
+];
+
+function quiet(repo: string) {
+  for (const [key, value] of NO_MAINTENANCE) {
+    git(repo, "config", key, value);
+  }
+}
+
 /** A data directory with a live store in it, and an empty remote. */
 function rig() {
   const root = Deno.makeTempDirSync({ prefix: "helm-backup-" });
   const remote = join(root, "remote.git");
   git(root, "init", "--quiet", "--bare", "-b", "main", remote);
+  quiet(remote);
   // Inside another repository, as `data/` is inside helm's checkout.
   const outer = join(root, "checkout");
   const dataDir = join(outer, "data");
   Deno.mkdirSync(dataDir, { recursive: true });
   git(outer, "init", "--quiet");
+  // The backup's own repository, made here only to quiet it; a backup
+  // otherwise makes it the same way.
+  git(dataDir, "init", "--quiet", "-b", "main");
+  quiet(dataDir);
   Deno.writeTextFileSync(join(dataDir, "local-key"), "secret");
   Deno.writeTextFileSync(join(dataDir, "helm.log"), "log");
   Deno.writeTextFileSync(join(dataDir, "helm-before-x.db"), "copy");
@@ -150,6 +171,7 @@ Deno.test("history on the remote is never overwritten", async () => {
   await backUp(r);
   const other = join(r.root, "other");
   git(r.root, "clone", "--quiet", r.remote, other);
+  quiet(other);
   git(other, "commit", "--quiet", "--allow-empty", "-m", "elsewhere");
   git(other, "push", "--quiet");
   r.append("a", "new");

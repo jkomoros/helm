@@ -1,5 +1,5 @@
 import { assertEquals } from "@std/assert";
-import { serviceAndModel } from "../src/client/session-model.ts";
+import { archiveAsk, serviceAndModel } from "../src/client/session-model.ts";
 import type { ModelDescription } from "../src/host/types.ts";
 
 const models: ModelDescription[] = [{
@@ -30,4 +30,25 @@ Deno.test("a Codex session is named by its service and the model it reported", (
     serviceAndModel({ provider: "codex", model }, []);
   assertEquals(codex("gpt-6-astra"), "codex gpt-6-astra");
   assertEquals(codex(null), "codex");
+});
+
+Deno.test("the page offers a request to be archived only when it is the user's and the session rests", () => {
+  const request = { reason: "done", at: "", to: "user" as const };
+  const ask = (
+    changes: Partial<Parameters<typeof archiveAsk>[0]> = {},
+  ) =>
+    archiveAsk({
+      archived: false,
+      archiveRequest: request,
+      status: "idle",
+      ...changes,
+    });
+  assertEquals(ask(), "done");
+  assertEquals(ask({ status: "error" }), "done");
+  assertEquals(ask({ status: "working" }), null);
+  assertEquals(ask({ status: "waiting" }), null);
+  assertEquals(ask({ status: "listening" }), null);
+  assertEquals(ask({ archived: true }), null);
+  assertEquals(ask({ archiveRequest: null }), null);
+  assertEquals(ask({ archiveRequest: { ...request, to: "parent" } }), null);
 });

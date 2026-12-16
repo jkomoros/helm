@@ -364,3 +364,45 @@ export function rescueCheckout(
   }
   return result;
 }
+
+/**
+ * What a linked worktree that `dir` is in holds uncommitted: changed tracked
+ * files and untracked ones that are not ignored. Null when `dir` is gone (the
+ * worktree was removed), is not in a linked worktree (a primary checkout, or
+ * no repository: its changes are not one session's), or has none.
+ */
+export function worktreeChanges(
+  dir: string,
+): { root: string; files: string[] } | null {
+  if (!existsSync(dir)) return null;
+  const out = git(dir, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-dir",
+    "--git-common-dir",
+    "--show-toplevel",
+  ], true).trim().split("\n");
+  if (out.length < 3) return null;
+  const [gitDir, common, root] = out;
+  try {
+    if (realpathSync(gitDir) === realpathSync(common)) return null;
+  } catch {
+    return null;
+  }
+  let raw: string;
+  try {
+    raw = git(root, [
+      "status",
+      "--porcelain=v1",
+      "-z",
+      "--untracked-files=normal",
+      "--no-renames",
+    ]);
+  } catch {
+    // Unread is not clean.
+    return { root, files: ["(git status failed)"] };
+  }
+  const files = raw.split("\0").filter((entry) => entry.length >= 4)
+    .map((entry) => entry.slice(3));
+  return files.length > 0 ? { root, files } : null;
+}

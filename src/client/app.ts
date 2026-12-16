@@ -69,6 +69,7 @@ import {
   WINDOW_LABEL,
 } from "./usage.ts";
 import {
+  archiveAsk,
   contextGauge,
   contextRemaining,
   offeredModel,
@@ -1558,6 +1559,14 @@ export class HelmApp extends LitElement {
                   ${held > 0
                     ? html`<span class="held-count" title="Held acts">${held}</span>`
                     : nothing}
+                  ${archiveAsk(session) !== null
+                    ? html`
+                      <span
+                        class="archive-ask"
+                        title="Asks to be archived: ${archiveAsk(session)}"
+                      >archive?</span>
+                    `
+                    : nothing}
                 </a>
               `}
             <button
@@ -2790,6 +2799,44 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /**
+   * A session's request to be archived, when it is the user's to answer: a
+   * quiet bar under its last message. Archive puts it in the archive, where
+   * it can be brought back; Keep turns the request down.
+   */
+  #archiveAskBar(session: SessionRecord): TemplateResult | typeof nothing {
+    const reason = archiveAsk(session);
+    if (reason === null) return nothing;
+    const busy = `archive-ask:${session.id}`;
+    return html`
+      <section class="archive-ask-bar" aria-label="Asks to be archived">
+        <span class="archive-ask-text">
+          <strong>Archive?</strong> It says it is done: ${reason}
+        </span>
+        <button
+          class="plain"
+          ?disabled="${this.#busy.has(busy)}"
+          title="Keep it, and turn the request down"
+          @click="${() =>
+            this.#command(
+              { kind: "dismiss-archive-request", sessionId: session.id },
+              busy,
+            )}"
+        >Keep</button>
+        <button
+          class="primary"
+          ?disabled="${this.#busy.has(busy)}"
+          title="Archive it. You can unarchive it later."
+          @click="${() =>
+            this.#command(
+              { kind: "archive", sessionId: session.id, archived: true },
+              busy,
+            )}"
+        >Archive</button>
+      </section>
+    `;
+  }
+
   #heldCard(act: HeldAct): TemplateResult {
     return heldCard(act, {
       busy: this.#busy.has(act.id),
@@ -3336,6 +3383,7 @@ export class HelmApp extends LitElement {
           .working="${session.status === "working"}"
         ></helm-transcript>
         ${session.overage === "held" ? this.#overageCard(session) : nothing}
+        ${this.#archiveAskBar(session)}
         ${held.length > 0
           ? html`<div class="held-list">${
             held.map((act) => this.#heldCard(act))

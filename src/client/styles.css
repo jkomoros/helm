@@ -1657,6 +1657,41 @@ details.bus[open] .bus-who {
   animation-delay: 0.4s;
 }
 
+/* A session's request to be archived: quiet, as nothing waits on it. */
+
+.session-row .archive-ask {
+  flex: none;
+  font-size: var(--rail-small);
+  color: var(--muted);
+  border: 1px dashed var(--line);
+  border-radius: 999px;
+  padding: 0 5px;
+  line-height: 15px;
+}
+
+.archive-ask-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 max(16px, calc((100% - 860px) / 2)) 8px;
+  padding: 6px 10px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.archive-ask-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.archive-ask-text strong {
+  color: var(--text);
+}
+
 /* Held acts */
 
 /* Several cards scroll together, so the transcript keeps its room. */

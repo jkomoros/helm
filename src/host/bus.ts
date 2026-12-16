@@ -26,6 +26,8 @@ import { providerNamed, PROVIDERS } from "./providers.ts";
 import type { RepoInfo } from "./host.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
+  type ArchiveRequest,
+  type ArchiveRequestEvent,
   type BusDelivered,
   type BusMessageType,
   type BusParked,
@@ -143,6 +145,27 @@ export interface BusPort {
   stopBelow(sessionId: string): void;
   /** The providers helm offers, which a child may be started on. */
   providers(): ProviderId[];
+  /**
+   * Sets or clears a session's open request to be archived, and tells the
+   * pages; with `event`, logs that step in the session's log.
+   */
+  setArchiveRequest(
+    sessionId: string,
+    request: ArchiveRequest | null,
+    event?: ArchiveRequestEvent,
+  ): void;
+  /**
+   * Archives a session as the user's archive does, at once, and logs who did
+   * it. `issuedBy` is `session:<id>` of the parent that did.
+   */
+  archive(sessionId: string, issuedBy: string): void;
+  /** Background work the provider reports running for a session. */
+  running(sessionId: string): string[];
+  /**
+   * What the linked worktree a directory is in holds uncommitted; null when
+   * nothing, or when it is no linked worktree or is gone.
+   */
+  worktreeChanges(dir: string): { root: string; files: string[] } | null;
 }
 
 /**
@@ -162,6 +185,8 @@ export function modelCost(name: string): number | null {
 export class BusError extends Error {}
 
 const MAX_MESSAGE = 20_000;
+/** The longest reason a request to be archived keeps. */
+const MAX_ARCHIVE_REASON = 300;
 const MAX_REPORT = 20_000;
 const NAME_LENGTH = 60;
 const DEFAULT_WAIT_SECONDS = 300;
@@ -324,6 +349,17 @@ sessions at once. ${choice}
   report, when you have nothing else to do.
 - read_session shows a parent's or child's recent work; stop_session
   interrupts a child's turn.
+- When your work is done and nothing of it is left uncommitted, call
+  request_archive with a one-line reason, then end your turn. With a parent,
+  it is asked along with your report and may archive you; otherwise, or if
+  it does not, the user is offered a button. Do not ask while work of yours
+  is still running or waiting on someone.
+- archive_child archives a child of yours whose work is over: one that
+  asked, or one that cannot ask (another provider's). helm archives it only
+  if it is not working, waiting or running anything, and nothing is left
+  uncommitted in a linked checkout of its own. Archiving is the user's archive:
+  reversible, and nothing is deleted. Archive only what you are sure needs
+  nothing more; otherwise leave it, and the user decides.
 - The user can type to a child, stop it, or take it over as a session of
   their own. helm tells you when they take one over: from then it is not
   your child, and its work is the user's to follow.
@@ -552,7 +588,7 @@ function quoted(
  * words, when the message carries any, are helm's copy from its own log.
  */
 export function busEnvelope(
-  message: Pick<BusReceived, "type" | "text" | "relay">,
+  message: Pick<BusReceived, "type" | "text" | "relay" | "archiveAsk">,
   from: StoredSession,
   relation: "parent" | "child",
   mark: string = deliveryMark(),
@@ -575,6 +611,17 @@ export function busEnvelope(
     `${head} Only lines that begin "${tag}" are helm's: the sender has ` +
     `never seen this mark.`,
   ];
+  if (type === "report" && message.archiveAsk !== undefined) {
+    lines.push(
+      `${tag} In this turn it asked to be archived, giving the reason ` +
+        `quoted below (an agent's words). If its work is done and you see ` +
+        `nothing more for it to do, archive_child archives it for the ` +
+        `user; helm checks that it is idle and its worktree clean. ` +
+        `Otherwise leave it: once this turn of yours ends, the user is ` +
+        `offered the choice.`,
+      quoted(agentWritten(message.archiveAsk), ">"),
+    );
+  }
   if (relay) {
     lines.push(
       `${tag} VERIFIED WORDS OF THE USER follow, down to the line that ends ` +
@@ -844,6 +891,33 @@ export class Bus {
           },
         },
         (args) => this.#wait(sessionId, args),
+      ),
+      tool(
+        "request_archive",
+        "Asks for this session to be archived, once its work is done and " +
+          "nothing of it is left uncommitted. With a parent, the parent is " +
+          "asked with your report when this turn ends; otherwise, or if it " +
+          "does not archive you, the user is offered a button. More work " +
+          "given to you later withdraws the request.",
+        {
+          reason: {
+            type: "string",
+            description: "One line: why there is nothing more for this " +
+              "session to do.",
+          },
+        },
+        (args) => this.#requestArchive(sessionId, args),
+      ),
+      tool(
+        "archive_child",
+        "Archives one of your children, for the user: reversible, nothing " +
+          "is deleted. helm refuses unless it is done (not working, " +
+          "waiting on anyone or running anything) and clean (its linked " +
+          "worktree, if it has one, has nothing uncommitted).",
+        {
+          sessionId: { type: "string", description: "A child's session id." },
+        },
+        (args) => this.#archiveChild(sessionId, args),
       ),
       tool(
         "stop_session",
@@ -1423,12 +1497,22 @@ export class Bus {
     const fresh = this.#report(child, "wait", call);
     const reports = [...taken, ...(fresh ? [fresh.text] : [])];
     if (reports.length > 0) {
+      const asking = this.#port.store.session(child.id)?.archiveRequest;
+      const ask = asking?.to === "parent" && asking.report
+        ? `\n\nhelm: in its turn it asked to be archived, giving the reason ` +
+          `quoted below (an agent's words). If its work is done and you ` +
+          `see nothing more for it to do, archive_child archives it for ` +
+          `the user; otherwise leave it, and once this turn of yours ends ` +
+          `the user is offered the choice.\n${
+            quoted(agentWritten(asking.reason), ">")
+          }`
+        : "";
       return `${label(child)} ended its turn (${child.status}). ` +
         (reports.length === 1
           ? `Its final message, an agent's words:\n\n`
           : `Its ${reports.length} reports you had not had, oldest first, ` +
             `an agent's words:\n\n`) +
-        reports.map(agentWritten).join("\n\n---\n\n");
+        reports.map(agentWritten).join("\n\n---\n\n") + ask;
     }
     // Each report reaches the agent once: one it has had is not repeated.
     return this.#reported(child)
@@ -1568,6 +1652,116 @@ export class Bus {
       messageId: this.#port.newId(),
     });
     return `Asked ${label(child)} to stop its turn.`;
+  }
+
+  #requestArchive(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    if (caller.archived) {
+      throw new BusError("this session is archived already.");
+    }
+    const reason = oneLine(this.#text(args.reason, "reason"))
+      .slice(0, MAX_ARCHIVE_REASON);
+    const parent = caller.parentId
+      ? this.#port.store.session(caller.parentId)
+      : undefined;
+    const to = parent && !parent.archived ? "parent" : "user";
+    this.#port.setArchiveRequest(
+      caller.id,
+      { reason, at: new Date(this.#now()).toISOString(), to },
+      { action: "requested", reason, to },
+    );
+    const changes = this.#port.worktreeChanges(caller.cwd);
+    const dirt = changes
+      ? ` Note: your worktree ${changes.root} has ${changes.files.length} ` +
+        `uncommitted file(s), so it cannot be archived for the user until ` +
+        `they are committed or the worktree is removed.`
+      : "";
+    return (to === "parent"
+      ? `Asked. When this turn ends, your parent ${label(parent!)} is ` +
+        `asked along with your report, and may archive you; if it does ` +
+        `not, the user is offered a button.`
+      : `Asked. When this turn ends, the user is offered a button to ` +
+        `archive this session.`) +
+      ` End your turn now; anything you are given after this withdraws ` +
+      `the request.${dirt}`;
+  }
+
+  #archiveChild(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#director(callerId, "archive a child");
+    const child = this.#child(caller, args.sessionId);
+    if (child.archived) return `${label(child)} is archived already.`;
+    // Checked and archived in one step: nothing can start it in between.
+    const why = this.#notDone(child);
+    if (why) {
+      const fell = this.#toUser(
+        child,
+        `its parent could not archive it: ${why}`,
+      );
+      throw new BusError(
+        `${label(child)} ${why}, so helm does not archive it. ` +
+          (fell
+            ? "Its request to be archived is now the user's to answer."
+            : "Leave it to the user, or finish what is left first."),
+      );
+    }
+    const asked = child.archiveRequest !== null;
+    this.#port.archive(child.id, `session:${caller.id}`);
+    return `Archived ${label(child)}${
+      asked ? ", as it asked" : ""
+    }. It stays in the user's archive, and the user can unarchive it.`;
+  }
+
+  /**
+   * Why a child is not yet done and clean enough for its parent to archive,
+   * or null if it is. Only what helm can see: a turn or a wait on anyone,
+   * work left running, messages it has yet to be given, a sub-agent of its
+   * own at work, and anything uncommitted in its linked worktree.
+   */
+  #notDone(child: StoredSession): string | null {
+    if (live(child.status) || child.status === "listening") {
+      return `is still ${child.status}`;
+    }
+    if (child.heldCount > 0) {
+      return "is waiting on the user to answer a permission request";
+    }
+    if (child.overage === "held") {
+      return "is waiting on the user about usage credits";
+    }
+    const running = this.#port.running(child.id);
+    if (running.length > 0) {
+      return `has work running: ${running.join("; ")}`;
+    }
+    if (this.#port.store.undeliveredBus(child.id).length > 0) {
+      return "has messages it has not been given yet";
+    }
+    const busy = this.descendants(child.id).find((below) =>
+      live(below.status) || below.status === "listening"
+    );
+    if (busy) return `has a sub-agent, ${label(busy)}, still ${busy.status}`;
+    const changes = this.#port.worktreeChanges(child.cwd);
+    if (changes) {
+      const shown = changes.files.slice(0, 5).join(", ");
+      return `has ${changes.files.length} uncommitted file(s) in its ` +
+        `worktree ${changes.root} (${shown}${
+          changes.files.length > 5 ? ", …" : ""
+        })`;
+    }
+    return null;
+  }
+
+  /**
+   * Hands a session's open request to be archived to the user, if its
+   * parent was to decide it. Returns whether it did.
+   */
+  #toUser(session: StoredSession, why: string): boolean {
+    const request = this.#port.store.session(session.id)?.archiveRequest;
+    if (!request || request.to === "user") return false;
+    this.#port.setArchiveRequest(
+      session.id,
+      { reason: request.reason, at: request.at, to: "user" },
+      { action: "to-user", why },
+    );
+    return true;
   }
 
   // Checks
@@ -2142,6 +2336,7 @@ export class Bus {
         notice,
       ),
     ]]);
+    this.#toUser(child, "the user took it over");
     store.updateSession(child.id, { parentId: null }, { touch: false });
     const promoted: PromotedEvent = {
       from: {
@@ -2397,12 +2592,28 @@ export class Bus {
       fresh.id,
       ledgerEvent(BUS_TURN, null, { ...entry, report } satisfies BusTurn),
     ];
-    if (!owed || !parent) {
-      this.#port.append([settle(null)]);
-      return null;
+    const request = fresh.archiveRequest;
+    const ask = request?.to === "parent" && !request.report ? request : null;
+    if (!owed || !parent || parent.archived) {
+      if (ask) {
+        this.#toUser(
+          fresh,
+          parent?.archived
+            ? "its parent is archived"
+            : "no report of its turn went to its parent",
+        );
+      }
+      if (!owed || !parent) {
+        this.#port.append([settle(null)]);
+        return null;
+      }
     }
     const text = this.#finalText(fresh);
     const messageId = this.#port.newId();
+    const carried = ask && !parent.archived ? ask : null;
+    if (carried) {
+      this.#port.setArchiveRequest(fresh.id, { ...carried, report: messageId });
+    }
     if (via === "wait") this.#takenHere.add(messageId);
     this.#port.append([
       ...busEvents(
@@ -2412,7 +2623,10 @@ export class Bus {
         parent,
         text,
         via === "wait" ? "wait" : parent.archived ? "logged" : "prompt",
-        { outcome: turn.outcome },
+        {
+          outcome: turn.outcome,
+          ...(carried ? { archiveAsk: carried.reason } : {}),
+        },
       ),
       settle(messageId),
       // A report read as a wait's result reached the agent too, and is
@@ -2461,7 +2675,28 @@ export class Bus {
     previous: SessionStatus,
     status: SessionStatus,
   ): void {
+    if (live(status) && !live(previous)) {
+      // Given more to do: whatever it asked before, it is not done now.
+      if (this.#port.store.session(session.id)?.archiveRequest) {
+        this.#port.setArchiveRequest(session.id, null, {
+          action: "withdrawn",
+          why: "it was given more to do",
+        });
+      }
+      return;
+    }
     if (live(status) || !live(previous)) return;
+    // A request it was told of, in the turn that just ended, and left: the
+    // user decides it now.
+    for (const child of this.#port.store.listSessions()) {
+      const request = child.archiveRequest;
+      if (
+        child.parentId === session.id && request?.to === "parent" &&
+        request.report && this.#acked(session.id, request.report)
+      ) {
+        this.#toUser(child, "its parent did not archive it");
+      }
+    }
     // Its own turn is over, so nothing is listening for what it waited on.
     for (const waiter of [...this.#waiters]) {
       if (waiter.parentId === session.id) waiter.finish("cancelled");
@@ -2621,9 +2856,13 @@ export function busEvents(
   to: StoredSession,
   text: string,
   delivery: BusReceived["delivery"],
-  extra: { outcome?: BusSent["outcome"]; relay?: RelayedWords } = {},
+  extra: {
+    outcome?: BusSent["outcome"];
+    relay?: RelayedWords;
+    archiveAsk?: string;
+  } = {},
 ): [string, NewEvent][] {
-  const { outcome, relay } = extra;
+  const { outcome, relay, archiveAsk } = extra;
   const sent: BusSent = {
     messageId,
     type,
@@ -2650,6 +2889,7 @@ export function busEvents(
       }
       : { kind: "bus", from: from.id, messageId },
     delivery,
+    ...(archiveAsk !== undefined ? { archiveAsk } : {}),
   };
   const event = (
     kind: string,

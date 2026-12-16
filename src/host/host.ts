@@ -73,6 +73,7 @@ import {
   rescueCheckout,
   type RescueGroup,
   uniqueBranch,
+  worktreeChanges,
   worktreePlace,
 } from "./checkout.ts";
 import { CheckoutGuard } from "./guard.ts";
@@ -104,6 +105,10 @@ import {
 import {
   type AnswerHeldActCommand,
   type AnswerOverageCommand,
+  ARCHIVE_REQUEST_KIND,
+  ARCHIVED_KIND,
+  type ArchivedEvent,
+  type ArchiveRequestEvent,
   type BusReceived,
   CARRY_FAILED_KIND,
   type CheckoutReport,
@@ -220,6 +225,8 @@ export interface HostOptions {
   resolveRepo?: (cwd: string) => RepoInfo;
   /** Lists a repository's linked worktrees. Left out, from its `.git`. */
   linkedWorktrees?: (repoRoot: string) => string[];
+  /** What a linked worktree holds uncommitted. Left out, from git. */
+  worktreeChanges?: typeof worktreeChanges;
   /** The clock the bus's rate limits run on. */
   now?: () => number;
   /** Looks up pull requests for the details rail. Left out, with `gh`. */
@@ -680,6 +687,17 @@ export class AgentHost implements HostApi {
           },
           stopBelow: (sessionId) => this.#stopFamily(sessionId),
           providers: () => [...this.#drivers.keys()],
+          setArchiveRequest: (sessionId, request, event) => {
+            this.#updateSession(sessionId, { archiveRequest: request }, false);
+            if (event) this.#logArchiveRequest(sessionId, event);
+          },
+          archive: (sessionId, issuedBy) =>
+            this.#archive(sessionId, true, issuedBy),
+          running: (sessionId) => {
+            const session = this.#store.session(sessionId);
+            return session ? this.#activityOf(session).running() : [];
+          },
+          worktreeChanges: options.worktreeChanges ?? worktreeChanges,
         },
         bus,
         options.now,
@@ -1625,14 +1643,19 @@ export class AgentHost implements HostApi {
         return this.#setMode(sessionId, command.mode, command.issuedBy);
       case "set-model":
         return this.#setModel(sessionId, command.model, command.issuedBy);
-      case "archive": {
+      case "archive":
         this.#requireSession(sessionId);
-        this.#updateSession(sessionId, { archived: command.archived }, false);
-        if (command.archived) this.#machines?.stopSession(sessionId);
-        // An archived session's family goes quiet with it: nothing it
-        // started keeps working, or sending, where the user no longer looks.
-        if (command.archived) this.#stopFamily(sessionId, true);
-        else this.#bus?.unarchived(sessionId);
+        this.#archive(sessionId, command.archived, command.issuedBy);
+        return Promise.resolve({});
+      case "dismiss-archive-request": {
+        const session = this.#requireSession(sessionId);
+        if (session.archiveRequest) {
+          this.#updateSession(sessionId, { archiveRequest: null }, false);
+          this.#logArchiveRequest(sessionId, {
+            action: "dismissed",
+            issuedBy: command.issuedBy,
+          });
+        }
         return Promise.resolve({});
       }
       case "detach-session": {
@@ -1714,6 +1737,62 @@ export class AgentHost implements HostApi {
     } catch {
       throw new CommandError("bad-directory", `${cwd} is not a directory.`);
     }
+  }
+
+  /**
+   * Archives a session or brings it back, for the user or, archiving, for
+   * the parent the bus let do it. Logged in the session's log, with whether
+   * it answered the session's own request, which it closes.
+   */
+  #archive(sessionId: string, archived: boolean, issuedBy: string): void {
+    const session = this.#requireSession(sessionId);
+    this.#updateSession(sessionId, {
+      archived,
+      ...(archived ? { archiveRequest: null } : {}),
+    }, false);
+    if (session.archived !== archived) {
+      this.#append(
+        sessionId,
+        helmEvent(
+          ARCHIVED_KIND,
+          "system",
+          archived
+            ? issuedBy.startsWith("session:")
+              ? "Archived by the session that started it"
+              : "Archived"
+            : "Unarchived",
+          {
+            archived,
+            issuedBy,
+            requested: archived && session.archiveRequest !== null,
+          } satisfies ArchivedEvent,
+        ),
+      );
+    }
+    if (archived) this.#machines?.stopSession(sessionId);
+    // An archived session's family goes quiet with it: nothing it
+    // started keeps working, or sending, where the user no longer looks.
+    if (archived) this.#stopFamily(sessionId, true);
+    else this.#bus?.unarchived(sessionId);
+  }
+
+  #logArchiveRequest(sessionId: string, event: ArchiveRequestEvent): void {
+    const text = event.action === "requested"
+      ? `Asked to be archived: ${event.reason}`
+      : event.action === "to-user"
+      ? `The request to be archived is the user's to answer: ${event.why}`
+      : event.action === "withdrawn"
+      ? "Request to be archived withdrawn: it was given more to do"
+      : "The user kept it, turning down its request to be archived";
+    this.#append(
+      sessionId,
+      helmEvent(
+        ARCHIVE_REQUEST_KIND,
+        "system",
+        text,
+        event as unknown as Record<string, unknown>,
+      ),
+    );
   }
 
   #requireSession(sessionId: string): StoredSession {
@@ -2560,10 +2639,7 @@ export class AgentHost implements HostApi {
     this.#requireNotHeldForCredits(session);
     const origin = promptOrigin(issuedBy);
     this.#recordPrompt(session, text, issuedBy, origin, typed);
-    if (session.archived) {
-      this.#updateSession(sessionId, { archived: false }, false);
-      this.#bus?.unarchived(sessionId);
-    }
+    if (session.archived) this.#archive(sessionId, false, issuedBy);
     // The user is here: the family's allowance is theirs to give back, and
     // what the bus held for this session follows what they typed.
     if (origin.kind === "human") this.#bus?.attended(session, issuedBy);

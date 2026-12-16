@@ -20,6 +20,7 @@ import {
 } from "./context.ts";
 import { DELTA_KIND, DELTA_SUPERSEDING_KINDS } from "./normalize.ts";
 import {
+  type ArchiveRequest,
   type Command,
   type EventPage,
   type EventRecord,
@@ -67,7 +68,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   group_root TEXT,
   -- Usage credits: 'held' (stopped for spending them, unapproved),
   -- 'allowed' (the human let it), or null.
-  overage TEXT
+  overage TEXT,
+  -- The session's open request to be archived, as JSON, or null. The
+  -- requests themselves are in the log (helm.archive.request).
+  archive_request TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -232,6 +236,9 @@ function sessionFromRow(row: Row): StoredSession {
     repoRoot: row.repo_root as string,
     groupRoot: row.group_root as string | null,
     overage: (row.overage ?? null) as StoredSession["overage"],
+    archiveRequest: row.archive_request
+      ? JSON.parse(row.archive_request as string) as ArchiveRequest
+      : null,
     profile: row.profile as string,
     mode: row.mode as string,
     model: row.model as string | null,
@@ -297,6 +304,9 @@ export class Store {
     }
     if (!columns.has("overage")) {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN overage TEXT");
+    }
+    if (!columns.has("archive_request")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN archive_request TEXT");
     }
   }
 
@@ -447,6 +457,7 @@ export class Store {
         | "groupRoot"
         | "parentId"
         | "overage"
+        | "archiveRequest"
       > & {
         providerStarted: boolean;
         providerSessionId: string | null;
@@ -493,6 +504,12 @@ export class Store {
     }
     if (changes.overage !== undefined) {
       columns.push(["overage", changes.overage]);
+    }
+    if (changes.archiveRequest !== undefined) {
+      columns.push([
+        "archive_request",
+        changes.archiveRequest && JSON.stringify(changes.archiveRequest),
+      ]);
     }
     if (changes.sandboxWritePaths !== undefined) {
       columns.push([

@@ -218,7 +218,9 @@ Two halves with a narrow boundary between them, in one process for now.
   Claude's built-in sub-agents stay beside it, and each session's system prompt
   says which to use for what (a convention, not enforced). A Claude session may
   start a child of another provider (a Gemini critic, say); a Codex or
-  Antigravity session has no bus tools yet and keeps its own sub-agents.
+  Antigravity session has no bus tools yet and keeps its own sub-agents. A
+  session done with its work can ask to be archived; its parent may archive it
+  if it is done and clean, and otherwise the user is offered a button.
   `docs/agent-bus.md` has the design, the limits (`bus` in the config file) and
   the reasons.
 
@@ -725,7 +727,14 @@ not done.
   produce. The user's words reach another session as the user's only when helm
   copies them from its log at an agent's reference (a `relay` origin); relayed,
   they answer no held act and carry no permission with them. Depth, live
-  children, live sessions and send rate are capped.
+  children, live sessions and send rate are capped. The one thing a parent may
+  do to a child beyond directing and stopping it is archive it
+  (`archive_child`), and only once the child is done (nothing working, waiting
+  or running, nothing held for it, no descendant at work) and clean (nothing
+  uncommitted in the linked worktree it works in). Archiving is reversible and
+  logged with who did it. A session may ask to be archived (`request_archive`);
+  without a parent, or when the parent does not or cannot, the user is offered a
+  button.
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
   every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,

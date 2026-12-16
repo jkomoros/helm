@@ -112,3 +112,19 @@ export function contextRemaining(context: ContextUsage | null): string | null {
   const left = Math.max(0, context.window - context.tokens);
   return `${shortTokens(left)} of ${shortTokens(context.window)} tokens left`;
 }
+
+/**
+ * The reason a session gives for asking to be archived, when the page
+ * offers the user the choice: the request is the user's to answer, and the
+ * session is not archived and not at work. Null otherwise. While its parent
+ * decides, or its turn runs on, nothing is offered.
+ */
+export function archiveAsk(
+  session: Pick<SessionRecord, "archived" | "archiveRequest" | "status">,
+): string | null {
+  const request = session.archiveRequest;
+  if (!request || request.to !== "user" || session.archived) return null;
+  return session.status === "idle" || session.status === "error"
+    ? request.reason
+    : null;
+}

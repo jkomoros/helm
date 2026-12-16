@@ -39,6 +39,8 @@ export interface Options {
   worktreesRoot?: string;
   /** Providers offered beside Claude, each with a driver of its own. */
   providers?: ProviderId[];
+  /** What a linked worktree holds uncommitted. Left out, nothing anywhere. */
+  worktreeChanges?: (dir: string) => { root: string; files: string[] } | null;
 }
 
 export async function rig(options: Options = {}) {
@@ -72,6 +74,7 @@ export async function rig(options: Options = {}) {
         ? { repoRoot: cwd, externalGitDir: `${cwd}/.git` }
         : { repoRoot: dir.startsWith(cwd) ? cwd : dir, externalGitDir: null },
     linkedWorktrees: options.linkedWorktrees ?? (() => []),
+    worktreeChanges: options.worktreeChanges ?? (() => null),
     now: () => clock.now,
   });
   await host.start();

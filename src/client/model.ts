@@ -888,6 +888,12 @@ export class Transcript {
           isRecord(native) && native.action === "held" ? "error" : undefined,
         );
         return;
+      case "helm.archive.request":
+        note(event.text ?? "Asked to be archived");
+        return;
+      case "helm.archived":
+        note(event.text ?? "Archived");
+        return;
       case "helm.error":
         note(event.text ?? "Error", "error");
         return;

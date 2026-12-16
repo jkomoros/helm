@@ -19,7 +19,7 @@ prove too tight for real swarms.
 
 ## Primitives
 
-Seven tools, offered to every Claude session by an in-process MCP server named
+Nine tools, offered to every Claude session by an in-process MCP server named
 `helm` (`mcp__helm__<name>` to Claude):
 
 | Tool               | What it does                                                                                   |
@@ -31,6 +31,8 @@ Seven tools, offered to every Claude session by an in-process MCP server named
 | `read_session`     | A parent's or child's status and recent transcript, without what the user typed there.         |
 | `wait_for_session` | Blocks until a child's turn ends; returns its final message.                                   |
 | `stop_session`     | Interrupts a child's turn, unless the user started that turn.                                  |
+| `request_archive`  | Asks for the caller to be archived, with a one-line `reason`. See below.                       |
+| `archive_child`    | Archives a child that is done and clean, for the user. See below.                              |
 
 Sessions are named by helm session ids. A session can address its parent and its
 own children and nobody else: the lead routes between siblings.
@@ -461,6 +463,51 @@ accepted update restarts helm once nothing the orchestrator handed out is still
 at work: none of its built-in sub-agents, and no session below it over the bus,
 at any generation, that is working, waiting or listening. A child that ends in
 the instant helm stops leaves its report owed, and the next start sends it.
+
+## Asking to be archived
+
+A session whose work is over says so with `request_archive({ reason })`. The
+request is recorded at once (`helm.archive.request`, action `requested`) and
+kept on the session (`archiveRequest`), and answered once the turn it was made
+in ends:
+
+- **With a parent**, it goes with the report of that turn: the envelope (or the
+  wait's result) says the child asked, quotes its reason as an agent's words,
+  and points at `archive_child`. If the parent archives it, that is that. If the
+  parent's turn that was given the report ends without archiving it, or
+  `archive_child` refuses, or no report of the turn goes up (the user alone
+  drove it, or the family was stopped), or the parent is archived, or the user
+  takes the child over, the request falls to the user (action `to-user`, with
+  why).
+- **Without one**, it is the user's from the start.
+- More work withdraws it: a session that starts a turn again after asking
+  (anything given to it, or work it left running waking it) has its request
+  closed (`withdrawn`).
+
+The page offers a request that is the user's only once the session rests (idle,
+or stopped on an error): a quiet "Archive?" bar under its last message, with the
+reason, Archive and Keep, and a dashed "archive?" mark on its sidebar row. Keep
+closes the request (`dismissed`); Archive is the ordinary archive.
+
+`archive_child({ sessionId })` lets a parent archive a child of its own, whether
+or not it asked, so a child of another provider, which has no helm tools and
+cannot ask, can still be put away. helm refuses (and a request the child made
+falls to the user) unless the child:
+
+- is the caller's child, and the caller is not in, or under, `plan` mode;
+- is done: not working, waiting or listening, no permission request or usage
+  credits question open, no background work the provider reports running, no bus
+  message it has yet to be given, and no descendant at work;
+- is clean: the linked worktree its directory is in, if it is in one, has no
+  uncommitted change or untracked file that is not ignored. A worktree that has
+  been removed is clean. A directory that is no linked worktree (the parent's
+  own, the repository's root) is not checked: its changes are not one child's.
+
+The checks and the archive are one synchronous step, so nothing starts the child
+between them. Archiving is the user's archive, reversible from the archived
+list, and its family is stopped as when the user archives it. Every archive and
+unarchive, the user's or a parent's, is logged as `helm.archived` with who did
+it (`session:<id>` for a parent) and whether it answered a request.
 
 ## The user's three actions
 

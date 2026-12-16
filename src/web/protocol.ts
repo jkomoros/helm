@@ -363,6 +363,12 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         archived: raw.archived,
       };
+    case "dismiss-archive-request":
+      return {
+        ...base,
+        kind: "dismiss-archive-request",
+        sessionId: sessionId(),
+      };
     case "refill-bus-budget":
       return { ...base, kind: "refill-bus-budget", sessionId: sessionId() };
     case "detach-session":

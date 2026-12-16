@@ -178,6 +178,56 @@ export interface StoredSession {
    * this profile. Null: neither, and the first sign stops it.
    */
   overage: OverageState;
+  /**
+   * The session's open request to be archived, made with its
+   * `request_archive` tool. Null: none open.
+   */
+  archiveRequest: ArchiveRequest | null;
+}
+
+/**
+ * A session's request to be archived, while it is open. `to` is who decides:
+ * its parent, which is told with the report of the turn the request was made
+ * in, or the user, who is offered a button. It falls to the user when there
+ * is no parent to ask, when the parent could not or did not archive it in
+ * the turn it was told in, or when it was taken over.
+ */
+export interface ArchiveRequest {
+  /** The agent's one line of why. An agent's words. */
+  reason: string;
+  at: string;
+  to: "parent" | "user";
+  /** With `to: "parent"`: the report that carried it, once one did. */
+  report?: string;
+}
+
+/** The kind of the events that record a request to be archived, step by step. */
+export const ARCHIVE_REQUEST_KIND = "helm.archive.request";
+
+/** The `native` of a `helm.archive.request` event. */
+export interface ArchiveRequestEvent {
+  /**
+   * `requested`: the agent asked. `to-user`: it fell to the user. `withdrawn`:
+   * the session was given more to do. `dismissed`: the user said no.
+   */
+  action: "requested" | "to-user" | "withdrawn" | "dismissed";
+  reason?: string;
+  to?: ArchiveRequest["to"];
+  /** Why it fell to the user, or who dismissed it. */
+  why?: string;
+  issuedBy?: string;
+}
+
+/** The kind of the event that records a session being archived or unarchived. */
+export const ARCHIVED_KIND = "helm.archived";
+
+/** The `native` of a `helm.archived` event. */
+export interface ArchivedEvent {
+  archived: boolean;
+  /** The user's login, or `session:<id>` for a parent that archived its child. */
+  issuedBy: string;
+  /** Whether it answered the session's own request. */
+  requested: boolean;
 }
 
 export type OverageState = "held" | "allowed" | null;
@@ -267,6 +317,11 @@ export interface BusReceived {
    * held, the receiver being archived; given when it is unarchived.
    */
   delivery: "prompt" | "wait" | "logged";
+  /**
+   * On a report: the child asked, in the turn reported, to be archived, for
+   * this reason. An agent's words.
+   */
+  archiveAsk?: string;
 }
 
 /** `native` of `helm.bus.delivered`, in the receiver's log: the agent has it. */
@@ -743,6 +798,12 @@ export interface MoveCommand extends CommandBase {
  * `allow` lets it spend them from now on and carries on the turn; `deny`
  * leaves it stopped.
  */
+/** The user turns down a session's request to be archived. */
+export interface DismissArchiveRequestCommand extends CommandBase {
+  kind: "dismiss-archive-request";
+  sessionId: string;
+}
+
 export interface AnswerOverageCommand extends CommandBase {
   kind: "answer-overage";
   sessionId: string;
@@ -968,6 +1029,7 @@ export type Command =
   | PromoteSubagentCommand
   | AnswerHeldActCommand
   | AnswerOverageCommand
+  | DismissArchiveRequestCommand
   | ClaimsCommand;
 
 /**

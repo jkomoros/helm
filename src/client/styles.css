@@ -492,6 +492,11 @@ pre code {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
+/* A reserve account, or the line they wait behind. */
+.menu-item.muted {
+  color: var(--muted);
+}
+
 .menu-item[aria-disabled="true"] {
   color: var(--muted);
   cursor: default;
@@ -817,6 +822,37 @@ button.usage-line:hover {
   color: var(--waiting);
 }
 
+/*
+ * Reserve accounts act as if they were not there: one muted line at the foot
+ * of a list shows them, greyed.
+ */
+button.reserve-toggle {
+  justify-self: start;
+  margin-top: 2px;
+  padding: 1px 0;
+  font-size: var(--rail-small);
+  color: var(--muted);
+  opacity: 0.8;
+}
+
+button.reserve-toggle:hover {
+  color: var(--text);
+  opacity: 1;
+}
+
+.reserve-list {
+  display: grid;
+  gap: 1px;
+  opacity: 0.55;
+}
+
+option.reserve-toggle,
+optgroup.reserve,
+optgroup.reserve option,
+option.reserve {
+  color: var(--muted);
+}
+
 .badge.reserve {
   color: var(--waiting);
   border-color: color-mix(in srgb, var(--waiting) 45%, transparent);
@@ -900,7 +936,8 @@ button.usage-line:hover {
 
 @media (pointer: coarse) {
   .usage-head,
-  button.usage-line {
+  button.usage-line,
+  button.reserve-toggle {
     min-height: 44px;
   }
 }

@@ -242,7 +242,9 @@ export class ContextMenu extends LitElement {
     return html`
       <button
         type="button"
-        class="menu-item ${level.active === index ? "active" : ""}"
+        class="menu-item ${level.active === index ? "active" : ""} ${item.muted
+          ? "muted"
+          : ""}"
         role="${radio ? "menuitemradio" : "menuitem"}"
         tabindex="-1"
         data-index="${index}"

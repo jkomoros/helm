@@ -14,6 +14,7 @@ import type {
 import { offeredModel } from "./session-model.ts";
 import { choiceLabel, isTopTier } from "./top-tier.ts";
 import { everyNode, type RailNode } from "./subagents.ts";
+import { reserveHeading, splitReserve } from "./reserve.ts";
 
 export type MenuItem =
   | {
@@ -24,8 +25,10 @@ export type MenuItem =
     checked?: boolean;
     disabled?: boolean;
     title?: string;
+    /** Greyed: a reserve account, there when asked for. */
+    muted?: boolean;
   }
-  | { kind: "submenu"; label: string; items: MenuItem[] }
+  | { kind: "submenu"; label: string; items: MenuItem[]; muted?: boolean }
   /** A label over the items that follow, not itself a choice. */
   | { kind: "heading"; label: string }
   | { kind: "separator" };
@@ -155,23 +158,56 @@ export function sessionMenu(
     .filter((each) => !orchestrator || each.id === session.provider)
     .map((each) => ({
       provider: each,
-      profiles: each.profiles.filter((profile) =>
-        each.id !== session.provider || profile !== session.profile
+      ...splitReserve(
+        each.profiles.filter((profile) =>
+          each.id !== session.provider || profile !== session.profile
+        ),
+        (profile) => each.reserveProfiles?.includes(profile) ?? false,
       ),
-    }))
-    .filter((place) => place.profiles.length > 0);
-  const moveItems: MenuItem[] = places.flatMap((place) => [
-    ...(places.length > 1 || place.provider.id !== session.provider
-      ? [{ kind: "heading", label: place.provider.label } as MenuItem]
+    }));
+  const moveTo = (provider: ProviderId, profile: string, muted = false) =>
+    action(
+      context.profileLabel(profile),
+      () => actions.move(provider, profile),
+      {
+        disabled: context.moving,
+        ...(muted ? { muted } : {}),
+      },
+    );
+  // Reserve accounts act as if they were not there, behind one muted line at
+  // the foot.
+  const listing = places.filter((place) => place.everyday.length > 0);
+  const reserving = places.filter((place) => place.reserve.length > 0);
+  const reserveCount = reserving.reduce(
+    (sum, place) => sum + place.reserve.length,
+    0,
+  );
+  const moveItems: MenuItem[] = [
+    ...listing.flatMap((place) => [
+      ...(listing.length > 1 || place.provider.id !== session.provider
+        ? [{ kind: "heading", label: place.provider.label } as MenuItem]
+        : []),
+      ...place.everyday.map((profile) => moveTo(place.provider.id, profile)),
+    ]),
+    ...(reserveCount > 0
+      ? [
+        ...(listing.length > 0 ? [separator] : []),
+        {
+          kind: "submenu",
+          label: reserveHeading(reserveCount),
+          muted: true,
+          items: reserving.flatMap((place) => [
+            ...(reserving.length > 1 || place.provider.id !== session.provider
+              ? [{ kind: "heading", label: place.provider.label } as MenuItem]
+              : []),
+            ...place.reserve.map((profile) =>
+              moveTo(place.provider.id, profile, true)
+            ),
+          ]),
+        } as MenuItem,
+      ]
       : []),
-    ...place.profiles.map((profile) =>
-      action(
-        context.profileLabel(profile),
-        () => actions.move(place.provider.id, profile),
-        { disabled: context.moving },
-      )
-    ),
-  ]);
+  ];
 
   // Where it is listed, which changes nothing about where it works.
   const groupItems: MenuItem[] = [

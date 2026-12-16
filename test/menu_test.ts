@@ -130,12 +130,15 @@ function outline(items: MenuItem[], depth = 0): string[] {
       case "heading":
         return [`${pad}# ${item.label}`];
       case "submenu":
-        return [`${pad}${item.label} >`, ...outline(item.items, depth + 1)];
+        return [
+          `${pad}${item.muted ? "~ " : ""}${item.label} >`,
+          ...outline(item.items, depth + 1),
+        ];
       case "action":
         return [
-          `${pad}${item.checked ? "* " : ""}${item.label}${
-            item.disabled ? " (off)" : ""
-          }`,
+          `${pad}${item.muted ? "~ " : ""}${
+            item.checked ? "* " : ""
+          }${item.label}${item.disabled ? " (off)" : ""}`,
         ];
     }
   });
@@ -205,6 +208,48 @@ Deno.test("an idle session's menu offers what helm can do with it", () => {
     "Feedback about this session…",
     "Archive",
   ]);
+});
+
+Deno.test("reserve accounts wait behind one muted line in the move menu", () => {
+  const { calls, actions } = recorder();
+  const providers = [
+    {
+      ...claude,
+      profiles: ["~/.claude", "~/.claude-work", "~/.claude-other"],
+      reserveProfiles: ["~/.claude-other"],
+    },
+    {
+      ...codex,
+      profiles: ["~/.codex", "~/.codex-spare"],
+      reserveProfiles: ["~/.codex-spare"],
+    },
+  ];
+  const items = sessionMenu(session(), context(actions, { providers }));
+  const move = find(items, "Move to account");
+  assert(move?.kind === "submenu");
+  assertEquals(outline(move.items), [
+    "# Claude",
+    "P ~/.claude-work",
+    "# Codex",
+    "P ~/.codex",
+    "--",
+    "~ Reserve accounts (2) >",
+    "  # Claude",
+    "  ~ P ~/.claude-other",
+    "  # Codex",
+    "  ~ P ~/.codex-spare",
+  ]);
+  choose(items, "P ~/.codex-spare");
+  assertEquals(calls, [["move", "codex", "~/.codex-spare"]]);
+
+  // On a reserve account already, the others are still kept back.
+  const onReserve = sessionMenu(
+    session({ profile: "~/.claude-other" }),
+    context(actions, { providers: [providers[0]] }),
+  );
+  const moveOn = find(onReserve, "Move to account");
+  assert(moveOn?.kind === "submenu");
+  assertEquals(outline(moveOn.items), ["P ~/.claude", "P ~/.claude-work"]);
 });
 
 Deno.test("a session's menu follows its state", () => {

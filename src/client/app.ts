@@ -72,6 +72,12 @@ import {
 } from "./session-model.ts";
 import { choiceLabel, isTopTier, TOP_TIER_MARK } from "./top-tier.ts";
 import {
+  RESERVE_TOGGLE,
+  reserveHeading,
+  reserveToggleLabel,
+  splitReserve,
+} from "./reserve.ts";
+import {
   ancestors,
   parsePlace,
   type Place,
@@ -187,6 +193,8 @@ export class HelmApp extends LitElement {
   #rail = new RailState(tabStorage());
   /** Whether the usage panel shows every window. */
   #usage = new UsagePreference(browserStorage());
+  /** The lists showing their reserve accounts; each starts without them. */
+  #showingReserve = new Set<string>();
   /** Whether the details rail beside an open session is shown. */
   #detailsRail = new DetailsPreference(
     browserStorage(),
@@ -2035,12 +2043,28 @@ export class HelmApp extends LitElement {
    */
   #limitsView(): TemplateResult | typeof nothing {
     if (this.#limits.length === 0) return nothing;
-    const rows = profileUsage(this.#description?.providers ?? [], this.#limits);
+    // Reserve accounts wait behind one muted line at the foot.
+    const { everyday: rows, reserve } = splitReserve(
+      profileUsage(this.#description?.providers ?? [], this.#limits),
+      (row) => this.#isReserve(row.profile),
+    );
     const expanded = this.#usage.expanded;
     const toggle = (open: boolean) => {
       this.#usage.set(open);
       this.requestUpdate();
     };
+    const showing = expanded && this.#showingReserve.has("usage");
+    const reserveLine = reserve.length === 0 ? nothing : html`
+      <button
+        class="reserve-toggle"
+        aria-expanded="${showing}"
+        title="Accounts used only with your permission"
+        @click="${() => {
+          this.#toggleReserve("usage", !showing);
+          if (!expanded) toggle(true);
+        }}"
+      >${reserveToggleLabel(reserve.length, showing)}</button>
+    `;
     return html`
       <section class="usage ${expanded ? "expanded" : ""}">
         <button
@@ -2061,6 +2085,14 @@ export class HelmApp extends LitElement {
             </button>
           `
         )}
+        ${reserveLine}
+        ${showing
+          ? html`
+            <div class="reserve-list">${reserve.map((row) =>
+              this.#usageDetail(row)
+            )}</div>
+          `
+          : nothing}
       </section>
     `;
   }
@@ -2254,6 +2286,7 @@ export class HelmApp extends LitElement {
         !this.#isReserve(this.#newProfile)
       ? this.#newProfile
       : provider.defaultProfile;
+    const newReserve = `new:${provider.id}`;
     return html`
       <main class="pane">
         <form class="new-session" @submit="${this.#start}">
@@ -2325,22 +2358,39 @@ export class HelmApp extends LitElement {
                     name="profile"
                     data-draft="new:profile:${provider.id}"
                     @change="${(event: Event) => {
-                      this.#newProfile =
-                        (event.currentTarget as HTMLSelectElement).value;
+                      const select = event.currentTarget as HTMLSelectElement;
+                      if (select.value === RESERVE_TOGGLE) {
+                        // Not a choice: puts the last one back.
+                        select.value = this.#newProfile &&
+                            provider.profiles.includes(this.#newProfile)
+                          ? this.#newProfile
+                          : profile;
+                        this.#toggleReserve(
+                          newReserve,
+                          !this.#showingReserve.has(newReserve),
+                        );
+                        return;
+                      }
+                      this.#newProfile = select.value;
                       this.requestUpdate();
                     }}"
                   >
-                    ${provider.profiles.map((each) =>
-                      html`
-                        <option
-                          value="${each}"
-                          ?selected="${each === profile}"
-                        >${[
-                          each,
-                          this.#accountLabel(each),
-                          this.#isReserve(each) && "reserve",
-                        ].filter(Boolean).join(" · ")}</option>
-                      `
+                    ${this.#profileOptions(
+                      provider.profiles,
+                      newReserve,
+                      (each) => each === profile,
+                      (each) =>
+                        html`
+                          <option
+                            value="${each}"
+                            ?selected="${each === profile}"
+                            class="${this.#isReserve(each) ? "reserve" : ""}"
+                          >${[
+                            each,
+                            this.#accountLabel(each),
+                            this.#isReserve(each) && "reserve",
+                          ].filter(Boolean).join(" · ")}</option>
+                        `,
                     )}
                   </select>
                 </label>
@@ -2580,6 +2630,47 @@ export class HelmApp extends LitElement {
     ].filter(Boolean).join(" · ");
   }
 
+  /**
+   * A select's options for these profiles: the reserve ones left out, behind
+   * a muted "Reserve accounts" choice at the foot that shows them, greyed.
+   * `keep` is listed as usual all the same: what is chosen now.
+   */
+  #profileOptions(
+    profiles: readonly string[],
+    where: string,
+    keep: (profile: string) => boolean,
+    option: (profile: string) => TemplateResult,
+  ): TemplateResult {
+    const { everyday, reserve } = splitReserve(
+      profiles,
+      (profile) => this.#isReserve(profile),
+      keep,
+    );
+    const showing = this.#showingReserve.has(where);
+    return html`
+      ${everyday.map(option)}
+      ${reserve.length === 0 ? nothing : html`
+        <option value="${RESERVE_TOGGLE}" class="reserve-toggle">
+          ${reserveToggleLabel(reserve.length, showing)}
+        </option>
+        ${showing
+          ? html`
+            <optgroup label="${reserveHeading(reserve.length)}" class="reserve">
+              ${reserve.map(option)}
+            </optgroup>
+          `
+          : nothing}
+      `}
+    `;
+  }
+
+  /** Shows or hides the reserve accounts in one list: `where` names it. */
+  #toggleReserve(where: string, show: boolean): void {
+    if (show) this.#showingReserve.add(where);
+    else this.#showingReserve.delete(where);
+    this.requestUpdate();
+  }
+
   /** Whether a profile is kept in reserve, used only with the human's yes. */
   #isReserve(profile: string): boolean {
     return this.#description?.providers.some((provider) =>
@@ -2600,15 +2691,46 @@ export class HelmApp extends LitElement {
       provider.id === session.provider &&
       provider.profiles.includes(session.profile)
     );
-    const options = (provider: ProviderDescription) =>
-      provider.profiles.map((profile) =>
-        html`
-          <option
-            value="${value(provider.id, profile)}"
-            .selected="${value(provider.id, profile) === current}"
-          >${this.#profileLabel(profile)}</option>
+    const option = (provider: ProviderDescription, profile: string) =>
+      html`
+        <option
+          value="${value(provider.id, profile)}"
+          .selected="${value(provider.id, profile) === current}"
+          class="${this.#isReserve(profile) ? "reserve" : ""}"
+        >${this.#profileLabel(profile)}</option>
+      `;
+    // Reserve accounts wait behind one muted choice at the foot, all but the
+    // one this session runs on.
+    const places = providers.map((provider) => ({
+      provider,
+      ...splitReserve(
+        provider.profiles,
+        (profile) => this.#isReserve(profile),
+        (profile) => value(provider.id, profile) === current,
+      ),
+    }));
+    const options = (place: (typeof places)[number]) =>
+      place.everyday.map((profile) => option(place.provider, profile));
+    const where = `account:${session.id}`;
+    const showing = this.#showingReserve.has(where);
+    const reserveCount = places.reduce(
+      (sum, place) => sum + place.reserve.length,
+      0,
+    );
+    const reserveOptions = reserveCount === 0 ? nothing : html`
+      <option value="${RESERVE_TOGGLE}" class="reserve-toggle">
+        ${reserveToggleLabel(reserveCount, showing)}
+      </option>
+      ${showing
+        ? html`
+          <optgroup label="${reserveHeading(reserveCount)}" class="reserve">
+            ${places.flatMap((place) =>
+              place.reserve.map((profile) => option(place.provider, profile))
+            )}
+          </optgroup>
         `
-      );
+        : nothing}
+    `;
     return html`
       <select
         class="account-select"
@@ -2618,6 +2740,12 @@ export class HelmApp extends LitElement {
         ?disabled="${this.#busy.has(`move:${session.id}`)}"
         @change="${async (event: Event) => {
           const select = event.currentTarget as HTMLSelectElement;
+          if (select.value === RESERVE_TOGGLE) {
+            // Not a choice: the session stays where it is.
+            select.value = current;
+            this.#toggleReserve(where, !showing);
+            return;
+          }
           const [id, ...rest] = select.value.split(" ");
           const moved = await this.#move(session, id, rest.join(" "));
           if (!moved && select.isConnected) select.value = current;
@@ -2628,15 +2756,17 @@ export class HelmApp extends LitElement {
                         ${this.#profileLabel(session.profile)}
                       </option>
                     `}
-                    ${providers.length === 1
-                      ? options(providers[0])
-                      : providers.map((provider) =>
-                        html`
-                          <optgroup label="${provider.label}">${options(
-                            provider,
-                          )}</optgroup>
-                        `
-                      )}
+                    ${places.length === 1
+                      ? options(places[0])
+                      : places.filter((place) => place.everyday.length > 0)
+                        .map((place) =>
+                          html`
+                            <optgroup label="${place.provider.label}">${options(
+                              place,
+                            )}</optgroup>
+                          `
+                        )}
+                    ${reserveOptions}
                   </select>
     `;
   }

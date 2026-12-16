@@ -100,6 +100,15 @@ export interface HelmConfig {
    * true here; with it off helm spends no quota on claims.
    */
   claims: ClaimsConfig;
+  /**
+   * Which models the page marks as top tier, with a call-out colour and a
+   * ✦ wherever their names show. Each is a pattern matched without regard
+   * to case anywhere in a model's id or name, `*` standing for anything:
+   * `["fable", "gpt-6-astra"]`. Null (left out): the defaults in
+   * `src/client/top-tier.ts`, Claude's Fable and Gemini's Carbon. An empty
+   * list marks none.
+   */
+  topTierModels: string[] | null;
 }
 
 export function expandHome(path: string): string {
@@ -338,6 +347,7 @@ export function resolveConfig(
     updateAutomatically: raw.updateAutomatically === true,
     bus: busConfig(raw.bus),
     claims: claimsConfig(raw.claims),
+    topTierModels: stringList(raw.topTierModels, "topTierModels") ?? null,
   };
 }
 

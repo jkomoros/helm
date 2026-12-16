@@ -12,6 +12,7 @@ import type {
   SessionRecord,
 } from "../host/types.ts";
 import { offeredModel } from "./session-model.ts";
+import { choiceLabel, isTopTier } from "./top-tier.ts";
 import { everyNode, type RailNode } from "./subagents.ts";
 
 export type MenuItem =
@@ -63,6 +64,8 @@ export interface SessionMenuContext {
   providers: ProviderDescription[];
   /** The models offered for its profile, once known. */
   models: ModelDescription[];
+  /** Patterns for the top-tier models, when the config sets them. */
+  topTierModels?: string[];
   profileLabel(profile: string): string;
   /** Its sub-agents as the sidebar shows them now. */
   rail: RailNode[];
@@ -126,10 +129,17 @@ export function sessionMenu(
 
   const current = offeredModel(session, context.models);
   const model = (each: ModelDescription) =>
-    action(each.label, () => actions.setModel(each.id), {
-      checked: each === current,
-      title: each.description,
-    });
+    action(
+      choiceLabel(
+        each.label,
+        isTopTier(each.id, context.models, context.topTierModels),
+      ),
+      () => actions.setModel(each.id),
+      {
+        checked: each === current,
+        title: each.description,
+      },
+    );
   const secondary = context.models.filter((each) => each.secondary);
   const modelItems: MenuItem[] = [
     ...context.models.filter((each) => !each.secondary).map(model),

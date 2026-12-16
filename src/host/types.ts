@@ -983,6 +983,11 @@ export interface HostDescription {
   recentDirectories: string[];
   /** The other Macs linked to this helm; left out when none. */
   machines?: MachineDescription[];
+  /**
+   * Patterns for the models the page marks top tier, when the config sets
+   * them; left out, the page's own defaults.
+   */
+  topTierModels?: string[];
 }
 
 export type HostNotification =

@@ -13,6 +13,8 @@
   --listening: #2f5fd0;
   --error: #c23b33;
   --idle: #a9a59d;
+  /* A provider's top-tier model, wherever its name shows: no status's colour. */
+  --top-tier: #8a3fc4;
   --code: #efede8;
   --radius: 8px;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -34,6 +36,7 @@
     --listening: #7ea2ff;
     --error: #f0736a;
     --idle: #5d6067;
+    --top-tier: #c99bff;
     --code: #121315;
   }
 }
@@ -87,6 +90,17 @@ select {
   border-radius: 6px;
   padding: 5px 11px;
   cursor: pointer;
+}
+
+/* A top-tier model's name, and a choice of one: see src/client/top-tier.ts. */
+.top-tier,
+select:has(option.top-tier:checked) {
+  color: var(--top-tier);
+}
+
+select:has(option.top-tier:checked) option:not(.top-tier),
+select:has(option.top-tier:checked) optgroup {
+  color: var(--text);
 }
 
 button:disabled {

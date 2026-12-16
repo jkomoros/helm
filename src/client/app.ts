@@ -70,6 +70,7 @@ import {
   offeredModel,
   serviceAndModel,
 } from "./session-model.ts";
+import { choiceLabel, isTopTier, TOP_TIER_MARK } from "./top-tier.ts";
 import {
   ancestors,
   parsePlace,
@@ -1300,6 +1301,8 @@ export class HelmApp extends LitElement {
         needs ? needsText(needs) : STATUS_LABEL[session.status],
         ...details,
       ].join(" · ");
+      const detailsView = [this.#modelName(session), ...(where ? [where] : [])]
+        .flatMap((part) => [" · ", part]);
       const { nodes, hidden, showing } = this.#railOf(session);
       const gauge = contextGauge(session.context);
       const key = `session:${session.id}`;
@@ -1366,10 +1369,8 @@ export class HelmApp extends LitElement {
                   <span class="session-title">
                     ${session.title}
                     <span class="session-meta" title="${meta}">${needs
-                      ? html`<span class="needs">${needsView(needs)}</span>${
-                        ["", ...details].join(" · ")
-                      }`
-                      : meta}</span>
+                      ? html`<span class="needs">${needsView(needs)}</span>`
+                      : STATUS_LABEL[session.status]}${detailsView}</span>
                   </span>
                   ${gauge && gauge.level !== "ok"
                     ? html`<span class="context-hot ${gauge.level}" title="${gauge.title}">${gauge.percent}%</span>`
@@ -1681,6 +1682,7 @@ export class HelmApp extends LitElement {
       current: session.id === this.#currentId,
       providers: this.#description?.providers ?? [],
       models: this.#description?.models[session.profile] ?? [],
+      topTierModels: this.#description?.topTierModels,
       profileLabel: (profile) => this.#profileLabel(profile),
       rail: nodes,
       hiddenSubagents: hidden,
@@ -2184,7 +2186,11 @@ export class HelmApp extends LitElement {
           value="${model.id}"
           ?selected="${model === chosen}"
           title="${model.description}"
-        >${model.label}${model.default ? " (default)" : ""}</option>
+          class="${this.#topTier(model.id, models) ? "top-tier" : ""}"
+        >${choiceLabel(
+          model.label,
+          this.#topTier(model.id, models),
+        )}${model.default ? " (default)" : ""}</option>
       `;
     const secondary = models.filter((model) => model.secondary);
     // Keyed, so another profile's list starts from its own default.
@@ -2406,6 +2412,23 @@ export class HelmApp extends LitElement {
     );
   }
 
+  /** Whether a model is top tier, by the config's patterns or the page's. */
+  #topTier(
+    model: string | null | undefined,
+    models: ModelDescription[],
+  ): boolean {
+    return isTopTier(model, models, this.#description?.topTierModels);
+  }
+
+  /** A session's service and model, called out when the model is top tier. */
+  #modelName(session: SessionRecord): TemplateResult | string {
+    const models = this.#description?.models[session.profile] ?? [];
+    const name = serviceAndModel(session, models);
+    return this.#topTier(session.model, models)
+      ? html`<span class="top-tier" title="Top-tier model">${TOP_TIER_MARK} ${name}</span>`
+      : name;
+  }
+
   #modelSelect(session: SessionRecord): TemplateResult {
     const models = this.#description?.models[session.profile] ?? [];
     const current = offeredModel(session, models);
@@ -2415,7 +2438,8 @@ export class HelmApp extends LitElement {
           value="${model.id}"
           .selected="${model === current}"
           title="${model.description}"
-        >${model.label}</option>
+          class="${this.#topTier(model.id, models) ? "top-tier" : ""}"
+        >${choiceLabel(model.label, this.#topTier(model.id, models))}</option>
       `;
     const secondary = models.filter((model) => model.secondary);
     return html`
@@ -2437,8 +2461,18 @@ export class HelmApp extends LitElement {
         }}"
       >
         ${current ? nothing : html`
-          <option value="" .selected="${true}" disabled>
-            ${session.model ?? "Model"}
+          <option
+            value=""
+            .selected="${true}"
+            disabled
+            class="${this.#topTier(session.model, models) ? "top-tier" : ""}"
+          >
+            ${session.model
+              ? choiceLabel(
+                session.model,
+                this.#topTier(session.model, models),
+              )
+              : "Model"}
           </option>
         `}
         ${models.filter((model) => !model.secondary).map(option)}
@@ -2929,10 +2963,7 @@ export class HelmApp extends LitElement {
               ) ?? session.profile}
             </dd>
             <dt>Model</dt>
-            <dd>${serviceAndModel(
-              session,
-              this.#description?.models[session.profile] ?? [],
-            )}</dd>
+            <dd>${this.#modelName(session)}</dd>
             <dt>Started</dt>
             <dd title="${session.createdAt}">${ago(session.createdAt)}</dd>
             <dt>Last active</dt>

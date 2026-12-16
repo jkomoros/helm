@@ -608,3 +608,13 @@ Deno.test("the header menu leads to Claims, with its count, and to sounds", () =
   );
   assertEquals(labels, [["Claims", undefined], ["Sounds", false]]);
 });
+
+Deno.test("a top-tier model is marked in the model menu", () => {
+  const { actions } = recorder();
+  const models = (changes: Partial<SessionMenuContext>) =>
+    outline(sessionMenu(session(), context(actions, changes))).filter((line) =>
+      line === "  * Large" || line === "  * Large ✦" || line.startsWith("  Old")
+    );
+  assertEquals(models({ topTierModels: ["large"] }), ["  * Large ✦", "  Old"]);
+  assertEquals(models({}), ["  * Large", "  Old"]);
+});

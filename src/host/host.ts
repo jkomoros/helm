@@ -158,6 +158,8 @@ export interface HostConfig {
   bus?: BusConfig;
   /** How claims are kept up. Left out, helm runs no agents for them. */
   claims?: Partial<ClaimsConfig>;
+  /** Patterns for the models the page marks top tier. Left out, its own. */
+  topTierModels?: string[] | null;
 }
 
 export interface RepoInfo {
@@ -832,6 +834,9 @@ export class AgentHost implements HostApi {
       accounts: Object.fromEntries(this.#accounts),
       defaultSandbox: this.#config.defaultSandbox,
       recentDirectories: this.#store.recentDirectories(RECENT_DIRECTORIES),
+      ...(this.#config.topTierModels
+        ? { topTierModels: this.#config.topTierModels }
+        : {}),
     };
   }
 

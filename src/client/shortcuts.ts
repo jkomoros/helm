@@ -1,0 +1,417 @@
+/**
+ * The page's keyboard shortcuts: one table, and the pure logic that reads
+ * it. The key handler in `app.ts`, the `?` list and (later) the keycaps on
+ * buttons and menus all come from `SHORTCUTS`, so they cannot drift apart.
+ * See docs/keyboard-shortcuts.md.
+ *
+ * Gmail's way: single keys without modifiers, and `g` then a letter to jump.
+ * Nothing fires while typing except Esc (leave the box, draft kept) and
+ * ⌘↵ (send, handled in `keys.ts`). Any key held with ⌘, Ctrl or Alt goes
+ * to the browser untouched.
+ */
+
+/**
+ * Where a shortcut works. `page`: anywhere not typing. `session`: while a
+ * session is open. `typing`: in a text box; listed in help, handled by the
+ * box itself or the Esc chain, never by `match`.
+ */
+export type Scope = "page" | "session" | "typing";
+
+export type Group = "Getting around" | "This session" | "Writing" | "App";
+
+/** The order groups are listed in help. */
+export const GROUPS: readonly Group[] = [
+  "Getting around",
+  "This session",
+  "Writing",
+  "App",
+];
+
+export interface Shortcut {
+  id: string;
+  /** One key, or a sequence (`["g", "c"]`), each as `event.key` gives it. */
+  keys: readonly string[];
+  label: string;
+  group: Group;
+  scope: Scope;
+}
+
+export const SHORTCUTS = [
+  // Getting around
+  {
+    id: "next-session",
+    keys: ["j"],
+    label: "Next session",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "previous-session",
+    keys: ["k"],
+    label: "Previous session",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "next-needs",
+    keys: ["n"],
+    label: "Next session that needs you",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "list",
+    keys: ["u"],
+    label: "Back to the list",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "open-row",
+    keys: ["o"],
+    label: "Open the focused row",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "go-needs",
+    keys: ["g", "n"],
+    label: "Go to Needs you",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "go-list",
+    keys: ["g", "l"],
+    label: "Go to the list",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "go-claims",
+    keys: ["g", "c"],
+    label: "Go to Claims",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
+    id: "go-overview",
+    keys: ["g", "o"],
+    label: "Go to Overview",
+    group: "Getting around",
+    scope: "session",
+  },
+  {
+    id: "go-chat",
+    keys: ["g", "t"],
+    label: "Go to Chat",
+    group: "Getting around",
+    scope: "session",
+  },
+  // This session
+  {
+    id: "reply",
+    keys: ["r"],
+    label: "Reply",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "archive",
+    keys: ["e"],
+    label: "Archive / unarchive",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "undo",
+    keys: ["z"],
+    label: "Undo",
+    group: "This session",
+    scope: "page",
+  },
+  {
+    id: "menu",
+    keys: ["."],
+    label: "All actions…",
+    group: "This session",
+    scope: "session",
+  },
+  // Writing
+  {
+    id: "send",
+    keys: ["Mod", "Enter"],
+    label: "Send",
+    group: "Writing",
+    scope: "typing",
+  },
+  {
+    id: "leave-box",
+    keys: ["Escape"],
+    label: "Leave the box, draft kept",
+    group: "Writing",
+    scope: "typing",
+  },
+  // App
+  {
+    id: "new-session",
+    keys: ["c"],
+    label: "New session",
+    group: "App",
+    scope: "page",
+  },
+  {
+    id: "close",
+    keys: ["Escape"],
+    label: "Close the topmost thing",
+    group: "App",
+    scope: "typing",
+  },
+  {
+    id: "help",
+    keys: ["?"],
+    label: "This help",
+    group: "App",
+    scope: "page",
+  },
+] as const satisfies readonly Shortcut[];
+
+type Entry = (typeof SHORTCUTS)[number];
+
+/** Every shortcut's id. */
+export type AnyShortcutId = Entry["id"];
+
+/** The shortcuts the page binds a handler to: those `match` can return. */
+export type ShortcutId = Extract<Entry, { scope: "page" | "session" }>["id"];
+
+/** A sequence waits this long for its second key. */
+export const SEQUENCE_MS = 1500;
+
+/** What the handler knows of where the page stands. */
+export interface KeyState {
+  /** The first key of a sequence pressed, and when, if one waits. */
+  pending: { key: string; at: number } | null;
+  /** Focus is in a text box. */
+  typing: boolean;
+  /** Which scopes are active; `page` always is. */
+  scopes: ReadonlySet<Scope>;
+  now: number;
+}
+
+/** The fields of a keydown `match` reads, so a test can pass a plain object. */
+export interface KeyPress {
+  key: string;
+  code: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  altKey: boolean;
+  isComposing: boolean;
+  repeat: boolean;
+  keyCode?: number;
+}
+
+export type Match =
+  | { run: ShortcutId }
+  | { pending: string }
+  | { escape: true }
+  | null;
+
+/**
+ * The key as the table names it. A layout without Latin letters (Cyrillic,
+ * Greek, Hebrew…) gives the letter at the same place on a QWERTY board, as
+ * Gmail does; any other layout's own character is kept, so `?` is wherever
+ * the user types `?`.
+ */
+export function keyName(press: Pick<KeyPress, "key" | "code">): string {
+  const { key, code } = press;
+  if (key.length === 1 && /\p{L}/u.test(key) && !/[a-z]/i.test(key)) {
+    const letter = /^Key([A-Z])$/.exec(code)?.[1];
+    if (letter) {
+      return key === key.toLowerCase() ? letter.toLowerCase() : letter;
+    }
+  }
+  return key;
+}
+
+function bound(
+  entry: Entry,
+): entry is Extract<Entry, { scope: "page" | "session" }> {
+  return entry.scope !== "typing";
+}
+
+/**
+ * What a key does, given where focus is and what is pending: run a
+ * shortcut, wait for a sequence's second key, walk the Esc chain, or
+ * nothing (null), and then the browser has it. A pending sequence ends with
+ * whatever key comes next, matched or not.
+ */
+export function match(state: KeyState, press: KeyPress): Match {
+  if (press.isComposing || press.keyCode === 229) return null;
+  if (press.ctrlKey || press.metaKey || press.altKey) return null;
+  if (press.key === "Escape") return { escape: true };
+  if (state.typing) return null;
+  const key = keyName(press);
+  if (press.repeat && key !== "j" && key !== "k") return null;
+  const pending = state.pending && state.now - state.pending.at <= SEQUENCE_MS
+    ? state.pending.key
+    : null;
+  const live = (entry: Entry) =>
+    bound(entry) && (entry.scope === "page" || state.scopes.has(entry.scope));
+  if (pending) {
+    const found = SHORTCUTS.find((entry) =>
+      live(entry) && entry.keys.length === 2 && entry.keys[0] === pending &&
+      entry.keys[1] === key
+    );
+    return found && bound(found) ? { run: found.id } : null;
+  }
+  for (const entry of SHORTCUTS) {
+    if (!live(entry) || !bound(entry)) continue;
+    if (entry.keys.length === 1 && entry.keys[0] === key) {
+      return { run: entry.id };
+    }
+  }
+  if (SHORTCUTS.some((entry) => live(entry) && entry.keys[0] === key)) {
+    return { pending: key };
+  }
+  return null;
+}
+
+/** A key as a keycap shows it. */
+export function keyGlyph(key: string, mac: boolean): string {
+  switch (key) {
+    case "Mod":
+      return mac ? "⌘" : "Ctrl";
+    case "Enter":
+      return "↵";
+    case "Escape":
+      return "Esc";
+    case "Shift":
+      return "⇧";
+  }
+  // A capital letter is the letter with Shift.
+  return /^[A-Z]$/.test(key) ? `⇧${key}` : key;
+}
+
+/** A shortcut's keys as plain text, such as `g c` or `⌘↵`, for a title. */
+export function keycapText(id: AnyShortcutId, mac: boolean): string {
+  const entry = SHORTCUTS.find((each) => each.id === id);
+  if (!entry) return "";
+  const glyphs = entry.keys.map((key) => keyGlyph(key, mac));
+  // A chord is pressed at once; a sequence one after the other.
+  return entry.keys[0] === "Mod" ? glyphs.join("") : glyphs.join(" ");
+}
+
+export interface HelpGroup {
+  group: Group;
+  shortcuts: readonly Entry[];
+}
+
+/** The table grouped as help lists it. Labels shared by two keys are kept. */
+export function helpGroups(): HelpGroup[] {
+  return GROUPS.map((group) => ({
+    group,
+    shortcuts: SHORTCUTS.filter((entry) => entry.group === group),
+  })).filter((each) => each.shortcuts.length > 0);
+}
+
+/** One thing Esc can close, from the topmost down. */
+export interface EscapeLayer {
+  name: string;
+  open(): boolean;
+  close(): void;
+}
+
+/**
+ * The order Esc closes things in, topmost first. Context menus and info
+ * bubbles handle their own Esc before this, and IME composition never gets
+ * here (`match` ignores it).
+ */
+export const ESCAPE_ORDER = [
+  "help",
+  "fullscreen-panel",
+  "directory-dialog",
+  "feedback",
+  "text-box",
+  "subagent",
+  "details-rail",
+  "new-session",
+] as const;
+
+export type EscapeLayerName = (typeof ESCAPE_ORDER)[number];
+
+/**
+ * Closes the topmost open layer, one per press: `layers` in `ESCAPE_ORDER`.
+ * Whether one was closed.
+ */
+export function escape(
+  layers: Record<EscapeLayerName, Omit<EscapeLayer, "name">>,
+): boolean {
+  for (const name of ESCAPE_ORDER) {
+    const layer = layers[name];
+    if (layer.open()) {
+      layer.close();
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Text-like input types: focus in one of these is typing. */
+const NOT_TYPED = new Set([
+  "button",
+  "checkbox",
+  "color",
+  "file",
+  "hidden",
+  "image",
+  "radio",
+  "range",
+  "reset",
+  "submit",
+]);
+
+/** The part of the focused element `isTyping` reads. */
+export interface FocusNode {
+  tagName: string;
+  type?: string;
+  isContentEditable?: boolean;
+}
+
+/** Whether focus in `element` means the user is typing. */
+export function isTyping(element: FocusNode | null): boolean {
+  if (!element) return false;
+  const tag = element.tagName.toLowerCase();
+  if (tag === "textarea" || tag === "select") return true;
+  if (tag === "input") {
+    return !NOT_TYPED.has((element.type ?? "text").toLowerCase());
+  }
+  return element.isContentEditable === true;
+}
+
+/**
+ * The next or previous of `order` from `current`: the first (or last) when
+ * none is current; null past the end, Gmail's way, rather than wrapping.
+ */
+export function step(
+  order: readonly string[],
+  current: string | null,
+  forward: boolean,
+): string | null {
+  if (order.length === 0) return null;
+  const at = current === null ? -1 : order.indexOf(current);
+  if (at === -1) return forward ? order[0] : order[order.length - 1];
+  return order[at + (forward ? 1 : -1)] ?? null;
+}
+
+/**
+ * The next session that needs the user after `current`, wrapping round,
+ * so `n` walks the whole list. Null when none does, or only the open one.
+ */
+export function nextNeeding(
+  needing: readonly string[],
+  current: string | null,
+): string | null {
+  const at = current === null ? -1 : needing.indexOf(current);
+  const rest = [...needing.slice(at + 1), ...needing.slice(0, at + 1)];
+  return rest.find((id) => id !== current) ?? null;
+}

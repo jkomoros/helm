@@ -4276,4 +4276,94 @@ helm-info[open] .info-bubble {
 
 .lifecycle.small .stage + .stage::before {
   margin: 0 5px;
-}
+
+  /* Keyboard shortcuts */
+
+  kbd.key {
+    display: inline-block;
+    min-width: 1.4em;
+    padding: 0 0.35em;
+    font: 500 0.72em/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+    text-align: center;
+    color: var(--muted);
+    background: var(--raised);
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 4px;
+    vertical-align: 0.1em;
+  }
+
+  .key-seq {
+    white-space: nowrap;
+  }
+
+  .key-seq .then {
+    margin: 0 0.35em;
+    font-size: 11px;
+    color: var(--muted);
+  }
+
+  /* Esc from a box focuses its pane, which needs no ring of its own. */
+  main[tabindex="-1"]:focus,
+  nav[tabindex="-1"]:focus,
+  .overlay-panel[tabindex="-1"]:focus {
+    outline: none;
+  }
+
+  .shortcuts-help {
+    width: min(680px, 100%);
+    max-height: calc(100% - 32px);
+    overflow: auto;
+  }
+
+  .shortcuts-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .shortcuts-groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 6px 24px;
+  }
+
+  .shortcuts-group h2 {
+    margin: 6px 0 4px;
+    font-size: 11px;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+
+  .shortcuts-group dl {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 5px 12px;
+    margin: 0;
+    font-size: 13.5px;
+  }
+
+  .shortcuts-group dt,
+  .shortcuts-group dd {
+    margin: 0;
+  }
+
+  .shortcuts-group kbd.key {
+    font-size: 12px;
+  }
+
+  .key-pending {
+    position: fixed;
+    left: 16px;
+    bottom: 16px;
+    z-index: 10;
+    padding: 4px 8px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--raised);
+    color: var(--muted);
+    font-size: 13px;
+  }
+

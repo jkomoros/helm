@@ -1,8 +1,9 @@
 # Keyboard shortcuts
 
-A design, not yet built. The goal, in the user's words: comprehensive, easy to
-use keyboard shortcuts for everything, easy to discover, Gmail as the gold
-standard (single keys without modifiers), and a way to escape a text box.
+Phase 1 is built (`src/client/shortcuts.ts`); the later phases are a design. The
+goal, in the user's words: comprehensive, easy to use keyboard shortcuts for
+everything, easy to discover, Gmail as the gold standard (single keys without
+modifiers), and a way to escape a text box.
 
 The design comes down to four rules:
 
@@ -509,6 +510,16 @@ Each phase lands on its own and is useful by itself.
   and completeness checks, the Esc order list.
 - **Value:** the user can triage the whole sidebar without the mouse, and Esc
   out of the composer.
+- **As built, where the code argued for a change:**
+  - A session opened by a shortcut (`j` `k` `n` `o`, `e`'s advance, `z`) does
+    not put the cursor in its composer, as a click still does: otherwise the
+    next `j` would be typed. `r` puts it there.
+  - `z` undoes what the toast offers to undo, which today is only an archive.
+  - The help list sits above everything in the Esc order, a full-screen panel
+    included. An info bubble's Esc now marks the key handled, so one press
+    closes only the bubble. A held card keeps its own Esc until phase 4.
+  - ⌘↵ and Esc are in the table (scope `typing`) so help lists them, but `match`
+    returns only Esc; ⌘↵ stays in `keys.ts`.
 
 ### 2. Make them visible
 

@@ -1,0 +1,245 @@
+import { assert, assertEquals } from "@std/assert";
+import {
+  escape,
+  ESCAPE_ORDER,
+  type EscapeLayerName,
+  helpGroups,
+  isTyping,
+  keycapText,
+  type KeyPress,
+  type KeyState,
+  match,
+  nextNeeding,
+  type Scope,
+  SEQUENCE_MS,
+  SHORTCUTS,
+  step,
+} from "../src/client/shortcuts.ts";
+
+const press = (key: string, over: Partial<KeyPress> = {}): KeyPress => ({
+  key,
+  code: /^[a-z]$/.test(key) ? `Key${key.toUpperCase()}` : "",
+  ctrlKey: false,
+  metaKey: false,
+  altKey: false,
+  isComposing: false,
+  repeat: false,
+  ...over,
+});
+
+const state = (over: Partial<KeyState> = {}): KeyState => ({
+  pending: null,
+  typing: false,
+  scopes: new Set<Scope>(["page", "session"]),
+  now: 10_000,
+  ...over,
+});
+
+Deno.test("single keys run their shortcut", () => {
+  assertEquals(match(state(), press("j")), { run: "next-session" });
+  assertEquals(match(state(), press("k")), { run: "previous-session" });
+  assertEquals(match(state(), press("n")), { run: "next-needs" });
+  assertEquals(match(state(), press("u")), { run: "list" });
+  assertEquals(match(state(), press("r")), { run: "reply" });
+  assertEquals(match(state(), press("c")), { run: "new-session" });
+  assertEquals(match(state(), press(".")), { run: "menu" });
+  assertEquals(match(state(), press("e")), { run: "archive" });
+  assertEquals(match(state(), press("z")), { run: "undo" });
+  assertEquals(match(state(), press("?")), { run: "help" });
+  assertEquals(match(state(), press("q")), null);
+});
+
+Deno.test("session keys need an open session", () => {
+  const noSession = state({ scopes: new Set<Scope>(["page"]) });
+  assertEquals(match(noSession, press("e")), null);
+  assertEquals(match(noSession, press("r")), null);
+  assertEquals(match(noSession, press("j")), { run: "next-session" });
+  assertEquals(match(noSession, press("o", { code: "KeyO" })), {
+    run: "open-row",
+  });
+  assertEquals(
+    match({ ...noSession, pending: { key: "g", at: 10_000 } }, press("o")),
+    null,
+  );
+});
+
+Deno.test("nothing fires while typing but Esc", () => {
+  const typing = state({ typing: true });
+  for (const key of ["j", "e", "?", "g", ".", "Enter"]) {
+    assertEquals(match(typing, press(key)), null, key);
+  }
+  assertEquals(match(typing, press("Escape")), { escape: true });
+});
+
+Deno.test("every key with Ctrl, Cmd or Alt goes to the browser", () => {
+  for (const mod of ["ctrlKey", "metaKey", "altKey"] as const) {
+    for (const key of ["j", "e", "?", "g", "Escape", "Enter"]) {
+      assertEquals(match(state(), press(key, { [mod]: true })), null);
+    }
+  }
+});
+
+Deno.test("keys during IME composition are ignored", () => {
+  assertEquals(match(state(), press("j", { isComposing: true })), null);
+  assertEquals(match(state(), press("Escape", { isComposing: true })), null);
+  assertEquals(match(state(), press("j", { keyCode: 229 })), null);
+});
+
+Deno.test("held keys repeat only j and k", () => {
+  assertEquals(match(state(), press("j", { repeat: true })), {
+    run: "next-session",
+  });
+  assertEquals(match(state(), press("e", { repeat: true })), null);
+});
+
+Deno.test("sequences complete, and cancel on an unknown key or timeout", () => {
+  assertEquals(match(state(), press("g")), { pending: "g" });
+  const pending = { key: "g", at: 10_000 };
+  assertEquals(match(state({ pending }), press("c")), { run: "go-claims" });
+  assertEquals(match(state({ pending }), press("n")), { run: "go-needs" });
+  assertEquals(match(state({ pending }), press("l")), { run: "go-list" });
+  assertEquals(match(state({ pending }), press("o")), { run: "go-overview" });
+  assertEquals(match(state({ pending }), press("t")), { run: "go-chat" });
+  // Not a second key of any sequence: cancelled, nothing runs.
+  assertEquals(match(state({ pending }), press("q")), null);
+  assertEquals(match(state({ pending }), press("e")), null);
+  // Too late: the key is a key of its own again.
+  const late = state({ pending, now: 10_000 + SEQUENCE_MS + 1 });
+  assertEquals(match(late, press("c")), { run: "new-session" });
+  assertEquals(match(state({ pending }), press("Escape")), { escape: true });
+});
+
+Deno.test("a layout without Latin letters uses the QWERTY place", () => {
+  assertEquals(match(state(), press("о", { code: "KeyJ" })), {
+    run: "next-session",
+  });
+  assertEquals(
+    match(state({ pending: { key: "g", at: 10_000 } }), {
+      ...press("с", { code: "KeyC" }),
+    }),
+    { run: "go-claims" },
+  );
+});
+
+Deno.test("? matches whatever the layout's key for it", () => {
+  // AZERTY types ? with Shift and the comma key.
+  assertEquals(match(state(), press("?", { code: "KeyM" })), { run: "help" });
+  assertEquals(match(state(), press("?", { code: "Comma" })), { run: "help" });
+});
+
+Deno.test("no two shortcuts share keys, and a sequence's first key is none", () => {
+  const seen = new Map<string, string>();
+  for (const entry of SHORTCUTS) {
+    if (entry.scope === "typing") continue;
+    const keys = entry.keys.join(" ");
+    assert(!seen.has(keys), `${entry.id} and ${seen.get(keys)}: ${keys}`);
+    seen.set(keys, entry.id);
+  }
+  for (const entry of SHORTCUTS) {
+    if (entry.keys.length < 2 || entry.scope === "typing") continue;
+    assert(!seen.has(entry.keys[0]), `${entry.keys[0]} starts ${entry.id}`);
+  }
+});
+
+Deno.test("every shortcut has a label and a group, and is in the doc", async () => {
+  const doc = await Deno.readTextFile(
+    new URL("../docs/keyboard-shortcuts.md", import.meta.url),
+  );
+  const ids = new Set<string>();
+  for (const entry of SHORTCUTS) {
+    assert(entry.label.length > 0, entry.id);
+    assert(entry.group.length > 0, entry.id);
+    assert(!ids.has(entry.id), `${entry.id} twice`);
+    ids.add(entry.id);
+    if (entry.scope === "typing") continue;
+    const keys = `\`${entry.keys.join(" ")}\``;
+    assert(doc.includes(keys), `${keys} (${entry.id}) is not in the doc`);
+  }
+});
+
+Deno.test("help lists every shortcut once, in its group's order", () => {
+  const groups = helpGroups();
+  assertEquals(groups.map((each) => each.group), [
+    "Getting around",
+    "This session",
+    "Writing",
+    "App",
+  ]);
+  assertEquals(
+    groups.flatMap((each) => each.shortcuts.map((entry) => entry.id)).sort(),
+    SHORTCUTS.map((entry) => entry.id).sort(),
+  );
+});
+
+Deno.test("keycapText on a Mac and elsewhere", () => {
+  assertEquals(keycapText("send", true), "⌘↵");
+  assertEquals(keycapText("send", false), "Ctrl↵");
+  assertEquals(keycapText("go-claims", true), "g c");
+  assertEquals(keycapText("leave-box", false), "Esc");
+});
+
+Deno.test("Esc closes the topmost open layer, one per press", () => {
+  const open = new Set<EscapeLayerName>(["text-box", "subagent", "feedback"]);
+  const closed: string[] = [];
+  const layers = Object.fromEntries(
+    ESCAPE_ORDER.map((name) => [name, {
+      open: () => open.has(name),
+      close: () => {
+        open.delete(name);
+        closed.push(name);
+      },
+    }]),
+  ) as Parameters<typeof escape>[0];
+  assert(escape(layers));
+  assert(escape(layers));
+  assert(escape(layers));
+  assert(!escape(layers));
+  // A modal closes even from its own box; then the box, then the panel.
+  assertEquals(closed, ["feedback", "text-box", "subagent"]);
+});
+
+Deno.test("Esc's order puts overlays over boxes over panels", () => {
+  const at = (name: EscapeLayerName) => ESCAPE_ORDER.indexOf(name);
+  assert(at("help") < at("feedback"));
+  assert(at("directory-dialog") < at("text-box"));
+  assert(at("feedback") < at("text-box"));
+  assert(at("text-box") < at("subagent"));
+  assert(at("subagent") < at("details-rail"));
+  assert(at("details-rail") < at("new-session"));
+});
+
+Deno.test("typing is text inputs, text areas, selects and editable text", () => {
+  assert(isTyping({ tagName: "TEXTAREA" }));
+  assert(isTyping({ tagName: "INPUT", type: "text" }));
+  assert(isTyping({ tagName: "INPUT", type: "" }));
+  assert(isTyping({ tagName: "INPUT", type: "search" }));
+  assert(isTyping({ tagName: "SELECT" }));
+  assert(isTyping({ tagName: "DIV", isContentEditable: true }));
+  assert(!isTyping({ tagName: "INPUT", type: "checkbox" }));
+  assert(!isTyping({ tagName: "INPUT", type: "radio" }));
+  assert(!isTyping({ tagName: "BUTTON" }));
+  assert(!isTyping({ tagName: "A" }));
+  assert(!isTyping(null));
+});
+
+Deno.test("j and k step through the list and stop at its ends", () => {
+  const order = ["a", "b", "c"];
+  assertEquals(step(order, null, true), "a");
+  assertEquals(step(order, null, false), "c");
+  assertEquals(step(order, "a", true), "b");
+  assertEquals(step(order, "b", false), "a");
+  assertEquals(step(order, "c", true), null);
+  assertEquals(step(order, "a", false), null);
+  assertEquals(step(order, "gone", true), "a");
+  assertEquals(step([], null, true), null);
+});
+
+Deno.test("n walks what needs you and wraps", () => {
+  const needing = ["a", "b", "c"];
+  assertEquals(nextNeeding(needing, null), "a");
+  assertEquals(nextNeeding(needing, "x"), "a");
+  assertEquals(nextNeeding(needing, "a"), "b");
+  assertEquals(nextNeeding(needing, "c"), "a");
+  assertEquals(nextNeeding(["a"], "a"), null);
+  assertEquals(nextNeeding([], null), null);
+});

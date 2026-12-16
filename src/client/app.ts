@@ -38,6 +38,17 @@ import {
 } from "./attachments.ts";
 import { ClaimsPane } from "./claims-view.ts";
 import { sendOnChord } from "./keys.ts";
+import {
+  escape,
+  helpGroups,
+  isTyping,
+  keyGlyph,
+  match,
+  nextNeeding,
+  SEQUENCE_MS,
+  type ShortcutId,
+  step,
+} from "./shortcuts.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
 import {
@@ -356,6 +367,18 @@ export class HelmApp extends LitElement {
   /** Fires when the next usage window resets. */
   #resetTimer: ReturnType<typeof setTimeout> | undefined;
   #sounds = new Sounds(() => this.#currentId, () => this.requestUpdate());
+  /** The keyboard shortcuts' list is open. */
+  #showHelp = false;
+  /** The first key of a shortcut sequence (`g`), while it waits. */
+  #pendingKey: { key: string; at: number } | null = null;
+  #pendingTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * A shortcut is opening a session: it opens without putting the cursor
+   * in the composer, so the next key is a shortcut too, Gmail's way.
+   */
+  #quietOpen = false;
+  /** `c` opened the new-session form: its prompt takes the cursor. */
+  #focusPrompt = false;
 
   constructor() {
     super();
@@ -444,28 +467,8 @@ export class HelmApp extends LitElement {
     });
     // Cmd- or Ctrl-Return sends from any box on the page.
     this.addEventListener("keydown", sendOnChord);
-    addEventListener("keydown", (event) => {
-      if (event.key !== "Escape") return;
-      const fullScreen = [...this.#expandedHeld].filter((key) =>
-        key.startsWith("fullscreen:")
-      );
-      if (fullScreen.length > 0) {
-        // A panel shown full screen goes back in place first.
-        for (const key of fullScreen) this.#expandedHeld.delete(key);
-      } else if (this.#dirDialog) this.#closeDirDialog();
-      else if (this.#showFeedback) {
-        this.#showFeedback = false;
-        this.#feedbackError = null;
-      } else if (this.#subagent) {
-        if (this.#currentId) this.#showSubagent(this.#currentId, null);
-      } else if (
-        this.#currentId && this.#detailsRail.open &&
-        innerWidth < RAIL_BESIDE_MIN_WIDTH
-      ) this.#detailsRail.toggle();
-      else if (this.#showNew && this.#sessions.size > 0) this.#showNew = false;
-      else return;
-      this.requestUpdate();
-    });
+    // Every other key: the shortcuts, and Esc.
+    addEventListener("keydown", (event) => this.#onKey(event));
   }
 
   protected override createRenderRoot() {
@@ -810,6 +813,8 @@ export class HelmApp extends LitElement {
   }
 
   #route(reconnected = false): void {
+    const quiet = this.#quietOpen;
+    this.#quietOpen = false;
     const place = parsePlace(location.hash);
     const id = place && this.#sessions.has(place.sessionId)
       ? place.sessionId
@@ -831,7 +836,7 @@ export class HelmApp extends LitElement {
       this.#renaming = false;
       if (id) {
         this.#showNew = false;
-        this.#focusComposer = true;
+        this.#focusComposer = !quiet;
         this.#follow();
         this.#askDetails();
         this.#askLanding();
@@ -994,6 +999,335 @@ export class HelmApp extends LitElement {
   #claimFrom(assumption: OverviewAssumption): void {
     this.#claimsPane.startFrom(assumption.text);
     location.hash = "#/claims";
+  }
+
+  // Keyboard shortcuts (see shortcuts.ts and docs/keyboard-shortcuts.md)
+
+  /** The page's one handler for shortcut keys and Esc. */
+  #onKey(event: KeyboardEvent): void {
+    // A menu, a bubble, a held card or a field handled it already.
+    if (event.defaultPrevented) return;
+    const scopes = new Set<"page" | "session">(["page"]);
+    if (this.#currentId) scopes.add("session");
+    const result = match({
+      pending: this.#pendingKey,
+      typing: isTyping(document.activeElement as HTMLElement | null),
+      scopes,
+      now: Date.now(),
+    }, event);
+    const wasPending = this.#pendingKey !== null;
+    // Whatever comes after a sequence's first key ends it.
+    if (wasPending && !(result && "pending" in result)) this.#setPending(null);
+    if (!result) return;
+    if ("pending" in result) {
+      event.preventDefault();
+      this.#setPending(result.pending);
+      return;
+    }
+    if ("escape" in result) {
+      if (wasPending || this.#escape()) event.preventDefault();
+      return;
+    }
+    const binding = this.#bindings[result.run];
+    if (!binding.enabled()) return;
+    event.preventDefault();
+    binding.run();
+    this.requestUpdate();
+  }
+
+  #setPending(key: string | null): void {
+    clearTimeout(this.#pendingTimer);
+    this.#pendingKey = key === null ? null : { key, at: Date.now() };
+    if (key !== null) {
+      this.#pendingTimer = setTimeout(
+        () => this.#setPending(null),
+        SEQUENCE_MS,
+      );
+    }
+    this.requestUpdate();
+  }
+
+  /** Closes the topmost thing Esc closes; whether there was one. */
+  #escape(): boolean {
+    const fullScreen = () =>
+      [...this.#expandedHeld].filter((key) => key.startsWith("fullscreen:"));
+    const typingIn = () => {
+      const active = document.activeElement as HTMLElement | null;
+      return isTyping(active) ? active : null;
+    };
+    const closed = escape({
+      help: {
+        open: () => this.#showHelp,
+        close: () => this.#showHelp = false,
+      },
+      // A panel shown full screen goes back in place.
+      "fullscreen-panel": {
+        open: () => fullScreen().length > 0,
+        close: () => {
+          for (const key of fullScreen()) this.#expandedHeld.delete(key);
+        },
+      },
+      "directory-dialog": {
+        open: () => this.#dirDialog !== null,
+        close: () => this.#closeDirDialog(),
+      },
+      // In one press, even from its box: the draft is kept.
+      feedback: {
+        open: () => this.#showFeedback,
+        close: () => {
+          this.#showFeedback = false;
+          this.#feedbackError = null;
+        },
+      },
+      // Out of the box, the draft kept, to the card or pane it is in, so the
+      // next key is a shortcut and Tab goes on from there.
+      "text-box": {
+        open: () => typingIn() !== null,
+        close: () => {
+          const box = typingIn()!;
+          const home = box.closest<HTMLElement>(
+            ".held, .overlay-panel, main, nav",
+          );
+          box.blur();
+          if (!home) return;
+          if (!home.hasAttribute("tabindex")) home.tabIndex = -1;
+          home.focus({ preventScroll: true });
+        },
+      },
+      subagent: {
+        open: () => this.#subagent !== null && this.#currentId !== null,
+        close: () => this.#showSubagent(this.#currentId!, null),
+      },
+      "details-rail": {
+        open: () =>
+          this.#currentId !== null && this.#detailsRail.open &&
+          innerWidth < RAIL_BESIDE_MIN_WIDTH,
+        close: () => this.#detailsRail.toggle(),
+      },
+      "new-session": {
+        open: () => this.#showNew && this.#sessions.size > 0,
+        close: () => this.#showNew = false,
+      },
+    });
+    if (closed) this.requestUpdate();
+    return closed;
+  }
+
+  /** The ids of the sidebar's session rows as shown, top to bottom. */
+  #rowIds(selector = ".sidebar a.session-row"): string[] {
+    return [...this.querySelectorAll<HTMLAnchorElement>(selector)]
+      .map((row) => row.getAttribute("href")?.replace(/^#\/s\//, "") ?? "")
+      .filter((id) => this.#sessions.has(id));
+  }
+
+  /** Opens a session from a shortcut, leaving the keys to the page. */
+  #openByKey(id: string | null): void {
+    if (id === null) return;
+    const hash = `#/s/${id}`;
+    if (location.hash === hash) return;
+    this.#quietOpen = true;
+    location.hash = hash;
+  }
+
+  /** Focuses a session's row in the sidebar, or the first row. */
+  #focusRow(selector: string, id: string | null): boolean {
+    const rows = [...this.querySelectorAll<HTMLAnchorElement>(selector)];
+    const row =
+      rows.find((each) => each.getAttribute("href") === `#/s/${id}`) ??
+        rows[0];
+    if (!row) return false;
+    row.focus();
+    row.scrollIntoView({ block: "nearest" });
+    return true;
+  }
+
+  /** Sessions that need the user, as the sidebar lists them. */
+  #needingIds(): string[] {
+    return this.#rowIds(".sidebar .needs-you a.session-row:not(.child)");
+  }
+
+  /** What each shortcut does; the type makes one for every shortcut. */
+  #bindings: Record<ShortcutId, { run(): void; enabled(): boolean }> = {
+    "next-session": {
+      enabled: () => true,
+      run: () => this.#openByKey(step(this.#rowIds(), this.#currentId, true)),
+    },
+    "previous-session": {
+      enabled: () => true,
+      run: () => this.#openByKey(step(this.#rowIds(), this.#currentId, false)),
+    },
+    "next-needs": {
+      enabled: () => true,
+      run: () => {
+        const next = nextNeeding(this.#needingIds(), this.#currentId);
+        if (next) this.#openByKey(next);
+        else this.#note("Nothing else needs you.");
+      },
+    },
+    list: {
+      enabled: () => location.hash !== "" && location.hash !== "#",
+      run: () => {
+        location.hash = "";
+      },
+    },
+    "open-row": {
+      enabled: () =>
+        (document.activeElement as Element | null)?.matches?.(
+          ".sidebar a.session-row",
+        ) === true,
+      run: () =>
+        this.#openByKey(
+          (document.activeElement as HTMLElement).getAttribute("href")
+            ?.replace(/^#\/s\//, "") ?? null,
+        ),
+    },
+    "go-needs": {
+      enabled: () => true,
+      run: () => {
+        const selector = ".sidebar .needs-you a.session-row:not(.child)";
+        if (!this.#focusRow(selector, null)) {
+          this.#note("Nothing needs you.");
+        }
+      },
+    },
+    "go-list": {
+      enabled: () => true,
+      run: () => {
+        this.#focusRow(".sidebar a.session-row", this.#currentId);
+      },
+    },
+    "go-claims": {
+      enabled: () => true,
+      run: () => {
+        location.hash = "#/claims";
+      },
+    },
+    "go-overview": {
+      enabled: () => this.#currentId !== null,
+      run: () => this.#setView(this.#currentId!, "overview"),
+    },
+    "go-chat": {
+      enabled: () => this.#currentId !== null,
+      run: () => this.#setView(this.#currentId!, "chat"),
+    },
+    reply: {
+      enabled: () => this.#currentId !== null,
+      run: () => {
+        // The sub-agent's composer when one is open over its session.
+        const box = this.querySelector<HTMLTextAreaElement>(
+          ".subagent-composer textarea",
+        ) ?? this.querySelector<HTMLTextAreaElement>(
+          ".pane.session .composer textarea",
+        );
+        if (box) box.focus();
+        else this.#note("This session takes no messages here.");
+      },
+    },
+    archive: {
+      enabled: () => this.#currentId !== null,
+      run: () => {
+        const session = this.#sessions.get(this.#currentId!);
+        if (!session) return;
+        this.#archive(session, !session.archived, undefined, true);
+        if (session.archived) this.#note(`Unarchived ${session.title}`);
+      },
+    },
+    undo: {
+      enabled: () => this.#noticeAction?.label === "Undo",
+      run: () => this.#noticeAction?.run(),
+    },
+    menu: {
+      enabled: () => this.#currentId !== null,
+      run: () => {
+        const session = this.#sessions.get(this.#currentId!);
+        if (!session) return;
+        // Under its row when the sidebar shows it, else under the title.
+        const row = [
+          ...this.querySelectorAll<HTMLElement>(".sidebar a.session-row"),
+        ].find((each) =>
+          each.getAttribute("href") === `#/s/${session.id}` &&
+          each.getBoundingClientRect().width > 0
+        );
+        const opener = row ??
+          this.querySelector<HTMLElement>(".pane.session .pane-head h1") ??
+          this.querySelector<HTMLElement>(".pane.session .pane-head");
+        if (!opener) return;
+        this.#openSessionMenu(session, opener.getBoundingClientRect(), opener);
+      },
+    },
+    "new-session": {
+      enabled: () => true,
+      run: () => {
+        this.#openNew();
+        this.#focusPrompt = true;
+        location.hash = "";
+        this.requestUpdate();
+      },
+    },
+    help: {
+      enabled: () => true,
+      run: () => {
+        this.#showHelp = !this.#showHelp;
+      },
+    },
+  };
+
+  /** The `?` list: every shortcut in the table, grouped. */
+  #helpPanel(): TemplateResult {
+    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+    const close = () => {
+      this.#showHelp = false;
+      this.requestUpdate();
+    };
+    return html`
+      <div
+        class="overlay feedback-overlay"
+        @click="${(event: Event) => {
+          if (event.target === event.currentTarget) close();
+        }}"
+      >
+        <section class="feedback shortcuts-help" role="dialog"
+          aria-label="Keyboard shortcuts">
+          <div class="shortcuts-head">
+            <h1>Keyboard shortcuts</h1>
+            <button class="plain" aria-label="Close" @click="${close}">✕</button>
+          </div>
+          <div class="shortcuts-groups">
+            ${helpGroups().map(({ group, shortcuts }) =>
+              html`
+                <div class="shortcuts-group">
+                  <h2>${group}</h2>
+                  <dl>
+                    ${shortcuts.map((entry) =>
+                      html`
+                        <dt>
+                          <span class="key-seq">${entry.keys.map((key, at) =>
+                            html`${
+                              at > 0 && entry.keys[0] !== "Mod"
+                                ? html`<span class="then">then</span>`
+                                : nothing
+                            }<kbd class="key">${
+                              keyGlyph(
+                                key,
+                                mac,
+                              )
+                            }</kbd>`
+                          )}</span>
+                        </dt>
+                        <dd>${entry.label}</dd>
+                      `
+                    )}
+                  </dl>
+                </div>
+              `
+            )}
+          </div>
+          <p>Keys work when you are not typing. Keys with ${mac
+            ? "⌘"
+            : "Ctrl"} or ${mac ? "⌥" : "Alt"} stay the browser's.</p>
+        </section>
+      </div>
+    `;
   }
 
   #toggleDetails = (): void => {
@@ -2739,6 +3073,7 @@ export class HelmApp extends LitElement {
     session: SessionRecord,
     archived: boolean,
     busyKey?: string,
+    quiet = false,
   ): Promise<void> {
     // The sidebar's order as it stands, before the archive reshapes it.
     const order = [
@@ -2757,6 +3092,7 @@ export class HelmApp extends LitElement {
     if (receipt.status !== "succeeded" || !archived) return;
     if (this.#currentId === session.id) {
       const next = nextAfterArchive(order, session.id);
+      this.#quietOpen = quiet;
       location.hash = next ? `#/s/${next}` : "";
     }
     this.#note(`Archived ${session.title}`, {
@@ -2772,6 +3108,7 @@ export class HelmApp extends LitElement {
           archived: false,
         }).then((undone) => {
           if (undone.status === "succeeded") {
+            this.#quietOpen = quiet;
             location.hash = `#/s/${session.id}`;
           }
         });
@@ -5312,6 +5649,15 @@ export class HelmApp extends LitElement {
         if (!coarsePointer) box.focus();
       }
     }
+    if (this.#focusPrompt) {
+      const prompt = this.querySelector<HTMLTextAreaElement>(
+        ".new-session textarea[name=prompt]",
+      );
+      if (prompt) {
+        this.#focusPrompt = false;
+        prompt.focus();
+      }
+    }
     // The transcript elements are told what to show rather than bound, so
     // that streaming does not re-render the whole page.
     const [main, nested] = this.#views();
@@ -5376,7 +5722,16 @@ export class HelmApp extends LitElement {
             </main>
           `}
         ${this.#showFeedback ? this.#feedbackPanel() : nothing}
-        ${this.#dirDialogPanel()}
+        ${this.#dirDialogPanel()} ${this.#showHelp
+          ? this.#helpPanel()
+          : nothing}
+        ${this.#pendingKey
+          ? html`
+            <div class="key-pending" aria-live="polite">
+              <kbd class="key">${this.#pendingKey.key}</kbd> …
+            </div>
+          `
+          : nothing}
         ${this.#error ? nothing : this.#sending.size > 0
           ? html`
             <div class="toast sent" role="status">

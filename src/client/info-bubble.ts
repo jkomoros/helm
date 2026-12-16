@@ -57,7 +57,11 @@ export class InfoBubble extends LitElement {
   };
 
   #onKey = (event: KeyboardEvent): void => {
-    if (this.#open && event.key === "Escape") this.#set(false);
+    if (this.#open && event.key === "Escape") {
+      // Taken: the page's own Escape leaves the rest open.
+      event.preventDefault();
+      this.#set(false);
+    }
   };
 
   protected override render(): TemplateResult {

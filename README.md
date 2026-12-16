@@ -934,7 +934,14 @@ each PR's account.
   the parent does not or cannot, the user is offered a button. Any session may
   search the archive (`find_archived_sessions`), read what it finds, and bring a
   session back (`revive_session`) for a reason the user is shown, unless that
-  session may do more unasked than it may itself.
+  session may do more unasked than it may itself. An agent may rename its own
+  session, and no other (`rename_session`), when the title is wrong or too
+  ambiguous for what it now does: never once the user has named it, at most once
+  an hour, to 60 characters, with a reason. Every rename, the user's or an
+  agent's, is a `helm.renamed` event saying who and drawn as a quiet note; the
+  small model's name for a new session gives way to either
+  (`src/host/rename.ts`). Codex and Antigravity sessions have no bus tools, so
+  do not rename themselves.
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
   every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,

@@ -1038,6 +1038,9 @@ export class Transcript {
       case "helm.mode":
         note(event.text ?? "Permission mode changed");
         return;
+      case "helm.renamed":
+        note(event.text ?? "Renamed");
+        return;
       case "helm.model":
         note(event.text ?? "Model changed");
         return;

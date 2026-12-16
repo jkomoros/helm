@@ -49,6 +49,7 @@ import {
   type SpawnRequest,
   wider,
 } from "./bus.ts";
+import { renamedEvent } from "./rename.ts";
 import {
   type AgentAnswer,
   type AgentCall,
@@ -886,6 +887,8 @@ export class AgentHost implements HostApi {
           worktreeChanges: options.worktreeChanges ?? worktreeChanges,
           assumptions: (sessionId) => this.#overviewOf(sessionId).assumptions,
           overview: (sessionId) => this.#overviewOf(sessionId),
+          retitle: (sessionId, title) =>
+            this.#updateSession(sessionId, { title }, false),
         },
         bus,
         options.now,
@@ -2369,7 +2372,7 @@ export class AgentHost implements HostApi {
           issuedBy: command.issuedBy,
         }).finally(() => this.#stopFamily(sessionId));
       case "rename":
-        return this.#rename(sessionId, command.title);
+        return this.#rename(sessionId, command.title, command.issuedBy);
       case "set-mode":
         return this.#setMode(sessionId, command.mode, command.issuedBy);
       case "set-model":
@@ -5146,11 +5149,24 @@ export class AgentHost implements HostApi {
   #rename(
     sessionId: string,
     title: string,
+    issuedBy: string,
   ): Promise<Record<string, unknown>> {
-    this.#requireSession(sessionId);
+    const session = this.#requireSession(sessionId);
     // One line: a title is set inside helm's own lines of a bus message.
     const trimmed = oneLine(title).slice(0, 200);
     if (!trimmed) throw new CommandError("empty-title", "Give a title.");
+    if (trimmed === session.title) return Promise.resolve({});
+    // Logged, so that the agent in it knows the user named it
+    // (`agentRenameRefusal`).
+    this.#append(
+      sessionId,
+      renamedEvent({
+        type: "human",
+        from: session.title,
+        to: trimmed,
+        issuedBy,
+      }),
+    );
     // helm's own title only. The provider keeps its own name for the
     // session, which v0 does not change.
     this.#updateSession(sessionId, { title: trimmed }, false);

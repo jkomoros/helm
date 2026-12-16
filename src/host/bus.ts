@@ -49,6 +49,12 @@ import {
   MAX_PROGRESS_NOTE,
 } from "./marks.ts";
 import { providerNamed, PROVIDERS } from "./providers.ts";
+import {
+  agentRenameRefusal,
+  MAX_AGENT_TITLE,
+  MAX_RENAME_REASON,
+  renamedEvent,
+} from "./rename.ts";
 import type { RepoInfo } from "./host.ts";
 import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
@@ -231,6 +237,8 @@ export interface BusPort {
   assumptions(sessionId: string): AssumptionFold;
   /** A session's overview fold: its marks and their progress. */
   overview(sessionId: string): OverviewFold;
+  /** Sets a session's title and tells the pages. */
+  retitle(sessionId: string, title: string): void;
 }
 
 /**
@@ -477,6 +485,11 @@ lists them for the user.
 When you make a judgement call the user has not decided and a wrong guess
 would be costly to undo, record it with note_assumption: one decision per
 call, in a sentence they can lock or reject. They see it on your overview.
+
+If your session's title is wrong or too ambiguous for what you are now
+doing, rename it with rename_session, giving a reason. Not for small
+refinements of a title that already fits; once the user has named the
+session, it is theirs.
 
 ## Sessions that are neither your parent nor your child
 
@@ -1282,6 +1295,28 @@ export class Bus {
           },
         },
         (args) => this.#noteAssumption(sessionId, args),
+      ),
+      tool(
+        "rename_session",
+        "Renames this session, the one you are in, in the user's sidebar. " +
+          "Use it only when its title is wrong or too ambiguous for what " +
+          "the session is now doing, not to refine a title that already " +
+          "fits. helm refuses once the user has named the session, and " +
+          "more than once an hour. The user sees the old and new title, " +
+          "and your reason.",
+        {
+          title: {
+            type: "string",
+            description: `The new title: a few words, at most ` +
+              `${MAX_AGENT_TITLE} characters.`,
+          },
+          reason: {
+            type: "string",
+            description: "One line, for the user: why the old title no " +
+              "longer fits.",
+          },
+        },
+        (args) => this.#renameSelf(sessionId, args),
       ),
       tool(
         "archive_child",
@@ -2543,6 +2578,47 @@ export class Bus {
       (native.replaces ? `, replacing ${native.replaces}` : "") +
       ". The user sees it on your overview and may lock or reject it; " +
       "go on with it as assumed until they do.";
+  }
+
+  /**
+   * An agent renames its own session, and only its own: never one the user
+   * named, at most once an hour, to a short title (`rename.ts`).
+   */
+  #renameSelf(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    // One line: a title is set inside helm's own lines of a bus message.
+    const title = oneLine(this.#text(args.title, "title"));
+    const reason = oneLine(this.#text(args.reason, "reason"))
+      .slice(0, MAX_RENAME_REASON);
+    if (!title) throw new BusError("title must be text.");
+    if (title.length > MAX_AGENT_TITLE) {
+      throw new BusError(
+        `the title is ${title.length} characters; at most ` +
+          `${MAX_AGENT_TITLE}. Name what the session does in a few words.`,
+      );
+    }
+    if (title === caller.title) {
+      throw new BusError("the session already has that title.");
+    }
+    const refusal = agentRenameRefusal(
+      this.#port.store,
+      caller.id,
+      this.#now(),
+    );
+    if (refusal) throw new BusError(refusal);
+    this.#port.append([[
+      caller.id,
+      renamedEvent({
+        type: "agent",
+        from: caller.title,
+        to: title,
+        issuedBy: `session:${caller.id}`,
+        reason,
+      }),
+    ]]);
+    this.#port.retitle(caller.id, title);
+    return `Renamed this session “${title}”. The user sees the change and ` +
+      "your reason.";
   }
 
   /**

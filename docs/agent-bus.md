@@ -22,7 +22,7 @@ too tight for real swarms.
 
 ## Primitives
 
-Twelve tools, offered to every Claude session by an in-process MCP server named
+Fifteen tools, offered to every Claude session by an in-process MCP server named
 `helm` (`mcp__helm__<name>` to Claude):
 
 | Tool                     | What it does                                                                                                                                                                                                        |
@@ -41,6 +41,7 @@ Twelve tools, offered to every Claude session by an in-process MCP server named
 | `mark_message`           | Marks the caller's final message of this turn, once it ends, with a `label` (`pitch`, `plan`, `report`, …; never `done-when`). See `docs/overview.md`.                                                              |
 | `mark_progress`          | Says which list items of the caller's current mark of `label` are `done` and `doing` (numbers, 1.. in document order); `note` is one line. Refused without a settled mark, or out of range. See `docs/overview.md`. |
 | `note_assumption`        | Records a judgement call of the caller's, `text` (one sentence), optionally `replaces` an earlier one; the user locks or rejects it. See `docs/overview.md`.                                                        |
+| `rename_session`         | Renames the caller's own session to `title` (at most 60 characters), for a `reason` the user is shown; refused once the user named it, or within an hour.                                                           |
 
 Sessions are named by helm session ids. To any session, every other is one of
 three things: its **parent**, its **child**, or a **peer** (a sibling, a session

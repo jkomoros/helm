@@ -603,6 +603,40 @@ pre code {
   opacity: 0.55;
 }
 
+/* The one quiet row that folds the sub-agents that are done. */
+button.plain.show-done {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--rail-row-min);
+  padding: var(--rail-sub-pad);
+  color: var(--muted);
+  font-size: var(--rail-meta);
+}
+
+.details-rail button.plain.show-done {
+  padding: 4px 6px;
+}
+
+button.plain.show-done .chevron {
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s;
+}
+
+button.plain.show-done.open .chevron {
+  transform: rotate(45deg) translate(-1px, -1px);
+}
+
+.ov-work button.plain.show-done {
+  margin-top: 4px;
+  padding: 4px 0;
+  font-size: 12.5px;
+}
+
 /* Under the sub-agents' guide, in line with their titles. */
 .groups button.plain.show-cleared,
 .groups button.plain.show-archived {

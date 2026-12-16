@@ -18,6 +18,7 @@ import type {
   OverviewProgress,
   SessionOverview,
   SessionRecord,
+  SubagentSummary,
 } from "../host/types.ts";
 import { asksLabel } from "./attention.ts";
 import { pullBadges } from "./details.ts";
@@ -26,6 +27,7 @@ import { renderMarkdown } from "./markdown.ts";
 import { busGist } from "./model.ts";
 import {
   findQuote,
+  foldedMembers,
   landingLabel,
   landingSummary,
   lastSaid,
@@ -748,9 +750,16 @@ function memberRow(
   `;
 }
 
+/** Whether a native sub-agent has ended well, and so folds. */
+function settledAgent(agent: SubagentSummary): boolean {
+  return agent.state === "done" || agent.state === "stopped";
+}
+
 /** The session's own sub-agents, the provider's, beside the bus children. */
-function nativeRows(session: SessionRecord): TemplateResult | typeof nothing {
-  const agents = session.subagents.filter((agent) => !agent.cleared);
+function nativeRows(
+  agents: SubagentSummary[],
+  session: SessionRecord,
+): TemplateResult | typeof nothing {
   if (agents.length === 0) return nothing;
   return html`${
     agents.map((agent) =>
@@ -786,6 +795,17 @@ function workSection(
     return nothing;
   }
   const summary = landingSummary(context.landing);
+  const foldKey = "work-done";
+  const showDone = context.open.has(foldKey);
+  const folded = foldedMembers(overview.members);
+  const settled = native.filter(settledAgent);
+  const doneCount = folded.size + settled.length;
+  const members = showDone
+    ? overview.members
+    : overview.members.filter((member) => !folded.has(member.sessionId));
+  const agents = showDone
+    ? native
+    : native.filter((agent) => !settledAgent(agent));
   return html`
     <section class="ov-work">
       <header>
@@ -811,9 +831,21 @@ function workSection(
         }.</p>`
         : nothing}
       <ul class="members">
-        ${overview.members.map((member) => memberRow(member, context))}
-        ${nativeRows(session)}
+        ${members.map((member) => memberRow(member, context))}
+        ${nativeRows(agents, session)}
       </ul>
+      ${doneCount > 0
+        ? html`
+          <button
+            class="plain show-done"
+            aria-expanded="${showDone}"
+            title="${showDone
+              ? "Hide"
+              : "Show"} the archived sessions and the sub-agents that are done"
+            @click="${() => context.toggle(foldKey)}"
+          >${doneCount} done ${showDone ? "▾" : "▸"}</button>
+        `
+        : nothing}
     </section>
   `;
 }

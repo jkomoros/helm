@@ -9,6 +9,7 @@ import type {
   FamilyLanding,
   MemberLanding,
   OverviewMark,
+  OverviewMember,
   OverviewReply,
   SessionOverview,
   SessionStatus,
@@ -519,4 +520,21 @@ export function overviewLayout(
   if (shown) sections.push("reply");
   if (showSaid && !answered) sections.push("said");
   return { sections, reply: shown, waiting: showSaid && !answered && busy };
+}
+
+/**
+ * The members that fold behind "N done": archived, with every session below
+ * them archived too, so none that still works loses the row it hangs from.
+ */
+export function foldedMembers(members: OverviewMember[]): Set<string> {
+  const folded = new Set<string>();
+  members.forEach((member, index) => {
+    if (!member.archived) return;
+    for (const below of members.slice(index + 1)) {
+      if (below.depth <= member.depth) break;
+      if (!below.archived) return;
+    }
+    folded.add(member.sessionId);
+  });
+  return folded;
 }

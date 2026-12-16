@@ -1,5 +1,6 @@
 import { assertEquals } from "@std/assert";
 import {
+  foldedMembers,
   landingSummary,
   lastSaid,
   marked,
@@ -10,7 +11,11 @@ import {
   ViewChoice,
 } from "../src/client/overview-model.ts";
 import { Transcript } from "../src/client/model.ts";
-import type { EventRecord, SessionOverview } from "../src/host/types.ts";
+import type {
+  EventRecord,
+  OverviewMember,
+  SessionOverview,
+} from "../src/host/types.ts";
 import { claudeEvents } from "./fake-driver.ts";
 
 class MemoryStorage {
@@ -168,4 +173,31 @@ Deno.test("a reply a mark already shows is known as marked", () => {
   assertEquals(marked(overview, 13), true);
   assertEquals(marked(overview, 9), false);
   assertEquals(marked(overview, 14), false);
+});
+
+Deno.test("archived members fold, unless a live one hangs below them", () => {
+  const member = (
+    sessionId: string,
+    depth: number,
+    archived: boolean,
+  ): OverviewMember => ({
+    sessionId,
+    parentId: "root",
+    title: sessionId,
+    depth,
+    status: "idle",
+    statusDetail: null,
+    archived,
+    activity: null,
+    report: null,
+  });
+  const folded = foldedMembers([
+    member("a", 1, true),
+    member("a1", 2, true),
+    member("b", 1, true),
+    member("b1", 2, false),
+    member("c", 1, false),
+    member("d", 1, true),
+  ]);
+  assertEquals([...folded].sort(), ["a", "a1", "d"]);
 });

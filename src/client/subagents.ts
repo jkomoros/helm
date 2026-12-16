@@ -81,6 +81,40 @@ export function everyNode<T extends { children: T[] }>(nodes: T[]): T[] {
   return nodes.flatMap((node) => [node, ...everyNode(node.children)]);
 }
 
+/**
+ * A list of sub-agents split for showing: `live` shows as it is, `settled`
+ * folds behind one "N done" row. A row is settled when it and everything
+ * under it has ended well (done or stopped) and it holds no row `keep` wants
+ * seen, such as the one open. A failed one stays out, to be seen.
+ */
+export function foldSettled<
+  T extends { agent: SubagentSummary; children: T[] },
+>(
+  nodes: T[],
+  keep: (agent: SubagentSummary) => boolean = () => false,
+): { live: T[]; settled: T[] } {
+  const live: T[] = [];
+  const settled: T[] = [];
+  const ended = (node: T): boolean =>
+    (node.agent.state === "done" || node.agent.state === "stopped") &&
+    !keep(node.agent) && node.children.every(ended);
+  for (const node of nodes) (ended(node) ? settled : live).push(node);
+  return { live, settled };
+}
+
+/** What a sub-agents heading counts: what runs, and what has ended. */
+export function subagentCount<
+  T extends { agent: SubagentSummary; children: T[] },
+>(nodes: T[]): string {
+  const all = everyNode(nodes);
+  const running = all.filter((node) => node.agent.state === "running").length;
+  const ended = all.length - running;
+  return [
+    ...(running > 0 ? [`${running} running`] : []),
+    ...(ended > 0 ? [`${ended} done`] : []),
+  ].join(" · ");
+}
+
 export const SUBAGENT_STATE_LABEL: Record<SubagentState, string> = {
   running: "running",
   done: "done",

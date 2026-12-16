@@ -3,6 +3,7 @@ import {
   ancestors,
   DOT_CAP,
   type DotSource,
+  foldSettled,
   parsePlace,
   placeHash,
   RailState,
@@ -10,6 +11,7 @@ import {
   runningIn,
   sessionAncestors,
   shownTone,
+  subagentCount,
   subagentTree,
   tallyBelow,
   underDots,
@@ -250,4 +252,31 @@ Deno.test("dots stop at the cap, the rest counted, the urgent kept", () => {
   const exact = underDots(many.slice(0, DOT_CAP));
   assertEquals(exact.dots.length, DOT_CAP);
   assertEquals(exact.more, 0);
+});
+
+Deno.test("sub-agents that ended well fold; running, failed and open stay", () => {
+  const tree = subagentTree([
+    agent("a", null),
+    agent("b", null, "running"),
+    agent("c", null, "failed"),
+    agent("d", null, "stopped"),
+    agent("e", null),
+    agent("f", "e", "running"),
+    agent("g", null),
+  ]);
+  const { live, settled } = foldSettled(tree, (each) => each.id === "g");
+  assertEquals(live.map((node) => node.agent.id), ["b", "c", "e", "g"]);
+  assertEquals(settled.map((node) => node.agent.id), ["a", "d"]);
+});
+
+Deno.test("a sub-agents heading counts what runs and what is done", () => {
+  assertEquals(
+    subagentCount(subagentTree([
+      agent("a", null),
+      agent("b", "a", "running"),
+      agent("c", null),
+    ])),
+    "1 running · 2 done",
+  );
+  assertEquals(subagentCount(subagentTree([agent("a", null)])), "1 done");
 });

@@ -157,6 +157,8 @@ import {
 import {
   ancestors,
   type DotSource,
+  everyNode,
+  foldSettled,
   parsePlace,
   type Place,
   placeHash,
@@ -167,6 +169,7 @@ import {
   runningIn,
   sessionAncestors,
   SUBAGENT_STATE_LABEL,
+  subagentCount,
   subagentTree,
   tallyBelow,
   type Under,
@@ -3339,6 +3342,47 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /**
+   * A list of sub-agents with those that ended well folded behind one quiet
+   * "N done" row, which `key` keeps open or shut for the tab. The open one,
+   * and any holding it, stays out of the fold. Only `top` lists fold: below
+   * a row the user opened, everything shows.
+   */
+  #fold(
+    sessionId: string,
+    nodes: RailNode[],
+    key: string,
+    top: boolean,
+  ): { nodes: RailNode[]; toggle: TemplateResult | typeof nothing } {
+    if (!top) return { nodes, toggle: nothing };
+    const place = this.#place();
+    const all = this.#sessions.get(sessionId)?.subagents ?? [];
+    const { live, settled } = foldSettled(
+      nodes,
+      (agent) =>
+        rowMark({ sessionId, subagentId: agent.id }, place, all) !== "",
+    );
+    if (settled.length === 0) return { nodes, toggle: nothing };
+    const open = this.#rail.isOpen(key);
+    const count = everyNode(settled).length;
+    return {
+      nodes: open ? nodes : live,
+      toggle: html`
+        <li>
+          <button
+            class="plain show-done ${open ? "open" : ""}"
+            aria-expanded="${open}"
+            title="${open ? "Hide" : "Show"} the sub-agents that are done"
+            @click="${() => {
+              this.#rail.toggle(key);
+              this.requestUpdate();
+            }}"
+          >${count} done <span class="chevron" aria-hidden="true"></span></button>
+        </li>
+      `,
+    };
+  }
+
   /** A row's sub-agents, when it is open, each level inside the last. */
   #subagentList(
     sessionId: string,
@@ -3349,9 +3393,15 @@ export class HelmApp extends LitElement {
     if (nodes.length === 0 || !this.#rail.isOpen(parent)) return nothing;
     const place = this.#place();
     const all = this.#sessions.get(sessionId)?.subagents ?? [];
+    const fold = this.#fold(
+      sessionId,
+      nodes,
+      `done:${parent}`,
+      above.length === 0,
+    );
     return html`
       <ul class="subagents">
-        ${nodes.map((node) => {
+        ${fold.nodes.map((node) => {
           const { agent } = node;
           const dot = agent.state === "running" ? "working" : agent.state;
           const key = `subagent:${agent.id}`;
@@ -3400,6 +3450,7 @@ export class HelmApp extends LitElement {
             </li>
           `;
         })}
+        ${fold.toggle}
       </ul>
     `;
   }
@@ -6254,7 +6305,6 @@ export class HelmApp extends LitElement {
     const held = this.#heldCount(session);
     const needs = this.#needs(session);
     const tree = subagentTree(session.subagents);
-    const running = runningIn(tree);
     const { live, done } = splitPulls(details);
     const provider = this.#providerOf(session.provider);
     const pull = (pull: PullSummary) =>
@@ -6365,12 +6415,7 @@ export class HelmApp extends LitElement {
           <h3>
             Sub-agents
             ${tree.length > 0
-              ? html`<span class="count">${session.subagents.length}${
-                running >
-                    0
-                  ? `, ${running} running`
-                  : ""
-              }</span>`
+              ? html`<span class="count">${subagentCount(tree)}</span>`
               : nothing}
           </h3>
           ${tree.length > 0
@@ -6449,12 +6494,14 @@ export class HelmApp extends LitElement {
   #detailsSubagents(
     sessionId: string,
     nodes: RailNode[],
+    top = true,
   ): TemplateResult {
     const place = this.#place();
     const all = this.#sessions.get(sessionId)?.subagents ?? [];
+    const fold = this.#fold(sessionId, nodes, `done-rail:${sessionId}`, top);
     return html`
       <ul class="subagents">
-        ${nodes.map((node) => {
+        ${fold.nodes.map((node) => {
           const { agent } = node;
           const dot = agent.state === "running" ? "working" : agent.state;
           return html`
@@ -6476,11 +6523,12 @@ export class HelmApp extends LitElement {
                   ]}</span>
               </button>
               ${node.children.length > 0
-                ? this.#detailsSubagents(sessionId, node.children)
+                ? this.#detailsSubagents(sessionId, node.children, false)
                 : nothing}
             </li>
           `;
         })}
+        ${fold.toggle}
       </ul>
     `;
   }

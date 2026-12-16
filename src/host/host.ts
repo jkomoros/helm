@@ -103,7 +103,33 @@ import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import { claudeSpendsCredits, codexSpendsCredits } from "./overage.ts";
 import { leastUsedProfile } from "../client/usage.ts";
-import { PullFinder, sessionPullLinks } from "./pulls.ts";
+import {
+  PullFinder,
+  runCommand,
+  type Runner,
+  sessionPullLinks,
+} from "./pulls.ts";
+import { landingOf } from "./landing.ts";
+import {
+  decidedEvent,
+  decisionOf,
+  MARK_KIND,
+  MarkError,
+  markEvent,
+  markLabel,
+  markOf,
+  unmarkOf,
+} from "./marks.ts";
+import {
+  aboutOverview,
+  composeOverview,
+  type FamilyMember,
+  foldOverview,
+  OVERVIEW_KINDS,
+  type OverviewFold,
+  TOOL_KINDS,
+} from "./overview.ts";
+import { turnSpoken } from "./turns.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
   ACTIVITY_KINDS,
@@ -131,6 +157,7 @@ import {
   type DirectoryInfo,
   type EventPage,
   type EventRecord,
+  type FamilyLanding,
   type FeedbackCommand,
   type HeldAct,
   HELM_ISSUER,
@@ -138,6 +165,7 @@ import {
   type HostDescription,
   type HostNotification,
   type InputOrigin,
+  type MemberLanding,
   type MessageSubagentCommand,
   type ModelDescription,
   type MoveCommand,
@@ -145,6 +173,7 @@ import {
   type MovedEvent,
   OVERAGE_KIND,
   type OverageEvent,
+  type OverviewReply,
   type ProfileAccount,
   type ProfileLimit,
   PROMOTED_KIND,
@@ -155,6 +184,7 @@ import {
   type Receipt,
   type RescueCheckoutCommand,
   type SessionDetails,
+  type SessionOverview,
   type SessionPlace,
   type SessionRecord,
   type SessionRole,
@@ -244,9 +274,13 @@ export interface HostOptions {
   now?: () => number;
   /** Looks up pull requests for the details rail. Left out, with `gh`. */
   pulls?: PullFinder;
+  /** Runs git for the overview's landing. Left out, for real. */
+  run?: Runner;
 }
 
 const TEXT_PREVIEW = 400;
+/** How long a family's landing is reused before git is asked again. */
+const LANDING_REUSE_MS = 30_000;
 const TITLE_LENGTH = 60;
 const RECENT_DIRECTORIES = 12;
 const ORCHESTRATOR_TITLE = "helm orchestrator";
@@ -637,6 +671,15 @@ export class AgentHost implements HostApi {
   /** The login each profile's provider last said it is signed in to. */
   #accounts = new Map<string, ProfileAccount>();
   #pulls: PullFinder;
+  #git: Runner;
+  /** Each session's share of overviews, folded from its log when first asked. */
+  #overview = new Map<string, OverviewFold>();
+  /** Sessions whose overviews changed since the last notification. */
+  #overviewDirty = new Set<string>();
+  /** The newest final message of each session, by the turn end it ends. */
+  #latest = new Map<string, { ended: number; reply: OverviewReply | null }>();
+  /** Families' landing, looked up on demand and reused for a while. */
+  #landing = new Map<string, { at: number; landing: FamilyLanding }>();
   #stopped = false;
   /** Null when the bus is turned off. */
   #bus: Bus | null;
@@ -722,6 +765,7 @@ export class AgentHost implements HostApi {
       )
       : null;
     this.#pulls = options.pulls ?? new PullFinder();
+    this.#git = options.run ?? runCommand;
     this.#claims = new ClaimsEngine({
       store: new ClaimsStore(options.store.database),
       config: options.config.claims,
@@ -1248,6 +1292,178 @@ export class AgentHost implements HostApi {
     }, fresh);
   }
 
+  // The overview
+
+  #overviewOf(sessionId: string): OverviewFold {
+    let fold = this.#overview.get(sessionId);
+    if (!fold) {
+      const events = this.#allOfKinds(sessionId, OVERVIEW_KINDS, 0);
+      const ended = events.findLast((event) =>
+        (event.kind === "result" || event.kind === "helm.error") &&
+        !event.parentToolUseId
+      )?.seq ?? 0;
+      fold = foldOverview(
+        events,
+        this.#allOfKinds(sessionId, TOOL_KINDS, ended),
+      );
+      this.#overview.set(sessionId, fold);
+    }
+    return fold;
+  }
+
+  /** Every event of the kinds given after `after`, read a page at a time. */
+  #allOfKinds(sessionId: string, kinds: string[], after: number) {
+    const all = [];
+    for (let from = after;;) {
+      const page = this.#store.eventsOfKinds(sessionId, kinds, from);
+      all.push(...page);
+      if (page.length < 1000) return all;
+      from = page.at(-1)!.seq;
+    }
+  }
+
+  /** The newest final message of a session, read once per turn end. */
+  #latestOf(sessionId: string, fold: OverviewFold): OverviewReply | null {
+    const ended = fold.lastTurnEnd;
+    const cached = this.#latest.get(sessionId);
+    if (cached?.ended === ended) {
+      return cached.reply && {
+        ...cached.reply,
+        turnsAgo: fold.turnsSince(cached.reply.seq),
+      };
+    }
+    const spoken = ended ? turnSpoken(this.#store, sessionId, ended) : null;
+    const event = spoken && this.#store.event(sessionId, spoken.to);
+    const reply = spoken && event
+      ? {
+        seq: spoken.to,
+        text: spoken.text,
+        at: event.ts,
+        turnsAgo: fold.turnsSince(spoken.to),
+      }
+      : null;
+    this.#latest.set(sessionId, { ended, reply });
+    return reply;
+  }
+
+  /** Every session below `sessionId` over the bus, at any depth. */
+  #below(sessionId: string): StoredSession[] {
+    const children = new Map<string, StoredSession[]>();
+    for (const session of this.#store.listSessions()) {
+      if (!session.parentId) continue;
+      children.set(session.parentId, [
+        ...(children.get(session.parentId) ?? []),
+        session,
+      ]);
+    }
+    const below: StoredSession[] = [];
+    const seen = new Set([sessionId]);
+    const walk = (id: string) => {
+      for (const child of children.get(id) ?? []) {
+        if (seen.has(child.id)) continue;
+        seen.add(child.id);
+        below.push(child);
+        walk(child.id);
+      }
+    };
+    walk(sessionId);
+    return below;
+  }
+
+  /** The session and every one above it, nearest first. */
+  #lineage(sessionId: string): StoredSession[] {
+    const line: StoredSession[] = [];
+    const seen = new Set<string>();
+    for (
+      let session = this.#store.session(sessionId);
+      session && !seen.has(session.id);
+      session = session.parentId
+        ? this.#store.session(session.parentId)
+        : undefined
+    ) {
+      seen.add(session.id);
+      line.push(session);
+    }
+    return line;
+  }
+
+  sessionOverview(sessionId: string): SessionOverview | undefined {
+    const session = this.#store.session(sessionId);
+    if (!session) return undefined;
+    const member = (each: StoredSession): FamilyMember => ({
+      session: each,
+      fold: this.#overviewOf(each.id),
+    });
+    const root = member(session);
+    const head = this.#lineage(sessionId).at(-1)!;
+    return composeOverview(
+      root,
+      this.#below(sessionId).map(member),
+      this.#latestOf(sessionId, root.fold),
+      this.#overviewOf(head.id).isParked() ? head.id : null,
+    );
+  }
+
+  /**
+   * Says, once per tick, which sessions' overviews changed: the session's
+   * own and those of every session above it.
+   */
+  #overviewChanged(sessionId: string): void {
+    if (this.#listeners.size === 0) return;
+    if (this.#overviewDirty.size === 0) {
+      queueMicrotask(() => {
+        const ids = [...this.#overviewDirty];
+        this.#overviewDirty.clear();
+        if (ids.length > 0) this.#notify({ type: "overview", sessionIds: ids });
+      });
+    }
+    // Read now, while the store is surely open.
+    for (const each of this.#lineage(sessionId)) {
+      this.#overviewDirty.add(each.id);
+    }
+  }
+
+  async familyLanding(
+    sessionId: string,
+    fresh = false,
+  ): Promise<FamilyLanding | undefined> {
+    const session = this.#store.session(sessionId);
+    if (!session) return undefined;
+    const cached = this.#landing.get(sessionId);
+    if (!fresh && cached && this.#now() - cached.at < LANDING_REUSE_MS) {
+      return cached.landing;
+    }
+    const family = [session, ...this.#below(sessionId)];
+    // One look per directory: a child working in its parent's directory
+    // shares its landing.
+    const looked = new Map<
+      string,
+      Promise<Awaited<ReturnType<typeof landingOf>>>
+    >();
+    const members: MemberLanding[] = await Promise.all(
+      family.map(async (each, index) => {
+        const first = !looked.has(each.cwd);
+        if (first) looked.set(each.cwd, landingOf(this.#git, each.cwd));
+        const where = await looked.get(each.cwd)!;
+        const details = await this.sessionDetails(each.id, fresh);
+        const shared = !first && index > 0;
+        return {
+          sessionId: each.id,
+          ...where,
+          ...(shared ? { state: "shared" as const } : {}),
+          pulls: details?.pulls ?? [],
+        };
+      }),
+    );
+    const landing = {
+      sessionId,
+      members,
+      checkedAt: new Date(this.#now()).toISOString(),
+    };
+    this.#landing.set(sessionId, { at: this.#now(), landing });
+    return landing;
+  }
+
   claimsSummary(): ClaimsSummary {
     return this.#claims.summary();
   }
@@ -1449,6 +1665,11 @@ export class AgentHost implements HostApi {
   }
 
   #notify(notification: HostNotification): void {
+    if (notification.type === "session") {
+      this.#overviewChanged(notification.session.id);
+    } else if (notification.type === "held") {
+      this.#overviewChanged(notification.sessionId);
+    }
     for (const listener of this.#listeners) {
       try {
         listener(notification);
@@ -1528,7 +1749,9 @@ export class AgentHost implements HostApi {
         command.kind === "set-machine" ||
         command.kind === "answer-held-act" || command.kind === "start" ||
         // The sidebar's own bookkeeping, which a turn need not finish first.
-        command.kind === "clear-subagents" || command.kind === "set-read";
+        command.kind === "clear-subagents" || command.kind === "set-read" ||
+        // A record of the user's about the log, which no turn need finish.
+        command.kind === "mark-message" || command.kind === "decide";
       // The feedback that starts the orchestrator creates its session before
       // anything else can run, so a second one finds it; and it heads the
       // session's queue, so the second waits until the agent has the first.
@@ -1693,6 +1916,10 @@ export class AgentHost implements HostApi {
         }
         return Promise.resolve({});
       }
+      case "mark-message":
+        return Promise.resolve(this.#mark(command, sessionId));
+      case "decide":
+        return Promise.resolve(this.#decide(command, sessionId));
       case "dismiss-archive-request": {
         const session = this.#requireSession(sessionId);
         if (session.archiveRequest) {
@@ -2997,6 +3224,13 @@ export class AgentHost implements HostApi {
       recordPath: this.#writeRecord(session.id, moved.seq, events),
       interrupted,
       text,
+      marks: this.#overviewOf(session.id).view().map((mark) => ({
+        label: mark.label,
+        version: mark.version,
+        author: mark.author,
+        text: mark.text,
+        decision: mark.decision?.verdict ?? null,
+      })),
     });
   }
 
@@ -3414,6 +3648,70 @@ export class AgentHost implements HostApi {
    * Records what the human has seen of a session: all of it, or with
    * `unread` its newest words again, or with `done` its question too.
    */
+  /** The user marks a message in the session's log, or unmarks a label. */
+  #mark(
+    command: Extract<Command, { kind: "mark-message" }>,
+    sessionId: string,
+  ): Record<string, unknown> {
+    this.#requireSession(sessionId);
+    try {
+      const label = markLabel(command.label);
+      const current = this.#currentMark(sessionId, label);
+      const native = command.op === "unmark"
+        ? unmarkOf(label, command.issuedBy, current)
+        : markOf(
+          command.seq === undefined
+            ? undefined
+            : this.#store.event(sessionId, command.seq),
+          label,
+          command.issuedBy,
+          current,
+        );
+      const record = this.#append(sessionId, markEvent(native));
+      return { seq: record.seq };
+    } catch (error) {
+      if (error instanceof MarkError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
+
+  /** The newest `helm.mark` of a label in a session's log. */
+  #currentMark(sessionId: string, label: string): EventRecord | undefined {
+    const seq = this.#overviewOf(sessionId).current(label)?.seq;
+    return seq === undefined ? undefined : this.#store.event(sessionId, seq);
+  }
+
+  /** The user approves a marked message, or sends it back. */
+  #decide(
+    command: Extract<Command, { kind: "decide" }>,
+    sessionId: string,
+  ): Record<string, unknown> {
+    this.#requireSession(sessionId);
+    try {
+      const mark = this.#store.event(sessionId, command.mark);
+      const label = mark?.kind === MARK_KIND && isRecord(mark.native) &&
+          typeof mark.native.label === "string"
+        ? mark.native.label
+        : null;
+      const native = decisionOf(
+        mark,
+        label === null ? undefined : this.#currentMark(sessionId, label),
+        command.verdict,
+        command.note,
+        command.issuedBy,
+      );
+      const record = this.#append(sessionId, decidedEvent(native));
+      return { seq: record.seq };
+    } catch (error) {
+      if (error instanceof MarkError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
+
   #setRead(
     command: SetReadCommand,
     sessionId: string,
@@ -4665,6 +4963,7 @@ export class AgentHost implements HostApi {
   #append(sessionId: string, event: NewEvent): EventRecord {
     const record = this.#store.appendEvent(sessionId, event);
     this.#notify({ type: "event", event: record });
+    this.#foldOverview(record);
     // Only a fold already made is kept up; one made later reads the log.
     const contextChanged = aboutContext(record) &&
       this.#contextUse.get(sessionId)?.apply(record) === true;
@@ -4690,10 +4989,21 @@ export class AgentHost implements HostApi {
     return record;
   }
 
+  /** Keeps a session's overview fold up, if one was made. */
+  #foldOverview(record: EventRecord): void {
+    if (!aboutOverview(record)) return;
+    if (this.#overview.get(record.sessionId)?.apply(record)) {
+      this.#overviewChanged(record.sessionId);
+    }
+  }
+
   /** Appends to several logs at once: both ends of a bus message. */
   #appendAll(entries: [sessionId: string, event: NewEvent][]): EventRecord[] {
     const records = this.#store.appendEvents(entries);
-    for (const event of records) this.#notify({ type: "event", event });
+    for (const event of records) {
+      this.#notify({ type: "event", event });
+      this.#foldOverview(event);
+    }
     return records;
   }
 

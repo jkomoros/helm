@@ -163,3 +163,39 @@ Deno.test("an agent moved in mid-turn is told to carry on", () => {
   assert(!text.includes("another provider's"));
   assert(!text.includes("Read from that file"));
 });
+
+Deno.test("a moved session's record opens with what the user marked", () => {
+  const prompt = handoffPrompt({
+    from: {
+      provider: "claude",
+      profile: "~/.claude",
+      account: null,
+      mode: "auto",
+      model: null,
+      providerSessionId: null,
+    },
+    to: {
+      provider: "codex",
+      profile: "~/.codex",
+      account: null,
+      mode: "auto",
+      model: null,
+      providerSessionId: null,
+    },
+    record: { text: "the record", omitted: 0 },
+    recordPath: null,
+    interrupted: false,
+    text: "",
+    marks: [{
+      label: "pitch",
+      version: 2,
+      author: "agent",
+      text: "Build the overview.",
+      decision: "approve",
+    }],
+  });
+  const marks = prompt.indexOf('<mark label="pitch" version="2">');
+  assert(marks > 0);
+  assert(marks < prompt.indexOf("<session-record>"));
+  assert(prompt.includes("approved by the user"));
+});

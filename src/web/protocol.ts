@@ -20,6 +20,7 @@ import {
   type Command,
   type DirectoryInfo,
   type EventRecord,
+  type FamilyLanding,
   type HeldAct,
   type HostDescription,
   type MachineDescription,
@@ -30,6 +31,7 @@ import {
   type ProviderId,
   type Receipt,
   type SessionDetails,
+  type SessionOverview,
   type SessionRecord,
 } from "../host/types.ts";
 
@@ -117,6 +119,13 @@ export type ServerMessage =
   | { type: "receipt"; receipt: Receipt }
   /** The answer to `details`. */
   | { type: "details"; details: SessionDetails }
+  /**
+   * The open session's overview: sent when it is opened, and again whenever
+   * it or anything below it changes.
+   */
+  | { type: "overview"; overview: SessionOverview }
+  /** The answer to `landing`. */
+  | { type: "landing"; landing: FamilyLanding }
   | { type: "error"; message: string };
 
 /** A command as the page sends it: the server fills in who issued it. */
@@ -134,6 +143,11 @@ export type ClientMessage =
    * looked up again rather than reused.
    */
   | { type: "details"; sessionId: string; fresh?: boolean }
+  /**
+   * Where a session's family stands in git and on GitHub. With `fresh`,
+   * looked up again rather than reused.
+   */
+  | { type: "landing"; sessionId: string; fresh?: boolean }
   /**
    * Agrees to an update, or takes that back. With `now`, sessions at work are
    * cut off and resumed rather than waited for.
@@ -369,6 +383,30 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         kind: "dismiss-archive-request",
         sessionId: sessionId(),
       };
+    case "mark-message": {
+      const op = raw.op === "unmark" ? "unmark" : "mark";
+      return {
+        ...base,
+        kind: "mark-message",
+        sessionId: sessionId(),
+        label: text(raw.label, "label", 200),
+        op,
+        ...(op === "mark" ? { seq: seq(raw.seq, "seq") } : {}),
+      };
+    }
+    case "decide": {
+      if (raw.verdict !== "approve" && raw.verdict !== "revise") {
+        throw new Error("verdict must be approve or revise");
+      }
+      return {
+        ...base,
+        kind: "decide",
+        sessionId: sessionId(),
+        mark: seq(raw.mark, "mark"),
+        verdict: raw.verdict,
+        note: optionalText(raw.note, "note", 20_000),
+      };
+    }
     case "refill-bus-budget":
       return { ...base, kind: "refill-bus-budget", sessionId: sessionId() };
     case "detach-session":
@@ -637,6 +675,12 @@ export function parseClientMessage(
     case "details":
       return {
         type: "details",
+        sessionId: text(raw.sessionId, "sessionId", 100),
+        fresh: raw.fresh === true,
+      };
+    case "landing":
+      return {
+        type: "landing",
         sessionId: text(raw.sessionId, "sessionId", 100),
         fresh: raw.fresh === true,
       };

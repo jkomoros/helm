@@ -135,6 +135,12 @@ export function createHandler(options: WebServerOptions) {
         if (connection.openSession === notification.event.sessionId) {
           send(connection, notification);
         }
+      } else if (notification.type === "overview") {
+        const open = connection.openSession;
+        if (open && notification.sessionIds.includes(open)) {
+          const overview = host.sessionOverview(open);
+          if (overview) send(connection, { type: "overview", overview });
+        }
       } else {
         send(connection, notification);
       }
@@ -195,11 +201,21 @@ export function createHandler(options: WebServerOptions) {
             hasMoreBefore: page.hasMoreBefore,
           });
         }
+        const overview = host.sessionOverview(sessionId);
+        if (overview) send(connection, { type: "overview", overview });
         return;
       }
       case "close":
         connection.openSession = null;
         return;
+      case "landing": {
+        const landing = await host.familyLanding(
+          message.sessionId,
+          message.fresh,
+        );
+        if (landing) send(connection, { type: "landing", landing });
+        return;
+      }
       case "older": {
         const page = host.eventsBefore(
           message.sessionId,

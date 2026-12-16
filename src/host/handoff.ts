@@ -253,6 +253,41 @@ export interface Handoff {
   interrupted: boolean;
   /** What the user says next. Empty when helm itself has the agent go on. */
   text: string;
+  /** What the user has marked in the session (the pitch, the plan), current only. */
+  marks?: CarriedMark[];
+}
+
+/** A mark as a moved session's agent is told of it. */
+export interface CarriedMark {
+  label: string;
+  version: number;
+  author: "agent" | "user" | null;
+  text: string;
+  decision: "approve" | "revise" | null;
+}
+
+/**
+ * The marks, for the top of the record: what the user said is the pitch,
+ * the plan or what done means, as helm copied each when it was marked.
+ */
+export function marksText(marks: CarriedMark[]): string {
+  if (marks.length === 0) return "";
+  const each = marks.map((mark) => {
+    const whose = mark.author === "user"
+      ? "the user's words"
+      : "the agent's words";
+    const decided = mark.decision === "approve"
+      ? ", approved by the user"
+      : mark.decision === "revise"
+      ? ", sent back by the user for revision"
+      : "";
+    return `<mark label="${mark.label}" version="${mark.version}">\n` +
+      `(${whose}${decided})\n` +
+      `${mark.text}\n</mark>`;
+  });
+  return "The user has marked these messages in the session, newest first. " +
+    "Each is helm's copy of the message as it was when marked.\n\n" +
+    each.join("\n\n");
 }
 
 /** The first prompt of a session's agent in the place it was moved to. */
@@ -291,6 +326,8 @@ export function handoffPrompt(handoff: Handoff): string {
         "when you need what is missing here."
       : shortened,
   );
+  const marked = marksText(handoff.marks ?? []);
+  if (marked) parts.push(marked);
   parts.push(
     `<session-record>\n${
       record.text || "(nothing was said)"

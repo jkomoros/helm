@@ -513,6 +513,129 @@ export interface SessionDetails {
   checkedAt: string;
 }
 
+/**
+ * A session at a glance, from its log and its family's: what it last pitched,
+ * what it is doing, how its sub-agents stand and what waits on the user.
+ * `docs/overview.md` has the design. Built by `src/host/overview.ts`.
+ */
+export interface SessionOverview {
+  sessionId: string;
+  status: OverviewStatus;
+  /** The current mark of each label, newest first. */
+  marks: OverviewMark[];
+  /** The session's newest final message, marked or not. */
+  latest: OverviewReply | null;
+  /** Everything below it over the bus, parents before children. */
+  members: OverviewMember[];
+  /** What waits on the user here and below, apart from held acts. */
+  needs: OverviewNeed[];
+}
+
+export interface OverviewStatus {
+  status: SessionStatus;
+  /** What it is doing now, from its newest open tool call. */
+  activity: string | null;
+  /** The working descendants, when the session itself is not working. */
+  working: { sessionId: string; title: string; activity: string | null }[];
+  /** How many below it are in each state. */
+  counts: Record<
+    "working" | "waiting" | "listening" | "idle" | "error",
+    number
+  >;
+}
+
+export interface OverviewMark {
+  /** The `helm.mark` event. */
+  seq: number;
+  label: string;
+  /** 1 for the first mark of this label, and on. */
+  version: number;
+  /** helm's copy of the message as it was when marked. */
+  text: string;
+  /** Who said it: the agent, or the user in a prompt. */
+  author: "agent" | "user" | null;
+  /** Who marked it. */
+  origin: "human" | "agent";
+  source: { from: number; to: number; turnEnd?: number } | null;
+  at: string;
+  /** Turn ends and prompts the user typed since the message. */
+  turnsAgo: number;
+  /** The version before, to show what changed. */
+  previous: { version: number; text: string } | null;
+  /** The user's newest decision on this version. */
+  decision: { verdict: "approve" | "revise"; note?: string; at: string } | null;
+}
+
+export interface OverviewReply {
+  /** The event it was read from, which a mark would point at. */
+  seq: number;
+  text: string;
+  at: string;
+  turnsAgo: number;
+}
+
+export interface OverviewMember {
+  sessionId: string;
+  parentId: string;
+  title: string;
+  /** Generations below the session the overview is of: 1 for a child. */
+  depth: number;
+  status: SessionStatus;
+  statusDetail: string | null;
+  archived: boolean;
+  activity: string | null;
+  /** Its newest report to its parent, as the bus recorded it. */
+  report: { text: string; at: string; outcome?: "completed" | "failed" } | null;
+}
+
+export type OverviewNeed =
+  /** The family spent its bus-driven turns and waits for more. */
+  | { kind: "parked"; sessionId: string }
+  /** A descendant stopped with an error. */
+  | { kind: "failed"; sessionId: string; title: string; detail: string | null }
+  /** A descendant's marked pitch the user has not decided on. */
+  | {
+    kind: "decide";
+    sessionId: string;
+    title: string;
+    mark: number;
+    label: string;
+    version: number;
+  };
+
+/**
+ * Where each session of a family stands with its work in git, looked up on
+ * demand (like `SessionDetails`), never kept in the log.
+ */
+export interface FamilyLanding {
+  sessionId: string;
+  members: MemberLanding[];
+  checkedAt: string;
+}
+
+export interface MemberLanding {
+  sessionId: string;
+  branch: string | null;
+  /**
+   * `uncommitted`: changes not yet committed. `committed`: commits on its
+   * branch that the primary checkout has not. `landed`: its branch has
+   * commits and all are in the primary checkout's HEAD. `nothing`: no
+   * commits of its own. `shared`: it works in the primary checkout, or a
+   * directory another session's landing already covers. `unknown`: not git,
+   * or git failed.
+   */
+  state:
+    | "uncommitted"
+    | "committed"
+    | "landed"
+    | "nothing"
+    | "shared"
+    | "unknown";
+  /** Commits on its branch the primary checkout does not have. */
+  ahead: number;
+  pulls: PullSummary[];
+}
+
 /** The kind of the event that records a session's move. */
 export const MOVED_KIND = "helm.moved";
 
@@ -817,6 +940,29 @@ export interface SetReadCommand extends CommandBase {
 }
 
 /** The user turns down a session's request to be archived. */
+/**
+ * The user marks a message in a session's log with a label (`pitch`, `plan`,
+ * `done-when`, or their own), or with `op: "unmark"` takes the label's
+ * current mark away. `seq` is the message's event; unused to unmark.
+ */
+export interface MarkMessageCommand extends CommandBase {
+  kind: "mark-message";
+  sessionId: string;
+  label: string;
+  op: "mark" | "unmark";
+  seq?: number;
+}
+
+/** The user's decision on a marked pitch: approve it, or send it back. */
+export interface DecideCommand extends CommandBase {
+  kind: "decide";
+  sessionId: string;
+  /** The seq of the `helm.mark` decided on. */
+  mark: number;
+  verdict: "approve" | "revise";
+  note?: string;
+}
+
 export interface DismissArchiveRequestCommand extends CommandBase {
   kind: "dismiss-archive-request";
   sessionId: string;
@@ -1049,6 +1195,8 @@ export type Command =
   | AnswerHeldActCommand
   | AnswerOverageCommand
   | DismissArchiveRequestCommand
+  | MarkMessageCommand
+  | DecideCommand
   | ClaimsCommand;
 
 /**
@@ -1219,7 +1367,9 @@ export type HostNotification =
   | { type: "machines"; machines: MachineDescription[] }
   | { type: "account"; profile: string; account: ProfileAccount }
   | { type: "claims"; summary: ClaimsSummary }
-  | { type: "checkout"; checkout: CheckoutReport | null };
+  | { type: "checkout"; checkout: CheckoutReport | null }
+  /** The overviews of these sessions changed: each named, and those above. */
+  | { type: "overview"; sessionIds: string[] };
 
 export interface EventPage {
   events: EventRecord[];
@@ -1234,7 +1384,8 @@ export interface HostApi {
   execute(command: Command): Promise<Receipt>;
   /**
    * Everything after `afterSeq`, in order. Streaming deltas a later complete
-   * message has replaced are left out; they remain in the log.
+   * message has replaced are not among them: the log deletes them when that
+   * message is appended.
    */
   eventsAfter(
     sessionId: string,
@@ -1255,6 +1406,20 @@ export interface HostApi {
     sessionId: string,
     fresh?: boolean,
   ): Promise<SessionDetails | undefined>;
+  /**
+   * The session at a glance, with its family below it. Undefined for a
+   * session that does not exist. A change is announced by an `overview`
+   * notification naming the sessions whose overviews it touches.
+   */
+  sessionOverview(sessionId: string): SessionOverview | undefined;
+  /**
+   * Where the session and its family stand in git, looked up now. A recent
+   * answer is reused unless `fresh`.
+   */
+  familyLanding(
+    sessionId: string,
+    fresh?: boolean,
+  ): Promise<FamilyLanding | undefined>;
   /** What a page shows of claims before it is asked to show them all. */
   claimsSummary(): ClaimsSummary;
   /**

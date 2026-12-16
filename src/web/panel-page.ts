@@ -23,27 +23,81 @@ export const PANEL_CSP = "sandbox allow-scripts; default-src 'none'; " +
 const BRIDGE = `<script>
 (() => {
   const post = (message) => parent.postMessage(message, "*");
+  // What the agent pushed with update_panel, newest kept, and who listens.
+  let data;
+  const listeners = [];
+  // What the page saved with helm.save, given back after a reload.
+  let state;
+  const stateListeners = [];
   Object.defineProperty(window, "helm", {
     value: Object.freeze({
       send(value) {
-        const data = JSON.stringify(value);
-        if (data === undefined) throw new TypeError("helm.send needs a JSON value");
-        post({ helm: "send", data });
+        const text = JSON.stringify(value);
+        if (text === undefined) throw new TypeError("helm.send needs a JSON value");
+        post({ helm: "send", data: text });
+      },
+      save(value) {
+        const text = JSON.stringify(value);
+        if (text === undefined) throw new TypeError("helm.save needs a JSON value");
+        state = value;
+        post({ helm: "save", state: text });
+      },
+      on(type, listener) {
+        if (typeof listener !== "function") return;
+        if (type === "data") listeners.push(listener);
+        if (type === "state") stateListeners.push(listener);
+      },
+      get data() {
+        return data;
+      },
+      get state() {
+        return state;
       },
     }),
   });
   addEventListener("message", (event) => {
     if (event.source !== parent) return;
     const message = event.data;
-    if (!message || message.helm !== "theme") return;
+    if (!message) return;
+    if (message.helm === "data" && typeof message.data === "string") {
+      try {
+        data = JSON.parse(message.data);
+      } catch {
+        return;
+      }
+      for (const listener of listeners) {
+        try {
+          listener(data);
+        } catch (error) {
+          console.error(error);
+        }
+      }
+      return;
+    }
+    if (message.helm === "state") {
+      try {
+        state = typeof message.state === "string"
+          ? JSON.parse(message.state)
+          : null;
+      } catch {
+        state = null;
+      }
+      for (const listener of stateListeners) {
+        try {
+          listener(state);
+        } catch (error) {
+          console.error(error);
+        }
+      }
+      return;
+    }
+    if (message.helm !== "theme") return;
     for (const [name, value] of Object.entries(message.vars || {})) {
       if (/^--[a-z-]+$/.test(name) && typeof value === "string") {
         document.documentElement.style.setProperty(name, value);
       }
     }
   });
-  // The document's own height: scrollHeight is never less than the frame's,
-  // so a panel could grow but never shrink.
   const size = () => post({
     helm: "size",
     height: Math.ceil(document.documentElement.getBoundingClientRect().height),

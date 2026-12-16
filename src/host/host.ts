@@ -111,6 +111,7 @@ import type {
 import { machineTools } from "./machine-tools.ts";
 import {
   type PanelAnswer,
+  type PanelChange,
   type PanelInput,
   panelTools,
 } from "./panel-tools.ts";
@@ -204,11 +205,15 @@ import {
   type MoveCommand,
   MOVED_KIND,
   type MovedEvent,
+  OPEN_PANELS_MAX,
+  type OpenPanel,
   OVERAGE_KIND,
   type OverageEvent,
   type OverviewReply,
   PANEL_ACT,
   PANEL_DATA_MAX,
+  type PanelCloseCommand,
+  type PanelSendCommand,
   type ProfileAccount,
   type ProfileLimit,
   PROMOTED_KIND,
@@ -1361,6 +1366,21 @@ export class AgentHost implements HostApi {
     return this.#store.pendingHeldActs();
   }
 
+  openPanels(): OpenPanel[] {
+    return this.#store.openPanels();
+  }
+
+  panelHtml(id: string): string | undefined {
+    const held = this.#store.heldAct(id);
+    if (held) {
+      return held.status === "pending" && held.toolName === PANEL_ACT &&
+          typeof held.input.html === "string"
+        ? held.input.html
+        : undefined;
+    }
+    return this.#store.openPanelHtml(id);
+  }
+
   limits(): ProfileLimit[] {
     return this.#store.limits();
   }
@@ -1881,6 +1901,8 @@ export class AgentHost implements HostApi {
         // Taking a machine back must not wait for what is using it.
         command.kind === "set-machine" ||
         command.kind === "answer-held-act" || command.kind === "start" ||
+        // Taking a panel off the screen need not wait for a turn.
+        command.kind === "panel-close" ||
         // The sidebar's own bookkeeping, which a turn need not finish first.
         command.kind === "clear-subagents" || command.kind === "set-read" ||
         // A record of the user's about the log, which no turn need finish.
@@ -2233,6 +2255,10 @@ export class AgentHost implements HostApi {
         return this.#promoteSubagent(command);
       case "answer-held-act":
         return this.#answerHeldAct(command);
+      case "panel-send":
+        return this.#panelSend(command);
+      case "panel-close":
+        return Promise.resolve(this.#panelClose(command));
       case "answer-overage":
         return this.#answerOverage(command, sessionId);
     }
@@ -2636,6 +2662,11 @@ export class AgentHost implements HostApi {
       ...templates,
       ...panelTools({
         hold: (input, signal) => this.#holdPanel(session.id, input, signal),
+        open: (input) => this.#openPanel(session.id, input),
+        update: (panelId, change) =>
+          this.#updatePanel(session.id, panelId, change),
+        close: (panelId, reason) =>
+          this.#closePanel(session.id, panelId, "agent", reason),
       }),
       ...(machines
         ? machineTools({
@@ -2711,6 +2742,163 @@ export class AgentHost implements HostApi {
         resolve(null);
       }, { once: true });
     });
+  }
+
+  /** A session's panel that is open, or why the agent cannot touch it. */
+  #panelOf(sessionId: string, panelId: string): OpenPanel {
+    const panel = this.#store.openPanel(panelId);
+    if (!panel || panel.sessionId !== sessionId) {
+      throw new Error(
+        `No open panel ${panelId} of yours. The user may have closed it.`,
+      );
+    }
+    return panel;
+  }
+
+  #panelsChanged(sessionId: string): void {
+    this.#notify({
+      type: "panels",
+      sessionId,
+      panels: this.#store.openPanels(sessionId),
+    });
+  }
+
+  /** Opens a panel for steering. Throws, for the agent, when it may not. */
+  #openPanel(sessionId: string, input: PanelInput): string {
+    if (this.#store.openPanels(sessionId).length >= OPEN_PANELS_MAX) {
+      throw new Error(
+        `You have ${OPEN_PANELS_MAX} panels open already. Close one first.`,
+      );
+    }
+    const panel = this.#store.createPanel({
+      id: this.#newId(),
+      sessionId,
+      title: input.title,
+      html: input.html,
+    });
+    this.#append(
+      sessionId,
+      helmEvent(
+        "helm.panel.opened",
+        "system",
+        `Opened panel "${panel.title}"`,
+        {
+          panelId: panel.id,
+          title: panel.title,
+        },
+      ),
+    );
+    this.#panelsChanged(sessionId);
+    return panel.id;
+  }
+
+  #updatePanel(sessionId: string, panelId: string, change: PanelChange): void {
+    this.#panelOf(sessionId, panelId);
+    const panel = this.#store.updatePanel(panelId, change)!;
+    this.#append(
+      sessionId,
+      helmEvent(
+        "helm.panel.updated",
+        "system",
+        `Updated panel "${panel.title}"`,
+        {
+          panelId,
+          ...(change.html !== undefined ? { revision: panel.revision } : {}),
+          ...(change.data !== undefined ? { data: change.data } : {}),
+        },
+      ),
+    );
+    this.#panelsChanged(sessionId);
+  }
+
+  /**
+   * Closes an open panel, by the agent or the human. The agent is told when
+   * the human closed it, so it stops writing to it.
+   */
+  #closePanel(
+    sessionId: string,
+    panelId: string,
+    by: "agent" | "user",
+    reason?: string,
+    issuedBy?: string,
+  ): void {
+    this.#panelOf(sessionId, panelId);
+    const panel = this.#store.closePanel(panelId)!;
+    this.#append(
+      sessionId,
+      helmEvent(
+        "helm.panel.closed",
+        "system",
+        `Closed panel "${panel.title}"${reason ? `: ${reason}` : ""}`,
+        { panelId, by, ...(reason ? { reason } : {}) },
+      ),
+    );
+    this.#panelsChanged(sessionId);
+    if (by === "user") {
+      this.#enqueue(sessionId, () =>
+        this.#prompt(
+          sessionId,
+          `[helm panel] The user closed your panel "${panel.title}" ` +
+            `(${panel.id}).`,
+          issuedBy ?? HELM_ISSUER,
+        )).catch(() => {});
+    }
+  }
+
+  #panelClose(command: PanelCloseCommand): Record<string, unknown> {
+    try {
+      this.#closePanel(
+        command.sessionId,
+        command.panelId,
+        "user",
+        undefined,
+        command.issuedBy,
+      );
+    } catch (error) {
+      throw new CommandError("no-panel", (error as Error).message);
+    }
+    return {};
+  }
+
+  /**
+   * What the human sent from an open panel goes to the agent as a message,
+   * as one typed would: in the running turn, else starting one. Only the
+   * note is the human's own words; the data is the panel's report.
+   */
+  async #panelSend(
+    command: PanelSendCommand,
+  ): Promise<Record<string, unknown>> {
+    const panel = this.#store.openPanel(command.panelId);
+    if (!panel || panel.sessionId !== command.sessionId) {
+      throw new CommandError("no-panel", "This panel is no longer open.");
+    }
+    const note = command.note?.trim() || undefined;
+    if (command.data === undefined && !note) {
+      throw new CommandError("empty-send", "Nothing to send.");
+    }
+    if (command.data !== undefined && command.data.length > PANEL_DATA_MAX) {
+      throw new CommandError("too-large", "The panel sent too much.");
+    }
+    this.#store.addPanelSend(panel.id, {
+      ...(command.data !== undefined ? { data: command.data } : {}),
+      ...(note ? { note } : {}),
+      sentBy: command.issuedBy,
+      sentAt: new Date().toISOString(),
+    });
+    this.#panelsChanged(panel.sessionId);
+    const text = [
+      command.data === undefined
+        ? `[helm panel] The user wrote about your panel "${panel.title}" ` +
+          `(${panel.id}), and sent nothing from it.`
+        : `[helm panel] The user sent from your panel "${panel.title}" ` +
+          `(${panel.id}). This was reported by the panel's own script, not ` +
+          `typed by the user:\n${command.data}`,
+      note
+        ? `The user wrote in helm's own box beside the panel (their own ` +
+          `words): "${note}"`
+        : "",
+    ].filter(Boolean).join("\n");
+    return await this.#prompt(panel.sessionId, text, command.issuedBy, note);
   }
 
   /**

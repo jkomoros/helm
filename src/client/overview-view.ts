@@ -39,6 +39,8 @@ export interface OverviewContext {
   sessions: Map<string, SessionRecord>;
   held: (sessionId: string) => HeldAct[];
   heldCard: (act: HeldAct) => TemplateResult;
+  /** The session's open panels, drawn. */
+  panels: TemplateResult[];
   landing: FamilyLanding | null;
   landingPending: boolean;
   /** What the open transcript holds of the newest reply. */
@@ -680,7 +682,7 @@ export function overviewView(context: OverviewContext): TemplateResult {
     return html`
       <section class="overview">
         <p class="muted">Loading…</p>
-        ${held.map((act) => context.heldCard(act))}
+        ${held.map((act) => context.heldCard(act))} ${context.panels}
       </section>
     `;
   }
@@ -707,6 +709,9 @@ export function overviewView(context: OverviewContext): TemplateResult {
       <div class="ov-pitch">${pitchSlot(overview, context)}</div>
       ${assumptionsSection(overview, context)}
       ${workSection(overview, context)} ${needsSection(overview, context)}
+      ${context.panels.length > 0
+        ? html`<div class="ov-panels">${context.panels}</div>`
+        : nothing}
       ${place?.at === "before-strip"
         ? saidBlock(said!, false, context)
         : nothing}

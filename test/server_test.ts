@@ -398,7 +398,7 @@ Deno.test("a panel's page is served only to helm's own page, under its own polic
   assert(policy.startsWith("sandbox allow-scripts;"));
   assert(!policy.includes("connect-src"));
   assert(served.text.includes("<p>hello</p>"));
-  assert(served.text.includes('post({ helm: "send", data })'));
+  assert(served.text.includes('post({ helm: "send", data: text })'));
   // Another site, or no word of where it comes from, is refused.
   assertEquals(
     (await get(`/panel/${act.id}`, { "sec-fetch-site": "cross-site" }))

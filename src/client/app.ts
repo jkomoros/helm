@@ -13,6 +13,7 @@ import type {
   HeldAct,
   HostDescription,
   ModelDescription,
+  OpenPanel,
   OverviewAssumption,
   OverviewMark,
   ProfileLimit,
@@ -65,6 +66,7 @@ import {
   sessionNeeds,
 } from "./held-model.ts";
 import { heldCard, needsView, panelDraft } from "./held-view.ts";
+import { openPanelCard, openPanelNote, panelState } from "./panel-view.ts";
 import {
   lastSaid,
   newestReply,
@@ -229,6 +231,10 @@ export class HelmApp extends LitElement {
   #description: HostDescription | null = null;
   #sessions = new Map<string, SessionRecord>();
   #held = new Map<string, HeldAct[]>();
+  /** Each session's open panels, as helm last said. */
+  #panels = new Map<string, OpenPanel[]>();
+  /** The `dataSeq` each panel's frame was last given, by panel id. */
+  #panelSeq = new Map<string, number>();
   /** Folded parts of held acts' cards the human opened. */
   #expandedHeld = new Set<string>();
   #limits: ProfileLimit[] = [];
@@ -433,7 +439,13 @@ export class HelmApp extends LitElement {
     this.addEventListener("keydown", sendOnChord);
     addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
-      if (this.#dirDialog) this.#closeDirDialog();
+      const fullScreen = [...this.#expandedHeld].filter((key) =>
+        key.startsWith("fullscreen:")
+      );
+      if (fullScreen.length > 0) {
+        // A panel shown full screen goes back in place first.
+        for (const key of fullScreen) this.#expandedHeld.delete(key);
+      } else if (this.#dirDialog) this.#closeDirDialog();
       else if (this.#showFeedback) {
         this.#showFeedback = false;
         this.#feedbackError = null;
@@ -572,6 +584,13 @@ export class HelmApp extends LitElement {
             act,
           ]);
         }
+        this.#panels = new Map();
+        for (const panel of message.panels) {
+          this.#panels.set(panel.sessionId, [
+            ...(this.#panels.get(panel.sessionId) ?? []),
+            panel,
+          ]);
+        }
         this.#limits = message.limits;
         this.#watchResets();
         this.#update = message.update;
@@ -651,6 +670,15 @@ export class HelmApp extends LitElement {
       case "held":
         this.#held.set(message.sessionId, message.held);
         break;
+      case "panels": {
+        // What the tab kept for a panel that is closed goes with it.
+        const open = new Set(message.panels.map((panel) => panel.id));
+        for (const panel of this.#panels.get(message.sessionId) ?? []) {
+          if (!open.has(panel.id)) this.#drafts.clear(`panel:${panel.id}:`);
+        }
+        this.#panels.set(message.sessionId, message.panels);
+        break;
+      }
       case "limits":
         this.#limits = message.limits;
         this.#watchResets();
@@ -997,6 +1025,20 @@ export class HelmApp extends LitElement {
       );
       // The frame's origin is opaque, so it can only be addressed as any.
       frame.contentWindow?.postMessage({ helm: "theme", vars }, "*");
+      // A page that loaded, or reloaded, is given what it saved, then the
+      // newest data the agent pushed.
+      const state = this.#drafts.get(panelState(frame));
+      frame.contentWindow?.postMessage({
+        helm: "state",
+        state: typeof state === "string" ? state : null,
+      }, "*");
+      this.#panelSeq.delete(id);
+      this.#pushPanelData();
+    } else if (
+      message.helm === "save" && typeof message.state === "string" &&
+      message.state.length <= PANEL_DATA_MAX
+    ) {
+      this.#drafts.set(panelState(frame), message.state);
     } else if (
       message.helm === "send" && typeof message.data === "string" &&
       message.data.length <= PANEL_DATA_MAX
@@ -3721,6 +3763,67 @@ export class HelmApp extends LitElement {
     });
   }
 
+  #openPanelCard(panel: OpenPanel): TemplateResult {
+    return openPanelCard(panel, {
+      busy: this.#busy.has(panel.id),
+      draft: (key) => this.#drafts.get(key),
+      expanded: this.#expandedHeld,
+      toggle: (key) => {
+        if (!this.#expandedHeld.delete(key)) this.#expandedHeld.add(key);
+        this.requestUpdate();
+      },
+      send: (card) => this.#panelSend(panel, card),
+      close: () =>
+        this.#command({
+          kind: "panel-close",
+          sessionId: panel.sessionId,
+          panelId: panel.id,
+        }, panel.id),
+    });
+  }
+
+  /** Sends what an open panel gave, with the human's words, if any. */
+  async #panelSend(panel: OpenPanel, card: HTMLElement): Promise<void> {
+    const box = card.querySelector<HTMLInputElement>(".held-note");
+    const note = box?.value.trim() || undefined;
+    const data = this.#drafts.get(panelDraft(panel.id));
+    if (typeof data !== "string" && !note) {
+      this.#fail("Use the panel first, or write something to the agent.");
+      return;
+    }
+    const receipt = await this.#command({
+      kind: "panel-send",
+      sessionId: panel.sessionId,
+      panelId: panel.id,
+      ...(typeof data === "string" ? { data } : {}),
+      note,
+    }, panel.id);
+    if (receipt.status === "succeeded") {
+      this.#drafts.clear(panelDraft(panel.id));
+      this.#drafts.clear(openPanelNote(panel.id));
+      if (box) box.value = "";
+      this.requestUpdate();
+    }
+  }
+
+  /** Gives each open panel's frame the data the agent pushed, once. */
+  #pushPanelData(): void {
+    for (
+      const frame of this.querySelectorAll<HTMLIFrameElement>(
+        ".open-panel iframe[data-panel]",
+      )
+    ) {
+      const id = frame.dataset.panel!;
+      const panel = [...this.#panels.values()].flat().find((each) =>
+        each.id === id
+      );
+      if (!panel || panel.data === undefined) continue;
+      if (this.#panelSeq.get(id) === panel.dataSeq) continue;
+      this.#panelSeq.set(id, panel.dataSeq);
+      frame.contentWindow?.postMessage({ helm: "data", data: panel.data }, "*");
+    }
+  }
+
   /** Brings a session's first held act into view, and gives it focus. */
   #showHeld(): void {
     const card = this.querySelector<HTMLElement>(".held");
@@ -4109,6 +4212,7 @@ export class HelmApp extends LitElement {
       ? provider.label
       : session.provider;
     const held = this.#held.get(session.id) ?? [];
+    const panels = this.#panels.get(session.id) ?? [];
     const needs = this.#needs(session);
     const active = session.status === "working" || session.status === "waiting";
     const attachments = this.#chatAttachments(session.id);
@@ -4297,10 +4401,10 @@ export class HelmApp extends LitElement {
         </div>
         ${session.overage === "held" ? this.#overageCard(session) : nothing}
         ${this.#archiveAskBar(session)}
-        ${held.length > 0 && view === "chat"
+        ${(held.length > 0 || panels.length > 0) && view === "chat"
           ? html`<div class="held-list">${
             held.map((act) => this.#heldCard(act))
-          }</div>`
+          }${panels.map((panel) => this.#openPanelCard(panel))}</div>`
           : nothing}
         ${pushBack
           ? html`
@@ -4464,6 +4568,11 @@ export class HelmApp extends LitElement {
       held: (each) =>
         view === "chat" && each === id ? [] : this.#held.get(each) ?? [],
       heldCard: (act) => this.#heldCard(act),
+      panels: view === "chat"
+        ? []
+        : (this.#panels.get(id) ?? []).map((panel) =>
+          this.#openPanelCard(panel)
+        ),
       landing: this.#landing.get(id) ?? null,
       landingPending: this.#landingPending.has(id),
       reply: this.#currentId === id ? newestReply(this.#transcript) : null,
@@ -4932,6 +5041,7 @@ export class HelmApp extends LitElement {
   }
 
   protected override updated(): void {
+    this.#pushPanelData();
     this.#showTab();
     this.#markSeen();
     for (

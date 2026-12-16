@@ -1,7 +1,11 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
-import { PANEL_ACT, PANEL_HTML_MAX } from "../src/host/types.ts";
+import {
+  OPEN_PANELS_MAX,
+  PANEL_ACT,
+  PANEL_HTML_MAX,
+} from "../src/host/types.ts";
 import { PANEL_CSP, panelPage } from "../src/web/panel-page.ts";
 import { FakeDriver } from "./fake-driver.ts";
 
@@ -149,9 +153,185 @@ Deno.test("a panel's page gets helm's bridge first, without quirks mode", () => 
   const bare = panelPage("<p>hi</p>");
   assert(bare.startsWith("<!doctype html><script>"));
   assert(bare.endsWith("<p>hi</p>"));
+  // The page can save its state, to be given it back after a reload.
+  assertStringIncludes(bare, 'post({ helm: "save", state: text })');
+  assertStringIncludes(bare, 'message.helm === "state"');
   // Its own policy: an opaque origin, and nothing goes out.
   assertStringIncludes(PANEL_CSP, "sandbox allow-scripts;");
   assert(!PANEL_CSP.includes("allow-same-origin"));
   assert(!PANEL_CSP.includes("connect-src"));
   assertStringIncludes(PANEL_CSP, "default-src 'none'");
+});
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+/** The texts the agent was given, in order, after its first prompt. */
+function prompts(driver: FakeDriver, id: string): string[] {
+  return driver.calls.flatMap((call) =>
+    call.method === "prompt" && call.id === id ? [call.input.text] : []
+  );
+}
+
+function openedId(text: string): string {
+  const match = /id (\S+)\./.exec(text);
+  assert(match, text);
+  return match[1];
+}
+
+Deno.test("an open panel stays up while the agent works, and each send reaches it as a message", async () => {
+  const { host, driver, id } = await rig();
+  const opened = await driver.tool(id, "open_panel", {
+    title: "Priorities",
+    html: PAGE,
+  });
+  assertEquals(opened.isError, false);
+  const panelId = openedId(opened.text);
+  // It does not wait, and nothing is held.
+  assertEquals(host.pendingHeldActs(), []);
+  assertEquals(host.openPanels().map((panel) => panel.id), [panelId]);
+  assertEquals(host.panelHtml(panelId), PAGE);
+
+  const sent = await host.execute({
+    id: "send-1",
+    kind: "panel-send",
+    issuedBy: "local",
+    sessionId: id,
+    panelId,
+    data: '{"top":"tests"}',
+    note: "tests before docs",
+  });
+  assertEquals(sent.status, "succeeded", JSON.stringify(sent));
+  await settle();
+  const said = prompts(driver, id).at(-1)!;
+  assertStringIncludes(
+    said,
+    '[helm panel] The user sent from your panel "Priorities"',
+  );
+  assertStringIncludes(said, "reported by the panel's own script");
+  assertStringIncludes(said, '{"top":"tests"}');
+  assertStringIncludes(said, '(their own words): "tests before docs"');
+  // Sent again, words alone; both are kept for the page to show.
+  await host.execute({
+    id: "send-2",
+    kind: "panel-send",
+    issuedBy: "local",
+    sessionId: id,
+    panelId,
+    note: "actually, docs too",
+  });
+  await settle();
+  assertStringIncludes(prompts(driver, id).at(-1)!, "sent nothing from it");
+  assertEquals(host.openPanels()[0].sends.length, 2);
+  // An empty send is refused.
+  const empty = await host.execute({
+    id: "send-3",
+    kind: "panel-send",
+    issuedBy: "local",
+    sessionId: id,
+    panelId,
+  });
+  assertEquals(empty.status, "failed");
+  await host.stop();
+});
+
+Deno.test("the agent pushes data or a new page to an open panel, and closes it", async () => {
+  const { host, driver, id } = await rig();
+  const panelId = openedId(
+    (await driver.tool(id, "open_panel", { title: "Dial", html: PAGE })).text,
+  );
+  const pushed = await driver.tool(id, "update_panel", {
+    panel: panelId,
+    data: '{"level":3}',
+  });
+  assertEquals(pushed.isError, false);
+  let [panel] = host.openPanels();
+  assertEquals(panel.data, '{"level":3}');
+  assertEquals(panel.dataSeq, 1);
+  assertEquals(panel.revision, 1);
+  await driver.tool(id, "update_panel", { panel: panelId, html: "<p>v2</p>" });
+  [panel] = host.openPanels();
+  assertEquals(panel.revision, 2);
+  assertEquals(host.panelHtml(panelId), "<p>v2</p>");
+  // Bad data, or nothing to change, is refused.
+  assert(
+    (await driver.tool(id, "update_panel", { panel: panelId, data: "{" }))
+      .isError,
+  );
+  assert((await driver.tool(id, "update_panel", { panel: panelId })).isError);
+  const closed = await driver.tool(id, "close_panel", { panel: panelId });
+  assertEquals(closed.isError, false);
+  assertEquals(host.openPanels(), []);
+  assertEquals(host.panelHtml(panelId), undefined);
+  assert(
+    (await driver.tool(id, "update_panel", { panel: panelId, data: "1" }))
+      .isError,
+  );
+  const kinds = host.eventsAfter(id, 0).map((event) => event.kind)
+    .filter((kind) => kind.startsWith("helm.panel."));
+  assertEquals(kinds, [
+    "helm.panel.opened",
+    "helm.panel.updated",
+    "helm.panel.updated",
+    "helm.panel.closed",
+  ]);
+  await host.stop();
+});
+
+Deno.test("when the user closes an open panel the agent is told, and a send to it is refused", async () => {
+  const { host, driver, id } = await rig();
+  const panelId = openedId(
+    (await driver.tool(id, "open_panel", { title: "Board", html: PAGE })).text,
+  );
+  const closed = await host.execute({
+    id: "close",
+    kind: "panel-close",
+    issuedBy: "local",
+    sessionId: id,
+    panelId,
+  });
+  assertEquals(closed.status, "succeeded", JSON.stringify(closed));
+  await settle();
+  assertStringIncludes(
+    prompts(driver, id).at(-1)!,
+    'The user closed your panel "Board"',
+  );
+  const late = await host.execute({
+    id: "late",
+    kind: "panel-send",
+    issuedBy: "local",
+    sessionId: id,
+    panelId,
+    note: "hello?",
+  });
+  assertEquals(late.status, "failed");
+  await host.stop();
+});
+
+Deno.test("a session has at most a few panels open, and touches only its own", async () => {
+  const { host, driver, id } = await rig();
+  for (let i = 0; i < OPEN_PANELS_MAX; i++) {
+    const opened = await driver.tool(id, "open_panel", {
+      title: `P${i}`,
+      html: PAGE,
+    });
+    assertEquals(opened.isError, false);
+  }
+  const extra = await driver.tool(id, "open_panel", { title: "X", html: PAGE });
+  assert(extra.isError);
+  assertStringIncludes(extra.text, "Close one first");
+  const other = await host.execute({
+    id: "other",
+    kind: "start",
+    trustDirectory: true,
+    issuedBy: "local",
+    cwd,
+    prompt: "another",
+  });
+  const mine = host.openPanels()[0].id;
+  const touched = await driver.tool(other.sessionId!, "close_panel", {
+    panel: mine,
+  });
+  assert(touched.isError);
+  assertEquals(host.openPanels().length, OPEN_PANELS_MAX);
+  await host.stop();
 });

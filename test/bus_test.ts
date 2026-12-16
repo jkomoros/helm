@@ -3,6 +3,9 @@ import { Store } from "../src/host/store.ts";
 import { beneath, cwd, elsewhere, rig, settle, status } from "./bus-rig.ts";
 import { claudeEvents } from "./fake-driver.ts";
 
+/** helm's panel tools, which a Claude session has with or without the bus. */
+const PANEL_TOOLS = ["show_panel", "open_panel", "update_panel", "close_panel"];
+
 Deno.test("a spawned child is a session of its own, no wider than its parent", async () => {
   const { host, driver, start, spawn, kinds } = await rig();
   const parent = await start();
@@ -646,6 +649,9 @@ Deno.test("no bus tool answers a held act, and a child's goes to the human", asy
     driver.tools.get(child)!.map((tool) => tool.name),
     [
       "show_panel",
+      "open_panel",
+      "update_panel",
+      "close_panel",
       "spawn_session",
       "send_message",
       "owner_messages",
@@ -773,12 +779,10 @@ Deno.test("with the bus off, a session has no bus tools and keeps its sub-agents
   const call = driver.calls[0];
   assert(call.method === "startSession");
   // A panel is not the bus's: it is offered either way.
-  assertEquals(call.input.tools?.map((tool) => tool.name), ["show_panel"]);
+  assertEquals(call.input.tools?.map((tool) => tool.name), PANEL_TOOLS);
   assertEquals(call.input.withoutNativeSubagents, undefined);
   assertEquals(call.input.instructions, undefined);
-  assertEquals(driver.tools.get(id)!.map((tool) => tool.name), [
-    "show_panel",
-  ]);
+  assertEquals(driver.tools.get(id)!.map((tool) => tool.name), PANEL_TOOLS);
   await host.stop();
 });
 

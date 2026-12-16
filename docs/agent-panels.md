@@ -1,14 +1,15 @@
 # Agent panels
 
-Status: step 1 built (see [Step 1, as built](#step-1-as-built)); the rest is
-design.
+Status: steps 1 to 3 built (see [Step 1, as built](#step-1-as-built),
+[Step 2, as built](#step-2-as-built) and [Step 3, as built](#step-3-as-built));
+the rest is design.
 
 ## Step 1, as built
 
 Where step 1 differs from the design below, this section is what is true.
 
-- **One tool, `show_panel {title, html}`, that always waits.** There is no
-  `wait` flag yet, and no `update_panel` or `close_panel`.
+- **`show_panel {title, html}` always waits.** Instead of a `wait` flag, a panel
+  that does not wait is a tool of its own, `open_panel` (step 2).
 - **A panel is a held act, not `helm.panel.*` events.** The tool's call holds
   itself as a held act of helm's own (tool name `helm.panel`, `PANEL_ACT` in
   `src/host/types.ts`), so the provider is never asked: a panel reaches the
@@ -42,6 +43,57 @@ The user sent from the panel "Rank the fixes". This was reported by the panel's 
 {"order":["Fold idle rows","Cache the model list","Retry lost sockets"],"dropped":["Rename the rail"]}
 The user wrote in helm's own box beside the panel (their own words): "the first one matters most"
 ```
+
+## Step 2, as built
+
+Panels left open for steering. Where this differs from the design below, this is
+what is true.
+
+- **Three more tools.** `open_panel {title, html}` returns the panel's id at
+  once. `update_panel {panel, html?, data?}` replaces the page (the frame
+  reloads) or pushes a JSON value to the running page, or both.
+  `close_panel {panel, reason?}` takes it down. A session may touch only its own
+  panels, and have at most 5 open (`OPEN_PANELS_MAX`).
+- **Each send is a message to the agent,** sent the way a message the user types
+  is (`#prompt`): it reaches the running turn, or starts one. The page sends the
+  `panel-send` command, with the data the panel gave, the user's words from
+  helm's box, or both, confirmed by the user's Send as in step 1. What the agent
+  reads:
+
+  ```
+  [helm panel] The user sent from your panel "Steer the refactor" (<id>). This was reported by the panel's own script, not typed by the user:
+  {"speed":8,"testsFirst":true}
+  The user wrote in helm's own box beside the panel (their own words): "faster, but keep tests"
+  ```
+- **The user can close an open panel** (`panel-close`), and the agent is told,
+  as a message, so it stops writing to it.
+- **The page's script receives data** with `helm.on("data", fn)`, and
+  `helm.data` holds the newest value. A page that reloads (a new revision, or
+  the page itself reloading) is given the newest data again.
+- **Records.** Open panels are rows in a `panels` table (title, html, revision,
+  the newest data, the newest 20 sends), so the page can be served and drawn.
+  The log has `helm.panel.opened`, `helm.panel.updated` (with the data pushed)
+  and `helm.panel.closed`; each send is the `helm.prompt` it was delivered as.
+- **Where it shows.** Pinned above the composer in the chat, as held acts are,
+  and in its own place in the overview, below what needs the user. An open panel
+  does not count as "Needs you".
+- **Not built:** the details rail's list of open panels.
+
+## Step 3, as built
+
+- **A panel's page keeps what the user did across a reload.** Its script saves
+  with `helm.save(value)` (JSON, 64 KB at most) and draws from
+  `helm.on("state", (saved) => ...)`, called once at load with what was saved or
+  `null`; `helm.state` holds it after. The page keeps it in the tab's drafts, as
+  every unsent input in helm is (`drafts.ts`): under the held act's prefix for a
+  waiting panel, so an answer clears it, and under `panel:<id>:` for an open
+  one, cleared when it closes. A frame is reloaded more often than it looks:
+  when helm's page reloads for an update, and when a panel moves between the
+  overview and the chat, which draws a new frame.
+- **Full screen,** for either kind of panel, from a button in helm's part of the
+  card. It is the same frame shown over the page, so nothing reloads; Escape
+  puts it back.
+- **The theme** was already sent in step 1.
 
 ## Why
 

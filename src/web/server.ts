@@ -4,11 +4,7 @@
  * is the host's.
  */
 
-import {
-  type HostApi,
-  type HostNotification,
-  PANEL_ACT,
-} from "../host/types.ts";
+import { type HostApi, type HostNotification } from "../host/types.ts";
 import { PANEL_CSP, panelPage } from "./panel-page.ts";
 import { ATTACHED_IMAGES } from "../host/images.ts";
 import type { PageAssets } from "./assets.ts";
@@ -301,6 +297,7 @@ export function createHandler(options: WebServerOptions) {
         description: host.describe(),
         sessions: host.listSessions(),
         held: host.pendingHeldActs(),
+        panels: host.openPanels(),
         limits: host.limits(),
         update: updates?.status() ?? null,
         claims: host.claimsSummary(),
@@ -385,12 +382,9 @@ export function createHandler(options: WebServerOptions) {
       return new Response("Panels load only in helm's page", { status: 403 });
     }
     const id = decodeURIComponent(url.pathname.slice("/panel/".length));
-    const act = host.pendingHeldActs().find((act) =>
-      act.id === id && act.toolName === PANEL_ACT
-    );
-    const html = typeof act?.input.html === "string" ? act.input.html : null;
-    if (html === null) {
-      return new Response("This panel is no longer waiting", { status: 404 });
+    const html = host.panelHtml(id);
+    if (html === undefined) {
+      return new Response("This panel is no longer on show", { status: 404 });
     }
     return new Response(panelPage(html), {
       headers: {

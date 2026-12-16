@@ -92,7 +92,10 @@ export function heldCard(
     : undefined;
   return html`
     <section
-      class="held kind-${view.kind}"
+      class="held kind-${view.kind} ${view.kind === "panel" &&
+          context.expanded.has(fullScreenKey(act.id))
+        ? "panel-fullscreen"
+        : ""}"
       tabindex="0"
       data-held="${act.id}"
       data-chord
@@ -498,6 +501,24 @@ function questionView(
   `;
 }
 
+/** The key in `expanded` that shows a panel full screen. */
+export const fullScreenKey = (panelId: string) => `fullscreen:${panelId}`;
+
+/** helm's button that shows a panel full screen, or back in place. */
+export function fullScreenButton(
+  panelId: string,
+  expanded: ReadonlySet<string>,
+  toggle: (key: string) => void,
+): TemplateResult {
+  const on = expanded.has(fullScreenKey(panelId));
+  return html`
+    <button
+      class="plain panel-fullscreen-toggle"
+      @click="${() => toggle(fullScreenKey(panelId))}"
+    >${on ? "Exit full screen" : "Full screen"}</button>
+  `;
+}
+
 /** The draft key a panel's latest send is kept under, until it goes. */
 export const panelDraft = (actId: string) => `held:${actId}:panel`;
 
@@ -517,8 +538,11 @@ function panelView(act: HeldAct, context: HeldCardContext): TemplateResult {
     }
   }
   return html`
-    <div class="held-hint">
-      Made by the agent. What it sends is shown below before it goes.
+    <div class="panel-bar">
+      <span class="held-hint">
+        Made by the agent. What it sends is shown below before it goes.
+      </span>
+      ${fullScreenButton(act.id, context.expanded, context.toggle)}
     </div>
     <iframe
       class="panel-frame"

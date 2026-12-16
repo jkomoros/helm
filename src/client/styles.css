@@ -1936,6 +1936,55 @@ details.bus[open] .bus-who {
   background: var(--bg);
 }
 
+.open-panel .panel-fullscreen-toggle {
+  margin-left: auto;
+}
+
+.panel-bar {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.panel-bar .panel-fullscreen-toggle {
+  margin-left: auto;
+  flex: none;
+}
+
+/* A panel shown full screen: the same frame, so nothing reloads. */
+.held.panel-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  margin: 0;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  background: var(--raised);
+}
+
+.held.panel-fullscreen .panel-frame {
+  flex: 1 0 auto;
+  min-height: 50dvh;
+  height: auto !important;
+}
+
+.panel-sends {
+  margin: 4px 0;
+  padding-left: 18px;
+  font-size: 12.5px;
+}
+
+.panel-send-note {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.ov-panels .held {
+  margin: 8px 0;
+}
+
 /* Several questions: one shown at a time, tabs to go between them. */
 .question-tabs {
   display: flex;

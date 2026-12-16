@@ -1251,6 +1251,56 @@ export const PANEL_TITLE_MAX = 120;
 export const PANEL_HTML_MAX = 256 * 1024;
 /** The most a panel may send back, as JSON text. */
 export const PANEL_DATA_MAX = 64 * 1024;
+/** The most panels a session may have open for steering at once. */
+export const OPEN_PANELS_MAX = 5;
+/** How many of a panel's sends the page is given to show. */
+export const PANEL_SENDS_KEPT = 20;
+
+/** Something the human sent from an open panel. */
+export interface PanelSend {
+  /** JSON text the panel's script gave, if any. */
+  data?: string;
+  /** What the human typed in helm's box beside the panel. */
+  note?: string;
+  sentBy: string;
+  sentAt: string;
+}
+
+/**
+ * A panel an agent left open for steering: the human sends from it as often
+ * as they like, each send a message to the agent. Its html is served by
+ * itself (`/panel/<id>`), never in this record.
+ */
+export interface OpenPanel {
+  id: string;
+  sessionId: string;
+  title: string;
+  /** Goes up each time the agent replaces the html. */
+  revision: number;
+  /** The newest JSON text the agent pushed to the running page, if any. */
+  data?: string;
+  /** Goes up each time the agent pushes data, so a repeat still arrives. */
+  dataSeq: number;
+  /** The newest sends, oldest first. */
+  sends: PanelSend[];
+  createdAt: string;
+}
+
+/** The human sends from an open panel: data from it, words, or both. */
+export interface PanelSendCommand extends CommandBase {
+  kind: "panel-send";
+  sessionId: string;
+  panelId: string;
+  data?: string;
+  note?: string;
+}
+
+/** The human closes an open panel. */
+export interface PanelCloseCommand extends CommandBase {
+  kind: "panel-close";
+  sessionId: string;
+  panelId: string;
+}
 
 export interface AnswerHeldActCommand extends CommandBase {
   kind: "answer-held-act";
@@ -1454,6 +1504,8 @@ export type Command =
   | StopSubagentCommand
   | PromoteSubagentCommand
   | AnswerHeldActCommand
+  | PanelSendCommand
+  | PanelCloseCommand
   | AnswerOverageCommand
   | DismissArchiveRequestCommand
   | MarkMessageCommand
@@ -1635,6 +1687,8 @@ export type HostNotification =
   | { type: "session"; session: SessionRecord }
   | { type: "event"; event: EventRecord }
   | { type: "held"; sessionId: string; held: HeldAct[] }
+  /** A session's open panels, all of them, whenever one changes. */
+  | { type: "panels"; sessionId: string; panels: OpenPanel[] }
   | { type: "limits"; limits: ProfileLimit[] }
   | { type: "models"; profile: string; models: ModelDescription[] }
   | { type: "machines"; machines: MachineDescription[] }
@@ -1671,6 +1725,13 @@ export interface HostApi {
   /** The `limit` events just before `beforeSeq`, for scrolling back. */
   eventsBefore(sessionId: string, beforeSeq: number, limit: number): EventPage;
   pendingHeldActs(): HeldAct[];
+  /** Every session's open panels. */
+  openPanels(): OpenPanel[];
+  /**
+   * The html of a panel that is on show: one waiting as a held act, or one
+   * open for steering. Undefined once it is answered or closed.
+   */
+  panelHtml(id: string): string | undefined;
   limits(): ProfileLimit[];
   /**
    * What the details rail shows beyond the session's record. A recent answer

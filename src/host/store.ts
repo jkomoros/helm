@@ -27,6 +27,9 @@ import {
   type HeldAct,
   type HeldActStatus,
   MOVED_KIND,
+  type OpenPanel,
+  PANEL_SENDS_KEPT,
+  type PanelSend,
   type ProfileLimit,
   type Receipt,
   type ReceiptStatus,
@@ -147,6 +150,21 @@ CREATE TABLE IF NOT EXISTS cleared_subagents (
   cleared_at TEXT NOT NULL,
   PRIMARY KEY (session_id, subagent_id)
 ) WITHOUT ROWID;
+-- Panels an agent left open for steering. See docs/agent-panels.md.
+CREATE TABLE IF NOT EXISTS panels (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  html TEXT NOT NULL,
+  revision INTEGER NOT NULL,
+  data TEXT,
+  data_seq INTEGER NOT NULL,
+  sends TEXT NOT NULL,
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  closed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS panels_by_status ON panels (status, session_id);
 -- The linked machines a human lets a session run commands on.
 CREATE TABLE IF NOT EXISTS session_machines (
   session_id TEXT NOT NULL,
@@ -216,6 +234,19 @@ export interface NewHeldAct {
   toolUseId: string | null;
   agentId: string | null;
   reason: string | null;
+}
+
+function panelFromRow(row: Row): OpenPanel {
+  return {
+    id: row.id as string,
+    sessionId: row.session_id as string,
+    title: row.title as string,
+    revision: row.revision as number,
+    ...(row.data === null ? {} : { data: row.data as string }),
+    dataSeq: row.data_seq as number,
+    sends: JSON.parse(row.sends as string) as PanelSend[],
+    createdAt: row.created_at as string,
+  };
 }
 
 function eventFromRow(row: Row): EventRecord {
@@ -1371,6 +1402,102 @@ export class Store {
       id,
     );
     return row && heldActFromRow(row);
+  }
+
+  // Open panels
+
+  createPanel(panel: {
+    id: string;
+    sessionId: string;
+    title: string;
+    html: string;
+  }): OpenPanel {
+    this.#run(
+      `INSERT INTO panels (id, session_id, title, html, revision, data,
+         data_seq, sends, status, created_at)
+       VALUES (?, ?, ?, ?, 1, NULL, 0, '[]', 'open', ?)`,
+      panel.id,
+      panel.sessionId,
+      panel.title,
+      panel.html,
+      this.#timestamp(),
+    );
+    return this.openPanel(panel.id)!;
+  }
+
+  /** An open panel; undefined once it is closed. */
+  openPanel(id: string): OpenPanel | undefined {
+    const row = this.#get(
+      "SELECT * FROM panels WHERE id = ? AND status = 'open'",
+      id,
+    );
+    return row && panelFromRow(row);
+  }
+
+  openPanelHtml(id: string): string | undefined {
+    const row = this.#get(
+      "SELECT html FROM panels WHERE id = ? AND status = 'open'",
+      id,
+    );
+    return row ? row.html as string : undefined;
+  }
+
+  openPanels(sessionId?: string): OpenPanel[] {
+    const rows = sessionId === undefined
+      ? this.#all(
+        "SELECT * FROM panels WHERE status = 'open' ORDER BY created_at",
+      )
+      : this.#all(
+        `SELECT * FROM panels WHERE status = 'open' AND session_id = ?
+         ORDER BY created_at`,
+        sessionId,
+      );
+    return rows.map(panelFromRow);
+  }
+
+  /** Replaces an open panel's html, its pushed data, or both. */
+  updatePanel(
+    id: string,
+    change: { html?: string; data?: string },
+  ): OpenPanel | undefined {
+    const row = this.#get(
+      `UPDATE panels SET
+         html = COALESCE(?, html),
+         revision = revision + (CASE WHEN ? IS NULL THEN 0 ELSE 1 END),
+         data = COALESCE(?, data),
+         data_seq = data_seq + (CASE WHEN ? IS NULL THEN 0 ELSE 1 END)
+       WHERE id = ? AND status = 'open' RETURNING *`,
+      change.html ?? null,
+      change.html ?? null,
+      change.data ?? null,
+      change.data ?? null,
+      id,
+    );
+    return row && panelFromRow(row);
+  }
+
+  /** Records a send, keeping the newest `PANEL_SENDS_KEPT`. */
+  addPanelSend(id: string, send: PanelSend): OpenPanel | undefined {
+    const panel = this.openPanel(id);
+    if (!panel) return undefined;
+    const sends = [...panel.sends, send].slice(-PANEL_SENDS_KEPT);
+    this.#run(
+      "UPDATE panels SET sends = ? WHERE id = ? AND status = 'open'",
+      JSON.stringify(sends),
+      id,
+    );
+    return this.openPanel(id);
+  }
+
+  /** Closes an open panel; undefined if it was not open. */
+  closePanel(id: string): OpenPanel | undefined {
+    const row = this.#get(
+      `UPDATE panels SET status = 'closed', closed_at = ?
+       WHERE id = ? AND status = 'open' RETURNING *`,
+      this.#timestamp(),
+      id,
+    );
+    return row && panelFromRow(row);
   }
 
   // Limits

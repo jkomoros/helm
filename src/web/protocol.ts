@@ -25,6 +25,7 @@ import {
   type HostDescription,
   type MachineDescription,
   type ModelDescription,
+  type OpenPanel,
   PANEL_DATA_MAX,
   type ProfileAccount,
   type ProfileLimit,
@@ -83,6 +84,7 @@ export type ServerMessage =
     description: HostDescription;
     sessions: SessionRecord[];
     held: HeldAct[];
+    panels: OpenPanel[];
     limits: ProfileLimit[];
     update: UpdateStatus | null;
     claims: ClaimsSummary;
@@ -99,6 +101,7 @@ export type ServerMessage =
   | { type: "version"; version: string }
   | { type: "session"; session: SessionRecord }
   | { type: "held"; sessionId: string; held: HeldAct[] }
+  | { type: "panels"; sessionId: string; panels: OpenPanel[] }
   | { type: "limits"; limits: ProfileLimit[] }
   | { type: "models"; profile: string; models: ModelDescription[] }
   | { type: "machines"; machines: MachineDescription[] }
@@ -607,6 +610,22 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
           : {}),
       };
     }
+    case "panel-send":
+      return {
+        ...base,
+        kind: "panel-send",
+        sessionId: sessionId(),
+        panelId: text(raw.panelId, "panelId", 100),
+        ...(raw.data !== undefined ? { data: panelData(raw.data) } : {}),
+        note: optionalText(raw.note, "note", 10_000),
+      };
+    case "panel-close":
+      return {
+        ...base,
+        kind: "panel-close",
+        sessionId: sessionId(),
+        panelId: text(raw.panelId, "panelId", 100),
+      };
     case "claim-add":
       return {
         ...base,

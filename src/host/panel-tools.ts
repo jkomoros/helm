@@ -8,7 +8,12 @@
  */
 
 import type { SessionTool, ToolOutcome } from "./driver.ts";
-import { PANEL_DATA_MAX, PANEL_HTML_MAX, PANEL_TITLE_MAX } from "./types.ts";
+import {
+  OPEN_PANELS_MAX,
+  PANEL_DATA_MAX,
+  PANEL_HTML_MAX,
+  PANEL_TITLE_MAX,
+} from "./types.ts";
 
 export interface PanelInput {
   title: string;
@@ -27,9 +32,24 @@ export type PanelAnswer =
   | { decision: "closed"; note?: string }
   | null;
 
+/** A change the agent makes to an open panel. */
+export interface PanelChange {
+  html?: string;
+  /** JSON text, pushed to the running page. */
+  data?: string;
+}
+
+/**
+ * The host's side. `open`, `update` and `close` throw an Error whose message
+ * the agent reads when the call is refused.
+ */
 export interface PanelToolsOptions {
   /** Holds the panel for the human until they answer or the call ends. */
   hold(input: PanelInput, signal?: AbortSignal): Promise<PanelAnswer>;
+  /** Opens a panel for steering; returns its id. */
+  open(input: PanelInput): string;
+  update(panelId: string, change: PanelChange): void;
+  close(panelId: string, reason?: string): void;
 }
 
 const DESCRIPTION = "Shows the user a page you write, and waits for what " +
@@ -40,16 +60,85 @@ const DESCRIPTION = "Shows the user a page you write, and waits for what " +
   "inline any image as a data: URL. Your script sends with " +
   "`helm.send(value)`, where value is anything JSON can carry " +
   `(${PANEL_DATA_MAX / 1024} KB at most); the user then confirms it in ` +
-  "helm. Colours are given as CSS variables (--bg, --text, --muted, " +
+  "helm. The page may be reloaded at any time (when the user's page " +
+  "reloads, or the panel moves), so keep what the user did with " +
+  '`helm.save(value)` and draw from `helm.on("state", (saved) => ...)`, ' +
+  "which is called once at load with what was saved, or null. " +
+  "Colours are given as CSS variables (--bg, --text, --muted, " +
   "--accent, --line, --raised) so the page can match helm. Beside the " +
   "panel the user also has a box of helm's own, so they may answer with " +
   "words instead, or ask what you mean: then reply, and show the panel " +
   "again if you still need it. For a few plain options, AskUserQuestion is " +
   "simpler.";
 
+const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
+  "the user can steer you with it while you work: each time they send from " +
+  "it, it reaches you as a message, in your turn if you are working, else " +
+  "starting one. Returns at once with the panel's id. The page is the same " +
+  "as for show_panel: inline <style> and <script>, nothing from the " +
+  "network, `helm.send(value)` to send (the user confirms each send in " +
+  'helm), `helm.save()` and `helm.on("state")` to survive a reload, ' +
+  "and helm's colours as CSS variables. Your script can also " +
+  'receive what you push with update_panel: `helm.on("data", (value) => ' +
+  "...)`, and `helm.data` holds the newest. Use it for a board of " +
+  "priorities, a dial, a live list the user prunes. Close it with " +
+  `close_panel when it has done its work. At most ${OPEN_PANELS_MAX} open ` +
+  "at once. To ask one thing and wait for the answer, use show_panel.";
+
+const UPDATE_DESCRIPTION = "Changes a panel you opened with open_panel: " +
+  "`html` replaces the page (it reloads), `data` pushes a JSON value to the " +
+  'running page without reloading it, for its `helm.on("data")` ' +
+  "handler. Give either or both.";
+
+const CLOSE_DESCRIPTION = "Closes a panel you opened with open_panel, " +
+  "taking it off the user's screen.";
+
 function refused(text: string): ToolOutcome {
   return { text, isError: true };
 }
+
+/** Checks a panel's title and html; returns why not, or null. */
+function invalidPage(title: string, html: string): string | null {
+  if (!title) return "A panel needs a title.";
+  if (title.length > PANEL_TITLE_MAX) {
+    return `The title is longer than ${PANEL_TITLE_MAX} characters.`;
+  }
+  return invalidHtml(html);
+}
+
+function invalidHtml(html: string): string | null {
+  if (!html.trim()) return "A panel needs some html.";
+  if (new TextEncoder().encode(html).length > PANEL_HTML_MAX) {
+    return `The html is larger than ${PANEL_HTML_MAX / 1024} KB. Make it ` +
+      "smaller: inline less, or show less at once.";
+  }
+  return null;
+}
+
+/** Runs one of the host's calls, turning its refusal into the agent's. */
+function attempt(run: () => string): ToolOutcome {
+  try {
+    return { text: run() };
+  } catch (error) {
+    return refused(error instanceof Error ? error.message : String(error));
+  }
+}
+
+const TITLE = {
+  type: "string" as const,
+  description:
+    `What the panel is for, in a few words (at most ${PANEL_TITLE_MAX} characters).`,
+};
+const HTML = {
+  type: "string" as const,
+  description: `The page: HTML with inline <style> and <script> (at most ${
+    PANEL_HTML_MAX / 1024
+  } KB).`,
+};
+const PANEL = {
+  type: "string" as const,
+  description: "The panel's id, as open_panel returned it.",
+};
 
 function quoted(note: string): string {
   return `"${note}"`;
@@ -87,38 +176,95 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
   return [{
     name: "show_panel",
     description: DESCRIPTION,
-    parameters: {
-      title: {
-        type: "string",
-        description:
-          `What the panel is for, in a few words (at most ${PANEL_TITLE_MAX} characters).`,
-      },
-      html: {
-        type: "string",
-        description:
-          `The page: HTML with inline <style> and <script> (at most ${
-            PANEL_HTML_MAX / 1024
-          } KB).`,
-      },
-    },
+    parameters: { title: TITLE, html: HTML },
     async run(args, signal) {
       const title = String(args.title ?? "").trim();
       const html = String(args.html ?? "");
-      if (!title) return refused("A panel needs a title.");
-      if (title.length > PANEL_TITLE_MAX) {
-        return refused(
-          `The title is longer than ${PANEL_TITLE_MAX} characters.`,
-        );
-      }
-      if (!html.trim()) return refused("A panel needs some html.");
-      if (new TextEncoder().encode(html).length > PANEL_HTML_MAX) {
-        return refused(
-          `The html is larger than ${PANEL_HTML_MAX / 1024} KB. Make it ` +
-            "smaller: inline less, or show less at once.",
-        );
-      }
+      const invalid = invalidPage(title, html);
+      if (invalid) return refused(invalid);
       if (signal?.aborted) return describeAnswer(title, null);
       return describeAnswer(title, await options.hold({ title, html }, signal));
+    },
+  }, {
+    name: "open_panel",
+    description: OPEN_DESCRIPTION,
+    parameters: { title: TITLE, html: HTML },
+    run(args) {
+      const title = String(args.title ?? "").trim();
+      const html = String(args.html ?? "");
+      const invalid = invalidPage(title, html);
+      if (invalid) return Promise.resolve(refused(invalid));
+      return Promise.resolve(attempt(() => {
+        const id = options.open({ title, html });
+        return `Opened the panel "${title}", id ${id}. What the user sends ` +
+          "from it reaches you as a message. Change it with update_panel, " +
+          "close it with close_panel.";
+      }));
+    },
+  }, {
+    name: "update_panel",
+    description: UPDATE_DESCRIPTION,
+    parameters: {
+      panel: PANEL,
+      html: { ...HTML, optional: true },
+      data: {
+        type: "string",
+        description: "A JSON value, as text, for the running page " +
+          `(${PANEL_DATA_MAX / 1024} KB at most).`,
+        optional: true,
+      },
+    },
+    run(args) {
+      const panel = String(args.panel ?? "");
+      const change: PanelChange = {};
+      if (args.html !== undefined) {
+        const invalid = invalidHtml(String(args.html));
+        if (invalid) return Promise.resolve(refused(invalid));
+        change.html = String(args.html);
+      }
+      if (args.data !== undefined) {
+        const data = String(args.data);
+        if (data.length > PANEL_DATA_MAX) {
+          return Promise.resolve(
+            refused(`data is larger than ${PANEL_DATA_MAX / 1024} KB.`),
+          );
+        }
+        try {
+          JSON.parse(data);
+        } catch {
+          return Promise.resolve(refused("data must be JSON text."));
+        }
+        change.data = data;
+      }
+      if (change.html === undefined && change.data === undefined) {
+        return Promise.resolve(refused("Give html, data, or both."));
+      }
+      return Promise.resolve(attempt(() => {
+        options.update(panel, change);
+        return change.html !== undefined
+          ? "The panel's page is replaced."
+          : "The data is pushed to the panel.";
+      }));
+    },
+  }, {
+    name: "close_panel",
+    description: CLOSE_DESCRIPTION,
+    parameters: {
+      panel: PANEL,
+      reason: {
+        type: "string",
+        description: "One line for the user on why, if it helps.",
+        optional: true,
+      },
+    },
+    run(args) {
+      return Promise.resolve(attempt(() => {
+        options.close(
+          String(args.panel ?? ""),
+          args.reason === undefined ? undefined : String(args.reason),
+        );
+        return "The panel is closed.";
+      }));
     },
   }];
 }

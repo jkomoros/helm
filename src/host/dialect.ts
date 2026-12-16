@@ -5,7 +5,7 @@
  * objects neither.
  */
 
-import { acpSpeech, acpTurnEnd, isAcp } from "./acp.ts";
+import { acpSpeech, acpTurnEnd, acpUpdate, isAcp } from "./acp.ts";
 
 export type Dialect = "claude" | "codex" | "acp";
 
@@ -79,9 +79,11 @@ export function spokenText(native: unknown): string | null {
         : null;
     }
     case "acp": {
+      // Text only, as Claude's blocks are read: an image is not an answer.
       const speech = acpSpeech(native);
+      const content = acpUpdate(native)?.content;
       return speech && speech.type === "text" && !speech.partial &&
-          speech.text
+          isRecord(content) && content.type === "text" && speech.text
         ? speech.text
         : null;
     }

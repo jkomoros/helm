@@ -133,6 +133,43 @@ Deno.test("review: an Antigravity child's turn end is reported to its parent", a
   await host.stop();
 });
 
+Deno.test("review: an Antigravity child's answer is reported after a long run of acts", async () => {
+  const { host, start, spawn, move, claude, agy, store } = await mixed({
+    defaultSandbox: false,
+  });
+  const parent = await start({ sandbox: false });
+  const child = await spawn(parent);
+  claude.emit(child, claudeEvents.result("first part"));
+  claude.emit(parent, claudeEvents.result("waiting"));
+  await settle();
+  await move(child, "antigravity");
+  const sent = await claude.tool(parent, "send_message", {
+    to: child,
+    text: "next part",
+  });
+  assertEquals(sent.isError, false, sent.text);
+  await settle();
+  agy.emit(
+    child,
+    acpEvents.update("agent_message_chunk", {
+      messageId: "step-1",
+      content: { type: "text", text: "second part done" },
+      _meta: { helm: { assembledFrom: 1 } },
+    }),
+  );
+  // More acts after its words than the bus once looked back over.
+  for (let i = 0; i < 150; i++) {
+    agy.emit(child, acpEvents.command(`c${i}`, "true"));
+  }
+  agy.emit(child, acpEvents.ended());
+  await settle();
+  assertEquals(reports(store, parent, child).texts, [
+    "first part",
+    "second part done",
+  ]);
+  await host.stop();
+});
+
 Deno.test("review: a Codex child's turn end is reported to its parent", async () => {
   const { host, start, spawn, move, claude, codex, store } = await mixed({
     defaultSandbox: false,

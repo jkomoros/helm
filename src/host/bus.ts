@@ -1715,15 +1715,57 @@ export class Bus {
    */
   #humanDriving(session: StoredSession): boolean {
     const { store } = this.#port;
-    const ended = Math.max(
-      ...TURN_END_KINDS.map((kind) =>
-        store.lastEventOfKind(session.id, kind)?.seq ?? 0
-      ),
-    );
+    const ended = this.#ownTurnEnd(session.id);
     const first = store
       .eventsOfKinds(session.id, ["helm.prompt", BUS_DELIVERED], ended)
       .find((event) => event.kind === BUS_DELIVERED || humanTyped(event));
     return first?.kind === "helm.prompt";
+  }
+
+  /**
+   * A session's events of the kinds given, newest first, from before `before`
+   * back to after `after`, read a page at a time. Its own only: a provider's
+   * sub-agent (a Codex thread a session started, say) logs into the session
+   * with `parentToolUseId` set, and its turn ends and words are not the
+   * session's.
+   */
+  *#ownNewest(
+    sessionId: string,
+    kinds: string[],
+    before = Number.MAX_SAFE_INTEGER,
+    after = 0,
+  ): Generator<EventRecord> {
+    const PAGE = 100;
+    for (let below = before;;) {
+      const page = this.#port.store.newestOfKinds(
+        sessionId,
+        kinds,
+        below,
+        PAGE,
+      );
+      for (const event of page) {
+        if (event.seq <= after) return;
+        if (!event.parentToolUseId) yield event;
+      }
+      if (page.length < PAGE) return;
+      below = page.at(-1)!.seq;
+    }
+  }
+
+  /** A session's own newest event of the kind given, before `before`. */
+  #ownLast(
+    sessionId: string,
+    kind: string,
+    before?: number,
+  ): EventRecord | undefined {
+    return this.#ownNewest(sessionId, [kind], before).next().value ??
+      undefined;
+  }
+
+  /** The seq of a session's own newest turn end before `before`, or 0. */
+  #ownTurnEnd(sessionId: string, before?: number): number {
+    return this.#ownNewest(sessionId, TURN_END_KINDS, before).next().value
+      ?.seq ?? 0;
   }
 
   // Messages and reports
@@ -1892,9 +1934,8 @@ export class Bus {
 
   /** Whether the session's latest turn ran to its end or was cut short. */
   #outcome(session: StoredSession): BusTurn["outcome"] {
-    const { store } = this.#port;
-    const result = store.lastEventOfKind(session.id, "result");
-    const failure = store.lastEventOfKind(session.id, "helm.error");
+    const result = this.#ownLast(session.id, "result");
+    const failure = this.#ownLast(session.id, "helm.error");
     if (session.status === "error" || !result) return "failed";
     if (failure && failure.seq > result.seq) return "failed";
     return turnSucceeded(result.native) ? "completed" : "failed";
@@ -1902,12 +1943,11 @@ export class Bus {
 
   /** The last thing a session said in the turn that just ended. */
   #finalText(session: StoredSession): string {
-    const { store } = this.#port;
     const error = session.status === "error"
       ? `The session stopped with an error: ${session.statusDetail ?? "?"}\n\n`
       : "";
-    const result = store.lastEventOfKind(session.id, "result");
-    const failure = store.lastEventOfKind(session.id, "helm.error");
+    const result = this.#ownLast(session.id, "result");
+    const failure = this.#ownLast(session.id, "helm.error");
     if (failure && failure.seq > (result?.seq ?? 0) && !error) {
       return `The session stopped with an error: ${failure.text ?? "?"}`;
     }
@@ -1915,13 +1955,23 @@ export class Bus {
     // the last message the agent said in the turn.
     let text = (result && spokenText(result.native)) ?? "";
     if (!text) {
-      for (const event of store.eventsTail(session.id, 100).events.reverse()) {
-        if (event.kind !== "assistant" || event.parentToolUseId) continue;
-        const said = spokenText(event.native);
-        if (said) {
-          text = said;
-          break;
-        }
+      // The last thing the agent itself said in this turn, in whichever
+      // protocol the event is: Claude's, Codex's or ACP's, mixed in a moved
+      // session. Never what it said in a turn before: a turn that said
+      // nothing reports that it said nothing.
+      const ended = live(session.status) ? 0 : this.#ownTurnEnd(session.id);
+      const began = this.#ownTurnEnd(session.id, ended || undefined);
+      const before = ended ? ended + 1 : Number.MAX_SAFE_INTEGER;
+      for (
+        const event of this.#ownNewest(
+          session.id,
+          ["assistant"],
+          before,
+          began,
+        )
+      ) {
+        text = spokenText(event.native) ?? "";
+        if (text) break;
       }
     }
     if (!text) {
@@ -1954,11 +2004,7 @@ export class Bus {
       | BusTurn
       | undefined;
     const after = last?.ended ?? 0;
-    const ended = Math.max(
-      ...TURN_END_KINDS.map((kind) =>
-        store.lastEventOfKind(child.id, kind)?.seq ?? 0
-      ),
-    );
+    const ended = this.#ownTurnEnd(child.id);
     if (ended <= after) return null;
     const given = store.eventsOfKinds(
       child.id,

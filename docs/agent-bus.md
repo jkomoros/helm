@@ -468,7 +468,12 @@ sessions of its own.
 kind every dialect maps to, whether it ran to its end by the dialect's own word
 (`turnSucceeded` in `dialect.ts`: Claude's `success`, Codex's `completed`, ACP's
 `end_turn`), and its final text by `spokenText`: Claude's result, Codex's last
-`agentMessage`, or ACP's last whole message, never a thought or a fragment.
+`agentMessage`, or ACP's last whole text message, never a thought, a fragment or
+an image. The text is looked for only in the turn being reported, back to the
+turn end before it, so a turn that said nothing is reported as saying nothing.
+Events a provider's own sub-agent logs into the session (a Codex thread the
+child started, marked with `parentToolUseId`) are not the session's: their words
+and turn ends are skipped.
 
 **Not yet.** A Codex or Antigravity session has no bus tools, so it cannot lead.
 The plan for that: the same tools through a small stdio MCP server that helm
@@ -502,9 +507,6 @@ note, with a link, where a child of its was taken over.
   ("plans before it executes a task") do not promise it waits for approval.
   Unchecked against `agy`: if it acts unasked, a Gemini child narrowed to plan
   is wider than the user chose.
-- A Codex child that uses Codex's own sub-agents logs their threads' messages
-  and turn ends beside its own, and the bus does not tell them apart by thread:
-  a sub-agent's last message could be reported as the child's.
 - Messages upward are not checked for mode width (see Authority).
 - `wait_for_session` on a child that has ended no turn since its last report
   gives that report again, and says so. It is a read, and spends nothing.

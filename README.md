@@ -731,8 +731,11 @@ not done.
   An answer names the digest of the act the page displayed; a mismatch releases
   nothing. An act is resolved at most once. What runs on "allow" is the stored
   input, not anything the page sent back; the one addition is answers to an
-  `AskUserQuestion`, limited to the questions asked. The card shows the whole
-  input, never a summary. Requests and outcomes are in the session's event log.
+  `AskUserQuestion`, limited to the questions asked. Its card shows several
+  questions one at a time; each can be answered, asked about, or left, and the
+  answer text tells the agent which, so it can reply and ask again. The card
+  shows the whole input, never a summary. Requests and outcomes are in the
+  session's event log.
 - Codex's approval requests are held acts the same way: running a command,
   applying a file change (the card shows the change itself, from the item Codex
   announced), extra permissions, and an MCP server's request to the user. "Allow

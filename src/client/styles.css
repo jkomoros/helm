@@ -1873,8 +1873,52 @@ details.bus[open] .bus-who {
   margin-bottom: 4px;
 }
 
-.question .other {
+.question .other,
+.question .ask {
+  display: block;
+  width: 100%;
   margin-top: 4px;
+}
+
+/* Several questions: one shown at a time, tabs to go between them. */
+.question-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 6px 0 2px;
+}
+
+.question-tab {
+  padding: 3px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.question-tab.current {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.question-tab.answered .question-mark {
+  color: var(--accent);
+}
+
+.question-tab.asking .question-mark {
+  color: var(--waiting);
+  font-weight: 700;
+}
+
+.question-nav {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+}
+
+.question-summary {
+  margin-top: 6px;
 }
 
 .check {

@@ -21,6 +21,10 @@ import {
   otherInput,
   type PatchLine,
   type Question,
+  questionDrafts,
+  questionKey,
+  questionState,
+  questionSummary,
   type TreeNode,
 } from "./held-model.ts";
 import { renderMarkdown } from "./markdown.ts";
@@ -33,6 +37,11 @@ export interface HeldCardContext {
   expanded: ReadonlySet<string>;
   toggle(key: string): void;
   answer(decision: "allow" | "deny", card: HTMLElement): void;
+  /** What the human has entered and not sent, by `data-draft` key. */
+  draft(key: string): string | boolean | undefined;
+  setDraft(key: string, value: string | boolean): void;
+  /** Draws the page again, as what the human entered changed. */
+  refresh(): void;
 }
 
 /** "Needs you: run `npm test`", for the rail and the session header. */
@@ -113,6 +122,11 @@ export function heldCard(
           }</pre>`,
         )}
       </details>
+      ${view.kind === "questions"
+        ? html`<div class="held-hint question-summary">${
+          questionSummary(questionDrafts(act.id, view.questions, context.draft))
+        }</div>`
+        : nothing}
       <div class="held-actions">
         <input
           class="held-note"
@@ -203,11 +217,7 @@ function body(
         }</div>`,
       );
     case "questions":
-      return html`${
-        view.questions.map((question, index) =>
-          questionView(act, question, index)
-        )
-      }`;
+      return questionsView(act, view.questions, context);
     case "permissions":
       return html`
         <ul class="held-permissions">
@@ -339,13 +349,100 @@ const OP_SIGN: Record<PatchLine["op"], string> = {
   "~": "",
 };
 
+/**
+ * The agent's questions, one at a time when there are several, with tabs to
+ * go between them. Each can be answered, asked about, or left; the card
+ * sends whatever stands when the human presses Send.
+ */
+function questionsView(
+  act: HeldAct,
+  asked: Question[],
+  context: HeldCardContext,
+): TemplateResult {
+  const entered = questionDrafts(act.id, asked, context.draft);
+  const many = asked.length > 1;
+  const saved = Number(context.draft(questionKey.step(act.id)) ?? 0);
+  const step = Number.isInteger(saved)
+    ? Math.min(Math.max(saved, 0), asked.length - 1)
+    : 0;
+  const go = (index: number) => {
+    context.setDraft(questionKey.step(act.id), String(index));
+    context.refresh();
+  };
+  const changed = (event: Event) => {
+    const field = event.target as HTMLInputElement;
+    // Picking the one answer to a question moves on to the next one.
+    if (
+      event.type === "change" && field.type === "radio" && many &&
+      step < asked.length - 1
+    ) {
+      go(step + 1);
+    } else context.refresh();
+  };
+  const mark = { answered: "✓", asking: "?", open: "" };
+  return html`
+    <div class="questions" @input="${changed}" @change="${changed}">
+      ${many
+        ? html`
+          <div class="question-tabs" role="tablist">
+            ${asked.map((question, index) => {
+              const state = questionState(entered[index]);
+              return html`
+                <button
+                  class="plain question-tab ${state} ${index === step
+                    ? "current"
+                    : ""}"
+                  role="tab"
+                  aria-selected="${index === step}"
+                  title="${question.question}"
+                  @click="${() => go(index)}"
+                >
+                  ${index + 1}. ${question.header ?? "Question"}
+                  ${mark[state]
+                    ? html`<span class="question-mark">${mark[state]}</span>`
+                    : nothing}
+                </button>
+              `;
+            })}
+          </div>
+        `
+        : nothing}
+      ${asked.map((question, index) =>
+        questionView(act, question, index, many && index !== step)
+      )}
+      ${many
+        ? html`
+          <div class="question-nav">
+            <button
+              class="plain"
+              ?disabled="${step === 0}"
+              @click="${() => go(step - 1)}"
+            >← Back</button>
+            <span class="muted">${step + 1} of ${asked.length}</span>
+            <button
+              class="plain"
+              ?disabled="${step === asked.length - 1}"
+              @click="${() => go(step + 1)}"
+            >Next →</button>
+          </div>
+        `
+        : nothing}
+    </div>
+  `;
+}
+
 function questionView(
   act: HeldAct,
   question: Question,
   index: number,
+  hidden: boolean,
 ): TemplateResult {
   return html`
-    <fieldset class="question" data-question="${question.question}">
+    <fieldset
+      class="question"
+      data-question="${question.question}"
+      ?hidden="${hidden}"
+    >
       <legend>
         ${question.header
           ? html`<span class="badge">${question.header}</span>`
@@ -353,7 +450,8 @@ function questionView(
         ${question.question}
       </legend>
       <div class="held-hint">
-        ${question.multiSelect ? "Choose any" : "Choose one"}, or write your own
+        ${question.multiSelect ? "Choose any" : "Choose one"}, write your own,
+        or ask about it
       </div>
       <div class="choices">
         ${question.options.map((option) =>
@@ -362,7 +460,7 @@ function questionView(
               <input
                 type="${question.multiSelect ? "checkbox" : "radio"}"
                 name="q${act.id}-${index}"
-                data-draft="held:${act.id}:${index}:${option.label}"
+                data-draft="${questionKey.option(act.id, index, option.label)}"
                 value="${option.label}"
               >
               <span class="choice-label">${option.label}</span>
@@ -376,9 +474,17 @@ function questionView(
       </div>
       <input
         class="other"
-        data-draft="held:${act.id}:${index}:other text"
+        data-draft="${questionKey.other(act.id, index)}"
         placeholder="Other…"
         aria-label="Other answer"
+        autocomplete="off"
+      >
+      <input
+        class="ask"
+        data-draft="${questionKey.ask(act.id, index)}"
+        placeholder="Not sure? Ask the agent about this question…"
+        aria-label="Ask about this question"
+        autocomplete="off"
       >
       ${question.extra.length > 0 ? tree(question.extra) : nothing}
     </fieldset>

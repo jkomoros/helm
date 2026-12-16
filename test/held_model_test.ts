@@ -9,6 +9,11 @@ import {
   needsText,
   otherInput,
   patchLines,
+  questionAnswers,
+  questionDrafts,
+  questionKey,
+  questionState,
+  questionSummary,
   sessionNeeds,
   valueTree,
 } from "../src/client/held-model.ts";
@@ -303,4 +308,60 @@ Deno.test("the rail names the first act, and how many more wait", () => {
   assertEquals(needsText(needs!), "Needs you: run npm test… (+1 more)");
   const long = needsLabel(act("Bash", { command: "x".repeat(100) }));
   assertEquals(long.code?.length, 61);
+});
+
+Deno.test("questions can be answered, asked about or left, one by one", () => {
+  const view = heldView({
+    toolName: "AskUserQuestion",
+    input: {
+      questions: [
+        { question: "Color?", options: [{ label: "Red" }, { label: "Blue" }] },
+        {
+          question: "Sizes?",
+          multiSelect: true,
+          options: [{ label: "S" }, { label: "M" }],
+        },
+        { question: "Name?", options: [{ label: "x" }] },
+        { question: "Tone?", options: [{ label: "dry" }] },
+      ],
+    },
+  });
+  if (view.kind !== "questions") throw new Error("not questions");
+  const drafts: Record<string, string | boolean> = {
+    [questionKey.option("a", 0, "Blue")]: true,
+    [questionKey.option("a", 1, "S")]: true,
+    [questionKey.option("a", 1, "M")]: true,
+    [questionKey.other("a", 1)]: " XL ",
+    [questionKey.option("a", 2, "x")]: true,
+    [questionKey.ask("a", 2)]: "what is it for?",
+    // Another act's draft is not this one's.
+    [questionKey.option("b", 3, "dry")]: true,
+  };
+  const entered = questionDrafts("a", view.questions, (key) => drafts[key]);
+  assertEquals(entered.map(questionState), [
+    "answered",
+    "answered",
+    "asking",
+    "open",
+  ]);
+  const answers = questionAnswers(view.questions, entered);
+  assertEquals(answers["Color?"], "Blue");
+  assertEquals(answers["Sizes?"], "S, M, XL");
+  assertEquals(
+    answers["Name?"],
+    "Not settled; leaning toward: x. The user asks about this question: " +
+      '"what is it for?". Answer them, then ask this question again if you ' +
+      "still need it.",
+  );
+  assertEquals(answers["Tone?"].startsWith("Not answered."), true);
+  assertEquals(
+    questionSummary(entered),
+    "2 answered, 1 asked about, 1 left unanswered.",
+  );
+  assertEquals(questionSummary(entered.slice(0, 2)), "All answered.");
+  assertEquals(questionSummary(entered.slice(0, 1)), "");
+  assertEquals(
+    questionSummary(entered.slice(3)),
+    "1 left unanswered (the agent will use its judgment).",
+  );
 });

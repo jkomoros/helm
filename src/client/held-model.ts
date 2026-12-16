@@ -347,6 +347,101 @@ function questions(input: Input): Question[] | null {
   }));
 }
 
+// Answering questions
+
+/**
+ * Where one question stands, from what the human has entered on its card:
+ * the options picked, their own answer, and a question of theirs back.
+ */
+export interface QuestionDraft {
+  picked: string[];
+  other: string;
+  ask: string;
+}
+
+export type QuestionState = "answered" | "asking" | "open";
+
+/** The draft keys a question's fields are kept under, on an act's card. */
+export const questionKey = {
+  option: (actId: string, index: number, label: string) =>
+    `held:${actId}:${index}:option:${label}`,
+  other: (actId: string, index: number) => `held:${actId}:${index}:other`,
+  ask: (actId: string, index: number) => `held:${actId}:${index}:ask`,
+  step: (actId: string) => `held:${actId}:step`,
+};
+
+/** What the human has entered for each question, read from their drafts. */
+export function questionDrafts(
+  actId: string,
+  asked: Question[],
+  draft: (key: string) => string | boolean | undefined,
+): QuestionDraft[] {
+  const text = (key: string) => {
+    const value = draft(key);
+    return typeof value === "string" ? value.trim() : "";
+  };
+  return asked.map((question, index) => ({
+    picked: question.options
+      .filter((option) =>
+        draft(questionKey.option(actId, index, option.label)) === true
+      )
+      .map((option) => option.label),
+    other: text(questionKey.other(actId, index)),
+    ask: text(questionKey.ask(actId, index)),
+  }));
+}
+
+export function questionState(entered: QuestionDraft): QuestionState {
+  if (entered.ask) return "asking";
+  return entered.picked.length > 0 || entered.other ? "answered" : "open";
+}
+
+/**
+ * The answers sent back, one text per question, as the agent reads them. A
+ * question can be answered, asked about, or left: the human need not settle
+ * every question to settle some, and a question back is how they ask what
+ * one means. The agent's call ends either way, so a question it still needs
+ * it must ask again; the text says so.
+ */
+export function questionAnswers(
+  asked: Question[],
+  entered: QuestionDraft[],
+): Record<string, string> {
+  const answers: Record<string, string> = {};
+  asked.forEach((question, index) => {
+    const { picked, other, ask } = entered[index] ??
+      { picked: [], other: "", ask: "" };
+    const answer = [...picked, ...(other ? [other] : [])].join(", ");
+    answers[question.question] = ask
+      ? `${
+        answer ? `Not settled; leaning toward: ${answer}. ` : "Not answered. "
+      }The user asks about this question: "${ask}". Answer them, then ask ` +
+        "this question again if you still need it."
+      : answer ||
+        "Not answered. Ask again later if it matters; otherwise use your " +
+          "judgment.";
+  });
+  return answers;
+}
+
+/** "2 answered, 1 asked about, 1 left", for over the Send button. */
+export function questionSummary(entered: QuestionDraft[]): string {
+  const count = { answered: 0, asking: 0, open: 0 };
+  for (const each of entered) count[questionState(each)]++;
+  if (count.answered === entered.length) {
+    return entered.length > 1 ? "All answered." : "";
+  }
+  return [
+    count.answered ? `${count.answered} answered` : "",
+    count.asking ? `${count.asking} asked about` : "",
+    count.open
+      ? `${count.open} left unanswered${
+        count.asking ? "" : " (the agent will use its judgment)"
+      }`
+      : "",
+  ].filter(Boolean).join(", ") + ".";
+}
+
 /** How the card draws an act. */
 export function heldView(act: Pick<HeldAct, "toolName" | "input">): HeldView {
   const { toolName, input } = act;
@@ -529,7 +624,7 @@ export function heldButtons(
     case "plan":
       return { allow: "Approve plan", deny: "Keep planning" };
     case "questions":
-      return { allow: "Answer", deny: "Skip" };
+      return { allow: "Send", deny: "Skip all" };
     case "permissions":
       return { allow: "Grant for this turn", deny: "Deny" };
     case "elicitation":

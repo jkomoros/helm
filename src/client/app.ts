@@ -50,7 +50,13 @@ import {
   sessionMenu,
   subagentMenu,
 } from "./menu.ts";
-import { needsText, sessionNeeds } from "./held-model.ts";
+import {
+  heldView,
+  needsText,
+  questionAnswers,
+  questionDrafts,
+  sessionNeeds,
+} from "./held-model.ts";
 import { heldCard, needsView } from "./held-view.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
@@ -1383,21 +1389,14 @@ export class HelmApp extends LitElement {
   ): Promise<void> {
     const note = card.querySelector<HTMLInputElement>(".held-note")?.value;
     let answers: Record<string, string> | undefined;
-    if (act.toolName === "AskUserQuestion" && decision === "allow") {
-      answers = {};
-      for (const group of card.querySelectorAll<HTMLElement>(".question")) {
-        const other = group.querySelector<HTMLInputElement>(".other")?.value
-          .trim();
-        const picked = [
-          ...group.querySelectorAll<HTMLInputElement>("input:checked"),
-        ].map((input) => input.value);
-        const answer = other ? [...picked, other] : picked;
-        if (answer.length === 0) {
-          this.#fail("Answer each question, or deny to skip them.");
-          return;
-        }
-        answers[group.dataset.question ?? ""] = answer.join(", ");
-      }
+    const view = heldView(act);
+    if (view.kind === "questions" && decision === "allow") {
+      // From the drafts, which every keystroke and pick is written to: they
+      // hold the questions not on show as well as the one that is.
+      answers = questionAnswers(
+        view.questions,
+        questionDrafts(act.id, view.questions, (key) => this.#drafts.get(key)),
+      );
     }
     const receipt = await this.#command({
       kind: "answer-held-act",
@@ -2973,6 +2972,9 @@ export class HelmApp extends LitElement {
         this.requestUpdate();
       },
       answer: (decision, card) => this.#answer(act, decision, card),
+      draft: (key) => this.#drafts.get(key),
+      setDraft: (key, value) => this.#drafts.set(key, value),
+      refresh: () => this.requestUpdate(),
     });
   }
 

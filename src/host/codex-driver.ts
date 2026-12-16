@@ -461,6 +461,7 @@ export class CodexDriver implements AgentDriver {
         sandbox: false,
         midTurnInput: true,
         callerSessionId: false,
+        resumesElsewhere: true,
       },
     };
   }

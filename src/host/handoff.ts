@@ -194,6 +194,25 @@ export function placeName(
     : `${provider} on ${place.profile}`;
 }
 
+/** Whether a move changed the directory the session works in. */
+export function relocated(from: SessionPlace, to: SessionPlace): boolean {
+  return from.cwd !== undefined && to.cwd !== undefined && from.cwd !== to.cwd;
+}
+
+/** The line in the log that records a move. */
+export function moveText(from: SessionPlace, to: SessionPlace): string {
+  const reprofiled = from.provider !== to.provider ||
+    from.profile !== to.profile;
+  if (!relocated(from, to)) {
+    return `Moved from ${placeName(from)} to ${placeName(to)}`;
+  }
+  return reprofiled
+    ? `Moved from ${placeName(from)} in ${from.cwd} to ${
+      placeName(to)
+    } in ${to.cwd}`
+    : `Moved from ${from.cwd} to ${to.cwd}`;
+}
+
 export interface Handoff {
   from: SessionPlace;
   to: SessionPlace;
@@ -211,14 +230,22 @@ export function handoffPrompt(handoff: Handoff): string {
   const { from, to, record, recordPath, interrupted } = handoff;
   const text = handoff.text.trim();
   const across = from.provider !== to.provider;
+  const moved = relocated(from, to);
   const parts = [
     "[From helm, not the user] You are picking up a session that another " +
-    `agent has been working in. Until now it ran as ${placeName(from)}; it ` +
-    `has been moved, and from here on it runs as you, ${placeName(to)}. ` +
+    `agent has been working in. Until now it ran as ${placeName(from)}` +
+    (moved ? ` in ${from.cwd}` : "") +
+    `; it has been moved, and from here on it runs as you, ${placeName(to)}` +
+    (moved ? ` in ${to.cwd}` : "") + ". " +
     "You have none of that agent's memory. What follows is helm's record of " +
     "the session so far: what the user and the agent said, and each act the " +
-    "agent took with the start of its result. The working directory, its " +
-    "files and its git state are as that agent left them." +
+    "agent took with the start of its result. " +
+    (moved
+      ? "Your working directory is not the one that agent worked in: paths " +
+        "in the record are in the old one, and files and git state may " +
+        "differ in yours. Work in yours."
+      : "The working directory, its files and its git state are as that " +
+        "agent left them.") +
     (across
       ? " That agent's tools were another provider's, so their names and " +
         "inputs in the record may not be yours."

@@ -262,9 +262,17 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         kind: "move",
         sessionId: sessionId(),
         provider: provider(raw.provider),
-        profile: text(raw.profile, "profile"),
+        profile: optionalText(raw.profile, "profile"),
+        cwd: optionalText(raw.cwd, "cwd", 4096),
         model: optionalText(raw.model, "model", 200),
         trustDirectory: raw.trustDirectory === true,
+      };
+    case "set-group":
+      return {
+        ...base,
+        kind: "set-group",
+        sessionId: sessionId(),
+        group: raw.group === null ? null : text(raw.group, "group", 4096),
       };
     case "clear-subagents": {
       if (!Array.isArray(raw.ids) || raw.ids.length > MAX_CLEARED) {

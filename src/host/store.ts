@@ -58,7 +58,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- provider chose (a Codex thread id), or one helm chose for a session moved
   -- to Claude. Null for a Claude session that was never moved, which goes by
   -- helm's id.
-  provider_session_id TEXT
+  provider_session_id TEXT,
+  -- The group a human chose to list the session under in place of
+  -- repo_root. Null for its own.
+  group_root TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -212,6 +215,7 @@ function sessionFromRow(row: Row): StoredSession {
     title: row.title as string,
     cwd: row.cwd as string,
     repoRoot: row.repo_root as string,
+    groupRoot: row.group_root as string | null,
     profile: row.profile as string,
     mode: row.mode as string,
     model: row.model as string | null,
@@ -267,6 +271,9 @@ export class Store {
       this.#db.exec(
         "ALTER TABLE sessions ADD COLUMN provider_session_id TEXT",
       );
+    }
+    if (!columns.has("group_root")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN group_root TEXT");
     }
   }
 
@@ -403,7 +410,14 @@ export class Store {
         | "provider"
         | "profile"
         | "sandbox"
-      > & { providerStarted: boolean; providerSessionId: string | null }
+        | "cwd"
+        | "repoRoot"
+        | "groupRoot"
+      > & {
+        providerStarted: boolean;
+        providerSessionId: string | null;
+        sandboxWritePaths: string[];
+      }
     >,
     { touch = true } = {},
   ): StoredSession | undefined {
@@ -433,6 +447,19 @@ export class Store {
     if (changes.providerSessionId !== undefined) {
       columns.push(["provider_session_id", changes.providerSessionId]);
     }
+    if (changes.cwd !== undefined) columns.push(["cwd", changes.cwd]);
+    if (changes.repoRoot !== undefined) {
+      columns.push(["repo_root", changes.repoRoot]);
+    }
+    if (changes.groupRoot !== undefined) {
+      columns.push(["group_root", changes.groupRoot]);
+    }
+    if (changes.sandboxWritePaths !== undefined) {
+      columns.push([
+        "sandbox_write_paths",
+        JSON.stringify(changes.sandboxWritePaths),
+      ]);
+    }
     if (touch) columns.push(["updated_at", this.#timestamp()]);
     if (columns.length > 0) {
       this.#run(
@@ -459,14 +486,25 @@ export class Store {
         provider,
       )
     ) return true;
-    // A session that has since moved to another provider ran here too.
+    // A session that has since moved to another provider, or to another
+    // directory, ran here too. A move recorded before sessions could change
+    // directory does not name its repository: it was the one the next move
+    // that does name one left, else the session's now.
     return this.#get(
       `SELECT 1 FROM sessions s JOIN events e ON e.session_id = s.id
-       WHERE s.repo_root = ? AND e.kind = ?
-         AND json_extract(e.native, '$.from.provider') = ? LIMIT 1`,
-      repoRoot,
+       WHERE e.kind = ? AND json_extract(e.native, '$.from.provider') = ?
+         AND coalesce(
+           json_extract(e.native, '$.from.repoRoot'),
+           (SELECT json_extract(l.native, '$.from.repoRoot') FROM events l
+            WHERE l.session_id = s.id AND l.kind = e.kind AND l.seq > e.seq
+              AND json_extract(l.native, '$.from.repoRoot') IS NOT NULL
+            ORDER BY l.seq LIMIT 1),
+           s.repo_root
+         ) = ?
+       LIMIT 1`,
       MOVED_KIND,
       provider,
+      repoRoot,
     ) !== undefined;
   }
 

@@ -1,6 +1,7 @@
 import { assert, assertEquals } from "@std/assert";
 import {
   ClaudeDriver,
+  projectFolder,
   providerEnv,
   type QueryFunction,
   type SdkQuery,
@@ -284,6 +285,98 @@ Deno.test("a transcript is copied to another profile, and continued there as a f
   await driver.stop();
   Deno.removeSync(home, { recursive: true });
 });
+
+Deno.test("a transcript is copied to another directory's project folder in the same profile", async () => {
+  const profile = Deno.makeTempDirSync({ prefix: "helm-test-profile-" });
+  const projects = `${profile}/projects`;
+  const source = `${projects}/-work`;
+  Deno.mkdirSync(`${source}/s1/tool-results`, { recursive: true });
+  Deno.writeTextFileSync(`${source}/s1.jsonl`, "one\n");
+  Deno.writeTextFileSync(`${source}/s1/tool-results/r.txt`, "out\n");
+  Deno.writeTextFileSync(`${source}/other.jsonl`, "other\n");
+  Deno.writeTextFileSync(`${profile}/.credentials.json`, "secret");
+  const before = snapshot(profile);
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(collector().callbacks);
+  const from = { ...context, configDir: profile };
+
+  assertEquals(
+    await driver.carrySession("s1", from, profile, "/code/other app.v2"),
+    "s1",
+  );
+  // Named as Claude Code names that directory's folder.
+  const target = `${projects}/-code-other-app-v2`;
+  assertEquals(
+    [...Deno.readDirSync(target)].map((entry) => entry.name).sort(),
+    ["s1", "s1.jsonl"],
+  );
+  assertEquals(Deno.readTextFileSync(`${target}/s1.jsonl`), "one\n");
+  assertEquals(
+    Deno.readTextFileSync(`${target}/s1/tool-results/r.txt`),
+    "out\n",
+  );
+  // Nothing else in the profile was touched, and the source is as it was.
+  const after = snapshot(profile);
+  for (const [path, content] of before) {
+    assertEquals(after.get(path), content, path);
+  }
+  assertEquals(
+    [...after.keys()].filter((path) => !before.has(path)).sort(),
+    [
+      "projects/-code-other-app-v2/s1.jsonl",
+      "projects/-code-other-app-v2/s1/tool-results/r.txt",
+    ],
+  );
+
+  // The same directory in the same profile is nowhere to carry it.
+  assertEquals(await driver.carrySession("s1", from, profile), null);
+  assertEquals(await driver.carrySession("s1", from, profile, "/work"), null);
+  // To another profile and another directory at once.
+  const second = `${profile}-second`;
+  assertEquals(await driver.carrySession("s1", from, second, "/x"), "s1");
+  assertEquals(
+    Deno.readTextFileSync(`${second}/projects/-x/s1.jsonl`),
+    "one\n",
+  );
+  await driver.stop();
+  Deno.removeSync(profile, { recursive: true });
+  Deno.removeSync(second, { recursive: true });
+});
+
+Deno.test("project folders are named as Claude Code names them", () => {
+  assertEquals(projectFolder("/Users/me/Code/helm"), "-Users-me-Code-helm");
+  assertEquals(
+    projectFolder("/Users/me/Code/worktrees/helm/move-dir"),
+    "-Users-me-Code-worktrees-helm-move-dir",
+  );
+  assertEquals(projectFolder("/tmp/a_b.c d"), "-tmp-a-b-c-d");
+  // A long path is cut at 200 characters and given a hash of the whole.
+  const long = `/${"a".repeat(250)}`;
+  const name = projectFolder(long);
+  assert(name.startsWith(`-${"a".repeat(199)}-`));
+  assertEquals(name.length > 201, true);
+  assert(projectFolder(`${long}b`) !== name);
+});
+
+/** Every file under a directory, by its path there, with its content. */
+function snapshot(dir: string, prefix = ""): Map<string, string> {
+  const files = new Map<string, string>();
+  for (const entry of Deno.readDirSync(`${dir}/${prefix}`)) {
+    const path = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory) {
+      for (const [inner, content] of snapshot(dir, path)) {
+        files.set(inner, content);
+      }
+    } else files.set(path, Deno.readTextFileSync(`${dir}/${path}`));
+  }
+  return files;
+}
 
 Deno.test("prompts reach one long-lived query, and events come back in order", async () => {
   const sdk = fakeSdk();

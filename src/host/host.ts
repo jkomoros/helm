@@ -21,11 +21,12 @@ import { actDigest } from "./digest.ts";
 import {
   FILE_LIMITS,
   handoffPrompt,
-  placeName,
+  moveText,
   promotedNotice,
   promotedThreadText,
   promotionPrompt,
   relayText,
+  relocated as movedDirectory,
   renderRecord,
 } from "./handoff.ts";
 import type {
@@ -78,6 +79,7 @@ import {
   type SessionRecord,
   type SessionRole,
   type SessionStatus,
+  type SetGroupCommand,
   type StartCommand,
   type StopSubagentCommand,
   type StoredSession,
@@ -360,17 +362,45 @@ ${unanswered.join("\n\n")}`;
 }
 
 /**
- * What an agent that kept its transcript is told when the move cut a turn
- * off. One moved between turns is told nothing: it remembers.
+ * What an agent that remembers the session is told when it was moved: when
+ * the move cut a turn off, and when it now works in another directory. One
+ * moved to another account between turns is told nothing: it remembers.
  */
-function movedText(text: string): string {
-  const moved = "[From helm, not the user] This session was moved to " +
-    "another account while you were working, and your process restarted " +
-    "with it. Commands, background tasks and sub-agents that were running " +
-    "have stopped, and a permission request that was open has been " +
-    "dropped. Check how far the last step got before repeating it, then " +
-    "carry on from where you were.";
-  return text.trim() ? `${moved}\n\nThe user's message now:\n\n${text}` : moved;
+function movedText(moved: MovedEvent, text: string): string {
+  const { from, to, interrupted } = moved;
+  const relocated = movedDirectory(from, to);
+  if (!interrupted && !relocated) return text;
+  const where = !relocated
+    ? "another account"
+    : from.profile !== to.profile || from.provider !== to.provider
+    ? "another account and directory"
+    : "another directory";
+  const parts: string[] = [];
+  if (interrupted) {
+    parts.push(
+      `[From helm, not the user] This session was moved to ${where} while ` +
+        "you were working, and your process restarted with it. Commands, " +
+        "background tasks and sub-agents that were running have stopped, " +
+        "and a permission request that was open has been dropped. Check how " +
+        "far the last step got before repeating it, then carry on from " +
+        "where you were.",
+    );
+  } else {
+    parts.push(
+      `[From helm, not the user] This session was moved to ${where}.`,
+    );
+  }
+  if (relocated) {
+    parts.push(
+      `Your working directory is now ${to.cwd}; it was ${from.cwd}. Work ` +
+        "in the new one from here on: paths in the conversation so far " +
+        "are in the old one, and its files and git state may differ there.",
+    );
+  }
+  const notice = parts.join(" ");
+  return text.trim()
+    ? `${notice}\n\nThe user's message now:\n\n${text}`
+    : notice;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -673,6 +703,7 @@ export class AgentHost implements HostApi {
         cleared.has(agent.id) ? { ...agent, cleared: true } : agent
       ),
       context: this.#contextOf(session).summary(),
+      group: session.groupRoot ?? session.repoRoot,
     };
   }
 
@@ -870,6 +901,8 @@ export class AgentHost implements HostApi {
       }
       case "move":
         return this.#move(command, sessionId);
+      case "set-group":
+        return Promise.resolve(this.#setGroup(command, sessionId));
       case "clear-subagents":
         return Promise.resolve(this.#clearSubagents(command, sessionId));
       case "message-subagent":
@@ -880,6 +913,21 @@ export class AgentHost implements HostApi {
         return this.#promoteSubagent(command);
       case "answer-held-act":
         return this.#answerHeldAct(command);
+    }
+  }
+
+  /** The real path of a directory a human named, which must exist. */
+  #directory(named: string): string {
+    const cwd = expandHome(named.trim());
+    if (!isAbsolute(cwd)) {
+      throw new CommandError("bad-directory", "Give an absolute directory.");
+    }
+    try {
+      const real = Deno.realPathSync(cwd);
+      if (!statSync(real).isDirectory()) throw new Error("not a directory");
+      return real;
+    } catch {
+      throw new CommandError("bad-directory", `${cwd} is not a directory.`);
     }
   }
 
@@ -1046,17 +1094,7 @@ export class AgentHost implements HostApi {
   ): Promise<Record<string, unknown>> {
     const prompt = command.prompt.trim();
     if (!prompt) throw new CommandError("empty-prompt", "Write a prompt.");
-    const cwd = expandHome(command.cwd.trim());
-    if (!isAbsolute(cwd)) {
-      throw new CommandError("bad-directory", "Give an absolute directory.");
-    }
-    let real: string;
-    try {
-      real = Deno.realPathSync(cwd);
-      if (!statSync(real).isDirectory()) throw new Error("not a directory");
-    } catch {
-      throw new CommandError("bad-directory", `${cwd} is not a directory.`);
-    }
+    const real = this.#directory(command.cwd);
     const provider = command.provider ?? "claude";
     const driver = this.#driverFor(provider);
     const profile = command.profile ?? this.#defaultProfile(provider);
@@ -1240,12 +1278,13 @@ export class AgentHost implements HostApi {
       return { text: this.#withPromotion(session, promoted, text) };
     }
     if (!moved) return { text };
-    const { carry, continues, interrupted } = moved.native as MovedEvent;
+    const native = moved.native as MovedEvent;
+    const { carry, continues } = native;
     const failed = this.#store.lastEventOfKind(session.id, CARRY_FAILED_KIND);
     if (
       carry === "transcript" && continues && !(failed && failed.seq > moved.seq)
     ) {
-      return { text: interrupted ? movedText(text) : text, continues };
+      return { text: movedText(native, text), continues };
     }
     return { text: this.#withHandoff(session, moved, text) };
   }
@@ -1358,6 +1397,15 @@ export class AgentHost implements HostApi {
    * changed hands.
    */
   #framed(session: StoredSession, text: string): string {
+    // A provider that resumed its own record in a new directory is told of
+    // the move until it has answered once.
+    const moved = this.#store.lastEventOfKind(session.id, MOVED_KIND);
+    if (moved && (moved.native as MovedEvent).carry === "thread") {
+      const ended = this.#store.lastEventOfKind(session.id, "result");
+      if (!ended || ended.seq < moved.seq) {
+        return movedText(moved.native as MovedEvent, text);
+      }
+    }
     const promoted = this.#store.lastEventOfKind(session.id, PROMOTED_KIND);
     if (!promoted) return text;
     const { from, interrupted, carry } = promoted.native as PromotedEvent;
@@ -1420,18 +1468,22 @@ export class AgentHost implements HostApi {
       model: session.model,
       providerSessionId:
         this.#store.sessionResumeState(session.id)?.providerSessionId ?? null,
+      cwd: session.cwd,
+      repoRoot: session.repoRoot,
     };
   }
 
   /**
    * Moves a session to another profile of its provider, or to another
-   * provider. It stays one session with one log. What ran in the old place
-   * is ended; the agent in the new place is a new session to its provider,
-   * started when the next message is sent: from the provider's own
+   * provider, or to another working directory, or more than one of these.
+   * It stays one session with one log. What ran in the old place is ended;
+   * the agent in the new place is started when the next message is sent:
+   * as it is in the new directory where the provider resumes it there
+   * (Codex), else as a new session to its provider, from the provider's own
    * transcript where the driver can bring that along, and else from helm's
-   * record of the session (`handoff.ts`). Nothing is
-   * asked of the account being left, and nothing is spent on the new one
-   * until then, unless a turn was running: that is carried on at once.
+   * record of the session (`handoff.ts`). Nothing is asked of the account
+   * being left, and nothing is spent on the new one until then, unless a
+   * turn was running: that is carried on at once.
    */
   async #move(
     command: MoveCommand,
@@ -1440,15 +1492,26 @@ export class AgentHost implements HostApi {
     const session = this.#requireSession(sessionId);
     const provider = command.provider ?? session.provider;
     const driver = this.#driverFor(provider);
-    const { profile } = command;
+    const across = provider !== session.provider;
+    const profile = command.profile ??
+      (across ? this.#defaultProfile(provider) : session.profile);
     if (!this.#profiles(provider).includes(profile)) {
       throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
     }
-    const across = provider !== session.provider;
-    if (!across && profile === session.profile) {
+    const cwd = command.cwd === undefined
+      ? session.cwd
+      : this.#directory(command.cwd);
+    const relocated = cwd !== session.cwd;
+    const repo = relocated
+      ? this.#resolveRepo(cwd)
+      : { repoRoot: session.repoRoot, externalGitDir: null };
+    const reprofiled = across || profile !== session.profile;
+    if (!reprofiled && !relocated) {
       throw new CommandError(
         "already-there",
-        `This session already runs on ${profile}.`,
+        command.cwd === undefined
+          ? `This session already runs on ${profile}.`
+          : `This session already works in ${cwd}.`,
       );
     }
     if (across && session.role === "orchestrator") {
@@ -1457,17 +1520,23 @@ export class AgentHost implements HostApi {
         "The orchestrator always runs on Claude.",
       );
     }
+    if (relocated && session.role === "orchestrator") {
+      throw new CommandError(
+        "orchestrator-directory",
+        "The orchestrator always works in helm's own checkout.",
+      );
+    }
     // As for a start: a provider loads a directory's own settings and hooks
     // without asking, so its first time in one needs a yes.
     if (
-      across && !command.trustDirectory &&
-      !this.#store.repoKnown(session.repoRoot, provider)
+      (across || relocated) && !command.trustDirectory &&
+      !this.#store.repoKnown(repo.repoRoot, provider)
     ) {
       throw new CommandError(
         "untrusted-directory",
         `No ${
           PROVIDER_LABELS[provider]
-        } session has run in ${session.repoRoot} before.`,
+        } session has run in ${repo.repoRoot} before.`,
       );
     }
     const mode = across ? this.#modeAcross(session, provider) : session.mode;
@@ -1494,15 +1563,19 @@ export class AgentHost implements HostApi {
     await this.#drivers.get(session.provider)?.release(sessionId);
 
     const from = this.#place(session);
+    // Only the directory changes, and the provider resumes a session there
+    // as it is: its own record of the session goes on.
+    const resumes = !reprofiled && driver.source.capabilities.resumesElsewhere;
     // Within a provider that can, the agent there keeps the conversation
     // itself. Where it cannot be brought, helm's record stands in.
     let continues: string | null = null;
-    if (!across && driver.carrySession) {
+    if (!resumes && !across && driver.carrySession) {
       try {
         continues = await driver.carrySession(
           sessionId,
           this.#context(session),
           this.#configDir(provider, profile),
+          cwd,
         );
       } catch (error) {
         console.error("helm: carrying a transcript failed", sessionId, error);
@@ -1519,12 +1592,23 @@ export class AgentHost implements HostApi {
       // A provider without helm's sandbox switch confines by its mode.
       sandbox: driver.source.capabilities.sandbox &&
         (hadSwitch ? session.sandbox : this.#config.defaultSandbox),
-      providerStarted: false,
-      // The agent here is a new session to its provider. helm's own id may
-      // be taken there already, by this session's earlier time on it.
-      providerSessionId: driver.source.capabilities.callerSessionId
-        ? this.#newId()
-        : null,
+      ...(resumes ? {} : {
+        providerStarted: false,
+        // The agent here is a new session to its provider. helm's own id
+        // may be taken there already, by this session's earlier time on it.
+        providerSessionId: driver.source.capabilities.callerSessionId
+          ? this.#newId()
+          : null,
+      }),
+      ...(relocated
+        ? {
+          cwd,
+          repoRoot: repo.repoRoot,
+          // Moved to a directory, it is listed where it now works.
+          groupRoot: null,
+          sandboxWritePaths: repo.externalGitDir ? [repo.externalGitDir] : [],
+        }
+        : {}),
     })!;
     const to = this.#place(moved);
     const event: MovedEvent = {
@@ -1532,20 +1616,15 @@ export class AgentHost implements HostApi {
       to,
       issuedBy: command.issuedBy,
       interrupted,
-      carry: continues ? "transcript" : "record",
+      carry: resumes ? "thread" : continues ? "transcript" : "record",
       continues,
     };
     this.#append(
       sessionId,
-      helmEvent(
-        MOVED_KIND,
-        "system",
-        `Moved from ${placeName(from)} to ${placeName(to)}`,
-        { ...event },
-      ),
+      helmEvent(MOVED_KIND, "system", moveText(from, to), { ...event }),
     );
     this.#notify({ type: "session", session: this.#report(moved) });
-    this.#refreshModels(provider, profile);
+    if (reprofiled) this.#refreshModels(provider, profile);
     if (!interrupted) {
       this.#setStatus(sessionId, "idle");
       return { continued: false, carry: event.carry };
@@ -1557,6 +1636,31 @@ export class AgentHost implements HostApi {
     }
     this.#requireSucceeded(result);
     return { continued: true, carry: event.carry };
+  }
+
+  /**
+   * Lists a session under another group, or under its own repository again.
+   * A group named that is not one already shown must be a directory, and
+   * stands for the repository it belongs to.
+   */
+  #setGroup(
+    command: SetGroupCommand,
+    sessionId: string,
+  ): Record<string, unknown> {
+    const session = this.#requireSession(sessionId);
+    let group: string | null = null;
+    if (command.group !== null) {
+      const named = command.group.trim();
+      const shown = this.#store.listSessions().some((each) =>
+        (each.groupRoot ?? each.repoRoot) === named
+      );
+      group = shown
+        ? named
+        : this.#resolveRepo(this.#directory(named)).repoRoot;
+    }
+    if (group === session.repoRoot) group = null;
+    this.#updateSession(sessionId, { groupRoot: group }, false);
+    return { group: group ?? session.repoRoot };
   }
 
   /** One of a session's sub-agents, as its log tells of it. */

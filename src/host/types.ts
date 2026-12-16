@@ -90,6 +90,11 @@ export interface StoredSession {
   cwd: string;
   /** The primary checkout `cwd` belongs to; sessions are grouped by it. */
   repoRoot: string;
+  /**
+   * The group the human chose to list it under in place of `repoRoot`, which
+   * changes nothing about where it works. Null for its own.
+   */
+  groupRoot: string | null;
   profile: string;
   mode: string;
   /**
@@ -126,6 +131,8 @@ export interface SessionRecord extends StoredSession {
   subagents: SubagentSummary[];
   /** Null until its agent has made a call it reported usage for. */
   context: ContextUsage | null;
+  /** The group it is listed under: `groupRoot`, else `repoRoot`. */
+  group: string;
 }
 
 /**
@@ -273,6 +280,12 @@ export interface SessionPlace {
    * session never moved, which goes by helm's id.
    */
   providerSessionId: string | null;
+  /**
+   * The directory it worked in, and that directory's repository. Absent from
+   * moves recorded before a session could move to another directory.
+   */
+  cwd?: string;
+  repoRoot?: string;
 }
 
 /** The `native` of a `helm.moved` event. */
@@ -284,11 +297,13 @@ export interface MovedEvent {
   interrupted: boolean;
   /**
    * What the agent in the new place is given to go on. `transcript`: the
-   * provider's own transcript of the session, brought to the new profile, so
-   * it remembers. `record`: helm's own record of the session, rendered from
-   * this log, which it reads.
+   * provider's own transcript of the session, brought to the new profile or
+   * the new directory's project folder, so it remembers. `thread`: the
+   * provider's own record of it, resumed as it is in the new directory (a
+   * Codex thread), so it remembers. `record`: helm's own record of the
+   * session, rendered from this log, which it reads.
    */
-  carry: "record" | "transcript";
+  carry: "record" | "transcript" | "thread";
   /**
    * With `transcript`: the provider's id of the session the new one starts
    * as a continuation of.
@@ -468,16 +483,25 @@ export interface ArchiveCommand extends CommandBase {
 
 /**
  * Moves a session to another account: another profile of its provider, or a
- * profile of another provider. It stays the same helm session, with the same
- * log. See `handoff.ts` for what the agent there is given to go on.
+ * profile of another provider; or to another working directory; or both. It
+ * stays the same helm session, with the same log. See `handoff.ts` for what
+ * the agent there is given to go on.
  */
 export interface MoveCommand extends CommandBase {
   kind: "move";
   sessionId: string;
   /** Left out, the session's own provider. */
   provider?: ProviderId;
-  /** One of that provider's profiles. */
-  profile: string;
+  /**
+   * One of that provider's profiles. Left out, the session's own, or for
+   * another provider its default.
+   */
+  profile?: string;
+  /**
+   * The absolute directory the agent works in from now on. Left out, the
+   * session's own. The session is then listed under its repository.
+   */
+  cwd?: string;
   /**
    * The `id` of a model offered for the profile. Left out, the session's own
    * model where the profile offers it, else the provider's choice.
@@ -485,9 +509,24 @@ export interface MoveCommand extends CommandBase {
   model?: string;
   /**
    * As for `start`: the human has agreed to let a provider that has not
-   * worked in the session's directory under helm before work there.
+   * worked in the session's directory (or the one it moves to) under helm
+   * before work there.
    */
   trustDirectory?: boolean;
+}
+
+/**
+ * Lists a session under another group in the sidebar, or with `group` null
+ * under its own repository again. Where its agent works does not change.
+ */
+export interface SetGroupCommand extends CommandBase {
+  kind: "set-group";
+  sessionId: string;
+  /**
+   * An existing group (another session's), or an absolute directory, which
+   * stands for the repository it belongs to.
+   */
+  group: string | null;
 }
 
 export interface AnswerHeldActCommand extends CommandBase {
@@ -525,6 +564,7 @@ export type Command =
   | SetModelCommand
   | ArchiveCommand
   | MoveCommand
+  | SetGroupCommand
   | ClearSubagentsCommand
   | MessageSubagentCommand
   | StopSubagentCommand

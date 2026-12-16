@@ -10,9 +10,11 @@ debt section.
   or transmit credential or token files, never call a vendor API directly, never
   use an API key.
 - The one thing helm reads or writes inside a profile directory is a session's
-  transcript, copied to another Claude profile when the session is moved there
-  (`carrySession` in `src/host/claude-driver.ts`). Nothing else in a profile is
-  touched, and the profile copied from is never changed.
+  transcript, copied to another Claude profile when the session is moved there,
+  or to another project folder in the same profile when the session is moved to
+  another directory (`carrySession` in `src/host/claude-driver.ts`). Nothing
+  else in a profile is touched, and the profile and project folder copied from
+  are never changed.
 - The server binds 127.0.0.1 only. Every HTTP request and WebSocket upgrade goes
   through `authorize()` in `src/web/auth.ts`, and a local WebSocket must present
   the local key.

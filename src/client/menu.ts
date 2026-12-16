@@ -37,6 +37,12 @@ export interface SessionActions {
   setMode(mode: string): void;
   setModel(model: string): void;
   move(provider: ProviderId, profile: string): void;
+  /** Asks where to move it, and moves its agent to work there. */
+  moveDirectory(): void;
+  /** Lists it under this group, or with null under its own repository. */
+  setGroup(group: string | null): void;
+  /** Asks for a directory to list it under. */
+  chooseGroup(): void;
   copy(text: string, what: string): void;
   feedback(): void;
   archive(archived: boolean): void;
@@ -61,6 +67,8 @@ export interface SessionMenuContext {
   showingCleared: boolean;
   /** A move of it is under way. */
   moving: boolean;
+  /** The groups the sidebar shows now, by their directories. */
+  groups: string[];
   actions: SessionActions;
 }
 
@@ -148,6 +156,24 @@ export function sessionMenu(
     ),
   ]);
 
+  // Where it is listed, which changes nothing about where it works.
+  const groupItems: MenuItem[] = [
+    ...context.groups
+      .filter((group) => group !== session.repoRoot)
+      .map((group) =>
+        action(lastPart(group), () => actions.setGroup(group), {
+          checked: session.group === group,
+          title: group,
+        })
+      ),
+    action("Other directory…", actions.chooseGroup),
+    separator,
+    action("Its own directory", () => actions.setGroup(null), {
+      checked: session.group === session.repoRoot,
+      title: session.repoRoot,
+    }),
+  ];
+
   const finished = everyNode(context.rail)
     .filter((node) => node.agent.state !== "running" && !node.cleared)
     .map((node) => node.agent.id);
@@ -173,8 +199,22 @@ export function sessionMenu(
       ? [{ kind: "submenu", label: "Model", items: modelItems } as const]
       : []),
     ...(moveItems.length > 0
-      ? [{ kind: "submenu", label: "Move to", items: moveItems } as const]
+      ? [
+        {
+          kind: "submenu",
+          label: "Move to account",
+          items: moveItems,
+        } as const,
+      ]
       : []),
+    // The orchestrator works on helm's own checkout.
+    ...(orchestrator ? [] : [
+      action("Move to directory…", actions.moveDirectory, {
+        disabled: context.moving,
+        title: "Its agent works in another directory from its next message.",
+      }),
+    ]),
+    { kind: "submenu", label: "Show under", items: groupItems },
     separator,
     ...(finished.length > 0
       ? [
@@ -211,6 +251,11 @@ export function sessionMenu(
       () => actions.archive(!session.archived),
     ),
   ]);
+}
+
+/** The last part of a path, as the sidebar names a group. */
+export function lastPart(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? path;
 }
 
 export interface SubagentActions {

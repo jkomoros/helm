@@ -167,7 +167,7 @@ Two halves with a narrow boundary between them, in one process for now.
   `nameSessions: false` turns it off), unless the human has renamed it first.
 
 - `handoff.ts`: what a session's agent is given to go on after the session is
-  moved to another account. See
+  moved to another account or directory. See
   [Moving a session](#moving-a-session-to-another-account).
 
 **The web half** (`src/web/`, `src/client/`) talks to the host through `HostApi`
@@ -226,8 +226,15 @@ or the transcript. "Show cleared" brings them back into view.
 its "⋯" button opens a menu of what helm can do with that session or sub-agent
 (`src/client/menu.ts` lists it, `src/client/context-menu.ts` shows it): open it
 here or in a new tab, rename it, stop it, change its permission mode or model,
-move it to another account, copy its id or directory, send feedback about it,
-archive it, and clear its finished sub-agents.
+move it to another account or another directory, list it under another group,
+copy its id or directory, send feedback about it, archive it, and clear its
+finished sub-agents.
+
+**Which group a session is in.** The sidebar groups sessions by the repository
+their directory belongs to. "Show under" lists one under another group (an
+existing one, or the repository of a directory typed in) without changing where
+its agent works; "Its own directory" puts it back (`set-group`, kept in the
+session's `group_root`). The details rail offers the same under Where.
 
 **How full the context is.** A session's header shows how much of its model's
 context window its own thread used on its newest call ("62% context"; hover for
@@ -394,7 +401,8 @@ id of its own. This is the one place helm reads or writes inside a profile
 (`carrySession` in `claude-driver.ts`). It touches nothing but those transcript
 files, changes nothing in the profile it copies from, and leaves the copy in the
 new profile, where Claude Code's own clean-up removes it in time. Undo history
-is not carried, and neither is the memory Claude Code keeps per profile.
+is not carried, and neither is the memory Claude Code keeps per profile. The
+same copy, within one profile, moves a session to another directory (below).
 
 **Otherwise, it reads helm's record.** Across providers, between Codex profiles
 (`thread/resume` takes a thread id and nothing else), and whenever a transcript
@@ -420,8 +428,8 @@ Either way:
   session's repository needs the same confirmation as a new session there. The
   orchestrator may change account but not provider.
 - **The log says which.** The `helm.moved` event names both places, the
-  provider's session id in each, and what was carried (`transcript` or
-  `record`).
+  provider's session id in each, and what was carried (`transcript`, `record`,
+  or for a Codex session moved to another directory `thread`).
 
 Do not use the Agent SDK's `sessionStore` to carry a transcript: its resume
 copies the profile's credentials file into a temporary configuration directory
@@ -432,6 +440,31 @@ Where this should grow:
 - Choosing the account. The picker shows each profile's fullest usage window;
   helm does not yet suggest, or make, a move when a limit is reached.
 - Codex's own transcript between Codex profiles, if app-server gains a way.
+
+### Moving a session to another directory
+
+"Move to directory…" in a session's menu (or the details rail) makes its agent
+work in another directory from its next message, and lists the session under
+that directory's repository. It is the same `move` command, with a `cwd` and the
+session's own provider and profile, and it follows the same rules: a turn
+running is cut off and carried on at once, nothing is spent otherwise until the
+session is spoken to, and the `helm.moved` event names both directories. Files
+are not moved; the agent is told it now works elsewhere, and that paths in the
+conversation so far are in the old directory.
+
+- **Claude** resumes a session only from the project folder named after the
+  directory it runs in: under the profile's `projects`, the directory's path
+  with every character but a letter or digit made `-` (`/Users/me/app` is
+  `-Users-me-app`). So helm copies the transcript, as between profiles, from the
+  folder it is found in to the new directory's folder in the same profile, and
+  starts a fork of it there. The folder copied from is not changed.
+- **Codex** keeps its threads apart from any directory, and `thread/resume`
+  takes a `cwd`, so the same thread is resumed in the new directory. Nothing is
+  copied.
+- A provider's first time in the new repository needs the same confirmation as a
+  new session there.
+- The orchestrator always works in helm's checkout, so it cannot be moved to
+  another directory; it can be listed under another group.
 
 ## Permissions debt
 
@@ -453,7 +486,8 @@ What v0 enforces in its own code, and what it leaves to the provider.
   `allowBypassPermissions` is set in the config file. Nothing in the UI sets it.
 - Which profiles a session may use: only those listed (or discovered) in the
   config, and only the session's own provider's. A move obeys the same list, and
-  asks before a provider first works in the session's repository.
+  asks before a provider first works in the session's repository, or in the
+  repository of the directory it is moved to.
 - Held acts: every permission request the provider makes is stored before it is
   shown, and stays pending until a human answers or the provider withdraws it.
   An answer names the digest of the act the page displayed; a mismatch releases

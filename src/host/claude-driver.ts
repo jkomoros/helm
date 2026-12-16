@@ -7,9 +7,10 @@
  * identity is which configuration directory (profile) to use.
  *
  * The one thing of Claude Code's own that helm touches is a session's
- * transcript, when the session is moved to another profile: Claude Code has no
- * interface for that, so `carrySession` copies the transcript's files from
- * one profile's `projects` directory to the other's. See there.
+ * transcript, when the session is moved to another profile or another
+ * directory: Claude Code has no interface for that, so `carrySession` copies
+ * the transcript's files from one project folder under a profile's `projects`
+ * directory to another, in that profile or another. See there.
  *
  * One long-lived `query()` in streaming-input mode backs each active session,
  * so a prompt can be delivered while a turn is running.
@@ -233,6 +234,7 @@ export class ClaudeDriver implements AgentDriver {
         sandbox: true,
         midTurnInput: true,
         callerSessionId: true,
+        resumesElsewhere: false,
       },
     };
   }
@@ -463,32 +465,35 @@ export class ClaudeDriver implements AgentDriver {
   }
 
   /**
-   * Copies a session's transcript to another profile: the file
-   * `projects/<project>/<id>.jsonl` and the directory beside it that holds
-   * its sub-agents' transcripts and saved tool output. A session started
-   * there as a fork of it then has the whole conversation.
+   * Copies a session's transcript to another profile, or to the project
+   * folder of another working directory in the same profile, or both: the
+   * file `projects/<project>/<id>.jsonl` and the directory beside it that
+   * holds its sub-agents' transcripts and saved tool output. A session
+   * started there as a fork of it then has the whole conversation.
    *
    * This is the one place helm reads or writes inside a profile, because
    * Claude Code offers no way to do it: the Agent SDK's `sessionStore` would
    * resume from a store, but only by copying the profile's credentials to a
    * temporary directory. Nothing but those transcript files is read, and
-   * nothing in the profile they are read from is changed. The copy is left
-   * in the new profile; Claude Code removes old transcripts itself.
+   * nothing where they are read from is changed. The copy is left where it
+   * was put; Claude Code removes old transcripts itself.
    */
   async carrySession(
     nativeSessionId: string,
     from: SessionContext,
     toConfigDir: string | undefined,
+    toCwd: string = from.cwd,
   ): Promise<string | null> {
     const id = from.providerSessionId ?? nativeSessionId;
     // An id is a file name here.
     if (!/^[\w-]+$/.test(id) || this.#live.has(nativeSessionId)) return null;
     const source = join(from.configDir ?? DEFAULT_CONFIG_DIR, "projects");
     const target = join(toConfigDir ?? DEFAULT_CONFIG_DIR, "projects");
-    if (source === target) return null;
+    const moving = toCwd !== from.cwd;
+    if (source === target && !moving) return null;
     // Claude Code names the project directory after the session's working
-    // directory. It is found, not worked out, so that helm need not know
-    // how; the same name is the one a resume in the new profile looks under.
+    // directory. The one it ran in is found, not worked out, so that what
+    // is read is what Claude Code wrote.
     const projects: string[] = [];
     try {
       for await (const entry of Deno.readDir(source)) {
@@ -501,17 +506,29 @@ export class ClaudeDriver implements AgentDriver {
     } catch {
       return null;
     }
-    if (projects.length !== 1) return null;
-    const [project] = projects;
-    await Deno.mkdir(join(target, project), { recursive: true, mode: 0o700 });
+    // Copied to another directory before, it is in more than one: the one
+    // its directory names is the one it ran in.
+    const project = projects.length === 1
+      ? projects[0]
+      : projects.find((name) => name === projectFolder(from.cwd));
+    if (!project) return null;
+    // In another profile in the same directory, the same name is the one a
+    // resume there looks under. In another directory the name is the one
+    // Claude Code gives that directory.
+    const destination = moving ? projectFolder(toCwd) : project;
+    if (source === target && destination === project) return null;
+    await Deno.mkdir(join(target, destination), {
+      recursive: true,
+      mode: 0o700,
+    });
     const beside = join(source, project, id);
     if ((await Deno.lstat(beside).catch(() => null))?.isDirectory) {
-      await copyTree(beside, join(target, project, id));
+      await copyTree(beside, join(target, destination, id));
     }
     // Last, and all at once: a transcript there is a whole one.
     await copyFile(
       join(source, project, `${id}.jsonl`),
-      join(target, project, `${id}.jsonl`),
+      join(target, destination, `${id}.jsonl`),
     );
     return id;
   }
@@ -718,6 +735,26 @@ export class ClaudeDriver implements AgentDriver {
 
 /** Where Claude Code keeps a profile it was not given a directory for. */
 const DEFAULT_CONFIG_DIR = join(homedir(), ".claude");
+
+/** The longest project folder name Claude Code uses before it adds a hash. */
+const PROJECT_NAME_LIMIT = 200;
+
+/**
+ * The name of the folder under a profile's `projects` that Claude Code keeps
+ * the transcripts of sessions in a directory in, as Claude Code 2.x (Agent
+ * SDK 0.3.347) derives it: every character but an ASCII letter or digit
+ * becomes `-`, and a name longer than 200 characters is cut there and given
+ * a hash of the whole path. `cwd` is the real path the session runs in.
+ */
+export function projectFolder(cwd: string): string {
+  const name = cwd.replace(/[^a-zA-Z0-9]/g, "-");
+  if (name.length <= PROJECT_NAME_LIMIT) return name;
+  let hash = 0;
+  for (let index = 0; index < cwd.length; index++) {
+    hash = (hash << 5) - hash + cwd.charCodeAt(index) | 0;
+  }
+  return `${name.slice(0, PROJECT_NAME_LIMIT)}-${Math.abs(hash).toString(36)}`;
+}
 
 /** Copies a file so that the name holds either all of it or none. */
 async function copyFile(from: string, to: string): Promise<void> {

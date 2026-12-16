@@ -218,6 +218,8 @@ Deno.test("a database from before roles opens, and can be copied", async () => {
     old.close();
     const store = new Store(path);
     assertEquals(store.session("s")?.role, null);
+    // Nor a group chosen for them.
+    assertEquals(store.session("s")?.groupRoot, null);
     // Claude sessions from before Codex have no provider id of their own.
     assertEquals(store.sessionResumeState("s")?.providerSessionId, null);
     await store.copyTo(`${dir}/copy.db`);
@@ -261,4 +263,47 @@ Deno.test("a Codex thread id is kept beside helm's id, and survives a reopen", (
   } finally {
     Deno.removeSync(dir, { recursive: true });
   }
+});
+
+Deno.test("a provider is trusted where a session of its ran before moving away", () => {
+  const store = new Store(":memory:");
+  store.createSession({
+    id: "s",
+    provider: "claude",
+    title: "t",
+    cwd: "/a",
+    repoRoot: "/a",
+    profile: "~/.claude",
+    mode: "auto",
+    sandbox: false,
+    sandboxWritePaths: [],
+  });
+  const place = (provider: string, repoRoot?: string) => ({
+    provider,
+    profile: "p",
+    account: null,
+    mode: "auto",
+    model: null,
+    providerSessionId: null,
+    ...(repoRoot ? { cwd: repoRoot, repoRoot } : {}),
+  });
+  // A move to Codex recorded before moves named directories, in /a.
+  store.appendEvent("s", {
+    ...event("helm.moved"),
+    native: { from: place("claude"), to: place("codex") },
+  });
+  store.updateSession("s", { provider: "codex" });
+  assertEquals(store.repoKnown("/a", "claude"), true);
+  // Then a move to /b, which names where it left.
+  store.appendEvent("s", {
+    ...event("helm.moved"),
+    native: { from: place("codex", "/a"), to: place("codex", "/b") },
+  });
+  store.updateSession("s", { cwd: "/b", repoRoot: "/b" });
+  assertEquals(store.repoKnown("/a", "claude"), true);
+  assertEquals(store.repoKnown("/a", "codex"), true);
+  assertEquals(store.repoKnown("/b", "codex"), true);
+  // Claude never ran in /b.
+  assertEquals(store.repoKnown("/b", "claude"), false);
+  store.close();
 });

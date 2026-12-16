@@ -34,6 +34,13 @@ export interface DriverCapabilities {
    * and does not choose its own (Codex).
    */
   callerSessionId: boolean;
+  /**
+   * Whether a session resumes as it is in a working directory other than
+   * the one it ran in, the provider's own record and all (Codex's
+   * `thread/resume` takes a `cwd`). Without it, a session moved to another
+   * directory is carried there as to another profile, by `carrySession`.
+   */
+  resumesElsewhere: boolean;
 }
 
 export interface SourceDescriptor {
@@ -245,16 +252,19 @@ export interface AgentDriver {
   ): Promise<string | null>;
   /**
    * Brings the provider's own transcript of a session, which must not be
-   * live, from the profile it ran on to another of the provider's profiles.
-   * Returns the provider's id of the session brought, for a start there to
-   * name as `continues`; null when there is nothing to bring. Nothing in the
-   * profile it is taken from is changed. A driver without it cannot carry a
-   * transcript, and a session moved is started from helm's record.
+   * live, from where it ran to another of the provider's profiles, or to
+   * another working directory (`toCwd`, left out the same one), or both:
+   * wherever a start that names it as `continues` looks for it. Returns the
+   * provider's id of the session brought; null when there is nothing to
+   * bring. Nothing where it is taken from is changed. A driver without it
+   * cannot carry a transcript, and a session moved is started from helm's
+   * record.
    */
   carrySession?(
     nativeSessionId: string,
     from: SessionContext,
     toConfigDir: string | undefined,
+    toCwd?: string,
   ): Promise<string | null>;
   /**
    * Lets the provider operation behind an idle session end, to free its

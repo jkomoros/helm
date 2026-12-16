@@ -223,6 +223,12 @@ export class HelmApp extends LitElement {
   #showCleared = new Set<string>();
   /** The session feedback is about, when it was asked for from its menu. */
   #feedbackAbout: string | null = null;
+  /**
+   * The open directory dialog: to move a session's agent to work in another
+   * directory, or to list the session under another one.
+   */
+  #dirDialog: { sessionId: string; purpose: "move" | "group" } | null = null;
+  #dirDialogError: string | null = null;
   #notice: string | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   #sounds = new Sounds(() => this.#currentId, () => this.requestUpdate());
@@ -267,7 +273,8 @@ export class HelmApp extends LitElement {
     });
     addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
-      if (this.#showFeedback) {
+      if (this.#dirDialog) this.#closeDirDialog();
+      else if (this.#showFeedback) {
         this.#showFeedback = false;
         this.#feedbackError = null;
       } else if (this.#subagent) {
@@ -761,7 +768,7 @@ export class HelmApp extends LitElement {
   async #command(
     command: NewCommand,
     busyKey?: string,
-    quietCode?: string,
+    quietCode?: string | Set<string>,
   ): Promise<Receipt> {
     if (busyKey) {
       this.#busy.add(busyKey);
@@ -769,7 +776,11 @@ export class HelmApp extends LitElement {
     }
     const receipt = await this.#connection.command(command);
     if (busyKey) this.#busy.delete(busyKey);
-    if (receipt.status !== "succeeded" && receipt.error?.code !== quietCode) {
+    const code = receipt.error?.code ?? "";
+    const quiet = typeof quietCode === "string"
+      ? code === quietCode
+      : quietCode?.has(code) ?? false;
+    if (receipt.status !== "succeeded" && !quiet) {
       this.#fail(receipt.error?.message ?? "helm could not do that.");
     }
     this.requestUpdate();
@@ -1169,8 +1180,8 @@ export class HelmApp extends LitElement {
       } else if (this.#heldCount(session) > 0) needsYou.push(session);
       else if (session.archived) archived.push(session);
       else {
-        groups.set(session.repoRoot, [
-          ...(groups.get(session.repoRoot) ?? []),
+        groups.set(session.group, [
+          ...(groups.get(session.group) ?? []),
           session,
         ]);
       }
@@ -1178,9 +1189,7 @@ export class HelmApp extends LitElement {
     const row = (session: SessionRecord) => {
       const held = this.#heldCount(session);
       const needs = this.#needs(session);
-      const where = session.cwd === session.repoRoot
-        ? ""
-        : baseName(session.cwd);
+      const where = session.cwd === session.group ? "" : baseName(session.cwd);
       const details = [
         serviceAndModel(
           session,
@@ -1558,6 +1567,7 @@ export class HelmApp extends LitElement {
       hiddenSubagents: hidden,
       showingCleared: showing,
       moving: this.#busy.has(`move:${session.id}`),
+      groups: this.#groups(),
       actions: {
         open: () => {
           location.hash = `#/s/${session.id}`;
@@ -1577,6 +1587,9 @@ export class HelmApp extends LitElement {
         setModel: (model) =>
           this.#command({ kind: "set-model", sessionId: session.id, model }),
         move: (provider, profile) => this.#move(session, provider, profile),
+        moveDirectory: () => this.#openDirDialog(session.id, "move"),
+        setGroup: (group) => this.#setGroup(session, group),
+        chooseGroup: () => this.#openDirDialog(session.id, "group"),
         copy: (text, what) => this.#copy(text, what),
         feedback: () => this.#openFeedback(session.id),
         archive: (archived) =>
@@ -1592,6 +1605,186 @@ export class HelmApp extends LitElement {
       `Actions for ${session.title}`,
       opener,
     );
+  }
+
+  /** The groups the sidebar shows sessions under, as it orders them. */
+  #groups(): string[] {
+    return [
+      ...new Set(
+        [...this.#sessions.values()]
+          .filter((session) => !session.archived && session.role === null)
+          .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+          .map((session) => session.group),
+      ),
+    ];
+  }
+
+  async #setGroup(
+    session: SessionRecord,
+    group: string | null,
+  ): Promise<boolean> {
+    const receipt = await this.#command(
+      { kind: "set-group", sessionId: session.id, group },
+      `group:${session.id}`,
+    );
+    return receipt.status === "succeeded";
+  }
+
+  #openDirDialog(sessionId: string, purpose: "move" | "group"): void {
+    this.#dirDialog = { sessionId, purpose };
+    this.#dirDialogError = null;
+    this.requestUpdate();
+    this.updateComplete.then(() =>
+      this.querySelector<HTMLInputElement>(".directory-dialog input")?.focus()
+    );
+  }
+
+  #closeDirDialog(): void {
+    this.#dirDialog = null;
+    this.#dirDialogError = null;
+    this.requestUpdate();
+  }
+
+  /** What the directory dialog asks, and does once it has an answer. */
+  #dirDialogPanel(): TemplateResult | typeof nothing {
+    const dialog = this.#dirDialog;
+    const session = dialog && this.#sessions.get(dialog.sessionId);
+    if (!dialog || !session) return nothing;
+    const moving = dialog.purpose === "move";
+    const draft = `${moving ? "move-dir" : "group-dir"}:${session.id}`;
+    const busy = this.#busy.has(`move:${session.id}`) ||
+      this.#busy.has(`group:${session.id}`);
+    const active = session.status === "working" ||
+      session.status === "waiting";
+    const provider = this.#providerOf(session.provider);
+    const label = provider?.id === session.provider
+      ? provider.label
+      : session.provider;
+    const offered = [
+      ...new Set([
+        ...this.#groups(),
+        ...(this.#description?.recentDirectories ?? []),
+      ]),
+    ].filter((dir) => dir !== session.cwd);
+    const submit = async (event: Event) => {
+      event.preventDefault();
+      const input = (event.currentTarget as HTMLFormElement)
+        .querySelector<HTMLInputElement>("input")!;
+      const directory = input.value.trim();
+      if (!directory) return;
+      const done = moving
+        ? await this.#moveDirectory(session, directory)
+        : await this.#setGroup(session, directory);
+      if (done) {
+        this.#drafts.clear(draft);
+        this.#closeDirDialog();
+      }
+    };
+    return html`
+      <div
+        class="overlay feedback-overlay"
+        @click="${(event: Event) => {
+          if (event.target === event.currentTarget) this.#closeDirDialog();
+        }}"
+      >
+        <form
+          class="feedback directory-dialog"
+          role="dialog"
+          aria-label="${moving ? "Move to directory" : "Show under directory"}"
+          @submit="${submit}"
+        >
+          <h1>${moving ? "Move to directory" : "Show under directory"}</h1>
+          <p>
+            ${moving
+              ? html`
+                “${session.title}” works in
+                <code>${session.cwd}</code>. From its next message its agent
+                works in the directory below instead, and the session is
+                listed under that directory's repository. It keeps its
+                conversation${session.provider === "codex"
+                  ? `: ${label} resumes the same thread there.`
+                  : `: helm copies ${label}'s transcript of it to the new ` +
+                    "directory. If that cannot be done, the agent there " +
+                    "starts from helm's record of the session."}
+                Files are not moved. ${active
+                  ? "It is working: the turn is cut off, with anything " +
+                    "running in the background, and carried on there at once."
+                  : "Nothing is spent until you send a message."}
+              `
+              : html`
+                Lists “${session.title}” under the repository of the
+                directory below. Its agent keeps working in
+                <code>${session.cwd}</code>.
+              `}
+          </p>
+          ${this.#dirDialogError
+            ? html`<p class="feedback-error" role="alert">${this.#dirDialogError}</p>`
+            : nothing}
+          <input
+            name="directory"
+            data-draft="${draft}"
+            aria-label="Directory"
+            required
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+            placeholder="~/Code/project"
+            list="directory-dialog-choices"
+          >
+          <datalist id="directory-dialog-choices">
+            ${offered.map((dir) => html`<option value="${dir}"></option>`)}
+          </datalist>
+          <div class="feedback-actions">
+            <button type="button" @click="${() => this.#closeDirDialog()}">
+              Cancel
+            </button>
+            <button class="primary" ?disabled="${busy}">
+              ${moving ? "Move" : "Show here"}
+            </button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
+  /**
+   * Moves a session's agent to work in another directory, asking first
+   * where its provider has not worked in that repository. True if it moved.
+   */
+  async #moveDirectory(
+    session: SessionRecord,
+    directory: string,
+  ): Promise<boolean> {
+    const command: NewCommand = {
+      kind: "move",
+      sessionId: session.id,
+      cwd: directory,
+    };
+    const busy = `move:${session.id}`;
+    const quiet = new Set(["untrusted-directory", "bad-directory"]);
+    let receipt = await this.#command(command, busy, quiet);
+    if (receipt.error?.code === "untrusted-directory") {
+      const provider = this.#providerOf(session.provider);
+      const trusted = confirm(
+        `${receipt.error.message}\n\n${
+          provider?.label ?? session.provider
+        } will load that directory's own instructions, settings, hooks and ` +
+          "MCP servers. They can run commands on this Mac without asking. " +
+          "Move only to a directory you trust.",
+      );
+      if (!trusted) return false;
+      receipt = await this.#command(
+        { ...command, trustDirectory: true },
+        busy,
+        quiet,
+      );
+    }
+    if (receipt.status !== "succeeded") {
+      this.#dirDialogError = receipt.error?.message ?? "It could not be moved.";
+      this.requestUpdate();
+      return false;
+    }
+    return true;
   }
 
   #openSubagentMenu(
@@ -2506,6 +2699,17 @@ export class HelmApp extends LitElement {
               <dd class="mono" title="${session.repoRoot}">${session
                 .repoRoot}</dd>
             `}
+            ${session.group === session.repoRoot ? nothing : html`
+              <dt>Listed under</dt>
+              <dd class="mono" title="${session.group}">
+                ${session.group}
+                <button
+                  class="plain"
+                  title="List it under its own repository again"
+                  @click="${() => this.#setGroup(session, null)}"
+                >Reset</button>
+              </dd>
+            `}
             <dt>Account</dt>
             <dd title="${this.#accountTitle(session.profile)}">
               ${provider?.label ?? session.provider} · ${this.#accountLabel(
@@ -2524,6 +2728,20 @@ export class HelmApp extends LitElement {
             <dt>Events</dt>
             <dd>${session.lastSeq.toLocaleString()}</dd>
           </dl>
+          <p class="where-actions">
+            ${session.role === "orchestrator" ? nothing : html`
+              <button
+                class="plain"
+                title="Its agent works in another directory from its next message"
+                @click="${() => this.#openDirDialog(session.id, "move")}"
+              >Move to directory…</button>
+            `}
+            <button
+              class="plain"
+              title="List it under another directory; it keeps working here"
+              @click="${() => this.#openDirDialog(session.id, "group")}"
+            >Show under…</button>
+          </p>
         </section>
       </aside>
     `;
@@ -2847,6 +3065,7 @@ export class HelmApp extends LitElement {
             </main>
           `}
         ${this.#showFeedback ? this.#feedbackPanel() : nothing}
+        ${this.#dirDialogPanel()}
         ${this.#error ? nothing : this.#sending.size > 0
           ? html`
             <div class="toast sent" role="status">

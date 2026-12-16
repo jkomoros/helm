@@ -47,6 +47,8 @@ function session(changes: Partial<SessionRecord> = {}): SessionRecord {
     title: "Fix it",
     cwd: "/code/app",
     repoRoot: "/code/app",
+    groupRoot: null,
+    group: "/code/app",
     profile: "~/.claude",
     mode: "auto",
     model: "large",
@@ -105,6 +107,7 @@ function context(
     hiddenSubagents: 0,
     showingCleared: false,
     moving: false,
+    groups: ["/code/app", "/code/lib"],
     actions,
     ...changes,
   };
@@ -177,11 +180,17 @@ Deno.test("an idle session's menu offers what helm can do with it", () => {
     "  * Large",
     "  # More models",
     "  Old",
-    "Move to >",
+    "Move to account >",
     "  # Claude",
     "  P ~/.claude-work",
     "  # Codex",
     "  P ~/.codex",
+    "Move to directory…",
+    "Show under >",
+    "  lib",
+    "  Other directory…",
+    "  --",
+    "  * Its own directory",
     "--",
     "Copy session ID",
     "Copy working directory",
@@ -208,6 +217,7 @@ Deno.test("a session's menu follows its state", () => {
   // No models known yet: no model menu.
   assert(!working.includes("Model >"));
   assert(working.includes("  P ~/.claude-work (off)"));
+  assert(working.includes("Move to directory… (off)"));
   assert(
     outline(sessionMenu(session({ status: "waiting" }), context(actions)))
       .includes("Stop"),
@@ -225,6 +235,30 @@ Deno.test("the orchestrator's menu leaves out what does not apply", () => {
   assert(items.includes("  P ~/.claude-work"));
   // A single provider needs no heading.
   assert(!items.includes("  # Claude"));
+  // It works in helm's checkout, but may be listed elsewhere.
+  assert(!items.includes("Move to directory…"));
+  assert(items.includes("Show under >"));
+});
+
+Deno.test("a session listed under another group shows it, and can go back", () => {
+  const { calls, actions } = recorder();
+  const items = sessionMenu(
+    session({ groupRoot: "/code/lib", group: "/code/lib" }),
+    context(actions),
+  );
+  const lines = outline(items);
+  assert(lines.includes("  * lib"));
+  assert(lines.includes("  Its own directory"));
+  choose(items, "Its own directory");
+  choose(items, "lib");
+  choose(items, "Other directory…");
+  choose(items, "Move to directory…");
+  assertEquals(calls, [
+    ["setGroup", null],
+    ["setGroup", "/code/lib"],
+    ["chooseGroup"],
+    ["moveDirectory"],
+  ]);
 });
 
 Deno.test("a session's menu items call what they name", () => {
@@ -454,4 +488,33 @@ Deno.test("a sub-agent's menu stops it, makes it a session, or opens the one it 
   choose(subagentMenu(running, [], actions), "Make it a session");
   choose(subagentMenu(promoted, [], actions), "Open its session");
   assertEquals(calls, ["stop", "promote", "session s2"]);
+});
+
+Deno.test("set-group and a move to a directory are checked like any command", () => {
+  const parse = (command: Record<string, unknown>) =>
+    parseClientMessage(
+      JSON.stringify({ type: "command", command: { id: "c", ...command } }),
+      "me",
+    );
+  assertEquals(parse({ kind: "set-group", sessionId: "s1", group: "/x" }), {
+    type: "command",
+    command: {
+      id: "c",
+      issuedBy: "me",
+      kind: "set-group",
+      sessionId: "s1",
+      group: "/x",
+    },
+  });
+  const reset = parse({ kind: "set-group", sessionId: "s1", group: null });
+  assert(reset.type === "command" && reset.command.kind === "set-group");
+  assertEquals(reset.command.group, null);
+  assertThrows(() => parse({ kind: "set-group", sessionId: "s1" }));
+  assertThrows(() => parse({ kind: "set-group", sessionId: "s1", group: 1 }));
+
+  const moved = parse({ kind: "move", sessionId: "s1", cwd: "/y" });
+  assert(moved.type === "command" && moved.command.kind === "move");
+  assertEquals(moved.command.cwd, "/y");
+  assertEquals(moved.command.profile, undefined);
+  assertThrows(() => parse({ kind: "move", sessionId: "s1", cwd: 5 }));
 });

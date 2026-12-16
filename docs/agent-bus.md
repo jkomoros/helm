@@ -121,6 +121,12 @@ helm itself makes: see "The user's words, relayed" below.
   directory. A held act is released only by `answer-held-act` from the web half;
   a child's permission requests are held acts like any other and go to the
   human.
+- **A child costs no more than its parent.** It runs on the parent's model
+  unless the parent names another, and helm refuses one that costs more to run
+  (`#childModel` in `host.ts`). Cost is read from the model family's name
+  (haiku, sonnet, opus, then fable), since no provider reports it; where the
+  parent's model has no such name the choice stands. The user can still change a
+  child's model.
 - **A child is never wider than its parent.** It takes the parent's profile,
   permission mode and sandbox setting as they are at the spawn; the tool has no
   parameter for any of them. A session loads the settings, hooks and MCP servers

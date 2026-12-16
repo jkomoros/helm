@@ -187,3 +187,44 @@ Deno.test("a bus child listening on work of its own takes a place, and the user'
   assertStringIncludes(full.text, "bus.maxLiveChildren");
   await host.stop();
 });
+
+Deno.test("a child runs on its parent's model, and may name a cheaper one but not a costlier", async () => {
+  const { host, driver, start, execute } = await rig();
+  driver.models = ["haiku", "sonnet", "opus"].map((id, i) => ({
+    id,
+    resolved: `claude-${id}-5`,
+    label: id,
+    description: "",
+    secondary: false,
+    default: i === 2,
+  }));
+  const parent = await start();
+  await execute({ kind: "set-model", sessionId: parent, model: "sonnet" });
+  const modelOf = (title: string) =>
+    host.listSessions().find((s) => s.title === title)?.model;
+
+  const same = await driver.tool(parent, "spawn_session", {
+    prompt: "x",
+    name: "same",
+  });
+  assertEquals(same.isError, false, same.text);
+  assertEquals(modelOf("same"), "sonnet");
+
+  const cheaper = await driver.tool(parent, "spawn_session", {
+    prompt: "x",
+    name: "cheaper",
+    model: "haiku",
+  });
+  assertEquals(cheaper.isError, false, cheaper.text);
+  assertEquals(modelOf("cheaper"), "haiku");
+
+  const costlier = await driver.tool(parent, "spawn_session", {
+    prompt: "x",
+    name: "costlier",
+    model: "opus",
+  });
+  assertEquals(costlier.isError, true);
+  assertStringIncludes(costlier.text, "only the user");
+  assertEquals(modelOf("costlier"), undefined);
+  await host.stop();
+});

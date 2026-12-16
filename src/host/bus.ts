@@ -133,6 +133,19 @@ export interface BusPort {
   stopBelow(sessionId: string): void;
 }
 
+/**
+ * Where a model stands by what it costs to run, read from its family's
+ * name, since no provider says. Null for a name that tells nothing.
+ */
+export function modelCost(name: string): number | null {
+  const families = ["haiku", "sonnet", "opus", "fable", "mythos"];
+  const found = families.findIndex((family) =>
+    name.toLowerCase().includes(family)
+  );
+  // Fable and Mythos are one model.
+  return found < 0 ? null : Math.min(found, 3);
+}
+
 /** A refusal, worded for the agent that asked. */
 export class BusError extends Error {}
 
@@ -594,7 +607,9 @@ export class Bus {
           },
           model: {
             type: "string",
-            description: "A model id helm offers. Left out, the default.",
+            description:
+              "A model id helm offers, no costlier than your own. Left " +
+              "out, the model you run on.",
             optional: true,
           },
           name: {

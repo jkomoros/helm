@@ -29,6 +29,7 @@ import {
   FAMILY_STOPPED,
   fromHuman,
   humanTyped,
+  modelCost,
   modeWidth,
   narrowestMode,
   oneLine,
@@ -1909,6 +1910,38 @@ export class AgentHost implements HostApi {
   }
 
   /**
+   * The model a child runs on: its parent's, or one the parent named that
+   * costs no more. An agent spends the user's quota, and may not choose to
+   * spend it faster than the user chose for it; the user can still change
+   * the child's model themselves. Where the names say nothing of either
+   * model's cost, the choice stands.
+   */
+  #childModel(parent: StoredSession, asked?: string): string | undefined {
+    if (!asked || asked === parent.model) return parent.model ?? undefined;
+    const offered = this.#models.get(parent.profile) ?? [];
+    const cost = (id: string | null) => {
+      const model = offered.find((model) =>
+        id === null ? model.default : model.id === id
+      );
+      return modelCost(
+        [id, model?.resolved, model?.label].filter(Boolean).join(" "),
+      );
+    };
+    const [wanted, own] = [cost(asked), cost(parent.model)];
+    if (own !== null && (wanted === null || wanted > own)) {
+      throw new BusError(
+        `"${asked}" ${
+          wanted === null ? "may cost" : "costs"
+        } more to run than the model you run on` +
+          `${parent.model ? ` (${parent.model})` : ""}, and only the user ` +
+          `gives a session a costlier model. Leave \`model\` out, or name ` +
+          `a cheaper one.`,
+      );
+    }
+    return asked;
+  }
+
+  /**
    * Starts a child session for the bus. It takes its parent's profile,
    * permission mode and sandbox setting as they stand: nothing an agent
    * passes can make a child wider than the session that asked for it. The
@@ -1918,6 +1951,7 @@ export class AgentHost implements HostApi {
   async #spawn(request: SpawnRequest): Promise<string> {
     if (this.#stopped) throw new BusError("helm is stopping.");
     const { parent } = request;
+    const model = this.#childModel(parent, request.model);
     const sessionId = this.#newId();
     try {
       await this.#startSession(
@@ -1931,7 +1965,7 @@ export class AgentHost implements HostApi {
           profile: parent.profile,
           mode: parent.mode,
           sandbox: parent.sandbox,
-          model: request.model,
+          model,
           title: request.title,
         },
         sessionId,

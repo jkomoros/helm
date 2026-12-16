@@ -1,0 +1,194 @@
+# Agent panels
+
+Status: design, not built.
+
+## Why
+
+An agent that needs the human's direction can only ask `AskUserQuestion`: up to
+four questions, a few options each, and text. Much steering does not fit that.
+Some examples: ranking twelve candidate fixes, choosing between three layouts by
+looking at them, marking which lines of a diff to keep, setting a budget with a
+slider, pruning a tree of follow-up tasks. The agent knows the shape of the
+decision. It should be able to draw that shape and get back what the human did
+with it.
+
+A **panel** is a small HTML page an agent writes and helm shows. The human uses
+it, and what they do goes back to the agent as structured data. A panel can be
+used once, like a form, or kept open so the human can steer a running agent with
+it again and again.
+
+For now helm trusts that the panel reports what the human did. The panel's
+script is the agent's own, so the agent could make it report anything. Later
+panels will run on a runtime helm owns and helm will vouch for what was sent
+(see [Later](#later-integrity)). The design keeps that path open: everything a
+panel sends is labelled as reported by the panel, never as words the user typed.
+
+## What the agent sees
+
+Three tools, beside the bus tools, offered by the same in-process `helm` MCP
+server:
+
+| Tool           | What it does                                                                                                                                                                                     |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `show_panel`   | Shows `html` under a `title`. With `wait: true` (the default) it blocks until the human sends from the panel or closes it, and returns that. With `wait: false` it returns the panel id at once. |
+| `update_panel` | Replaces a panel's `html`, or pushes `data` to its running script without reloading it.                                                                                                          |
+| `close_panel`  | Takes a panel down, with an optional line saying why.                                                                                                                                            |
+
+`wait: true` replaces a question: the turn pauses until the human answers, as
+with `AskUserQuestion`. `wait: false` is for steering. The agent goes on
+working, and each send arrives as a message. Like a bus message, it reaches the
+running turn, or starts a turn if the session is idle. The tool description
+tells the agent which mode to use for what.
+
+What arrives:
+
+```
+[helm panel <mark>] The user sent from your panel "Rank the fixes" (p_7f3a):
+reported by the panel's own script, not typed by the user.
+{"order": ["fix-3", "fix-1", "fix-2"], "drop": ["fix-4"]}
+Note the user wrote beside it: "fix-2 only if cheap"
+```
+
+The mark works like the bus's: random, made for that one delivery, and never
+shown to the sender. Only helm can write a line that starts with it.
+
+## What the panel's script can do
+
+The panel runs with a tiny API, `helm`, that helm injects before the agent's
+HTML:
+
+- `helm.send(data, { final })`: sends a JSON value (64 KB at most).
+  `final:
+  true` closes the panel after sending. In `wait: true` mode the first
+  send is final.
+- `helm.on("data", fn)`: receives what `update_panel` pushes.
+- `helm.state` / `helm.save(value)`: state kept across a reload of the page, in
+  the tab's drafts, like every other unsent input in helm (`drafts.ts`). helm
+  reloads its pages when it updates, so a half-done ranking must survive that.
+- `helm.theme`: the page's colours and fonts, so a panel looks like part of
+  helm. They are also set as CSS variables.
+
+The bridge is `postMessage` between the panel's frame and the page. The page
+checks that each message comes from that frame's own `contentWindow`, and drops
+anything it does not recognize.
+
+## What the human sees
+
+A panel is shown in the session's transcript where the agent opened it. It is a
+card with helm's own frame around the agent's HTML:
+
+- **Header (helm's):** the title, "made by the agent", and buttons to close the
+  panel and to show its source.
+- **Body:** the agent's page in a sandboxed frame that grows to fit its content.
+- **Footer (helm's):**
+  - A text box, "Say something about this…". Text typed there goes with the next
+    send, or on its own. This is how the human asks what something means or says
+    "none of these". It is helm's own box, so its text is the user's verbatim
+    words and is relayed as such.
+  - Below the box, a list of each send, with the JSON drawn as a key/value tree
+    (`tree()` in `held-view.ts`). The human always sees what the panel reported
+    on their behalf. This is the main check on a panel's honesty until helm can
+    vouch for it.
+
+A `wait: true` panel counts as a held act: the session shows "Needs you: use
+panel _title_", sits in the sidebar's "Needs you" group, and is pinned above the
+composer as held acts are. A `wait: false` panel stays in the transcript, and
+the session's details rail lists its open panels so the human can jump back to
+one.
+
+On a phone the frame takes the transcript's full width. A panel that needs more
+can offer "Open full screen", which helm draws in its own overlay.
+
+This also covers the request that questions be answerable one at a time and open
+to clarification. The question card does that now (helm-drawn). A panel does it
+by design: it sends as often as it likes, and the text box is always there.
+
+## Containing the agent's HTML
+
+The page holds the local key and a WebSocket that can drive every session. The
+agent's HTML must not reach either. Nor may it load anything from elsewhere,
+because a transcript may carry text from anywhere, and so may a panel.
+
+- The frame's `src` is a helm route, `/panel/<sessionId>/<panelId>/<revision>`,
+  never `srcdoc`. A `srcdoc` frame inherits the page's CSP
+  (`script-src
+  'self'`), which would block the agent's inline script.
+- That route goes through `authorize()` like every request. Its response carries
+  its own CSP:
+  `sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline';
+  style-src 'unsafe-inline'; img-src data: blob:; font-src data:;
+  form-action 'none'; base-uri 'none'; frame-ancestors 'self'`.
+  The CSP `sandbox` gives the document an opaque origin even when the URL is
+  opened on its own. `default-src 'none'` with no `connect-src` means no fetch,
+  no WebSocket and no beacon. Even if one got out, its origin is `null`, which
+  `sameOrigin()` already refuses for an upgrade.
+- The frame element has `sandbox="allow-scripts"`. It does not have
+  `allow-same-origin`, `allow-top-navigation`, `allow-popups` or `allow-forms`.
+- The page's own CSP gains `frame-src 'self'` and nothing else.
+- Outside data reaches a panel only through the agent. If the panel needs an
+  image, the agent inlines it as a data URL.
+
+What this does not stop: a panel that looks like helm's own chrome and asks for
+something. helm's header and footer sit outside the frame, and the frame has a
+visible border, so the parts helm vouches for are always the parts outside it.
+
+## Records
+
+Everything is in the session's event log, append-only, as helm events:
+
+- `helm.panel.opened {panelId, title, html, wait, toolUseId}`
+- `helm.panel.updated {panelId, revision, html? , data?}`
+- `helm.panel.sent {panelId, data, note?, final, issuedBy}`, written before
+  delivery. Delivery uses the bus's ledger, so a send that arrives as helm dies
+  is given once at the next start.
+- `helm.panel.closed {panelId, by: "agent" | "user" | "turn", reason?}`
+
+A panel's HTML is also in the provider's own `tool_use` event, stored verbatim.
+The `helm.panel.*` events are what the page folds. The `/panel/` route serves
+the newest revision from them.
+
+The web half sends one new command,
+`panel-send {sessionId, panelId, data,
+note?, final}`, through `HostApi`, and
+`panel-close`. `protocol.ts` validates `data` as JSON of bounded size and depth.
+
+A `wait: true` panel whose turn ends (the user stopped it, or an error) is
+closed `by: "turn"`. A send for a closed panel is refused with a receipt saying
+so, as is an answer to a held act that is no longer pending.
+
+## Providers
+
+The tools ride the bus's MCP server, so at first only Claude sessions have them.
+Codex and Antigravity sessions get panels when they get the bus.
+
+## Built in steps
+
+1. `show_panel` with `wait: true` only, a single send, the sandboxed route, and
+   the card with helm's footer and sent-data tree. That already covers "richer
+   than questions". Test it against `test/fake-driver.ts`.
+2. `wait: false`, repeated sends as messages, `update_panel` with `data`, and
+   the details rail's list of open panels.
+3. `helm.state` across reloads, the full-screen overlay, and theme variables.
+4. A small library of helm-provided building blocks the agent can pull in by
+   name instead of writing them (ranked list, option cards with previews,
+   checklist, diff picker). The question card becomes one of them.
+
+## Later: integrity
+
+Today the panel's script reports what the human did, and helm can only show the
+human the report. A runtime helm owns would let helm vouch for it. The agent
+would describe the panel in components and bindings rather than script, helm
+would render them, and helm would record each input event itself. A send would
+then be helm's account of what the user did, carried with the same standing as a
+relayed message. The labels above ("reported by the panel's own script") are
+there so the agent never learns to treat today's reports as more than that, and
+so moving to the new runtime changes one label instead of every agent's habits.
+
+## Provisional defaults
+
+Chosen to keep going, not decided by the user. Change any of them freely.
+
+- A `wait: false` panel's send reaches a running turn, as a bus message does.
+- At most 5 open panels per session, and 256 KB of HTML per panel.
+- A sub-agent's panel shows in its own session, with a "Needs you" entry like
+  any held act. It does not show in the session above it.

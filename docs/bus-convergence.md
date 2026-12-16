@@ -170,8 +170,8 @@ Keep `unattendedTurns`, and raise the default from 30 to **300**:
 - **Still a cap.** A runaway that does real tool work each round (the
   non-converging review, the failing re-spawn) gets through the chatter rule. It
   is the one loop only a count can stop. At 300 turns it stops within hours.
-  Combined with `maxLiveSessions` 8, the worst case is a bounded share of one
-  weekly window, not all of it.
+  With the burn watch below, a family that burns fast is flagged within a minute
+  or two, long before 300 turns.
 - **Nothing new.** It is the same mechanism (`#budget`, `#park`, the card, the
   `refill` command). Its semantics, durability and restart behaviour are already
   tested.
@@ -196,6 +196,43 @@ real cost. Four things count against it:
   no credits.
 
 Revisit it if 300 turns proves either too loose or too tight.
+
+### Burn watch
+
+The helm-wide cap on working sessions (`maxLiveSessions` 8) is gone: it counted
+the user's own sessions, and on busy days refused the parallel sub-agents the
+user wanted. In its place, a meta-process that looks for suspiciously high burn
+and flags it, or throttles it (the user's call, 2026-12-16).
+
+About once a minute the host runs `Bus.checkBurn`. It samples, in memory, the
+turns each family was given (`helm.bus.delivered`) and each account's usage
+windows, and judges the last hour (`assessBurn` in `src/host/burn.ts`):
+
+| Key                   | Default | Flags a family when                                                  |
+| --------------------- | ------- | -------------------------------------------------------------------- |
+| `burnTurnsPerHour`    | 120     | the bus started more turns than this in it in the last hour.         |
+| `burnSpawnsPerHour`   | 60      | agents helm-wide started more sessions; laid on the biggest spawner. |
+| `burnWorking`         | 20      | more agent-started sessions work at once helm-wide; on the busiest.  |
+| `burnFiveHourPerHour` | 40      | an account's 5-hour window climbed more points; on its busiest.      |
+| `burnWeeklyPerHour`   | 8       | an account's weekly window climbed more points; on its busiest.      |
+| `burnAutoFactor`      | 2       | at this many times a threshold helm throttles by itself; 0: never.   |
+
+0 turns a signal off. The defaults sit well above a busy afternoon (three or
+four orchestrators, ten or twelve sessions working, the busiest family at 47 bus
+turns an hour). An account's climb is laid only on a family with sessions
+working on that account; the user's own work alone is not the watch's business.
+Samples live in memory, so a restart starts the hour afresh, which can only read
+low.
+
+A flag is `helm.bus.burn` in the root's log. The root's row goes to Needs you
+("burning fast") and its overview shows the card: what is burning and how fast,
+with **Throttle** and **Fine, carry on**. Throttle writes `helm.bus.parked` with
+`reason: "burn"`: the same park as a spent allowance, so spawns and sends are
+refused and owed messages (reports, wakes) are held. The card then offers **Lift
+the throttle**, the `refill` command; typing to the root lifts it too, as it
+does a spent allowance. "Fine, carry on" writes `helm.bus.burn-ok`, and the
+family is not flagged again for an hour; lifting a throttle does the same. At
+`burnAutoFactor` times a threshold helm throttles at once and the card says so.
 
 ## 4. What to remove or change
 

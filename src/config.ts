@@ -365,7 +365,7 @@ function profileColors(raw: unknown): Record<string, number> | null {
   return raw as Record<string, number>;
 }
 
-function busConfig(raw: unknown): BusConfig {
+export function busConfig(raw: unknown): BusConfig {
   if (raw === undefined) return { ...DEFAULT_BUS_CONFIG };
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new Error("helm config: bus must be an object");
@@ -373,6 +373,8 @@ function busConfig(raw: unknown): BusConfig {
   const given = raw as Record<string, unknown>;
   const config = { ...DEFAULT_BUS_CONFIG };
   for (const key of Object.keys(given)) {
+    // Retired: the burn watch took the place of a firm cap.
+    if (key === "maxLiveSessions") continue;
     if (!(key in config)) throw new Error(`helm config: unknown bus.${key}`);
   }
   for (const key of ["enabled", "nativeSubagents"] as const) {
@@ -386,11 +388,16 @@ function busConfig(raw: unknown): BusConfig {
     const key of [
       "maxDepth",
       "maxLiveChildren",
-      "maxLiveSessions",
       "messagesPerMinute",
       "spawnsPerHour",
       "unattendedTurns",
       "chatterRounds",
+      "burnTurnsPerHour",
+      "burnSpawnsPerHour",
+      "burnWorking",
+      "burnFiveHourPerHour",
+      "burnWeeklyPerHour",
+      "burnAutoFactor",
     ] as const
   ) {
     const value = given[key];

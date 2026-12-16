@@ -23,6 +23,7 @@ import {
   type MarkProgress,
 } from "./marks.ts";
 import type {
+  BurnFlag,
   BusSent,
   EventRecord,
   OverviewMark,
@@ -521,6 +522,8 @@ export function composeOverview(
    * (detached ones included); archived ones are left out.
    */
   reviewers: FamilyMember[] = [],
+  /** The family's burn flag, from its head's log. */
+  burn: { sessionId: string; flag: BurnFlag } | null = null,
 ): SessionOverview {
   const byParent = new Map<string, FamilyMember[]>();
   for (const member of descendants) {
@@ -577,7 +580,10 @@ export function composeOverview(
     }));
 
   // A parked family is held at its head, whichever session is looked at.
-  const needs: OverviewNeed[] = parked
+  // Throttled for burning, it shows as the burn card, not the spent one.
+  const needs: OverviewNeed[] = burn
+    ? [{ kind: "burn", ...burn }]
+    : parked
     ? [{ kind: "parked", sessionId: parked }]
     : [];
   for (const { session, fold } of ordered) {

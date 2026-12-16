@@ -26,6 +26,8 @@ import {
 import { imageType } from "./images.ts";
 import {
   Bus,
+  BUS_BURN,
+  BUS_BURN_OK,
   BUS_PARKED,
   BUS_RECEIVED,
   BUS_REFILLED,
@@ -204,6 +206,7 @@ import {
   ARCHIVED_KIND,
   type ArchivedEvent,
   type ArchiveRequestEvent,
+  type BurnFlag,
   type BusReceived,
   CARRY_FAILED_KIND,
   type CheckoutReport,
@@ -714,6 +717,9 @@ function isTemplateCommand(command: Command): command is TemplateCommand {
 /** How often a profile found signed out is looked at again. */
 const LOGIN_RECHECK_MS = 10 * 60_000;
 
+/** The bus events that change a root's burn flag. */
+const BURN_KINDS = new Set([BUS_BURN, BUS_BURN_OK, BUS_PARKED, BUS_REFILLED]);
+
 /** A call helm made to an agent for claims, waiting for its answer. */
 interface AgentCallWaiter {
   resolve(answer: AgentAnswer): void;
@@ -802,6 +808,8 @@ export class AgentHost implements HostApi {
   #signedOut = new Set<string>();
   /** Looks again, now and then, at the profiles found signed out. */
   #loginTimer: ReturnType<typeof setInterval> | undefined;
+  /** The bus's burn watch, about once a minute. */
+  #burnTimer: ReturnType<typeof setInterval> | undefined;
   #pulls: PullFinder;
   #git: Runner;
   #lifecycle: LifecycleChecker;
@@ -1068,6 +1076,15 @@ export class AgentHost implements HostApi {
       }
     }, LOGIN_RECHECK_MS);
     this.#bus?.recover();
+    if (this.#bus) {
+      this.#burnTimer = setInterval(() => {
+        try {
+          this.#bus?.checkBurn();
+        } catch (error) {
+          console.error("helm: the burn watch failed", error);
+        }
+      }, 60_000);
+    }
   }
 
   /**
@@ -1186,6 +1203,7 @@ export class AgentHost implements HostApi {
   async stop(): Promise<void> {
     this.#stopped = true;
     clearInterval(this.#loginTimer);
+    clearInterval(this.#burnTimer);
     this.#bus?.stop();
     this.#claims.stop();
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
@@ -1449,7 +1467,24 @@ export class AgentHost implements HostApi {
       group: session.groupRoot ?? session.repoRoot,
       ...attentionOf(session, this.#store.attention(session.id)),
       ...this.#busVets(session),
+      ...this.#burnOf(session),
     };
+  }
+
+  /** A family's burn flag, for the overview of any session in it. */
+  #burnOfHead(
+    head: StoredSession,
+  ): { sessionId: string; flag: BurnFlag } | null {
+    const flag = this.#bus?.burnFlag(head) ?? null;
+    return flag ? { sessionId: head.id, flag } : null;
+  }
+
+  /** A burn flag on a family's root, for its row. */
+  #burnOf(session: StoredSession): { burn?: BurnFlag } {
+    const flag = this.#bus && !session.archived
+      ? this.#bus.burnFlag(session)
+      : null;
+    return flag ? { burn: flag } : {};
   }
 
   /** What the bus holds for the human's yes, for a session's row. */
@@ -1493,6 +1528,11 @@ export class AgentHost implements HostApi {
         : undefined;
     }
     return this.#store.openPanelHtml(id);
+  }
+
+  /** Runs the bus's burn watch now; the host runs it once a minute. */
+  checkBurn(): string[] {
+    return this.#bus?.checkBurn() ?? [];
   }
 
   limits(): ProfileLimit[] {
@@ -1657,6 +1697,7 @@ export class AgentHost implements HostApi {
       this.#latestOf(sessionId, root.fold),
       this.#overviewOf(head.id).isParked() ? head.id : null,
       reviewers,
+      this.#burnOfHead(head),
     );
   }
 
@@ -2527,6 +2568,22 @@ export class AgentHost implements HostApi {
           );
         }
         this.#bus?.refill(sessionId, command.issuedBy);
+        return Promise.resolve({});
+      }
+      case "answer-burn": {
+        this.#requireSession(sessionId);
+        // The user's own tap, as a permission is: never an agent's or helm's.
+        if (
+          promptOrigin(command.issuedBy).kind !== "human" ||
+          command.issuedBy.startsWith("session:")
+        ) {
+          throw new CommandError(
+            "not-the-user",
+            "Only the user answers a burn flag.",
+          );
+        }
+        if (command.throttle) this.#bus?.throttle(sessionId, null, false);
+        else this.#bus?.burnOk(sessionId, command.issuedBy);
         return Promise.resolve({});
       }
       case "vet-bus-message": {
@@ -6358,6 +6415,14 @@ export class AgentHost implements HostApi {
     // A message held for the user's yes is something new for them.
     for (const event of records) {
       if (event.kind === BUS_VET) this.#unparkFor(event.sessionId, "new");
+      // A burn flag or throttle shows on its root's row.
+      if (BURN_KINDS.has(event.kind)) {
+        const session = this.#store.session(event.sessionId);
+        if (session) {
+          this.#notify({ type: "session", session: this.#report(session) });
+        }
+        if (event.kind === BUS_BURN) this.#unparkFor(event.sessionId, "new");
+      }
     }
     this.#markMoved(records);
     return records;

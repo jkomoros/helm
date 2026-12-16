@@ -67,6 +67,8 @@ export interface OverviewContext {
   claim: (assumption: OverviewAssumption) => void;
   refreshLanding: () => void;
   refill: (sessionId: string) => void;
+  /** The user's answer to a burn flag: throttle it, or let it carry on. */
+  answerBurn: (sessionId: string, throttle: boolean) => void;
   busy: (key: string) => boolean;
 }
 
@@ -810,6 +812,36 @@ function needsSection(
                 ?disabled="${context.busy(`refill:${need.sessionId}`)}"
                 @click="${() => context.refill(need.sessionId)}"
               >Let them go on</button>
+            </div>
+          `;
+        case "burn":
+          return html`
+            <div class="need burn">
+              ${need.flag.throttled
+                ? need.flag.auto
+                  ? html`<strong>Throttled by helm:</strong> burning very fast.`
+                  : html`<strong>Throttled:</strong> you held it for burning fast.`
+                : html`<strong>Burning fast.</strong>`} ${need.flag.detail}.
+              ${need.flag.throttled
+                ? "Its sub-agents' spawns and messages are held."
+                : nothing} ${where(need.sessionId)}
+              <div class="burn-actions">${need.flag.throttled
+                ? html`
+                  <button
+                    ?disabled="${context.busy(`refill:${need.sessionId}`)}"
+                    @click="${() => context.refill(need.sessionId)}"
+                  >Lift the throttle</button>
+                `
+                : html`
+                  <button
+                    ?disabled="${context.busy(`burn:${need.sessionId}`)}"
+                    @click="${() => context.answerBurn(need.sessionId, true)}"
+                  >Throttle</button>
+                  <button
+                    ?disabled="${context.busy(`burn:${need.sessionId}`)}"
+                    @click="${() => context.answerBurn(need.sessionId, false)}"
+                  >Fine, carry on</button>
+                `}</div>
             </div>
           `;
         case "failed":

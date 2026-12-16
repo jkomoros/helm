@@ -562,6 +562,16 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         note: optionalText(raw.note, "note", 20_000),
       };
     }
+    case "answer-burn":
+      if (typeof raw.throttle !== "boolean") {
+        throw new Error("throttle must be true or false");
+      }
+      return {
+        ...base,
+        kind: "answer-burn",
+        sessionId: sessionId(),
+        throttle: raw.throttle,
+      };
     case "refill-bus-budget":
       return { ...base, kind: "refill-bus-budget", sessionId: sessionId() };
     case "vet-bus-message":

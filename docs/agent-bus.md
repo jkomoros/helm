@@ -533,17 +533,17 @@ typed, and it is what a relay carries; else `native.text`.
 In `helm.config.json` under `bus`, with these defaults. Each refusal is a tool
 error the agent reads.
 
-| Key                 | Default | Bounds                                                            |
-| ------------------- | ------- | ----------------------------------------------------------------- |
-| `maxDepth`          | 2       | Generations below a session the human started.                    |
-| `maxLiveChildren`   | 4       | Children of one parent working at once.                           |
-| `maxLiveSessions`   | 8       | Sessions working at once before the bus refuses to start another. |
-| `messagesPerMinute` | 10      | Spawns and messages one session may send.                         |
-| `spawnsPerHour`     | 20      | Sessions started in one family tree.                              |
-| `unattendedTurns`   | 300     | Turns a family may start among itself before the user is asked.   |
-| `chatterRounds`     | 3       | Round trips two sessions may trade with no work; 0 turns it off.  |
-| `nativeSubagents`   | true    | Whether the provider's built-in sub-agents stay.                  |
-| `enabled`           | true    | Off: no bus tools, built-in sub-agents stay.                      |
+| Key                 | Default | Bounds                                                           |
+| ------------------- | ------- | ---------------------------------------------------------------- |
+| `maxDepth`          | 2       | Generations below a session the human started.                   |
+| `maxLiveChildren`   | 4       | Children of one parent working at once.                          |
+| `messagesPerMinute` | 10      | Spawns and messages one session may send.                        |
+| `spawnsPerHour`     | 20      | Sessions started in one family tree.                             |
+| `unattendedTurns`   | 300     | Turns a family may start among itself before the user is asked.  |
+| `chatterRounds`     | 3       | Round trips two sessions may trade with no work; 0 turns it off. |
+| `burn*`             |         | The burn watch's thresholds: see below.                          |
+| `nativeSubagents`   | true    | Whether the provider's built-in sub-agents stay.                 |
+| `enabled`           | true    | Off: no bus tools, built-in sub-agents stay.                     |
 
 The rates alone would let a parent and child thank each other all night. Three
 things stop that, in order.
@@ -595,13 +595,19 @@ worker: the user's session, a worker under it, and a critic under the worker.
 The orchestrator is a root, so its features are at depth 1 and their critics at
 depth 2. A critic cannot spawn.
 
-`maxLiveChildren` and `maxLiveSessions` also apply to a message that would wake
-an idle child. A `listening` session (its turn over, a background task of its
-own still running) counts if the bus started it: it can start its next turn by
-itself, and uncounted, a parent could hold any number of them. One the user
-started and left listening, on a dev server say, takes no place, or it would use
-up the room for as long as it ran. `maxLiveSessions` counts every working
-session, the human's own included.
+There is no cap on how many sessions work at once helm-wide: the user's own
+sessions counted toward one (`maxLiveSessions`, now retired and ignored if a
+config still names it), and a busy afternoon of their own work left the bus
+refusing to start anything. The burn watch takes its place: it flags, and at an
+extreme throttles, a family burning suspiciously fast. See
+[bus-convergence.md](bus-convergence.md), "Burn watch".
+
+`maxLiveChildren` also applies to a message that would wake an idle child. A
+`listening` session (its turn over, a background task of its own still running)
+counts if the bus started it: it can start its next turn by itself, and
+uncounted, a parent could hold any number of them. One the user started and left
+listening, on a dev server say, takes no place, or it would use up the room for
+as long as it ran.
 
 ## Two kinds of sub-agent
 
@@ -806,8 +812,6 @@ link, where a child of its was taken over.
   never confirms) does not wake a parent that is not waiting on it.
 - A child's turn the user interrupted is reported to its parent as cut short, if
   the bus drove it. The parent may try again.
-- The human's own sessions count toward `maxLiveSessions`, so a busy afternoon
-  of the user's own work can leave the bus refusing to start anything.
 - A child of another provider cannot report mid-turn or ask its parent a
   question; it speaks only through its final message each turn.
 - Antigravity's `plan` counts as width 0 like Claude's. `agy`'s help calls it

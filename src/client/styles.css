@@ -4226,6 +4226,16 @@ helm-info[open] .info-bubble {
   border-color: color-mix(in srgb, var(--error) 45%, transparent);
 }
 
+.need.burn {
+  border-color: color-mix(in srgb, var(--waiting) 55%, transparent);
+}
+
+.need.burn .burn-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
 .need .home {
   display: inline-block;
   margin: 0 0 4px;

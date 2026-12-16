@@ -514,6 +514,35 @@ export interface BusParked {
   /** Turns the bus started in the family since the user last spoke to it. */
   spent: number;
   allowance: number;
+  /** `burn`: throttled for burning fast, not for spending its turns. */
+  reason?: "burn";
+  /** What was burning, when `reason` is `burn`. */
+  detail?: string;
+  /** helm throttled it by itself, the burn being extreme. */
+  auto?: boolean;
+}
+
+/**
+ * `native` of `helm.bus.burn`, in a root's log: helm's burn watch saw the
+ * family burning fast. See docs/bus-convergence.md, "Burn watch".
+ */
+export interface BusBurn {
+  /** Which signal: `turns`, `spawns`, `working` or `usage`. */
+  signal: string;
+  /** What is burning, for the user: "16 sessions started over the bus are working". */
+  detail: string;
+  rate: number;
+  threshold: number;
+  /** helm throttled the family too, the burn being extreme. */
+  auto: boolean;
+}
+
+/** A family's burn flag as its root's row and overview show it. */
+export interface BurnFlag {
+  detail: string;
+  /** The family is throttled: its bus spawns and wakes are held. */
+  throttled: boolean;
+  auto: boolean;
 }
 
 /**
@@ -550,6 +579,11 @@ export interface SessionRecord extends StoredSession {
    * its agent is given them; left out when none.
    */
   busVets?: number;
+  /**
+   * On a family's root: helm's burn watch flagged it, or throttled it for
+   * burning fast, and the user has not answered. Left out otherwise.
+   */
+  burn?: BurnFlag;
   /** The linked machines the human lets it use; left out when none. */
   machines?: string[];
 }
@@ -822,6 +856,8 @@ export interface OverviewMember {
 export type OverviewNeed =
   /** The family spent its bus-driven turns and waits for more. */
   | { kind: "parked"; sessionId: string }
+  /** helm's burn watch flagged or throttled the family. */
+  | { kind: "burn"; sessionId: string; flag: BurnFlag }
   /** A descendant stopped with an error. */
   | { kind: "failed"; sessionId: string; title: string; detail: string | null }
   /** A descendant's marked pitch the user has not decided on. */
@@ -1262,6 +1298,17 @@ export interface RefillBusBudgetCommand extends CommandBase {
 }
 
 /**
+ * The user's answer to a burn flag on the family `sessionId` belongs to:
+ * throttle it (hold its bus spawns and wakes until they lift it with
+ * `refill-bus-budget`), or let it carry on, with no flag for an hour.
+ */
+export interface AnswerBurnCommand extends CommandBase {
+  kind: "answer-burn";
+  sessionId: string;
+  throttle: boolean;
+}
+
+/**
  * The user's answer to a peer's message helm held for it (`helm.bus.vet`):
  * pass it on to `sessionId`'s agent, or never. Only the user may issue it.
  */
@@ -1673,6 +1720,7 @@ export type Command =
   | ArchiveCommand
   | DetachSessionCommand
   | RefillBusBudgetCommand
+  | AnswerBurnCommand
   | VetBusMessageCommand
   | MoveCommand
   | SetGroupCommand

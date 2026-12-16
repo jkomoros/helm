@@ -19,7 +19,6 @@
     "nativeSubagents": true,
     "maxDepth": 2,
     "maxLiveChildren": 4,
-    "maxLiveSessions": 8,
     "messagesPerMinute": 10,
     "spawnsPerHour": 20,
     "unattendedTurns": 30

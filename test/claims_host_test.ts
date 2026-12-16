@@ -672,22 +672,6 @@ Deno.test("archiving the gardener stops its run, and the next pass is a new sess
   await host.stop();
 });
 
-Deno.test("a working gardener takes no place under the bus's limits", async () => {
-  const rigged = await rig(true, {}, sharedDataDir, { maxLiveSessions: 2 });
-  const { host, driver, start } = rigged;
-  const gardener = await gardenerPass(rigged);
-  const parent = await start("lead the work");
-  assertEquals(
-    host.listSessions().filter((s) => s.status === "working").map((s) => s.id)
-      .sort(),
-    [gardener, parent].sort(),
-  );
-  // Two working, one of them the gardener: there is room for one more.
-  const spawned = await driver.tool(parent, "spawn_session", { prompt: "x" });
-  assertEquals(spawned.isError, false, spawned.text);
-  await host.stop();
-});
-
 // Review of gardener-session (nit): a gardener pass archives every claims
 // session in view, not only the last gardener's, so an extractor's session
 // the human unarchived to read is put away under them by the next pass.

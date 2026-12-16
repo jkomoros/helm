@@ -5037,8 +5037,17 @@ export class HelmApp extends LitElement {
       return { text: "answer a request", more: session.heldCount - 1 };
     }
     // A message another session sent it, held for the human's yes.
-    return session.busVets
-      ? { text: "pass on a message?", more: session.busVets - 1 }
+    if (session.busVets) {
+      return { text: "pass on a message?", more: session.busVets - 1 };
+    }
+    // Its family burns fast, or was throttled for it.
+    return session.burn
+      ? {
+        text: session.burn.throttled
+          ? "throttled: burning fast"
+          : "burning fast",
+        more: 0,
+      }
       : null;
   }
 
@@ -6072,6 +6081,11 @@ export class HelmApp extends LitElement {
         this.#command(
           { kind: "refill-bus-budget", sessionId },
           `refill:${sessionId}`,
+        ),
+      answerBurn: (sessionId, throttle) =>
+        this.#command(
+          { kind: "answer-burn", sessionId, throttle },
+          `burn:${sessionId}`,
         ),
       busy: (key) => this.#busy.has(key),
     });

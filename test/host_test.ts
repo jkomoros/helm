@@ -1,4 +1,5 @@
 import { assert, assertEquals } from "@std/assert";
+import { orchestratorInstructions } from "../src/host/orchestrator.ts";
 import { actDigest, canonicalJson } from "../src/host/digest.ts";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
@@ -886,7 +887,11 @@ Deno.test("an ordinary session has no role and none of the orchestrator's instru
   const call = driver.calls[0];
   assert(call.method === "startSession");
   // Only what every session with the bus is told.
-  assert(!call.input.instructions!.includes("orchestrator"));
+  assert(
+    !call.input.instructions!.includes(
+      orchestratorInstructions(helm).slice(0, 60),
+    ),
+  );
   assert(call.input.instructions!.startsWith("# Working with other agents"));
   assertEquals(host.listSessions()[0].role, null);
   await host.stop();

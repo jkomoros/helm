@@ -59,8 +59,17 @@ import type { RepoInfo } from "./host.ts";
 import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
+  assessBurn,
+  type BurnThresholds,
+  climbOver,
+  type FamilyBurn,
+  type UsageClimb,
+} from "./burn.ts";
+import {
   type ArchiveRequest,
   type ArchiveRequestEvent,
+  type BurnFlag,
+  type BusBurn,
   type BusChatter,
   type BusDelivered,
   type BusMessageType,
@@ -88,7 +97,7 @@ import {
   type WaitingOnUserEvent,
 } from "./types.ts";
 
-export interface BusConfig {
+export interface BusConfig extends BurnThresholds {
   /** Off: sessions get no bus tools and keep the provider's sub-agents. */
   enabled: boolean;
   /** Whether the provider's built-in sub-agents stay beside the bus. */
@@ -97,8 +106,6 @@ export interface BusConfig {
   maxDepth: number;
   /** Children of one parent that may be working at once. */
   maxLiveChildren: number;
-  /** Sessions working at once, past which the bus starts no other. */
-  maxLiveSessions: number;
   /** Spawns and messages one session may send in a minute. */
   messagesPerMinute: number;
   /** Sessions one family tree may start in an hour. */
@@ -122,11 +129,18 @@ export const DEFAULT_BUS_CONFIG: BusConfig = {
   nativeSubagents: true,
   maxDepth: 2,
   maxLiveChildren: 4,
-  maxLiveSessions: 8,
   messagesPerMinute: 10,
   spawnsPerHour: 20,
   unattendedTurns: 300,
   chatterRounds: 3,
+  // The burn watch's thresholds, set so that a busy afternoon of several
+  // orchestrators, ten or twelve sessions working at once, trips none.
+  burnTurnsPerHour: 120,
+  burnSpawnsPerHour: 60,
+  burnWorking: 20,
+  burnFiveHourPerHour: 40,
+  burnWeeklyPerHour: 8,
+  burnAutoFactor: 2,
 };
 
 export const BUS_SENT = "helm.bus.sent";
@@ -139,6 +153,12 @@ export const BUS_TURN = "helm.bus.turn";
 export const BUS_PARKED = "helm.bus.parked";
 /** The user gave a family its allowance back; in its root's log. */
 export const BUS_REFILLED = "helm.bus.refilled";
+/** The burn watch flagged a family; in its root's log. `native` is `BusBurn`. */
+export const BUS_BURN = "helm.bus.burn";
+/** The user let a flagged family carry on; in its root's log. */
+export const BUS_BURN_OK = "helm.bus.burn-ok";
+/** How long "Fine, carry on" keeps a family from being flagged again. */
+export const BURN_QUIET_MS = 3_600_000;
 /**
  * helm refused a message between two sessions that had traded messages
  * with no work between them; in the root's log of each. `native` is
@@ -551,6 +571,14 @@ To pass on the user's words yourself, do not retype them: retyped, they are
 only your word. Call owner_messages for the reference, and give it as
 \`relay\` to send_message or spawn_session.
 
+## Orchestrator or executor
+
+Work that can run in parallel goes to a child session, so it does not block
+the main thing. Be primarily one of two: an executor, which does the work
+itself, or an orchestrator, which hands it out. Once you start sub-agents
+you are an orchestrator: give your children all of the execution tasks,
+and keep to briefing, deciding, reviewing and reporting.
+
 ## Ending well
 
 A message to an idle session starts a turn and spends the user's quota, so
@@ -565,9 +593,10 @@ your report. Ask your parent only what you cannot decide yourself.
 
 helm bounds what a family of sessions does without the user: sessions at
 most ${config.maxDepth} generation(s) below the one the user started, ${config.maxLiveChildren} children of yours
-and ${config.maxLiveSessions} sessions in all at work at once, ${config.messagesPerMinute} messages a minute from one
-session, ${config.spawnsPerHour} spawns an hour, and ${config.unattendedTurns} turns started by bus messages before
-the user must look in.${
+at work at once, ${config.messagesPerMinute} messages a minute from one session, ${config.spawnsPerHour} spawns an
+hour, and ${config.unattendedTurns} turns started by bus messages before the user must look in.
+helm also watches for a family burning quota suspiciously fast, and may
+flag it to the user or hold its spawns and messages until they look in.${
     config.chatterRounds > 0
       ? ` Two sessions that trade ${config.chatterRounds} round trips of messages
 with neither using a tool between them are stopped: helm refuses the next
@@ -1409,7 +1438,7 @@ export class Bus {
       );
     }
     this.#requireChildRoom(parent, sessions);
-    this.#requireRoom(sessions);
+    this.#requireUnthrottled(parent, sessions);
     const root = this.#root(parent, sessions);
     const since = this.#now() - 3_600_000;
     const recent = sessions.filter((session) =>
@@ -1633,7 +1662,6 @@ export class Bus {
     const sessions = this.#port.store.listSessions();
     if (!live(target.status)) {
       if (relation === "child") this.#requireChildRoom(caller, sessions);
-      this.#requireRoom(sessions);
     }
     this.#requireBudget(caller, sessions);
     this.#requireProgress(caller, target, sessions);
@@ -3126,9 +3154,9 @@ export class Bus {
       }
     }
     // One given before, and given again after a restart, is already counted.
-    return !counted && this.#budget(session, sessions).left <= 0
-      ? "parked"
-      : null;
+    if (counted) return null;
+    const budget = this.#budget(session, sessions);
+    return budget.left <= 0 || this.#isParked(budget.root) ? "parked" : null;
   }
 
   /**
@@ -3384,7 +3412,10 @@ export class Bus {
   /** Refuses, and parks the family, once its allowance is spent. */
   #requireBudget(caller: StoredSession, sessions: StoredSession[]): void {
     const budget = this.#budget(caller, sessions);
-    if (budget.left > 0) return;
+    if (budget.left > 0) {
+      this.#requireUnthrottled(caller, sessions);
+      return;
+    }
     this.#park(budget.root);
     throw new BusError(
       `this family of sessions has used the ` +
@@ -3516,16 +3547,222 @@ export class Bus {
     ]]);
   }
 
-  #requireRoom(sessions: StoredSession[]): void {
-    let working = sessions.filter(occupies).length;
-    for (const held of this.#spawning.values()) working += held;
-    if (working >= this.#config.maxLiveSessions) {
-      throw new BusError(
-        `${working} sessions are working, and past ` +
-          `${this.#config.maxLiveSessions} helm starts no other over the ` +
-          `bus (bus.maxLiveSessions). Wait for one to finish.`,
+  /** Whether a family is parked: spent, or throttled for burning fast. */
+  #isParked(root: StoredSession): boolean {
+    const { store } = this.#port;
+    return (store.lastEventOfKind(root.id, BUS_PARKED)?.seq ?? 0) >
+      (store.lastEventOfKind(root.id, BUS_REFILLED)?.seq ?? 0);
+  }
+
+  /** Refuses a spawn in a family the user or the burn watch throttled. */
+  #requireUnthrottled(caller: StoredSession, sessions: StoredSession[]) {
+    const root = this.#root(caller, sessions);
+    if (!this.#isParked(root)) return;
+    throw new BusError(
+      `this family of sessions is paused until the user looks in ` +
+        `(helm's burn watch, or its turns spent). Finish with what you ` +
+        `have and end your turn, saying what is left.`,
+    );
+  }
+
+  /**
+   * The burn flag a family's root shows: the newest flag the user has not
+   * answered, or a throttle for burning that they have not lifted.
+   */
+  burnFlag(root: StoredSession): BurnFlag | null {
+    if (root.parentId !== null) return null;
+    const { store } = this.#port;
+    const seq = (kind: string) =>
+      store.lastEventOfKind(root.id, kind)?.seq ?? 0;
+    const parked = store.lastEventOfKind(root.id, BUS_PARKED);
+    if (parked && parked.seq > seq(BUS_REFILLED)) {
+      const native = parked.native as BusParked;
+      if (native?.reason !== "burn") return null;
+      return {
+        detail: native.detail ?? "",
+        throttled: true,
+        auto: native.auto === true,
+      };
+    }
+    const burn = store.lastEventOfKind(root.id, BUS_BURN);
+    if (
+      !burn ||
+      burn.seq < Math.max(seq(BUS_BURN_OK), seq(BUS_PARKED), seq(BUS_REFILLED))
+    ) {
+      return null;
+    }
+    const native = burn.native as BusBurn;
+    return { detail: native.detail, throttled: false, auto: false };
+  }
+
+  /**
+   * Figures the burn watch took about once a minute, an hour of them: the
+   * turns each family was given and each account's usage. In memory: a
+   * restart starts the hour afresh, which can only read low.
+   */
+  #burnSamples: {
+    at: number;
+    turns: Map<string, number>;
+    usage: Map<string, number>;
+  }[] = [];
+
+  /**
+   * The burn watch, run about once a minute by the host: flags each family
+   * burning suspiciously fast, and throttles one burning extremely fast.
+   * Returns the roots it flagged or throttled.
+   */
+  checkBurn(): string[] {
+    if (this.#stopped) return [];
+    const { store } = this.#port;
+    const now = this.#now();
+    const sessions = store.listSessions();
+    const families = new Map<string, FamilyBurn & { ids: string[] }>();
+    const since = now - 3_600_000;
+    for (const session of sessions) {
+      if (session.role === "claims") continue;
+      const root = this.#root(session, sessions);
+      let family = families.get(root.id);
+      if (!family) {
+        family = {
+          root: root.id,
+          turns: 0,
+          spawns: 0,
+          working: new Map(),
+          ids: [],
+        };
+        families.set(root.id, family);
+      }
+      family.ids.push(session.id);
+      if (session.parentId === null) continue;
+      if (Date.parse(session.createdAt) > since) family.spawns++;
+      if (occupies(session)) {
+        family.working.set(
+          session.profile,
+          (family.working.get(session.profile) ?? 0) + 1,
+        );
+      }
+    }
+    const sample = {
+      at: now,
+      turns: new Map<string, number>(),
+      usage: new Map<string, number>(),
+    };
+    for (const family of families.values()) {
+      sample.turns.set(family.root, store.busDeliveries(family.ids));
+    }
+    for (const limit of store.limits()) {
+      if (limit.utilization === null) continue;
+      sample.usage.set(
+        `${limit.profile}\n${limit.window}`,
+        limit.utilization * 100,
       );
     }
+    this.#burnSamples = this.#burnSamples.filter((one) =>
+      one.at >= now - 3_660_000
+    );
+    const series = (pick: (one: typeof sample) => number | undefined) =>
+      this.#burnSamples.flatMap((one) => {
+        const value = pick(one);
+        return value === undefined ? [] : [{ at: one.at, value }];
+      });
+    for (const family of families.values()) {
+      family.turns = climbOver(
+        series((one) => one.turns.get(family.root)),
+        now,
+        sample.turns.get(family.root)!,
+      );
+    }
+    const climbs: UsageClimb[] = [];
+    for (const [key, value] of sample.usage) {
+      const [profile, window] = key.split("\n");
+      const climb = climbOver(series((one) => one.usage.get(key)), now, value);
+      if (climb > 0) climbs.push({ profile, window, climb });
+    }
+    this.#burnSamples.push(sample);
+
+    const acted: string[] = [];
+    for (
+      const finding of assessBurn([...families.values()], climbs, this.#config)
+    ) {
+      const root = store.session(finding.root);
+      if (!root || root.archived || this.#isParked(root)) continue;
+      // The user said "fine" lately, or lifted a throttle: not again yet.
+      const quiet = [BUS_BURN_OK, BUS_REFILLED].some((kind) => {
+        const event = store.lastEventOfKind(root.id, kind);
+        if (!event || Date.parse(event.ts) < now - BURN_QUIET_MS) return false;
+        return kind === BUS_BURN_OK ||
+          (isRecord(event.native) && event.native.how === "refill");
+      });
+      if (quiet) continue;
+      const open = this.burnFlag(root) !== null;
+      if (open && !finding.extreme) continue;
+      const native: BusBurn = {
+        signal: finding.signal,
+        detail: finding.detail,
+        rate: finding.rate,
+        threshold: finding.threshold,
+        auto: finding.extreme,
+      };
+      if (!open) {
+        this.#port.append([[
+          root.id,
+          ledgerEvent(
+            BUS_BURN,
+            `Burning fast: ${finding.detail}.`,
+            native,
+          ),
+        ]]);
+      }
+      if (finding.extreme) this.throttle(root.id, finding.detail, true);
+      acted.push(root.id);
+    }
+    return acted;
+  }
+
+  /**
+   * Holds a family's bus spawns and wakes for burning fast, until the user
+   * lifts it (a refill, or typing to its root). By the user's tap, or by
+   * the burn watch at an extreme.
+   */
+  throttle(sessionId: string, detail: string | null, auto: boolean): void {
+    const { store } = this.#port;
+    const session = store.session(sessionId);
+    if (!session) return;
+    const root = this.#root(session, store.listSessions());
+    if (this.#isParked(root)) return;
+    const flagged = (store.lastEventOfKind(root.id, BUS_BURN)?.native as
+      | BusBurn
+      | undefined)?.detail;
+    const native: BusParked = {
+      spent: this.#config.unattendedTurns -
+        this.#budget(root, store.listSessions()).left,
+      allowance: this.#config.unattendedTurns,
+      reason: "burn",
+      detail: detail ?? flagged ?? "",
+      auto,
+    };
+    this.#port.append([[
+      root.id,
+      ledgerEvent(
+        BUS_PARKED,
+        auto
+          ? `Sub-agents throttled by helm: ${native.detail}.`
+          : `Sub-agents throttled: you held them for burning fast.`,
+        native,
+      ),
+    ]]);
+  }
+
+  /** The user let a flagged family carry on: no flag for an hour. */
+  burnOk(sessionId: string, issuedBy: string): void {
+    const { store } = this.#port;
+    const session = store.session(sessionId);
+    if (!session) return;
+    const root = this.#root(session, store.listSessions());
+    this.#port.append([[
+      root.id,
+      ledgerEvent(BUS_BURN_OK, null, { issuedBy }),
+    ]]);
   }
 
   #countSend(sessionId: string): void {

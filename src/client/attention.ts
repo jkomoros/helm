@@ -63,14 +63,14 @@ export const TONE_LABEL: Partial<Record<RowTone, string>> = {
  */
 export function waitsOnYou(
   session:
-    & Pick<SessionRecord, "archived" | "asks" | "overage" | "busVets">
+    & Pick<SessionRecord, "archived" | "asks" | "overage" | "busVets" | "burn">
     & { parked?: boolean },
   /** How many of its acts are held. */
   held: number,
 ): boolean {
   if (session.archived || session.parked) return false;
   return held > 0 || session.overage === "held" || session.asks ||
-    (session.busVets ?? 0) > 0;
+    (session.busVets ?? 0) > 0 || session.burn !== undefined;
 }
 
 /**

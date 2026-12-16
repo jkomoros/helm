@@ -573,16 +573,13 @@ Deno.test("the bus refuses past its limits, in words the agent can read", async 
   await host.stop();
 });
 
-Deno.test("the bus starts nothing once enough sessions are working", async () => {
+Deno.test("no cap on sessions working: only the family's own limits hold", async () => {
   const { host, driver, start, finish } = await rig({
-    bus: { maxLiveSessions: 2, spawnsPerHour: 2 },
+    bus: { spawnsPerHour: 2 },
   });
   const parent = await start();
-  const second = await start("another");
-  const full = await driver.tool(parent, "spawn_session", { prompt: "x" });
-  assertEquals(full.isError, true);
-  assertStringIncludes(full.text, "bus.maxLiveSessions");
-  finish(second, "done");
+  await start("another");
+  await start("a third");
   for (let i = 0; i < 2; i++) {
     const ok = await driver.tool(parent, "spawn_session", { prompt: "x" });
     assertEquals(ok.isError, false, ok.text);
@@ -942,66 +939,9 @@ Deno.test("plan mode directs nobody, a narrowed parent narrows its family, and a
   await host.stop();
 });
 
-/** A call the claims engine has at work: archived, with no parent. */
-function claimsCall(store: Store, id: string) {
-  store.createSession({
-    id,
-    provider: "claude",
-    title: "a call for claims",
-    cwd,
-    repoRoot: cwd,
-    profile: "~/.claude",
-    mode: "default",
-    sandbox: false,
-    sandboxWritePaths: [],
-    role: "claims",
-  });
-  store.updateSession(id, { status: "working", archived: true });
-}
-
-Deno.test("a call helm makes for its claims does not fill the room for a spawn", async () => {
-  const { host, driver, start, store } = await rig({
-    bus: { maxLiveSessions: 2 },
-  });
-  const parent = await start();
-  claimsCall(store, "claims-1");
-  claimsCall(store, "claims-2");
-  // The parent and its first child make two, the limit; the claims calls
-  // working beside them take no place.
-  const spawned = await driver.tool(parent, "spawn_session", { prompt: "x" });
-  assertEquals(spawned.isError, false, spawned.text);
-  const full = await driver.tool(parent, "spawn_session", { prompt: "y" });
-  assertEquals(full.isError, true);
-  assertStringIncludes(full.text, "bus.maxLiveSessions");
-  await host.stop();
-});
-
-Deno.test("a call helm makes for its claims does not fill the room for a wake", async () => {
-  const { host, driver, start, spawn, finish, execute, store, clock } =
-    await rig({ bus: { maxLiveSessions: 2 } });
-  const parent = await start();
-  const child = await spawn(parent);
-  finish(child, "done");
-  await settle();
-  finish(parent, "noted");
-  await settle();
-  await execute({ kind: "prompt", sessionId: parent, text: "go on" });
-  claimsCall(store, "claims-1");
-  claimsCall(store, "claims-2");
-  // Waking the idle child makes two, the limit.
-  clock.now += 61_000;
-  const woken = await driver.tool(parent, "send_message", {
-    to: child,
-    text: "once more",
-  });
-  assertEquals(woken.isError, false, woken.text);
-  assertEquals(status(host, child), "working");
-  await host.stop();
-});
-
 Deno.test("spawns asked for side by side and idle children woken do not pass the limits", async () => {
   const { host, driver, start, spawn, finish, clock } = await rig({
-    bus: { maxLiveChildren: 1, maxLiveSessions: 50 },
+    bus: { maxLiveChildren: 1 },
   });
   const parent = await start();
   const outcomes = await Promise.all(

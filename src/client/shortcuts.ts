@@ -55,7 +55,7 @@ export const SHORTCUTS = [
   {
     id: "next-needs",
     keys: ["n"],
-    label: "Next session that needs you",
+    label: "Next session for you: needs you, then unread",
     group: "Getting around",
     scope: "page",
   },
@@ -414,6 +414,30 @@ export function nextNeeding(
   const at = current === null ? -1 : needing.indexOf(current);
   const rest = [...needing.slice(at + 1), ...needing.slice(0, at + 1)];
   return rest.find((id) => id !== current) ?? null;
+}
+
+/**
+ * The queue `n` walks: the sessions that need the user, then the unread
+ * ones, each in the sidebar's order, with none listed twice.
+ */
+export function nextQueue(
+  needing: readonly string[],
+  unread: readonly string[],
+): string[] {
+  const seen = new Set(needing);
+  return [...needing, ...unread.filter((id) => !seen.has(id))];
+}
+
+/** What `n` says when it has nowhere to go: the queue is empty, or only the open session is in it. */
+export function caughtUpNote(
+  queue: readonly string[],
+  current: string | null,
+): string {
+  return queue.some((id) => id !== current)
+    ? ""
+    : queue.length === 0
+    ? "All caught up."
+    : "Nothing else needs you or is unread.";
 }
 
 /** Whether keys are shown as on a Mac: ⌘ rather than Ctrl. */

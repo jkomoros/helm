@@ -40,12 +40,14 @@ import { ClaimsPane } from "./claims-view.ts";
 import { sendOnChord } from "./keys.ts";
 import { keycap, MAC, tip } from "./keycaps.ts";
 import {
+  caughtUpNote,
   escape,
   helpGroups,
   isTyping,
   KEYBOARD_KEY,
   match,
   nextNeeding,
+  nextQueue,
   nudge,
   NUDGE_KEY,
   SEQUENCE_MS,
@@ -1211,6 +1213,18 @@ export class HelmApp extends LitElement {
     return this.#rowIds(".sidebar .needs-you a.session-row:not(.child)");
   }
 
+  /**
+   * Unread sessions as the sidebar lists them, outside Needs you: not
+   * archived, and no child whose parent is in view, as its words go to the
+   * parent. Folded children have no row; unfolded ones are `.child` rows.
+   */
+  #unreadIds(): string[] {
+    return this.#rowIds(".sidebar a.session-row:not(.child)").filter((id) => {
+      const session = this.#sessions.get(id)!;
+      return session.unread && !session.archived;
+    });
+  }
+
   /** What each shortcut does; the type makes one for every shortcut. */
   #bindings: Record<ShortcutId, { run(): void; enabled(): boolean }> = {
     "next-session": {
@@ -1224,9 +1238,10 @@ export class HelmApp extends LitElement {
     "next-needs": {
       enabled: () => true,
       run: () => {
-        const next = nextNeeding(this.#needingIds(), this.#currentId);
+        const queue = nextQueue(this.#needingIds(), this.#unreadIds());
+        const next = nextNeeding(queue, this.#currentId);
         if (next) this.#openByKey(next);
-        else this.#note("Nothing else needs you.");
+        else this.#note(caughtUpNote(queue, this.#currentId));
       },
     },
     list: {

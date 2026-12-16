@@ -86,7 +86,7 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 | Keys          | Does                                              | Notes                                                                                             |
 | ------------- | ------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | **`j` / `k`** | Open the next / previous session in sidebar order | Visible rows only, sub-agent rows skipped. Like Gmail in conversation view: opening is cheap here |
-| **`n`**       | Open the next session that needs you              | Walks Needs you and wraps. The most useful key in helm                                            |
+| **`n`**       | Next session for you: needs you, then unread      | Walks Needs you, then unread sessions, in sidebar order, and wraps. See docs/parking.md           |
 | **`u`**       | Back to the list                                  | Same as "Sessions": clears the hash; on a phone, shows the list                                   |
 | `o` / `↵`     | Open the focused row                              | When a row has keyboard focus (Tab, `g l`)                                                        |
 | `→` / `←`     | Unfold / fold the focused row's sub-agents        | Tree keys, on a focused row                                                                       |

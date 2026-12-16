@@ -1,5 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
 import {
+  caughtUpNote,
   escape,
   ESCAPE_ORDER,
   type EscapeLayerName,
@@ -10,6 +11,7 @@ import {
   type KeyState,
   match,
   nextNeeding,
+  nextQueue,
   type Scope,
   SEQUENCE_MS,
   SHORTCUTS,
@@ -242,6 +244,27 @@ Deno.test("n walks what needs you and wraps", () => {
   assertEquals(nextNeeding(needing, "c"), "a");
   assertEquals(nextNeeding(["a"], "a"), null);
   assertEquals(nextNeeding([], null), null);
+});
+
+Deno.test("n's queue: needs you first, then unread, sidebar order kept", () => {
+  const queue = nextQueue(["b", "a"], ["d", "a", "c"]);
+  assertEquals(queue, ["b", "a", "d", "c"]);
+  // The open one is skipped, and the walk wraps.
+  assertEquals(nextNeeding(queue, "a"), "d");
+  assertEquals(nextNeeding(queue, "c"), "b");
+  // Not in the queue: the first entry.
+  assertEquals(nextNeeding(queue, "z"), "b");
+  assertEquals(nextQueue([], []), []);
+});
+
+Deno.test("n says why it stays put", () => {
+  assertEquals(caughtUpNote([], null), "All caught up.");
+  assertEquals(caughtUpNote([], "a"), "All caught up.");
+  assertEquals(
+    caughtUpNote(["a"], "a"),
+    "Nothing else needs you or is unread.",
+  );
+  assertEquals(caughtUpNote(["a", "b"], "a"), "");
 });
 
 Deno.test("a tooltip carries the key from the table", async () => {

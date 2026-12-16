@@ -166,13 +166,30 @@ function pitchSlot(
     ...overview.marks.filter((mark) => mark.label !== "pitch"),
   ];
   const latest = overview.latest;
+  // With no pitch, this card is the one place the newest reply shows: what
+  // is streaming now, or newer than the last finished turn's, wins.
+  const reply = context.reply;
+  const live = reply && (reply.streaming || reply.seq > (latest?.seq ?? 0))
+    ? reply
+    : null;
   if (!first || first.label !== "pitch") {
     return html`
-      ${latest
+      ${live
+        ? html`
+          <article class="ov-card latest ${live.streaming ? "streaming" : ""}">
+            <header>
+              <span class="mark-label unmarked">${live.streaming
+                ? "replying"
+                : "latest reply"}</span>
+            </header>
+            ${markdown(live.text)}
+          </article>
+        `
+        : latest
         ? html`
           <article class="ov-card latest">
             <header>
-              <span class="mark-label unmarked">latest reply · not marked</span>
+              <span class="mark-label unmarked">latest reply</span>
               <span class="muted">${turnsAgo(latest.turnsAgo)}</span>
               ${markMenu((label) => context.mark(latest.seq, label))}
             </header>
@@ -406,8 +423,9 @@ function needsSection(
 }
 
 /**
- * The newest reply, while a turn streams it, or when it is newer than what
- * the pitch slot shows. Never the same text twice on one screen.
+ * The newest reply below a marked pitch, while a turn streams it or when it
+ * is newer than the pitch. With no pitch the pitch slot shows the newest
+ * reply itself, so this shows nothing: never the same text twice.
  */
 function replyStrip(
   overview: SessionOverview,
@@ -416,8 +434,10 @@ function replyStrip(
   const reply = context.reply;
   if (!reply) return nothing;
   // What the pitch slot shows: the marked pitch, else the newest reply.
+  // Without a pitch, the pitch slot shows the newest reply itself.
   const pitch = overview.marks.find((mark) => mark.label === "pitch");
-  const shown = pitch ? pitch.source?.to ?? 0 : overview.latest?.seq ?? 0;
+  if (!pitch) return nothing;
+  const shown = pitch.source?.to ?? 0;
   if (!reply.streaming && reply.seq <= shown) return nothing;
   return html`
     <section class="ov-reply ${reply.streaming ? "streaming" : ""}">
@@ -461,7 +481,8 @@ function saidBlock(
 function saidPlace(
   context: OverviewContext,
   strip: boolean,
-): { at: "before-strip" | "last"; waiting: boolean } | null {
+  pitched: boolean,
+): { at: "before-pitch" | "before-strip" | "last"; waiting: boolean } | null {
   const said = context.said;
   if (!said) return null;
   const reply = context.reply;
@@ -469,10 +490,15 @@ function saidPlace(
   const busy = context.session.status === "working" ||
     context.session.status === "waiting";
   if (after && !busy) return null;
-  return {
-    at: strip && after ? "before-strip" : "last",
-    waiting: !after && busy,
-  };
+  // Without a pitch, the reply to it is in the pitch slot: it goes there.
+  const at = !after
+    ? "last"
+    : strip
+    ? "before-strip"
+    : !pitched
+    ? "before-pitch"
+    : "last";
+  return { at, waiting: !after && busy };
 }
 
 export function overviewView(context: OverviewContext): TemplateResult {
@@ -490,7 +516,11 @@ export function overviewView(context: OverviewContext): TemplateResult {
   const line = statusLine(overview);
   const strip = replyStrip(overview, context);
   const said = context.said;
-  const place = saidPlace(context, strip !== nothing);
+  const place = saidPlace(
+    context,
+    strip !== nothing,
+    overview.marks.some((mark) => mark.label === "pitch"),
+  );
   return html`
     <section class="overview">
       <div class="ov-status" role="status">
@@ -500,6 +530,9 @@ export function overviewView(context: OverviewContext): TemplateResult {
           >${part}</span>`
         )}
       </div>
+      ${place?.at === "before-pitch"
+        ? saidBlock(said!, false, context)
+        : nothing}
       <div class="ov-pitch">${pitchSlot(overview, context)}</div>
       ${workSection(overview, context)} ${needsSection(overview, context)}
       ${place?.at === "before-strip"

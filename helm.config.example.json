@@ -13,12 +13,12 @@
   "backupIntervalMinutes": 5,
   "bus": {
     "enabled": true,
-    "nativeSubagents": false,
+    "nativeSubagents": true,
     "maxDepth": 2,
     "maxLiveChildren": 4,
     "maxLiveSessions": 8,
     "messagesPerMinute": 10,
     "spawnsPerHour": 20,
-    "unattendedMessages": 60
+    "unattendedTurns": 30
   }
 }

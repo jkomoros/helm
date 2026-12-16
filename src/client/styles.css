@@ -2935,6 +2935,8 @@ button.plain.needs:hover {
 }
 
 .claim-actions {
+  /* The ⓘ beside "Yes, just record it" opens under the row. */
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

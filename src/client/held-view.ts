@@ -95,6 +95,7 @@ export function heldCard(
       class="held kind-${view.kind}"
       tabindex="0"
       data-held="${act.id}"
+      data-chord
       aria-label="${heldTitle(act)}"
       @keydown="${keydown}"
     >
@@ -144,6 +145,7 @@ export function heldCard(
         >${buttons.deny}</button>
         <button
           class="primary held-allow"
+          data-sends
           ?disabled="${context.busy}"
           @click="${(event: Event) => context.answer("allow", card(event))}"
         >${buttons.allow}</button>

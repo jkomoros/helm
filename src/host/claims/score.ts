@@ -156,7 +156,7 @@ export function scoreClaims(
     }
     if (claim.outward) {
       load += 1;
-      reasons.push("load +1: touches an outward act");
+      reasons.push("load +1: would let agents act on their own");
     }
     if (claim.active) {
       load += 1;
@@ -346,7 +346,9 @@ export function nextQueue(input: QueueInput): NextItem[] {
       } else if (others.length > 0) {
         add(-1.5, "it conflicts with a claim not yet settled");
       }
-      if (claim.flagged) add(-0.5, "may touch an outward act: needs a look");
+      if (claim.flagged) {
+        add(-0.5, "may let agents act on their own: needs a look");
+      }
       const stated = Date.parse(claim.statedAt);
       if (
         claim.author === "extractor" && !Number.isNaN(stated) &&

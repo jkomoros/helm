@@ -49,6 +49,17 @@ type Tab =
 /** How many things the Next tab puts in front of the human at once. */
 const NEXT_SHOWN = 5;
 
+/** The two answers to "which kind is it", in words for the human. */
+const TEACH_WHY =
+  "It is about how agents work. Agents are taught it from their next session.";
+const RECORD_WHY =
+  "It would let agents act on their own (push, post, delete…), so helm " +
+  "records it as yours but doesn't tell agents.";
+
+/** The ⓘ beside "Yes, just record it", for screens that show no title. */
+const recordInfo = () =>
+  html`<helm-info .label="${"Why just record it"}" .content="${RECORD_WHY}"></helm-info>`;
+
 const TABS: { tab: Tab; label: string; about: string }[] = [
   {
     tab: "next",
@@ -83,10 +94,10 @@ const TABS: { tab: Tab; label: string; about: string }[] = [
     label: "Held",
     about: "On record and not given to agents: prepared from your earlier " +
       "transcripts and not yet affirmed, or yours with its kind not yet " +
-      "said, or one you said touches an outward act (pushing, " +
-      "merging, posting, deleting, acting unasked). Those are kept on " +
-      "record and told to no agent: a claim must not stand in for your go " +
-      "on each such act.",
+      "said, or one you chose to just record because it would let agents " +
+      "act on their own (pushing, merging, posting, deleting, acting " +
+      "unasked). Those are recorded as yours and told to no agent: a claim " +
+      "must not stand in for your go on each such act.",
   },
   { tab: "active", label: "Active", about: "What new sessions are told." },
   {
@@ -324,15 +335,16 @@ export class ClaimsPane {
       <button
         class="${claim.flagged ? "" : "primary"}"
         ?disabled="${busy}"
-        title="It is about how agents work. Agents are told it from their next session."
+        title="${TEACH_WHY}"
         @click="${() => send("inward")}"
-      >Yes: tell agents</button>
+      >Yes, teach agents</button>
       <button
         class="${claim.flagged ? "primary" : ""}"
         ?disabled="${busy}"
-        title="It touches pushing, merging, posting, deleting or acting unasked. It is kept on record and told to no agent."
+        title="${RECORD_WHY}"
         @click="${() => send("outward")}"
-      >Yes, but outward: keep, tell no agent</button>
+      >Yes, just record it</button>
+      ${recordInfo()}
     `;
   }
 
@@ -727,8 +739,11 @@ export class ClaimsPane {
           <select data-draft="${key}:reach">
             ${([
               ["", "Hold it until I say"],
-              ["inward", "About how agents work: tell agents"],
-              ["outward", "Touches an outward act: keep, tell no agent"],
+              ["inward", "Teach agents"],
+              [
+                "outward",
+                "Just record it: it would let agents act on their own",
+              ],
             ] as const).map(([value, label]) =>
               html`
                 <option value="${value}" ?selected="${value === kind()}">
@@ -820,7 +835,7 @@ export class ClaimsPane {
       return html`
         <button
           ?disabled="${busy}"
-          title="It is about how agents work, not an act on the world: tell agents"
+          title="It is about how agents work, and lets them do nothing on their own: teach it to agents"
           @click="${() =>
             this.#run({
               kind: "claim-update",
@@ -828,7 +843,7 @@ export class ClaimsPane {
               action: "confirm",
               reach: "inward",
             }, claim.id)}"
-        >Not outward after all: tell agents</button>
+        >Teach agents after all</button>
         ${edit} ${no}
       `;
     }
@@ -872,14 +887,14 @@ export class ClaimsPane {
               : nothing} ${claim.held && tab !== "gone"
               ? html`
                 <span class="chip held-chip">${claim.outward
-                  ? "held: outward"
+                  ? "held: just recorded"
                   : "held"}</span>
               `
               : nothing} ${claim.flagged && claim.outward === null
               ? html`
                 <span class="chip"
-                  title="Its words read as touching an outward act. You decide.">
-                  may be outward
+                  title="Its words read as letting agents act on their own (push, post, delete…). You decide whether to teach it or just record it.">
+                  may be record-only
                 </span>
               `
               : nothing}
@@ -892,9 +907,9 @@ export class ClaimsPane {
                 .outward === true && tab !== "gone"
           ? html`
             <p class="claim-note">
-              You said this touches an act on the world (pushing, merging,
-              posting, deleting and the like). It is kept on record and told to
-              no agent: a claim must not stand in for your go on each such act,
+              You said to just record this: it would let agents act on their
+              own (pushing, merging, posting, deleting and the like). It is
+              recorded as yours and told to no agent: a claim must not stand in for your go on each such act,
               and helm cannot yet hold those acts for you in every session mode.
             </p>
           `
@@ -1040,10 +1055,10 @@ export class ClaimsPane {
                     : "held until I say which kind"}
                 </option>
                 <option value="inward" ?selected="${decision.reach ===
-                  "inward"}">tell agents</option>
+                  "inward"}">teach agents</option>
                 <option value="outward"
                   ?selected="${decision.reach ===
-                    "outward"}">outward: keep, tell no agent</option>
+                    "outward"}">just record it</option>
               </select>
             `
             : nothing}
@@ -1080,9 +1095,9 @@ export class ClaimsPane {
         (this.#claimOf(claimId)?.text ?? claimId).slice(0, 80)
       }”`;
       const reach = decision.reach === "inward"
-        ? ", and agents are told it"
+        ? ", and agents are taught it"
         : decision.reach === "outward"
-        ? ", marked outward: kept on record and told to no agent"
+        ? ", and it is just recorded: kept as yours and told to no agent"
         : "";
       const claim = this.#claimOf(claimId);
       switch (decision.effect) {
@@ -1166,7 +1181,7 @@ export class ClaimsPane {
     };
     const preview = this.#preview(question);
     return html`
-      <article class="claim question-card">
+      <article class="claim question-card" data-chord>
         <header>
           <p class="claim-statement">${question.question}</p>
           <div class="claim-facts">
@@ -1244,6 +1259,7 @@ export class ClaimsPane {
         <div class="claim-actions">
           <button
             class="primary"
+            data-sends
             ?disabled="${busy || preview.length === 0}"
             @click="${apply}"
           >Apply this answer</button>
@@ -1700,8 +1716,8 @@ export class ClaimsPane {
     return html`
       <select data-draft="${key}" title="Which kind these words are">
         ${([
-          ["inward", "about how agents work: tell agents"],
-          ["outward", "touches an outward act: keep, tell no agent"],
+          ["inward", "teach agents"],
+          ["outward", "just record it: it would let agents act on their own"],
           ["", "hold until I say which kind"],
         ] as const).map(([value, label]) =>
           html`
@@ -1860,8 +1876,8 @@ export class ClaimsPane {
             : nothing} ${claim.flagged
             ? html`
               <span class="chip held-chip"
-                title="Its words read as touching an outward act. You decide.">
-                may be outward
+                title="Its words read as letting agents act on their own (push, post, delete…). You decide whether to teach it or just record it.">
+                may be record-only
               </span>
             `
             : nothing}
@@ -1903,15 +1919,16 @@ export class ClaimsPane {
               <button
                 class="${likely === "inward" ? "primary" : ""}"
                 ?disabled="${busy}"
-                title="It is about how agents work. Agents are told it from their next session."
+                title="${TEACH_WHY}"
                 @click="${affirm("inward")}"
-              >Affirm: tell agents</button>
+              >Yes, teach agents</button>
               <button
                 class="${likely === "outward" ? "primary" : ""}"
                 ?disabled="${busy}"
-                title="It touches pushing, merging, posting, deleting or acting unasked. It is kept on record as yours and told to no agent."
+                title="${RECORD_WHY}"
                 @click="${affirm("outward")}"
-              >Affirm, but outward: keep, tell no agent</button>
+              >Yes, just record it</button>
+              ${recordInfo()}
               <button
                 ?disabled="${busy}"
                 @click="${() => {
@@ -1954,7 +1971,7 @@ export class ClaimsPane {
     const thread = resolution.about ??
       { kind: "resolution" as const, id: String(resolution.id) };
     return html`
-      <article class="claim next-card resolution-card">
+      <article class="claim next-card resolution-card" data-chord>
         <p class="next-kind">
           ${resolution.about
             ? "Drafted from what you said"
@@ -2000,6 +2017,7 @@ export class ClaimsPane {
         <div class="claim-actions">
           <button
             class="primary"
+            data-sends
             ?disabled="${busy}"
             @click="${() =>
               this.#run(
@@ -2099,7 +2117,7 @@ export class ClaimsPane {
         <p class="claim-statement">${question.question}</p>
         ${this.#sides(question)} ${ready.map((option) =>
           html`
-            <section class="answer">
+            <section class="answer" data-chord>
               <h3>
                 ${option.n}. ${option.text}
                 ${option.effectsBy
@@ -2115,6 +2133,7 @@ export class ClaimsPane {
               <div class="claim-actions">
                 <button
                   class="${ready.length === 1 ? "primary" : ""}"
+                  data-sends
                   ?disabled="${busy}"
                   @click="${apply(option)}"
                 >Apply answer ${option.n}</button>
@@ -2424,8 +2443,8 @@ export class ClaimsPane {
               </label>
               <select data-draft="claims:new:reach" title="Which kind it is">
                 <option value="">Hold it until I say which kind</option>
-                <option value="inward">About how agents work: tell agents</option>
-                <option value="outward">Touches an outward act: keep, tell no agent</option>
+                <option value="inward">Teach agents</option>
+                <option value="outward">Just record it: it would let agents act on their own</option>
               </select>
               <button
                 class="primary"

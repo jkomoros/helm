@@ -35,6 +35,7 @@ import {
   filesIn,
 } from "./attachments.ts";
 import { ClaimsPane } from "./claims-view.ts";
+import { sendOnChord } from "./keys.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
 import {
@@ -428,6 +429,8 @@ export class HelmApp extends LitElement {
       const { id, title } = (event as CustomEvent).detail;
       if (this.#currentId) this.#showSubagent(this.#currentId, id, title);
     });
+    // Cmd- or Ctrl-Return sends from any box on the page.
+    this.addEventListener("keydown", sendOnChord);
     addEventListener("keydown", (event) => {
       if (event.key !== "Escape") return;
       if (this.#dirDialog) this.#closeDirDialog();
@@ -3131,17 +3134,6 @@ export class HelmApp extends LitElement {
                   @input="${() => {
                     // The branch it proposes follows the prompt until edited.
                     if (!this.#drafts.get("new:branch")) this.requestUpdate();
-                  }}"
-                  @keydown="${(event: KeyboardEvent) => {
-                    // Cmd- or Ctrl-Return starts the session.
-                    if (
-                      event.key === "Enter" && !event.isComposing &&
-                      (event.metaKey || event.ctrlKey)
-                    ) {
-                      event.preventDefault();
-                      (event.currentTarget as HTMLTextAreaElement).form
-                        ?.requestSubmit();
-                    }
                   }}"
                 ></textarea>
               </label>

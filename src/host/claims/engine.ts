@@ -886,7 +886,7 @@ export class ClaimsEngine {
           // claim is kept on record and told to no agent.
           throw new ClaimsError(
             "outward-kept",
-            "A claim about an outward act is kept, and not told to agents.",
+            "A claim that would let agents act on their own is recorded as yours, and not told to agents.",
           );
         }
         if (claim.outward !== false) {
@@ -894,7 +894,7 @@ export class ClaimsEngine {
           // it is.
           throw new ClaimsError(
             "no-reach",
-            "Say first whether it is about how agents work or touches an outward act.",
+            "Say first whether to teach it to agents or just record it.",
           );
         }
         return this.#store.amend(id, { held: false }, by, action, note);

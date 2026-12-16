@@ -25,6 +25,7 @@ import type { SessionTool, ToolOutcome } from "./driver.ts";
 import {
   agentLabel,
   agentMarkOf,
+  isApprovalNote,
   MARK_KIND,
   MARK_REFUSED_KIND,
   MARK_REQUESTED_KIND,
@@ -232,6 +233,8 @@ const READ_MAX = 40;
 const OWNER_MESSAGES = 20;
 /** Sessions outside the caller's own that one listing names. */
 const LIST_OTHERS = 40;
+/** How far back a child's log is read for who last spoke to it. */
+const SPOKE_LOOKBACK = 200;
 /** How much of a discarded message its sender is shown again. */
 const DECLINED_START = 200;
 /** Archived sessions one search names. */
@@ -425,6 +428,23 @@ When you run adversarial or critical reviews of a pitch or plan, mark it
 first (the mark settles when that turn ends), then in a later turn start
 each reviewer with spawn_session's \`reviews\` set to its label ("pitch"):
 the overview shows under it who reviewed which version.
+
+## One place for each status and question
+
+The Overview already shows the user each child's status and report, so do
+not retell a child's status to the user. Speak only when the overall
+position changes: a new pitch, plan or report (mark it), a decision you
+need from the user, or a judgement across children.
+
+The user also works in your children directly. list_sessions and
+read_session say when the user last spoke to a child, and whether that was
+after your last message to it. If the user has spoken to a child since you
+last did, the user is working there: do not steer it, retell it, or re-ask
+its questions. If you need it back, ask the user in your own session.
+
+Never re-ask a question a child asked the user. A child's AskUserQuestion
+and its panels are held in its own session, and the Overview's Needs you
+lists them for the user.
 
 ## Sessions that are neither your parent nor your child
 
@@ -1762,6 +1782,10 @@ export class Bus {
       `- ${relation}: ${label(session)} status=${session.status}` +
       `${session.archived ? " archived" : ""} mode=${session.mode} ` +
       `cwd=${session.cwd}`;
+    const childLine = (child: StoredSession) => {
+      const spoke = this.#userSpoke(caller, child);
+      return line("child", child) + (spoke ? ` · ${spoke}` : "");
+    };
     const parent = sessions.find((session) => session.id === caller.parentId);
     const children = sessions
       .filter((session) => session.parentId === caller.id)
@@ -1777,7 +1801,7 @@ export class Bus {
       parent
         ? line("parent", parent)
         : "- parent: none (the user started this session)",
-      ...children.map((child) => line("child", child)),
+      ...children.map(childLine),
       ...(children.length === 0 ? ["- children: none"] : []),
     ];
     const turns = `Turns the bus may still start in this family before the ` +
@@ -1956,6 +1980,33 @@ export class Bus {
       }.`;
   }
 
+  /**
+   * When the user last typed to a child of the caller's directly, and
+   * whether that was after the caller's last message to it: read from the
+   * child's log, where both are. Null when the user never typed there.
+   */
+  #userSpoke(caller: StoredSession, child: StoredSession): string | null {
+    const { store } = this.#port;
+    const typed = store.newestOfKinds(
+      child.id,
+      ["helm.prompt"],
+      Number.MAX_SAFE_INTEGER,
+      SPOKE_LOOKBACK,
+    ).find((event) => humanTyped(event) || isApprovalNote(event));
+    if (!typed) return null;
+    const sent = store.newestOfKinds(
+      child.id,
+      [BUS_RECEIVED],
+      Number.MAX_SAFE_INTEGER,
+      SPOKE_LOOKBACK,
+    ).find((event) => (event.native as BusReceived).from === caller.id);
+    const when = agoText(this.#now() - Date.parse(typed.ts));
+    return `the user last spoke to this child ${when}, ` +
+      (!sent || typed.seq > sent.seq
+        ? "after your last message: the user is working there"
+        : "before your last message");
+  }
+
   #read(callerId: string, args: Record<string, unknown>): string {
     const caller = this.#caller(callerId);
     const { target, relation } = this.#reach(
@@ -1980,6 +2031,9 @@ export class Bus {
             ? `[${event.seq} user] (the user typed to this session here. ` +
               `helm does not show the words in a read: that session can ` +
               `relay them to you, marked as the user's.)`
+            : isApprovalNote(event)
+            ? `[${event.seq} helm] (the user approved a mark of this ` +
+              `session's here; any note of theirs is not shown in a read.)`
             : `[${event.seq} helm] ${agentWritten(event.text)}`,
         );
         continue;
@@ -2007,6 +2061,12 @@ export class Bus {
       }: status=${target.status}` +
       `${target.statusDetail ? ` (${target.statusDetail})` : ""}, ` +
       `mode=${target.mode}, cwd=${target.cwd}`,
+      ...(relation === "child"
+        ? [
+          this.#userSpoke(caller, target) ??
+            "The user has not typed to this child directly.",
+        ]
+        : []),
       ...lines.slice(-limit),
       ...(live(target.status)
         ? []
@@ -3499,7 +3559,11 @@ export class Bus {
     const bus = delivered.filter((one) => !one.peer)
       .map((one) => one.messageId);
     const peer = delivered.some((one) => one.peer);
-    const human = given.some(humanTyped);
+    // The user approving the child's mark is the user's act there: the
+    // turn helm's note of it drives is theirs, as one they typed into.
+    const human = given.some((event) =>
+      humanTyped(event) || isApprovalNote(event)
+    );
     // A family stop covers the turn it stopped. One the provider never
     // confirmed, with more given to the session after it, does not cover
     // the turn that followed.
@@ -3874,4 +3938,14 @@ export function busEvents(
     [from.id, event(BUS_SENT, "system", sent)],
     [to.id, event(BUS_RECEIVED, "user", received)],
   ];
+}
+
+/** A span of time as the user would say it: "4 min ago". */
+export function agoText(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} h ago`;
+  return `${Math.floor(hours / 24)} d ago`;
 }

@@ -134,6 +134,8 @@ import {
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
 import {
+  approvalNote,
+  APPROVED_REASON,
   decidedEvent,
   decisionOf,
   MARK_KIND,
@@ -4084,7 +4086,50 @@ export class AgentHost implements HostApi {
         command.note,
         command.issuedBy,
       );
-      const record = this.#append(sessionId, decidedEvent(native));
+      const fold = this.#overviewOf(sessionId);
+      // The agent is told of an approval once per mark: approving the same
+      // version again records the decision and tells it nothing new.
+      const told = fold.decisions.some((each) =>
+        each.native.mark === native.mark && each.native.verdict === "approve"
+      );
+      const version = fold.view().find((each) => each.seq === native.mark)
+        ?.version;
+      const session = this.#store.session(sessionId)!;
+      if (
+        native.verdict !== "approve" || told || version === undefined ||
+        label === null || session.role === "claims" || session.archived ||
+        session.overage === "held"
+      ) {
+        const record = this.#append(sessionId, decidedEvent(native));
+        return { seq: record.seq };
+      }
+      // The decision and helm's note of it are written together, so a
+      // restart finds both or neither. A session left "working" with the
+      // note unanswered is resumed with it after a restart, once, as any
+      // of helm's own words are.
+      const text = approvalNote(label, version, native.note);
+      const origin: InputOrigin = { kind: "system", reason: APPROVED_REASON };
+      const [record] = this.#appendAll([
+        [sessionId, decidedEvent(native)],
+        [
+          sessionId,
+          helmEvent("helm.prompt", "user", text, {
+            text,
+            issuedBy: HELM_ISSUER,
+            origin,
+            approved: native.mark,
+          }),
+        ],
+      ]);
+      if (session.status !== "waiting") this.#setStatus(sessionId, "working");
+      // Behind whatever the session's queue holds, as a prompt would be; it
+      // joins a running turn, or starts one.
+      this.#enqueue(sessionId, async () => {
+        const now = this.#store.session(sessionId);
+        if (now) await this.#give(now, text, origin);
+      }).catch((error) =>
+        console.error("helm: telling an agent of an approval failed", error)
+      );
       return { seq: record.seq };
     } catch (error) {
       if (error instanceof MarkError) {

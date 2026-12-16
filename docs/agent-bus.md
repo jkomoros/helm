@@ -169,6 +169,23 @@ answer. `query` narrows the list by title, directory, repository or id.
 been doing before it asks. A read shows what an agent said, never what the user
 typed.
 
+**No retelling.** The user works in children directly as well as through their
+parent, and status or a question told in two places is noise. So for each child,
+`list_sessions` (on the child's line) and `read_session` (under its header) say
+when the user last spoke to it directly and whether that was after the caller's
+last message to it: "the user last spoke to this child 4 min ago, after your
+last message: the user is working there". It is read from the child's log alone,
+nothing stored: the newest `helm.prompt` the user typed, or helm's note of the
+user's approval there, against the newest `helm.bus.received` from the caller.
+The system prompt (and the orchestrator's) tells the parent: the Overview
+already shows each child's status and report, so do not retell them; speak only
+when the overall position changes (a pitch, plan or report, marked; a decision
+needed; a judgement across children); leave a child the user has spoken to since
+alone, and ask the user in its own session to have it back; and never re-ask a
+child's question, which is a held act in the child that the Overview's Needs you
+lists. These are conventions the agent is asked to keep; nothing holds a message
+for them.
+
 **The archive has a door of its own.** The user put archived sessions away, so
 they are in neither listing, and no listing counts them. But an old session may
 hold what is needed now, and each step toward one is a separate, deliberate act:

@@ -237,8 +237,11 @@ Two halves with a narrow boundary between them, in one process for now.
   Antigravity session has no bus tools yet and keeps its own sub-agents. A
   session done with its work can ask to be archived; its parent may archive it
   if it is done and clean, and otherwise the user is offered a button.
-  `docs/agent-bus.md` has the design, the limits (`bus` in the config file) and
-  the reasons.
+  `list_sessions` and `read_session` say when the user last spoke to a child and
+  whether after the caller's last message, and the system prompt tells a parent
+  not to retell what the overview already shows, not to steer a child the user
+  is working in, and never to re-ask a child's question. `docs/agent-bus.md` has
+  the design, the limits (`bus` in the config file) and the reasons.
 
 - `handoff.ts`: what a session's agent is given to go on after the session is
   moved to another account or directory. See
@@ -408,14 +411,16 @@ tool `mark_message`, which marks its turn's final message when the turn ends;
 the user can override from a message's quiet "⋯" menu in the transcript, and
 alone marks what done means. A mark is a `helm.mark` event holding helm's copy
 of the message and who marked it, and Approve and Push back record a
-`helm.decided`, the user's alone. Codex and Antigravity sessions have no bus
-tools, so make no marks: their overview shows the latest reply. A child the
-agent starts with `spawn_session`'s `reviews: "pitch"` reviews that mark's
-current version, and the mark's card says who reviewed it, how each stands and
-what each reported, or that only an earlier version was reviewed. The host folds
-each session's share from its log (`src/host/overview.ts`) and looks landing up
-in git on demand (`src/host/landing.ts`). `docs/overview.md` has the design and
-what is not built, assumptions among it.
+`helm.decided`, the user's alone. Approve also tells the agent, once per mark,
+in a note drawn as helm's words; Push back sends the user's own message. Codex
+and Antigravity sessions have no bus tools, so make no marks: their overview
+shows the latest reply. A child the agent starts with `spawn_session`'s
+`reviews: "pitch"` reviews that mark's current version, and the mark's card says
+who reviewed it, how each stands and what each reported, or that only an earlier
+version was reviewed. The host folds each session's share from its log
+(`src/host/overview.ts`) and looks landing up in git on demand
+(`src/host/landing.ts`). `docs/overview.md` has the design and what is not
+built, assumptions among it.
 
 ### Claims
 

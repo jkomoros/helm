@@ -765,6 +765,15 @@ not done.
   answer text tells the agent which, so it can reply and ask again. The card
   shows the whole input, never a summary. Requests and outcomes are in the
   session's event log.
+- Panels (`docs/agent-panels.md`): a Claude session's `show_panel` is held as an
+  act of helm's own, never decided by the provider. The agent's HTML runs in a
+  frame from `/panel/<id>`, under its own policy: an opaque origin (CSP
+  `sandbox` without `allow-same-origin`), nothing it may load or send out, and
+  served only to helm's own page while the act waits. The main page's policy
+  allows frames from itself and nothing else. What the panel sends is shown to
+  the human before it goes, and the agent is told the panel's script reported
+  it; only the text in helm's own box is passed on as the user's words. helm
+  does not yet vouch for what a panel reports.
 - Codex's approval requests are held acts the same way: running a command,
   applying a file change (the card shows the change itself, from the item Codex
   announced), extra permissions, and an MCP server's request to the user. "Allow

@@ -230,10 +230,11 @@ export class FakeDriver implements AgentDriver {
     id: string,
     name: string,
     args: Record<string, unknown> = {},
+    signal?: AbortSignal,
   ): Promise<{ text: string; isError: boolean }> {
     const tool = this.tools.get(id)?.find((tool) => tool.name === name);
     if (!tool) throw new Error(`Session ${id} has no tool ${name}`);
-    const outcome = await tool.run(args);
+    const outcome = await tool.run(args, signal);
     return { text: outcome.text, isError: outcome.isError === true };
   }
 

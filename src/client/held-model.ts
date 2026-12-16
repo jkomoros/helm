@@ -8,7 +8,7 @@
  * this file does not know about is still shown.
  */
 
-import type { HeldAct } from "../host/types.ts";
+import { type HeldAct, PANEL_ACT } from "../host/types.ts";
 
 export type Input = Record<string, unknown>;
 
@@ -209,6 +209,7 @@ export type HeldView =
     url?: string;
     shown: string[];
   }
+  | { kind: "panel"; title: string; html: string; shown: string[] }
   | { kind: "tool"; server?: string; tool: string; shown: string[] };
 
 const str = (value: unknown): string | undefined =>
@@ -445,6 +446,14 @@ export function questionSummary(entered: QuestionDraft[]): string {
 /** How the card draws an act. */
 export function heldView(act: Pick<HeldAct, "toolName" | "input">): HeldView {
   const { toolName, input } = act;
+  if (toolName === PANEL_ACT) {
+    return {
+      kind: "panel",
+      title: str(input.title) ?? "Panel",
+      html: str(input.html) ?? "",
+      shown: drawn(input, ["title", "html"]),
+    };
+  }
   const command = str(input.command);
   if ((toolName === "Bash" || toolName === "Shell") && command !== undefined) {
     const context = input.networkApprovalContext as Input | null | undefined;
@@ -586,6 +595,8 @@ export function heldTitle(act: Pick<HeldAct, "toolName" | "input">): string {
         : "A question for you";
     case "permissions":
       return "Extra permissions for this turn";
+    case "panel":
+      return view.title;
     case "elicitation":
       return `${view.server} asks`;
     case "tool":
@@ -627,6 +638,8 @@ export function heldButtons(
       return { allow: "Send", deny: "Skip all" };
     case "permissions":
       return { allow: "Grant for this turn", deny: "Deny" };
+    case "panel":
+      return { allow: "Send", deny: "Close" };
     case "elicitation":
       return { allow: "Accept", deny: "Decline" };
     case "tool":
@@ -685,6 +698,8 @@ export function needsLabel(
       };
     case "permissions":
       return { text: "grant permissions" };
+    case "panel":
+      return { text: "use panel", code: short(view.title) };
     case "elicitation":
       return { text: `answer ${view.server}` };
     case "tool":

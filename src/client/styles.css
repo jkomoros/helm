@@ -1924,6 +1924,17 @@ details.bus[open] .bus-who {
   margin-top: 4px;
 }
 
+/* An agent's panel: its page in a frame, set off from helm's own parts. */
+.panel-frame {
+  display: block;
+  width: 100%;
+  height: 160px;
+  margin: 6px 0;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+}
+
 /* Several questions: one shown at a time, tabs to go between them. */
 .question-tabs {
   display: flex;

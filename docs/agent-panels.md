@@ -1,6 +1,47 @@
 # Agent panels
 
-Status: design, not built.
+Status: step 1 built (see [Step 1, as built](#step-1-as-built)); the rest is
+design.
+
+## Step 1, as built
+
+Where step 1 differs from the design below, this section is what is true.
+
+- **One tool, `show_panel {title, html}`, that always waits.** There is no
+  `wait` flag yet, and no `update_panel` or `close_panel`.
+- **A panel is a held act, not `helm.panel.*` events.** The tool's call holds
+  itself as a held act of helm's own (tool name `helm.panel`, `PANEL_ACT` in
+  `src/host/types.ts`), so the provider is never asked: a panel reaches the
+  human in every mode, also one that asks nothing. Everything held acts already
+  have comes with it: the digest, "Needs you", the pinned card, the log's
+  `helm.held_act` and `helm.held_act_resolved` events, and a restart that tells
+  the agent what was dropped. The answer is the existing `answer-held-act`
+  command with one new field, `panelData`.
+- **The human confirms each send.** `helm.send(value)` does not send. It puts
+  the value under "Ready to send" in helm's own drawing, and the card's Send
+  button sends it, with whatever the human typed in helm's box. The box alone is
+  enough: Send with no data from the panel tells the agent the user answered in
+  words. Close tells it the panel was closed. A later `helm.send()` replaces
+  what is ready.
+- **The call ends with the turn.** The MCP call's abort signal (an interrupt, or
+  the call's time limit) withdraws the panel, and the agent's result says so.
+  helm's tools may now run 24 hours (`TOOL_TIMEOUT_MS` in `claude-driver.ts`),
+  since a human may be away for the night.
+- **The page.** `/panel/<heldActId>`, served only while the act waits, and only
+  to a request whose browser says it comes from helm's own page
+  (`Sec-Fetch-Site: same-origin`). `src/web/panel-page.ts` puts the bridge first
+  and holds the policy. Theme variables are sent when the frame says it is
+  ready; the frame's height follows its content.
+- **Offered to every Claude session but a claims call**, with or without the
+  bus.
+
+What the agent reads, for a send with a note:
+
+```
+The user sent from the panel "Rank the fixes". This was reported by the panel's own script, not typed by the user:
+{"order":["Fold idle rows","Cache the model list","Retry lost sockets"],"dropped":["Rename the rail"]}
+The user wrote in helm's own box beside the panel (their own words): "the first one matters most"
+```
 
 ## Why
 

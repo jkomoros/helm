@@ -79,7 +79,11 @@ export interface SessionTool {
    * is only for one that does nothing a session's permissions would hold.
    */
   asksPermission?: boolean;
-  run(args: Record<string, unknown>): Promise<ToolOutcome>;
+  /** `signal` aborts when the provider gives up on the call. */
+  run(
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<ToolOutcome>;
 }
 
 /** Where and how a session runs; the same for its start and every resume. */

@@ -25,6 +25,7 @@ import {
   type HostDescription,
   type MachineDescription,
   type ModelDescription,
+  PANEL_DATA_MAX,
   type ProfileAccount,
   type ProfileLimit,
   PROVIDER_IDS,
@@ -253,6 +254,17 @@ function text(value: unknown, name: string, max = 1000): string {
     throw new Error(`${name} must be a string of at most ${max} characters`);
   }
   return value;
+}
+
+/** What a panel sent: JSON text, of bounded size. */
+function panelData(value: unknown): string {
+  const data = text(value, "panelData", PANEL_DATA_MAX);
+  try {
+    JSON.parse(data);
+  } catch {
+    throw new Error("panelData must be JSON");
+  }
+  return data;
 }
 
 function optionalText(
@@ -515,6 +527,9 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         decision: raw.decision,
         note: optionalText(raw.note, "note", 10_000),
         answers,
+        ...(raw.panelData !== undefined
+          ? { panelData: panelData(raw.panelData) }
+          : {}),
       };
     }
     case "claim-add":

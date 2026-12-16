@@ -369,3 +369,62 @@ Deno.test("a rebuilt page reaches open pages without the server restarting", asy
   await page.close();
   await stop();
 });
+
+Deno.test("a panel's page is served only to helm's own page, under its own policy, while it waits", async () => {
+  const { host, driver, base, stop } = await rig();
+  const start = await host.execute({
+    id: "s",
+    kind: "start",
+    trustDirectory: true,
+    issuedBy: "local",
+    cwd: Deno.cwd(),
+    prompt: "hi",
+  });
+  const id = start.sessionId!;
+  const call = driver.tool(id, "show_panel", {
+    title: "Pick",
+    html: "<p>hello</p>",
+  });
+  await Promise.resolve();
+  const [act] = host.pendingHeldActs();
+  const get = async (path: string, headers: Record<string, string> = {}) => {
+    const response = await fetch(`http://${base}${path}`, { headers });
+    return { response, text: await response.text() };
+  };
+  const same = { "sec-fetch-site": "same-origin" };
+  const served = await get(`/panel/${act.id}`, same);
+  assertEquals(served.response.status, 200);
+  const policy = served.response.headers.get("content-security-policy")!;
+  assert(policy.startsWith("sandbox allow-scripts;"));
+  assert(!policy.includes("connect-src"));
+  assert(served.text.includes("<p>hello</p>"));
+  assert(served.text.includes('post({ helm: "send", data })'));
+  // Another site, or no word of where it comes from, is refused.
+  assertEquals(
+    (await get(`/panel/${act.id}`, { "sec-fetch-site": "cross-site" }))
+      .response.status,
+    403,
+  );
+  assertEquals((await get(`/panel/${act.id}`)).response.status, 403);
+  assertEquals((await get("/panel/nope", same)).response.status, 404);
+  // helm's own page may frame it, and nothing else.
+  const page = await get("/");
+  assert(
+    page.response.headers.get("content-security-policy")!.includes(
+      "frame-src 'self'",
+    ),
+  );
+  // Once answered it is gone.
+  await host.execute({
+    id: "a",
+    kind: "answer-held-act",
+    issuedBy: "local",
+    sessionId: id,
+    heldActId: act.id,
+    digest: act.digest,
+    decision: "deny",
+  });
+  await call;
+  assertEquals((await get(`/panel/${act.id}`, same)).response.status, 404);
+  await stop();
+});

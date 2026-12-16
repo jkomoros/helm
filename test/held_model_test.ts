@@ -365,3 +365,13 @@ Deno.test("questions can be answered, asked about or left, one by one", () => {
     "1 left unanswered (the agent will use its judgment).",
   );
 });
+
+Deno.test("an agent's panel is drawn as a panel, titled by the agent", () => {
+  const panel = act("helm.panel", { title: "Rank fixes", html: "<p>x</p>" });
+  const view = heldView(panel);
+  assertEquals(view.kind, "panel");
+  assertEquals(view.shown, ["title", "html"]);
+  assertEquals(heldTitle(panel), "Rank fixes");
+  assertEquals(heldButtons(panel), { allow: "Send", deny: "Close" });
+  assertEquals(needsLabel(panel), { text: "use panel", code: "Rank fixes" });
+});

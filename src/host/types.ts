@@ -996,6 +996,16 @@ export interface SetMachineCommand extends CommandBase {
   allowed: boolean;
 }
 
+/**
+ * A panel an agent shows the human is held as an act under this tool name:
+ * helm's own, so no provider's tool shares it. See `docs/agent-panels.md`.
+ */
+export const PANEL_ACT = "helm.panel";
+export const PANEL_TITLE_MAX = 120;
+export const PANEL_HTML_MAX = 256 * 1024;
+/** The most a panel may send back, as JSON text. */
+export const PANEL_DATA_MAX = 64 * 1024;
+
 export interface AnswerHeldActCommand extends CommandBase {
   kind: "answer-held-act";
   sessionId: string;
@@ -1006,6 +1016,8 @@ export interface AnswerHeldActCommand extends CommandBase {
   note?: string;
   /** For an `AskUserQuestion` act: the chosen answer per question text. */
   answers?: Record<string, string>;
+  /** For a panel: the JSON text its script sent, which the human confirmed. */
+  panelData?: string;
 }
 
 /**

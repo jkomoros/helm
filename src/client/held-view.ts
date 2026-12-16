@@ -26,6 +26,7 @@ import {
   questionState,
   questionSummary,
   type TreeNode,
+  valueTree,
 } from "./held-model.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { copyable } from "./copy.ts";
@@ -131,7 +132,9 @@ export function heldCard(
         <input
           class="held-note"
           data-draft="held:${act.id}:note"
-          placeholder="Note to the agent (optional)"
+          placeholder="${view.kind === "panel"
+            ? "Say something to the agent about this…"
+            : "Note to the agent (optional)"}"
           autocomplete="off"
         >
         <button
@@ -240,6 +243,8 @@ function body(
           : nothing}
         <div class="held-hint">Granted for this turn only.</div>
       `;
+    case "panel":
+      return panelView(act, context);
     case "elicitation":
       return html`
         <div class="held-message">${view.message}</div>
@@ -488,6 +493,44 @@ function questionView(
       >
       ${question.extra.length > 0 ? tree(question.extra) : nothing}
     </fieldset>
+  `;
+}
+
+/** The draft key a panel's latest send is kept under, until it goes. */
+export const panelDraft = (actId: string) => `held:${actId}:panel`;
+
+/**
+ * An agent's panel: its page in a sandboxed frame (`src/web/panel-page.ts`),
+ * and below it, in helm's own drawing, what the panel has given to send. The
+ * human sees that before it goes, since the panel's script is the agent's.
+ */
+function panelView(act: HeldAct, context: HeldCardContext): TemplateResult {
+  const data = context.draft(panelDraft(act.id));
+  let ready: TemplateResult | typeof nothing = nothing;
+  if (typeof data === "string") {
+    try {
+      ready = tree([valueTree("data", JSON.parse(data))]);
+    } catch {
+      // A draft that is not JSON is no send; the panel can send again.
+    }
+  }
+  return html`
+    <div class="held-hint">
+      Made by the agent. What it sends is shown below before it goes.
+    </div>
+    <iframe
+      class="panel-frame"
+      src="/panel/${encodeURIComponent(act.id)}"
+      sandbox="allow-scripts"
+      data-panel="${act.id}"
+      title="Panel made by the agent"
+    ></iframe>
+    <div class="held-label">Ready to send</div>
+    ${ready === nothing
+      ? html`<div class="held-hint">
+        Nothing from the panel yet. Use it, or write to the agent below.
+      </div>`
+      : ready}
   `;
 }
 

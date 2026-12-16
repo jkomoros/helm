@@ -639,6 +639,7 @@ Deno.test("no bus tool answers a held act, and a child's goes to the human", asy
   assertEquals(
     driver.tools.get(child)!.map((tool) => tool.name),
     [
+      "show_panel",
       "spawn_session",
       "send_message",
       "owner_messages",
@@ -761,10 +762,13 @@ Deno.test("with the bus off, a session has no bus tools and keeps its sub-agents
   const id = await start();
   const call = driver.calls[0];
   assert(call.method === "startSession");
-  assertEquals(call.input.tools, undefined);
+  // A panel is not the bus's: it is offered either way.
+  assertEquals(call.input.tools?.map((tool) => tool.name), ["show_panel"]);
   assertEquals(call.input.withoutNativeSubagents, undefined);
   assertEquals(call.input.instructions, undefined);
-  assertEquals(driver.tools.get(id), []);
+  assertEquals(driver.tools.get(id)!.map((tool) => tool.name), [
+    "show_panel",
+  ]);
   await host.stop();
 });
 

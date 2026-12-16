@@ -136,10 +136,11 @@ export const HELM_TOOL_SERVER = "helm";
 /** The built-in tool that starts a sub-agent inside the provider process. */
 const NATIVE_SUBAGENT_TOOLS = ["Agent"];
 /**
- * How long one call of a helm tool may take. The longest is a command on
- * another machine, whose own limit is an hour (`machine-tools.ts`).
+ * How long one call of a helm tool may take. The longest is a panel waiting
+ * on the human (`panel-tools.ts`), who may be away for the night; a command
+ * on another machine keeps its own limit of an hour (`machine-tools.ts`).
  */
-const TOOL_TIMEOUT_MS = 65 * 60_000;
+const TOOL_TIMEOUT_MS = 24 * 60 * 60_000;
 
 /** The name the model calls one of helm's tools by. */
 export function helmToolName(name: string): string {
@@ -165,8 +166,14 @@ function toolServer(tools: SessionTool[], instructions: string | undefined) {
             return [name, parameter.optional ? type.optional() : type];
           }),
         ),
-        async (args: Record<string, unknown>) => {
-          const outcome = await tool.run(args);
+        async (args: Record<string, unknown>, extra: unknown) => {
+          // The MCP request's own signal, which aborts when the call is
+          // cancelled: the turn was interrupted or the call timed out.
+          const signal = (extra as { signal?: unknown } | undefined)?.signal;
+          const outcome = await tool.run(
+            args,
+            signal instanceof AbortSignal ? signal : undefined,
+          );
           return {
             content: [{ type: "text" as const, text: outcome.text }],
             ...(outcome.isError ? { isError: true } : {}),

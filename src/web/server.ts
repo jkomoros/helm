@@ -4,7 +4,12 @@
  * is the host's.
  */
 
-import type { HostApi, HostNotification } from "../host/types.ts";
+import {
+  type HostApi,
+  type HostNotification,
+  PANEL_ACT,
+} from "../host/types.ts";
+import { PANEL_CSP, panelPage } from "./panel-page.ts";
 import type { PageAssets } from "./assets.ts";
 import {
   authorize,
@@ -364,9 +369,37 @@ export function createHandler(options: WebServerOptions) {
       "content-security-policy": "default-src 'none'; script-src 'self'; " +
         "style-src 'self' 'unsafe-inline'; img-src 'self' data:; manifest-src 'self'; " +
         `connect-src 'self'${wsHost}; base-uri 'none'; form-action 'none'; ` +
-        "frame-ancestors 'none'",
+        "frame-src 'self'; frame-ancestors 'none'",
       [VERSION_HEADER]: assets.version,
     };
+  };
+
+  /**
+   * A panel's page, for the frame helm's page puts it in, while it waits on
+   * the human. Only helm's own page loads it: a browser says where a request
+   * comes from, and a request from anywhere else is refused.
+   */
+  const panel = (request: Request, url: URL): Response => {
+    if (request.headers.get("sec-fetch-site") !== "same-origin") {
+      return new Response("Panels load only in helm's page", { status: 403 });
+    }
+    const id = decodeURIComponent(url.pathname.slice("/panel/".length));
+    const act = host.pendingHeldActs().find((act) =>
+      act.id === id && act.toolName === PANEL_ACT
+    );
+    const html = typeof act?.input.html === "string" ? act.input.html : null;
+    if (html === null) {
+      return new Response("This panel is no longer waiting", { status: 404 });
+    }
+    return new Response(panelPage(html), {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": PANEL_CSP,
+      },
+    });
   };
 
   const handler = (request: Request): Response | Promise<Response> => {
@@ -441,6 +474,7 @@ export function createHandler(options: WebServerOptions) {
         if (!options.machines) break;
         return machine(request, options.machines, needsKey);
     }
+    if (url.pathname.startsWith("/panel/")) return panel(request, url);
     return new Response("Not found", { status: 404 });
   };
 

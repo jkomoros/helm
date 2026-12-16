@@ -100,6 +100,11 @@ import type {
   SessionTool,
 } from "./driver.ts";
 import { machineTools } from "./machine-tools.ts";
+import {
+  type PanelAnswer,
+  type PanelInput,
+  panelTools,
+} from "./panel-tools.ts";
 import type { Machines } from "../machines/machines.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
@@ -176,6 +181,8 @@ import {
   OVERAGE_KIND,
   type OverageEvent,
   type OverviewReply,
+  PANEL_ACT,
+  PANEL_DATA_MAX,
   type ProfileAccount,
   type ProfileLimit,
   PROMOTED_KIND,
@@ -2400,15 +2407,86 @@ export class AgentHost implements HostApi {
     const machines = this.#machines;
     if (
       // A session that works out claims only answers.
-      !machines || session.role === "claims" ||
+      session.role === "claims" ||
       !this.#driverFor(session.provider).source.capabilities.sessionTools
     ) return [];
-    return machineTools({
-      machines,
-      sessionId: session.id,
-      // Asked at each call: the human can change it while the agent works.
-      allowed: () => this.#usableMachines(session.id),
-      newId: this.#newId,
+    return [
+      ...panelTools({
+        hold: (input, signal) => this.#holdPanel(session.id, input, signal),
+      }),
+      ...(machines
+        ? machineTools({
+          machines,
+          sessionId: session.id,
+          // Asked at each call: the human can change it while the agent
+          // works.
+          allowed: () => this.#usableMachines(session.id),
+          newId: this.#newId,
+        })
+        : []),
+    ];
+  }
+
+  /**
+   * Holds an agent's panel for the human, as a held act of helm's own: the
+   * provider is not asked, since a panel must reach the human in every mode,
+   * also one that asks nothing. It is answered like any held act, and ends
+   * unanswered when the agent's call is cancelled.
+   */
+  #holdPanel(
+    sessionId: string,
+    input: PanelInput,
+    signal?: AbortSignal,
+  ): Promise<PanelAnswer> {
+    const panelInput = { title: input.title, html: input.html };
+    const act = this.#store.createHeldAct({
+      id: this.#newId(),
+      sessionId,
+      toolName: PANEL_ACT,
+      input: panelInput,
+      digest: actDigest(PANEL_ACT, panelInput),
+      toolUseId: null,
+      agentId: null,
+      reason: null,
+    });
+    this.#append(
+      sessionId,
+      helmEvent(
+        "helm.held_act",
+        "system",
+        `Waiting for the user: panel "${input.title}"`,
+        { heldAct: act },
+        act.toolName,
+        act.toolUseId,
+      ),
+    );
+    return new Promise<PanelAnswer>((resolve) => {
+      this.#waiters.set(act.id, (decision) => {
+        const native = decision.native ?? {};
+        const note = typeof native.note === "string" ? native.note : undefined;
+        resolve(
+          decision.outcome === "allow"
+            ? {
+              decision: "sent",
+              ...(typeof native.panelData === "string"
+                ? { data: native.panelData }
+                : {}),
+              ...(note ? { note } : {}),
+            }
+            : { decision: "closed", ...(note ? { note } : {}) },
+        );
+      });
+      this.#heldChanged(sessionId);
+      signal?.addEventListener("abort", () => {
+        if (!this.#waiters.has(act.id)) return;
+        this.#settleHeldAct(
+          act.id,
+          this.#stopped ? "orphaned" : "cancelled",
+          null,
+          null,
+        );
+        resolve(null);
+      }, { once: true });
     });
   }
 
@@ -4491,13 +4569,30 @@ export class AgentHost implements HostApi {
     }
     const note = command.note?.trim() || null;
     const allowed = command.decision === "allow";
+    if (
+      act.toolName === PANEL_ACT && command.panelData !== undefined &&
+      command.panelData.length > PANEL_DATA_MAX
+    ) {
+      throw new CommandError("too-large", "The panel sent too much.");
+    }
     this.#settleHeldAct(
       act.id,
       allowed ? "allowed" : "denied",
       command.issuedBy,
       note,
     );
-    if (allowed) {
+    if (act.toolName === PANEL_ACT) {
+      // A panel's answer is the tool's result, so the note goes with it
+      // rather than after it, on a send and on a close alike.
+      const panelData = allowed ? command.panelData : undefined;
+      waiter({
+        outcome: allowed ? "allow" : "deny",
+        native: {
+          ...(panelData !== undefined ? { panelData } : {}),
+          ...(note ? { note } : {}),
+        },
+      });
+    } else if (allowed) {
       // The stored input is what was digested and shown, so it is what runs.
       // The one addition is the human's answers to a question the agent
       // asked, and only to the questions it asked.

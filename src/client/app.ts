@@ -5,7 +5,7 @@
 
 import { html, LitElement, nothing, svg, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
-import { PROVIDER_IDS } from "../host/types.ts";
+import { PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
 import type {
   CheckoutReport,
   DirectoryInfo,
@@ -60,7 +60,7 @@ import {
   questionDrafts,
   sessionNeeds,
 } from "./held-model.ts";
-import { heldCard, needsView } from "./held-view.ts";
+import { heldCard, needsView, panelDraft } from "./held-view.ts";
 import { newestReply, type SessionView, ViewChoice } from "./overview-model.ts";
 import { overviewView } from "./overview-view.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
@@ -365,6 +365,9 @@ export class HelmApp extends LitElement {
     for (const type of ["input", "change"]) {
       this.addEventListener(type, (event) => this.#recordDraft(event));
     }
+    // What a panel's frame says: its height, that it is ready for the theme,
+    // and what it gives to send.
+    addEventListener("message", (event) => this.#panelMessage(event));
     addEventListener("pagehide", () => this.#saveView());
     document.addEventListener("visibilitychange", () => {
       // A phone may drop a hidden page without another word.
@@ -895,6 +898,43 @@ export class HelmApp extends LitElement {
       sessionId: this.#currentId,
       beforeSeq: transcript.firstSeq,
     });
+  }
+
+  /**
+   * A message from a panel's frame. Only a frame of this page's own panels
+   * is heard, matched by its window; anything else, or anything malformed,
+   * is dropped.
+   */
+  #panelMessage(event: MessageEvent): void {
+    const frame = [
+      ...this.querySelectorAll<HTMLIFrameElement>("iframe[data-panel]"),
+    ].find((frame) => frame.contentWindow === event.source);
+    const message = event.data as Record<string, unknown> | null;
+    if (!frame || !message || typeof message !== "object") return;
+    const id = frame.dataset.panel!;
+    if (message.helm === "size" && typeof message.height === "number") {
+      frame.style.height = `${Math.min(Math.max(message.height, 40), 4000)}px`;
+    } else if (message.helm === "ready") {
+      const style = getComputedStyle(this);
+      const vars = Object.fromEntries(
+        ["--bg", "--text", "--muted", "--accent", "--line", "--raised"].map(
+          (name) => [name, style.getPropertyValue(name).trim()],
+        ),
+      );
+      // The frame's origin is opaque, so it can only be addressed as any.
+      frame.contentWindow?.postMessage({ helm: "theme", vars }, "*");
+    } else if (
+      message.helm === "send" && typeof message.data === "string" &&
+      message.data.length <= PANEL_DATA_MAX
+    ) {
+      try {
+        JSON.parse(message.data);
+      } catch {
+        return;
+      }
+      this.#drafts.set(panelDraft(id), message.data);
+      this.requestUpdate();
+    }
   }
 
   // Reloading without losing anything
@@ -1499,6 +1539,15 @@ export class HelmApp extends LitElement {
     const note = card.querySelector<HTMLInputElement>(".held-note")?.value;
     let answers: Record<string, string> | undefined;
     const view = heldView(act);
+    let panelData: string | undefined;
+    if (view.kind === "panel" && decision === "allow") {
+      const data = this.#drafts.get(panelDraft(act.id));
+      panelData = typeof data === "string" ? data : undefined;
+      if (panelData === undefined && !note?.trim()) {
+        this.#fail("Use the panel first, or write something to the agent.");
+        return;
+      }
+    }
     if (view.kind === "questions" && decision === "allow") {
       // From the drafts, which every keystroke and pick is written to: they
       // hold the questions not on show as well as the one that is.
@@ -1516,6 +1565,7 @@ export class HelmApp extends LitElement {
       decision,
       note: note?.trim() || undefined,
       answers,
+      ...(panelData !== undefined ? { panelData } : {}),
     }, act.id);
     if (receipt.status === "succeeded") this.#drafts.clear(`held:${act.id}:`);
   }

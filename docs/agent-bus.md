@@ -176,15 +176,16 @@ when the user last spoke to it directly and whether that was after the caller's
 last message to it: "the user last spoke to this child 4 min ago, after your
 last message: the user is working there". It is read from the child's log alone,
 nothing stored: the newest `helm.prompt` the user typed, or helm's note of the
-user's approval there, against the newest `helm.bus.received` from the caller.
-The system prompt (and the orchestrator's) tells the parent: the Overview
-already shows each child's status and report, so do not retell them; speak only
-when the overall position changes (a pitch, plan or report, marked; a decision
-needed; a judgement across children); leave a child the user has spoken to since
-alone, and ask the user in its own session to have it back; and never re-ask a
-child's question, which is a held act in the child that the Overview's Needs you
-lists. These are conventions the agent is asked to keep; nothing holds a message
-for them.
+user's approval there, against the newest message of the caller's the child was
+given (`helm.bus.delivered`): one held because the user is driving there has not
+reached it, and does not count. The system prompt (and the orchestrator's) tells
+the parent: the Overview already shows each child's status and report, so do not
+retell them; speak only when the overall position changes (a pitch, plan or
+report, marked; a decision needed; a judgement across children); leave a child
+the user has spoken to since alone, and ask the user in its own session to have
+it back; and never re-ask a child's question, which is a held act in the child
+that the Overview's Needs you lists. These are conventions the agent is asked to
+keep; nothing holds a message for them.
 
 **The archive has a door of its own.** The user put archived sessions away, so
 they are in neither listing, and no listing counts them. But an old session may

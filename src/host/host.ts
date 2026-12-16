@@ -4088,10 +4088,11 @@ export class AgentHost implements HostApi {
       );
       const fold = this.#overviewOf(sessionId);
       // The agent is told of an approval once per mark: approving the same
-      // version again records the decision and tells it nothing new.
-      const told = fold.decisions.some((each) =>
-        each.native.mark === native.mark && each.native.verdict === "approve"
-      );
+      // version again records the decision and tells it nothing new. After
+      // a push back on it, an approval is news again.
+      const told = fold.decisions.findLast((each) =>
+        each.native.mark === native.mark
+      )?.native.verdict === "approve";
       const version = fold.view().find((each) => each.seq === native.mark)
         ?.version;
       const session = this.#store.session(sessionId)!;
@@ -4127,9 +4128,14 @@ export class AgentHost implements HostApi {
       this.#enqueue(sessionId, async () => {
         const now = this.#store.session(sessionId);
         if (now) await this.#give(now, text, origin);
-      }).catch((error) =>
-        console.error("helm: telling an agent of an approval failed", error)
-      );
+      }).catch((error) => {
+        console.error("helm: telling an agent of an approval failed", error);
+        // Not left working on a note that never reached it.
+        if (
+          this.#store.session(sessionId)?.status === "working" &&
+          !this.#driverFor(session.provider).isLive(sessionId)
+        ) this.#fail(sessionId, "Could not tell the agent of the approval.");
+      });
       return { seq: record.seq };
     } catch (error) {
       if (error instanceof MarkError) {

@@ -38,11 +38,18 @@ Deno.test("list_sessions and read_session say when the user last spoke to a chil
     sessionId: child,
   });
   assertStringIncludes(read.text, "after your last message");
-  // The lead messages it since: now the user's word came before.
+  // A message held while the user drives the child does not count.
+  await r.execute({ kind: "prompt", sessionId: child, text: "and spaces" });
+  await r.driver.tool(lead, "send_message", { to: child, text: "wait" });
+  listed = await r.driver.tool(lead, "list_sessions", {});
+  assertStringIncludes(listed.text, "after your last message");
+  r.finish(child, "ok");
+  await settle();
+  // The lead's message reaches it: now the user's word came before.
   await r.driver.tool(lead, "send_message", { to: child, text: "go on" });
   await settle();
   listed = await r.driver.tool(lead, "list_sessions", {});
-  assertStringIncludes(listed.text, "4 min ago, before your last message");
+  assertStringIncludes(listed.text, "before your last message");
   await r.host.stop();
 });
 
@@ -121,6 +128,22 @@ Deno.test("approving a pitch tells the agent once, as helm's words", async () =>
     ).length,
     1,
   );
+  // Approved after a push back on it: news again.
+  r.finish(id, "revising");
+  await settle();
+  await r.execute({
+    kind: "decide",
+    sessionId: id,
+    mark: v2.seq,
+    verdict: "approve",
+  });
+  await settle();
+  assertEquals(
+    prompts(r, id).filter((event) =>
+      (event.native as { origin: { kind: string } }).origin.kind === "system"
+    ).length,
+    2,
+  );
   await r.host.stop();
 });
 
@@ -198,6 +221,10 @@ Deno.test("a child's turn driven by an approval is the user's, not reported up",
     verdict: "approve",
   });
   await settle();
+  // The turn is the user's: the parent cannot stop it.
+  const stop = await r.driver.tool(lead, "stop_session", { sessionId: child });
+  assertEquals(stop.isError, true, stop.text);
+  assertStringIncludes(stop.text, "user");
   r.finish(child, "Building it.");
   await settle();
   assertEquals(reports(), before);

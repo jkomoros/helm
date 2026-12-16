@@ -213,14 +213,16 @@ record.
   never as the user's. It is given like any input (`#give`): it joins a running
   turn, or starts one. Only `#decide` writes that reason, after a decision of
   the user's; no bus tool reaches it. A second approval of the same mark records
-  a decision and tells nothing. A session archived, held for usage credits, or a
-  claims session gets the record only. A restart between the write and the agent
-  answering resumes the session with the note once, as any of helm's own words
-  (`#resumeInterrupted`), so it needs no ledger of its own. In a child, the turn
-  the note drives counts as the user's: it is not reported to the parent, and
-  `list_sessions` counts the note as the user speaking there. `read_session`
-  does not show the note's text, since it may hold the user's words. Push back
-  is a record and the message the user sends with it.
+  a decision and tells nothing, unless the user pushed back on it in between. A
+  session archived, held for usage credits, or a claims session gets the record
+  only. A restart between the write and the agent answering resumes the session
+  with the note once, as any of helm's own words (`#resumeInterrupted`), so it
+  needs no ledger of its own. In a child, the turn the note drives counts as the
+  user's: it is not reported to the parent, a parent's message waits for it to
+  end and cannot stop it, as with a turn the user typed, and `list_sessions`
+  counts the note as the user speaking there. `read_session` does not show the
+  note's text, since it may hold the user's words. Push back is a record and the
+  message the user sends with it.
 - As everywhere in helm, a process that can read the local key can send these
   commands as the user (see the README's Permissions debt).
 

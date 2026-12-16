@@ -1994,12 +1994,26 @@ export class Bus {
       SPOKE_LOOKBACK,
     ).find((event) => humanTyped(event) || isApprovalNote(event));
     if (!typed) return null;
+    // The caller's message counts once the child has it: one held because
+    // the user is driving there has not reached it, and must not hide that.
+    const mine = new Set(
+      store.newestOfKinds(
+        child.id,
+        [BUS_RECEIVED],
+        Number.MAX_SAFE_INTEGER,
+        SPOKE_LOOKBACK,
+      ).filter((event) => (event.native as BusReceived).from === caller.id)
+        .map((event) => (event.native as BusReceived).messageId),
+    );
     const sent = store.newestOfKinds(
       child.id,
-      [BUS_RECEIVED],
+      [BUS_DELIVERED],
       Number.MAX_SAFE_INTEGER,
       SPOKE_LOOKBACK,
-    ).find((event) => (event.native as BusReceived).from === caller.id);
+    ).find((event) => {
+      const delivered = event.native as BusDelivered;
+      return delivered.via !== "wait" && mine.has(delivered.messageId);
+    });
     const when = agoText(this.#now() - Date.parse(typed.ts));
     return `the user last spoke to this child ${when}, ` +
       (!sent || typed.seq > sent.seq
@@ -3110,14 +3124,18 @@ export class Bus {
 
   /**
    * Whether the user started the turn a session is in: the first thing it
-   * was given since its last turn ended was typed by the user.
+   * was given since its last turn ended was typed by the user, or was
+   * helm's note of the user's approval.
    */
   #humanDriving(session: StoredSession): boolean {
     const { store } = this.#port;
     const ended = this.#ownTurnEnd(session.id);
     const first = store
       .eventsOfKinds(session.id, ["helm.prompt", BUS_DELIVERED], ended)
-      .find((event) => event.kind === BUS_DELIVERED || humanTyped(event));
+      .find((event) =>
+        event.kind === BUS_DELIVERED || humanTyped(event) ||
+        isApprovalNote(event)
+      );
     return first?.kind === "helm.prompt";
   }
 

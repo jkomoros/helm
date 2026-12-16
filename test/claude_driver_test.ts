@@ -828,3 +828,65 @@ Deno.test("helm's tools reach the model, and only some run unasked", async () =>
   assertEquals("allowedTools" in sdk.opened[2].options, false);
   await driver.stop();
 });
+
+Deno.test("every session is given the hook that keeps it out of helm's checkout", async () => {
+  const helm = Deno.realPathSync(Deno.makeTempDirSync({ prefix: "helm-co-" }));
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+    guardDir: helm,
+  });
+  await driver.start(collector().callbacks);
+  await driver.startSession("s1", { ...context, text: "hi" });
+  const hooks = sdk.opened[0].options.hooks as {
+    PreToolUse: { matcher?: string; hooks: ((input: unknown) => unknown)[] }[];
+  };
+  const [hook] = hooks.PreToolUse[0].hooks;
+  const ask = (tool_name: string, tool_input: unknown, cwd = "/work") =>
+    hook({
+      hook_event_name: "PreToolUse",
+      tool_name,
+      tool_input,
+      cwd,
+      session_id: "x",
+      transcript_path: "",
+    }) as Promise<
+      {
+        hookSpecificOutput?: {
+          permissionDecision: string;
+          permissionDecisionReason: string;
+        };
+      }
+    >;
+  const denied = await ask("Write", { file_path: `${helm}/x.ts` });
+  assertEquals(denied.hookSpecificOutput?.permissionDecision, "deny");
+  assert(denied.hookSpecificOutput!.permissionDecisionReason.includes(helm));
+  assertEquals(
+    (await ask("Bash", { command: "touch y" }, helm)).hookSpecificOutput
+      ?.permissionDecision,
+    "deny",
+  );
+  assertEquals(await ask("Write", { file_path: "/work/x.ts" }), {});
+  assertEquals(await ask("Read", { file_path: `${helm}/x.ts` }), {});
+  assertEquals(await ask("Bash", { command: `git -C ${helm} log` }), {});
+  await driver.stop();
+  Deno.removeSync(helm);
+});
+
+Deno.test("a bare session, which has no tools, has no hook", async () => {
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+    guardDir: "/helm",
+  });
+  await driver.start(collector().callbacks);
+  await driver.startSession("s1", { ...context, bare: true, text: "hi" });
+  assertEquals(sdk.opened[0].options.hooks, undefined);
+  await driver.stop();
+});

@@ -26,6 +26,7 @@ import {
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
 import { childEnv } from "./child-env.ts";
+import { CheckoutGuard, hookCwd } from "./guard.ts";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -87,6 +88,47 @@ export interface ClaudeDriverOptions {
   /** The environment provider processes start from. */
   baseEnv?: Record<string, string>;
   query?: QueryFunction;
+  /**
+   * helm's own live checkout. Every session's file edits and commands are
+   * checked against it before they run (`guard.ts`).
+   */
+  guardDir?: string;
+}
+
+/**
+ * The PreToolUse hook that keeps a session's hands off helm's checkout: a
+ * file edit inside it is refused, and so is a command that would change it,
+ * as far as `CheckoutGuard` can read one. It runs for the session's own
+ * sub-agents too, and in every permission mode.
+ */
+export function checkoutHook(guard: CheckoutGuard, sessionCwd: string) {
+  return (input: Record<string, unknown>) => {
+    if (input.hook_event_name !== "PreToolUse") return Promise.resolve({});
+    let reason: string | null;
+    try {
+      reason = guard.verdict(
+        String(input.tool_name),
+        input.tool_input,
+        hookCwd(input, sessionCwd),
+      );
+    } catch (error) {
+      // Refused rather than let through unread.
+      reason = guard.refusal(
+        `helm could not check this (${error}) against`,
+      );
+    }
+    return Promise.resolve(
+      reason
+        ? {
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            permissionDecision: "deny",
+            permissionDecisionReason: reason,
+          },
+        }
+        : {},
+    );
+  };
 }
 
 /** The MCP server helm's own tools are offered under. */
@@ -240,6 +282,7 @@ export class ClaudeDriver implements AgentDriver {
   readonly source: SourceDescriptor;
   #options: ClaudeDriverOptions;
   #query: QueryFunction;
+  #guard: CheckoutGuard | null;
   #callbacks: DriverCallbacks | null = null;
   #live = new Map<string, LiveSession>();
   /** Queries opened only to ask a question, never sent a prompt. */
@@ -248,6 +291,7 @@ export class ClaudeDriver implements AgentDriver {
   constructor(options: ClaudeDriverOptions) {
     this.#options = options;
     this.#query = options.query ?? (sdkQuery as unknown as QueryFunction);
+    this.#guard = options.guardDir ? new CheckoutGuard(options.guardDir) : null;
     this.source = {
       id: "claude",
       driver: "claude-agent-sdk",
@@ -653,6 +697,16 @@ export class ClaudeDriver implements AgentDriver {
           // User, project and local settings: CLAUDE.md, hooks, skills, MCP
           // servers, sub-agents and permission rules all load as in the CLI.
           settingSources: ["user", "project", "local"],
+          // Beside the settings' own hooks, which still run.
+          ...(this.#guard
+            ? {
+              hooks: {
+                PreToolUse: [{
+                  hooks: [checkoutHook(this.#guard, context.cwd)],
+                }],
+              },
+            }
+            : {}),
         }),
       includePartialMessages: true,
       // Sub-agent messages arrive in full, tagged with the parent tool use.

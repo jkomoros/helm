@@ -1056,6 +1056,9 @@ export class Transcript {
       case "helm.healed":
         note(event.text ?? "Its directory was made again");
         return;
+      case "helm.reaped":
+        note(event.text ?? "Its worktree was removed");
+        return;
       // Its own wait: parked until, a look worth keeping, woke or ended.
       case "helm.wait":
         note(event.text ?? "Parked");

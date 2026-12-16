@@ -256,6 +256,12 @@ export const WAITING_ON_USER_KIND = "helm.waiting-on-user";
  */
 export const HEALED_KIND = "helm.healed";
 
+/**
+ * The kind of the event that records helm removing an archived session's
+ * worktree, or keeping it and why (`reap.ts`).
+ */
+export const REAPED_KIND = "helm.reaped";
+
 /** The `native` of a `helm.waiting-on-user` event. */
 export interface WaitingOnUserEvent {
   /** One line: what the user is to do, as the agent put it. */

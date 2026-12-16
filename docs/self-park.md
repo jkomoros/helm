@@ -215,7 +215,12 @@ queue, a recorded system prompt (reason `wake`), then the driver. It says:
 4. **Worktrees on archive**: when the user archives a session, helm removes its
    linked worktree if it is clean, nothing is uncommitted, and its branch is
    merged or pushed. This replaces agents removing their own worktree as the
-   last landing step.
+   last landing step. Built in `src/host/reap.ts`: "pushed" means a remote
+   branch contains its HEAD; "merged" means a merged pull request from its
+   branch has that HEAD (a squash merge whose branch was deleted).
+   `git worktree
+   remove` runs without `--force`. A worktree another
+   unarchived session works in is kept.
 
 ## 10. Decided
 

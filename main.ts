@@ -109,6 +109,8 @@ const host = new AgentHost({
     },
     // Nor wakes the copy's waiting sessions, or judges their waits.
     selfPark: { ...config.selfPark, enabled: config.port !== 0 },
+    // A trial start's copy never removes a worktree the live helm serves.
+    reapWorktrees: config.port !== 0,
     // Nor polls GitHub for red builds.
     redCi: {
       ...config.redCi,

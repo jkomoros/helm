@@ -269,6 +269,12 @@ Two halves with a narrow boundary between them, in one process for now.
   and a deadline asks the user rather than waking the agent. `waiting_on_user`
   is a wait on the user. `docs/self-park.md` has the design.
 
+- `reap.ts`: when a session is archived, helm removes the linked worktree it
+  worked in, and its branch, if that loses nothing: clean, nothing untracked,
+  its commits on a remote or its pull request merged, and no other live session
+  in it. Otherwise it is kept, and the log says why (`helm.reaped`). Not in a
+  trial start.
+
 - `handoff.ts`: what a session's agent is given to go on after the session is
   moved to another account or directory. See
   [Moving a session](#moving-a-session-to-another-account).
@@ -864,9 +870,9 @@ conversation so far are in the old directory.
 
 ### A directory that is gone
 
-A session's directory is most often a linked worktree, and landing ends by
-removing it, so a landed session that is spoken to again would have nowhere to
-start. Before helm starts or resumes an agent it checks the directory
+A session's directory is most often a linked worktree, and archiving it removes
+it (`src/host/reap.ts`), so a landed session that is spoken to again would have
+nowhere to start. Before helm starts or resumes an agent it checks the directory
 (`src/host/heal.ts`). If it is gone and was a linked worktree of a repository
 that is still there, helm makes it again at the same path: on its branch if that
 branch still exists, else detached at what the primary checkout has checked out.

@@ -239,6 +239,7 @@ import {
   WaitError,
   WaitWatch,
 } from "./waits.ts";
+import { reapWorktree } from "./reap.ts";
 import {
   type AcceptSuggestionCommand,
   type AnswerHeldActCommand,
@@ -297,6 +298,7 @@ import {
   type PromptCommand,
   type ProviderDescription,
   type ProviderId,
+  REAPED_KIND,
   type Receipt,
   type RedCiCommand,
   type RescueCheckoutCommand,
@@ -374,6 +376,11 @@ export interface HostConfig {
   coordinator?: CoordinatorConfig;
   /** Sessions' own waits. Left out, the defaults: on. */
   selfPark?: SelfParkConfig;
+  /**
+   * Remove a session's linked worktree when it is archived, if that loses
+   * nothing (`reap.ts`). Left out, off: only the helm that serves does it.
+   */
+  reapWorktrees?: boolean;
   /** How claims are kept up. Left out, helm runs no agents for them. */
   claims?: Partial<ClaimsConfig>;
   /** Patterns for the models the page marks top tier. Left out, its own. */
@@ -3438,10 +3445,48 @@ export class AgentHost implements HostApi {
     }
     if (archived) this.#machines?.stopSession(sessionId);
     if (archived) this.#waits.archived(sessionId);
+    if (
+      archived && session.archived !== archived && this.#config.reapWorktrees
+    ) {
+      void this.#reap(sessionId, session.cwd);
+    }
     // An archived session's family goes quiet with it: nothing it
     // started keeps working, or sending, where the user no longer looks.
     if (archived) this.#stopFamily(sessionId, true);
     else this.#bus?.unarchived(sessionId);
+  }
+
+  /** Removes an archived session's worktree, if that loses nothing. */
+  async #reap(sessionId: string, cwd: string): Promise<void> {
+    let reaped;
+    try {
+      reaped = await reapWorktree(
+        this.#git,
+        cwd,
+        (root) =>
+          this.#store.listSessions().some((each) =>
+            each.id !== sessionId && !each.archived &&
+            (each.cwd === root || each.cwd.startsWith(`${root}/`))
+          ),
+      );
+    } catch (error) {
+      console.error("helm: removing a worktree failed", sessionId, error);
+      return;
+    }
+    if (!reaped || this.#stopped) return;
+    this.#append(
+      sessionId,
+      helmEvent(
+        REAPED_KIND,
+        "system",
+        reaped.removed
+          ? `Removed its worktree ${reaped.root}${
+            reaped.branch ? ` and branch ${reaped.branch}` : ""
+          }: it is made again if the session is spoken to`
+          : `Kept its worktree ${reaped.root}: ${reaped.why}`,
+        { ...reaped },
+      ),
+    );
   }
 
   #logArchiveRequest(sessionId: string, event: ArchiveRequestEvent): void {

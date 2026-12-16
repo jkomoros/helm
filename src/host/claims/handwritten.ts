@@ -20,21 +20,22 @@
  * user's global `~/.claude/CLAUDE.md` or a `project_doc_max_bytes` set in
  * `~/.codex/config.toml`. helm reads nothing in a profile but a session's
  * transcript (CLAUDE.md, rule 1), and does not so much as look at a path
- * inside one. So a line the global file already says is still given.
+ * inside one, under any spelling or case, the working directory and links
+ * included. So a line the global file already says is still given.
  * `@path` imports inside a file are not followed.
  *
  * How "already says" is matched, provisionally: in code, never by a model (a
  * model call costs quota, and the claims agents are off by default), and as
- * strictly as is still useful. A line is a duplicate only when one sentence
- * or list item of a file is the same text once case, punctuation, spacing
- * and a trailing claim id are set aside, and no heading or lead-in above it
- * holds a negation or a condition ("## Don't", "When releasing:"). Words in
- * another order, a different number, a negation or a condition on one side
- * only: all are different steers. A miss only repeats a line the agent
- * already has; a wrong drop would lose a steer.
+ * strictly as is still useful. A line is a duplicate only when one top-level
+ * sentence or list item of a file is the same text once case, runs of
+ * whitespace, one final period and a trailing claim id are set aside; every
+ * other character must match. A nested, struck-through or commented line
+ * never counts, nor one after a narrowing line in its section (see
+ * `candidates`). A miss only repeats a line the agent already has; a wrong
+ * drop would lose a steer.
  */
 
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, readlinkSync, realpathSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 
 export interface HandWritten {
@@ -46,45 +47,88 @@ export interface HandWritten {
 const MAX_FILE = 256 * 1024;
 /** Codex's `project_doc_max_bytes` when the profile does not set it. */
 export const CODEX_MAX_BYTES = 32 * 1024;
+/** The most links followed from one name. */
+const MAX_LINKS = 8;
 
+/**
+ * Whether `path` is `dir` or inside it, in any case: the Mac's file system
+ * takes `~/.Claude` for `~/.claude`.
+ */
 function inside(path: string, dir: string): boolean {
-  return path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep);
-}
-
-function real(path: string): string {
-  try {
-    return realpathSync(path);
-  } catch {
-    return path;
-  }
+  const [p, d] = [path.toLowerCase(), dir.toLowerCase()];
+  return p === d || p.startsWith(d.endsWith(sep) ? d : d + sep);
 }
 
 /**
- * The directories from `cwd` up, nearest first, ending below the root and
- * short of any login directory: nothing inside one is looked at.
+ * Where a name really leads, worked out one directory at a time: each step,
+ * and each link's target, is checked against the fences before it is looked
+ * at, so nothing inside a login directory is ever stat'd. Null when it is
+ * not there, loops, or leads into one.
+ */
+function realPath(
+  path: string,
+  fenced: (path: string) => boolean,
+): string | null {
+  let rest = resolve(path).split(sep).filter(Boolean);
+  let at: string = sep;
+  let hops = 0;
+  while (rest.length > 0) {
+    const next = join(at, rest[0]);
+    rest = rest.slice(1);
+    if (fenced(next)) return null;
+    try {
+      if (!lstatSync(next).isSymbolicLink()) {
+        at = next;
+        continue;
+      }
+      if (++hops > MAX_LINKS) return null;
+      const target = resolve(at, readlinkSync(next));
+      if (fenced(target)) return null;
+      rest = [...target.split(sep).filter(Boolean), ...rest];
+      at = sep;
+    } catch {
+      return null;
+    }
+  }
+  return fenced(at) ? null : at;
+}
+
+/**
+ * The directories from the real `cwd` up, nearest first, ending below the
+ * root and short of any login directory: nothing inside one is looked at.
  */
 function ancestors(cwd: string, fenced: (path: string) => boolean): string[] {
+  const start = realPath(cwd, fenced);
+  if (start === null) return [];
   const dirs: string[] = [];
-  for (let dir = resolve(cwd); dirname(dir) !== dir; dir = dirname(dir)) {
-    if (fenced(dir)) break;
+  for (let dir = start; dirname(dir) !== dir; dir = dirname(dir)) {
+    if (fenced(dir)) return [];
     dirs.push(dir);
   }
   return dirs;
 }
 
 function readFile(path: string, fenced: (path: string) => boolean) {
-  // Said lexically first, so that nothing inside a login directory is so
-  // much as looked at; then by where a link leads.
-  if (fenced(path)) return null;
+  const target = realPath(path, fenced);
+  if (target === null) return null;
   try {
-    const stat = statSync(path);
+    const stat = lstatSync(target);
     if (!stat.isFile() || stat.size > MAX_FILE) return null;
-    const target = real(path);
-    if (fenced(target)) return null;
-    return { target, bytes: readFileSync(path) };
+    return { target, bytes: readFileSync(target) };
   } catch {
-    // Not there, or not readable: nothing the provider is given either.
+    // Not readable: nothing the provider is given either.
     return null;
+  }
+}
+
+/** Whether something is at a name in a directory, looking only outside fences. */
+function exists(path: string, fenced: (path: string) => boolean): boolean {
+  if (fenced(path)) return false;
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -96,7 +140,13 @@ export function handWrittenFiles(
   session: { cwd: string; provider: string },
   profiles: string[],
 ): HandWritten[] {
-  const fences = profiles.flatMap((dir) => [resolve(dir), real(dir)]);
+  const fences = profiles.flatMap((dir) => {
+    try {
+      return [resolve(dir), realpathSync(dir)];
+    } catch {
+      return [resolve(dir)];
+    }
+  });
   const fenced = (path: string) => fences.some((fence) => inside(path, fence));
   const up = ancestors(session.cwd, fenced);
   const found: HandWritten[] = [];
@@ -106,7 +156,7 @@ export function handWrittenFiles(
     if (!file || seen.has(file.target)) return file !== null;
     seen.add(file.target);
     const bytes = file.bytes.subarray(0, Math.max(0, limit));
-    found.push({ path, text: new TextDecoder().decode(bytes) });
+    found.push({ path: file.target, text: new TextDecoder().decode(bytes) });
     return true;
   };
   switch (session.provider) {
@@ -121,7 +171,7 @@ export function handWrittenFiles(
       break;
     case "codex": {
       // From the repository's top, the nearest with `.git`, down.
-      const top = up.findIndex((dir) => existsSync(join(dir, ".git")));
+      const top = up.findIndex((dir) => exists(join(dir, ".git"), fenced));
       const dirs = top < 0 ? up.slice(0, 1) : up.slice(0, top + 1);
       let budget = CODEX_MAX_BYTES;
       for (const dir of dirs.reverse()) {
@@ -147,103 +197,140 @@ export function handWrittenFiles(
 
 // Matching
 
-const NEGATION =
-  /\b(not|no|never|none|nothing|nor|without|avoid|cannot|don't|dont|doesn't|isn't|aren't|won't|shouldn't|mustn't|can't)\b|n't\b/;
-const CONDITION =
-  /\b(if|when|whenever|unless|only|except|before|after|until|while|once|where|wherever)\b/;
+/** Words that narrow or reverse what comes after them, in a line as written. */
+const NARROWING = new RegExp(
+  "\\b(not|no|never|none|nothing|nor|without|avoid\\w*|cannot|don'?t|" +
+    "doesn'?t|isn'?t|aren'?t|won'?t|shouldn'?t|mustn'?t|can'?t|stop|" +
+    "if|when|whenever|unless|only|except|before|after|until|while|once|" +
+    "where|wherever|instead)\\b|n't\\b",
+  "i",
+);
 
-/** Text as compared: lowercased, no markup, punctuation or trailing id. */
+/**
+ * Text as compared: lowercased, runs of whitespace made one space, and one
+ * trailing period and a trailing claim id set aside. Nothing else: markup,
+ * signs and symbols must be the same on both sides.
+ */
 export function normalize(text: string): string {
-  return text.toLowerCase().replace(/[‘’]/g, "'")
-    .replace(/\s*\[[\w.-]+\]\s*$/, "")
-    .replace(/[^a-z0-9'\s]+/g, " ").replace(/'(?![a-z])|(?<![a-z])'/g, " ")
-    .replace(/\s+/g, " ").trim();
-}
-
-/** Whether a text holds a negation or a condition. */
-function narrows(text: string): boolean {
-  const said = normalize(text);
-  return NEGATION.test(said) || CONDITION.test(said);
-}
-
-/** One sentence or list item of a file, with whether what is above narrows it. */
-interface Unit {
-  text: string;
-  narrowed: boolean;
+  return text.replace(/[‘’]/g, "'").toLowerCase()
+    .replace(/\s+/g, " ").trim()
+    .replace(/\s*\[[\w.-]+\]$/, "").replace(/\.$/, "").trim();
 }
 
 /**
- * A file as sentences and list items, each knowing whether a heading or a
- * lead-in ending in a colon above it holds a negation or a condition.
+ * The sentences and list items of a file that may count as saying a line:
+ * top-level only, and none that is struck through, in a code block or an
+ * HTML comment, or anywhere after a line that could narrow it. Such a line
+ * is a heading (`#` or underlined), a bold line, or a line ending in a
+ * colon, whose words hold a negation or a condition; it narrows the rest of
+ * its section. When unsure, a line does not count.
  */
-function units(text: string): Unit[] {
-  const out: Unit[] = [];
+function candidates(text: string): string[] {
+  const lines = text.split(/\r?\n/);
+  const out: string[] = [];
+  /** Headings open now, and whether each narrows what is under it. */
   const headings: { level: number; narrows: boolean }[] = [];
-  let leadIn = false;
+  let narrowed = false;
   let block: string[] = [];
-  let item = false;
-  const flush = () => {
-    if (block.length === 0) return;
-    const whole = block.join(" ");
-    const narrowed = headings.some((heading) => heading.narrows) ||
-      (item && leadIn);
-    out.push({ text: whole, narrowed });
-    for (const sentence of whole.split(/(?<=[.!?])\s+/)) {
-      if (sentence !== whole) out.push({ text: sentence, narrowed });
-    }
-    if (!item) leadIn = /:\s*$/.test(whole) && narrows(whole);
-    block = [];
-  };
+  let blockOk = true;
   let fence = false;
-  for (const line of text.split(/\r?\n/)) {
+  let comment = false;
+  const flush = () => {
+    if (block.length > 0 && blockOk && !narrowed) {
+      const whole = block.join(" ");
+      out.push(whole);
+      for (const sentence of whole.split(/(?<=[.!?])\s+/)) {
+        if (sentence !== whole) out.push(sentence);
+      }
+    }
+    block = [];
+    blockOk = true;
+  };
+  const heading = (level: number, words: string) => {
+    flush();
+    while (headings.length && headings.at(-1)!.level >= level) headings.pop();
+    headings.push({ level, narrows: NARROWING.test(words) });
+    // A new section: narrowed only by a heading above it that narrows.
+    narrowed = headings.some((open) => open.narrows);
+  };
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
     const trimmed = line.trim();
+    if (comment || trimmed.startsWith("<!--")) {
+      flush();
+      comment = !/-->/.test(
+        trimmed.startsWith("<!--") ? trimmed.slice(4) : trimmed,
+      );
+      continue;
+    }
+    if (/<!--/.test(trimmed)) {
+      // A comment that opens mid-line hides the rest: the line counts not.
+      blockOk = false;
+      comment = !/<!--[\s\S]*-->/.test(trimmed);
+    }
     if (/^(```|~~~)/.test(trimmed)) {
       flush();
       fence = !fence;
       continue;
     }
     if (fence) continue;
-    const heading = /^(#{1,6})\s+(.*)$/.exec(trimmed);
-    if (heading) {
-      flush();
-      const level = heading[1].length;
-      while (headings.length && headings.at(-1)!.level >= level) headings.pop();
-      headings.push({ level, narrows: narrows(heading[2]) });
-      leadIn = false;
+    const atx = /^(#{1,6})\s+(.*)$/.exec(trimmed);
+    if (atx) {
+      heading(atx[1].length, atx[2]);
+      continue;
+    }
+    const under = lines[index + 1]?.trim() ?? "";
+    if (
+      trimmed && block.length === 0 && /^(=+|-+)$/.test(under) &&
+      !/^([-*+]|\d+[.)])\s/.test(trimmed)
+    ) {
+      heading(under.startsWith("=") ? 1 : 2, trimmed);
+      index++;
       continue;
     }
     if (!trimmed) {
       flush();
-      item = false;
       continue;
     }
-    const bullet = /^(?:[-*+]|\d+[.)])\s+(.*)$/.exec(trimmed);
-    if (bullet) {
+    if (/^([-*_]\s*){3,}$/.test(trimmed)) {
       flush();
-      item = true;
-      block.push(bullet[1]);
       continue;
     }
-    if (!item && block.length === 0) item = false;
-    block.push(trimmed.replace(/^>\s*/, ""));
+    const nested = /^\s+([-*+]|\d+[.)])\s/.test(line);
+    const bullet = /^([-*+]|\d+[.)])\s+(.*)$/.exec(trimmed);
+    const words = bullet ? bullet[2] : trimmed.replace(/^>\s*/, "");
+    const bold = /^(\*\*|__).*(\*\*|__)\W*$/.test(words);
+    const colon = /:\W*$/.test(words);
+    if (nested) {
+      // Never counted, and what follows it in its item is not either.
+      blockOk = false;
+    } else if (bullet) {
+      flush();
+      block.push(words);
+    } else {
+      block.push(words);
+    }
+    if (/~~/.test(words)) blockOk = false;
+    if ((bold || colon) && NARROWING.test(words)) {
+      blockOk = false;
+      flush();
+      narrowed = true;
+    }
   }
   flush();
   return out;
 }
 
-/** A file's units, worked out once for many lines. */
+/** A file's candidate texts, worked out once for many lines. */
 export interface Prepared {
   path: string;
-  units: { said: string; narrowed: boolean }[];
+  said: Set<string>;
 }
 
 export function prepare(files: HandWritten[]): Prepared[] {
   return files.map(({ path, text }) => ({
     path,
-    units: units(text).map((unit) => ({
-      said: normalize(unit.text),
-      narrowed: unit.narrowed,
-    })),
+    said: new Set(candidates(text).map(normalize).filter(Boolean)),
   }));
 }
 
@@ -251,10 +338,5 @@ export function prepare(files: HandWritten[]): Prepared[] {
 export function alreadySaid(line: string, files: Prepared[]): string | null {
   const said = normalize(line);
   if (!said) return null;
-  for (const file of files) {
-    if (file.units.some((unit) => !unit.narrowed && unit.said === said)) {
-      return file.path;
-    }
-  }
-  return null;
+  return files.find((file) => file.said.has(said))?.path ?? null;
 }

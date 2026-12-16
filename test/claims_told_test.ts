@@ -100,8 +100,8 @@ Things to avoid:
 - Rebasing a shared branch.
 `,
   }]);
-  // The same list item, across a wrapped line, whatever the case, markup
-  // and punctuation, with or without the claim's id.
+  // The same list item, across a wrapped line, whatever the case and
+  // spacing, with or without a final period and the claim's id.
   assertEquals(
     alreadySaid(
       "Work in a git worktree under ~/code/worktrees, never in the shared checkout",
@@ -109,8 +109,13 @@ Things to avoid:
     ),
     "/repo/CLAUDE.md",
   );
+  // Markup must match too.
   assertEquals(
     alreadySaid("Lead every PR description with why.", files),
+    null,
+  );
+  assertEquals(
+    alreadySaid("**Lead** every PR description with `why`", files),
     "/repo/CLAUDE.md",
   );
   assertEquals(
@@ -338,4 +343,29 @@ Deno.test("a running session told no claims is told of the first that reaches it
   assert(note.input.text.includes("Lead a PR with why."));
   assertEquals(told(id).map((event) => event.how), ["note"]);
   await host.stop();
+});
+
+Deno.test("nothing in a comment, and nothing after a narrowing lead-in in its section, counts", () => {
+  const said = (text: string, line: string) =>
+    alreadySaid(line, prepare([{ path: "/repo/CLAUDE.md", text }]));
+  assertEquals(
+    said("<!--\nSquash every merge.\n-->\n", "Squash every merge."),
+    null,
+  );
+  assertEquals(
+    said("Text <!-- Squash every merge. -->\n", "Squash every merge."),
+    null,
+  );
+  assertEquals(
+    said("When releasing:\n\nSquash every merge.\n", "Squash every merge."),
+    null,
+  );
+  // A new section starts clear.
+  assertEquals(
+    said(
+      "When releasing:\n\nTag it.\n\n## Merging\n\nSquash every merge.\n",
+      "Squash every merge.",
+    ),
+    "/repo/CLAUDE.md",
+  );
 });

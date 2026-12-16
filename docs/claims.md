@@ -260,23 +260,26 @@ these files and never writes to them (rule 5).
 - **Not read:** anything inside a provider's login directory, such as the user's
   global `~/.claude/CLAUDE.md`. Rule 1 of `CLAUDE.md` is that helm reads nothing
   in a profile but a session's transcript, and the user has not said this file may
-  be read. So helm does not even look at a path inside one. The walk up from the
-  working directory stops at the first login directory it meets, and a file
-  whose link leads into one is skipped. A line only the global file says is
-  still given. Provisional. Files in subdirectories below the working directory
-  are not read either: a provider loads them only once the agent works there,
-  and dropping a line for one would lose it everywhere else. `@path` imports are
-  not followed.
+  be read. So helm does not even look at a path inside one, under any spelling
+  or case. The working directory is resolved to its real path one step at a
+  time, each step checked before it is looked at, and a directory linked into a
+  login directory is not walked at all. A file whose link leads into one is
+  skipped the same way. A line only the global file says is still given.
+  Provisional. Files in subdirectories below the working directory are not read
+  either: a provider loads them only once the agent works there, and dropping a
+  line for one would lose it everywhere else. `@path` imports are not followed.
 - **How "already says" is matched (provisional, and strict on purpose):** in
   code, not by a model. A model call costs quota, and the claims agents are off
-  by default. A line is left out only when one sentence or list item of a file
-  is the same text once case, punctuation, markup, spacing and a trailing claim
-  id are set aside. It must also sit under no heading, and after no lead-in
-  ending in a colon, that holds a negation or a condition ("## Don't", "When
-  releasing:", "Things to avoid:"). Since the texts must be the same, neither
-  side can have a negation, a condition, a number or an order of words that the
-  other lacks. Rewordings are not caught. A miss only repeats something the
-  agent already has, while a wrong drop loses a steer for that directory.
+  by default. A line is left out only when one top-level sentence or list item
+  of a file is the same text. Case, runs of whitespace, one final period and a
+  trailing claim id are set aside, and nothing else: markup, signs and symbols
+  must match too (`C++` is not `C`, `-1` is not `1`). A file's line never counts
+  when it is nested, struck through, in a code block or an HTML comment, or
+  anywhere after a line that could narrow it in the same section. Such a line is
+  a heading (`#` or underlined), a bold line, or a line ending in a colon, with
+  a negation or condition word in it ("## Don't", "**Don't:**", "When
+  releasing:"). When unsure, nothing is dropped: a miss only repeats something
+  the agent already has, while a wrong drop loses a steer for that directory.
 - **Where it shows:** each line left out is noted per provider and directory
   under "Left out where a hand-written file already says it" in
   `data/claims/instructions.md` (that section is not given to agents), on the

@@ -325,7 +325,6 @@ Deno.test({
 // the forbidden thing is dropped.
 Deno.test({
   name: 'review F11: a list under a bold "Don\'t:" lead-in is narrowed',
-  ignore: true,
   fn() {
     assertEquals(
       said("**Don't:**\n\n- Force push to main.\n", "Force push to main."),
@@ -339,7 +338,6 @@ Deno.test({
 // as a positive steer.
 Deno.test({
   name: "review F12: a nested item under a narrowing parent item is narrowed",
-  ignore: true,
   fn() {
     assertEquals(
       said(
@@ -355,7 +353,6 @@ Deno.test({
 // a paragraph, so its negation does not narrow the list below it.
 Deno.test({
   name: 'review F13: a setext "Don\'t" heading narrows what is under it',
-  ignore: true,
   fn() {
     assertEquals(
       said("Don't\n-----\n\n- Force push to main.\n", "Force push to main."),
@@ -368,7 +365,6 @@ Deno.test({
 // is how a file retracts a rule: the file no longer says it.
 Deno.test({
   name: "review F14: a struck-out rule is not said",
-  ignore: true,
   fn() {
     assertEquals(
       said("- ~~Squash every merge.~~\n", "Squash every merge."),
@@ -381,7 +377,6 @@ Deno.test({
 // comparison, C++ against C.
 Deno.test({
   name: "review F15: a sign or symbol that changes the steer is kept",
-  ignore: true,
   fn() {
     assertEquals(said("Set retries to -1.\n", "Set retries to 1."), null);
     assertEquals(
@@ -398,7 +393,6 @@ Deno.test({
 // reads what it points to.
 Deno.test({
   name: "review F16: a working directory linked into a profile is not walked",
-  ignore: true,
   fn() {
     const profile = temp("helm-review-profile-");
     const outside = temp("helm-review-outside-");

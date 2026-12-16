@@ -257,3 +257,35 @@ Deno.test("a Codex child can review its Claude parent's pitch", async () => {
   assertEquals(review.report?.text, "It breaks on a move.");
   await r.host.stop();
 });
+
+Deno.test("where its driver can carry them, a Gemini or Codex child has helm's tools, named in its own words", async () => {
+  const r = await crossRig();
+  for (const provider of ["antigravity", "codex"] as const) {
+    r.other(provider).source.capabilities.sessionTools = true;
+  }
+  await r.trust("antigravity");
+  await r.trust("codex");
+  const parent = await r.start();
+  for (
+    const [provider, own, not] of [
+      ["antigravity", "invoke_subagent", "spawn_agent"],
+      ["codex", "spawn_agent", "invoke_subagent"],
+    ] as const
+  ) {
+    const child = await r.spawn(parent, { provider, prompt: "help" });
+    const input = started(r.other(provider).calls, child);
+    const names = (input.tools ?? []).map((tool) => tool.name);
+    for (const name of ["spawn_session", "send_message", "show_panel"]) {
+      assert(names.includes(name), `${provider} lacks ${name}`);
+    }
+    const text = input.instructions ?? "";
+    assertStringIncludes(text, "Working with other agents in helm");
+    assertStringIncludes(text, own);
+    assert(!text.includes(not));
+    assert(!text.includes("built-in Agent tool"));
+    // With no origin field, it is told how to tell the user's words apart.
+    assertStringIncludes(text, "reaches you as the user's turn");
+    assert(!text.includes("delivered to that agent"));
+  }
+  await r.host.stop();
+});

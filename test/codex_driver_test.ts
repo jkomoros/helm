@@ -611,3 +611,84 @@ Deno.test("Codex cannot be told something without a turn", async () => {
   assertEquals(result.status, "unsupported");
   await driver.stop();
 });
+
+/** A stand-in for helm's tool socket, which records what it leased. */
+function fakeServing() {
+  const leases: { id: string; revoked: boolean }[] = [];
+  return {
+    leases,
+    serving: {
+      lease(id: string) {
+        const lease = { id, revoked: false };
+        leases.push(lease);
+        return {
+          server: {
+            name: "helm",
+            command: "/bin/deno",
+            args: ["run", "pipe.ts"],
+            env: { HELM_TOOLS_PORT: "1", HELM_TOOLS_KEY: "secret" },
+          },
+          revoke: () => lease.revoked = true,
+        };
+      },
+    },
+  };
+}
+
+Deno.test("Codex: helm's tools are an MCP server of the process, the key in its environment", async () => {
+  const { leases, serving } = fakeServing();
+  const spawned: { args: string[]; env: Record<string, string> }[] = [];
+  const driver = new CodexDriver({
+    executable: "/opt/codex/bin/codex",
+    allowBypassPermissions: false,
+    baseEnv: { PATH: "/usr/bin" },
+    tools: serving,
+    spawn: ({ cwd, env, args }) => {
+      spawned.push({ args: args ?? [], env });
+      return new FakeAppServer(cwd, env);
+    },
+  });
+  assertEquals(driver.source.capabilities.sessionTools, true);
+  driver.start({
+    onEvent: () => {},
+    onPermissionRequest: () => Promise.resolve({ outcome: "deny" }),
+    onSessionClosed: () => {},
+  });
+  const run = () => Promise.resolve({ text: "" });
+  await driver.startSession("s1", {
+    ...context,
+    text: "go",
+    tools: [
+      { name: "list_sessions", description: "", parameters: {}, run },
+      {
+        name: "run_on_machine",
+        description: "",
+        parameters: {},
+        asksPermission: true,
+        run,
+      },
+    ],
+    withoutNativeSubagents: true,
+  });
+  const [{ args, env }] = spawned;
+  assertEquals(env.HELM_TOOLS_KEY, "secret");
+  assert(!args.join(" ").includes("secret"));
+  assert(args.includes('mcp_servers.helm.command="/bin/deno"'));
+  assert(args.includes('mcp_servers.helm.args=["run","pipe.ts"]'));
+  assert(
+    args.includes(
+      'mcp_servers.helm.env_vars=["HELM_TOOLS_PORT","HELM_TOOLS_KEY"]',
+    ),
+  );
+  assert(
+    args.includes('mcp_servers.helm.default_tools_approval_mode="approve"'),
+  );
+  assert(
+    args.includes(
+      'mcp_servers.helm.tools.run_on_machine.approval_mode="prompt"',
+    ),
+  );
+  assert(args.join(" ").includes("--disable multi_agent"));
+  await driver.release("s1");
+  assertEquals(leases, [{ id: "s1", revoked: true }]);
+});

@@ -774,13 +774,13 @@ between providers:
   user has run a session of it there. A spawn never trusts a directory for any
   provider.
 
-**What the child has.** No bus tools: only the Claude driver can hand a session
-helm's tools (an in-process MCP server). Its system prompt says another agent
-started it, how to read the envelope, and that its last message each turn goes
-back as its report (`childInstructions`). Its parent can message it, wait on it,
-read it and stop it as any child; the user can type to it, stop it, take it over
-and answer its held acts. It cannot message its parent mid-turn or start
-sessions of its own.
+**What the child has.** The bus tools, as any session: Claude's in process,
+Codex's and Antigravity's as an MCP server over helm's tool socket
+(`tool-socket.ts`). Its instructions name its own provider's sub-agent tool,
+and, since neither Codex nor ACP carries an input's origin, tell it that only an
+input with no helm line is the user's. A driver without tools (`sessionTools`
+false, a test's fake) gives a child `childInstructions` instead: its last
+message each turn goes back as its report.
 
 **Reading its turns.** The bus finds a turn's end by the normalized `result`
 kind every dialect maps to, whether it ran to its end by the dialect's own word

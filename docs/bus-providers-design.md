@@ -1,11 +1,20 @@
 # Codex and Antigravity sessions on the bus: a design
 
-Status: a design, for the user to decide on before anything is built. Nothing
-here has run live. What was learnt came from `codex` 0.163.0's own protocol
-schema (`codex app-server generate-ts`, with and without `--experimental`), its
-`features list`, the strings in its binary, `agy` 1.5.31's `acp --help` and the
-changelog `agy` carries in its binary, and helm's code on `main` (5c09285) and
-the unlanded branches `bus-width`, `bus-detach-final` and `bus-report-once`.
+Status: built in its simplest form (`tool-socket.ts`): one transport, MCP over
+stdio for both, to a loopback socket rather than a Unix one, since Deno grants a
+Unix socket only by its exact path. Live checks: Codex calls helm's tools
+unasked with `default_tools_approval_mode = "approve"`; `agy` loads them at once
+as `mcp_helm_<name>`, and its auto-review escalates each call, which the ACP
+driver answers itself for helm's own tools. What follows is the design as
+written before that.
+
+Original status: a design, for the user to decide on before anything is built.
+Nothing here has run live. What was learnt came from `codex` 0.163.0's own
+protocol schema (`codex app-server generate-ts`, with and without
+`--experimental`), its `features list`, the strings in its binary, `agy`
+1.5.31's `acp --help` and the changelog `agy` carries in its binary, and helm's
+code on `main` (5c09285) and the unlanded branches `bus-width`,
+`bus-detach-final` and `bus-report-once`.
 
 ## The goal
 

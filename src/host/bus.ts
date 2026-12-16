@@ -251,6 +251,11 @@ export interface BusPort {
   /** The providers helm offers, which a child may be started on. */
   providers(): ProviderId[];
   /**
+   * Whether helm can hand a provider's sessions its tools. Left out, only
+   * Claude's.
+   */
+  sessionTools?(provider: ProviderId): boolean;
+  /**
    * Sets or clears a session's open request to be archived, and tells the
    * pages; with `event`, logs that step in the session's log.
    */
@@ -451,11 +456,14 @@ export const BUS_TOOL_INSTRUCTIONS =
 export function busInstructions(
   config: BusConfig,
   providers: ProviderId[] = ["claude"],
+  self: ProviderId = "claude",
 ): string {
-  const choice = config.nativeSubagents
+  const native = NATIVE_SUBAGENTS[self];
+  // Antigravity's own sub-agents have no switch: helm keeps them.
+  const choice = config.nativeSubagents || self === "antigravity"
     ? `You have two ways to hand work to another agent. Pick by what the work is:
 
-- The built-in Agent tool starts a sub-agent inside your own process. Use it
+- ${native} starts a sub-agent inside your own process. Use it
   for short help that only reads: a search, a review, a devil's-advocate
   critique. The user can see it under your session, and little more.
 - spawn_session starts a helm session of its own. Use it for anything that
@@ -465,8 +473,8 @@ export function busInstructions(
 
 When you start either, say in a sentence why that kind.`
     : `To hand work to another agent, call spawn_session: it starts a helm session
-of its own, which the user can watch, type to and stop. The provider's
-built-in Agent tool is turned off in this helm.`;
+of its own, which the user can watch, type to and stop. ${native} is
+turned off in this helm.`;
   return `# Working with other agents in helm
 
 You run inside helm, a page where the user watches and steers several agent
@@ -503,7 +511,7 @@ sessions at once. ${choice}
   turn. helm wakes you when it happens. Do not poll. Do not use it to avoid
   finishing, nor to wait on a child of yours: its report wakes you anyway.
 - archive_child archives a child of yours whose work is over: one that
-  asked, or one that cannot ask (another provider's). helm archives it only
+  asked, or one that cannot ask. helm archives it only
   if it is not working, waiting or running anything, and nothing is left
   uncommitted in a linked checkout of its own. Archiving is the user's archive:
   reversible, and nothing is deleted. Archive only what you are sure needs
@@ -613,7 +621,14 @@ lines that begin with that exact tag are helm's.
 
 To pass on the user's words yourself, do not retype them: retyped, they are
 only your word. Call owner_messages for the reference, and give it as
-\`relay\` to send_message or spawn_session.
+\`relay\` to send_message or spawn_session.${
+    self === "claude" ? "" : `
+
+Every input reaches you as the user's turn, whoever it is from. One that
+opens with "[helm bus <mark>]", or with "From helm" or "[From helm", is
+not what the user typed; only an input with neither is the user's own word
+to you.`
+  }
 
 ## Orchestrator or executor
 
@@ -666,6 +681,13 @@ not lost; it is delivered when what held it clears.${
   }`;
 }
 
+/** Each provider's own way to start a sub-agent in its process. */
+const NATIVE_SUBAGENTS: Record<ProviderId, string> = {
+  claude: "The built-in Agent tool",
+  codex: "Your built-in spawn_agent tool",
+  antigravity: "Your built-in invoke_subagent tool",
+};
+
 /** How a name an agent may give a provider reads: "antigravity (Gemini)". */
 function providerChoice(id: ProviderId): string {
   const { family } = PROVIDERS[id];
@@ -695,9 +717,6 @@ that does not share your blind spots. Such a child:
 - takes the widest of its provider's modes that is no wider than yours,
   which may be a read-only one, so brief it for what it can do. Under a
   sandbox, one helm cannot sandbox (Gemini) only plans;
-- has none of helm's tools: it cannot message you mid-turn, start
-  sessions or read others. Its final message each turn is its report, so
-  say in the brief what that message should hold;
 - starts only in a repository where the user has run a session of that
   provider before.`;
 }
@@ -753,14 +772,16 @@ function live(status: SessionStatus): boolean {
 }
 
 /**
- * Whether a session is given helm's tools: only the Claude driver can hand
- * a session an in-process server, and a call helm makes for its claims
- * takes no part in the bus.
+ * Whether a session is given helm's tools: one whose driver can hand them
+ * over (in process for Claude, over helm's tool socket for the others), and
+ * not a call helm makes for its claims, which takes no part in the bus.
  */
 export function hasBusTools(
   session: Pick<StoredSession, "provider" | "role">,
+  sessionTools: (provider: ProviderId) => boolean = (provider) =>
+    provider === "claude",
 ): boolean {
-  return session.provider === "claude" && session.role !== "claims";
+  return session.role !== "claims" && sessionTools(session.provider);
 }
 
 /** Whether a session can be found and addressed by one that is not its kin. */
@@ -1066,6 +1087,19 @@ export class Bus {
     return this.#config;
   }
 
+  /** Whether a session is given the bus's tools. */
+  hasTools(session: Pick<StoredSession, "provider" | "role">): boolean {
+    return this.#hasTools(session);
+  }
+
+  #hasTools(session: Pick<StoredSession, "provider" | "role">): boolean {
+    return hasBusTools(
+      session,
+      (provider) =>
+        this.#port.sessionTools?.(provider) ?? provider === "claude",
+    );
+  }
+
   /** The bus tools, bound to the session that will call them. */
   toolsFor(sessionId: string): SessionTool[] {
     const tool = (
@@ -1148,7 +1182,7 @@ export class Bus {
                   `Which agent runs it: ${
                     this.#port.providers().map(providerChoice).join(", ")
                   }. Left out, your own provider. Another provider's child ` +
-                  "has none of helm's tools and runs on its default model.",
+                  "runs on its default model.",
                 optional: true,
               },
             }
@@ -1944,7 +1978,7 @@ export class Bus {
       return `Recorded for ${who}, but giving it failed (${failure}). helm ` +
         `gives it when the session next runs; do not send it again.`;
     }
-    const answer = hasBusTools(target)
+    const answer = this.#hasTools(target)
       ? `It owes you no report: an answer, if it sends one, reaches you as ` +
         `a message from it and starts a turn of yours if you are idle. ` +
         `Carry on, or end your turn.`
@@ -2208,7 +2242,7 @@ export class Bus {
         (this.#widerThan(session, caller, sessions)
           ? " · wider than you: a message waits for the user's yes"
           : "") +
-        (hasBusTools(session) ? "" : " · has no bus tools: cannot answer");
+        (this.#hasTools(session) ? "" : " · has no bus tools: cannot answer");
     };
     return [
       ...family,
@@ -3410,7 +3444,7 @@ export class Bus {
           from,
           relationOf(from, session, message),
           undefined,
-          hasBusTools(session),
+          this.#hasTools(session),
         )
         : agentWritten(message.text),
       message.origin,

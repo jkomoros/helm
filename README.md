@@ -10,9 +10,9 @@ tailnet, which interleaves Claude with Codex and Antigravity (Gemini) and grows
 its own features.
 
 v0 is the "move-in" milestone: small and solid enough to run real Claude and
-Codex sessions in. A Claude session can start Codex and Antigravity sessions
-over the agent bus, but a Codex or Antigravity session has no bus tools of its
-own yet; nor is there rollback of a self-update that goes wrong.
+Codex sessions in. Sessions of every provider have helm's own tools (the agent
+bus, panels, other machines), so any of them can lead or be a child. There is no
+rollback of a self-update that goes wrong.
 
 The design is worth revisiting when any of these stops being true:
 
@@ -246,7 +246,10 @@ Two halves with a narrow boundary between them, in one process for now.
   normalizer and the page alike, and telling whose protocol a logged event is in
   (a moved session's log has more than one). `json-rpc.ts` and `child-env.ts`:
   the stdio transport the Codex and ACP drivers share, and what no provider's
-  process may see of helm's environment.
+  process may see of helm's environment. `tool-socket.ts` and `tool-pipe.ts`:
+  helm's own tools for a Codex or Antigravity session, as an MCP server the
+  provider runs over stdio, a pipe to a loopback socket in the host that serves
+  one session's tools for each per-process key.
 - `host.ts`: turns commands into driver calls and receipts, provider events into
   log entries and session status, and permission requests into held acts. It
   holds one driver per provider and routes each session to its own. The
@@ -507,18 +510,17 @@ in a note drawn as helm's words; Push back sends the user's own message. A mark
 the user decided on folds to one quiet line below the open ones ("pitch v1 · you
 pushed back · 2 turns ago ▸"), and ✕ on any mark dismisses it from the overview,
 with Undo for a few seconds: a `helm.mark.dismissed` record of the user's view,
-of which the agent is told nothing. Codex and Antigravity sessions have no bus
-tools, so make no marks: their overview shows the latest reply. A child the
-agent starts with `spawn_session`'s `reviews: "pitch"` reviews the draft that
-becomes the next pitch, or the current one; the card says who reviewed this
-version before and since it was marked, how each stands and what each reported,
-or that it is not reviewed since an earlier version. Under the pitch,
-**Assumptions** lists the judgement calls the agent noted with the bus tool
-`note_assumption`, one sentence each: the user locks one (✓, a record, and a
-note to the agent on helm's channel) or rejects one (✗, with a message of their
-own saying why), and an agent can neither settle one nor replace one the user
-locked (`src/host/assumptions.ts`). The host folds each session's share from its
-log (`src/host/overview.ts`) and looks landing up in git on demand
+of which the agent is told nothing. A session that makes no mark shows its
+latest reply. A child the agent starts with `spawn_session`'s `reviews: "pitch"`
+reviews the draft that becomes the next pitch, or the current one; the card says
+who reviewed this version before and since it was marked, how each stands and
+what each reported, or that it is not reviewed since an earlier version. Under
+the pitch, **Assumptions** lists the judgement calls the agent noted with the
+bus tool `note_assumption`, one sentence each: the user locks one (✓, a record,
+and a note to the agent on helm's channel) or rejects one (✗, with a message of
+their own saying why), and an agent can neither settle one nor replace one the
+user locked (`src/host/assumptions.ts`). The host folds each session's share
+from its log (`src/host/overview.ts`) and looks landing up in git on demand
 (`src/host/landing.ts`). `docs/overview.md` has the design and what is not
 built.
 
@@ -954,6 +956,28 @@ looks helm takes of itself; a trial start never takes one.
 
 What v0 enforces in its own code, and what it leaves to the provider.
 
+### helm's tools in another process
+
+A Codex or Antigravity session reaches helm's tools through a program its
+provider runs (`tool-pipe.ts`), which connects to a socket on 127.0.0.1 at a
+port the system picks and presents a key. The socket is not HTTP, is not what
+`tailscale serve` forwards, and reaches no `HostApi`.
+
+- **Enforced:** a key is 32 random bytes made when the session's process starts,
+  held in memory only, given to the pipe in its environment (never argv), good
+  for one connection at a time, and dead when the process ends. It grants that
+  session's tools under that session's own checks, nothing else.
+- **Not enforced:** an agent running as the same user can read another process's
+  environment and so a sibling's key, as it can read `data/local-key`.
+- **Approval:** helm's tools run unasked, as for Claude, except one that asks
+  the human itself (`run_on_machine`). For Codex that is helm's own server's
+  `default_tools_approval_mode`, set by `-c` and written to no file; for
+  Antigravity the ACP driver answers `agy`'s permission request for those of
+  helm's tools itself, and no other.
+- **Known gaps:** Antigravity's own sub-agents cannot be turned off, and a call
+  of theirs to helm's tools runs as their session's. `agy`'s time limit on a
+  long tool call (a `wait_for_session`, a panel left open) is untested.
+
 ### helm's own checkout
 
 The checkout helm serves is where landed code arrives, and holds the deploy
@@ -1125,8 +1149,7 @@ each PR's account.
   an hour, to 60 characters, with a reason. Every rename, the user's or an
   agent's, is a `helm.renamed` event saying who and drawn as a quiet note; the
   small model's name for a new session gives way to either
-  (`src/host/rename.ts`). Codex and Antigravity sessions have no bus tools, so
-  do not rename themselves.
+  (`src/host/rename.ts`).
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
   every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,

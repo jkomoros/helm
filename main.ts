@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { scheduleBackups } from "./src/backup/schedule.ts";
 import { loadConfig } from "./src/config.ts";
 import { AcpDriver } from "./src/host/acp-driver.ts";
+import { ToolSocket } from "./src/host/tool-socket.ts";
 import { ANTIGRAVITY } from "./src/host/antigravity.ts";
 import { ClaudeDriver } from "./src/host/claude-driver.ts";
 import { CodexDriver } from "./src/host/codex-driver.ts";
@@ -57,6 +58,9 @@ const deploys = Deno.env.get("HELM_START") === "deploy";
 Deno.mkdirSync(config.dataDir, { recursive: true });
 const store = new Store(join(config.dataDir, "helm.db"));
 const machines = new Machines(new Enrolment(config.dataDir));
+// helm's own tools for Codex and Antigravity sessions, over a Unix socket.
+const toolSocket = new ToolSocket();
+await toolSocket.start();
 // Made once the host is: until then helm's own "deployed" is not known.
 const live: { deployer?: Deployer } = {};
 const host = new AgentHost({
@@ -75,6 +79,7 @@ const host = new AgentHost({
         new CodexDriver({
           executable: config.codexExecutable,
           allowBypassPermissions: config.allowBypassPermissions,
+          tools: toolSocket,
         }),
       ]
       : []),
@@ -84,6 +89,7 @@ const host = new AgentHost({
         new AcpDriver({
           agent: ANTIGRAVITY,
           executable: config.antigravityExecutable,
+          tools: toolSocket,
         }),
       ]
       : []),
@@ -222,6 +228,7 @@ async function stop() {
   machines.close();
   await server.stop();
   await host.stop();
+  await toolSocket.stop();
   store.close();
   Deno.exit(0);
 }

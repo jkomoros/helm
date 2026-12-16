@@ -717,13 +717,7 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   reject for the user, shown under the pitch.
 - **Reviews.** A slot for adversarial reviews of the pitch, and `reviews:` on
   `spawn_session` to say a child is one, so its report lands there.
-- **Assumptions for Codex and Antigravity**, which have no bus tools.
-- **`set_goal` for Codex and Antigravity**, which have no bus tools: the user's
-  edit is how they get a goal, and they are reminded of it on a resume or wake
-  as Claude is.
-- **Agent marks for Codex and Antigravity**, which have no bus tools.
 - **Done-when progress**: reading the work against what done was said to be.
-- **Progress for Codex and Antigravity**, which have no bus tools.
 - **Who is driving.** A child the user typed to would show "you're driving";
   nothing records that yet.
 - Paging a large family, and landing for a session whose directory is a

@@ -383,3 +383,120 @@ Deno.test("Antigravity's subcommands say its models, account and limits", () => 
     },
   ]);
 });
+
+Deno.test("ACP: helm's tools go in mcpServers, made again for each process", async () => {
+  const leases: { revoked: boolean }[] = [];
+  const agents: FakeAgent[] = [];
+  const driver = new AcpDriver({
+    agent: ANTIGRAVITY,
+    executable: "/bin/agy",
+    baseEnv: { HOME: "/home" },
+    tools: {
+      lease() {
+        const lease = { revoked: false };
+        leases.push(lease);
+        return {
+          server: {
+            name: "helm",
+            command: "/bin/deno",
+            args: ["run", "pipe.ts"],
+            env: { HELM_TOOLS_KEY: `k${leases.length}` },
+          },
+          revoke: () => lease.revoked = true,
+        };
+      },
+    },
+    spawn: ({ cwd, env }) => {
+      const agent = new FakeAgent(cwd, env);
+      agents.push(agent);
+      return agent;
+    },
+  });
+  assertEquals(driver.source.capabilities.sessionTools, true);
+  await driver.start({
+    onEvent: () => {},
+    onPermissionRequest: () => Promise.resolve({ outcome: "allow" }),
+    onSessionClosed: () => {},
+  });
+  const tools = [{
+    name: "list_sessions",
+    description: "",
+    parameters: {},
+    run: () => Promise.resolve({ text: "" }),
+  }];
+  await driver.startSession("s", { ...context, tools, text: "go" });
+  assertEquals(
+    (agents[0].sent("session/new")[0].params as Record<string, unknown>)
+      .mcpServers,
+    [{
+      name: "helm",
+      command: "/bin/deno",
+      args: ["run", "pipe.ts"],
+      env: [{ name: "HELM_TOOLS_KEY", value: "k1" }],
+    }],
+  );
+  await driver.release("s");
+  assertEquals(leases[0].revoked, true);
+  await driver.stop();
+});
+
+Deno.test("ACP: helm's own tools are let through unasked, unless one asks the human", async () => {
+  const asked: string[] = [];
+  const agents: FakeAgent[] = [];
+  const driver = new AcpDriver({
+    agent: ANTIGRAVITY,
+    executable: "/bin/agy",
+    baseEnv: { HOME: "/home" },
+    tools: {
+      lease: () => ({
+        server: { name: "helm", command: "/d", args: [], env: {} },
+        revoke: () => {},
+      }),
+    },
+    spawn: ({ cwd, env }) => {
+      const agent = new FakeAgent(cwd, env);
+      agents.push(agent);
+      return agent;
+    },
+  });
+  await driver.start({
+    onEvent: () => {},
+    onPermissionRequest: (request) => {
+      asked.push(request.tool);
+      return Promise.resolve({ outcome: "allow" });
+    },
+    onSessionClosed: () => {},
+  });
+  const run = () => Promise.resolve({ text: "" });
+  await driver.startSession("s", {
+    ...context,
+    text: "go",
+    tools: [
+      { name: "list_sessions", description: "", parameters: {}, run },
+      {
+        name: "run_on_machine",
+        description: "",
+        parameters: {},
+        asksPermission: true,
+        run,
+      },
+    ],
+  });
+  const call = (id: string, name: string) =>
+    acpEvents.update("tool_call", {
+      toolCallId: id,
+      name,
+      kind: "other",
+      title: `Run ${name}`,
+      status: "pending",
+      rawInput: {},
+    }).update;
+  agents[0].ask("1", call("c1", "mcp_helm_list_sessions"));
+  agents[0].ask("2", call("c2", "mcp_helm_run_on_machine"));
+  agents[0].ask("3", call("c3", "mcp_other_list_sessions"));
+  await settle();
+  assertEquals(asked, ["mcp_helm_run_on_machine", "mcp_other_list_sessions"]);
+  const answers = agents[0].received.filter((message) => !message.method);
+  assertEquals(answers.length, 3);
+  await driver.stop();
+});

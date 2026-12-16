@@ -45,6 +45,7 @@ import {
   spawnRpcProcess,
 } from "./json-rpc.ts";
 import type { ProfileDescription, ProviderId } from "./types.ts";
+import type { StdioServer, ToolLease, ToolServing } from "./tool-socket.ts";
 
 /** Runs the agent's CLI once and resolves to its stdout. */
 export type RunCli = (args: string[]) => Promise<string>;
@@ -83,6 +84,18 @@ export interface AcpDriverOptions {
   run?: RunCli;
   /** What helm calls itself in `initialize`. */
   version?: string;
+  /** Serves helm's own tools to the session, as an MCP server. */
+  tools?: ToolServing;
+}
+
+/** helm's tool server as ACP's `mcpServers` names a stdio server. */
+export function acpToolServer(server: StdioServer): Record<string, unknown> {
+  return {
+    name: server.name,
+    command: server.command,
+    args: server.args,
+    env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
+  };
 }
 
 /** A message whose chunks are still arriving. */
@@ -107,6 +120,10 @@ interface LiveSession {
   /** Set when helm itself ends the process, so its end is not an error. */
   closing: boolean;
   pump: Promise<void>;
+  /** helm's tools, served to this process while it lives. */
+  lease: ToolLease | null;
+  /** The names `agy` gives those of them that run unasked. */
+  unasked: Set<string>;
 }
 
 /** Updates about the session, which can come in the middle of a message. */
@@ -171,9 +188,9 @@ export class AcpDriver implements AgentDriver {
         setModel: true,
         modes: [...agent.modes],
         sandbox: false,
-        // `session/new` takes MCP servers, which is how helm's tools will
-        // reach an agent in another process (`docs/agent-bus.md`).
-        sessionTools: false,
+        // `session/new` and `session/resume` take MCP servers, which is how
+        // helm's tools reach it (`tool-socket.ts`).
+        sessionTools: options.tools !== undefined,
         midTurnInput: true,
         callerSessionId: false,
         // `agy` takes a `cwd` on `session/resume` and goes on in the old one.
@@ -376,6 +393,10 @@ export class AcpDriver implements AgentDriver {
     const connection = new RpcConnection(process, this.#agent.name, {
       jsonrpc: "2.0",
     });
+    // Made again for each process: the key dies with the last one.
+    const lease = context.tools?.length && this.#options.tools
+      ? this.#options.tools.lease(id, context.tools, context.toolInstructions)
+      : null;
     const live: LiveSession = {
       process,
       connection,
@@ -385,6 +406,13 @@ export class AcpDriver implements AgentDriver {
       asking: new Set(),
       closing: false,
       pump: Promise.resolve(),
+      lease,
+      unasked: new Set(
+        lease
+          ? (context.tools ?? []).filter((tool) => !tool.asksPermission)
+            .map((tool) => `mcp_${lease.server.name}_${tool.name}`)
+          : [],
+      ),
     };
     this.#live.set(id, live);
     live.pump = this.#pump(id, live, callbacks);
@@ -401,7 +429,7 @@ export class AcpDriver implements AgentDriver {
         {
           ...(resumed ? { sessionId: resumed } : {}),
           cwd: context.cwd,
-          mcpServers: [],
+          mcpServers: lease ? [acpToolServer(lease.server)] : [],
           ...(meta ? { _meta: meta } : {}),
         },
       );
@@ -467,6 +495,7 @@ export class AcpDriver implements AgentDriver {
     this.#finishDraft(id, live);
     for (const ask of live.asking) ask.controller.abort();
     live.asking.clear();
+    live.lease?.revoke();
     if (this.#live.get(id) === live) this.#live.delete(id);
     if (!live.closing) {
       const detail = live.process.stderr().filter(Boolean).slice(-5)
@@ -557,6 +586,13 @@ export class AcpDriver implements AgentDriver {
         : { outcome: { outcome: "selected", optionId } };
     if (allow === null) {
       live.connection.respond(message.id, CANCELLED);
+      return;
+    }
+    // helm's own tools run unasked, as they do for Claude, unless one asks
+    // the human itself; `agy`'s auto-review would otherwise make every bus
+    // call a card. Only helm's own server's calls are answered so.
+    if (typeof call.name === "string" && live.unasked.has(call.name)) {
+      live.connection.respond(message.id, selected(allow));
       return;
     }
     const ask = { id: message.id, controller: new AbortController() };

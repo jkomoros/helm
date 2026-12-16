@@ -33,6 +33,7 @@ import type {
   PromptInput,
   PromptOptions,
   SessionContext,
+  SessionTool,
   SourceDescriptor,
   StartInput,
   SubagentAddress,
@@ -44,11 +45,14 @@ import type {
   ProfileAccount,
   ProfileDescription,
 } from "./types.ts";
+import type { StdioServer, ToolLease, ToolServing } from "./tool-socket.ts";
 
 export type SpawnAppServer = (options: {
   executable: string;
   cwd: string;
   env: Record<string, string>;
+  /** After `app-server`: config overrides and features. */
+  args?: string[];
 }) => RpcProcess;
 
 export interface CodexDriverOptions {
@@ -61,6 +65,38 @@ export interface CodexDriverOptions {
   spawn?: SpawnAppServer;
   /** What helm calls itself in `initialize`. */
   version?: string;
+  /** Serves helm's own tools to the session, as an MCP server. */
+  tools?: ToolServing;
+}
+
+/**
+ * The `-c` overrides that give one app-server helm's tools as an MCP server
+ * of its own. Values are TOML; a JSON string or list of strings is one. The
+ * key is in app-server's environment, named in `env_vars`, never in argv.
+ * A tool that asks permission is left to Codex's prompt; the rest are helm's
+ * own and run unasked, as they do for Claude.
+ */
+export function codexToolArgs(
+  server: StdioServer,
+  tools: SessionTool[],
+): string[] {
+  const prefix = `mcp_servers.${server.name}`;
+  const set = (key: string, value: unknown) => [
+    "-c",
+    `${prefix}.${key}=${JSON.stringify(value)}`,
+  ];
+  return [
+    ...set("command", server.command),
+    ...set("args", server.args),
+    ...set("env_vars", Object.keys(server.env)),
+    ...set("startup_timeout_sec", 30),
+    // A panel may wait on the human all night.
+    ...set("tool_timeout_sec", 24 * 60 * 60),
+    ...set("default_tools_approval_mode", "approve"),
+    ...tools.filter((tool) => tool.asksPermission).flatMap((tool) =>
+      set(`tools.${tool.name}.approval_mode`, "prompt")
+    ),
+  ];
 }
 
 /**
@@ -105,7 +141,10 @@ export function codexEnv(
 
 /** Starts `codex app-server` as a child process. */
 const spawnAppServer: SpawnAppServer = (options) =>
-  spawnRpcProcess({ ...options, args: ["app-server"] });
+  spawnRpcProcess({
+    ...options,
+    args: ["app-server", ...(options.args ?? [])],
+  });
 
 interface LiveSession {
   configDir: string | undefined;
@@ -130,6 +169,8 @@ interface LiveSession {
   /** Set when helm itself ends the process, so its end is not an error. */
   closing: boolean;
   pump: Promise<void>;
+  /** helm's tools, served to this process while it lives. */
+  lease: ToolLease | null;
 }
 
 function failed(code: string, error: unknown): CommandExecutionResult {
@@ -308,6 +349,7 @@ export class CodexDriver implements AgentDriver {
         midTurnInput: true,
         callerSessionId: false,
         resumesElsewhere: true,
+        sessionTools: options.tools !== undefined,
       },
     };
   }
@@ -685,14 +727,25 @@ export class CodexDriver implements AgentDriver {
     if (!settings || !this.source.capabilities.modes.includes(context.mode)) {
       return failed("mode-not-offered", `Mode ${context.mode} is not offered.`);
     }
+    const lease = context.tools?.length && this.#options.tools
+      ? this.#options.tools.lease(id, context.tools, context.toolInstructions)
+      : null;
     let process: RpcProcess;
     try {
       process = this.#spawn({
         executable: this.#options.executable,
         cwd: context.cwd,
-        env: this.#env(context.configDir),
+        env: { ...this.#env(context.configDir), ...lease?.server.env },
+        args: [
+          ...(lease ? codexToolArgs(lease.server, context.tools ?? []) : []),
+          // Its own sub-agents off, so delegation goes through helm's.
+          ...(context.withoutNativeSubagents
+            ? ["--disable", "multi_agent"]
+            : []),
+        ],
       });
     } catch (error) {
+      lease?.revoke();
       return failed("spawn-failed", error);
     }
     const connection = new RpcConnection(process, "Codex app-server");
@@ -709,6 +762,7 @@ export class CodexDriver implements AgentDriver {
       approvals: new Map(),
       closing: false,
       pump: Promise.resolve(),
+      lease,
     };
     this.#live.set(id, live);
     live.pump = this.#pump(id, live, callbacks);
@@ -770,6 +824,7 @@ export class CodexDriver implements AgentDriver {
     }
     for (const approval of live.approvals.values()) approval.abort();
     live.approvals.clear();
+    live.lease?.revoke();
     if (this.#live.get(id) === live) this.#live.delete(id);
     if (!live.closing) {
       const detail = live.process.stderr().filter(Boolean).slice(-5)

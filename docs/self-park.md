@@ -246,5 +246,4 @@ queue, a recorded system prompt (reason `wake`), then the driver. It says:
 ## 11. Not built
 
 - Waking on a webhook. Everything GitHub is polled.
-- Waits for Codex and Antigravity sessions: they have no bus tools.
 - A judge that reads the web, Slack or email.

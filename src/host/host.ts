@@ -44,7 +44,6 @@ import {
   FAMILY_STOPPED,
   fitMode,
   fromHuman,
-  hasBusTools,
   humanTyped,
   modelCost,
   modeWidth,
@@ -1009,6 +1008,9 @@ export class AgentHost implements HostApi {
             this.#bus?.unarchived(sessionId);
           },
           providers: () => [...this.#drivers.keys()],
+          sessionTools: (provider) =>
+            this.#drivers.get(provider)?.source.capabilities.sessionTools ===
+              true,
           setArchiveRequest: (sessionId, request, event) => {
             this.#updateSession(sessionId, { archiveRequest: request }, false);
             if (event) this.#logArchiveRequest(sessionId, event);
@@ -1544,7 +1546,7 @@ export class AgentHost implements HostApi {
             as,
             unanswered,
             cutOff,
-            this.#bus !== null && session.provider === "claude",
+            this.#bus?.hasTools(session) ?? false,
             fromHelm,
           )
           : [...unanswered, ...fromHelm].join("\n\n"),
@@ -4126,9 +4128,9 @@ export class AgentHost implements HostApi {
   }
 
   #context(session: StoredSession): SessionContext {
-    // Codex has no in-process tools, and a call made for claims only
-    // answers: neither has the bus.
-    const bus = hasBusTools(session) ? this.#bus : null;
+    // A driver that cannot hand over tools, and a call made for claims,
+    // which only answers: neither has the bus.
+    const bus = this.#bus?.hasTools(session) ? this.#bus : null;
     const tools = [
       ...this.#tools(session),
       ...(bus ? bus.toolsFor(session.id) : []),
@@ -4146,7 +4148,11 @@ export class AgentHost implements HostApi {
       // Which kind of sub-agent to use, and how to read what the bus brings;
       // or, for a child with no bus tools, that its last word is its report.
       bus
-        ? busInstructions(bus.config, [...this.#drivers.keys()])
+        ? busInstructions(
+          bus.config,
+          [...this.#drivers.keys()],
+          session.provider,
+        )
         : session.parentId && session.role !== "claims"
         ? childInstructions()
         : "",
@@ -4170,8 +4176,7 @@ export class AgentHost implements HostApi {
       title: session.title,
       instructions: instructions || undefined,
       ...(tools.length > 0 ? { tools } : {}),
-      // Codex has no in-process tools; until helm serves it the bus over
-      // stdio, a Codex session has none and keeps its own sub-agents.
+      // A session without the bus keeps its provider's own sub-agents.
       ...(bus
         ? {
           toolInstructions: BUS_TOOL_INSTRUCTIONS,

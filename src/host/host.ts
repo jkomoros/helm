@@ -102,6 +102,7 @@ import type { Machines } from "../machines/machines.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import { claudeSpendsCredits, codexSpendsCredits } from "./overage.ts";
+import { leastUsedProfile } from "../client/usage.ts";
 import { PullFinder, sessionPullLinks } from "./pulls.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
@@ -1094,6 +1095,20 @@ export class AgentHost implements HostApi {
     const named = this.#logins(provider).defaultProfile ?? profiles[0];
     if (!this.#isReserve(named)) return named;
     return profiles.find((profile) => !this.#isReserve(profile)) ?? named;
+  }
+
+  /**
+   * The profile a new session starts on when none is named: the least used
+   * of the provider's everyday profiles, by the limits it last reported
+   * (`leastUsedProfile`, the same rule the page's form follows).
+   */
+  #startProfile(provider: ProviderId): string {
+    return leastUsedProfile(
+      this.#profiles(provider),
+      this.#store.limits(),
+      (profile) => this.#isReserve(profile),
+      this.#defaultProfile(provider),
+    ) ?? this.#defaultProfile(provider);
   }
 
   #isReserve(profile: string): boolean {
@@ -2477,7 +2492,7 @@ export class AgentHost implements HostApi {
     }
     const provider = command.provider ?? "claude";
     const driver = this.#driverFor(provider);
-    const profile = command.profile ?? this.#defaultProfile(provider);
+    const profile = command.profile ?? this.#startProfile(provider);
     if (!this.#profiles(provider).includes(profile)) {
       throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
     }
@@ -2743,13 +2758,13 @@ export class AgentHost implements HostApi {
           cwd: request.cwd,
           prompt: request.prompt,
           provider,
-          // Another provider's logins are its own: its default one. The
+          // Another provider's logins are its own: its least used one. The
           // human let the parent use a reserve profile, not its children:
-          // one runs on the provider's default instead, as one does when
-          // the parent's profile is no longer listed.
+          // one runs on the least used everyday profile instead, as one does
+          // when the parent's profile is no longer listed.
           profile: across || this.#isReserve(parent.profile) ||
               !this.#profiles(provider).includes(parent.profile)
-            ? this.#defaultProfile(provider)
+            ? this.#startProfile(provider)
             : parent.profile,
           mode: across
             ? this.#modeWithin(provider, this.#bus?.lineage(parent.id) ?? [])

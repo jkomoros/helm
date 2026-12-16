@@ -2,6 +2,8 @@ import { assertEquals } from "@std/assert";
 import type { ProfileLimit } from "../src/host/types.ts";
 import { TOP_TIER_MARK } from "../src/client/top-tier.ts";
 import {
+  leastUsedProfile,
+  profileLoad,
   profileUsage,
   PROVIDER_MARK,
   providerGlyph,
@@ -132,4 +134,136 @@ Deno.test("each provider's mark is its own, and none is the top-tier mark", () =
   ]);
   assertEquals(providerGlyph("antigravity"), PROVIDER_MARK.antigravity);
   assertEquals(providerGlyph("other"), "O");
+});
+
+const NOW = Date.UTC(2026, 11, 16, 12);
+const LATER = NOW / 1000 + 3600;
+const EARLIER = NOW / 1000 - 3600;
+const on = (
+  profile: string,
+  window: string,
+  used: number | null,
+  extra: Partial<ProfileLimit> = {},
+) => limit(window, used, { profile, resetsAt: LATER, ...extra });
+const none = () => false;
+
+Deno.test("a profile's load is its tightest window still running", () => {
+  assertEquals(
+    profileLoad([on("a", "five_hour", 0.2), on("a", "seven_day", 0.6)], NOW),
+    0.6,
+  );
+  // A window whose reset has passed is spent.
+  assertEquals(
+    profileLoad([
+      on("a", "five_hour", 0.9, { resetsAt: EARLIER }),
+      on("a", "seven_day", 0.3),
+    ], NOW),
+    0.3,
+  );
+  // Every window reset: known fresh.
+  assertEquals(
+    profileLoad([on("a", "five_hour", 0.9, { resetsAt: EARLIER })], NOW),
+    0,
+  );
+  // A refusing window is full.
+  assertEquals(
+    profileLoad([on("a", "five_hour", 0.5, { status: "rejected" })], NOW),
+    1,
+  );
+  // Windows the page does not show, and none at all: unknown.
+  assertEquals(profileLoad([on("a", "overage", 0.1)], NOW), null);
+  assertEquals(profileLoad([], NOW), null);
+});
+
+Deno.test("a new session starts on the least used profile", () => {
+  const limits = [
+    on("a", "five_hour", 0.7),
+    on("b", "five_hour", 0.1),
+    on("b", "seven_day", 0.4),
+    on("c", "seven_day", 0.3),
+  ];
+  assertEquals(
+    leastUsedProfile(["a", "b", "c"], limits, none, undefined, NOW),
+    "c",
+  );
+});
+
+Deno.test("a reserve profile is never the least used", () => {
+  const limits = [on("a", "five_hour", 0.9), on("r", "five_hour", 0)];
+  const reserve = (profile: string) => profile === "r";
+  assertEquals(
+    leastUsedProfile(["a", "r"], limits, reserve, undefined, NOW),
+    "a",
+  );
+  assertEquals(leastUsedProfile(["r"], limits, reserve, undefined, NOW), null);
+  assertEquals(leastUsedProfile([], limits, reserve, undefined, NOW), null);
+});
+
+Deno.test("a profile with no figures comes between roomy and tight", () => {
+  const roomy = [on("a", "five_hour", 0.79)];
+  assertEquals(leastUsedProfile(["a", "u"], roomy, none, undefined, NOW), "a");
+  const tight = [on("a", "five_hour", 0.8)];
+  assertEquals(leastUsedProfile(["a", "u"], tight, none, undefined, NOW), "u");
+  // Unknown ones tie: the first listed.
+  assertEquals(leastUsedProfile(["u", "v"], [], none, undefined, NOW), "u");
+});
+
+Deno.test("ties go to the profile listed first", () => {
+  const limits = [on("b", "five_hour", 0.2), on("a", "five_hour", 0.2)];
+  assertEquals(leastUsedProfile(["a", "b"], limits, none, undefined, NOW), "a");
+  assertEquals(leastUsedProfile(["b", "a"], limits, none, undefined, NOW), "b");
+});
+
+Deno.test("a window past its reset no longer counts against a profile", () => {
+  const limits = [
+    on("a", "five_hour", 0.95, { resetsAt: EARLIER }),
+    on("b", "five_hour", 0.3),
+  ];
+  assertEquals(leastUsedProfile(["a", "b"], limits, none, undefined, NOW), "a");
+  // Until then, it does.
+  assertEquals(
+    leastUsedProfile(["a", "b"], limits, none, undefined, EARLIER * 1000 - 1),
+    "b",
+  );
+});
+
+Deno.test("each provider picks among its own profiles", () => {
+  const limits = [
+    on("~/.claude-primary", "five_hour", 0.5),
+    on("~/.claude-second", "five_hour", 0.2),
+    on("~/.codex-a", "five_hour", 0.6),
+    on("~/.codex-b", "five_hour", 0.1),
+  ];
+  assertEquals(
+    leastUsedProfile(
+      ["~/.claude-primary", "~/.claude-second"],
+      limits,
+      none,
+      undefined,
+      NOW,
+    ),
+    "~/.claude-second",
+  );
+  assertEquals(
+    leastUsedProfile(
+      ["~/.codex-a", "~/.codex-b"],
+      limits,
+      none,
+      undefined,
+      NOW,
+    ),
+    "~/.codex-b",
+  );
+});
+
+Deno.test("ties, and no figures at all, go to the configured default", () => {
+  assertEquals(leastUsedProfile(["a", "b"], [], none, "b", NOW), "b");
+  const even = [on("a", "five_hour", 0.2), on("b", "five_hour", 0.2)];
+  assertEquals(leastUsedProfile(["a", "b"], even, none, "b", NOW), "b");
+  const less = [on("a", "five_hour", 0.1), on("b", "five_hour", 0.2)];
+  assertEquals(leastUsedProfile(["a", "b"], less, none, "b", NOW), "a");
+  // A reserve default is passed over; an unlisted one is ignored.
+  const reserve = (profile: string) => profile === "b";
+  assertEquals(leastUsedProfile(["a", "b"], [], reserve, "b", NOW), "a");
+  assertEquals(leastUsedProfile(["a", "b"], [], none, "z", NOW), "a");
 });

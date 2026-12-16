@@ -62,7 +62,9 @@ import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { Sounds } from "./sounds.ts";
 import {
+  leastUsedProfile,
   percentOf,
+  profileLoad,
   type ProfileUsage,
   profileUsage,
   providerGlyph,
@@ -2590,11 +2592,28 @@ export class HelmApp extends LitElement {
     const provider = this.#providerOf(this.#newProvider);
     if (!description || !provider) return html`<main class="pane"></main>`;
     // A reserve profile is chosen only by hand, never kept as the choice.
-    const profile = this.#newProfile &&
+    // Left unchosen, the least used of the provider's everyday profiles.
+    const chosen = this.#newProfile &&
         provider.profiles.includes(this.#newProfile) &&
         !this.#isReserve(this.#newProfile)
       ? this.#newProfile
-      : provider.defaultProfile;
+      : null;
+    const leastUsed = leastUsedProfile(
+      provider.profiles,
+      this.#limits,
+      (each) => this.#isReserve(each),
+      provider.defaultProfile,
+    );
+    const profile = chosen ?? leastUsed ?? provider.defaultProfile;
+    // Said only when helm knows how used it is, not when it was first of
+    // several it knows nothing of.
+    const marked = !chosen && leastUsed !== null &&
+        provider.profiles.length > 1 &&
+        profileLoad(
+            this.#limits.filter((limit) => limit.profile === leastUsed),
+          ) !== null
+      ? leastUsed
+      : null;
     const newReserve = `new:${provider.id}`;
     const cwd = String(
       this.#drafts.get("new:cwd") ?? description.recentDirectories[0] ?? "",
@@ -2708,6 +2727,7 @@ export class HelmApp extends LitElement {
                             each,
                             this.#accountLabel(each),
                             this.#isReserve(each) && "reserve",
+                            each === marked && "least used",
                           ].filter(Boolean).join(" · ")}</option>
                         `,
                     )}

@@ -477,3 +477,59 @@ Deno.test("a held session stays held across a restart, and is not resumed", asyn
   );
   await second.host.stop();
 });
+
+Deno.test("a session that names no profile starts on the least used everyday one", async () => {
+  const { host, store, start, session } = await rig();
+  const later = Math.floor(Date.now() / 1000) + 3600;
+  const write = (profile: string, utilization: number) =>
+    store.writeLimit({
+      profile,
+      window: "five_hour",
+      status: "allowed",
+      utilization,
+      resetsAt: later,
+    });
+  write("~/.claude-other", 0);
+  write("~/.claude", 0.6);
+  write("~/.claude-second", 0.2);
+  write("~/.codex", 0.9);
+  write("~/.codex-spare", 0);
+  const id = await start();
+  assertEquals(session(id).profile, "~/.claude-second");
+  // Codex's one everyday profile, however used; never its reserve.
+  const other = await start({ provider: "codex" });
+  assertEquals(session(other).profile, "~/.codex");
+  // Named, a profile stands.
+  const named = await start({ profile: "~/.claude" });
+  assertEquals(session(named).profile, "~/.claude");
+  await host.stop();
+});
+
+Deno.test("a child of a session on a reserve profile runs on the least used", async () => {
+  const { host, store, claude, start, session } = await rig();
+  for (
+    const [profile, utilization] of [["~/.claude", 0.7], [
+      "~/.claude-second",
+      0.5,
+    ]] as const
+  ) {
+    store.writeLimit({
+      profile,
+      window: "seven_day",
+      status: "allowed",
+      utilization,
+      resetsAt: Math.floor(Date.now() / 1000) + 3600,
+    });
+  }
+  const parent = await start({
+    profile: "~/.claude-other",
+    useReserve: true,
+  });
+  const outcome = await claude.tool(parent, "spawn_session", {
+    prompt: "do the part",
+  });
+  assertEquals(outcome.isError, false, outcome.text);
+  const child = host.listSessions().find((one) => one.parentId === parent)!;
+  assertEquals(session(child.id).profile, "~/.claude-second");
+  await host.stop();
+});

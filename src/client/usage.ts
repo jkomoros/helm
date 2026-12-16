@@ -54,6 +54,74 @@ export function tightest(
   return best;
 }
 
+/**
+ * How used a profile is, for choosing one to start on: its tightest window
+ * among those still running, 0 to 1 or more. A window whose reset has passed
+ * is spent and counts for nothing; when every window heard of has reset,
+ * the profile is known to be fresh, 0. Null when helm has heard nothing of
+ * how used it is.
+ */
+export function profileLoad(
+  limits: readonly ProfileLimit[],
+  now = Date.now(),
+): number | null {
+  const shown = shownLimits(limits);
+  let load: number | null = null;
+  let fresh = false;
+  for (const limit of shown) {
+    if (limit.resetsAt !== null && limit.resetsAt * 1000 <= now) {
+      fresh = true;
+      continue;
+    }
+    const used = usedOf(limit);
+    if (used === null) continue;
+    load = Math.max(load ?? 0, used);
+  }
+  return load ?? (fresh ? 0 : null);
+}
+
+/**
+ * Below this a profile is known to have room, and is chosen before one helm
+ * knows nothing of; from it on (where the panel turns to warn), after.
+ */
+export const ROOMY = 0.8;
+
+/**
+ * The profile a new session starts on when none is chosen: of `profiles`,
+ * not the reserve ones, the least used by its tightest window still running.
+ * One helm has heard nothing of comes after any known to be under `ROOMY`
+ * and before any known to be over: it may be fresh, or used elsewhere, or
+ * signed out. Ties go to `preferred` (the configured default), then to the
+ * one listed first, so with no figures at all the configured default stands.
+ * Null when every one is in reserve: the caller falls back to its default.
+ */
+export function leastUsedProfile(
+  profiles: readonly string[],
+  limits: readonly ProfileLimit[],
+  isReserve: (profile: string) => boolean,
+  preferred?: string,
+  now = Date.now(),
+): string | null {
+  const rank = (load: number | null): [number, number] =>
+    load === null ? [1, 0] : load < ROOMY ? [0, load] : [2, load];
+  let best: { profile: string; rank: [number, number] } | null = null;
+  const order = preferred !== undefined && profiles.includes(preferred)
+    ? [preferred, ...profiles.filter((profile) => profile !== preferred)]
+    : profiles;
+  for (const profile of order) {
+    if (isReserve(profile)) continue;
+    const own = limits.filter((limit) => limit.profile === profile);
+    const mine = rank(profileLoad(own, now));
+    if (
+      !best || mine[0] < best.rank[0] ||
+      (mine[0] === best.rank[0] && mine[1] < best.rank[1])
+    ) {
+      best = { profile, rank: mine };
+    }
+  }
+  return best?.profile ?? null;
+}
+
 export type UsageLevel = "ok" | "warn" | "full";
 
 /** Warn from 80%, alarm from 95% or once the provider refuses. */

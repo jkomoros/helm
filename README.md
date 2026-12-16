@@ -599,12 +599,26 @@ priority (`profilePriorities` in its `desktop/config.json`), is a fallback used
 only with the user's say-so. It is marked "reserve" in every picker, in the
 usage panel, the session header and the details rail, and it is never the
 default profile, the starting choice in a picker, a sub-agent's profile (a child
-of a session on one runs on the provider's default instead) or the profile
-helm's own calls (naming, claims) run on. Starting a session on one, or moving
-one there, is refused unless the command says the user agreed (`useReserve`),
-which the page sends only after asking "… is a reserve account, used only with
-your permission. Use it for this session?". A session already there needs no new
-question for each message.
+of a session on one runs on the least used everyday profile instead) or the
+profile helm's own calls (naming, claims) run on. Starting a session on one, or
+moving one there, is refused unless the command says the user agreed
+(`useReserve`), which the page sends only after asking "… is a reserve account,
+used only with your permission. Use it for this session?". A session already
+there needs no new question for each message.
+
+**A new session starts on the least used account.** Left unchosen, the
+new-session form's profile, and the profile of a session started without one (a
+sub-agent on another provider, or one whose parent's profile is reserve or no
+longer listed), is the provider's everyday profile with the most room:
+`leastUsedProfile` in `src/client/usage.ts`, one rule for the page and the host.
+A profile's load is its fullest usage window still running, a refusing window
+counting as full and one past its reset as spent. Profiles known to be under 80%
+come first, least used first; then those helm has no figures for (fresh, used
+elsewhere, or signed out: it cannot tell); then those at 80% or more. Ties go to
+the configured default, then to the order profiles are listed in, so with no
+figures at all the configured default stands. A reserve profile is never chosen.
+The form marks its pick "least used", and keeps a profile chosen by hand. A
+sub-agent on its parent's provider still runs on its parent's profile.
 
 Where this should grow:
 

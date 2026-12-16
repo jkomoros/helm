@@ -677,6 +677,8 @@ export interface ClaimsGardenerCommand extends CommandBase {
 /** Loads the seed found in the data directory. */
 export interface ClaimsImportCommand extends CommandBase {
   kind: "claims-import";
+  /** Only count what a load would do: nothing is loaded. */
+  preview?: boolean;
 }
 
 /** Starts a claims run now instead of when it comes due. */

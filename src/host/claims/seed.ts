@@ -173,7 +173,15 @@ export function importSeed(
       if (!id || !added.has(id)) continue;
       const by = text(seed.superseded_by);
       if (by && by !== id && store.has(by)) {
-        store.amend(id, { supersededBy: by }, SEED_ACTOR, "supersede");
+        // Replaced is replaced, whatever status the seed gave it besides.
+        const was = store.claim(id)!;
+        store.amend(
+          id,
+          { supersededBy: by, status: "superseded", held: true },
+          SEED_ACTOR,
+          "supersede",
+        );
+        if (was.active) result.active--;
       }
       const clashes = Array.isArray(seed.conflicts_with)
         ? seed.conflicts_with

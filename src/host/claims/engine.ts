@@ -211,6 +211,9 @@ const MAX_STEER_CHARS = 6_000;
 const MAX_CONTEXT_CHARS = 1_200;
 const MAX_NOTE = 2_000;
 const MAX_ATTEMPTS = 3;
+/** The most suggested links and suggested changes left waiting at once. */
+const MAX_WAITING_LINKS = 40;
+const MAX_WAITING_CHANGES = 24;
 const HISTORY_SHOWN = 60;
 const DETAIL_HISTORY = 200;
 const RUNS_SHOWN = 20;
@@ -248,6 +251,11 @@ function clamp(config: ClaimsConfig): ClaimsConfig {
 /** A guess at what a prompt costs, to keep a run inside the day's tokens. */
 function estimateTokens(system: string, prompt: string): number {
   return Math.ceil((system.length + prompt.length) / 3) + ANSWER_ALLOWANCE;
+}
+
+/** Thrown to undo a seed load made only to count what it would do. */
+class SeedPreview extends Error {
+  result: SeedResult | undefined;
 }
 
 export class ClaimsEngine {
@@ -543,8 +551,11 @@ export class ClaimsEngine {
       integrity: "owner",
       confirmedAt: this.#now().toISOString(),
       supersededBy: null,
-      // Words nobody had read are not let go on a bare yes.
-      ...(claim.integrity === "unscreened" ? { held: true } : {}),
+      // Words nobody had read are not let go on a bare yes, and neither is
+      // a claim brought back after it was withdrawn or replaced.
+      ...(claim.integrity === "unscreened" || isGone(claim)
+        ? { held: true }
+        : {}),
       ...this.#reach(reach),
     };
   }
@@ -598,6 +609,14 @@ export class ClaimsEngine {
             "Confirm the claim's wording before releasing it.",
           );
         }
+        if (claim.outward === true) {
+          // helm cannot yet hold each such act for the human's go, so the
+          // claim is kept on record and told to no agent.
+          throw new ClaimsError(
+            "outward-kept",
+            "A claim about an outward act is kept, and not told to agents.",
+          );
+        }
         return this.#store.amend(id, { held: false }, by, action, note);
       case "edit": {
         const text = fields.text === undefined
@@ -623,10 +642,17 @@ export class ClaimsEngine {
                 status: "standing",
                 integrity: "owner",
                 confirmedAt: this.#now().toISOString(),
-                flagged: claim.flagged || looksOutward(text),
               }
               : {}),
-            ...(reworded || moved || claim.integrity === "owner"
+            ...(reworded || moved
+              ? {
+                flagged: claim.flagged || looksOutward(text ?? "") ||
+                  looksOutward(scope?.when ?? ""),
+              }
+              : {}),
+            // What the words reach is said only of words the human has
+            // said yes to: theirs after this edit, or theirs before it.
+            ...(reworded || claim.integrity === "owner"
               ? this.#reach(fields.reach)
               : {}),
           },
@@ -774,7 +800,12 @@ export class ClaimsEngine {
           after[key] = changes[key];
         }
         this.#store.amend(claim.id, changes, by, decision.effect, label);
-        record.undo.push({ claimId: claim.id, before, after });
+        record.undo.push({
+          claimId: claim.id,
+          before,
+          after,
+          seq: this.#store.lastChange(claim.id),
+        });
         record.decisions.push({
           claimId: claim.id,
           effect: decision.effect,
@@ -803,6 +834,17 @@ export class ClaimsEngine {
       for (const entry of question.answer?.undo ?? []) {
         const claim = this.#store.claim(entry.claimId);
         if (!claim) continue;
+        // Changed since the answer (reworded, moved, released): it is no
+        // longer the claim the answer was about, and stays as it is.
+        if (this.#store.lastChange(claim.id) !== entry.seq) {
+          this.#store.record(
+            claim.id,
+            by,
+            "reopen",
+            `${note}. Left as it is: it has changed since that answer.`,
+          );
+          continue;
+        }
         const back: Record<string, unknown> = {};
         for (const key of Object.keys(entry.after) as (keyof ClaimFields)[]) {
           if (JSON.stringify(claim[key]) === JSON.stringify(entry.after[key])) {
@@ -946,9 +988,17 @@ export class ClaimsEngine {
     } else if (proposal.kind === "scope" && proposal.scope) {
       // The claim's own text, in a new place: held again until the human
       // says what it reaches there.
+      // Only where it applies moves. A condition in words is the human's
+      // to write: it is given to agents as a heading.
+      const { when: _when, ...where } = proposal.scope;
+      const scope = normalizeScope({
+        ...where,
+        ...(claim.scope.when ? { when: claim.scope.when } : {}),
+      });
+      if (sameScope(scope, claim.scope)) return;
       this.#store.amend(
         claim.id,
-        { scope: normalizeScope(proposal.scope), held: true, outward: null },
+        { scope, held: true, outward: null },
         by,
         "edit",
         note,
@@ -969,7 +1019,10 @@ export class ClaimsEngine {
    * directory given. A first load may leave some claims active; a later one
    * only adds proposals.
    */
-  async importSeed(from?: string): Promise<SeedResult> {
+  async importSeed(
+    from?: string,
+    options: { preview?: boolean } = {},
+  ): Promise<SeedResult> {
     const directory = from ?? this.#seedDir();
     const seed = directory && await readSeed(directory);
     if (!seed) {
@@ -978,9 +1031,24 @@ export class ClaimsEngine {
         "There is no claims.json in the claims-seed directory.",
       );
     }
-    const result = importSeed(this.#store, seed.claims, seed.questions, {
-      maxOpenQuestions: this.#config.maxOpenQuestions,
-    });
+    const load = () =>
+      importSeed(this.#store, seed.claims, seed.questions, {
+        maxOpenQuestions: this.#config.maxOpenQuestions,
+      });
+    if (options.preview) {
+      // What a load would do, without doing it: loaded, counted, undone.
+      const undone = new SeedPreview();
+      try {
+        this.#store.transaction(() => {
+          undone.result = load();
+          throw undone;
+        });
+      } catch (error) {
+        if (error !== undone) throw error;
+      }
+      return undone.result!;
+    }
+    const result = load();
     this.#changed();
     return result;
   }
@@ -1398,18 +1466,51 @@ export class ClaimsEngine {
    */
   #suggest(found: ReturnType<typeof readSuggestions>) {
     const counts = { links: 0, changes: 0, questions: 0 };
+    // What already waits for the human bounds what is added: a run cannot
+    // pile suggestions up faster than they are read.
+    let waitingLinks =
+      this.#store.links().filter((link) => link.state === "proposed").length;
+    const before = this.#store.proposals();
+    let waitingChanges =
+      before.filter((proposal) => proposal.state === "open").length;
     for (const link of found.links) {
+      if (waitingLinks >= MAX_WAITING_LINKS) break;
       const added = this.#store.addLink({
         ...link,
         by: GARDENER,
         state: "proposed",
         why: link.why || null,
       });
-      if (added) counts.links++;
+      if (added) {
+        counts.links++;
+        waitingLinks++;
+      }
     }
     const propose = (
       proposal: Pick<Proposal, "kind" | "claimId" | "why"> & Partial<Proposal>,
     ) => {
+      if (waitingChanges >= MAX_WAITING_CHANGES) return;
+      const claim = this.#store.claim(proposal.claimId);
+      // One suggestion of a kind per claim at a time, and none of a kind
+      // the human said no to until the claim itself has changed.
+      const settled = before.some((earlier) =>
+        earlier.kind === proposal.kind &&
+        earlier.claimId === proposal.claimId &&
+        (earlier.state === "open" ||
+          (earlier.state === "rejected" &&
+            (claim?.updatedAt ?? "") <= earlier.createdAt))
+      );
+      if (!claim || settled) return;
+      before.push({
+        id: 0,
+        into: null,
+        scope: null,
+        load: null,
+        ...proposal,
+        by: GARDENER,
+        state: "open",
+        createdAt: "",
+      });
       const added = this.#store.addProposal({
         into: null,
         scope: null,
@@ -1417,7 +1518,10 @@ export class ClaimsEngine {
         ...proposal,
         by: GARDENER,
       });
-      if (added) counts.changes++;
+      if (added) {
+        counts.changes++;
+        waitingChanges++;
+      }
     };
     for (const merge of found.merges) {
       propose({

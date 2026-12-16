@@ -1018,7 +1018,9 @@ export class AgentHost implements HostApi {
         claims.setGardener(command.on, by);
         return {};
       case "claims-import":
-        return { ...await claims.importSeed() };
+        return {
+          ...await claims.importSeed(undefined, { preview: command.preview }),
+        };
       case "claims-run":
         return started(
           command.run === "extract"

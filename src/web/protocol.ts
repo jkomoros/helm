@@ -490,7 +490,7 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
     case "claims-gardener":
       return { ...base, kind: "claims-gardener", on: raw.on === true };
     case "claims-import":
-      return { ...base, kind: "claims-import" };
+      return { ...base, kind: "claims-import", preview: raw.preview === true };
     case "claims-run":
       if (
         raw.run !== "extract" && raw.run !== "wording" && raw.run !== "garden"

@@ -246,6 +246,8 @@ export interface QuestionAnswer {
     claimId: string;
     before: Record<string, unknown>;
     after: Record<string, unknown>;
+    /** The claim's last change when answered. A later one stops the undo. */
+    seq: number;
   }[];
   /** Claims the human typed while answering. */
   created: string[];

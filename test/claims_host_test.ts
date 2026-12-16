@@ -185,19 +185,18 @@ Deno.test("a new session is given the active claims that reach it, and no held o
   assert(!given.includes("Codex sessions only"));
   assert(!call.input.bare);
 
-  // Released by name, it is in the next session's.
+  // A claim about an outward act cannot be released: no session is told it.
   const released = await run({
     kind: "claim-update",
     claimId: "push-feature-branches-freely",
     action: "release-hold",
   });
-  assertEquals(released.status, "succeeded");
-  // The page can say what mode sessions run in where the hold is released.
+  assertEquals(released.status, "failed");
   assertEquals(host.claimsSummary().sessionMode, "auto");
   await start("hello again");
   const next = driver.calls.at(-1)!;
   assert(next.method === "startSession");
-  assert(next.input.instructions!.includes("Push feature branches freely."));
+  assert(!next.input.instructions!.includes("Push feature branches"));
   await host.stop();
 });
 

@@ -34,12 +34,17 @@ export function atLeast(integrity: Integrity, floor: Integrity): boolean {
   return RANK.indexOf(integrity) >= RANK.indexOf(floor);
 }
 
-/** Whether a claim is one agents are held to. */
+/**
+ * Whether a claim is one agents are told. A claim the human has said touches
+ * an outward act never is, held or not: telling it to an agent would let the
+ * claim stand in for the human's go on each act, and helm has no way yet to
+ * hold those acts for them whatever the session's mode (see `docs/claims.md`).
+ */
 export function isActive(
-  claim: Pick<Claim, "status" | "held" | "integrity">,
+  claim: Pick<Claim, "status" | "held" | "integrity" | "outward">,
 ): boolean {
   return claim.status === "standing" && !claim.held &&
-    atLeast(claim.integrity, "trusted");
+    claim.outward !== true && atLeast(claim.integrity, "trusted");
 }
 
 /** Whether a claim is no longer in play. */
@@ -144,20 +149,26 @@ export function scopeApplies(
  * with nothing that could open a heading, a tag, a code fence or a link.
  */
 export function plainLine(text: string, max: number): string {
-  return text.replace(/\s+/g, " ").replace(/[<>`\[\]]/g, "'")
-    .replace(/^[\s#>*+=|-]+/, "").replace(/\bhttps?:\/\/\S+/gi, "(link)")
+  return text.replace(/[\s\u0085\u2028\u2029]+/g, " ")
+    .replace(/[<>`\[\]]/g, "'").replace(/[*_~]{2,}|~/g, "")
+    .replace(/^[\s#>*+=|~-]+/, "")
+    .replace(/\b(?:(?:https?|ftp):\/\/|www\.)\S+/gi, "(link)")
     .trim().slice(0, max);
 }
 
 /** A short digest of a text, to notice when it has changed. */
 export function digest(text: string): string {
-  // FNV-1a: this marks a change, it guards nothing.
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index++) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0");
+  // FNV-1a, twice over: this marks a change. An approved wording is tied to
+  // the claim it was approved for by this, so it is 64 bits, not 32.
+  const pass = (seed: number) => {
+    let hash = seed;
+    for (let index = 0; index < text.length; index++) {
+      hash ^= text.charCodeAt(index);
+      hash = Math.imul(hash, 0x01000193);
+    }
+    return (hash >>> 0).toString(16).padStart(8, "0");
+  };
+  return pass(0x811c9dc5) + pass(0x9747b28c);
 }
 
 /** The digest a wording is tied to: the claim's words and where it applies. */

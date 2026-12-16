@@ -61,7 +61,9 @@ function heading(scope: Scope): string {
 /** The line a claim is given as: an approved wording that still fits, or its own text. */
 export function lineFor(claim: Claim, approved: Map<string, Wording>): string {
   const wording = approved.get(claim.id);
-  const text = wording && wording.digest === claimDigest(claim)
+  // A claim about an outward act is only ever given in the human's words.
+  const text = wording && claim.outward !== true &&
+      wording.digest === claimDigest(claim)
     ? wording.line
     : claim.text;
   return plainLine(text, MAX_LINE);

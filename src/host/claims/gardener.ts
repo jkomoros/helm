@@ -8,7 +8,13 @@
  * the human's own act, on paths the gardener's output never reaches.
  */
 
-import { MAX_SCOPE_WORDS, parseScope, sameScope, scopeText } from "./policy.ts";
+import {
+  MAX_SCOPE_WORDS,
+  normalizeScope,
+  parseScope,
+  sameScope,
+  scopeText,
+} from "./policy.ts";
 import {
   type Claim,
   type ClaimLink,
@@ -42,7 +48,7 @@ Answer with one JSON object and nothing else. Every list may be empty, and an em
 
 - "restsOn": the first claim only makes sense if the second holds. "refines": the first is a narrower case of, or an exception to, the second. "conflictsWith": both cannot be followed at once. "related": about the same thing, no more.
 - "merges": two claims that say the same thing. "keep" is the one whose wording should stand.
-- "scopes": write the scope as "everywhere", or "repo:<name>" and "provider:<name>" items separated by commas, with any further condition in parentheses.
+- "scopes": write the scope as "everywhere", or "repo:<name>" and "provider:<name>" items separated by commas. You may only say where a claim applies; a condition in words is the person's to write, and one you add is ignored.
 - "questions": ask only what the person alone can settle, and only about claims that matter. An option's effects say what picking it does to each claim: "keep" it as written, "withdraw" it, "narrow" it (the person will type the narrower version themselves), or "replace" it with another claim you were shown. Never write a new claim yourself.
 - Use only ids you were shown. Do not repeat a link that is already listed.
 
@@ -242,8 +248,15 @@ export function readSuggestions(
       drop("a scope for a claim it was not shown");
       continue;
     }
-    const scope = parseScope(written);
-    if (sameScope(scope, shown.get(item.id)!.scope)) continue;
+    // It may say where a claim applies (repositories, providers), not
+    // write a condition: those words would be given to agents as a heading.
+    const current = shown.get(item.id)!.scope;
+    const { when: _when, ...where } = parseScope(written);
+    const scope = normalizeScope({
+      ...where,
+      ...(current.when ? { when: current.when } : {}),
+    });
+    if (sameScope(scope, current)) continue;
     if (!room("scope")) break;
     result.scopes.push({ id: item.id, scope, why: words(item.why, MAX_WHY) });
   }

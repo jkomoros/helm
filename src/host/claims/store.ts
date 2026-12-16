@@ -409,7 +409,8 @@ function instructionsFromRow(row: Row): InstructionsVersion {
   };
 }
 
-const ACTIVE = "status = 'standing' AND held = 0 AND integrity != 'unscreened'";
+const ACTIVE =
+  "status = 'standing' AND held = 0 AND integrity != 'unscreened' AND outward IS NOT 1";
 
 export class ClaimsStore implements ClaimLedger {
   #db: DatabaseSync;
@@ -761,6 +762,15 @@ export class ClaimsStore implements ClaimLedger {
       this.#touch();
       return this.link(id);
     });
+  }
+
+  /** The number of the last change to a claim's fields. 0 when none. */
+  lastChange(claimId: string): number {
+    return this.#count(
+      `SELECT coalesce(max(seq), 0) AS n FROM claim_history
+       WHERE claim_id = ? AND after IS NOT NULL`,
+      claimId,
+    );
   }
 
   history(limit: number, claimId?: string): ClaimChange[] {

@@ -163,6 +163,8 @@ function toolServer(tools: SessionTool[], instructions: string | undefined) {
           Object.entries(tool.parameters).map(([name, parameter]) => {
             const type = (parameter.type === "number"
               ? z.number()
+              : parameter.type === "numbers"
+              ? z.array(z.number())
               : parameter.type === "boolean"
               ? z.boolean()
               : z.string())

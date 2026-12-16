@@ -352,3 +352,106 @@ export function markRefusedEvent(native: MarkRefused): NewEvent {
     native,
   };
 }
+
+/** An agent's word on how far the items of its current mark have got. */
+export const MARK_PROGRESS_KIND = "helm.mark.progress";
+export const MAX_PROGRESS_NOTE = 300;
+
+/** `native` of a `helm.mark.progress` event. */
+export interface MarkProgress {
+  /** The seq of the `helm.mark` it is about: the label's current version. */
+  mark: number;
+  version: number;
+  /** Item numbers, 1-based, in the order `markItems` reads them. */
+  done: number[];
+  doing: number[];
+  note?: string;
+}
+
+/**
+ * The items of a marked message: its Markdown list items at every depth, in
+ * document order (an item before the items nested in it), each as the first
+ * line of its text. Read line by line, without a Markdown library, since
+ * this module is in programs that have none; the page draws its rendered
+ * list items in the same order. Code blocks and rules are passed over; an
+ * ordered item breaks into a paragraph only when it is numbered 1, as
+ * Markdown has it.
+ */
+export function markItems(text: string): string[] {
+  const items: string[] = [];
+  let fence: string | null = null;
+  let inList = false;
+  /** The line before was text that a numbered line cannot break into. */
+  let paragraph = false;
+  let blank = true;
+  let comment = false;
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/^(\s{0,3}>\s?)+/, "");
+    if (comment) {
+      if (line.includes("-->")) comment = false;
+      continue;
+    }
+    const opening = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fence) {
+      if (opening && opening[1][0] === fence[0]) fence = null;
+      continue;
+    }
+    if (opening) {
+      fence = opening[1];
+      paragraph = false;
+      continue;
+    }
+    if (!line.trim()) {
+      paragraph = false;
+      blank = true;
+      continue;
+    }
+    const after = blank;
+    blank = false;
+    // An HTML comment hides what is in it; the page draws none of it.
+    if (/^\s{0,3}<!--/.test(line)) {
+      comment = !line.includes("-->");
+      continue;
+    }
+    const indent = line.match(/^\s*/)![0].replace(/\t/g, "    ").length;
+    // A rule or a heading ends a list, and is no paragraph.
+    if (
+      /^\s{0,3}([-*_])(\s*\1){2,}\s*$/.test(line) ||
+      /^\s{0,3}#{1,6}(\s|$)/.test(line)
+    ) {
+      inList = false;
+      paragraph = false;
+      continue;
+    }
+    const item = line.match(/^\s*([-*+]|(\d{1,9})[.)])\s+(\S.*)$/);
+    const starts = item && (inList || indent < 4) &&
+      (inList || !paragraph || !item[2] || item[2] === "1");
+    if (item && starts) {
+      const words = item[3].replace(/^\[[ xX]\]\s+/, "")
+        .replace(/[*_`]/g, "").trim();
+      items.push(words.length > 100 ? `${words.slice(0, 99)}…` : words);
+      inList = true;
+      paragraph = false;
+      continue;
+    }
+    // Text right under an item continues it; after a blank line, text not
+    // indented under the item ends the list.
+    if (inList && (!after || indent > 0)) continue;
+    inList = false;
+    paragraph = true;
+  }
+  return items;
+}
+
+export function markProgressEvent(native: MarkProgress): NewEvent {
+  return {
+    source: "helm",
+    kind: MARK_PROGRESS_KIND,
+    role: "system",
+    text: null,
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native,
+  };
+}

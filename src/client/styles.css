@@ -4035,6 +4035,187 @@ helm-info[open] .info-bubble {
   border-left-color: var(--working);
 }
 
+/* The latest reply is clamped to about eight lines: the chat has it whole. */
+.ov-card.latest .clamped {
+  max-height: 12em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black 75%, transparent);
+  -webkit-mask-image: linear-gradient(to bottom, black 75%, transparent);
+}
+
+.ov-latest {
+  margin-top: 16px;
+}
+
+/* A plan's items: done, under way, to do. */
+.progress-count {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--waiting);
+}
+
+.progress-count.all {
+  color: var(--working);
+}
+
+.md.with-progress li[data-progress] {
+  list-style: none;
+  position: relative;
+}
+
+.md.with-progress li[data-progress]::before {
+  position: absolute;
+  left: -1.3em;
+  width: 1em;
+  text-align: center;
+  font-size: 0.9em;
+}
+
+.md.with-progress li[data-progress="done"]::before {
+  content: "✓";
+  color: var(--working);
+}
+
+.md.with-progress li[data-progress="doing"]::before {
+  content: "●";
+  color: var(--waiting);
+}
+
+.md.with-progress li[data-progress="todo"]::before {
+  content: "○";
+  color: var(--muted);
+}
+
+.md.with-progress li[data-progress="done"] > :not(ul, ol) {
+  color: var(--muted);
+}
+
+.progress-note {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+}
+
+/* Comments on the agent's words: the quote is theirs, the rest the user's. */
+.agent-quote {
+  color: var(--muted);
+  font-style: italic;
+}
+
+::highlight(helm-comment) {
+  background-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+.ov-comments {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+  font-size: 13px;
+}
+
+.ov-comments ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ov-comments li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 3px 0 3px 8px;
+  border-left: 3px solid var(--accent);
+  margin-bottom: 4px;
+}
+
+.ov-comments .agent-quote {
+  flex-basis: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ov-comments .comment-text {
+  flex: 1;
+}
+
+.ov-comments-send {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 12.5px;
+}
+
+.comment-pop {
+  position: fixed;
+  z-index: 50;
+  transform: translateX(-50%);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.3);
+}
+
+.comment-pop.box {
+  width: min(420px, calc(100vw - 16px));
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  font-size: 13px;
+}
+
+.comment-pop.box .agent-quote {
+  display: block;
+  margin-bottom: 6px;
+  max-height: 3.6em;
+  overflow: hidden;
+}
+
+.comment-row {
+  display: flex;
+  gap: 6px;
+}
+
+.comment-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.sent-comments {
+  margin: 0 0 6px;
+  padding: 0;
+  list-style: none;
+}
+
+.sent-comments li {
+  margin-bottom: 4px;
+}
+
+.sent-comments .agent-quote {
+  display: block;
+  opacity: 0.8;
+}
+
+@media (pointer: coarse) {
+  /* Above the keyboard, whatever was selected. */
+  .comment-pop.box {
+    top: 8px !important;
+    left: 8px !important;
+    transform: none;
+  }
+
+  /*
+   * Not by the selection, where its handles and the phone's own menu are:
+   * centred low in the window, above the composer.
+   */
+  .comment-pop:not(.box) {
+    top: auto !important;
+    bottom: 96px;
+    left: 50% !important;
+    padding: 10px 20px;
+  }
+}
+
 .push-back {
   display: flex;
   align-items: center;

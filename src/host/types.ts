@@ -714,6 +714,21 @@ export interface OverviewMark {
    * reviews, and how many.
    */
   reviewedBefore: { version: number; count: number } | null;
+  /**
+   * The list items of the text, numbered 1.. in document order, and how far
+   * the agent says each has got on this version (`mark_progress`). Null when
+   * the text has no list items.
+   */
+  progress?: OverviewProgress | null;
+}
+
+/** The items of a mark and the agent's newest word on them, for a version. */
+export interface OverviewProgress {
+  items: { text: string; state: "done" | "doing" | "todo" }[];
+  done: number;
+  note?: string;
+  /** When the agent last said; absent until it has. */
+  at?: string;
 }
 
 /** A child started to review a mark, as it stands. */
@@ -1072,6 +1087,22 @@ export interface PromptCommand extends CommandBase {
    * reject once the message has gone.
    */
   rejects?: string;
+  /**
+   * The user's comments on the agent's words: each a quote of the agent's
+   * text and what the user typed about it. helm frames each quote as the
+   * agent's own; only `text` is the user's.
+   */
+  comments?: PromptComment[];
+}
+
+/** A comment of the user's on a passage of the agent's. */
+export interface PromptComment {
+  /** The `helm.mark` the quote is from, if from a mark's card. */
+  mark?: number;
+  /** The agent's words, as the user selected them. Never the user's. */
+  quote: string;
+  /** What the user typed about it. */
+  text: string;
 }
 
 /**

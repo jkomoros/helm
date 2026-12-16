@@ -17,7 +17,10 @@ import {
   DECIDED_KIND,
   type DecidedEvent,
   MARK_KIND,
+  MARK_PROGRESS_KIND,
   type MarkEvent,
+  markItems,
+  type MarkProgress,
 } from "./marks.ts";
 import type {
   BusSent,
@@ -25,6 +28,7 @@ import type {
   OverviewMark,
   OverviewMember,
   OverviewNeed,
+  OverviewProgress,
   OverviewReply,
   OverviewReview,
   SessionOverview,
@@ -42,6 +46,7 @@ const TURN_END_KINDS = new Set(["result", "helm.error"]);
 export const OVERVIEW_KINDS = [
   MARK_KIND,
   DECIDED_KIND,
+  MARK_PROGRESS_KIND,
   "result",
   "helm.error",
   BUS_SENT,
@@ -198,6 +203,9 @@ export function activityOf(
 export class OverviewFold {
   marks: Logged<MarkEvent>[] = [];
   decisions: Logged<DecidedEvent>[] = [];
+  /** The agent's newest word on each mark's items, by the mark's seq. */
+  progress = new Map<number, Logged<MarkProgress>>();
+  #items = new Map<number, string[]>();
   /** Its own turn ends, ascending. */
   points: number[] = [];
   /** Its own newest turn end. */
@@ -221,6 +229,19 @@ export class OverviewFold {
       case MARK_KIND:
         this.marks.push(logged(event as EventRecord & { native: MarkEvent }));
         return true;
+      case MARK_PROGRESS_KIND: {
+        const native = event.native as MarkProgress;
+        if (typeof native?.mark !== "number") return false;
+        this.progress.set(
+          native.mark,
+          logged(
+            event as EventRecord & {
+              native: MarkProgress;
+            },
+          ),
+        );
+        return true;
+      }
       case DECIDED_KIND:
         this.decisions.push(
           logged(event as EventRecord & { native: DecidedEvent }),
@@ -292,6 +313,40 @@ export class OverviewFold {
   /** Whether the family it heads is parked, waiting for more turns. */
   isParked(): boolean {
     return this.parked > this.refilled;
+  }
+
+  /** The list items of a mark's text, numbered from 1 by their index + 1. */
+  items(mark: Logged<MarkEvent>): string[] {
+    let items = this.#items.get(mark.seq);
+    if (!items) {
+      items = markItems(mark.native.text);
+      this.#items.set(mark.seq, items);
+    }
+    return items;
+  }
+
+  /** A version's items and how far they have got; null without items. */
+  progressOf(mark: Logged<MarkEvent>): OverviewProgress | null {
+    const items = this.items(mark);
+    if (items.length === 0) return null;
+    // Only progress said against this very version counts: a new version
+    // starts with none.
+    const said = this.progress.get(mark.seq);
+    const done = new Set(said?.native.done ?? []);
+    const doing = new Set(said?.native.doing ?? []);
+    return {
+      items: items.map((text, index) => ({
+        text,
+        state: done.has(index + 1)
+          ? "done"
+          : doing.has(index + 1)
+          ? "doing"
+          : "todo",
+      })),
+      done: items.filter((_, index) => done.has(index + 1)).length,
+      ...(said?.native.note ? { note: said.native.note } : {}),
+      ...(said ? { at: said.ts } : {}),
+    };
   }
 
   /** The newest mark event of a label, a mark or an unmark. */
@@ -377,6 +432,7 @@ export class OverviewFold {
           : null,
         reviews,
         reviewedBefore,
+        progress: this.progressOf(last),
       });
     }
     return marks.sort((a, b) => b.seq - a.seq);

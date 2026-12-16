@@ -166,6 +166,7 @@ import {
 } from "./marks.ts";
 import {
   AssumptionError,
+  commentsFrame,
   lockedNote,
   rejectFrame,
   settledEvent,
@@ -241,6 +242,7 @@ import {
   type PromotedEvent,
   type PromoteSubagentCommand,
   type PromptCommand,
+  type PromptComment,
   type ProviderDescription,
   type ProviderId,
   type Receipt,
@@ -883,6 +885,7 @@ export class AgentHost implements HostApi {
           },
           worktreeChanges: options.worktreeChanges ?? worktreeChanges,
           assumptions: (sessionId) => this.#overviewOf(sessionId).assumptions,
+          overview: (sessionId) => this.#overviewOf(sessionId),
         },
         bus,
         options.now,
@@ -3234,6 +3237,7 @@ export class AgentHost implements HostApi {
     typed?: string,
     attached: SavedAttachment[] = [],
     rejects?: string,
+    commented?: { comments: PromptComment[]; said: string },
   ): void {
     const human = origin.kind === "human";
     // Found before the prompt is appended: the agent's turn it answers.
@@ -3246,6 +3250,18 @@ export class AgentHost implements HostApi {
         origin,
         ...(human && typed !== undefined ? { typed } : {}),
         ...(human && rejects !== undefined ? { rejects } : {}),
+        // The quotes are kept apart, as the agent's: `typed` holds only
+        // the user's words, and `said` what they wrote besides comments.
+        ...(human && commented
+          ? {
+            comments: commented.comments.map((each) => ({
+              ...(each.mark !== undefined ? { mark: each.mark } : {}),
+              quote: each.quote,
+              text: each.text.trim(),
+            })),
+            said: commented.said,
+          }
+          : {}),
         ...(attached.length > 0
           ? {
             attachments: attached.map(({ name, ref }) => ({ name, ref })),
@@ -3838,6 +3854,8 @@ export class AgentHost implements HostApi {
     attached: SavedAttachment[] = [],
     /** The assumption it rejects, which `text` frames. */
     rejects?: string,
+    /** The user's comments on the agent's words, which `text` frames. */
+    commented?: { comments: PromptComment[]; said: string },
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
     if (!text.trim()) throw new CommandError("empty-prompt", "Write a prompt.");
@@ -3860,6 +3878,7 @@ export class AgentHost implements HostApi {
       typed,
       attached,
       rejects,
+      commented,
     );
     if (session.archived) this.#archive(sessionId, false, issuedBy);
     // The user is here: the family's allowance is theirs to give back, and
@@ -3879,16 +3898,38 @@ export class AgentHost implements HostApi {
   ): Promise<Record<string, unknown>> {
     const files = command.files ?? [];
     const rejects = command.rejects;
-    if (files.length === 0 && rejects === undefined) {
+    const comments = (command.comments ?? []).filter((each) =>
+      each.text.trim() && each.quote.trim()
+    );
+    if (files.length === 0 && rejects === undefined && comments.length === 0) {
       return await this.#prompt(sessionId, command.text, command.issuedBy);
     }
     const session = this.#requireSession(sessionId);
-    const typed = command.text.trim();
+    if (comments.length > 0) {
+      // A quote is framed as the agent's words: only from a mark of this
+      // session's whose words are the agent's, or from its latest reply.
+      const marks = this.#overviewOf(sessionId).marks;
+      for (const { mark } of comments) {
+        if (mark === undefined) continue;
+        const found = marks.find((each) => each.seq === mark);
+        if (!found || found.native.author !== "agent") {
+          throw new CommandError(
+            "not-the-agents-words",
+            "A comment quotes a mark that is not the agent's words here.",
+          );
+        }
+      }
+    }
+    const said = command.text.trim();
+    // What the user typed, and only that: their comments' words and their
+    // message. The quotes are the agent's, and stay out of it.
+    const typed = [...comments.map((each) => each.text.trim()), said]
+      .filter(Boolean).join("\n\n");
     // Checked before anything is sent: a reject of one not open sends
     // nothing, and the words stay in the box.
     const rejected = rejects === undefined
       ? null
-      : this.#rejection(sessionId, rejects, typed, command.issuedBy);
+      : this.#rejection(sessionId, rejects, said, command.issuedBy);
     let attached: SavedAttachment[] = [];
     if (files.length > 0) {
       const { dataDir } = this.#config;
@@ -3902,7 +3943,10 @@ export class AgentHost implements HostApi {
     }
     const text = [
       ...(rejected ? [rejectFrame(rejected.id, rejected.text)] : []),
-      typed || "See what is attached.",
+      ...(comments.length > 0 ? [commentsFrame(comments)] : []),
+      ...(comments.length > 0
+        ? (said ? ["What they wrote besides:", said] : [])
+        : [typed || "See what is attached."]),
       ...(attached.length > 0
         ? [attachedNote(attached, session.provider)]
         : []),
@@ -3914,6 +3958,7 @@ export class AgentHost implements HostApi {
       typed,
       attached,
       rejected?.id,
+      comments.length > 0 ? { comments, said } : undefined,
     );
     if (rejected) {
       // The message has gone: the reject is recorded, with only the words
@@ -3923,7 +3968,7 @@ export class AgentHost implements HostApi {
         const native = this.#overviewOf(sessionId).assumptions.settle(
           rejected.id,
           "reject",
-          typed,
+          said,
           command.issuedBy,
         );
         this.#append(sessionId, settledEvent(native));

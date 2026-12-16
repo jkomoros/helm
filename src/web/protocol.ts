@@ -29,6 +29,7 @@ import {
   PANEL_DATA_MAX,
   type ProfileAccount,
   type ProfileLimit,
+  type PromptComment,
   PROVIDER_IDS,
   type ProviderId,
   type Receipt,
@@ -321,6 +322,30 @@ function attachedFiles(value: unknown): AttachedFile[] | undefined {
   });
 }
 
+const MAX_COMMENTS = 50;
+
+/** The user's comments on the agent's words, as a `prompt` carries them. */
+function promptComments(value: unknown): PromptComment[] {
+  if (!Array.isArray(value) || value.length > MAX_COMMENTS) {
+    throw new Error(`comments must be a list of at most ${MAX_COMMENTS}`);
+  }
+  return value.map((comment: unknown) => {
+    if (!isRecord(comment)) throw new Error("a comment must be an object");
+    const mark = comment.mark;
+    if (
+      mark !== undefined && (typeof mark !== "number" ||
+        !Number.isInteger(mark) || mark < 1)
+    ) {
+      throw new Error("a comment's mark must be a seq");
+    }
+    return {
+      ...(mark !== undefined ? { mark: mark as number } : {}),
+      quote: text(comment.quote, "quote", 4000),
+      text: text(comment.text, "comment", 8000),
+    };
+  });
+}
+
 function provider(value: unknown): ProviderId | undefined {
   if (value === undefined || value === null) return undefined;
   if (!PROVIDER_IDS.includes(value as ProviderId)) {
@@ -424,6 +449,9 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         ...(raw.rejects === undefined
           ? {}
           : { rejects: text(raw.rejects, "rejects", 20) }),
+        ...(raw.comments === undefined
+          ? {}
+          : { comments: promptComments(raw.comments) }),
       };
     case "feedback":
       return {

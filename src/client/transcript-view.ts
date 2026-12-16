@@ -299,6 +299,13 @@ export class TranscriptView extends LitElement {
               : this.#markMenu(item.seq, ["done-when", ...MARK_CHOICES])}
             <div class="bubble">${item.files
               ? sentFilesView(item.files)
+              : nothing}${item.comments
+              ? html`<ul class="sent-comments">${
+                item.comments.map((comment) =>
+                  html`<li><q class="agent-quote" title="The agent's words"
+                    >${comment.quote}</q><div>${comment.text}</div></li>`
+                )
+              }</ul>`
               : nothing}${item.text}</div>
           </div>
         `;

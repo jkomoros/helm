@@ -53,7 +53,8 @@ export interface SourceDescriptor {
 }
 
 export interface ToolParameter {
-  type: "string" | "number" | "boolean";
+  /** `numbers` is a list of numbers. */
+  type: "string" | "number" | "boolean" | "numbers";
   description: string;
   optional?: boolean;
 }

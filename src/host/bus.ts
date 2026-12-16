@@ -40,13 +40,17 @@ import {
   type MarkEvent,
   markEvent,
   markLabel,
+  type MarkProgress,
+  markProgressEvent,
   type MarkRefused,
   markRefusedEvent,
   type MarkRequested,
   markRequestedEvent,
+  MAX_PROGRESS_NOTE,
 } from "./marks.ts";
 import { providerNamed, PROVIDERS } from "./providers.ts";
 import type { RepoInfo } from "./host.ts";
+import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
   type ArchiveRequest,
@@ -225,6 +229,8 @@ export interface BusPort {
   worktreeChanges(dir: string): { root: string; files: string[] } | null;
   /** A session's assumptions, as its overview folds them. */
   assumptions(sessionId: string): AssumptionFold;
+  /** A session's overview fold: its marks and their progress. */
+  overview(sessionId: string): OverviewFold;
 }
 
 /**
@@ -448,6 +454,9 @@ regretted in six months. Do not mark routine replies.
 
 Spawn reviewers of a draft with \`reviews: "pitch"\` before you pitch it;
 they will show as having informed the pitch you then mark.
+
+Write a plan as a list. As its items land, call mark_progress with the
+numbers done and under way; the user sees them ticked off on the plan.
 
 ## One place for each status and question
 
@@ -725,6 +734,13 @@ export function humanTyped(event: EventRecord): boolean {
 function typedWords(native: Record<string, unknown>): string {
   const { typed, text } = native;
   return typeof typed === "string" ? typed : String(text ?? "");
+}
+
+/** A mark's items, one a line, numbered as `mark_progress` takes them. */
+function numbered(items: string[], state?: (n: number) => string): string {
+  return items.map((text, index) =>
+    `${index + 1}.${state ? ` ${state(index + 1)}` : ""} ${text}`
+  ).join("\n");
 }
 
 const NOT_THE_USER =
@@ -1212,6 +1228,37 @@ export class Bus {
           },
         },
         (args) => this.#markMessage(sessionId, args),
+      ),
+      tool(
+        "mark_progress",
+        "Says how far the items of your current mark of a label have got, " +
+          "for the user's overview. Items are the list items of the marked " +
+          "message, at every depth, numbered 1.. in order; the result lists " +
+          "them. Each call replaces the last for that version: give every " +
+          "item done so far, and those under way.",
+        {
+          label: {
+            type: "string",
+            description: 'The mark: "plan", usually.',
+          },
+          done: {
+            type: "numbers",
+            description: "The numbers of the items done.",
+            optional: true,
+          },
+          doing: {
+            type: "numbers",
+            description: "The numbers of the items under way.",
+            optional: true,
+          },
+          note: {
+            type: "string",
+            description: `One line on where it stands, at most ` +
+              `${MAX_PROGRESS_NOTE} characters.`,
+            optional: true,
+          },
+        },
+        (args) => this.#markProgress(sessionId, args),
       ),
       tool(
         "note_assumption",
@@ -2395,6 +2442,87 @@ export class Bus {
     return `Noted. When this turn ends, its final message is marked ` +
       `"${label}" for the user. Make that message the ${label} itself, ` +
       `whole, and say nothing after it.`;
+  }
+
+  /**
+   * An agent says how far the items of its current mark of a label have
+   * got. Only its own settled mark, the current version: a new version
+   * starts with none.
+   */
+  #markProgress(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    let label: string;
+    try {
+      label = agentLabel(this.#text(args.label, "label"));
+    } catch (error) {
+      if (error instanceof MarkError) throw new BusError(error.message);
+      throw error;
+    }
+    const fold = this.#port.overview(caller.id);
+    const current = fold.current(label);
+    if (!current || current.native.op !== "mark") {
+      throw new BusError(
+        `You have no current mark "${label}". Mark the message with ` +
+          `mark_message first; its progress can be said once its turn ends.`,
+      );
+    }
+    if (current.native.author !== "agent") {
+      throw new BusError(
+        `The current "${label}" is the user's own words: only a message of ` +
+          `yours takes progress.`,
+      );
+    }
+    const items = fold.items(current);
+    if (items.length === 0) {
+      throw new BusError(
+        `Your ${label} has no list items to count. Write it as a list.`,
+      );
+    }
+    const numbers = (value: unknown, name: string): number[] => {
+      if (value === undefined || value === null) return [];
+      const list = Array.isArray(value) ? value : [value];
+      for (const each of list) {
+        if (
+          typeof each !== "number" || !Number.isInteger(each) || each < 1 ||
+          each > items.length
+        ) {
+          throw new BusError(
+            `${name} holds ${JSON.stringify(each)}: items are numbered 1 ` +
+              `to ${items.length}.\n${numbered(items)}`,
+          );
+        }
+      }
+      return [...new Set(list as number[])].sort((a, b) => a - b);
+    };
+    const done = numbers(args.done, "done");
+    const doing = numbers(args.doing, "doing")
+      .filter((each) => !done.includes(each));
+    let note: string | undefined;
+    if (typeof args.note === "string" && args.note.trim()) {
+      note = oneLine(args.note).trim();
+      if (note.length > MAX_PROGRESS_NOTE) {
+        throw new BusError(
+          `note is ${note.length} characters; at most ${MAX_PROGRESS_NOTE}.`,
+        );
+      }
+    }
+    const version =
+      fold.marks.filter((each) =>
+        each.native.label === label && each.native.op === "mark" &&
+        each.seq <= current.seq
+      ).length;
+    const native: MarkProgress = {
+      mark: current.seq,
+      version,
+      done,
+      doing,
+      ...(note ? { note } : {}),
+    };
+    this.#port.append([[caller.id, markProgressEvent(native)]]);
+    const mark = (n: number) =>
+      done.includes(n) ? "✓" : doing.includes(n) ? "●" : "○";
+    return `Noted against your ${label} v${version}: ${done.length}/` +
+      `${items.length} done.\n${numbered(items, mark)}`;
   }
 
   /**

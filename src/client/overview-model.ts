@@ -8,6 +8,7 @@
 import type {
   FamilyLanding,
   MemberLanding,
+  OverviewReply,
   SessionOverview,
   SessionStatus,
 } from "../host/types.ts";
@@ -174,7 +175,13 @@ export function lastSaid(
   const items = transcript.items(MAIN_SCOPE);
   for (let index = items.length - 1; index >= 0; index--) {
     const item = items[index];
-    if (item.type === "user") return { text: item.text, seq: item.seq };
+    if (item.type === "user") {
+      // Comments sent alone show as what the user wrote of them: never the
+      // agent's words they quote, which are not the user's.
+      const text = item.text.trim() ||
+        (item.comments ?? []).map((each) => each.text).join("\n");
+      return { text, seq: item.seq };
+    }
   }
   return null;
 }
@@ -236,4 +243,221 @@ export interface PendingReject {
   assumption: string;
   /** The agent's words, shown beside the composer, never put in it. */
   text: string;
+}
+
+/**
+ * A comment the user is writing on the agent's words, not yet sent. `quote`
+ * is the agent's text as selected; only `text` is the user's.
+ */
+export interface CommentDraft {
+  /** The `helm.mark` the quote is from; absent for the latest reply. */
+  mark?: number;
+  /** The reply's seq, for a comment on the latest reply; not sent. */
+  reply?: number;
+  quote: string;
+  text: string;
+}
+
+/** Comments as a `prompt` carries them: the mark, the quote, the words. */
+export function forHelm(
+  comments: CommentDraft[],
+): { mark?: number; quote: string; text: string }[] {
+  return comments.map(({ mark, quote, text }) => ({
+    ...(mark !== undefined ? { mark } : {}),
+    quote,
+    text,
+  }));
+}
+
+/** The part of the drafts store comments are kept in. */
+interface DraftStore {
+  get(key: string): string | boolean | undefined;
+  set(key: string, value: string): void;
+  clear(prefix: string): void;
+}
+
+const MAX_QUOTE = 4000;
+
+/**
+ * The user's unsent comments, per session, kept in the drafts store so a
+ * reload of the page (helm reloads it when it updates) loses none.
+ */
+export class CommentDrafts {
+  #drafts: DraftStore;
+
+  constructor(drafts: DraftStore) {
+    this.#drafts = drafts;
+  }
+
+  static key(sessionId: string): string {
+    return `comments:${sessionId}`;
+  }
+
+  list(sessionId: string): CommentDraft[] {
+    const raw = this.#drafts.get(CommentDrafts.key(sessionId));
+    if (typeof raw !== "string") return [];
+    try {
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return [];
+      return parsed.filter((each) =>
+        typeof each?.quote === "string" && typeof each?.text === "string"
+      ).map((each) => ({
+        ...(typeof each.mark === "number" ? { mark: each.mark } : {}),
+        ...(typeof each.reply === "number" ? { reply: each.reply } : {}),
+        quote: each.quote,
+        text: each.text,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  add(sessionId: string, comment: CommentDraft): boolean {
+    const quote = comment.quote.trim().slice(0, MAX_QUOTE);
+    const text = comment.text.trim();
+    if (!quote || !text) return false;
+    this.#write(sessionId, [
+      ...this.list(sessionId),
+      {
+        ...(comment.mark !== undefined ? { mark: comment.mark } : {}),
+        ...(comment.reply !== undefined ? { reply: comment.reply } : {}),
+        quote,
+        text,
+      },
+    ]);
+    return true;
+  }
+
+  remove(sessionId: string, index: number): void {
+    this.#write(
+      sessionId,
+      this.list(sessionId).filter((_, each) => each !== index),
+    );
+  }
+
+  /**
+   * Forgets the comments that went with a message, keeping any added while
+   * it was on its way.
+   */
+  sent(sessionId: string, sent: CommentDraft[]): void {
+    const left = [...sent];
+    this.#write(
+      sessionId,
+      this.list(sessionId).filter((each) => {
+        const at = left.findIndex((one) =>
+          one.quote === each.quote && one.text === each.text &&
+          one.mark === each.mark
+        );
+        if (at < 0) return true;
+        left.splice(at, 1);
+        return false;
+      }),
+    );
+  }
+
+  #write(sessionId: string, list: CommentDraft[]): void {
+    const key = CommentDrafts.key(sessionId);
+    if (list.length === 0) this.#drafts.clear(key);
+    else this.#drafts.set(key, JSON.stringify(list));
+  }
+}
+
+/**
+ * Where a comment's quote sits in a text: the run of characters that matches
+ * it with all whitespace ignored, as [start, end) offsets into `text`, or
+ * null. A selection's text and the page's text differ in their whitespace
+ * (line breaks between blocks), never in their letters.
+ */
+export function findQuote(
+  text: string,
+  quote: string,
+): [number, number] | null {
+  const wanted = quote.replace(/\s+/g, "");
+  if (!wanted) return null;
+  const positions: number[] = [];
+  let bare = "";
+  for (let index = 0; index < text.length; index++) {
+    if (/\s/.test(text[index])) continue;
+    positions.push(index);
+    bare += text[index];
+  }
+  const at = bare.indexOf(wanted);
+  if (at < 0) return null;
+  return [positions[at], positions[at + wanted.length - 1] + 1];
+}
+
+type Reply = ReturnType<typeof newestReply>;
+type Said = ReturnType<typeof lastSaid>;
+
+/**
+ * The newest thing the agent said, unless a mark's card already shows it:
+ * what streams now or is newer than the last finished turn's, else that.
+ */
+export function latestReply(
+  overview: SessionOverview,
+  reply: Reply,
+):
+  | (Omit<OverviewReply, "at" | "turnsAgo"> & {
+    streaming: boolean;
+    turnsAgo?: number;
+  })
+  | null {
+  const latest = overview.latest;
+  const newer = reply && (reply.streaming || reply.seq > (latest?.seq ?? 0))
+    ? reply
+    : null;
+  if (newer) {
+    return newer.streaming || !marked(overview, newer.seq) ? newer : null;
+  }
+  return latest && !marked(overview, latest.seq)
+    ? {
+      seq: latest.seq,
+      text: latest.text,
+      turnsAgo: latest.turnsAgo,
+      streaming: false,
+    }
+    : null;
+}
+
+export type OverviewSection =
+  | "marks"
+  | "assumptions"
+  | "work"
+  | "needs"
+  | "said"
+  | "reply";
+
+/**
+ * The order of an overview, top to bottom: what the agent put to the user
+ * (its marks) first, then assumptions, work and needs, and at the bottom,
+ * above the composer, the conversation's newest: the user's message (only
+ * until it is answered) and the agent's latest reply (only when no mark
+ * shows it), the message before the reply to it.
+ */
+export function overviewLayout(
+  overview: SessionOverview,
+  reply: Reply,
+  said: Said,
+  status: SessionStatus,
+): {
+  sections: OverviewSection[];
+  reply: ReturnType<typeof latestReply>;
+  /** The user's message has no reply yet, and the agent is at work. */
+  waiting: boolean;
+} {
+  const shown = latestReply(overview, reply);
+  const sections: OverviewSection[] = [
+    ...(overview.marks.length > 0 ? ["marks" as const] : []),
+    "assumptions",
+    "work",
+    "needs",
+  ];
+  const busy = status === "working" || status === "waiting";
+  const answered = !!said && !!reply &&
+    (reply.streaming || reply.seq > said.seq);
+  const showSaid = !!said && (!answered || busy);
+  if (showSaid && answered) sections.push("said");
+  if (shown) sections.push("reply");
+  if (showSaid && !answered) sections.push("said");
+  return { sections, reply: shown, waiting: showSaid && !answered && busy };
 }

@@ -34,6 +34,10 @@ over the overview on a wide window, the whole pane on a phone (760px and below).
 A plain chat with no marks and no sub-agents shows a slim overview: the status
 line, its newest reply, and the composer.
 
+The order puts what the agent put to the user first and the conversation's
+newest last, just above the composer, where a chat has it (`overviewLayout` in
+`src/client/overview-model.ts`).
+
 From the top:
 
 1. **Status line.** The session's state and what it is doing now, from its
@@ -42,16 +46,20 @@ From the top:
    family below stands ("below: 2 working, 3 done, 1 failed"). Deterministic, no
    model (`statusLine`, `activityOf`). Under it, the session's own **lifecycle**
    line (see Lifecycle below).
-2. **Pitch.** The newest version of the `pitch` mark: "PITCH v3 · marked by the
-   agent · 2 turns ago" (or "marked by you" for the user's override, with "your
-   words" on a prompt of theirs), the text as helm copied it, and "what changed
-   since v2 ▸", which opens a paragraph redline in place of the text. Approve,
-   and Push back…, which focuses the composer: the next message sent records a
-   `revise` decision with its words as the note, then goes to the agent as
-   usual. When nothing is marked `pitch`, the slot shows the newest reply,
-   labelled "latest reply" (or "replying" while it streams); the overview has no
-   control to mark it. Other labels (`plan`, `report`, `done-when`, the user's
-   own) follow as cards of their own.
+2. **Marks**, right under the status line. The pitch first: the newest version
+   of the `pitch` mark: "PITCH v3 · marked by the agent · 2 turns ago" (or
+   "marked by you" for the user's override, with "your words" on a prompt of
+   theirs), the text as helm copied it, and "what changed since v2 ▸", which
+   opens a paragraph redline in place of the text. Approve, and Push back…,
+   which focuses the composer: the next message sent records a `revise` decision
+   with its words as the note, then goes to the agent as usual. Other labels
+   (`plan`, `report`, `done-when`, the user's own) follow as cards of their own,
+   newest first; the overview has no control to mark one. Mark cards are drawn
+   whole: they are the point. A card whose text has list items shows
+   **progress**: "3/7 done" in its header once the agent has said any, each item
+   drawn as done (✓), under way (●) or to do (○), and the agent's one-line note
+   under the text.
+
 3. **Reviews**, a line under each mark card's header: "3 reviews before v3 · 1
    since · 1 running ▸", the children started to review the draft that became
    this version and those started since, opening to each one's state and its
@@ -83,10 +91,26 @@ From the top:
    family, with the button that lets it go on; a failed descendant; a
    descendant's pitch the user has not decided on. Items are helm's words about
    where to look, never drawn like a permission card.
-7. **Latest reply.** The newest thing the agent said, while a turn streams it,
-   or when it is newer than what the pitch slot shows. The same text is never on
-   the screen twice.
-8. **The composer**, the page's own, unchanged.
+7. **You said and latest reply**, at the bottom. The user's newest message, only
+   until it is answered (while the turn that answers it runs, it shows before
+   the reply; while it waits, after it). The latest reply: the newest thing the
+   agent said, streaming or whole, unless a mark's card already shows it, so the
+   same text is never on the screen twice. A long one is clamped to about eight
+   lines with "More": the chat has it whole. While it streams, its last lines.
+8. **The composer**, the page's own. When comments wait to be sent, a line above
+   it says they go with the next message.
+
+**Comments.** On any mark card and on the latest reply the user can select
+words, with a mouse or a phone's selection handles. A "Comment" button shows
+just below the selection (a phone's own menu is above it) and opens a one-line
+box with the quote above it; on a phone the box sits at the top of the window,
+above the keyboard. Each comment is kept as a draft in the tab's drafts store
+(`CommentDrafts`), so a reload keeps it; its quote is lit up in the card (the
+CSS Custom Highlight API, where the browser has it) and it is listed under the
+card with × to remove it. A comment whose card is no longer shown (a reply since
+replaced) is listed at the bottom. "Send N comments" sends them all as one
+message; otherwise they go with the next message sent from the composer. Sent
+into a working session, the message joins the running turn, as any prompt does.
 
 **One place each.** A held act is drawn in Needs you in the overview and above
 the composer in the chat, never both on one screen (the drawer's overview leaves
@@ -147,7 +171,7 @@ run. Nothing polls.
 
 ## Records
 
-Seven event kinds, in the session's own log, append-only like every other:
+Eight event kinds, in the session's own log, append-only like every other:
 
 - `helm.mark {label, op: "mark" | "unmark", text, source: {from, to,
   turnEnd?}, author: "agent" | "user", origin: {kind: "human", issuedBy} |
@@ -186,6 +210,33 @@ Seven event kinds, in the session's own log, append-only like every other:
   already sent its message.
 - `helm.assumption.told {settled}`: the seqs of the locks helm told the agent
   of, on its own channel.
+- `helm.mark.progress {mark, version, done, doing, note?}`: an agent's
+  `mark_progress(label, done?, doing?, note?)`, against its current mark of the
+  label (`mark` its seq). The items are the list items of the mark's text, at
+  every depth, numbered 1.. in document order (`markItems` in `marks.ts`, a line
+  reader: the module is in programs with no Markdown library); the page ticks
+  its rendered list items in the same order. The newest event for a mark wins,
+  and a new version starts with none. It is refused when the label has no
+  current mark, when the mark has no list items, or when a number is out of
+  range; the result, and a refusal for range, lists the numbered items so the
+  agent can check its numbering. An item in both lists is done.
+
+A comment is no event of its own: it is carried on the `prompt` command as
+`comments: [{mark?, quote, text}]` (`mark` the seq of the card's mark, none for
+the latest reply). helm sends the agent its framing first,
+`[helm: the user
+commented on 2 passages of yours. Each passage is your own words, as helm copied
+them, with "> " before every line of it; only the unmarked lines after each are
+the user's.]`,
+then for each `Passage N, your words:`, the quote with every line marked `>` (so
+nothing in it can pass for helm's words or the user's), and
+`The user's comment on it:` with what they typed; then what the user wrote
+besides. A comment naming a `mark` is refused unless that mark is this session's
+and of the agent's words. The `helm.prompt` keeps that text for the agent;
+`typed`, only the user's words (each comment's text, then the message); `said`,
+the message alone; and `comments`, the quotes kept apart from the user's words.
+The transcript draws the quotes as the agent's, in italics, above the user's
+words.
 
 **Assumptions.** Each is open, locked, rejected or superseded (replaced by a
 later one; a rejected one the agent replaced reads as superseded, with its
@@ -335,6 +386,17 @@ record.
 - A lock's note to the agent is helm's (`system` origin), not the user's: no
   steer is read from it, and claims never count it. Rejecting sends the user's
   own message, which is theirs as any message is.
+- Progress is the agent's word on its own mark: `mark_progress` takes only a
+  label and numbers, and is checked against the caller's own current mark, of
+  the agent's own words (not a prompt of the user's that they marked). It cannot
+  reach another session's marks, a mark's text or a decision.
+- A comment's quote is the agent's text, never the user's: helm frames it as the
+  agent's own words in the message, and keeps it out of `typed`, so claims
+  capture, a relay of the user's words (`owner_messages`), and the user's mark
+  of the prompt all read only what the user typed. The page never puts a quote
+  in the composer. Only the text of a card is selectable for a comment (not its
+  header, the redline or the comments under it), and only on a mark of the
+  agent's words or the latest reply.
 - "Make it a claim…" never puts the agent's words in claims' add box: a claim
   added from the page is held as typed by the user (`owner`), so the words go
   beside an empty box and the user writes the claim (claims rule 1).
@@ -417,6 +479,25 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   other, so one message answers one thing.
 - A descendant's open assumptions are not listed in Needs you; they are on its
   own overview.
+- Progress items are list items only: a plan written as paragraphs or headings
+  has none, and `mark_progress` says to write it as a list. A list inside raw
+  HTML is not counted by helm but is by the page.
+- `mark_progress` replaces the agent's last word for the version whole: it gives
+  every item done so far, not the change.
+- Items are drawn as done, under way or to do only once the agent has said any
+  progress on that version; until then the text is drawn as written. When the
+  page's rendered list items do not number as helm's do (a list in raw HTML),
+  the count shows and the items are not drawn.
+- A long latest reply is clamped at about eight lines or 700 characters.
+- Comments are kept per session in the tab, like every draft: another tab or
+  device does not see them. A comment's quote is cut at 4000 characters.
+- A comment whose quote no longer matches its card's text (a new version) is
+  still listed and sent; it is only not lit up. A comment on the latest reply
+  keeps the reply it was on: after a newer reply it is listed at the bottom.
+- On a phone the Comment button sits low in the window, above the composer, away
+  from the selection's handles and the phone's own menu; it stays 1.5 seconds
+  after the selection is cleared, so a tap on it lands.
+- "Send N comments" sends only the comments, not what is in the composer.
 - The user's override is a "⋯" menu on a transcript message, shown on hover, and
   faintly on touch. It offers pitch, plan, report and a typed label, and
   `done-when` on the user's own messages. The overview has no marking control.
@@ -445,6 +526,7 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 - **Assumptions for Codex and Antigravity**, which have no bus tools.
 - **Agent marks for Codex and Antigravity**, which have no bus tools.
 - **Done-when progress**: reading the work against what done was said to be.
+- **Progress for Codex and Antigravity**, which have no bus tools.
 - **Who is driving.** A child the user typed to would show "you're driving";
   nothing records that yet.
 - Paging a large family, and landing for a session whose directory is a

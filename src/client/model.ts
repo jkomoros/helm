@@ -47,6 +47,8 @@ export type Item =
     by: string | null;
     /** Files the human attached, which the page asks helm for by `ref`. */
     files?: SentFile[];
+    /** The human's comments on passages of the agent's, quote apart. */
+    comments?: { quote: string; text: string }[];
   }
   | {
     /** What another session sent this one over the bus, or was sent by it. */
@@ -673,8 +675,18 @@ export class Transcript {
         // the human is shown what they typed, and the files themselves.
         // A reject is helm's framing of the agent's words before theirs: the
         // human is shown what they typed.
-        const typed = (files.length > 0 || typeof data.rejects === "string") &&
-            typeof data.typed === "string"
+        // Comments: the quotes are the agent's, drawn apart from what the
+        // human wrote about them and besides.
+        const comments = Array.isArray(data.comments)
+          ? data.comments.filter(isRecord).map((each) => ({
+            quote: String(each.quote ?? ""),
+            text: String(each.text ?? ""),
+          }))
+          : [];
+        const typed = comments.length > 0 && typeof data.said === "string"
+          ? data.said
+          : (files.length > 0 || typeof data.rejects === "string") &&
+              typeof data.typed === "string"
           ? data.typed
           : null;
         push({
@@ -685,6 +697,7 @@ export class Transcript {
             (typeof data.text === "string" ? data.text : event.text ?? ""),
           by: typeof data.issuedBy === "string" ? data.issuedBy : null,
           ...(files.length > 0 ? { files } : {}),
+          ...(comments.length > 0 ? { comments } : {}),
         });
         return;
       }

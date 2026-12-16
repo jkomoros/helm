@@ -80,13 +80,21 @@ import {
 import { heldCard, needsView, panelDraft } from "./held-view.ts";
 import { openPanelCard, openPanelNote, panelState } from "./panel-view.ts";
 import {
+  type CommentDraft,
+  CommentDrafts,
+  forHelm,
   lastSaid,
   newestReply,
   type PendingReject,
   type SessionView,
   ViewChoice,
 } from "./overview-model.ts";
-import { overviewView } from "./overview-view.ts";
+import {
+  commentPopover,
+  type CommentSpot,
+  overviewView,
+  quoteRange,
+} from "./overview-view.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { Sounds } from "./sounds.ts";
@@ -325,6 +333,15 @@ export class HelmApp extends LitElement {
   /** Why the form's directory was changed from the one given, if it was. */
   #folderNote: string | null = null;
   #drafts = new Drafts(tabStorage());
+  /** The user's unsent comments on the agent's words, kept as drafts. */
+  #comments = new CommentDrafts(this.#drafts);
+  /** Selected words of the agent's that a Comment button is offered by. */
+  #selected: CommentSpot | null = null;
+  /** The comment box, open on a quote. */
+  #commenting: CommentSpot | null = null;
+  #selectionTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Sessions whose comments are on their way to helm. */
+  #sendingComments = new Set<string>();
   #attachments = new Attachments(tabStorage(), () => this.requestUpdate());
   #outbox = new Outbox(this.#attachments.tab);
   /** Each session's composer's files, made as the session is first shown. */
@@ -435,6 +452,8 @@ export class HelmApp extends LitElement {
       else this.requestUpdate();
     });
     addEventListener("hashchange", () => this.#route());
+    // A phone's selection handles fire this as well as a mouse's drag.
+    document.addEventListener("selectionchange", () => this.#onSelection());
     // A press anywhere but the dots closes the bubble a tap opened.
     document.addEventListener("pointerdown", (event) => {
       if (
@@ -1742,7 +1761,15 @@ export class HelmApp extends LitElement {
     const sessionId = this.#currentId;
     if (!box || !sessionId) return;
     const attachments = this.#chatAttachments(sessionId);
-    if (!text.trim() && attachments.files.length === 0) {
+    // The user's comments go with the message, unless already on their way.
+    const comments = this.#sendingComments.has(sessionId)
+      ? []
+      : this.#comments.list(sessionId);
+    // Claimed before anything is awaited, so no other send takes them too.
+    if (comments.length > 0) this.#sendingComments.add(sessionId);
+    if (
+      !text.trim() && attachments.files.length === 0 && comments.length === 0
+    ) {
       // Files may still be being read.
       await attachments.ready();
       if (attachments.files.length === 0) return;
@@ -1754,7 +1781,7 @@ export class HelmApp extends LitElement {
     // Taken off the composer now, and stored until helm has them.
     const files = await attachments.take();
     // A second Return while the first was waiting took them already.
-    if (!text.trim() && files.length === 0) return;
+    if (!text.trim() && files.length === 0 && comments.length === 0) return;
     this.#views()[0]?.scrollToEnd();
     // Sent as a push-back, the decision is recorded first, with the words.
     const pushBack = this.#pushBack?.sessionId === sessionId
@@ -1774,7 +1801,14 @@ export class HelmApp extends LitElement {
       text,
       ...(files.length > 0 ? { files: sentFiles(files) } : {}),
       ...(rejecting ? { rejects: rejecting.assumption } : {}),
+      ...(comments.length > 0 ? { comments: forHelm(comments) } : {}),
     });
+    if (comments.length > 0) {
+      this.#sendingComments.delete(sessionId);
+      if (receipt.status === "succeeded") {
+        this.#comments.sent(sessionId, comments);
+      }
+    }
     if (receipt.status === "succeeded") attachments.sent();
     // Nothing attached is lost to a failed send either.
     else if (files.length > 0) await attachments.restore(files);
@@ -1805,6 +1839,139 @@ export class HelmApp extends LitElement {
       box.value = text;
       this.#autosize(box);
     }
+  }
+
+  /** Sends the user's comments on their own, as one message. */
+  async #sendComments(sessionId: string): Promise<void> {
+    if (this.#sendingComments.has(sessionId)) return;
+    const comments = this.#comments.list(sessionId);
+    if (comments.length === 0) return;
+    this.#sendingComments.add(sessionId);
+    const receipt = await this.#command(
+      { kind: "prompt", sessionId, text: "", comments: forHelm(comments) },
+      "comments",
+    );
+    this.#sendingComments.delete(sessionId);
+    // A failed send keeps them all for the next try.
+    if (receipt.status === "succeeded") {
+      this.#comments.sent(sessionId, comments);
+    }
+    this.requestUpdate();
+  }
+
+  /**
+   * Offers a Comment button by selected words of the agent's: within one
+   * card of the open session's overview that takes comments.
+   */
+  #onSelection(): void {
+    const selection = document.getSelection();
+    const sessionId = this.#currentId;
+    const card = (node: Node | null) =>
+      (node instanceof Element ? node : node?.parentElement)?.closest(
+        ".overview [data-comment-on]",
+      ) ?? null;
+    const range = selection && selection.rangeCount > 0 &&
+        !selection.isCollapsed
+      ? selection.getRangeAt(0)
+      : null;
+    const on = range ? card(range.startContainer) : null;
+    const quote = selection?.toString().trim() ?? "";
+    const where = on?.getAttribute("data-comment-on") ?? "";
+    if (
+      !range || !sessionId || !on || !where || !quote ||
+      on !== card(range.endContainer) || !this.contains(on)
+    ) {
+      // A tap on the button may clear the selection before its click
+      // lands: the button stays a moment longer.
+      if (this.#selected && !this.#selectionTimer) {
+        this.#selectionTimer = setTimeout(() => {
+          this.#selectionTimer = null;
+          this.#selected = null;
+          this.requestUpdate();
+        }, 1500);
+      }
+      return;
+    }
+    if (this.#selectionTimer) clearTimeout(this.#selectionTimer);
+    this.#selectionTimer = null;
+    const rect = range.getBoundingClientRect();
+    this.#selected = {
+      sessionId,
+      ...(where === "reply"
+        ? { reply: Number(on.getAttribute("data-reply")) }
+        : { mark: Number(where) }),
+      quote,
+      x: rect.left + rect.width / 2,
+      y: rect.bottom,
+    };
+    this.requestUpdate();
+  }
+
+  #startComment(): void {
+    const spot = this.#selected;
+    if (!spot) return;
+    // The box starts empty: words left in it before a reload were about
+    // another quote.
+    this.#drafts.clear(`comment-box:${spot.sessionId}`);
+    this.#commenting = spot;
+    this.#selected = null;
+    this.requestUpdate();
+    this.updateComplete.then(() =>
+      this.querySelector<HTMLInputElement>(".comment-pop input")?.focus()
+    );
+  }
+
+  #addComment(): void {
+    const spot = this.#commenting;
+    const box = this.querySelector<HTMLInputElement>(".comment-pop input");
+    if (!spot || !box) return;
+    const added = this.#comments.add(spot.sessionId, {
+      ...(spot.mark !== undefined ? { mark: spot.mark } : {}),
+      ...(spot.reply !== undefined ? { reply: spot.reply } : {}),
+      quote: spot.quote,
+      text: box.value,
+    });
+    if (!added) return box.focus();
+    this.#closeComment();
+  }
+
+  #closeComment(): void {
+    const spot = this.#commenting;
+    if (spot) this.#drafts.clear(`comment-box:${spot.sessionId}`);
+    this.#commenting = null;
+    document.getSelection()?.removeAllRanges();
+    this.requestUpdate();
+  }
+
+  /** Lights up the words each unsent comment quotes, in its card. */
+  #paintComments(): void {
+    const registry = (globalThis.CSS as unknown as {
+      highlights?: Map<string, unknown>;
+    })?.highlights;
+    const Highlight = (globalThis as unknown as {
+      Highlight?: new (...ranges: Range[]) => unknown;
+    }).Highlight;
+    if (!registry || !Highlight) return;
+    const sessionId = this.#currentId;
+    const comments: CommentDraft[] = sessionId
+      ? this.#comments.list(sessionId)
+      : [];
+    const ranges: Range[] = [];
+    for (const comment of comments) {
+      const on = comment.mark ?? "reply";
+      const text = this.querySelector<HTMLElement>(
+        `.overview [data-comment-on="${on}"]`,
+      );
+      // A comment on an earlier reply is not lit up in a later one.
+      if (
+        comment.reply !== undefined && text &&
+        text.dataset.reply !== String(comment.reply)
+      ) continue;
+      const range = text ? quoteRange(text, comment.quote) : null;
+      if (range) ranges.push(range);
+    }
+    if (ranges.length === 0) registry.delete("helm-comment");
+    else registry.set("helm-comment", new Highlight(...ranges));
   }
 
   // Feedback
@@ -5003,6 +5170,17 @@ export class HelmApp extends LitElement {
             </div>
           `
           : nothing}
+        ${this.#comments.list(session.id).length > 0 &&
+            session.role !== "claims"
+          ? html`
+            <div class="push-back comments-pending">
+              ${this.#comments.list(session.id)
+                .length} comment${this.#comments.list(session.id).length === 1
+                ? ""
+                : "s"} on the agent's words go with your next message.
+            </div>
+          `
+          : nothing}
         ${rejecting
           ? html`
             <div class="push-back reject">
@@ -5187,6 +5365,21 @@ export class HelmApp extends LitElement {
           `refill:${sessionId}`,
         ),
       busy: (key) => this.#busy.has(key),
+      comments: this.#comments.list(id),
+      removeComment: (index) => {
+        this.#comments.remove(id, index);
+        this.requestUpdate();
+      },
+      sendComments: () => this.#sendComments(id),
+      popover: commentPopover({
+        selected: this.#selected?.sessionId === id ? this.#selected : null,
+        commenting: this.#commenting?.sessionId === id
+          ? this.#commenting
+          : null,
+        start: () => this.#startComment(),
+        add: () => this.#addComment(),
+        cancel: () => this.#closeComment(),
+      }),
     });
   }
 
@@ -5624,6 +5817,7 @@ export class HelmApp extends LitElement {
   protected override updated(): void {
     this.#pushPanelData();
     this.#showTab();
+    this.#paintComments();
     this.#markSeen();
     for (
       const field of this.querySelectorAll<HTMLElement>("[data-draft]")

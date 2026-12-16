@@ -14,6 +14,7 @@ import type {
   OverviewAssumption,
   OverviewMark,
   OverviewMember,
+  OverviewProgress,
   SessionOverview,
   SessionRecord,
 } from "../host/types.ts";
@@ -22,11 +23,14 @@ import { lifecycleStrip } from "./lifecycle-view.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { busGist } from "./model.ts";
 import {
+  type CommentDraft,
+  findQuote,
   landingLabel,
   landingSummary,
   lastSaid,
-  marked,
+  latestReply,
   newestReply,
+  overviewLayout,
   redline,
   statusLine,
   tail,
@@ -62,6 +66,121 @@ export interface OverviewContext {
   refreshLanding: () => void;
   refill: (sessionId: string) => void;
   busy: (key: string) => boolean;
+  /** The user's unsent comments on this session's words. */
+  comments: CommentDraft[];
+  removeComment: (index: number) => void;
+  sendComments: () => void;
+  /** The Comment button, or the comment box, by the selection. */
+  popover: TemplateResult | typeof nothing;
+}
+
+/** Selected words of the agent's, and where on the screen they end. */
+export interface CommentSpot {
+  sessionId: string;
+  /** The mark's seq; absent for the latest reply. */
+  mark?: number;
+  /** The reply's seq, for the latest reply. */
+  reply?: number;
+  quote: string;
+  x: number;
+  y: number;
+}
+
+/**
+ * The Comment button by a selection, or the one-line box it opens. Fixed to
+ * the window, just below the selection: a phone's own menu for a selection
+ * is above it. On a phone the box sits at the top, above the keyboard.
+ */
+export function commentPopover(options: {
+  selected: CommentSpot | null;
+  commenting: CommentSpot | null;
+  start: () => void;
+  add: () => void;
+  cancel: () => void;
+}): TemplateResult | typeof nothing {
+  const spot = options.commenting ?? options.selected;
+  if (!spot) return nothing;
+  const width = globalThis.innerWidth ?? 800;
+  const height = globalThis.innerHeight ?? 600;
+  // Centred on the selection, kept whole inside the window.
+  const half = options.commenting ? Math.min(210, width / 2 - 8) + 8 : 60;
+  const left = Math.min(Math.max(spot.x, half), width - half);
+  const top = Math.min(spot.y + 10, height - 70);
+  if (!options.commenting) {
+    return html`
+      <button
+        class="comment-pop"
+        style="left: ${left}px; top: ${top}px"
+        @pointerdown="${(event: Event) => event.preventDefault()}"
+        @mousedown="${(event: Event) => event.preventDefault()}"
+        @click="${options.start}"
+      >Comment</button>
+    `;
+  }
+  const quote = spot.quote.length > 140
+    ? `${spot.quote.slice(0, 139)}…`
+    : spot.quote;
+  return html`
+    <div class="comment-pop box" data-chord
+      style="left: ${left}px; top: ${top}px">
+      <q class="agent-quote" title="The agent's words">${quote}</q>
+      <div class="comment-row">
+        <input
+          type="text"
+          enterkeyhint="done"
+          placeholder="Your comment for the agent…"
+          data-draft="comment-box:${spot.sessionId}"
+          @keydown="${(event: KeyboardEvent) => {
+            if (event.key === "Enter" && !event.isComposing) {
+              event.preventDefault();
+              event.stopPropagation();
+              options.add();
+            } else if (event.key === "Escape") {
+              event.stopPropagation();
+              options.cancel();
+            }
+          }}"
+        />
+        <button class="primary" data-sends @click="${options.add}">Add</button>
+        <button class="plain" aria-label="Cancel" @click="${options
+          .cancel}">✕</button>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * The range of a card's text that a comment quotes, for the page to light
+ * up; null when the words are not there (the text changed).
+ */
+export function quoteRange(root: Element, quote: string): Range | null {
+  const nodes: Text[] = [];
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    // helm's own copy buttons are no part of the agent's words.
+    if (node.parentElement?.closest("button")) continue;
+    nodes.push(node as Text);
+  }
+  const starts: number[] = [];
+  let text = "";
+  for (const node of nodes) {
+    starts.push(text.length);
+    text += node.data;
+  }
+  const found = findQuote(text, quote);
+  if (!found) return null;
+  const at = (offset: number, end: boolean): [Text, number] => {
+    let index = nodes.length - 1;
+    while (
+      index > 0 &&
+      (end ? starts[index] >= offset : starts[index] > offset)
+    ) index--;
+    return [nodes[index], offset - starts[index]];
+  };
+  const range = document.createRange();
+  range.setStart(...at(found[0], false));
+  range.setEnd(...at(found[1], true));
+  return range;
 }
 
 /** Labels drawn as their own kind of card; any other label is open text. */
@@ -69,6 +188,94 @@ const KNOWN_CARDS = new Set(["pitch", "plan", "report", "done-when"]);
 
 function markdown(text: string): TemplateResult {
   return html`<div class="md">${unsafeHTML(renderMarkdown(text))}</div>`;
+}
+
+const progressCache = new Map<string, string>();
+
+/**
+ * A mark's text with each list item drawn as done, under way or to do. The
+ * items are the rendered list items in document order, which is the order
+ * helm numbers them in (`markItems`).
+ */
+function markdownWithProgress(
+  text: string,
+  progress: OverviewProgress,
+): TemplateResult {
+  const states = progress.items.map((item) => item.state).join(",");
+  const key = `${states}\u0000${text}`;
+  let out = progressCache.get(key);
+  if (out === undefined) {
+    const box = document.createElement("div");
+    box.innerHTML = renderMarkdown(text);
+    const items = box.querySelectorAll("li");
+    // Where the page reads the list otherwise than helm numbered it, no item
+    // is drawn: a mark on the wrong item would mislead.
+    if (items.length === progress.items.length) {
+      items.forEach((li, index) => {
+        const state = progress.items[index]?.state;
+        if (!state) return;
+        li.dataset.progress = state;
+        li.title = state === "todo" ? "to do" : state;
+      });
+    }
+    out = box.innerHTML;
+    if (progressCache.size > 100) progressCache.clear();
+    progressCache.set(key, out);
+  }
+  return html`<div class="md with-progress">${unsafeHTML(out)}</div>`;
+}
+
+/** "3/7 done", and the agent's note on where it stands. */
+function progressBadge(
+  progress: OverviewProgress | null | undefined,
+): TemplateResult | typeof nothing {
+  if (!progress || !progress.at) return nothing;
+  return html`<span class="progress-count ${
+    progress.done ===
+        progress.items.length
+      ? "all"
+      : ""
+  }">${progress.done}/${progress.items.length} done</span>`;
+}
+
+/**
+ * The comments the user has written on a card and not yet sent: each the
+ * agent's words, quoted as theirs, and the user's own beside it.
+ */
+function commentList(
+  on: (comment: CommentDraft) => boolean,
+  context: OverviewContext,
+): TemplateResult | typeof nothing {
+  const mine = context.comments
+    .map((comment, index) => ({ comment, index }))
+    .filter(({ comment }) => on(comment));
+  if (mine.length === 0) return nothing;
+  const all = context.comments.length;
+  return html`
+    <div class="ov-comments">
+      <ul>
+        ${mine.map(({ comment, index }) =>
+          html`
+            <li>
+              <q class="agent-quote" title="The agent's words">${comment
+                .quote}</q>
+              <span class="comment-text">${comment.text}</span>
+              <button class="plain comment-remove" aria-label="Remove comment"
+                title="Remove" @click="${() =>
+                  context.removeComment(index)}">×</button>
+            </li>
+          `
+        )}
+      </ul>
+      <div class="ov-comments-send">
+        <button class="primary" ?disabled="${context.busy("comments")}"
+          @click="${context.sendComments}">Send ${all} comment${all === 1
+            ? ""
+            : "s"}</button>
+        <span class="muted">or they go with your next message</span>
+      </div>
+    </div>
+  `;
 }
 
 /**
@@ -157,6 +364,7 @@ function markCard(
       .author ?? "none"}">
       <header>
         <span class="mark-label">${mark.label} v${mark.version}</span>
+        ${progressBadge(mark.progress)}
         <span class="muted">marked by ${mark.origin === "human"
           ? "you"
           : "the agent"} · ${turnsAgo(mark.turnsAgo)}${mark.author === "user"
@@ -183,7 +391,20 @@ function markCard(
             )}
           </div>
         `
-        : markdown(mark.text)}
+        : html`<div class="ov-text" data-comment-on="${
+          mark.author ===
+              "agent"
+            ? mark.seq
+            : ""
+        }">${
+          mark.progress?.at
+            ? markdownWithProgress(mark.text, mark.progress)
+            : markdown(mark.text)
+        }</div>`}
+      ${mark.progress?.note
+        ? html`<p class="progress-note muted">${mark.progress.note}</p>`
+        : nothing}
+      ${commentList((comment) => comment.mark === mark.seq, context)}
       ${pitch
         ? html`
           <footer>
@@ -212,62 +433,57 @@ function markCard(
   `;
 }
 
-/**
- * The pitch slot: the marked pitch, else the newest reply. A reply that a
- * mark's card already shows (a plan, a report) is not shown twice.
- */
-function pitchSlot(
+/** The marks: the pitch first, then each other label, newest first. */
+function markCards(
   overview: SessionOverview,
   context: OverviewContext,
-): TemplateResult {
-  const [first, ...others] = [
+): TemplateResult | typeof nothing {
+  const marks = [
     ...overview.marks.filter((mark) => mark.label === "pitch"),
     ...overview.marks.filter((mark) => mark.label !== "pitch"),
   ];
-  if (first?.label === "pitch") {
-    return html`
-      ${markCard(first, context)} ${others.map((mark) =>
-        markCard(mark, context)
-      )}
-    `;
-  }
-  const latest = overview.latest;
-  // What is streaming now, or newer than the last finished turn's, wins.
-  const reply = context.reply;
-  const newer = reply && (reply.streaming || reply.seq > (latest?.seq ?? 0))
-    ? reply
-    : null;
-  const live = newer && (newer.streaming || !marked(overview, newer.seq))
-    ? newer
-    : null;
-  const settled = !newer && latest && !marked(overview, latest.seq)
-    ? latest
-    : null;
+  if (marks.length === 0) return nothing;
+  return html`<div class="ov-marks">${
+    marks.map((mark) => markCard(mark, context))
+  }</div>`;
+}
+
+/** About eight lines: longer replies are clamped until opened. */
+const LONG_REPLY_LINES = 8;
+const LONG_REPLY_CHARS = 700;
+
+function replyCard(
+  reply: NonNullable<ReturnType<typeof latestReply>>,
+  context: OverviewContext,
+): TemplateResult {
+  const key = `reply:${reply.seq}`;
+  const open = context.open.has(key);
+  const long = reply.text.split("\n").length > LONG_REPLY_LINES ||
+    reply.text.length > LONG_REPLY_CHARS;
   return html`
-    ${live
-      ? html`
-        <article class="ov-card latest ${live.streaming ? "streaming" : ""}">
-          <header>
-            <span class="mark-label unmarked">${live.streaming
-              ? "replying"
-              : "latest reply"}</span>
-          </header>
-          ${markdown(live.text)}
-        </article>
-      `
-      : settled
-      ? html`
-        <article class="ov-card latest">
-          <header>
-            <span class="mark-label unmarked">latest reply</span>
-            <span class="muted">${turnsAgo(settled.turnsAgo)}</span>
-          </header>
-          ${markdown(settled.text)}
-        </article>
-      `
-      : nothing}
-    ${first ? markCard(first, context) : nothing}
-    ${others.map((mark) => markCard(mark, context))}
+    <article class="ov-card latest ${reply.streaming ? "streaming" : ""}">
+      <header>
+        <span class="mark-label unmarked">${reply.streaming
+          ? "replying"
+          : "latest reply"}</span>
+        ${reply.turnsAgo !== undefined
+          ? html`<span class="muted">${turnsAgo(reply.turnsAgo)}</span>`
+          : nothing}
+      </header>
+      ${reply.streaming ? markdown(tail(reply.text, LONG_REPLY_LINES)) : html`
+        <div class="ov-text ${long && !open ? "clamped" : ""}"
+          data-comment-on="reply" data-reply="${reply.seq}">${markdown(
+            reply.text,
+          )}</div>
+      `}
+      ${long && !reply.streaming
+        ? html`<button class="plain more" @click="${() =>
+          context.toggle(key)}">${open ? "Less" : "More"}</button>`
+        : nothing}
+      ${reply.streaming
+        ? nothing
+        : commentList((comment) => onReply(comment, reply.seq), context)}
+    </article>
   `;
 }
 
@@ -599,35 +815,6 @@ function needsSection(
   `;
 }
 
-/**
- * The newest reply below a marked pitch, while a turn streams it or when it
- * is newer than the pitch. With no pitch the pitch slot shows the newest
- * reply itself, so this shows nothing: never the same text twice.
- */
-function replyStrip(
-  overview: SessionOverview,
-  context: OverviewContext,
-): TemplateResult | typeof nothing {
-  const reply = context.reply;
-  if (!reply) return nothing;
-  // What the pitch slot shows: the marked pitch, else the newest reply.
-  // Without a pitch, the pitch slot shows the newest reply itself.
-  const pitch = overview.marks.find((mark) => mark.label === "pitch");
-  if (!pitch) return nothing;
-  const shown = pitch.source ? pitch.source.turnEnd ?? pitch.source.to : 0;
-  if (!reply.streaming && (reply.seq <= shown || marked(overview, reply.seq))) {
-    return nothing;
-  }
-  return html`
-    <section class="ov-reply ${reply.streaming ? "streaming" : ""}">
-      <span class="mark-label">${reply.streaming
-        ? "replying"
-        : "latest reply"}</span>
-      <div class="ov-reply-text">${markdown(tail(reply.text, 6))}</div>
-    </section>
-  `;
-}
-
 /** The user's own newest message, drawn as theirs, clamped until opened. */
 function saidBlock(
   said: NonNullable<OverviewContext["said"]>,
@@ -653,31 +840,33 @@ function saidBlock(
 }
 
 /**
- * Where the user's newest message goes, while it is still open: just before
- * the reply streaming to it, else last. Once the agent has answered it and
- * its turn is over, the message is not shown: the reply is what matters.
+ * Comments whose card is not on the screen (a reply since replaced): listed
+ * at the bottom, so none is lost from view.
  */
-function saidPlace(
+function strayComments(
+  overview: SessionOverview,
+  /** The seq of the reply shown whole, if one is. */
+  shownReply: number | null,
   context: OverviewContext,
-  strip: boolean,
-  pitched: boolean,
-): { at: "before-pitch" | "before-strip" | "last"; waiting: boolean } | null {
-  const said = context.said;
-  if (!said) return null;
-  const reply = context.reply;
-  const after = !!reply && (reply.streaming || reply.seq > said.seq);
-  const busy = context.session.status === "working" ||
-    context.session.status === "waiting";
-  if (after && !busy) return null;
-  // Without a pitch, the reply to it is in the pitch slot: it goes there.
-  const at = !after
-    ? "last"
-    : strip
-    ? "before-strip"
-    : !pitched
-    ? "before-pitch"
-    : "last";
-  return { at, waiting: !after && busy };
+): TemplateResult | typeof nothing {
+  const marks = new Set(
+    overview.marks.filter((mark) => mark.author === "agent").map((mark) =>
+      mark.seq
+    ),
+  );
+  return commentList(
+    (comment) =>
+      comment.mark === undefined
+        ? shownReply === null || !onReply(comment, shownReply)
+        : !marks.has(comment.mark),
+    context,
+  );
+}
+
+/** Whether a comment is on the reply at `seq`. */
+function onReply(comment: CommentDraft, seq: number): boolean {
+  return comment.mark === undefined &&
+    (comment.reply === undefined || comment.reply === seq);
 }
 
 export function overviewView(context: OverviewContext): TemplateResult {
@@ -693,13 +882,23 @@ export function overviewView(context: OverviewContext): TemplateResult {
     `;
   }
   const line = statusLine(overview);
-  const strip = replyStrip(overview, context);
-  const said = context.said;
-  const place = saidPlace(
-    context,
-    strip !== nothing,
-    overview.marks.some((mark) => mark.label === "pitch"),
+  const layout = overviewLayout(
+    overview,
+    context.reply,
+    context.said,
+    context.session.status,
   );
+  const reply = layout.reply;
+  const said = context.said;
+  const parts: Record<string, () => unknown> = {
+    marks: () => markCards(overview, context),
+    assumptions: () => assumptionsSection(overview, context),
+    work: () => workSection(overview, context),
+    needs: () => needsSection(overview, context),
+    said: () => saidBlock(said!, layout.waiting, context),
+    reply: () => replyCard(reply!, context),
+  };
+  const bottom = new Set(["said", "reply"]);
   return html`
     <section class="overview">
       <div class="ov-status" role="status">
@@ -714,22 +913,23 @@ export function overviewView(context: OverviewContext): TemplateResult {
           each.sessionId === context.session.id
         ),
       )}
-      ${place?.at === "before-pitch"
-        ? saidBlock(said!, false, context)
-        : nothing}
-      <div class="ov-pitch">${pitchSlot(overview, context)}</div>
-      ${assumptionsSection(overview, context)}
-      ${workSection(overview, context)} ${needsSection(overview, context)}
+      ${layout.sections.filter((each) => !bottom.has(each)).map((each) =>
+        parts[each]()
+      )}
       ${context.panels.length > 0
         ? html`<div class="ov-panels">${context.panels}</div>`
         : nothing}
-      ${place?.at === "before-strip"
-        ? saidBlock(said!, false, context)
-        : nothing}
-      ${strip}
-      ${place?.at === "last"
-        ? saidBlock(said!, place.waiting, context)
-        : nothing}
+      <div class="ov-latest">
+        ${layout.sections.filter((each) => bottom.has(each)).map((each) =>
+          parts[each]()
+        )}
+        ${strayComments(
+          overview,
+          reply && !reply.streaming ? reply.seq : null,
+          context,
+        )}
+      </div>
+      ${context.popover}
     </section>
   `;
 }

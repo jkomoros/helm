@@ -203,8 +203,11 @@ export class OverviewFold {
   /** Its own newest turn end. */
   lastTurnEnd = 0;
   report: Logged<BusSent> | null = null;
-  /** The children it started to review a mark of its own, by mark seq. */
-  reviewers = new Map<number, string[]>();
+  /**
+   * The children it started to review a label of its marks, in the order
+   * it started them: the spawn's seq places each among the label's marks.
+   */
+  reviewers: { seq: number; label: string; sessionId: string }[] = [];
   parked = 0;
   refilled = 0;
   /** The judgement calls it noted, and how the user settled them. */
@@ -225,10 +228,12 @@ export class OverviewFold {
         return true;
       case BUS_SENT: {
         const sent = event.native as BusSent;
-        if (sent?.type === "spawn" && typeof sent.reviews?.mark === "number") {
-          const ids = this.reviewers.get(sent.reviews.mark) ?? [];
-          if (!ids.includes(sent.to)) ids.push(sent.to);
-          this.reviewers.set(sent.reviews.mark, ids);
+        if (sent?.type === "spawn" && typeof sent.reviews?.label === "string") {
+          this.reviewers.push({
+            seq: event.seq,
+            label: sent.reviews.label,
+            sessionId: sent.to,
+          });
           return true;
         }
         if (sent?.type !== "report") return false;
@@ -302,9 +307,21 @@ export class OverviewFold {
   view(
     reviewer: (sessionId: string) => OverviewReview | null = () => null,
   ): OverviewMark[] {
-    const reviewsOf = (seq: number) =>
-      (this.reviewers.get(seq) ?? []).map(reviewer)
-        .filter((each): each is OverviewReview => each !== null);
+    // The reviews of a label's version: those started after the version
+    // before it was marked and before it was (of the draft it became), and
+    // for the newest, those started since.
+    const reviewsOf = (
+      label: string,
+      after: number,
+      before: number,
+      when: OverviewReview["when"],
+    ) =>
+      this.reviewers.filter((each) =>
+        each.label === label && each.seq > after &&
+        each.seq < before
+      ).map((each) => reviewer(each.sessionId))
+        .filter((each): each is OverviewReview => each !== null)
+        .map((each) => ({ ...each, when }));
     const labels = new Map<string, Logged<MarkEvent>[]>();
     for (const mark of this.marks) {
       const versions = labels.get(mark.native.label) ?? [];
@@ -320,13 +337,23 @@ export class OverviewFold {
       const decided = this.decisions.findLast((each) =>
         each.native.mark === last.seq
       );
+      const startOf = (index: number) =>
+        index > 0 ? versions[index - 1].seq : 0;
+      const reviews = [
+        ...reviewsOf(label, startOf(versions.length - 1), last.seq, "before"),
+        ...reviewsOf(label, last.seq, Infinity, "since"),
+      ];
       let reviewedBefore: OverviewMark["reviewedBefore"] = null;
-      for (let index = versions.length - 2; index >= 0; index--) {
-        const count = reviewsOf(versions[index].seq).length;
-        if (count > 0) {
-          reviewedBefore = { version: index + 1, count };
-          break;
-        }
+      for (
+        let index = versions.length - 2;
+        reviews.length === 0 && index >= 0;
+        index--
+      ) {
+        const count =
+          reviewsOf(label, startOf(index), versions[index].seq, "before")
+            .length;
+        if (count > 0) reviewedBefore = { version: index + 1, count };
+        if (count > 0) break;
       }
       marks.push({
         seq: last.seq,
@@ -348,7 +375,7 @@ export class OverviewFold {
             at: decided.ts,
           }
           : null,
-        reviews: reviewsOf(last.seq),
+        reviews,
         reviewedBefore,
       });
     }
@@ -396,6 +423,7 @@ export function reviewOf(
       : null;
     return {
       sessionId: session.id,
+      when: "since",
       title: session.title,
       state: busy(session.status)
         ? "running"

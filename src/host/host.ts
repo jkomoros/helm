@@ -1505,7 +1505,9 @@ export class AgentHost implements HostApi {
     const root = member(session);
     const head = this.#lineage(sessionId).at(-1)!;
     // Its reviewers, wherever they are now: a detached one still reviewed.
-    const reviewerIds = new Set([...root.fold.reviewers.values()].flat());
+    const reviewerIds = new Set(
+      root.fold.reviewers.map((each) => each.sessionId),
+    );
     for (const id of reviewerIds) {
       const reviewed = this.#reviewsFor.get(id) ?? new Set();
       reviewed.add(sessionId);

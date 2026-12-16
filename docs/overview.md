@@ -51,11 +51,12 @@ From the top:
    labelled "latest reply" (or "replying" while it streams); the overview has no
    control to mark it. Other labels (`plan`, `report`, `done-when`, the user's
    own) follow as cards of their own.
-3. **Reviews**, a line under each mark card's header: "reviewed by 3 · 2 done ·
-   1 running ▸" for the children started to review this version, opening to each
-   one's state and its report folded to one line, linked to its session. When
-   this version has none and an earlier one had, "v2 was reviewed by 3; v3 not
-   yet reviewed", in the waiting colour. Nothing when no version ever was.
+3. **Reviews**, a line under each mark card's header: "3 reviews before v3 · 1
+   since · 1 running ▸", the children started to review the draft that became
+   this version and those started since, opening to each one's state and its
+   report folded to one line, linked to its session. When this version has none
+   and an earlier one had, "not reviewed since v2", in the waiting colour.
+   Nothing when no version ever was.
 4. **Assumptions**, only when the session has noted any: the judgement calls the
    agent made, each one sentence in its own words, drawn in the agent's frame
    (never as a permission card or in the user's accent). The header counts them
@@ -146,18 +147,22 @@ the rest and nothing twice. A reject tells the agent nothing of its own: the
 user's message is what it is told.
 
 A review is no event of its own: the spawn's `helm.bus.sent` (type `spawn`, in
-the parent's log) carries `reviews {label, mark, version}`, the parent's mark
-the child was started to review.
+the parent's log) carries `reviews {label, version, mark?}`, the label of the
+parent's marks the child was started to review, with the label's version and
+current mark at the spawn (0 and none before the first).
 
-**How a review is linked.** `spawn_session(reviews: label)` resolves the label
-(lower-cased, as marks are) to the caller's current mark of it when the child is
-spawned, and writes that mark's seq and version into the spawn. It is refused
-when the label has no current mark (never marked, or unmarked), and when a
-`mark_message` of that label asked for in the running turn has not settled: the
-child would review the version that mark is about to replace. An agent that
-wants a review of something it has not marked marks it first, then starts the
-reviewers in a later turn. The bus system prompt says so. A reviewer may be of
-any provider: only the parent needs the bus.
+**How a review is linked.** `spawn_session(reviews: label)` is never refused for
+want of a mark: an agent's workflow is to draft, have the draft attacked,
+revise, and only then pitch. Which version a review is of is read from the log's
+order, by the spawn's seq among the label's marks: one spawned after vN and
+before v(N+1) informed v(N+1) ("before"); one spawned after the newest version
+reviews it ("since"), until a next version is marked, which it then informed;
+one before the first mark is before v1. A mark asked for in the running turn
+blocks nothing. The label is read as an agent's mark keeps it (NFKC, lower
+case), and recorded as the newest mark that reads alike stores it, so a review
+shows on one card. The bus system prompt tells the agent to spawn reviewers of a
+draft with `reviews: "pitch"` before it pitches. A reviewer may be of any
+provider: only the parent needs the bus.
 
 **How an agent's mark settles.** `mark_message(label)` (in `bus.ts`) only
 records the request: the turn's final message is not said yet. The request is
@@ -188,10 +193,10 @@ refilled, from the whole log; tool calls and results only since the newest turn
 end.
 
 - **Marks and decisions**: the `helm.mark` and `helm.decided` events.
-- **Reviews**: the session's own spawns with `reviews`, grouped by the mark they
-  name; each reviewer's state from its record and its report from its own fold,
-  as a Work row has them. `sessionOverview` looks each reviewer up by id,
-  wherever it is now.
+- **Reviews**: the session's own spawns with `reviews`, placed among the label's
+  marks by seq; each reviewer's state from its record and its report from its
+  own fold, as a Work row has them. `sessionOverview` looks each reviewer up by
+  id, wherever it is now.
 - **Assumptions**: the three `helm.assumption` kinds, in an `AssumptionFold`
   inside the session's fold (`src/host/assumptions.ts`). Only the session's own:
   a descendant's are on its own overview, and an archived one's nowhere but its
@@ -324,8 +329,9 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 - Landing is looked up for every session of the family that is not archived, on
   each ask, one git lookup per distinct directory, and `gh` per session.
 - Pull request badges show two per row at most.
-- A review is of the version current at the spawn, and stays with it: a re-mark
-  starts the new version unreviewed.
+- A review spawned while a version is current shows as "since" it, and moves to
+  "before" the next version once one is marked: a reviewer started after a pitch
+  is read as informing the revision.
 - A reviewer's state: running while it works or waits, failed on an error or a
   failed report, done once it has reported, else idle. Its report is its newest
   to its parent, so a reviewer given more work later shows that.
@@ -334,9 +340,12 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   one's state is its own as it is now, the user's turns included, and its report
   the last it sent before; the host keeps which cards each reviewer is on, so
   its changes still reach them.
-- A review is pinned to a settled mark: an agent cannot pitch and start its
-  reviewers in one turn, nor review a draft it has not marked.
-- "v2 was reviewed" names the newest earlier version with a reviewer left.
+- A review binds by the mark's seq, not the marked message's: a reviewer spawned
+  in a turn whose mark is then refused reads as "since" the current version,
+  until the next is marked; one spawned before the user marks an older message
+  reads as "before" that version.
+- "not reviewed since v2" names the newest earlier version with a reviewer left
+  before it.
 - A review is linked only by `spawn_session`; a child cannot be made a reviewer
   after it starts, nor the user mark one.
 - An assumption is at most 300 characters, and at most 20 may be open per
@@ -360,6 +369,8 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 
 ## Not done
 
+- **Reviews of a label never marked.** A reviewer spawned with a label the
+  session never marks is shown nowhere yet, not even in Work as a reviewer.
 - **Assumptions.** `note_assumption` for an agent to record one, and lock and
   reject for the user, shown under the pitch.
 - **Reviews.** A slot for adversarial reviews of the pitch, and `reviews:` on

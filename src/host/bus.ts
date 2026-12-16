@@ -446,10 +446,8 @@ you write that final message, and say nothing after it. A pitch is the
 problem, why the design is elegant and well layered, and why it will not be
 regretted in six months. Do not mark routine replies.
 
-When you run adversarial or critical reviews of a pitch or plan, mark it
-first (the mark settles when that turn ends), then in a later turn start
-each reviewer with spawn_session's \`reviews\` set to its label ("pitch"):
-the overview shows under it who reviewed which version.
+Spawn reviewers of a draft with \`reviews: "pitch"\` before you pitch it;
+they will show as having informed the pitch you then mark.
 
 ## One place for each status and question
 
@@ -1048,10 +1046,11 @@ export class Bus {
           },
           reviews: {
             type: "string",
-            description: 'The label of a mark of yours ("pitch", ' +
-              '"plan") this child reviews: its current version. The ' +
-              "overview shows the review under that mark. Mark first, in " +
-              "an earlier turn: a label with no settled mark is refused.",
+            description: 'The label of your marks ("pitch", "plan") ' +
+              "whose draft or current version this child reviews. Spawn " +
+              "reviewers of a draft before you mark it: the overview shows " +
+              "them as having informed the version you mark next, and those " +
+              "since as reviews of it.",
             optional: true,
           },
           ...relay,
@@ -1385,63 +1384,50 @@ export class Bus {
   }
 
   /**
-   * The caller's mark a child is started to review: the current mark of the
-   * label asked for, as it stands now. Refused when the label has none, or
-   * when a mark of it asked for in this turn has not settled yet: the child
-   * would review the version that mark is about to replace.
+   * The label of the caller's marks a child is started to review, with the
+   * label's version as it stands now (0 for none). Never refused for want
+   * of a mark: a review of a draft comes before the draft is marked, and
+   * which version it informed is read from the log's order.
    */
   #reviewed(parent: StoredSession, asked: unknown): BusReview | undefined {
     if (asked === undefined || asked === null) return;
     if (typeof asked === "string" && !asked.trim()) return;
-    const raw = this.#text(asked, "reviews");
-    let names: Set<string>;
+    let label: string;
     try {
-      // As the user's marks keep it, and as an agent's do (NFKC).
-      names = new Set([markLabel(raw), markLabel(raw.normalize("NFKC"))]);
+      // As an agent's marks keep it.
+      label = markLabel(this.#text(asked, "reviews").normalize("NFKC"));
     } catch (error) {
       if (error instanceof MarkError) throw new BusError(error.message);
       throw error;
     }
-    const { store } = this.#port;
-    const all = (kinds: string[]) =>
-      store.eventsOfKinds(parent.id, kinds, 0, Infinity, 100_000);
-    const marks = all([MARK_KIND]).filter((event) =>
-      names.has((event.native as MarkEvent).label)
+    const marks = this.#port.store.eventsOfKinds(
+      parent.id,
+      [MARK_KIND],
+      0,
+      Infinity,
+      100_000,
+    ).filter((event) =>
+      (event.native as MarkEvent).label.normalize("NFKC") === label
     );
-    const current = marks.at(-1);
-    const label = current
-      ? (current.native as MarkEvent).label
-      : markLabel(raw.normalize("NFKC"));
-    // A request is settled by the mark or the refusal that names it.
-    const settled = new Set(
-      all([MARK_KIND, MARK_REFUSED_KIND]).map((event) =>
-        (event.native as Partial<MarkEvent & MarkRefused>).request
-      ),
+    // A label the user typed is kept without NFKC: the review is of the
+    // newest of the ones that read alike, by its label as stored, so the
+    // fold matches it to one card.
+    const stored = marks.at(-1)
+      ? (marks.at(-1)!.native as MarkEvent).label
+      : label;
+    const own = marks.filter((event) =>
+      (event.native as MarkEvent).label === stored
     );
-    const pending = all([MARK_REQUESTED_KIND]).some((event) =>
-      names.has((event.native as MarkRequested).label) &&
-      !settled.has(event.seq)
+    const versions = own.filter((event) =>
+      (event.native as MarkEvent).op === "mark"
     );
-    if (pending) {
-      throw new BusError(
-        `your mark of "${label}" settles only when this turn ends, on its ` +
-          `final message. End the turn with the ${label}, then start its ` +
-          `reviewers in a later turn.`,
-      );
-    }
-    if (!current || (current.native as MarkEvent).op !== "mark") {
-      throw new BusError(
-        `you have no message marked "${label}" to review. Mark it first ` +
-          `(mark_message, on the turn whose final message it is), then ` +
-          `start its reviewers in a later turn.`,
-      );
-    }
+    const current = own.at(-1);
     return {
-      label,
-      mark: current.seq,
-      version:
-        marks.filter((event) => (event.native as MarkEvent).op === "mark")
-          .length,
+      label: stored,
+      version: versions.length,
+      ...(current && (current.native as MarkEvent).op === "mark"
+        ? { mark: current.seq }
+        : {}),
     };
   }
 

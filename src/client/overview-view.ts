@@ -69,9 +69,9 @@ function markdown(text: string): TemplateResult {
 }
 
 /**
- * Who reviewed a mark: "reviewed by 3 · 2 done · 1 running", each reviewer
- * opening to its report; or, when this version has none and an earlier one
- * had, that it is not yet reviewed. Nothing when none ever was.
+ * Who reviewed a mark: "3 reviews before v3 · 1 since · 1 running", each
+ * reviewer opening to its report; or, when this version has none and an
+ * earlier one had, "not reviewed since v2". Nothing when none ever was.
  */
 function reviewsLine(
   mark: OverviewMark,
@@ -81,27 +81,31 @@ function reviewsLine(
   if (reviews.length === 0) {
     const before = mark.reviewedBefore;
     if (!before) return nothing;
-    return html`<div class="reviews not-yet">v${before.version} was reviewed by
-      ${before.count}; v${mark.version} not yet reviewed</div>`;
+    return html`<div class="reviews not-yet">not reviewed since v${before.version}</div>`;
   }
   const key = `reviews:${mark.seq}`;
   const open = context.open.has(key);
-  const counts = (["done", "running", "failed", "idle"] as const)
-    .map((state) =>
-      [
-        state,
-        reviews.filter((each) => each.state === state)
-          .length,
-      ] as const
-    )
-    .filter(([, count]) => count > 0)
-    .map(([state, count]) => `${count} ${state}`);
+  const before = reviews.filter((each) => each.when === "before").length;
+  const since = reviews.length - before;
+  const plural = (count: number) => `${count} review${count === 1 ? "" : "s"}`;
+  const running = reviews.filter((each) => each.state === "running").length;
+  const failed = reviews.filter((each) => each.state === "failed").length;
+  const parts = [
+    ...(before > 0 ? [`${plural(before)} before v${mark.version}`] : []),
+    ...(since > 0
+      ? [
+        before > 0
+          ? `${since} since`
+          : `${plural(since)} since v${mark.version}`,
+      ]
+      : []),
+    ...(running > 0 ? [`${running} running`] : []),
+    ...(failed > 0 ? [`${failed} failed`] : []),
+  ];
   return html`
     <div class="reviews">
       <button class="plain" aria-expanded="${open}" @click="${() =>
-        context.toggle(key)}">reviewed by ${reviews.length} · ${counts.join(
-          " · ",
-        )} ${open ? "▾" : "▸"}</button>
+        context.toggle(key)}">${parts.join(" · ")} ${open ? "▾" : "▸"}</button>
       ${open
         ? html`<ul>${
           reviews.map((review) =>
@@ -114,7 +118,9 @@ function reviewsLine(
                 : "idle"
             }"></span>
             <a href="${placeHash(review.sessionId)}">${review.title}</a>
-            <span class="muted">${review.state}</span>
+            <span class="muted">${
+              review.when === "before" ? "of the draft" : `of v${mark.version}`
+            } · ${review.state}</span>
             ${
               review.report
                 ? html`<div class="review-report muted">${

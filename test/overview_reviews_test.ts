@@ -35,76 +35,13 @@ Deno.test("a spawn with reviews resolves to the current mark's version", async (
     version: 2,
   });
   assertEquals(current.reviews.map((each) => each.sessionId), [reviewer]);
+  assertEquals(current.reviews[0].when, "since");
   assertEquals(current.reviews[0].state, "running");
   r.finish(reviewer, "Two holes: the restart and the move.\nDetails.");
   await settle();
   const done = card(r, lead).reviews[0];
   assertEquals(done.state, "done");
   assertStringIncludes(done.report!.text, "Two holes");
-  await r.host.stop();
-});
-
-Deno.test("a spawn that reviews a label with no mark is refused", async () => {
-  const r = await rig();
-  const lead = await r.start();
-  const before = r.store.listSessions().length;
-  const none = await r.driver.tool(lead, "spawn_session", {
-    prompt: "attack it",
-    reviews: "pitch",
-  });
-  assert(none.isError);
-  assertStringIncludes(none.text, "Mark it first");
-  // Asked for in this very turn, not settled yet: refused too, not pinned
-  // to the version it is about to replace.
-  await r.driver.tool(lead, "mark_message", { label: "plan" });
-  const pending = await r.driver.tool(lead, "spawn_session", {
-    prompt: "attack it",
-    reviews: "plan",
-  });
-  assert(pending.isError);
-  assertStringIncludes(pending.text, "settles only when this turn ends");
-  // An unmarked label has nothing to review either.
-  r.finish(lead, "The plan.");
-  await settle();
-  await r.execute({ kind: "prompt", sessionId: lead, text: "go on" });
-  const seq = card(r, lead, "plan").seq;
-  await r.execute({
-    kind: "mark-message",
-    sessionId: lead,
-    label: "plan",
-    op: "unmark",
-    seq,
-  });
-  const unmarked = await r.driver.tool(lead, "spawn_session", {
-    prompt: "attack it",
-    reviews: "plan",
-  });
-  assert(unmarked.isError, unmarked.text);
-  assertEquals(r.store.listSessions().length, before);
-  await r.host.stop();
-});
-
-Deno.test("reviews are grouped per version, and a re-mark shows the earlier ones", async () => {
-  const r = await rig();
-  const lead = await r.start();
-  await pitch(r, lead, "Pitch one.");
-  const a = await r.spawn(lead, { reviews: "pitch" });
-  await pitch(r, lead, "Pitch two.");
-  const b = await r.spawn(lead, { reviews: "pitch" });
-  const c = await r.spawn(lead, { reviews: "pitch" });
-  // One spawned without `reviews` is no reviewer.
-  await r.spawn(lead, {});
-  await settle();
-  const v2 = card(r, lead);
-  assertEquals(v2.version, 2);
-  assertEquals(v2.reviews.map((each) => each.sessionId), [b, c]);
-  assertEquals(v2.reviewedBefore, { version: 1, count: 1 });
-  await pitch(r, lead, "Pitch three.");
-  const v3 = card(r, lead);
-  assertEquals(v3.version, 3);
-  assertEquals(v3.reviews, []);
-  assertEquals(v3.reviewedBefore, { version: 2, count: 2 });
-  assert(a);
   await r.host.stop();
 });
 
@@ -130,9 +67,13 @@ Deno.test("an archived reviewer is left out, a detached one still counts", async
   await settle();
   await r.execute({ kind: "prompt", sessionId: lead, text: "revise" });
   await pitch(r, lead, "Pitch two.");
-  // v1's archived reviewer counts for nothing earlier either.
-  assertEquals(card(r, lead).reviewedBefore, { version: 1, count: 1 });
+  // Spawned after v1, they informed v2; the archived one counts for nothing.
+  assertEquals(
+    card(r, lead).reviews.map((each) => [each.sessionId, each.when]),
+    [[b, "before"]],
+  );
   await r.execute({ kind: "archive", sessionId: b, archived: true });
+  assertEquals(card(r, lead).reviews, []);
   assertEquals(card(r, lead).reviewedBefore, null);
   await r.host.stop();
 });
@@ -179,27 +120,98 @@ Deno.test("a detached reviewer's change still tells the reviewed overview", asyn
   await r.host.stop();
 });
 
-Deno.test("an unsettled request under a newer mark of the user's still refuses", async () => {
+Deno.test("a review of a draft is never refused, and informs the first mark", async () => {
   const r = await rig();
   const lead = await r.start();
+  // No mark yet, and one asked for in this very turn: neither refuses.
+  const early = await r.spawn(lead, { reviews: "pitch" });
   await r.driver.tool(lead, "mark_message", { label: "pitch" });
-  // The user marks the opening prompt as the pitch, mid-turn.
+  const pending = await r.spawn(lead, { reviews: "pitch" });
+  const sent = r.host.eventsAfter(lead, 0).filter((event) =>
+    event.kind === "helm.bus.sent" &&
+    (event.native as BusSent).type === "spawn"
+  ).map((event) => (event.native as BusSent).reviews);
+  assertEquals(sent, [{ label: "pitch", version: 0 }, {
+    label: "pitch",
+    version: 0,
+  }]);
+  // A label never marked shows nowhere.
+  await r.spawn(lead, { reviews: "plan" });
+  r.finish(lead, "Pitch one.");
+  await settle();
+  const v1 = card(r, lead);
+  assertEquals(v1.version, 1);
+  assertEquals(
+    v1.reviews.map((each) => [each.sessionId, each.when]),
+    [[early, "before"], [pending, "before"]],
+  );
+  assertEquals(r.host.sessionOverview(lead)!.marks.length, 1);
+  await r.host.stop();
+});
+
+Deno.test("reviews bind by order: before v3, since v3, and not reviewed since", async () => {
+  const r = await rig();
+  const lead = await r.start();
+  await pitch(r, lead, "Pitch one.");
+  // After v1: of the draft that became v2.
+  const a = await r.spawn(lead, { reviews: "pitch" });
+  await pitch(r, lead, "Pitch two.");
+  // After v2, while v2 is current: since v2.
+  const b = await r.spawn(lead, { reviews: "pitch" });
+  const c = await r.spawn(lead, { reviews: "pitch" });
+  // One spawned without `reviews` is no reviewer.
+  const plain = await r.spawn(lead, {});
+  await settle();
+  r.finish(plain, "Done.");
+  r.finish(a, "Holds.");
+  await settle();
+  const v2 = card(r, lead);
+  assertEquals(v2.version, 2);
+  assertEquals(
+    v2.reviews.map((each) => [each.sessionId, each.when]),
+    [[a, "before"], [b, "since"], [c, "since"]],
+  );
+  // v3 is marked: b and c informed it.
+  await pitch(r, lead, "Pitch three.");
+  const d = await r.spawn(lead, { reviews: "pitch" });
+  const v3 = card(r, lead);
+  assertEquals(v3.version, 3);
+  assertEquals(
+    v3.reviews.map((each) => [each.sessionId, each.when]),
+    [[b, "before"], [c, "before"], [d, "since"]],
+  );
+  assertEquals(v3.reviewedBefore, null);
+  // v4 takes d; v5 has none of its own, and v4 was the last reviewed.
+  await pitch(r, lead, "Pitch four.");
+  assertEquals(card(r, lead).reviews.map((each) => each.when), ["before"]);
+  await pitch(r, lead, "Pitch five.");
+  const v5 = card(r, lead);
+  assertEquals(v5.reviews, []);
+  assertEquals(v5.reviewedBefore, { version: 4, count: 1 });
+  await r.host.stop();
+});
+
+Deno.test("a review shows on one card when labels only read alike", async () => {
+  const r = await rig();
+  const lead = await r.start();
   const prompt = r.host.eventsAfter(lead, 0).find((event) =>
     event.kind === "helm.prompt"
   )!;
-  const marked = await r.execute({
+  // The user's full-width label is kept as typed; the agent's is NFKC.
+  await r.execute({
     kind: "mark-message",
     sessionId: lead,
-    label: "pitch",
+    label: "ｐｉｔｃｈ",
     op: "mark",
     seq: prompt.seq,
   });
-  assertEquals(marked.status, "succeeded", JSON.stringify(marked));
-  const call = await r.driver.tool(lead, "spawn_session", {
-    prompt: "attack it",
-    reviews: "pitch",
-  });
-  assert(call.isError);
-  assertStringIncludes(call.text, "settles only when this turn ends");
+  await pitch(r, lead, "Pitch one.");
+  const reviewer = await r.spawn(lead, { reviews: "pitch" });
+  await settle();
+  const cards = r.host.sessionOverview(lead)!.marks.filter((mark) =>
+    mark.reviews.length > 0
+  );
+  assertEquals(cards.map((mark) => mark.label), ["pitch"]);
+  assertEquals(cards[0].reviews[0].sessionId, reviewer);
   await r.host.stop();
 });

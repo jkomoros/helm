@@ -49,6 +49,14 @@ import {
 } from "./claims/engine.ts";
 import { ClaimsStore } from "./claims/store.ts";
 import type { ClaimsSnapshot, ClaimsSummary } from "./claims/types.ts";
+import type { Told } from "./claims/instructions.ts";
+import {
+  changedNote,
+  TOLD_KIND,
+  TOLD_NOTHING,
+  type ToldEvent,
+  toldSummary,
+} from "./claims/told.ts";
 import { aboutContext, type ContextFold, foldContext } from "./context.ts";
 import { actDigest } from "./digest.ts";
 import {
@@ -630,6 +638,8 @@ export class AgentHost implements HostApi {
   #claims: ClaimsEngine;
   /** Sessions already told they run without claims. */
   #claimless = new Set<string>();
+  /** What each session would be given from claims, as last worked out. */
+  #toldNow = new Map<string, Told>();
   /** Calls to an agent for claims that have not answered yet, by session. */
   #agentCalls = new Map<string, AgentCallWaiter>();
   /**
@@ -1894,11 +1904,16 @@ export class AgentHost implements HostApi {
    */
   #claimsFor(session: StoredSession): string {
     try {
-      return this.#claims.instructionsFor({
+      const told = this.#claims.told({
         repoName: basename(session.repoRoot),
         provider: session.provider,
+        cwd: session.cwd,
+        profiles: this.#loginDirs(),
       });
+      this.#toldNow.set(session.id, told);
+      return told.text;
     } catch (error) {
+      this.#toldNow.delete(session.id);
       console.error("helm: reading the claims for a session failed", error);
       if (!this.#claimless.has(session.id)) {
         this.#claimless.add(session.id);
@@ -1910,6 +1925,112 @@ export class AgentHost implements HostApi {
         );
       }
       return "";
+    }
+  }
+
+  /** Every provider's login directories: no hand-written file is read in one. */
+  #loginDirs(): string[] {
+    const config = this.#config;
+    return [
+      ...new Set([
+        ...Object.values(PROVIDERS).map((facts) => facts.configDir),
+        ...(config.profiles ?? []),
+        ...(config.codexProfiles ?? []),
+        ...(config.reserveProfiles ?? []),
+      ].map(expandHome)),
+    ];
+  }
+
+  /**
+   * Records which instructions from claims a session's agent was given, as
+   * its process started (`start`, `resume`) or by a note while it ran.
+   */
+  #recordTold(
+    sessionId: string,
+    how: ToldEvent["how"],
+    told: Told,
+    pending?: Told,
+  ): void {
+    this.#append(
+      sessionId,
+      helmEvent(
+        TOLD_KIND,
+        "system",
+        toldSummary(how, told, pending),
+        {
+          how,
+          revision: told.revision,
+          claimIds: told.claimIds,
+          ...(told.dropped.length > 0
+            ? {
+              dropped: told.dropped.map(({ claimId, path }) => ({
+                claimId,
+                path,
+              })),
+            }
+            : {}),
+          ...(pending ? { pending: pending.revision } : {}),
+        } satisfies ToldEvent,
+      ),
+    );
+  }
+
+  /**
+   * After a start or resume: what the new process was given. A session no
+   * claim has ever reached has no record, which says it was told none.
+   */
+  #toldAtStart(session: StoredSession, how: "start" | "resume"): void {
+    const told = this.#toldNow.get(session.id);
+    if (session.role === "claims" || !told) return;
+    if (
+      told.claimIds.length === 0 && told.dropped.length === 0 &&
+      !this.#store.lastEventOfKind(session.id, TOLD_KIND)
+    ) return;
+    this.#recordTold(session.id, how, told);
+  }
+
+  /**
+   * Before input reaches a session whose process is already running: if the
+   * instructions from claims that reach it have changed since it was given
+   * them, it is told so on helm's channel, in a note that adds nothing to
+   * its turn and grants nothing. A provider that takes no such note keeps
+   * what it has until its process next starts, and the log says so once.
+   */
+  async #tellChange(
+    session: StoredSession,
+    context: SessionContext,
+  ): Promise<void> {
+    const now = this.#toldNow.get(session.id);
+    if (session.role === "claims" || !now) return;
+    // No record: it was told none.
+    const before = (this.#store.lastEventOfKind(session.id, TOLD_KIND)
+      ?.native ?? { revision: TOLD_NOTHING, claimIds: [] }) as Pick<
+        ToldEvent,
+        "revision" | "claimIds" | "pending"
+      >;
+    if (before.revision === now.revision) return;
+    if (before.pending === now.revision) return;
+    const result = await this.#driverFor(session.provider).prompt(
+      session.id,
+      {
+        text: changedNote(now.text),
+        quiet: true,
+        // helm's own words, never the user's: no steer is read from it.
+        origin: { kind: "system", reason: "instructions" },
+      },
+      { resume: context },
+    ).catch(() => ({ status: "failed" as const }));
+    if (result.status === "succeeded") {
+      this.#recordTold(session.id, "note", now);
+    } else {
+      // Still what it was given before; the new revision waits for a start.
+      const kept = {
+        ...now,
+        revision: before.revision,
+        claimIds: before.claimIds,
+        dropped: [],
+      };
+      this.#recordTold(session.id, "kept", kept, now);
     }
   }
 
@@ -2438,6 +2559,7 @@ export class AgentHost implements HostApi {
         ...this.#input(prompt, origin),
       });
       this.#keepProviderSessionId(sessionId, result);
+      if (result.status === "succeeded") this.#toldAtStart(session, "start");
       if (result.status !== "succeeded") {
         this.#fail(sessionId, result.error?.message ?? "Could not start.");
       }
@@ -2699,12 +2821,17 @@ export class AgentHost implements HostApi {
     }
     const from = origin ? this.#input(text, origin) : { text };
     if (known) {
+      const live = driver.isLive(session.id);
+      if (live) await this.#tellChange(session, context);
       const result = await driver.prompt(
         session.id,
         { ...from, text: this.#framed(session, from.text) },
         { resume: context },
       );
       this.#keepProviderSessionId(session.id, result);
+      if (!live && result.status === "succeeded") {
+        this.#toldAtStart(session, "resume");
+      }
       return result;
     }
     const opening = this.#opening(session, text);
@@ -2714,6 +2841,7 @@ export class AgentHost implements HostApi {
       ...opening,
     });
     this.#keepProviderSessionId(session.id, result);
+    if (result.status === "succeeded") this.#toldAtStart(session, "start");
     if (result.status !== "succeeded" && opening.continues) {
       this.#carryFailed(session.id);
     }

@@ -897,6 +897,12 @@ export class Transcript {
       case "helm.error":
         note(event.text ?? "Error", "error");
         return;
+      case "helm.instructions":
+        // What each start gave is on record; only a change is shown.
+        if (
+          isRecord(native) && (native.how === "note" || native.how === "kept")
+        ) note(event.text ?? "The instructions from claims changed");
+        return;
       case "system.compact_boundary":
         note("Earlier conversation was compacted");
         return;

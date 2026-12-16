@@ -429,6 +429,23 @@ export interface InstructionsVersion {
   claims: Record<string, string>;
 }
 
+/** A claim's line left out because a hand-written file already says it. */
+export interface DroppedLine {
+  claimId: string;
+  line: string;
+  /** The hand-written file that says it. helm read it and did not change it. */
+  path: string;
+}
+
+/** The lines left out for sessions of one provider in one directory. */
+export interface DroppedNote {
+  provider: string;
+  cwd: string;
+  /** When this was last found to change. */
+  ts: string;
+  lines: DroppedLine[];
+}
+
 export interface GardenerStatus {
   /** Whether it runs by itself: the config allows agents and it is switched on. */
   enabled: boolean;
@@ -489,6 +506,8 @@ export interface ClaimsSnapshot {
   next: NextItem[];
   /** The newest instructions, as stored. Null before the first. */
   instructions: InstructionsVersion | null;
+  /** Lines left out somewhere because a hand-written file already says them. */
+  dropped: DroppedNote[];
   /** The newest changes, newest first. */
   history: ClaimChange[];
   /** What helm's agents last did for claims, newest first. */

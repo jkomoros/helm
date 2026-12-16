@@ -20,7 +20,9 @@ import {
   plainLine,
   scopeApplies,
 } from "./policy.ts";
-import type { Claim, Scope, Wording } from "./types.ts";
+import type { Claim, DroppedLine, Scope, Wording } from "./types.ts";
+
+export type { DroppedLine };
 
 /**
  * Said before the lines, in helm's words. A session reads the document as
@@ -104,19 +106,58 @@ export function document(
   };
 }
 
+/** What one session is told, and what was left out of it. */
+export interface Told {
+  /** The whole text, preamble and all; empty when no claim reaches it. */
+  text: string;
+  /** A digest of `text`: two sessions told the same have the same. */
+  revision: string;
+  /** The claims whose lines it holds, in order. */
+  claimIds: string[];
+  dropped: DroppedLine[];
+}
+
 /**
  * What a session is given now: the lines of the active claims whose scope
- * reaches it. Empty when none does. Worked out from the claims as they are,
- * so a claim withdrawn a moment ago is already gone.
+ * reaches it, less those a hand-written file it loads already says (`said`
+ * names that file). Worked out from the claims as they are, so a claim
+ * withdrawn a moment ago is already gone.
  */
+export function toldFor(
+  active: Claim[],
+  approved: Map<string, Wording>,
+  session: { repo: string; provider: string },
+  said: (line: string) => string | null = () => null,
+): Told {
+  const dropped: DroppedLine[] = [];
+  const applying = active.filter((claim) => {
+    if (!scopeApplies(claim.scope, session)) return false;
+    const line = lineFor(claim, approved);
+    const path = said(line) ??
+      (line === plainLine(claim.text, MAX_LINE) ? null : said(claim.text));
+    if (path === null) return true;
+    dropped.push({ claimId: claim.id, line, path });
+    return false;
+  });
+  const shown = ordered(applying);
+  const text = shown.length === 0
+    ? ""
+    : `${PREAMBLE}\n\n${render(shown, approved)}`;
+  return {
+    text,
+    revision: digest(text),
+    claimIds: shown.map((claim) => claim.id),
+    dropped,
+  };
+}
+
+/** The text of `toldFor`, with nothing taken out for hand-written files. */
 export function instructionsFor(
   active: Claim[],
   approved: Map<string, Wording>,
   session: { repo: string; provider: string },
 ): string {
-  const applying = active.filter((claim) => scopeApplies(claim.scope, session));
-  if (applying.length === 0) return "";
-  return `${PREAMBLE}\n\n${render(applying, approved)}`;
+  return toldFor(active, approved, session).text;
 }
 
 export const WRITER_SYSTEM =

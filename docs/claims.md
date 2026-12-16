@@ -144,6 +144,8 @@ none of its own. It is arithmetic over the record, so it is the same with
 | The gardener's prompt, which claims it is shown together, and the checks on its answer and on any drafted resolution       | `src/host/claims/gardener.ts`                  |
 | Replying to what he types about a claim                                                                                    | `src/host/claims/say.ts`                       |
 | The instructions and drafted lines                                                                                         | `src/host/claims/instructions.ts`              |
+| Which instructions each session was told, and the note when they change                                                    | `src/host/claims/told.ts`                      |
+| Reading the hand-written CLAUDE.md and AGENTS.md files, to leave out what they already say                                 | `src/host/claims/handwritten.ts`               |
 | Everything that changes a claim, scheduling and budgets                                                                    | `src/host/claims/engine.ts`                    |
 | Origin on inputs, capture, claims sessions, the commands                                                                   | `src/host/host.ts`, `src/web/protocol.ts`      |
 | The page: Next, then Questions, Hotspots (graph and list), Proposed, Held, Active, Unsettled, Gone, Gardener, Instructions | `src/client/claims-view.ts`, `claims-graph.ts` |
@@ -209,6 +211,62 @@ is built:
 - Not built because it cannot be verified without live calls: whether a hook's
   "ask" reaches helm's `canUseTool` in `auto` mode is a question about the
   vendor binary, and Codex needs its own equivalent.
+
+**Which instructions a session was told.** A session's agent is given the
+instructions in its system prompt, worked out again at each start and resume of
+its process; a process that runs on keeps what it started with. Each start and
+resume is recorded in the session's log as a `helm.instructions` event
+(`ToldEvent` in `told.ts`): `how` (`start` or `resume`), `revision` (a digest of
+the whole text given), the claim ids, and the lines left out for a hand-written
+file (below). A session no claim has ever reached has no such event, which says
+it was told none.
+
+When the text that reaches a running session changes, helm gives it a note just
+before its next input: on helm's channel (origin `system`, never `human`), quiet
+(it starts no turn and is read with the input), saying the lines changed, giving
+the new section whole, and saying they grant nothing. It is not a `helm.prompt`,
+is never read for steers and spends no bus budget. The log records it as
+`how: "note"`. A provider that takes no quiet input (Codex and Antigravity
+today) cannot be told mid-run: the log says so once (`how: "kept"`, with the
+revision it waits for in `pending`), and its next start gives it the new text.
+Calls helm makes for claims are given no claims and get neither. Only the change
+notes show in the transcript; the start records are there for the record.
+
+This default is provisional; the user has not decided how a running session learns
+of a change. Restarting the process would cut off a running turn, which is not
+helm's to do. Saying nothing until the next start could leave a busy session
+days behind. A note sent at the next input changes nothing until the agent is
+next asked something, and then reaches it with that input.
+
+**What a hand-written file already says.** When it works out a session's lines,
+helm reads the hand-written files the session's provider loads for its
+directory, and leaves out a claim line one of them already says. For Claude that
+is `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` in the working
+directory and every directory above it. For Codex it is `AGENTS.override.md` and
+`AGENTS.md`, and for Antigravity `GEMINI.md` and `AGENTS.md`, from the
+repository's top down to the working directory. helm only reads these files and
+never writes to them (rule 5).
+
+- **Not read:** anything inside a provider's login directory, such as the user's
+  global `~/.claude/CLAUDE.md`. Rule 1 of `CLAUDE.md` is that helm reads nothing
+  in a profile but a session's transcript, and the user has not said this file may
+  be read. So a line only the global file says is still given. Provisional.
+  Files in subdirectories below the working directory are not read either: a
+  provider loads them only once the agent works there, and dropping a line for
+  one would lose it everywhere else. `@path` imports are not followed.
+- **How "already says" is matched:** in code, not by a model. A model call costs
+  quota, and the claims agents are off by default. Both texts are reduced to
+  content words: lowercased, stop-words out, lightly stemmed, with "n't" read as
+  "not". A line is a duplicate when its words appear in order in a file, or when
+  one sentence of a file holds at least 80% of the line's content words and the
+  same negations ("never force push" does not match "force push freely"). Lines
+  with fewer than three content words need the in-order match. The match is
+  tuned to miss rather than to drop wrongly: a miss only repeats something the
+  agent already has, while a wrong drop loses a steer for that directory.
+- **Where it shows:** each line left out is noted per provider and directory
+  under "Left out where a hand-written file already says it" in
+  `data/claims/instructions.md` (that section is not given to agents), on the
+  Instructions tab, and in the session's `helm.instructions` event.
 
 **The gardener.** Propose-only, an ordinary helm session on the gardener model
 (Opus). It runs a while after the claims change (`gardenerDelayMinutes`) and on
@@ -394,8 +452,6 @@ explicit UI act, per item; and a label that a rewording invalidates.
   nothing.
 - **Periodic re-mining** of transcripts from outside helm. A later seed load
   brings proposals only, so a re-mine is a new `claims.json` and one more load.
-- **Which instructions a session was told.** A session's log does not record the
-  claims revision it started with.
 - **Holding outward acts for the tap**, so an outward claim can be told. The
   design is under "An outward claim and the tap".
 - **Integrity decay with age.** The score counts an old confirmation as a little

@@ -2448,6 +2448,26 @@ export class ClaimsPane {
                     : nothing}
                 </p>
                 <pre class="instructions">${instructions.content}</pre>
+                ${(snapshot.dropped ?? []).map((note) =>
+                  html`
+                    <p class="claim-note">
+                      Left out for ${note.provider} sessions in
+                      <code>${note.cwd}</code>, because a hand-written file
+                      there already says it (helm read it and did not change
+                      it):
+                    </p>
+                    <ul class="claim-note">
+                      ${note.lines.map((line) =>
+                        html`
+                          <li>
+                            ${line.line} <code>[${line.claimId}]</code>, in
+                            <code>${line.path}</code>
+                          </li>
+                        `
+                      )}
+                    </ul>
+                  `
+                )}
               `
               : html`
                 <p class="claim-note">No claim is told to agents yet.</p>

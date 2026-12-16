@@ -32,7 +32,9 @@ import {
   type ReceiptStatus,
   type SessionRole,
   type SessionStatus,
+  type SessionTemplate,
   type StoredSession,
+  type TemplateFields,
 } from "./types.ts";
 
 const SCHEMA = `
@@ -76,7 +78,11 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- and any question it asked up to done_seq (the amber one). See
   -- attention.ts.
   seen_seq INTEGER NOT NULL DEFAULT 0,
-  done_seq INTEGER NOT NULL DEFAULT 0
+  done_seq INTEGER NOT NULL DEFAULT 0,
+  -- What the human added to the agent's system prompt at its start.
+  instructions TEXT,
+  -- 1: started to make session templates, with the tools that save them.
+  makes_templates INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -149,6 +155,24 @@ CREATE TABLE IF NOT EXISTS session_machines (
   granted_at TEXT NOT NULL,
   PRIMARY KEY (session_id, machine)
 ) WITHOUT ROWID;
+-- Saved starts for a new session. A null field is the form's own default.
+CREATE TABLE IF NOT EXISTS templates (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  cwd TEXT,
+  provider TEXT,
+  profile TEXT,
+  model TEXT,
+  mode TEXT,
+  sandbox INTEGER,
+  worktree INTEGER,
+  instructions TEXT NOT NULL DEFAULT '',
+  prompt TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT NOT NULL
+);
 `;
 
 type Row = Record<string, unknown>;
@@ -167,6 +191,8 @@ export interface NewSession {
   sandboxWritePaths: string[];
   role?: SessionRole | null;
   parentId?: string | null;
+  instructions?: string | null;
+  makesTemplates?: boolean;
 }
 
 /** See `Store.attention`. */
@@ -267,6 +293,32 @@ function sessionFromRow(row: Row): StoredSession {
     heldCount: row.held_count as number,
     role: row.role as SessionRole | null,
     parentId: (row.parent_id as string | null) ?? null,
+    instructions: (row.instructions as string | null) ?? null,
+    makesTemplates: row.makes_templates === 1,
+  };
+}
+
+function flag(value: unknown): boolean | null {
+  return value === null || value === undefined ? null : value === 1;
+}
+
+function templateFromRow(row: Row): SessionTemplate {
+  return {
+    id: row.id as string,
+    name: row.name as string,
+    description: row.description as string,
+    cwd: row.cwd as string | null,
+    provider: row.provider as SessionTemplate["provider"],
+    profile: row.profile as string | null,
+    model: row.model as string | null,
+    mode: row.mode as string | null,
+    sandbox: flag(row.sandbox),
+    worktree: flag(row.worktree),
+    instructions: row.instructions as string,
+    prompt: row.prompt as string,
+    createdAt: row.created_at as string,
+    updatedAt: row.updated_at as string,
+    updatedBy: row.updated_by as string,
   };
 }
 
@@ -338,6 +390,15 @@ export class Store {
         );
       });
     }
+    if (!columns.has("instructions")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN instructions TEXT");
+    }
+    if (!columns.has("makes_templates")) {
+      this.#db.exec(
+        "ALTER TABLE sessions ADD COLUMN makes_templates " +
+          "INTEGER NOT NULL DEFAULT 0",
+      );
+    }
   }
 
   /**
@@ -402,8 +463,8 @@ export class Store {
     this.#run(
       `INSERT INTO sessions (id, provider, title, cwd, repo_root, profile, mode,
          model, sandbox, status, created_at, updated_at, sandbox_write_paths,
-         role, parent_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?)`,
+         role, parent_id, instructions, makes_templates)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?)`,
       session.id,
       session.provider,
       session.title,
@@ -418,8 +479,70 @@ export class Store {
       JSON.stringify(session.sandboxWritePaths),
       session.role ?? null,
       session.parentId ?? null,
+      session.instructions || null,
+      session.makesTemplates ? 1 : 0,
     );
     return this.session(session.id)!;
+  }
+
+  // Templates
+
+  templates(): SessionTemplate[] {
+    return this.#all(
+      "SELECT * FROM templates ORDER BY name COLLATE NOCASE, created_at",
+    ).map(templateFromRow);
+  }
+
+  template(id: string): SessionTemplate | undefined {
+    const row = this.#get("SELECT * FROM templates WHERE id = ?", id);
+    return row && templateFromRow(row);
+  }
+
+  /** Writes a template under `id`, over the one there if there is one. */
+  saveTemplate(
+    id: string,
+    fields: TemplateFields,
+    by: string,
+  ): SessionTemplate {
+    const now = this.#timestamp();
+    const bit = (value: boolean | null) =>
+      value === null ? null : value ? 1 : 0;
+    this.#run(
+      `INSERT INTO templates (id, name, description, cwd, provider, profile,
+         model, mode, sandbox, worktree, instructions, prompt, created_at,
+         updated_at, updated_by)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET name = excluded.name,
+         description = excluded.description, cwd = excluded.cwd,
+         provider = excluded.provider, profile = excluded.profile,
+         model = excluded.model, mode = excluded.mode,
+         sandbox = excluded.sandbox, worktree = excluded.worktree,
+         instructions = excluded.instructions, prompt = excluded.prompt,
+         updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
+      id,
+      fields.name,
+      fields.description,
+      fields.cwd,
+      fields.provider,
+      fields.profile,
+      fields.model,
+      fields.mode,
+      bit(fields.sandbox),
+      bit(fields.worktree),
+      fields.instructions,
+      fields.prompt,
+      now,
+      now,
+      by,
+    );
+    return this.template(id)!;
+  }
+
+  /** Whether there was one to delete. */
+  deleteTemplate(id: string): boolean {
+    const had = this.template(id) !== undefined;
+    this.#run("DELETE FROM templates WHERE id = ?", id);
+    return had;
   }
 
   session(id: string): StoredSession | undefined {

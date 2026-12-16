@@ -679,6 +679,28 @@ conversation so far are in the old directory.
 - The orchestrator always works in helm's checkout, so it cannot be moved to
   another directory; it can be listed under another group.
 
+### Session templates
+
+A template is a saved start for a session: directory, agent, profile, model,
+permission mode, sandbox, new worktree or not, and a system prompt. Picking one
+in the new-session form fills those fields in; a field it leaves unset keeps
+what the form has. The human still writes the first prompt, and can change any
+field before starting. Templates are rows in `helm.db` (`templates`), so they go
+with the backup.
+
+The system prompt is the session's own (`instructions` on the session), appended
+after helm's standing instructions at its start and at every resume, and it is
+not changed when the template is changed later.
+
+"Make one with an agent" starts a Claude session in the form's directory with
+`makesTemplates` set. That session is told what a template is and gets two
+tools: `template_options` (what this helm offers, and the templates already
+saved) and `save_template`, which asks permission as the agent's own commands
+do. A template saved by an agent is checked as one from the form is, and is only
+a suggestion until the human picks it and presses Start; the permission mode it
+names is still checked at the start, so `bypassPermissions` still needs
+`allowBypassPermissions`.
+
 ## Permissions debt
 
 What v0 enforces in its own code, and what it leaves to the provider.

@@ -71,6 +71,8 @@ function session(changes: Partial<SessionRecord> = {}): SessionRecord {
     parentId: null,
     overage: null,
     archiveRequest: null,
+    instructions: null,
+    makesTemplates: false,
     running: [],
     subagents: [],
     context: null,

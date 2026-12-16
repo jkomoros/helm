@@ -2076,6 +2076,37 @@ details.bus[open] .bus-who {
   padding: 8px 22px;
 }
 
+.new-session .template-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px 12px;
+}
+
+.new-session .template-bar label {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.new-session .template-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  padding-bottom: 4px;
+  font-size: 13px;
+}
+
+.new-session details.system-prompt summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.new-session details.system-prompt label {
+  margin-top: 6px;
+}
+
 /* Sub-agent overlay */
 
 .overlay {

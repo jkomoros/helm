@@ -22,6 +22,7 @@ import type {
   SessionDetails,
   SessionOverview,
   SessionRecord,
+  SessionTemplate,
   SubagentSummary,
 } from "../host/types.ts";
 import type { ClaimsSummary } from "../host/claims/types.ts";
@@ -43,6 +44,7 @@ import {
   splitPulls,
 } from "./details.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
+import { formTemplate, templateDrafts } from "./templates.ts";
 import { Tab } from "./tab.ts";
 import { type BannerText, checkoutText, updateText } from "./banner-text.ts";
 import "./info-bubble.ts";
@@ -263,6 +265,8 @@ export class HelmApp extends LitElement {
   #newProvider: ProviderId | null = null;
   /** The profile chosen in the new-session form, whose models it offers. */
   #newProfile: string | null = null;
+  /** Counts templates put in the new-session form, which then is made anew. */
+  #formKey = 0;
   #showArchived = false;
   #renaming = false;
   #focusComposer = false;
@@ -634,6 +638,11 @@ export class HelmApp extends LitElement {
         break;
       case "machines":
         if (this.#description) this.#description.machines = message.machines;
+        break;
+      case "templates":
+        if (this.#description) {
+          this.#description.templates = message.templates;
+        }
         break;
       case "account":
         if (this.#description) {
@@ -1217,6 +1226,8 @@ export class HelmApp extends LitElement {
       mode: String(data.get("mode") ?? "") || undefined,
       model: String(data.get("model") ?? "") || undefined,
       sandbox: data.get("sandbox") === "on",
+      instructions: String(data.get("instructions") ?? "").trim() ||
+        undefined,
     };
     const info = this.#directoryFor(command.cwd);
     if (
@@ -1225,6 +1236,26 @@ export class HelmApp extends LitElement {
       // Left blank, the host names it from the prompt.
       command.worktree = String(data.get("branch") ?? "").trim();
     }
+    const receipt = await this.#startWith(command, provider);
+    // A session that failed to start still exists, with the error in it.
+    if (receipt?.sessionId && this.#sessions.has(receipt.sessionId)) {
+      form.reset();
+      this.#newProvider = null;
+      this.#newProfile = null;
+      this.#drafts.clear("new:");
+      this.#showNew = false;
+      location.hash = `#/s/${receipt.sessionId}`;
+    }
+  }
+
+  /**
+   * Sends a start, asking the human what the host wants agreed first and
+   * sending it again. Null when the human would not agree.
+   */
+  async #startWith(
+    command: Extract<NewCommand, { kind: "start" }>,
+    provider: ProviderDescription | undefined,
+  ): Promise<Receipt | null> {
     let receipt = await this.#command(command, "start", ASKED_FIRST);
     for (;;) {
       const code = receipt.error?.code;
@@ -1238,25 +1269,17 @@ export class HelmApp extends LitElement {
             "and MCP servers. They can run commands on this Mac without " +
             "asking. Start only in a directory you trust.",
         );
-        if (!trusted) return;
+        if (!trusted) return null;
         command.trustDirectory = true;
       } else if (code === "reserve-profile" && !command.useReserve) {
         if (!reserveAgreed(command.profile ?? provider?.defaultProfile)) {
-          return;
+          return null;
         }
         command.useReserve = true;
       } else break;
       receipt = await this.#command(command, "start", ASKED_FIRST);
     }
-    // A session that failed to start still exists, with the error in it.
-    if (receipt.sessionId && this.#sessions.has(receipt.sessionId)) {
-      form.reset();
-      this.#newProvider = null;
-      this.#newProfile = null;
-      this.#drafts.clear("new:");
-      this.#showNew = false;
-      location.hash = `#/s/${receipt.sessionId}`;
-    }
+    return receipt;
   }
 
   /** The files attached in a session's composer and not yet sent. */
@@ -2885,184 +2908,433 @@ export class HelmApp extends LitElement {
       this.#drafts.get("new:cwd") ?? description.recentDirectories[0] ?? "",
     );
     this.#askDirectory(cwd);
+    const instructions = this.#drafts.get("new:instructions");
+    // Made anew when a template is put in, so every field is filled again.
     return html`
       <main class="pane">
-        <form class="new-session" @submit="${this.#start}">
-          <div class="pane-head">
-            <button
-              type="button"
-              class="plain back"
-              @click="${() => {
-                this.#showNew = false;
-                this.requestUpdate();
-              }}"
-            >Sessions</button>
-            <h1>New session</h1>
-          </div>
-          <label>
-            Directory
-            <input
-              name="cwd"
-              data-draft="new:cwd"
-              required
-              autocomplete="off"
-              autocapitalize="off"
-              spellcheck="false"
-              placeholder="~/Code/project"
-              list="recent-directories"
-              .value="${cwd}"
-              @input="${(event: Event) =>
-                this.#askDirectory(
-                  (event.currentTarget as HTMLInputElement).value,
-                )}"
-            >
-            <datalist id="recent-directories">
-              ${description.recentDirectories.map((dir) =>
-                html`<option value="${dir}"></option>`
-              )}
-            </datalist>
-          </label>
-          ${this.#worktreeOption(cwd)}
-          ${description.providers.length > 1
-            ? html`
-              <label>
-                Agent
-                <select
-                  name="provider"
-                  data-draft="new:provider"
-                  @change="${(event: Event) => {
-                    const id = (event.currentTarget as HTMLSelectElement).value;
-                    this.#newProvider = this.#providerOf(id)?.id ?? null;
-                    const saved = this.#drafts.get(`new:profile:${id}`);
-                    this.#newProfile = typeof saved === "string" ? saved : null;
+        ${keyed(
+          this.#formKey,
+          html`
+            <form class="new-session" @submit="${this.#start}">
+              <div class="pane-head">
+                <button
+                  type="button"
+                  class="plain back"
+                  @click="${() => {
+                    this.#showNew = false;
                     this.requestUpdate();
                   }}"
+                >Sessions</button>
+                <h1>New session</h1>
+              </div>
+              ${this.#templateBar(description.templates)}
+              <label>
+                Directory
+                <input
+                  name="cwd"
+                  data-draft="new:cwd"
+                  required
+                  autocomplete="off"
+                  autocapitalize="off"
+                  spellcheck="false"
+                  placeholder="~/Code/project"
+                  list="recent-directories"
+                  .value="${cwd}"
+                  @input="${(event: Event) =>
+                    this.#askDirectory(
+                      (event.currentTarget as HTMLInputElement).value,
+                    )}"
                 >
-                  ${description.providers.map((each) =>
-                    html`
-                      <option
-                        value="${each.id}"
-                        ?selected="${each.id === provider.id}"
-                      >${each.label}</option>
-                    `
+                <datalist id="recent-directories">
+                  ${description.recentDirectories.map((dir) =>
+                    html`<option value="${dir}"></option>`
                   )}
-                </select>
+                </datalist>
               </label>
-            `
-            : html`<input type="hidden" name="provider" value="${provider.id}">`}
-          ${keyed(
-            provider.id,
-            html`
-              <div class="row">
-                <label>
-                  Profile
-                  <select
-                    name="profile"
-                    data-draft="new:profile:${provider.id}"
-                    @change="${(event: Event) => {
-                      const select = event.currentTarget as HTMLSelectElement;
-                      if (select.value === RESERVE_TOGGLE) {
-                        // Not a choice: puts the last one back.
-                        select.value = this.#newProfile &&
-                            provider.profiles.includes(this.#newProfile)
-                          ? this.#newProfile
-                          : profile;
-                        this.#toggleReserve(
-                          newReserve,
-                          !this.#showingReserve.has(newReserve),
-                        );
-                        return;
-                      }
-                      this.#newProfile = select.value;
-                      this.requestUpdate();
-                    }}"
-                  >
-                    ${this.#profileOptions(
-                      provider.profiles,
-                      newReserve,
-                      (each) => each === profile,
-                      (each) =>
+              ${this.#worktreeOption(cwd)}
+              ${description.providers.length > 1
+                ? html`
+                  <label>
+                    Agent
+                    <select
+                      name="provider"
+                      data-draft="new:provider"
+                      @change="${(event: Event) => {
+                        const id =
+                          (event.currentTarget as HTMLSelectElement).value;
+                        this.#newProvider = this.#providerOf(id)?.id ?? null;
+                        const saved = this.#drafts.get(`new:profile:${id}`);
+                        this.#newProfile = typeof saved === "string"
+                          ? saved
+                          : null;
+                        this.requestUpdate();
+                      }}"
+                    >
+                      ${description.providers.map((each) =>
                         html`
                           <option
-                            value="${each}"
-                            ?selected="${each === profile}"
-                            class="${this.#isReserve(each)
-                              ? "reserve"
-                              : ""} ${this.#profileTone(each)}"
-                          >${[
-                            each,
-                            this.#accountLabel(each),
-                            this.#isReserve(each) && "reserve",
-                            each === marked && "least used",
-                          ].filter(Boolean).join(" · ")}</option>
-                        `,
-                    )}
-                  </select>
-                </label>
-                <label>
-                  Model
-                  ${this.#newModelSelect(provider, profile)}
-                </label>
-                <label>
-                  Permissions
-                  <select name="mode" data-draft="new:mode:${provider.id}">
-                    ${provider.modes.map((mode) =>
-                      html`
-                        <option
-                          value="${mode.id}"
-                          ?selected="${mode.id === provider.defaultMode}"
-                          title="${mode.description}"
-                        >${mode.label}</option>
-                      `
-                    )}
-                  </select>
-                </label>
-              </div>
-              ${provider.sandbox
-                ? html`
-                  <label class="check">
-                    <input
-                      type="checkbox"
-                      name="sandbox"
-                      data-draft="new:sandbox"
-                      ?checked="${description.defaultSandbox}"
-                    >
-                    Sandbox commands (Claude Code's own sandbox)
+                            value="${each.id}"
+                            ?selected="${each.id === provider.id}"
+                          >${each.label}</option>
+                        `
+                      )}
+                    </select>
                   </label>
                 `
-                : html`<p class="hint">${provider.confinement}</p>`}
-            `,
-          )}
-          <label>
-            First prompt
-            <textarea
-              name="prompt"
-              data-draft="new:prompt"
-              required
-              rows="5"
-              @input="${() => {
-                // The branch it proposes follows the prompt until edited.
-                if (!this.#drafts.get("new:branch")) this.requestUpdate();
-              }}"
-              @keydown="${(event: KeyboardEvent) => {
-                // Cmd- or Ctrl-Return starts the session.
-                if (
-                  event.key === "Enter" && !event.isComposing &&
-                  (event.metaKey || event.ctrlKey)
-                ) {
-                  event.preventDefault();
-                  (event.currentTarget as HTMLTextAreaElement).form
-                    ?.requestSubmit();
-                }
-              }}"
-            ></textarea>
-          </label>
-          <button class="primary" ?disabled="${this.#busy.has("start")}">
-            ${this.#busy.has("start") ? "Starting…" : "Start"}
-          </button>
-        </form>
+                : html`<input type="hidden" name="provider" value="${provider.id}">`}
+              ${keyed(
+                provider.id,
+                html`
+                  <div class="row">
+                    <label>
+                      Profile
+                      <select
+                        name="profile"
+                        data-draft="new:profile:${provider.id}"
+                        @change="${(event: Event) => {
+                          const select = event
+                            .currentTarget as HTMLSelectElement;
+                          if (select.value === RESERVE_TOGGLE) {
+                            // Not a choice: puts the last one back.
+                            select.value = this.#newProfile &&
+                                provider.profiles.includes(this.#newProfile)
+                              ? this.#newProfile
+                              : profile;
+                            this.#toggleReserve(
+                              newReserve,
+                              !this.#showingReserve.has(newReserve),
+                            );
+                            return;
+                          }
+                          this.#newProfile = select.value;
+                          this.requestUpdate();
+                        }}"
+                      >
+                        ${this.#profileOptions(
+                          provider.profiles,
+                          newReserve,
+                          (each) => each === profile,
+                          (each) =>
+                            html`
+                              <option
+                                value="${each}"
+                                ?selected="${each === profile}"
+                                class="${this.#isReserve(each)
+                                  ? "reserve"
+                                  : ""} ${this.#profileTone(each)}"
+                              >${[
+                                each,
+                                this.#accountLabel(each),
+                                this.#isReserve(each) && "reserve",
+                                each === marked && "least used",
+                              ].filter(Boolean).join(" · ")}</option>
+                            `,
+                        )}
+                      </select>
+                    </label>
+                    <label>
+                      Model
+                      ${this.#newModelSelect(provider, profile)}
+                    </label>
+                    <label>
+                      Permissions
+                      <select name="mode" data-draft="new:mode:${provider.id}">
+                        ${provider.modes.map((mode) =>
+                          html`
+                            <option
+                              value="${mode.id}"
+                              ?selected="${mode.id === provider.defaultMode}"
+                              title="${mode.description}"
+                            >${mode.label}</option>
+                          `
+                        )}
+                      </select>
+                    </label>
+                  </div>
+                  ${provider.sandbox
+                    ? html`
+                      <label class="check">
+                        <input
+                          type="checkbox"
+                          name="sandbox"
+                          data-draft="new:sandbox"
+                          ?checked="${description.defaultSandbox}"
+                        >
+                        Sandbox commands (Claude Code's own sandbox)
+                      </label>
+                    `
+                    : html`<p class="hint">${provider.confinement}</p>`}
+                `,
+              )}
+              <details
+                class="system-prompt"
+                ?open="${typeof instructions === "string" &&
+                  instructions !== ""}"
+              >
+                <summary>System prompt</summary>
+                <label>
+                  Added to ${provider.agent}'s own, for the whole session
+                  <textarea
+                    name="instructions"
+                    data-draft="new:instructions"
+                    rows="5"
+                    placeholder="You review code for…"
+                  ></textarea>
+                </label>
+              </details>
+              <label>
+                First prompt
+                <textarea
+                  name="prompt"
+                  data-draft="new:prompt"
+                  required
+                  rows="5"
+                  @input="${() => {
+                    // The branch it proposes follows the prompt until edited.
+                    if (!this.#drafts.get("new:branch")) this.requestUpdate();
+                  }}"
+                  @keydown="${(event: KeyboardEvent) => {
+                    // Cmd- or Ctrl-Return starts the session.
+                    if (
+                      event.key === "Enter" && !event.isComposing &&
+                      (event.metaKey || event.ctrlKey)
+                    ) {
+                      event.preventDefault();
+                      (event.currentTarget as HTMLTextAreaElement).form
+                        ?.requestSubmit();
+                    }
+                  }}"
+                ></textarea>
+              </label>
+              <button class="primary" ?disabled="${this.#busy.has("start")}">
+                ${this.#busy.has("start") ? "Starting…" : "Start"}
+              </button>
+            </form>
+          `,
+        )}
       </main>
     `;
+  }
+
+  /** The template the new-session form was last given, if it is still saved. */
+  #pickedTemplate(): SessionTemplate | null {
+    const id = this.#drafts.get("new:template");
+    return this.#description?.templates.find((each) => each.id === id) ??
+      null;
+  }
+
+  /** Picking a saved template, saving the form as one, or making one. */
+  #templateBar(templates: SessionTemplate[]): TemplateResult {
+    const picked = this.#pickedTemplate();
+    const about = html`
+      <p>A template fills in this form: the directory, agent, profile,
+        model, permissions, and a system prompt. You add your own first
+        prompt.</p>
+      <p><strong>Save as template</strong> keeps the form as it is now.
+        <strong>Make one with an agent</strong> starts a Claude session in
+        the directory above that works one out with you and saves it.</p>
+    `;
+    return html`
+      <div class="template-bar">
+        <label>
+          Template
+          <select
+            @change="${(event: Event) =>
+              this.#pickTemplate(
+                (event.currentTarget as HTMLSelectElement).value,
+              )}"
+          >
+            <option value="" ?selected="${!picked}">None</option>
+            ${templates.map((each) =>
+              html`
+                <option
+                  value="${each.id}"
+                  ?selected="${each.id === picked?.id}"
+                  title="${each.description}"
+                >${each.name}</option>
+              `
+            )}
+          </select>
+        </label>
+        <div class="template-actions">
+          <button
+            type="button"
+            class="plain"
+            ?disabled="${this.#busy.has("template")}"
+            @click="${() => this.#saveTemplate()}"
+          >Save as template…</button>
+          ${picked
+            ? html`
+              <button
+                type="button"
+                class="plain"
+                ?disabled="${this.#busy.has("template")}"
+                @click="${() => this.#deleteTemplate(picked)}"
+              >Delete</button>
+            `
+            : nothing}
+          <button
+            type="button"
+            class="plain"
+            ?disabled="${this.#busy.has("start")}"
+            @click="${() => this.#makeTemplate()}"
+          >Make one with an agent</button>
+          <helm-info
+            .label="${"About templates"}"
+            .content="${about}"
+          ></helm-info>
+        </div>
+      </div>
+      ${picked?.description
+        ? html`<p class="hint">${picked.description}</p>`
+        : nothing}
+    `;
+  }
+
+  /** Puts a saved template in the new-session form, or (`""`) none. */
+  #pickTemplate(id: string): void {
+    const template =
+      this.#description?.templates.find((each) => each.id === id) ?? null;
+    const provider = this.#providerOf(template?.provider ?? this.#newProvider);
+    if (!provider) return;
+    const saved = this.#drafts.get(`new:profile:${provider.id}`);
+    const profile = template?.profile ??
+      (typeof saved === "string" && provider.profiles.includes(saved) &&
+          !this.#isReserve(saved)
+        ? saved
+        : leastUsedProfile(
+          provider.profiles,
+          this.#limits,
+          (each) => this.#isReserve(each),
+          provider.defaultProfile,
+        ) ?? provider.defaultProfile);
+    const typed = this.querySelector<HTMLTextAreaElement>(
+      ".new-session textarea[name=prompt]",
+    )?.value ?? "";
+    const changes = templateDrafts(
+      template,
+      provider.id,
+      profile,
+      typed,
+      this.#pickedTemplate(),
+    );
+    for (const prefix of changes.clear) this.#drafts.clear(prefix);
+    for (const [key, value] of changes.set) this.#drafts.set(key, value);
+    if (template) {
+      this.#newProvider = provider.id;
+      this.#newProfile = profile;
+    }
+    this.#formKey++;
+    this.requestUpdate();
+  }
+
+  /** Saves the new-session form as a template, under a name asked for. */
+  async #saveTemplate(): Promise<void> {
+    const form = this.querySelector<HTMLFormElement>("form.new-session");
+    if (!form) return;
+    const picked = this.#pickedTemplate();
+    const name = prompt("Save this form as a template named:", picked?.name);
+    if (!name?.trim()) return;
+    const templates = this.#description?.templates ?? [];
+    const same = (each: SessionTemplate) =>
+      each.name.trim().toLowerCase() === name.trim().toLowerCase();
+    // The one picked keeps its id under a new name; another of the same
+    // name is replaced only when the human says so.
+    let over = picked && (same(picked) || !templates.some(same))
+      ? picked
+      : templates.find(same) ?? null;
+    if (over && over !== picked && !confirm(`Replace “${over.name}”?`)) {
+      return;
+    }
+    if (over && over === picked && !same(picked) && templates.some(same)) {
+      over = null;
+    }
+    const data = new FormData(form);
+    const provider = this.#providerOf(String(data.get("provider") ?? ""));
+    const info = this.#directoryFor(String(data.get("cwd") ?? ""));
+    const fields = formTemplate(
+      (field) => {
+        const value = data.get(field);
+        return typeof value === "string" ? value : null;
+      },
+      name,
+      {
+        sandbox: provider?.sandbox === true,
+        worktree: !!info?.repoRoot && !info.helm,
+      },
+      over,
+    );
+    const receipt = await this.#command(
+      {
+        kind: "save-template",
+        ...(over ? { templateId: over.id } : {}),
+        template: fields,
+      },
+      "template",
+    );
+    const id = receipt.result?.templateId;
+    if (receipt.status === "succeeded" && typeof id === "string") {
+      this.#drafts.set("new:template", id);
+      this.#note(`Saved template “${fields.name}”.`);
+    }
+  }
+
+  async #deleteTemplate(template: SessionTemplate): Promise<void> {
+    if (!confirm(`Delete the template “${template.name}”?`)) return;
+    const receipt = await this.#command(
+      { kind: "delete-template", templateId: template.id },
+      "template",
+    );
+    if (receipt.status === "succeeded") this.#drafts.clear("new:template");
+  }
+
+  /**
+   * Starts a Claude session, in the form's directory, that works out a
+   * template with the human and saves it. What is typed as the first prompt
+   * is what it starts from.
+   */
+  async #makeTemplate(): Promise<void> {
+    const form = this.querySelector<HTMLFormElement>("form.new-session");
+    if (!form) return;
+    const data = new FormData(form);
+    const cwd = String(data.get("cwd") ?? "").trim();
+    if (!cwd) {
+      this.#fail("Give the directory the template is for, first.");
+      return;
+    }
+    const provider = this.#providerOf("claude");
+    if (provider?.id !== "claude") {
+      this.#fail("Making a template takes Claude, which helm does not have.");
+      return;
+    }
+    // The form's own choices where they are Claude's.
+    const claude = data.get("provider") === "claude" ||
+      !data.get("provider");
+    const typed = String(data.get("prompt") ?? "").trim();
+    const command: Extract<NewCommand, { kind: "start" }> = {
+      kind: "start",
+      cwd,
+      prompt: typed || "Help me make a session template.",
+      provider: "claude",
+      title: "New template",
+      makesTemplates: true,
+      ...(claude
+        ? {
+          profile: String(data.get("profile") ?? "") || undefined,
+          model: String(data.get("model") ?? "") || undefined,
+          sandbox: data.get("sandbox") === "on",
+        }
+        : {}),
+    };
+    const info = this.#directoryFor(cwd);
+    // It only reads there; helm's own checkout still takes a worktree.
+    if (info?.helm) command.worktree = "";
+    const receipt = await this.#startWith(command, provider);
+    if (receipt?.sessionId && this.#sessions.has(receipt.sessionId)) {
+      this.#drafts.set("new:prompt", "");
+      this.#showNew = false;
+      location.hash = `#/s/${receipt.sessionId}`;
+    }
   }
 
   /** What helm said of `cwd`, if that is what it was asked last. */
@@ -3092,7 +3364,8 @@ export class HelmApp extends LitElement {
     const info = this.#directoryFor(cwd);
     if (!info?.repoRoot) return nothing;
     const key = `new:worktree:${info.dir}`;
-    const saved = this.#drafts.get(key);
+    // A template's choice stands where the directory has none of its own.
+    const saved = this.#drafts.get(key) ?? this.#drafts.get("new:worktree");
     const on = info.helm || (typeof saved === "boolean" ? saved : info.primary);
     const typed = this.#drafts.get("new:branch");
     const about = html`

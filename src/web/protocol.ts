@@ -34,6 +34,8 @@ import {
   type SessionDetails,
   type SessionOverview,
   type SessionRecord,
+  type SessionTemplate,
+  type TemplateFields,
 } from "../host/types.ts";
 
 /** New code in the checkout that could be running instead. */
@@ -100,6 +102,8 @@ export type ServerMessage =
   | { type: "limits"; limits: ProfileLimit[] }
   | { type: "models"; profile: string; models: ModelDescription[] }
   | { type: "machines"; machines: MachineDescription[] }
+  /** The saved templates changed; here they all are. */
+  | { type: "templates"; templates: SessionTemplate[] }
   | { type: "account"; profile: string; account: ProfileAccount }
   /** helm's checkout has things out of place, or (null) no longer has. */
   | { type: "checkout"; checkout: CheckoutReport | null }
@@ -344,8 +348,44 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         trustDirectory: raw.trustDirectory === true,
         useReserve: raw.useReserve === true,
         worktree: optionalText(raw.worktree, "worktree", 100),
+        instructions: optionalText(raw.instructions, "instructions", MAX_TEXT),
+        makesTemplates: raw.makesTemplates === true,
       };
     }
+    case "save-template": {
+      if (!isRecord(raw.template)) {
+        throw new Error("template must be an object");
+      }
+      // Checked field by field by the host, which knows the choices.
+      const fields: (keyof TemplateFields)[] = [
+        "name",
+        "description",
+        "cwd",
+        "provider",
+        "profile",
+        "model",
+        "mode",
+        "sandbox",
+        "worktree",
+        "instructions",
+        "prompt",
+      ];
+      const template = raw.template;
+      return {
+        ...base,
+        kind: "save-template",
+        templateId: optionalText(raw.templateId, "templateId", 100),
+        template: Object.fromEntries(
+          fields.map((field) => [field, template[field]]),
+        ) as unknown as TemplateFields,
+      };
+    }
+    case "delete-template":
+      return {
+        ...base,
+        kind: "delete-template",
+        templateId: text(raw.templateId, "templateId", 100),
+      };
     case "rescue-checkout":
       return { ...base, kind: "rescue-checkout" };
     case "prompt":

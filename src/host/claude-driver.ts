@@ -161,7 +161,11 @@ function toolServer(tools: SessionTool[], instructions: string | undefined) {
         tool.description,
         Object.fromEntries(
           Object.entries(tool.parameters).map(([name, parameter]) => {
-            const type = (parameter.type === "number" ? z.number() : z.string())
+            const type = (parameter.type === "number"
+              ? z.number()
+              : parameter.type === "boolean"
+              ? z.boolean()
+              : z.string())
               .describe(parameter.description);
             return [name, parameter.optional ? type.optional() : type];
           }),

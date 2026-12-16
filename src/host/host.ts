@@ -112,6 +112,13 @@ import {
   type PanelInput,
   panelTools,
 } from "./panel-tools.ts";
+import {
+  type TemplateChoices,
+  TemplateError,
+  templateFields,
+  templateMakerInstructions,
+  templateTools,
+} from "./template-tools.ts";
 import type { Machines } from "../machines/machines.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
@@ -168,6 +175,7 @@ import {
   type ClaimsCommand,
   type ClearSubagentsCommand,
   type Command,
+  type DeleteTemplateCommand,
   type DirectoryInfo,
   type EventPage,
   type EventRecord,
@@ -200,6 +208,7 @@ import {
   type ProviderId,
   type Receipt,
   type RescueCheckoutCommand,
+  type SaveTemplateCommand,
   type SessionDetails,
   type SessionOverview,
   type SessionPlace,
@@ -214,6 +223,7 @@ import {
   type StoredSession,
   SUBAGENT_PROMOTED_KIND,
   type SubagentPromotedEvent,
+  type TemplateFields,
   TO_SUBAGENT_KIND,
   type ToSubagentEvent,
 } from "./types.ts";
@@ -603,6 +613,13 @@ function promptOrigin(issuedBy: string): InputOrigin {
 
 function isClaimsCommand(command: Command): command is ClaimsCommand {
   return (CLAIMS_COMMAND_KINDS as readonly string[]).includes(command.kind);
+}
+
+function isTemplateCommand(
+  command: Command,
+): command is SaveTemplateCommand | DeleteTemplateCommand {
+  return command.kind === "save-template" ||
+    command.kind === "delete-template";
 }
 
 /** A call helm made to an agent for claims, waiting for its answer. */
@@ -1066,6 +1083,7 @@ export class AgentHost implements HostApi {
         ? { profileColors: this.#config.profileColors }
         : {}),
       ...(this.#checkout ? { checkout: this.#checkout } : {}),
+      templates: this.#store.templates(),
     };
   }
 
@@ -1744,7 +1762,7 @@ export class AgentHost implements HostApi {
 
   async execute(command: Command): Promise<Receipt> {
     const sessionId = isClaimsCommand(command) ||
-        command.kind === "rescue-checkout"
+        command.kind === "rescue-checkout" || isTemplateCommand(command)
       ? null
       : command.kind === "start"
       ? this.#newId()
@@ -1800,6 +1818,10 @@ export class AgentHost implements HostApi {
         }
         return await Promise.resolve(this.#rescueCheckout());
       })();
+    } else if (isTemplateCommand(command)) {
+      // Templates belong to no session, and change none that has started.
+      outcome = (async () =>
+        await Promise.resolve(this.#runTemplates(command)))();
     } else if (isClaimsCommand(command) || sessionId === null) {
       // A decision about claims belongs to no session and waits for none.
       outcome = (async () => await this.#runClaims(command as ClaimsCommand))();
@@ -1939,8 +1961,83 @@ export class AgentHost implements HostApi {
     }
   }
 
+  #runTemplates(
+    command: SaveTemplateCommand | DeleteTemplateCommand,
+  ): Record<string, unknown> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (command.kind === "delete-template") {
+      if (!this.#store.deleteTemplate(command.templateId)) {
+        throw new CommandError("no-template", "That template is gone.");
+      }
+      this.#notifyTemplates();
+      return {};
+    }
+    if (
+      command.templateId !== undefined &&
+      !this.#store.template(command.templateId)
+    ) {
+      throw new CommandError("no-template", "That template is gone.");
+    }
+    let fields: TemplateFields;
+    try {
+      fields = templateFields(command.template, this.#templateChoices());
+    } catch (error) {
+      if (!(error instanceof TemplateError)) throw error;
+      throw new CommandError("bad-template", error.message);
+    }
+    const saved = this.#saveTemplate(
+      fields,
+      command.templateId,
+      command.issuedBy,
+    );
+    return { templateId: saved.id };
+  }
+
+  #saveTemplate(fields: TemplateFields, id: string | undefined, by: string) {
+    const saved = this.#store.saveTemplate(id ?? this.#newId(), fields, by);
+    this.#notifyTemplates();
+    return saved;
+  }
+
+  #notifyTemplates(): void {
+    this.#notify({ type: "templates", templates: this.#store.templates() });
+  }
+
+  /** What a template may choose among, as the new-session form offers it. */
+  #templateChoices(): TemplateChoices {
+    const providers = [...this.#drivers.keys()].map((id) => this.#describe(id));
+    return {
+      providers: providers.map((each) => ({
+        id: each.id,
+        label: each.label,
+        profiles: each.profiles,
+        defaultProfile: each.defaultProfile,
+        modes: each.modes,
+        defaultMode: each.defaultMode,
+        sandbox: each.sandbox,
+      })),
+      models: Object.fromEntries(
+        [...this.#models].map(([profile, models]) => [
+          profile,
+          models.map(({ id, label, description }) => ({
+            id,
+            label,
+            description,
+          })),
+        ]),
+      ),
+      recentDirectories: this.#store.recentDirectories(RECENT_DIRECTORIES),
+    };
+  }
+
   #run(
-    command: Exclude<Command, ClaimsCommand | RescueCheckoutCommand>,
+    command: Exclude<
+      Command,
+      | ClaimsCommand
+      | RescueCheckoutCommand
+      | SaveTemplateCommand
+      | DeleteTemplateCommand
+    >,
     sessionId: string,
   ): Promise<Record<string, unknown>> {
     if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
@@ -2474,7 +2571,16 @@ export class AgentHost implements HostApi {
       session.role === "claims" ||
       !this.#driverFor(session.provider).source.capabilities.sessionTools
     ) return [];
+    const templates = session.makesTemplates
+      ? templateTools({
+        by: `session:${session.id}`,
+        choices: () => this.#templateChoices(),
+        templates: () => this.#store.templates(),
+        save: (fields, id, by) => this.#saveTemplate(fields, id, by),
+      })
+      : [];
     return [
+      ...templates,
       ...panelTools({
         hold: (input, signal) => this.#holdPanel(session.id, input, signal),
       }),
@@ -2601,6 +2707,10 @@ export class AgentHost implements HostApi {
         ? childInstructions()
         : "",
       told?.text ?? "",
+      session.makesTemplates ? templateMakerInstructions() : "",
+      // The human's own, from a template or typed in at the start: last,
+      // so that they read as the word on this session.
+      session.instructions ?? "",
     ].filter(Boolean).join("\n\n");
     const context: SessionContext = {
       cwd: session.cwd,
@@ -2901,6 +3011,15 @@ export class AgentHost implements HostApi {
     }
     const provider = command.provider ?? "claude";
     const driver = this.#driverFor(provider);
+    if (
+      command.makesTemplates && !driver.source.capabilities.sessionTools
+    ) {
+      throw new CommandError(
+        "no-session-tools",
+        `A ${PROVIDERS[provider].label} session cannot save templates; ` +
+          "make one with Claude.",
+      );
+    }
     const profile = command.profile ?? this.#startProfile(provider);
     if (!this.#profiles(provider).includes(profile)) {
       throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
@@ -2988,6 +3107,8 @@ export class AgentHost implements HostApi {
       sandboxWritePaths: repo.externalGitDir ? [repo.externalGitDir] : [],
       role,
       parentId: spawn?.parent.id ?? null,
+      instructions: command.instructions?.trim() || null,
+      makesTemplates: command.makesTemplates === true,
     });
     // The brief is a bus message: in the parent's log as sent, and in the
     // child's as received from a peer, not as a prompt of the user's.

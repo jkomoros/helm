@@ -183,6 +183,13 @@ export interface StoredSession {
    * `request_archive` tool. Null: none open.
    */
   archiveRequest: ArchiveRequest | null;
+  /**
+   * What the human added to the agent's system prompt when starting it,
+   * from a template or typed in: given again at every resume. Null: none.
+   */
+  instructions: string | null;
+  /** Started to make session templates: it has the tools that save them. */
+  makesTemplates: boolean;
 }
 
 /**
@@ -856,6 +863,58 @@ export interface StartCommand extends CommandBase {
    * and so on when that branch or its directory is taken.
    */
   worktree?: string;
+  /** Added to the agent's system prompt, at its start and every resume. */
+  instructions?: string;
+  /**
+   * The session is for making session templates with: it is told how, and
+   * given the tools that list the choices and save one.
+   */
+  makesTemplates?: boolean;
+}
+
+/**
+ * A saved start for a session: what the new-session form asks, all but the
+ * human's own prompt. A field left null is the form's own default.
+ */
+export interface SessionTemplate {
+  id: string;
+  name: string;
+  /** What it is for, in a line. */
+  description: string;
+  cwd: string | null;
+  provider: ProviderId | null;
+  profile: string | null;
+  model: string | null;
+  mode: string | null;
+  sandbox: boolean | null;
+  /** Whether it starts in a new linked worktree, where it can. */
+  worktree: boolean | null;
+  /** Added to the agent's system prompt, at its start and every resume. */
+  instructions: string;
+  /** Put in the first-prompt box, for the human to add to. */
+  prompt: string;
+  createdAt: string;
+  updatedAt: string;
+  /** Who saved it last: a login, or `session:<id>` for an agent. */
+  updatedBy: string;
+}
+
+/** What saving a template sets. */
+export type TemplateFields = Omit<
+  SessionTemplate,
+  "id" | "createdAt" | "updatedAt" | "updatedBy"
+>;
+
+/** Saves a template: a new one, or over the one `templateId` names. */
+export interface SaveTemplateCommand extends CommandBase {
+  kind: "save-template";
+  templateId?: string;
+  template: TemplateFields;
+}
+
+export interface DeleteTemplateCommand extends CommandBase {
+  kind: "delete-template";
+  templateId: string;
 }
 
 export interface PromptCommand extends CommandBase {
@@ -1277,6 +1336,8 @@ export interface RescueCheckoutCommand extends CommandBase {
 export type Command =
   | StartCommand
   | RescueCheckoutCommand
+  | SaveTemplateCommand
+  | DeleteTemplateCommand
   | PromptCommand
   | FeedbackCommand
   | InterruptCommand
@@ -1420,6 +1481,8 @@ export interface HostDescription {
   profileColors?: Record<string, number>;
   /** What is out of place in helm's own checkout; left out when nothing. */
   checkout?: CheckoutReport;
+  /** Saved starts for a new session, by name. */
+  templates: SessionTemplate[];
 }
 
 /** A file out of place in helm's checkout, and who seems to have put it there. */
@@ -1472,7 +1535,8 @@ export type HostNotification =
   | { type: "claims"; summary: ClaimsSummary }
   | { type: "checkout"; checkout: CheckoutReport | null }
   /** The overviews of these sessions changed: each named, and those above. */
-  | { type: "overview"; sessionIds: string[] };
+  | { type: "overview"; sessionIds: string[] }
+  | { type: "templates"; templates: SessionTemplate[] };
 
 export interface EventPage {
   events: EventRecord[];

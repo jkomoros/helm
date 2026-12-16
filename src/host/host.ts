@@ -1372,8 +1372,12 @@ export class AgentHost implements HostApi {
     return reply;
   }
 
-  /** Every session below `sessionId` over the bus, at any depth. */
-  #below(sessionId: string): StoredSession[] {
+  /**
+   * Every session below `sessionId` over the bus, at any depth. With
+   * `live`, not an archived one, nor anything under it: the user put those
+   * away, so an overview does not show them.
+   */
+  #below(sessionId: string, live = false): StoredSession[] {
     const children = new Map<string, StoredSession[]>();
     for (const session of this.#store.listSessions()) {
       if (!session.parentId) continue;
@@ -1388,6 +1392,7 @@ export class AgentHost implements HostApi {
       for (const child of children.get(id) ?? []) {
         if (seen.has(child.id)) continue;
         seen.add(child.id);
+        if (live && child.archived) continue;
         below.push(child);
         walk(child.id);
       }
@@ -1424,7 +1429,7 @@ export class AgentHost implements HostApi {
     const head = this.#lineage(sessionId).at(-1)!;
     return composeOverview(
       root,
-      this.#below(sessionId).map(member),
+      this.#below(sessionId, true).map(member),
       this.#latestOf(sessionId, root.fold),
       this.#overviewOf(head.id).isParked() ? head.id : null,
     );
@@ -1460,10 +1465,7 @@ export class AgentHost implements HostApi {
       return cached.landing;
     }
     // An archived session's work is the user's to look up on its own page.
-    const family = [
-      session,
-      ...this.#below(sessionId).filter((each) => !each.archived),
-    ];
+    const family = [session, ...this.#below(sessionId, true)];
     // One look per directory: a child working in its parent's directory
     // shares its landing.
     const looked = new Map<

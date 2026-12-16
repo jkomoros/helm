@@ -185,6 +185,9 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   or whose reflog expired, reads as `nothing` once merged; one merged on GitHub
   by squash or rebase stays "N commits not landed". The target is whatever the
   primary checkout has checked out.
+- An archived descendant, and everything under it, is left out of the overview:
+  not in Work, the counts, Needs you or landing. The user put it away; its own
+  page still shows it.
 - Landing is looked up for every session of the family that is not archived, on
   each ask, one git lookup per distinct directory, and `gh` per session.
 - Pull request badges show two per row at most.

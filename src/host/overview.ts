@@ -380,6 +380,8 @@ export function composeOverview(
     );
     for (const child of children) {
       const { session, fold } = child;
+      // The user put it away, and with it everything under it.
+      if (session.archived) continue;
       ordered.push(child);
       members.push({
         sessionId: session.id,

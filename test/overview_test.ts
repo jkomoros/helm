@@ -170,6 +170,31 @@ Deno.test("an overview names the descendant that is working", () => {
   assertEquals(overview.needs.map((need) => need.kind), ["failed"]);
 });
 
+Deno.test("an archived descendant, and what is under it, is not in an overview", () => {
+  const session = (id: string, parentId: string | null, archived = false) =>
+    ({
+      id,
+      parentId,
+      title: id,
+      status: "error",
+      statusDetail: null,
+      archived,
+      createdAt: "2026-01-01T00:00:00Z",
+    }) as unknown as StoredSession;
+  const overview = composeOverview(
+    { session: session("root", null), fold: new OverviewFold() },
+    [
+      { session: session("a", "root", true), fold: new OverviewFold() },
+      { session: session("a1", "a"), fold: new OverviewFold() },
+      { session: session("b", "root"), fold: new OverviewFold() },
+    ],
+    null,
+  );
+  assertEquals(overview.members.map((m) => m.sessionId), ["b"]);
+  assertEquals(overview.status.counts.error, 1);
+  assertEquals(overview.needs.map((need) => need.sessionId), ["b"]);
+});
+
 Deno.test("the user marks the latest reply, and it shows as the pitch", async () => {
   const r = await rig();
   const id = await r.start();

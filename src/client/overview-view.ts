@@ -7,6 +7,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type {
   FamilyLanding,
@@ -594,6 +595,44 @@ function assumptionsSection(
   `;
 }
 
+/**
+ * What each session below was last seen doing, so a row keeps showing it
+ * between one command and the next instead of flicking back to "working".
+ */
+const lastActivity = new Map<string, { text: string; at: number }>();
+/** How long a finished command is still shown while the session works on. */
+const ACTIVITY_HOLD_MS = 30_000;
+/** How long a new activity counts as just happened, for its soft cue. */
+const ACTIVITY_FRESH_MS = 4_000;
+
+/**
+ * A session's activity, quietly: muted text that fades in when it changes,
+ * held between commands, with a soft cue while it is new.
+ */
+function activityView(
+  sessionId: string,
+  activity: string | null,
+  fallback: string,
+  working: boolean,
+): TemplateResult {
+  const now = Date.now();
+  const seen = lastActivity.get(sessionId);
+  if (activity && seen?.text !== activity) {
+    lastActivity.set(sessionId, { text: activity, at: now });
+  }
+  const held = lastActivity.get(sessionId);
+  const text = activity ??
+    (working && held && now - held.at < ACTIVITY_HOLD_MS ? held.text : null);
+  if (!working) lastActivity.delete(sessionId);
+  const shown = text ?? fallback;
+  const fresh = !!text && !!held && now - held.at < ACTIVITY_FRESH_MS;
+  const span = html`
+    <span class="activity ${fresh ? "fresh" : ""}"
+      title="${shown}">${shown}</span>
+  `;
+  return html`${keyed(shown, span)}`;
+}
+
 function memberRow(
   member: OverviewMember,
   context: OverviewContext,
@@ -616,14 +655,18 @@ function memberRow(
       <div class="member-line">
         <span class="dot ${member.status}"></span>
         <a href="${placeHash(member.sessionId)}">${member.title}</a>
-        <span class="muted">${member.activity ??
-          (member.status === "working"
+        ${activityView(
+          member.sessionId,
+          member.activity,
+          member.status === "working"
             ? "working"
             : member.archived
             ? "archived"
             : member.status === "idle"
             ? "done"
-            : member.status)}</span>
+            : member.status,
+          member.status === "working",
+        )}
         ${native.length > 0
           ? html`<span class="muted">· ${native.length} sub-agent${
             native

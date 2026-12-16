@@ -588,6 +588,8 @@ export class Bus {
   #config: BusConfig;
   #now: () => number;
   #waiters = new Set<Waiter>();
+  /** Messages being given to their agent now: in memory, as nothing outlives a restart in flight. */
+  #giving = new Set<string>();
   /**
    * When each session lately sent something, for the rate limit. The one
    * limit kept in memory: a restart forgets at most a minute of it. Every
@@ -1333,14 +1335,44 @@ export class Bus {
     }
     // Taken here, the report is this call's result and is not also sent as
     // a message.
-    const report = this.#report(child, "wait");
-    return (report
-      ? `${label(child)} ended its turn (${child.status}). Its final ` +
-        `message, an agent's words:\n\n`
-      : `${label(child)} has ended no turn since its last report ` +
-        `(${child.status}). That report again, an agent's words, which ` +
-        `you may already have had:\n\n`) +
-      agentWritten(report?.text ?? this.#finalText(child));
+    const report = this.#report(child, "wait") ?? this.#take(caller, child);
+    if (report) {
+      return `${label(child)} ended its turn (${child.status}). Its final ` +
+        `message, an agent's words:\n\n` + agentWritten(report.text);
+    }
+    // Each report reaches the agent once: one it has had is not repeated.
+    return this.#lastReport(child)
+      ? `${label(child)} has ended no turn since its last report ` +
+        `(${child.status}), and that report has already been given to you ` +
+        `(or is reaching you as a message now), ` +
+        `so it is not repeated here. read_session shows the child's final ` +
+        `message if you need it again.`
+      : `${label(child)} has no report for you (${child.status}): no turn ` +
+        `of its that reports to you has ended. read_session shows what it ` +
+        `said last.`;
+  }
+
+  /** The message id of the newest report a child made, if it made one. */
+  #lastReport(child: StoredSession): string | null {
+    const turn = this.#port.store.lastEventOfKind(child.id, BUS_TURN)
+      ?.native as BusTurn | undefined;
+    return turn?.report ?? null;
+  }
+
+  /**
+   * A report already made, and not yet given to the waiting parent nor
+   * being given to it now, taken as a wait's result: it is marked delivered
+   * here, so it is spent once and never also given as a message.
+   */
+  #take(parent: StoredSession, child: StoredSession): { text: string } | null {
+    const messageId = this.#lastReport(child);
+    if (!messageId || this.#giving.has(messageId)) return null;
+    const owed = this.#port.store.undeliveredBus(parent.id).find((event) =>
+      (event.native as BusReceived).messageId === messageId
+    );
+    if (!owed) return null;
+    this.delivered(parent.id, messageId);
+    return { text: (owed.native as BusReceived).text };
   }
 
   async #stop(callerId: string, args: Record<string, unknown>) {
@@ -1552,17 +1584,23 @@ export class Bus {
       return false;
     }
     const from = store.session(message.from);
-    await this.#port.deliver(
-      sessionId,
-      from
-        ? busEnvelope(
-          message,
-          from,
-          session.parentId === from.id ? "parent" : "child",
-        )
-        : agentWritten(message.text),
-      message.origin,
-    );
+    // While it is on its way, a wait does not take it too.
+    this.#giving.add(message.messageId);
+    try {
+      await this.#port.deliver(
+        sessionId,
+        from
+          ? busEnvelope(
+            message,
+            from,
+            session.parentId === from.id ? "parent" : "child",
+          )
+          : agentWritten(message.text),
+        message.origin,
+      );
+    } finally {
+      this.#giving.delete(message.messageId);
+    }
     this.delivered(sessionId, message.messageId);
     return true;
   }

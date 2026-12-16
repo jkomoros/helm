@@ -44,7 +44,10 @@ Delivery:
 - When a child's turn ends, its final message is delivered to the parent as a
   report, which wakes the parent the same way. If the parent is blocked in
   `wait_for_session` on that child, the report is the tool's result instead, so
-  it arrives once.
+  it arrives once. A wait on a child whose report the parent was already given,
+  or is being given as a message now, says so and does not repeat it; a report
+  made and not yet given (held while the family is parked, say) is taken by the
+  wait as its result and is then never also given as a message.
 - A turn that only the human drove (the human typed to the child, and nothing
   came over the bus since the last report) is not reported: talking to a child
   directly does not wake its parent. The exception is a child whose last report
@@ -95,7 +98,11 @@ Delivery is a ledger in the log, and nothing about it lives only in memory:
   resume the turns it was in, which were already spent from its budget; it
   starts no new ones.
 - A report read as the result of `wait_for_session` is marked delivered like one
-  sent as a message, so it is spent from the family's budget the same.
+  sent as a message, so it is spent from the family's budget the same. Whether a
+  wait repeats a report is read from the same ledger (the child's newest
+  `helm.bus.turn` names its report, and the parent's `helm.bus.delivered` says
+  it was given), so it holds across a restart. Only a delivery in flight is kept
+  in memory, and none outlives the process.
 
 ## Authority
 
@@ -512,7 +519,11 @@ note, with a link, where a child of its was taken over.
   is wider than the user chose.
 - Messages upward are not checked for mode width (see Authority).
 - `wait_for_session` on a child that has ended no turn since its last report
-  gives that report again, and says so. It is a read, and spends nothing.
+  says the report was already given and does not repeat it; `read_session` shows
+  the child's final message again. It is a read, and spends nothing.
+- A wait takes a report that is held only because the family is parked, as a
+  wait on a turn that ends while it blocks always has: the parent asked for it
+  in a turn already running, so it is given and spent past the allowance.
 - Which families were stopped is kept in memory: a spawn in flight across a
   restart of helm is lost with the process, so nothing needs it after one.
 - A message held because the user widened the child past its sender stays held

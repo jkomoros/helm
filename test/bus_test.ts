@@ -132,11 +132,137 @@ Deno.test("a parent waiting on a child gets the report as the tool's result", as
   assertEquals(report.kind, "helm.bus.received");
   assertEquals((report.native as { delivery: string }).delivery, "wait");
   assertEquals(kinds(child).slice(-2), ["helm.bus.sent", "helm.bus.turn"]);
-  // Asked again, the wait answers at once with the same final message.
+  // Asked again, the wait answers at once that it has had the report, and
+  // does not repeat it.
   const again = await driver.tool(parent, "wait_for_session", {
     sessionId: child,
   });
-  assertStringIncludes(again.text, "all green");
+  assertEquals(again.isError, false);
+  assertStringIncludes(again.text, "already been given to you");
+  assert(!again.text.includes("all green"), again.text);
+  assertEquals(kinds(parent).slice(-2), [
+    "helm.bus.received",
+    "helm.bus.delivered",
+  ]);
+  await host.stop();
+});
+
+Deno.test("a report given into the parent's turn is not given again by a wait, after a restart too", async () => {
+  const store = new Store(":memory:");
+  const before = await rig({ store });
+  const parent = await before.start();
+  const child = await before.spawn(parent);
+  // The parent works on; its child's report reaches the running turn.
+  before.driver.calls = [];
+  before.finish(child, "the part is done");
+  await settle();
+  const given = before.driver.calls.filter((c) => c.id === parent);
+  assertEquals(given.length, 1);
+  assert(given[0].method === "prompt");
+  assertStringIncludes(given[0].input.text, "the part is done");
+  const spent = () =>
+    store.busDeliveries(store.listSessions().map((s) => s.id));
+  const budget = spent();
+  const length = before.kinds(parent).length;
+  // Then it waits on the child: it is told it has the report, not given it.
+  const wait = await before.driver.tool(parent, "wait_for_session", {
+    sessionId: child,
+  });
+  assertEquals(wait.isError, false);
+  assertStringIncludes(wait.text, "already been given to you");
+  assert(!wait.text.includes("the part is done"), wait.text);
+  assertEquals(before.kinds(parent).length, length);
+  assertEquals(spent(), budget);
+  // Its turn ends before the restart, so nothing is given again for a turn
+  // cut off; the user then starts its next one.
+  before.finish(parent, "noted");
+  await settle();
+  await before.host.stop();
+
+  const after = await rig({ store, resume: true });
+  await settle();
+  await after.execute({ kind: "prompt", sessionId: parent, text: "go on" });
+  await settle();
+  assertEquals(
+    after.driver.calls.filter((c) =>
+      c.id === parent && JSON.stringify(c).includes("the part is done")
+    ),
+    [],
+  );
+  const again = await after.driver.tool(parent, "wait_for_session", {
+    sessionId: child,
+  });
+  assertStringIncludes(again.text, "already been given to you");
+  assert(!again.text.includes("the part is done"), again.text);
+  assertEquals(spent(), budget);
+  await after.host.stop();
+});
+
+Deno.test("a wait while a report is on its way to the parent does not take it too", async () => {
+  const { host, driver, start, spawn, finish, kinds } = await rig();
+  const parent = await start();
+  const child = await spawn(parent);
+  // The provider is slow to take the report into the parent's turn.
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => open = resolve);
+  driver.gate = () => opened;
+  driver.calls = [];
+  finish(child, "slow report");
+  await settle();
+  assertEquals(driver.calls.filter((c) => c.id === parent).length, 1);
+  const wait = await driver.tool(parent, "wait_for_session", {
+    sessionId: child,
+  });
+  assertStringIncludes(wait.text, "already been given to you");
+  assert(!wait.text.includes("slow report"), wait.text);
+  open();
+  driver.gate = null;
+  await settle();
+  assertEquals(
+    kinds(parent).filter((k) => k === "helm.bus.delivered").length,
+    1,
+  );
+  await host.stop();
+});
+
+Deno.test("a wait takes a report that was recorded and held, and it is not given again", async () => {
+  const { host, driver, start, spawn, finish, execute, kinds } = await rig({
+    bus: { unattendedTurns: 1 },
+  });
+  const parent = await start();
+  const child = await spawn(parent);
+  // The spawn spent the family's one turn: the report is recorded and held.
+  driver.calls = [];
+  finish(child, "held report");
+  await settle();
+  assertEquals(driver.calls.filter((c) => c.id === parent), []);
+  const delivered = () =>
+    kinds(parent).filter((k) => k === "helm.bus.delivered").length;
+  assertEquals(delivered(), 0);
+  // The parent, still in its turn, waits on the child and takes it.
+  const wait = await driver.tool(parent, "wait_for_session", {
+    sessionId: child,
+  });
+  assertEquals(wait.isError, false);
+  assertStringIncludes(wait.text, "held report");
+  assertEquals(delivered(), 1);
+  // Refilled, the family is given nothing more: the parent has it.
+  const yes = await execute({ kind: "refill-bus-budget", sessionId: parent });
+  assertEquals(yes.status, "succeeded");
+  await settle();
+  assertEquals(
+    driver.calls.filter((c) =>
+      c.id === parent && c.method === "prompt" &&
+      c.input.text.includes("held report")
+    ),
+    [],
+  );
+  assertEquals(delivered(), 1);
+  const again = await driver.tool(parent, "wait_for_session", {
+    sessionId: child,
+  });
+  assertStringIncludes(again.text, "already been given to you");
+  assert(!again.text.includes("held report"), again.text);
   await host.stop();
 });
 

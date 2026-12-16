@@ -642,8 +642,10 @@ Deno.test("a wait on a child with nothing new says its report is one already had
     sessionId: child,
   });
   assertEquals(delivered, 1);
-  assertStringIncludes(again.text, "THE-REPORT");
+  // Given once already, it is not repeated.
+  assert(!again.text.includes("THE-REPORT"), again.text);
   assertStringIncludes(again.text, "ended no turn since its last report");
+  assertStringIncludes(again.text, "already been given to you");
   // Read again, it is spent from nothing.
   assertEquals(
     host.eventsAfter(parent, 0).filter((e) => e.kind === "helm.bus.delivered")

@@ -20,6 +20,7 @@ import {
 } from "./context.ts";
 import { DELTA_KIND, DELTA_SUPERSEDING_KINDS } from "./normalize.ts";
 import { spokenText } from "./dialect.ts";
+import type { WatchEntry } from "./lifecycle-watch.ts";
 import {
   type ArchiveRequest,
   type Command,
@@ -222,6 +223,14 @@ CREATE TABLE IF NOT EXISTS template_suggestions (
   -- The template accepting it saved.
   template_id TEXT
 );
+-- The changes in flight the lifecycle watch looks at, with what it last saw
+-- of each (lifecycle-watch.ts). Not the log: a working list, kept so a
+-- restart tells only what really changed.
+CREATE TABLE IF NOT EXISTS lifecycle_watch (
+  session_id TEXT PRIMARY KEY,
+  -- A WatchEntry, as JSON.
+  entry TEXT NOT NULL
+) WITHOUT ROWID;
 -- Each look an agent took for patterns, ended or not.
 CREATE TABLE IF NOT EXISTS template_looks (
   id TEXT PRIMARY KEY,
@@ -276,6 +285,10 @@ export interface AttentionState {
     dismissed?: boolean;
   } | null;
   decidedSeq?: number;
+  /** The newest `helm.lifecycle.changed`: a change shipped or CI broke. */
+  lifecycle?:
+    | { seq: number; text: string; stage: string; failed: boolean }
+    | null;
 }
 
 export type NewEvent = Omit<EventRecord, "seq" | "ts" | "sessionId">;
@@ -852,9 +865,24 @@ export class Store {
         marked.seq as number,
       )
       : undefined;
+    const lifecycle = this.#get(
+      `SELECT seq, text, json_extract(native, '$.to') AS "to",
+         json_extract(native, '$.stage') AS stage
+       FROM events WHERE session_id = ? AND kind = 'helm.lifecycle.changed'
+       ORDER BY seq DESC LIMIT 1`,
+      id,
+    );
     return {
       seenSeq: row.seen_seq as number,
       doneSeq: row.done_seq as number,
+      lifecycle: lifecycle
+        ? {
+          seq: lifecycle.seq as number,
+          text: String(lifecycle.text ?? ""),
+          stage: String(lifecycle.stage ?? ""),
+          failed: lifecycle.to === "failed",
+        }
+        : null,
       // The whole message, not the column's 400-character preview: a long
       // report's question is in its last lines.
       lastWords: words
@@ -1911,6 +1939,30 @@ export class Store {
         sessionId,
       ).map((row) => row.subagent_id as string),
     );
+  }
+
+  /** The lifecycle watch's entries (`lifecycle-watch.ts`). */
+  lifecycleWatches(): WatchEntry[] {
+    return this.#all("SELECT entry FROM lifecycle_watch").flatMap((row) => {
+      try {
+        return [JSON.parse(row.entry as string) as WatchEntry];
+      } catch {
+        return [];
+      }
+    });
+  }
+
+  saveLifecycleWatch(entry: WatchEntry): void {
+    this.#run(
+      `INSERT INTO lifecycle_watch (session_id, entry) VALUES (?, ?)
+       ON CONFLICT (session_id) DO UPDATE SET entry = excluded.entry`,
+      entry.sessionId,
+      JSON.stringify(entry),
+    );
+  }
+
+  dropLifecycleWatch(sessionId: string): void {
+    this.#run("DELETE FROM lifecycle_watch WHERE session_id = ?", sessionId);
   }
 }
 

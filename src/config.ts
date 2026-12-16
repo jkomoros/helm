@@ -20,6 +20,10 @@ import {
 } from "./host/claims/engine.ts";
 import { type LifecycleConfig, lifecycleConfig } from "./host/lifecycle.ts";
 import { DEFAULT_RED_CI_CONFIG, type RedCiConfig } from "./host/red-ci.ts";
+import {
+  DEFAULT_WATCH_CONFIG,
+  type WatchConfig,
+} from "./host/lifecycle-watch.ts";
 
 export interface HelmConfig {
   /** Loopback port. helm never binds any other interface. */
@@ -196,6 +200,21 @@ export interface HelmConfig {
    * and `off`, the `owner/name`s it never watches.
    */
   redCi: RedCiConfig;
+  /**
+   * The lifecycle watch (`src/host/lifecycle-watch.ts`): helm looks again,
+   * now and then, at changes in flight (an open pull request, or one landed
+   * and not yet at its last stage), and tells the user when one moves.
+   *
+   * ```json
+   * "lifecycleWatch": { "max": 20, "tellAgent": true }
+   * ```
+   *
+   * `max` (20) is how many changes are watched at once; 0 turns the watch
+   * off. `tellAgent` (true): an idle agent whose pull request's CI failed is
+   * told so on helm's channel, without a turn of its own, to fix it on its
+   * next turn.
+   */
+  lifecycleWatch: WatchConfig;
 }
 
 export function expandHome(path: string): string {
@@ -390,6 +409,34 @@ export function redCiConfig(raw: unknown): RedCiConfig {
   }
   config.off = stringList(given.off, "redCi.off") ?? [];
   return config;
+}
+
+export function watchConfig(raw: unknown): WatchConfig {
+  if (raw === undefined || raw === null) return { ...DEFAULT_WATCH_CONFIG };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("helm config: lifecycleWatch must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  for (const key of Object.keys(given)) {
+    if (!(key in DEFAULT_WATCH_CONFIG)) {
+      throw new Error(`helm config: unknown lifecycleWatch.${key}`);
+    }
+  }
+  const { max, tellAgent } = given;
+  if (
+    max !== undefined &&
+    (!Number.isInteger(max) || (max as number) < 0 || (max as number) > 200)
+  ) throw new Error("helm config: lifecycleWatch.max must be from 0 to 200");
+  if (tellAgent !== undefined && typeof tellAgent !== "boolean") {
+    throw new Error(
+      "helm config: lifecycleWatch.tellAgent must be true or false",
+    );
+  }
+  return {
+    max: (max as number | undefined) ?? DEFAULT_WATCH_CONFIG.max,
+    tellAgent: (tellAgent as boolean | undefined) ??
+      DEFAULT_WATCH_CONFIG.tellAgent,
+  };
 }
 
 function profileColors(raw: unknown): Record<string, number> | null {
@@ -678,6 +725,7 @@ export function resolveConfig(
     profileColors: profileColors(raw.profileColors),
     lifecycle: lifecycleConfig(raw.lifecycle),
     redCi: redCiConfig(raw.redCi),
+    lifecycleWatch: watchConfig(raw.lifecycleWatch),
   };
 }
 

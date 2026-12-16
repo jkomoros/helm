@@ -109,7 +109,7 @@ import {
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
-import { Sounds } from "./sounds.ts";
+import { lifecycleChime, Sounds } from "./sounds.ts";
 import {
   current as currentLimit,
   forecastLine,
@@ -710,6 +710,11 @@ export class HelmApp extends LitElement {
             before,
             message.session.status,
             { before: known?.asks, after: message.session.asks },
+            lifecycleChime(
+              known !== undefined,
+              known?.lifecycle,
+              message.session.lifecycle,
+            ),
           );
         }
         this.#sessions.set(message.session.id, message.session);
@@ -5261,7 +5266,9 @@ export class HelmApp extends LitElement {
     const session = this.#currentId
       ? this.#sessions.get(this.#currentId)
       : undefined;
-    if (!session?.unread || !this.#looking(session)) return;
+    if (
+      !(session?.unread || session?.lifecycle) || !this.#looking(session)
+    ) return;
     const key = `${session.id}:${session.lastSeq}`;
     if (this.#seenSent === key) return;
     this.#seenSent = key;
@@ -5293,6 +5300,16 @@ export class HelmApp extends LitElement {
 
   /** What a session waits on the human for, in a few words, if anything. */
   #needs(session: SessionRecord) {
+    // A change shipped or its CI broke: a line of its own, not a question.
+    if (session.lifecycle && !session.asks && this.#heldCount(session) === 0) {
+      return {
+        text: session.lifecycle.text,
+        more: 0,
+        lifecycle: session.lifecycle.failed
+          ? "failed" as const
+          : "done" as const,
+      };
+    }
     if (session.overage === "held") {
       return { text: "allow usage credits?", more: 0 };
     }
@@ -6365,6 +6382,11 @@ export class HelmApp extends LitElement {
       reject: (assumption) => this.#rejectOn(id, assumption),
       claim: (assumption) => this.#claimFrom(assumption),
       refreshLanding: () => this.#askLanding(true),
+      dismissLifecycle: (sessionId) =>
+        this.#command(
+          { kind: "set-read", sessionId, state: "done" },
+          `read:${sessionId}`,
+        ),
       refill: (sessionId) =>
         this.#command(
           { kind: "refill-bus-budget", sessionId },

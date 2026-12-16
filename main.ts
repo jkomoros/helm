@@ -98,6 +98,10 @@ const host = new AgentHost({
     resumeInterrupted: config.port !== 0,
     // A trial start's copy of the database is not the human's to look at.
     suggestTemplates: config.suggestTemplates && config.port !== 0,
+    // Nor are its changes the trial's to watch and announce.
+    lifecycleWatch: config.port !== 0
+      ? config.lifecycleWatch
+      : { ...config.lifecycleWatch, max: 0 },
     // Nor does a trial start spend quota reading that copy's queue.
     claims: {
       ...config.claims,

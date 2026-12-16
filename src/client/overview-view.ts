@@ -73,6 +73,8 @@ export interface OverviewContext {
   claim: (assumption: OverviewAssumption) => void;
   refreshLanding: () => void;
   refill: (sessionId: string) => void;
+  /** The user is done with a session's change notice, without opening it. */
+  dismissLifecycle: (sessionId: string) => void;
   /** The user's answer to a burn flag: throttle it, or let it carry on. */
   answerBurn: (sessionId: string, throttle: boolean) => void;
   busy: (key: string) => boolean;
@@ -871,7 +873,24 @@ function needsSection(
     context.held(id).map((act) => ({ id, act }))
   );
   const asks = family.slice(1).filter((id) => context.sessions.get(id)?.asks);
+  // A change below shipped or broke: the session's own is seen by opening it.
+  const notices = family.slice(1).flatMap((id) => {
+    const notice = context.sessions.get(id)?.lifecycle;
+    return notice ? [{ id, notice }] : [];
+  });
   const items = [
+    ...notices.map(({ id, notice }) =>
+      html`<div class="need lifecycle-need">
+        <span class="lifecycle-notice ${notice.failed ? "failed" : "done"}"
+        >${title(id)}: ${notice.text}</span>. ${where(id)}
+        <button
+          class="plain"
+          title="Take it off Needs you"
+          ?disabled="${context.busy(`read:${id}`)}"
+          @click="${() => context.dismissLifecycle(id)}"
+        >Done</button>
+      </div>`
+    ),
     ...held.map(({ id, act }) =>
       html`<div class="need held-need">${where(id)}${
         context.heldCard(act)

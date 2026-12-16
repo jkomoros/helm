@@ -3260,6 +3260,21 @@ pre.kv-value {
   background: color-mix(in srgb, var(--waiting) 14%, transparent);
 }
 
+/* A change shipped (quiet) or its CI broke (stands out). */
+.lifecycle-notice.failed {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.needs .lifecycle-notice.done {
+  color: var(--muted);
+  font-weight: normal;
+}
+
+.needs .lifecycle-notice.failed {
+  color: var(--error);
+}
+
 button.plain.needs {
   color: color-mix(in srgb, var(--waiting) 82%, var(--text));
   padding: 0;

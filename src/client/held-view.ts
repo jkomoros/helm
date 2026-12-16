@@ -49,6 +49,9 @@ export interface HeldCardContext {
 export function needsView(
   needs: NeedsLabel & { more?: number },
 ): TemplateResult {
+  if (needs.lifecycle) {
+    return html`<span class="lifecycle-notice ${needs.lifecycle}">${needs.text}</span>`;
+  }
   return html`Needs you: ${needs.text}${
     needs.code
       ? html`

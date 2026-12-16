@@ -8,7 +8,7 @@
  * where they are over a BroadcastChannel.
  */
 
-import type { SessionStatus } from "../host/types.ts";
+import type { LifecycleNotice, SessionStatus } from "../host/types.ts";
 
 /** `done`: a turn ended. `needs`: a held act waits. `error`: it broke. */
 export type Chime = "done" | "needs" | "error";
@@ -47,6 +47,22 @@ export function asksChime(
   after: boolean,
 ): Chime | null {
   return before === false && after ? "needs" : null;
+}
+
+/**
+ * The chime for a session's change moving (`lifecycle`): the error tone
+ * when its CI failed, the soft one when it landed or shipped further, and
+ * none for CI passing, which is on the way. Only for a notice new since the
+ * page last knew the session; one handed over at connect does not chime.
+ */
+export function lifecycleChime(
+  known: boolean,
+  before: Pick<LifecycleNotice, "seq"> | undefined,
+  after: Pick<LifecycleNotice, "seq" | "stage" | "failed"> | undefined,
+): Chime | null {
+  if (!known || !after || after.seq === before?.seq) return null;
+  if (after.failed) return "error";
+  return after.stage === "CI" ? null : "done";
 }
 
 /** Where a helm tab in this browser is, as it last said. */
@@ -244,9 +260,10 @@ export class Sounds {
     before: SessionStatus | undefined,
     after: SessionStatus,
     asks?: { before: boolean | undefined; after: boolean },
+    lifecycle?: Chime | null,
   ): void {
     const chime = (asks && asksChime(asks.before, asks.after)) ??
-      chimeFor(before, after);
+      lifecycle ?? chimeFor(before, after);
     if (!chime) return;
     const now = Date.now();
     if (watched(this.#everyone(now), session, now)) return;

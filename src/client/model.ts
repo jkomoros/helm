@@ -1077,6 +1077,12 @@ export class Transcript {
       case "helm.parked":
         note(event.text ?? "Parked");
         return;
+      case "helm.lifecycle.changed":
+        note(
+          event.text ?? "The change moved",
+          isRecord(native) && native.to === "failed" ? "error" : undefined,
+        );
+        return;
       case "helm.error":
         note(event.text ?? "Error", "error");
         return;

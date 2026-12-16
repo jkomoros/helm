@@ -163,6 +163,15 @@ import {
 import { landingOf } from "./landing.ts";
 import { type RedCiConfig, RedCiError, RedCiWatch } from "./red-ci.ts";
 import {
+  ciFailedNote,
+  DEFAULT_WATCH_CONFIG,
+  LIFECYCLE_CHANGED_KIND,
+  type LifecycleChange,
+  type LifecycleChangedEvent,
+  LifecycleWatch,
+  type WatchConfig,
+} from "./lifecycle-watch.ts";
+import {
   changeStages,
   checksFor,
   helmDeployed,
@@ -363,7 +372,15 @@ export interface HostConfig {
   lifecycle?: LifecycleConfig;
   /** The red CI watch (`red-ci.ts`). Left out, off. */
   redCi?: RedCiConfig;
+  /**
+   * The lifecycle watch's bounds, and whether an idle agent is told its CI
+   * failed (`lifecycle-watch.ts`). Left out, `DEFAULT_WATCH_CONFIG`.
+   */
+  lifecycleWatch?: WatchConfig;
 }
+
+/** The longest one look of the lifecycle watch is waited on. */
+const WATCH_LOOK_MS = 3 * 60_000;
 
 export interface RepoInfo {
   /** The primary checkout the directory belongs to, or the directory. */
@@ -842,6 +859,22 @@ export class AgentHost implements HostApi {
   #git: Runner;
   #lifecycle: LifecycleChecker;
   #liveCommit: () => string | null;
+  /** Changes in flight, looked at again now and then (`lifecycle-watch.ts`). */
+  #watch: LifecycleWatch;
+  #watchTimer: ReturnType<typeof setInterval> | undefined;
+  #watchLooking: Promise<void> | null = null;
+  /**
+   * The newest pull request link of each unwatched session at its last
+   * first look: it is not looked at again until it links another.
+   */
+  #watchFirstLooked = new Map<string, string>();
+  /** The watch's looks, one at a time. */
+  #watchQueue: Promise<void> = Promise.resolve();
+  /**
+   * A CI failure to tell an agent whose process was not running, with the
+   * next input that starts it. Kept in memory: a restart forgets it.
+   */
+  #ciNotes = new Map<string, string>();
   /** Each session's share of overviews, folded from its log when first asked. */
   #overview = new Map<string, OverviewFold>();
   /**
@@ -995,6 +1028,15 @@ export class AgentHost implements HostApi {
         options.config.coordinator,
       );
     }
+    this.#watch = new LifecycleWatch(
+      {
+        load: () => options.store.lifecycleWatches(),
+        save: (entry) => options.store.saveLifecycleWatch(entry),
+        drop: (id) => options.store.dropLifecycleWatch(id),
+      },
+      () => options.config.lifecycleWatch ?? DEFAULT_WATCH_CONFIG,
+      this.#now(),
+    );
     this.#claims = new ClaimsEngine({
       store: new ClaimsStore(options.store.database),
       config: options.config.claims,
@@ -1204,6 +1246,9 @@ export class AgentHost implements HostApi {
         }
       }, 60_000);
     }
+    if ((this.#config.lifecycleWatch ?? DEFAULT_WATCH_CONFIG).max > 0) {
+      this.#watchTimer = setInterval(() => this.lookAtWatched(), 30_000);
+    }
   }
 
   /**
@@ -1324,6 +1369,7 @@ export class AgentHost implements HostApi {
     clearInterval(this.#loginTimer);
     clearInterval(this.#burnTimer);
     clearInterval(this.#healTimer);
+    clearInterval(this.#watchTimer);
     this.#bus?.stop();
     this.#claims.stop();
     this.#redCi.stop();
@@ -1333,6 +1379,12 @@ export class AgentHost implements HostApi {
       [...this.#drivers.values()].map((driver) => driver.stop()),
     );
     this.#listeners.clear();
+    // A look under way writes nothing once stopped; it is waited on a
+    // little, not for as long as it might hang.
+    await Promise.race([
+      this.#watchQueue,
+      new Promise((done) => setTimeout(done, 2000)),
+    ]);
   }
 
   describe(): HostDescription {
@@ -1954,6 +2006,7 @@ export class AgentHost implements HostApi {
     if (!fresh && cached && this.#now() - cached.at < LANDING_REUSE_MS) {
       return cached.landing;
     }
+    const startedAt = this.#now();
     // An archived session's work is the user's to look up on its own page.
     const family = [session, ...this.#below(sessionId, true)];
     // One look per directory: a child working in its parent's directory
@@ -1975,7 +2028,14 @@ export class AgentHost implements HostApi {
           ...(shared ? { state: "shared" as const } : {}),
           pulls: details?.pulls ?? [],
         };
-        return { ...member, lifecycle: await this.#lifecycleOf(member) };
+        const lifecycle = await this.#lifecycleOf(member);
+        // GitHub could not be asked: no pull request is no news.
+        if (
+          !each.archived && member.state !== "shared" && !details?.pullsError
+        ) {
+          this.#watched(each.id, each.cwd, member, lifecycle, startedAt);
+        }
+        return { ...member, lifecycle };
       }),
     );
     const landing = {
@@ -2033,6 +2093,230 @@ export class AgentHost implements HostApi {
       ];
     }
     return [];
+  }
+
+  // The lifecycle watch
+
+  /** A look at a session's change, from a page's asking or the watch's. */
+  #watched(
+    sessionId: string,
+    cwd: string,
+    member: MemberLanding,
+    stages: LifecycleStage[],
+    startedAt: number,
+  ): void {
+    if (this.#stopped) return;
+    const changes = this.#watch.observe(
+      {
+        sessionId,
+        cwd,
+        repo: member.repo ?? null,
+        stages,
+        commit: changeStages(member).commit,
+      },
+      this.#now(),
+      startedAt,
+    );
+    for (const change of changes) this.#announce(sessionId, change);
+  }
+
+  /**
+   * Looks at each watched change that is due, one at a time. Called every
+   * half minute; a look still going on is not started again.
+   */
+  lookAtWatched(): Promise<void> {
+    if (this.#watchLooking) return this.#watchLooking;
+    const run = this.#watchQueue.then(async () => {
+      for (const id of this.#watch.due(this.#now())) {
+        if (this.#stopped) return;
+        try {
+          await this.#watchLook(id);
+        } catch (error) {
+          console.error("helm: the lifecycle watch failed", id, error);
+        }
+      }
+    });
+    this.#watchQueue = run;
+    this.#watchLooking = run.finally(() => (this.#watchLooking = null));
+    return this.#watchLooking;
+  }
+
+  /** One look, bounded: a look that hangs is given up, not waited on. */
+  #watchLook(sessionId: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<void>((done) => {
+      timer = setTimeout(() => {
+        console.error("helm: a lifecycle look took too long", sessionId);
+        done();
+      }, WATCH_LOOK_MS);
+    });
+    return Promise.race([this.#watchLookNow(sessionId), late])
+      .finally(() => clearTimeout(timer));
+  }
+
+  async #watchLookNow(sessionId: string): Promise<void> {
+    const startedAt = this.#now();
+    const session = this.#store.session(sessionId);
+    if (!session || session.archived) {
+      this.#watch.drop(sessionId);
+      return;
+    }
+    const entry = this.#watch.entry(sessionId);
+    const where = await landingOf(this.#git, session.cwd);
+    const gone = where.state === "unknown";
+    if (this.#stopped) return;
+    const repo = where.repo ?? entry?.repo ?? null;
+    if (gone && (!entry || !repo)) {
+      if (entry) this.#watch.skip(sessionId, this.#now());
+      return;
+    }
+    // Its worktree gone, as it should be once it lands: GitHub is asked
+    // from the repository instead.
+    const details = await this.#pulls.details({
+      sessionId,
+      cwd: gone ? repo! : session.cwd,
+      linked: () => this.#linkedPulls(sessionId),
+    });
+    if (this.#stopped) return;
+    // GitHub could not be asked: no answer is no change.
+    if (details.pullsError) {
+      this.#watch.skip(sessionId, this.#now());
+      return;
+    }
+    // The pull request it watched, by number: once the branch is detached
+    // or the worktree removed, no branch names it.
+    const known = entry?.seen.pull ?? null;
+    const pull = known === null
+      ? undefined
+      : details.pulls.find((each) => each.number === known);
+    let member: MemberLanding;
+    if (gone) {
+      const merged = pull?.state === "merged" ||
+        entry!.seen.stages.landed === "done";
+      if (!pull && !merged) {
+        this.#watch.skip(sessionId, this.#now());
+        return;
+      }
+      member = {
+        sessionId,
+        branch: pull?.branch ?? null,
+        state: merged ? "landed" : "committed",
+        ahead: 0,
+        pulls: pull ? [pull] : [],
+        repo,
+        commit: pull?.mergeCommit ?? entry!.seen.commit,
+      };
+    } else {
+      member = {
+        sessionId,
+        ...where,
+        ...(where.branch === null && pull ? { branch: pull.branch } : {}),
+        pulls: details.pulls,
+      };
+    }
+    const stages = await this.#lifecycleOf(member);
+    this.#watched(sessionId, session.cwd, member, stages, startedAt);
+  }
+
+  /** The pull requests a session's log links, newest first. */
+  #linkedPulls(sessionId: string): string[] {
+    const { events, calls } = this.#store.eventsContaining(
+      sessionId,
+      "github.com/",
+      LINK_SCAN,
+    );
+    return sessionPullLinks(events, calls);
+  }
+
+  /**
+   * A session's turn ended: it may have pushed a fix, merged, or opened a
+   * pull request. A watched change is looked at again soon; one not yet
+   * watched is looked at once, if its log links a pull request it had not
+   * linked at the last such look, which enrolls it if it is in flight.
+   * These looks wait their turn with the watch's own, one at a time.
+   */
+  #watchTurnEnded(session: StoredSession): void {
+    if (this.#watch.watching(session.id)) {
+      this.#watch.poke(session.id, this.#now());
+      return;
+    }
+    if (session.archived || session.role === "claims" || this.#watch.full) {
+      return;
+    }
+    const newest = this.#linkedPulls(session.id)[0];
+    if (!newest || this.#watchFirstLooked.get(session.id) === newest) return;
+    this.#watchFirstLooked.set(session.id, newest);
+    this.#watchQueue = this.#watchQueue.then(() =>
+      this.#stopped || this.#watch.watching(session.id) || this.#watch.full
+        ? undefined
+        : this.#watchLook(session.id)
+    ).catch((error) =>
+      console.error("helm: the lifecycle watch failed", session.id, error)
+    );
+  }
+
+  /**
+   * A watched change moved: a line in its session's log, which puts it in
+   * Needs you until the user opens the session or says it is done. The
+   * agent is not woken; an idle one is told its CI failed, if so set.
+   */
+  #announce(sessionId: string, change: LifecycleChange): void {
+    const { text, failed: _failed, ...native } = change;
+    this.#append(
+      sessionId,
+      helmEvent(
+        LIFECYCLE_CHANGED_KIND,
+        "system",
+        text,
+        native satisfies LifecycleChangedEvent,
+      ),
+    );
+    const session = this.#store.session(sessionId);
+    if (session) {
+      this.#notify({ type: "session", session: this.#report(session) });
+    }
+    const config = this.#config.lifecycleWatch ?? DEFAULT_WATCH_CONFIG;
+    // A failure not yet told is stale once anything better is seen.
+    if (!change.failed) this.#ciNotes.delete(sessionId);
+    if (change.stage === "CI" && change.to === "failed" && config.tellAgent) {
+      this.#tellCiFailed(sessionId, change).catch((error) =>
+        console.error("helm: telling a CI failure failed", sessionId, error)
+      );
+    }
+  }
+
+  /**
+   * Tells an idle agent its pull request's CI failed, on helm's channel,
+   * without starting a turn: into its running process, or with the next
+   * input that starts one. A working agent is not told: it will see it.
+   */
+  async #tellCiFailed(
+    sessionId: string,
+    change: LifecycleChange,
+  ): Promise<void> {
+    const session = this.#store.session(sessionId);
+    if (
+      !session || session.archived || session.status === "working" ||
+      session.status === "waiting"
+    ) return;
+    const note = ciFailedNote(change);
+    const driver = this.#driverFor(session.provider);
+    if (!driver.isLive(sessionId)) {
+      this.#ciNotes.set(sessionId, note);
+      return;
+    }
+    const result = await driver.prompt(
+      sessionId,
+      {
+        text: note,
+        quiet: true,
+        // helm's own words, never the user's: no steer is read from it.
+        origin: { kind: "system", reason: "ci-failed" },
+      },
+      { resume: this.#context(session) },
+    ).catch(() => ({ status: "failed" as const }));
+    // A provider that takes no quiet word is told with its next input.
+    if (result.status !== "succeeded") this.#ciNotes.set(sessionId, note);
   }
 
   claimsSummary(): ClaimsSummary {
@@ -4548,6 +4832,11 @@ export class AgentHost implements HostApi {
       ? []
       : this.#overviewOf(session.id).assumptions.untold();
     if (locks.length > 0) text = `[helm: ${lockedNote(locks)}]\n\n${text}`;
+    const ciNote = text.trim() ? this.#ciNotes.get(session.id) : undefined;
+    if (ciNote) {
+      this.#ciNotes.delete(session.id);
+      text = `${ciNote}\n\n${text}`;
+    }
     const told = (result: CommandExecutionResult) => {
       if (locks.length === 0 || result.status !== "succeeded") return;
       this.#append(
@@ -6359,6 +6648,7 @@ export class AgentHost implements HostApi {
             ownTurnEnd(this.#store, session.id),
           )?.text ?? "",
       );
+      this.#watchTurnEnded(session);
     }
   }
 

@@ -189,7 +189,63 @@ row (a failed stage's detail shown, the rest on hover). On a phone it wraps.
 **When it runs.** With landing: when the overview is shown, when the session's
 turn ends, and on Refresh. A check runs at most once per (repository, commit,
 check) a minute (`CHECK_REUSE_MS`), Refresh included; two asks at once share one
-run. Nothing polls.
+run. And when the lifecycle watch looks, below.
+
+### Watching
+
+The one deliberate exception to "nothing polls" (`src/host/lifecycle-watch.ts`):
+the user wants to hear when a change lands, ships, or breaks CI without watching
+for it, and neither GitHub nor a deploy tells helm.
+
+- **What is watched.** A session's change, or a sub-agent's (not archived, not
+  sharing another's directory), that is in flight: its pull request open, or
+  landed with a later configured stage not done. Enrolled when landing is looked
+  up for a page, or when a turn ends and the session's log links a pull request
+  (one look, then only if in flight). Never one with no pull request and no
+  landing.
+- **How often.** A phase sets the interval, doubling while nothing changes: CI
+  running 3 → 6 minutes; pull request open, CI settled, 10 → 30; landed, waiting
+  on deployed or active, 15 → 30. A look that could not ask git or GitHub backs
+  off the same way. A turn of the session ending brings the next look to a few
+  seconds. helm checks for due looks every 30 seconds and makes them one at a
+  time.
+- **When it stops.** The last stage done, the pull request closed, the session
+  archived or gone, or 24 hours with nothing changed.
+- **Bounds.** At most `lifecycleWatch.max` changes (20; 0 turns the watch off; a
+  trial start's copy never watches). One past the cap is not watched, and is
+  still shown when a page asks. `gh` is asked only for watched changes, through
+  the same 30-second cache the rail uses; checks through `CHECK_REUSE_MS` and
+  their own timeouts (at most 60 s each).
+- **After landing, the worktree may be gone** (the usual way to land). The watch
+  keeps the repository and landed commit, and runs the stages after landing
+  there.
+
+**Events.** When a watched change's furthest done stage moves forward (landed,
+deployed, active, or a label of the user's), or its CI goes to failing or
+passing, helm appends
+`helm.lifecycle.changed {stage, from, to, detail, commit,
+pull}` to the
+session's log: a record of helm's, not a provider event. Only on a real
+transition: the first look at a change enrolls it and tells nothing. What the
+watch last saw of each change is kept in the store (`lifecycle_watch`, a working
+list, not the log), so a restart tells only what changed while it was down,
+once. Several stages passed between two looks tell the furthest only.
+
+**Telling the user.** The newest such event is a notice on the session
+(`SessionRecord.lifecycle`) until the user opens it or marks it done, working or
+not. It puts the session in Needs you with the line ("CI failing on #34: lint"
+in red; "Change deployed: v1.4.2 installed" muted), a parent's overview lists a
+sub-agent's with a Done button, and the transcript shows it as a helm line. A CI
+failure counts in the tab's title; good news does not. Sounds follow the usual
+rules (the mute toggle, silence for a session watched in a focused tab): the
+error tone for a CI failure, the soft done chime for landed or later, none for
+CI passing.
+
+**The agent.** Not woken. An idle agent whose CI failed is told so on helm's
+channel, without a turn ("CI failed on your PR #34: lint"): into its running
+process as a quiet note, or with the next input that starts it.
+`lifecycleWatch.tellAgent` (default on) turns it off. A working agent is not
+told.
 
 ## Records
 
@@ -589,8 +645,11 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 ## Not done
 
 - **Lifecycle beyond one commit**: a change that landed as several pull requests
-  follows only one; and nothing tells the user when a stage changes while they
-  are not looking (nothing polls).
+  follows only one.
+- **Lifecycle watch gaps**: a stage after landing that fails (a deploy check
+  exiting 2) is shown but not announced; a page-only update of helm itself is
+  seen at the next scheduled look, not at once; a CI note waiting for a stopped
+  agent's next input is forgotten on restart.
 - **Reviews of a label never marked.** A reviewer spawned with a label the
   session never marks is shown nowhere yet, not even in Work as a reviewer.
 - **Assumptions.** `note_assumption` for an agent to record one, and lock and

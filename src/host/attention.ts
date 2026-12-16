@@ -21,10 +21,14 @@
  *
  * Neither shows while it works, nor for an archived session or a claims
  * call.
+ *
+ * Apart from both, a change of its that shipped or whose CI broke
+ * (`helm.lifecycle.changed`, from the lifecycle watch) is a notice for the
+ * human until they open the session or say it is done, working or not.
  */
 
 import type { AttentionState } from "./store.ts";
-import type { Awaits, StoredSession } from "./types.ts";
+import type { Awaits, LifecycleNotice, StoredSession } from "./types.ts";
 
 export interface Attention {
   unread: boolean;
@@ -32,9 +36,37 @@ export interface Attention {
   awaits?: Awaits;
   /** The sentence it asked, when it asks by its last words. */
   question?: string;
+  lifecycle?: LifecycleNotice;
 }
 
 export function attentionOf(
+  session: Pick<StoredSession, "status" | "archived" | "role" | "parentId">,
+  state: AttentionState | undefined,
+): Attention {
+  const notice = lifecycleNotice(session, state);
+  const attention = attentionOfWords(session, state);
+  return notice ? { ...attention, lifecycle: notice } : attention;
+}
+
+/** A change's notice the human has not yet seen or said is done. */
+export function lifecycleNotice(
+  session: Pick<StoredSession, "archived" | "role">,
+  state: AttentionState | undefined,
+): LifecycleNotice | undefined {
+  const event = state?.lifecycle;
+  if (
+    !event || session.archived || session.role === "claims" ||
+    event.seq <= state.seenSeq || event.seq <= state.doneSeq
+  ) return undefined;
+  return {
+    seq: event.seq,
+    text: event.text,
+    stage: event.stage,
+    failed: event.failed,
+  };
+}
+
+function attentionOfWords(
   session: Pick<StoredSession, "status" | "archived" | "role" | "parentId">,
   state: AttentionState | undefined,
 ): Attention {

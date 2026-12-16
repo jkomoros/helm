@@ -491,9 +491,10 @@ is a command helm runs itself with no shell, once the change has landed, with
 the landed commit in `HELM_COMMIT`, the repository in `HELM_REPO`, and a
 session's stripped environment. Exit 0 is done, 1 not yet, anything else or a
 timeout failed; the first line it prints is shown. Each runs at most once per
-repository and commit a minute, when a page asks for landing; nothing polls.
-helm's own repository needs nothing: it is deployed once the running helm's live
-commit has the landed one (`src/host/lifecycle.ts`).
+repository and commit a minute, when a page asks for landing, or when the
+lifecycle watch below looks. helm's own repository needs nothing: it is deployed
+once the running helm's live commit has the landed one
+(`src/host/lifecycle.ts`).
 
 ```json
 "lifecycle": {
@@ -502,6 +503,35 @@ commit has the landed one (`src/host/lifecycle.ts`).
     { "name": "active", "command": ["~/bin/dans-build-has"], "timeoutSeconds": 30 }
   ] }
 }
+```
+
+**The lifecycle watch: polling, on purpose.** Like the red CI watch below, it is
+a bounded exception to "nothing polls". But the user wants to hear when a change
+ships, or when its CI breaks, without watching for it, and GitHub and a deploy
+tell helm nothing by themselves. So helm looks again, now and then, at changes
+in flight: a session's change (or a sub-agent's, not archived) with an open pull
+request, or landed and not yet at its last stage
+(`src/host/lifecycle-watch.ts`). Every 3 minutes while CI runs (backing off to
+6), every 10 while the pull request waits (to 30), every 15 once landed and
+waiting on deployed or active (to 30). A session's turn ending looks again soon.
+It stops at the last stage, a closed pull request, archiving, or 24 hours with
+no change. At most 20 changes are watched (`lifecycleWatch.max`; 0 turns it
+off). A session with no pull request and no landing is never looked at, and a
+look reuses the pull-request and check caches. When a watched change's furthest
+stage moves forward (landed, deployed, active) or its CI settles failing or
+passing, helm writes `helm.lifecycle.changed` to that session's log, once: what
+it last saw is kept, so a restart does not tell anything again. The line shows
+in the transcript and in **Needs you** ("CI failing on #34: lint", red; "Change
+deployed: v1.4.2 installed", quiet) until the user opens the session or marks it
+done (Done on a parent's overview). **Sounds**: the error tone for a CI failure,
+the soft done chime for landed or shipped, none for CI passing; muted with the
+sound toggle, and silent for a session the user is watching. The agent is not
+woken. An idle one whose CI failed is told so on helm's channel, without a turn
+of its own, to fix it on its next turn (`lifecycleWatch.tellAgent`, on by
+default).
+
+```json
+"lifecycleWatch": { "max": 20, "tellAgent": true }
 ```
 
 ### Red CI

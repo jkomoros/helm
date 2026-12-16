@@ -653,6 +653,11 @@ export function heldButtons(
 export interface NeedsLabel {
   text: string;
   code?: string;
+  /**
+   * A change's notice (a lifecycle event), not something to answer: read
+   * as it is, a failure in red, a success quiet.
+   */
+  lifecycle?: "failed" | "done";
 }
 
 const RAIL_CODE = 60;
@@ -722,6 +727,7 @@ export function sessionNeeds(
 
 /** The same as one line of text, for a tooltip or a page title. */
 export function needsText(needs: NeedsLabel & { more?: number }): string {
+  if (needs.lifecycle) return needs.text;
   return `Needs you: ${needs.text}${needs.code ? ` ${needs.code}` : ""}${
     needs.more ? ` (+${needs.more} more)` : ""
   }`;

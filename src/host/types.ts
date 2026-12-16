@@ -271,6 +271,16 @@ export type Awaits =
   | { kind: "action"; action: string }
   | { kind: "pitch" | "plan"; mark: number };
 
+/** The newest `helm.lifecycle.changed` of a session, as a notice. */
+export interface LifecycleNotice {
+  seq: number;
+  /** "CI failing on #34: lint", "Change deployed: v1.4.2 installed". */
+  text: string;
+  /** "CI", "landed", "deployed", "active", or a label of the user's. */
+  stage: string;
+  failed: boolean;
+}
+
 /** The kind of the event that records a session being parked or unparked. */
 export const PARKED_KIND = "helm.parked";
 
@@ -585,6 +595,11 @@ export interface SessionRecord extends StoredSession {
    * the human sees what it wants.
    */
   question?: string;
+  /**
+   * A change of its shipped or its CI broke, and the human has not opened
+   * it or said it is done since. See `lifecycle-watch.ts`.
+   */
+  lifecycle?: LifecycleNotice;
   /**
    * Messages from other sessions that helm holds for the human's yes before
    * its agent is given them; left out when none.

@@ -55,6 +55,8 @@ export interface Options {
   liveCommit?: () => string | null;
   /** The resource coordinator. Left out, off. */
   coordinator?: CoordinatorConfig;
+  /** The lifecycle watch's bounds. Left out, the default. */
+  lifecycleWatch?: { max: number; tellAgent: boolean };
 }
 
 export async function rig(options: Options = {}) {
@@ -80,6 +82,9 @@ export async function rig(options: Options = {}) {
       ...(options.helmDir ? { helmDir: options.helmDir } : {}),
       ...(options.coordinator ? { coordinator: options.coordinator } : {}),
       ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
+      ...(options.lifecycleWatch
+        ? { lifecycleWatch: options.lifecycleWatch }
+        : {}),
       ...(options.worktreesRoot
         ? { worktreesRoot: options.worktreesRoot }
         : {}),
@@ -93,7 +98,10 @@ export async function rig(options: Options = {}) {
     worktreeChanges: options.worktreeChanges ?? (() => null),
     now: () => clock.now,
     ...(options.run
-      ? { run: options.run, pulls: new PullFinder(options.run) }
+      ? {
+        run: options.run,
+        pulls: new PullFinder(options.run, () => clock.now),
+      }
       : {}),
     ...(options.checker ? { lifecycle: options.checker } : {}),
     ...(options.liveCommit ? { liveCommit: options.liveCommit } : {}),

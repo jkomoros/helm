@@ -69,14 +69,18 @@ export const TONE_LABEL: Partial<Record<RowTone, string>> = {
  */
 export function waitsOnYou(
   session:
-    & Pick<SessionRecord, "archived" | "asks" | "overage" | "busVets" | "burn">
+    & Pick<
+      SessionRecord,
+      "archived" | "asks" | "overage" | "busVets" | "burn" | "lifecycle"
+    >
     & { parked?: boolean },
   /** How many of its acts are held. */
   held: number,
 ): boolean {
   if (session.archived || session.parked) return false;
   return held > 0 || session.overage === "held" || session.asks ||
-    (session.busVets ?? 0) > 0 || session.burn !== undefined;
+    (session.busVets ?? 0) > 0 || session.burn !== undefined ||
+    session.lifecycle !== undefined;
 }
 
 /**
@@ -87,7 +91,7 @@ export function waitsOnYou(
 export function waitingCount(
   sessions: Iterable<
     & Pick<SessionRecord, "id" | "archived" | "asks" | "busVets">
-    & { parked?: boolean }
+    & { parked?: boolean; lifecycle?: { failed: boolean } }
   >,
   /** How many of a session's acts are held. */
   heldOf: (id: string) => number,
@@ -95,8 +99,9 @@ export function waitingCount(
   let count = 0;
   for (const session of sessions) {
     if (session.archived || session.parked) continue;
+    // A change that shipped is good news, not a count; a CI failure is one.
     count += heldOf(session.id) + (session.asks ? 1 : 0) +
-      (session.busVets ?? 0);
+      (session.busVets ?? 0) + (session.lifecycle?.failed ? 1 : 0);
   }
   return count;
 }

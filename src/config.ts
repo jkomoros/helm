@@ -27,10 +27,26 @@ export interface HelmConfig {
   allowedLogins: string[];
   /**
    * Claude configuration directories a session may run under. Each is a
-   * separate login. Found on disk (`~/.claude`, `~/.claude-*`) when omitted.
+   * separate login. Found on disk (`~/.claude`, `~/.claude-*`) when omitted,
+   * and listed `-primary`, `-second`, `-third`… first, then the rest by name
+   * (`compareProfiles`); the bare `~/.claude` is left out when
+   * `~/.claude-primary` exists. A list given here keeps its own order.
    */
   profiles: string[];
+  /**
+   * The profile a session runs on when none is named. Left out: the first
+   * profile. When profiles are found on disk and this one is not among them,
+   * the bare `~/.claude` stands for `~/.claude-primary`, and anything else
+   * gives way to the first profile, with a warning.
+   */
   defaultProfile: string;
+  /**
+   * Directories that discovery of Claude and Codex profiles skips, as paths
+   * (`["~/.claude-old"]`): another login's duplicate, or one not to offer.
+   * A session already stored on one still shows and resumes. Not applied to
+   * a `profiles` or `codexProfiles` list given here.
+   */
+  ignoreProfiles: string[];
   /** Claude's permission mode for a new session. */
   defaultMode: string;
   /**
@@ -146,24 +162,102 @@ export function contractHome(path: string): string {
     : path;
 }
 
+const ORDINALS = [
+  "primary",
+  "second",
+  "third",
+  "fourth",
+  "fifth",
+  "sixth",
+  "seventh",
+  "eighth",
+  "ninth",
+  "tenth",
+  "eleventh",
+  "twelfth",
+];
+
+/**
+ * Where a profile's suffix puts it: none (the bare `~/.claude`) first, then
+ * `-primary` (or `-first`), `-second`, `-third` and on (or `-1`, `-2`…), then
+ * null for any other suffix, which goes after them by name.
+ */
+function ordinal(profile: string): number | null {
+  const name = profile.replace(/\/+$/, "").split("/").pop() ?? profile;
+  const dash = name.indexOf("-");
+  if (dash < 0) return 0;
+  const suffix = name.slice(dash + 1).toLowerCase();
+  if (suffix === "first") return 1;
+  const word = ORDINALS.indexOf(suffix);
+  if (word >= 0) return word + 1;
+  return /^\d+$/.test(suffix) ? Number(suffix) : null;
+}
+
+/**
+ * The order profiles are listed in when helm finds them on disk:
+ * `~/.claude-primary`, `-second`, `-third`, `-fourth`…, then any other
+ * suffix alphabetically. A configured list keeps the order it is given in.
+ */
+export function compareProfiles(a: string, b: string): number {
+  const [x, y] = [ordinal(a), ordinal(b)];
+  if (x !== null && y !== null && x !== y) return x - y;
+  if (x !== null && y === null) return -1;
+  if (x === null && y !== null) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
 /**
  * The configuration directories named `~/.<name>` or `~/.<name>-*` that the
  * provider has used: one holding any of `marks`, not any dot-directory that
  * happens to share the prefix (`.claude-worktrees`, caches). Only names are
- * looked at; no file in them is read.
+ * looked at; no file in them is read. The bare `~/.<name>` is left out when
+ * `~/.<name>-primary` is there too: it is the CLI's own default, usually the
+ * same login switched in, and `-primary` is the one meant. `ignore` names
+ * others to leave out, as `~/…` paths.
  */
-function discoverProfiles(name: string, marks: string[]): string[] {
-  const home = homedir();
+export function discoverProfiles(
+  name: string,
+  marks: string[],
+  ignore: readonly string[] = [],
+  home: string = homedir(),
+): string[] {
   const found: string[] = [];
   const pattern = new RegExp(`^\\.${name}(-[\\w.-]+)?$`);
+  const skipped = new Set(ignore);
   for (const entry of Deno.readDirSync(home)) {
     if (!entry.isDirectory && !entry.isSymlink) continue;
     if (!pattern.test(entry.name)) continue;
+    if (skipped.has(`~/${entry.name}`)) continue;
     if (marks.some((mark) => existsSync(join(home, entry.name, mark)))) {
       found.push(`~/${entry.name}`);
     }
   }
-  return found.sort();
+  const primary = `~/.${name}-primary`;
+  return found
+    .filter((profile) => !(profile === `~/.${name}` && found.includes(primary)))
+    .sort(compareProfiles);
+}
+
+/**
+ * The default profile, when the configured one is not among those found: the
+ * bare `~/.<name>` left out for its `-primary` stands for that one; any other
+ * (ignored, or gone from disk) gives way to the first found, with a warning,
+ * rather than keep helm from starting. A configured `profiles` list must
+ * still name its default.
+ */
+function discoveredDefault(
+  named: string,
+  profiles: string[],
+  name: string,
+): string {
+  if (profiles.includes(named)) return named;
+  const primary = `~/.${name}-primary`;
+  if (named === `~/.${name}` && profiles.includes(primary)) return primary;
+  console.warn(
+    `helm config: default profile ${named} was not found or is ignored; ` +
+      `using ${profiles[0]}`,
+  );
+  return profiles[0];
 }
 
 function discoverClaudeExecutable(): string {
@@ -347,29 +441,52 @@ export function resolveConfig(
   baseDir: string,
   /** Claude Account Handoff's settings, read for its reserve profiles. */
   handoffConfig: string = HANDOFF_CONFIG,
+  /** Where profiles are looked for when none are listed. */
+  home: string = homedir(),
 ): HelmConfig {
-  const profiles = (stringList(raw.profiles, "profiles") ??
-    discoverProfiles("claude", ["projects", "settings.json"])).map(
+  const ignore = (stringList(raw.ignoreProfiles, "ignoreProfiles") ?? []).map(
+    (profile) => contractHome(expandHome(profile)),
+  );
+  const listed = stringList(raw.profiles, "profiles");
+  const profiles = (listed ??
+    discoverProfiles("claude", ["projects", "settings.json"], ignore, home))
+    .map(
       contractHome,
     );
   if (profiles.length === 0) profiles.push("~/.claude");
-  const defaultProfile = typeof raw.defaultProfile === "string"
-    ? contractHome(raw.defaultProfile)
+  let defaultProfile = typeof raw.defaultProfile === "string"
+    ? contractHome(expandHome(raw.defaultProfile))
     : profiles[0];
+  if (listed === undefined) {
+    defaultProfile = discoveredDefault(defaultProfile, profiles, "claude");
+  }
   if (!profiles.includes(defaultProfile)) {
     throw new Error(
       `helm config: defaultProfile ${defaultProfile} is not in profiles`,
     );
   }
-  const codexProfiles = (stringList(raw.codexProfiles, "codexProfiles") ??
-    discoverProfiles("codex", ["config.toml", "sessions", "history.jsonl"]))
+  const listedCodex = stringList(raw.codexProfiles, "codexProfiles");
+  const codexProfiles = (listedCodex ??
+    discoverProfiles(
+      "codex",
+      ["config.toml", "sessions", "history.jsonl"],
+      ignore,
+      home,
+    ))
     .map(contractHome);
   if (codexProfiles.length === 0) codexProfiles.push("~/.codex");
-  const defaultCodexProfile = typeof raw.defaultCodexProfile === "string"
-    ? contractHome(raw.defaultCodexProfile)
+  let defaultCodexProfile = typeof raw.defaultCodexProfile === "string"
+    ? contractHome(expandHome(raw.defaultCodexProfile))
     : codexProfiles.includes("~/.codex")
     ? "~/.codex"
     : codexProfiles[0];
+  if (listedCodex === undefined) {
+    defaultCodexProfile = discoveredDefault(
+      defaultCodexProfile,
+      codexProfiles,
+      "codex",
+    );
+  }
   if (!codexProfiles.includes(defaultCodexProfile)) {
     throw new Error(
       `helm config: defaultCodexProfile ${defaultCodexProfile} is not in ` +
@@ -390,6 +507,7 @@ export function resolveConfig(
       .map((login) => login.trim().toLowerCase()).filter(Boolean),
     profiles,
     defaultProfile,
+    ignoreProfiles: ignore,
     defaultMode: typeof raw.defaultMode === "string" ? raw.defaultMode : "auto",
     codexProfiles,
     defaultCodexProfile,

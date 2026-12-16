@@ -481,6 +481,19 @@ A profile is a Claude configuration directory (`~/.claude`, `~/.claude-work`),
 each its own login with its own rate limits, which the sidebar shows as the
 provider reports them.
 
+Unless the config lists them (`profiles`, `codexProfiles`), helm finds profiles
+by their directories' names: `~/.claude` and any `~/.claude-*` that Claude Code
+has used, and the same for `~/.codex`. It looks only at names and whether the
+directory has been used, never inside a file. Found profiles are listed in
+ordinal order, `-primary` (or `-first`), `-second`, `-third`, `-fourth` and on,
+then any other name alphabetically. The bare `~/.claude` is left out when
+`~/.claude-primary` exists, because it is the CLI's own default and usually a
+second copy of one of the others. `ignoreProfiles` in the config names other
+directories to leave out. A session already on a profile that is left out still
+shows, resumes and moves to another directory. A `defaultProfile` of `~/.claude`
+then means `~/.claude-primary`; any other default that is left out gives way to
+the first profile found.
+
 Wherever the page names a profile (the sidebar's limits, the new-session form, a
 session's header) it shows the account the profile is signed in to, beside it.
 helm asks the provider, in the same probe that lists the profile's models: the

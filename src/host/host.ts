@@ -2578,8 +2578,10 @@ export class AgentHost implements HostApi {
           provider,
           // Another provider's logins are its own: its default one. The
           // human let the parent use a reserve profile, not its children:
-          // one runs on the provider's default instead.
-          profile: across || this.#isReserve(parent.profile)
+          // one runs on the provider's default instead, as one does when
+          // the parent's profile is no longer listed.
+          profile: across || this.#isReserve(parent.profile) ||
+              !this.#profiles(provider).includes(parent.profile)
             ? this.#defaultProfile(provider)
             : parent.profile,
           mode: across
@@ -2992,7 +2994,10 @@ export class AgentHost implements HostApi {
     const across = provider !== session.provider;
     const profile = command.profile ??
       (across ? this.#defaultProfile(provider) : session.profile);
-    if (!this.#profiles(provider).includes(profile)) {
+    // A session stays on its own profile even once that is no longer listed
+    // (left out of discovery, or ignored): moving its directory still works.
+    const own = !across && profile === session.profile;
+    if (!own && !this.#profiles(provider).includes(profile)) {
       throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
     }
     const cwd = command.cwd === undefined

@@ -1135,6 +1135,17 @@ export class Store {
     return row && eventFromRow(row);
   }
 
+  /** The newest prompt the human typed into a session, if any. */
+  lastHumanPrompt(sessionId: string): EventRecord | undefined {
+    const row = this.#get(
+      `SELECT * FROM events WHERE session_id = ? AND kind = 'helm.prompt'
+         AND json_extract(native, '$.origin.kind') = 'human'
+       ORDER BY seq DESC LIMIT 1`,
+      sessionId,
+    );
+    return row && eventFromRow(row);
+  }
+
   /** How many events of a kind a session has after `afterSeq`. */
   countEventsOfKind(sessionId: string, kind: string, afterSeq: number): number {
     return this.#get(

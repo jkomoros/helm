@@ -527,7 +527,7 @@ export interface BusParked {
  * family burning fast. See docs/bus-convergence.md, "Burn watch".
  */
 export interface BusBurn {
-  /** Which signal: `turns`, `spawns`, `working` or `usage`. */
+  /** Which signal: `turns`, `spawns`, `working`, `usage`, or the coordinator's `tokens`. */
   signal: string;
   /** What is burning, for the user: "16 sessions started over the bus are working". */
   detail: string;

@@ -10,6 +10,10 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { type BusConfig, DEFAULT_BUS_CONFIG } from "./host/bus.ts";
 import {
+  type CoordinatorConfig,
+  DEFAULT_COORDINATOR_CONFIG,
+} from "./host/coordinator.ts";
+import {
   CLAIMS_CONFIG_BOUNDS,
   type ClaimsConfig,
   DEFAULT_CLAIMS_CONFIG,
@@ -135,6 +139,11 @@ export interface HelmConfig {
    * the limits that keep agents from multiplying. See `docs/agent-bus.md`.
    */
   bus: BusConfig;
+  /**
+   * The resource coordinator, which looks at a request spending far more
+   * than most and may nudge or pause it. See `docs/coordinator.md`.
+   */
+  coordinator: CoordinatorConfig;
   /**
    * How claims are kept up: see `ClaimsConfig`. `agents` is off unless set
    * true here; with it off helm spends no quota on claims.
@@ -444,6 +453,42 @@ export function busConfig(raw: unknown): BusConfig {
   return config;
 }
 
+function coordinatorConfig(raw: unknown): CoordinatorConfig {
+  if (raw === undefined) return { ...DEFAULT_COORDINATOR_CONFIG };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("helm config: coordinator must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  const config = { ...DEFAULT_COORDINATOR_CONFIG };
+  for (const key of Object.keys(given)) {
+    if (!(key in config)) {
+      throw new Error(`helm config: unknown coordinator.${key}`);
+    }
+  }
+  if (given.enabled !== undefined) {
+    if (typeof given.enabled !== "boolean") {
+      throw new Error("helm config: coordinator.enabled must be true or false");
+    }
+    config.enabled = given.enabled;
+  }
+  if (given.hotBurn !== undefined) {
+    const value = given.hotBurn;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 1) {
+      throw new Error(
+        "helm config: coordinator.hotBurn must be a positive whole number",
+      );
+    }
+    config.hotBurn = value;
+  }
+  if (given.model !== undefined) {
+    if (typeof given.model !== "string" || !given.model.trim()) {
+      throw new Error("helm config: coordinator.model must be a model name");
+    }
+    config.model = given.model.trim();
+  }
+  return config;
+}
+
 /**
  * The `claims` part of the config. Everything has a default, and `agents`
  * is off unless set true: helm spends no quota on claims until asked to.
@@ -627,6 +672,7 @@ export function resolveConfig(
         : "~/Code/worktrees",
     ),
     bus: busConfig(raw.bus),
+    coordinator: coordinatorConfig(raw.coordinator),
     claims: claimsConfig(raw.claims),
     topTierModels: stringList(raw.topTierModels, "topTierModels") ?? null,
     profileColors: profileColors(raw.profileColors),

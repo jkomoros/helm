@@ -54,6 +54,14 @@ import {
 } from "./bus.ts";
 import { renamedEvent } from "./rename.ts";
 import {
+  CARRY_ON_TEXT,
+  Coordinator,
+  COORDINATOR_NUDGE,
+  COORDINATOR_PAUSED,
+  COORDINATOR_RELEASE,
+  type CoordinatorConfig,
+} from "./coordinator.ts";
+import {
   type AgentAnswer,
   type AgentCall,
   AgentStopped,
@@ -326,6 +334,8 @@ export interface HostConfig {
   resumeInterrupted?: boolean;
   /** The agent bus and its limits. Left out, the defaults. */
   bus?: BusConfig;
+  /** The resource coordinator. Left out, it is off. */
+  coordinator?: CoordinatorConfig;
   /** How claims are kept up. Left out, helm runs no agents for them. */
   claims?: Partial<ClaimsConfig>;
   /** Patterns for the models the page marks top tier. Left out, its own. */
@@ -840,6 +850,8 @@ export class AgentHost implements HostApi {
   #stopped = false;
   /** Null when the bus is turned off. */
   #bus: Bus | null;
+  /** Null when the coordinator or the bus is turned off. */
+  #coordinator: Coordinator | null = null;
   #claims: ClaimsEngine;
   #redCi: RedCiWatch;
   /** Sessions already told they run without claims. */
@@ -933,6 +945,7 @@ export class AgentHost implements HostApi {
           overview: (sessionId) => this.#overviewOf(sessionId),
           retitle: (sessionId, title) =>
             this.#updateSession(sessionId, { title }, false),
+          released: (rootId, how) => this.#coordinator?.released(rootId, how),
         },
         bus,
         options.now,
@@ -942,6 +955,33 @@ export class AgentHost implements HostApi {
     this.#git = options.run ?? runCommand;
     this.#lifecycle = options.lifecycle ?? new LifecycleChecker();
     this.#liveCommit = options.liveCommit ?? (() => null);
+    // The coordinator acts through the bus's burn watch: without the bus
+    // it has nothing to act with.
+    if (options.config.coordinator?.enabled && this.#bus) {
+      const bus = this.#bus;
+      this.#coordinator = new Coordinator(
+        {
+          store: this.#store,
+          append: (sessionId, event) => this.#append(sessionId, event),
+          callAgent: (call) => this.#callAgent(call),
+          nudge: (sessionId, text) => this.#nudge(sessionId, text),
+          // At once, as the user's own stop is: not behind the session's queue.
+          interrupt: (sessionId) =>
+            this.#interrupt(sessionId, HELM_ISSUER, {
+              kind: "system",
+              reason: COORDINATOR_PAUSED,
+            }).catch((error) =>
+              console.error("helm: stopping a session failed", sessionId, error)
+            ),
+          carryOn: (sessionId) => this.#carryOn(sessionId),
+          flag: (rootId, detail, burn, threshold) =>
+            bus.flagBurn(rootId, detail, burn, threshold),
+          throttle: (rootId, detail) => bus.throttle(rootId, detail, true),
+          parked: (rootId) => bus.parked(rootId),
+        },
+        options.config.coordinator,
+      );
+    }
     this.#claims = new ClaimsEngine({
       store: new ClaimsStore(options.store.database),
       config: options.config.claims,
@@ -1019,9 +1059,17 @@ export class AgentHost implements HostApi {
     }
     const interrupted = new Map<string, CutOffAs>();
     for (const session of this.#store.listSessions()) {
+      // Stopped by the coordinator's throttle, which still holds: it is
+      // not carried on, but waits for the user as the throttle does.
+      const throttled = session.status !== "idle" &&
+        session.status !== "error" &&
+        (this.#coordinator?.heldAtRestart(
+          session,
+          this.#store.listSessions(),
+        ) ?? false);
       // Background tasks end with the provider process that ran them.
       if (session.status === "listening") {
-        interrupted.set(session.id, "listening");
+        if (!throttled) interrupted.set(session.id, "listening");
         this.#store.updateSession(session.id, {
           status: "idle",
           statusDetail: "helm restarted, which ended what this session was " +
@@ -1049,7 +1097,9 @@ export class AgentHost implements HostApi {
       if (session.status === "working" || session.status === "waiting") {
         // A call made for claims is not picked up again: what it was reading
         // goes back in the queue and a later call reads it.
-        if (session.role !== "claims") interrupted.set(session.id, "working");
+        if (session.role !== "claims" && !throttled) {
+          interrupted.set(session.id, "working");
+        }
         // The turn ends here with no turn end of the provider's: the mark
         // keeps what it said from being read as a later turn's answer.
         this.#append(
@@ -1539,6 +1589,39 @@ export class AgentHost implements HostApi {
       ? this.#bus.burnFlag(session)
       : null;
     return flag ? { burn: flag } : {};
+  }
+
+  /**
+   * The coordinator's word to a session that is spending heavily, given
+   * into its turn. Not if the turn ended meanwhile: it would start a new one.
+   */
+  #nudge(sessionId: string, text: string): void {
+    this.#enqueue(sessionId, async () => {
+      const session = this.#store.session(sessionId);
+      if (!session || session.status !== "working") return;
+      const origin: InputOrigin = { kind: "system", reason: COORDINATOR_NUDGE };
+      this.#recordPrompt(session, text, HELM_ISSUER, origin);
+      await this.#give(session, text, origin);
+    }).catch((error) =>
+      console.error("helm: nudging a session failed", sessionId, error)
+    );
+  }
+
+  /** helm's "carry on" to a session the throttle stopped, once lifted. */
+  #carryOn(sessionId: string): void {
+    this.#enqueue(sessionId, async () => {
+      const session = this.#store.session(sessionId);
+      if (!session || session.archived || session.status !== "idle") return;
+      const origin: InputOrigin = {
+        kind: "system",
+        reason: COORDINATOR_RELEASE,
+      };
+      this.#recordPrompt(session, CARRY_ON_TEXT, HELM_ISSUER, origin);
+      this.#setStatus(sessionId, "working");
+      await this.#give(this.#store.session(sessionId)!, CARRY_ON_TEXT, origin);
+    }).catch((error) =>
+      console.error("helm: carrying on a session failed", sessionId, error)
+    );
   }
 
   /** What the bus holds for the human's yes, for a session's row. */
@@ -3592,7 +3675,9 @@ export class AgentHost implements HostApi {
     if (!inView) this.#updateSession(sessionId, { archived: true }, false);
     this.#recordPrompt(session, call.prompt, HELM_ISSUER, {
       kind: "system",
-      reason: call.kind === "templates" ? "templates" : "claims",
+      reason: call.kind === "templates" || call.kind === "coordinator"
+        ? call.kind
+        : "claims",
     });
     this.#setStatus(sessionId, "working");
     const result = new Promise<AgentAnswer>((resolve, reject) => {
@@ -4155,7 +4240,10 @@ export class AgentHost implements HostApi {
     if (session.archived) this.#archive(sessionId, false, issuedBy);
     // The user is here: the family's allowance is theirs to give back, and
     // what the bus held for this session follows what they typed.
-    if (origin.kind === "human") this.#bus?.attended(session, issuedBy);
+    if (origin.kind === "human") {
+      this.#bus?.attended(session, issuedBy);
+      this.#coordinator?.typed(session);
+    }
     await this.#give(session, text, origin, attached);
     return {};
   }
@@ -5446,6 +5534,8 @@ export class AgentHost implements HostApi {
           ? "Stopped by its parent session"
           : origin.kind === "system" && origin.reason === FAMILY_STOPPED
           ? "Stopped with the session that started it"
+          : origin.kind === "system" && origin.reason === COORDINATOR_PAUSED
+          ? "Stopped: helm throttled this work for spending far more than most"
           : "Interrupted",
         { issuedBy, origin },
       ),
@@ -6124,7 +6214,12 @@ export class AgentHost implements HostApi {
     if (session.provider === "codex") {
       this.#placeCodexEvent(session, view, event);
     }
-    this.#append(sessionId, { source: "provider", ...view, native: event });
+    const record = this.#append(sessionId, {
+      source: "provider",
+      ...view,
+      native: event,
+    });
+    this.#coordinator?.metered(session, record);
     const resume = this.#store.sessionResumeState(sessionId);
     if (resume && !resume.providerStarted) {
       this.#store.updateSession(sessionId, { providerStarted: true }, {

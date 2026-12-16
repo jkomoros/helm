@@ -253,6 +253,15 @@ Two halves with a narrow boundary between them, in one process for now.
   re-ask a child's question. `docs/agent-bus.md` has the design, the limits
   (`bus` in the config file) and the reasons.
 
+- `coordinator.ts`: the resource coordinator, a source for the bus's burn watch.
+  It meters the tokens each request spends (what one thing the user typed to a
+  family's root set going), read from the providers' own usage reports. Each
+  time a request passes `coordinator.hotBurn`, then twice that, one tool-less
+  call asks a model whether the user would think it worth it; the first
+  "wasteful" nudges the busiest working session and raises the burn flag, the
+  second throttles the family and stops its running turns. `docs/coordinator.md`
+  has the design.
+
 - `handoff.ts`: what a session's agent is given to go on after the session is
   moved to another account or directory. See
   [Moving a session](#moving-a-session-to-another-account).

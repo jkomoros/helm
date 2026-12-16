@@ -234,6 +234,13 @@ does a spent allowance. "Fine, carry on" writes `helm.bus.burn-ok`, and the
 family is not flagged again for an hour; lifting a throttle does the same. At
 `burnAutoFactor` times a threshold helm throttles at once and the card says so.
 
+The resource coordinator (`docs/coordinator.md`) is a second source for the same
+flag and throttle. It meters the tokens a request spends, has a model judge
+whether that spend fits what was asked, and on a first "wasteful" raises the
+flag (signal `tokens`) and nudges the busiest working session; on a second it
+throttles the family and also stops the turns running in it, which are told to
+carry on when the throttle is lifted.
+
 ## 4. What to remove or change
 
 - **`unattendedTurns`.** The default goes from 30 to 300, and the key keeps its

@@ -203,8 +203,11 @@ export const GARDENER_TITLE = "Claims gardener";
 
 /** One call to an agent, as the host is asked to make it. */
 export interface AgentCall {
-  /** `templates`: a look for suggested templates, which borrows the seam. */
-  kind: ClaimsRun["kind"] | "templates";
+  /**
+   * `templates`: a look for suggested templates, which borrows the seam;
+   * `coordinator`: the resource coordinator's look at a request.
+   */
+  kind: ClaimsRun["kind"] | "templates" | "coordinator";
   model: string;
   /** The whole system prompt. The agent gets no tools and no settings. */
   system: string;

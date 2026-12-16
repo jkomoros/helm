@@ -28,6 +28,11 @@
     "pollMinutes": 5,
     "off": ["you/some-repo"]
   },
+  "coordinator": {
+    "enabled": true,
+    "hotBurn": 5000000,
+    "model": "sonnet"
+  },
   "lifecycle": {
     "~/Code/tool": {
       "stages": [

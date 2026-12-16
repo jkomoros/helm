@@ -180,6 +180,13 @@ export const BUS_REVIVED = "helm.bus.revived";
 export const BUS_FAMILY = "helm.bus.family";
 /** The `reason` of an interrupt that follows the user stopping a session above. */
 export const FAMILY_STOPPED = "family-stopped";
+/**
+ * The `reason` of a stop the resource coordinator made when it throttled a
+ * family (`docs/coordinator.md`), and of helm's "carry on" to the session
+ * once the throttle is lifted.
+ */
+export const COORDINATOR_PAUSED = "coordinator-paused";
+export const COORDINATOR_RELEASE = "coordinator-release";
 
 /** What a child is started with, beyond what it takes from its parent. */
 export interface SpawnRequest {
@@ -261,6 +268,11 @@ export interface BusPort {
   overview(sessionId: string): OverviewFold;
   /** Sets a session's title and tells the pages. */
   retitle(sessionId: string, title: string): void;
+  /**
+   * A parked or throttled family was let go on: by the user's refill, their
+   * typing to its root, or a detach. Left out, nothing more happens.
+   */
+  released?(rootId: string, how: string): void;
 }
 
 /**
@@ -3547,6 +3559,43 @@ export class Bus {
     ]]);
   }
 
+  /** Whether the family a session is in is parked or throttled now. */
+  parked(sessionId: string): boolean {
+    const { store } = this.#port;
+    const session = store.session(sessionId);
+    return !!session &&
+      this.#isParked(this.#root(session, store.listSessions()));
+  }
+
+  /**
+   * Raises the burn flag on a family for a finding of the resource
+   * coordinator's (`docs/coordinator.md`), unless one is open or the family
+   * is held already.
+   */
+  flagBurn(
+    sessionId: string,
+    detail: string,
+    rate: number,
+    threshold: number,
+  ): void {
+    const { store } = this.#port;
+    const session = store.session(sessionId);
+    if (!session) return;
+    const root = this.#root(session, store.listSessions());
+    if (root.archived || this.#isParked(root) || this.burnFlag(root)) return;
+    const native: BusBurn = {
+      signal: "tokens",
+      detail,
+      rate,
+      threshold,
+      auto: false,
+    };
+    this.#port.append([[
+      root.id,
+      ledgerEvent(BUS_BURN, `Burning fast: ${detail}.`, native),
+    ]]);
+  }
+
   /** Whether a family is parked: spent, or throttled for burning fast. */
   #isParked(root: StoredSession): boolean {
     const { store } = this.#port;
@@ -4248,12 +4297,18 @@ export class Bus {
     const stoppedAt = given.findLast((event) =>
       event.kind === "helm.interrupt" && isRecord(event.native) &&
       isRecord(event.native.origin) &&
-      event.native.origin.reason === FAMILY_STOPPED
+      (event.native.origin.reason === FAMILY_STOPPED ||
+        event.native.origin.reason === COORDINATOR_PAUSED)
     )?.seq;
+    // helm's "carry on" once a throttle is lifted starts work the parent is
+    // owed a report of, as a message would.
     const familyStopped = stoppedAt !== undefined &&
       !given.some((event) =>
         event.seq > stoppedAt &&
-        (event.kind === BUS_DELIVERED || humanTyped(event))
+        (event.kind === BUS_DELIVERED || humanTyped(event) ||
+          (event.kind === "helm.prompt" && isRecord(event.native) &&
+            isRecord(event.native.origin) &&
+            event.native.origin.reason === COORDINATOR_RELEASE))
       );
     return {
       ended,
@@ -4474,6 +4529,7 @@ export class Bus {
       }),
     ]]);
     for (const id of budget.family) this.#flushLater(id);
+    if (parked) this.#port.released?.(root.id, how);
   }
 
   /** A session was unarchived: it and those below it take what was held. */

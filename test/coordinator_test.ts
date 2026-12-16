@@ -1,0 +1,347 @@
+import { assert, assertEquals } from "@std/assert";
+import { AgentHost } from "../src/host/host.ts";
+import { Store } from "../src/host/store.ts";
+import {
+  burnOf,
+  burnOfEvents,
+  type Coordinated,
+  COORDINATOR_KIND,
+  DEFAULT_COORDINATOR_CONFIG,
+  judgePrompt,
+  parseVerdict,
+} from "../src/host/coordinator.ts";
+import type { Command } from "../src/host/types.ts";
+import { resolveConfig } from "../src/config.ts";
+import { claudeEvents, codexEvents, FakeDriver } from "./fake-driver.ts";
+
+const cwd = Deno.makeTempDirSync({ prefix: "helm-coordinator-" });
+globalThis.addEventListener("unload", () => Deno.removeSync(cwd));
+
+// The meter
+
+Deno.test("burn: Claude input and cache per message, output at turn end", () => {
+  const call = claudeEvents.call("hi", {
+    input: 1000,
+    cacheRead: 10_000,
+    cacheWrite: 400,
+  });
+  // 1000 + 0.1 × 10000 + 1.25 × 400; the message's output is not counted.
+  assertEquals(burnOf("claude", "assistant", call).burn, 2500);
+  const end = { ...claudeEvents.result(), usage: { output_tokens: 200 } };
+  assertEquals(burnOf("claude", "result", end).burn, 1000);
+  assertEquals(burnOf("claude", "result", claudeEvents.result()).burn, 0);
+});
+
+Deno.test("burn: a Claude message repeated per content block counts once", () => {
+  const block = (text: string) => ({
+    type: "assistant",
+    message: {
+      id: "msg-1",
+      content: [{ type: "text", text }],
+      usage: { input_tokens: 100, output_tokens: 1 },
+    },
+  });
+  const events = [block("a"), block("b"), block("c")].map((native) => ({
+    kind: "assistant",
+    native,
+  }));
+  assertEquals(burnOfEvents("claude", events), 100);
+});
+
+Deno.test("burn: Codex's last call; Antigravity is not metered", () => {
+  // inputTokens 900, outputTokens 100, nothing cached: 900 + 500.
+  assertEquals(
+    burnOf(
+      "codex",
+      "thread/tokenUsage/updated",
+      codexEvents.tokenUsage("t", 1000, null),
+    )
+      .burn,
+    1400,
+  );
+  assertEquals(
+    burnOf("antigravity", "acp.usage_update", { update: { used: 5 } }).burn,
+    0,
+  );
+});
+
+Deno.test("burn: a Codex report sent again unchanged counts once", () => {
+  const report = codexEvents.tokenUsage("t", 1000, null);
+  const events = [report, report].map((native) => ({
+    kind: "thread/tokenUsage/updated",
+    native,
+  }));
+  assertEquals(burnOfEvents("codex", events), 1400);
+});
+
+Deno.test("the judge's answer is read, or is unknown", () => {
+  assertEquals(
+    parseVerdict(
+      'Sure. {"verdict": "wasteful", "reason": "Looping on one test.", "advice": "Stop."}',
+    ),
+    { verdict: "wasteful", reason: "Looping on one test.", advice: "Stop." },
+  );
+  // Advice is kept only with "wasteful".
+  assertEquals(
+    parseVerdict(
+      '{"verdict": "fine", "reason": "Big refactor.", "advice": "x"}',
+    ),
+    { verdict: "fine", reason: "Big refactor." },
+  );
+  assertEquals(parseVerdict("no idea").verdict, "unknown");
+  assertEquals(
+    parseVerdict('{"verdict": "maybe", "reason": "?"}').verdict,
+    "unknown",
+  );
+});
+
+Deno.test("the judge is shown the ask, the spend and the repeats, fenced", () => {
+  const prompt = judgePrompt({
+    asked: { first: "Fix the typo in README", latest: null },
+    burn: 6_200_000,
+    sessions: [{
+      title: "Typo",
+      provider: "claude",
+      status: "working",
+      burn: 6_200_000,
+      tools: [
+        "Bash deno task test",
+        "Bash deno task test",
+        "Bash deno task test",
+      ],
+      said: ["Running the tests again."],
+    }],
+  });
+  assert(prompt.includes("Fix the typo in README"));
+  assert(prompt.includes("6.2M"));
+  assert(prompt.includes("Most repeated call: 3× Bash deno task test"));
+  assert(prompt.indexOf("<transcript>") < prompt.indexOf("## Typo"));
+});
+
+Deno.test("config: coordinator defaults, and typos are errors", () => {
+  const of = (raw: Record<string, unknown>) =>
+    resolveConfig(raw, "/tmp").coordinator;
+  assertEquals(of({}), DEFAULT_COORDINATOR_CONFIG);
+  assertEquals(of({ coordinator: { hotBurn: 100 } }).hotBurn, 100);
+  let threw = false;
+  try {
+    of({ coordinator: { hotburn: 100 } });
+  } catch {
+    threw = true;
+  }
+  assert(threw);
+});
+
+// In the host
+
+async function rig(hotBurn = 1000) {
+  const driver = new FakeDriver();
+  let next = 0;
+  const store = new Store(":memory:");
+  const host = new AgentHost({
+    store,
+    drivers: [driver],
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: true,
+      idleReleaseMinutes: 0,
+      nameSessions: false,
+      coordinator: { enabled: true, hotBurn, model: "haiku" },
+    },
+    newId: () => `id-${++next}`,
+    resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: "/repo/.git" }),
+  });
+  await host.start();
+  let commands = 0;
+  const run = async (command: Record<string, unknown>) =>
+    await host.execute(
+      { id: `c-${++commands}`, issuedBy: "local", ...command } as Command,
+    );
+  const receipt = await run({
+    kind: "start",
+    trustDirectory: true,
+    cwd,
+    prompt: "Fix the typo in README",
+  });
+  const id = receipt.sessionId!;
+  driver.emit(id, claudeEvents.init());
+  const session = () => host.listSessions().find((s) => s.id === id)!;
+  const looks = () =>
+    host.eventsAfter(id, 0).filter((e) => e.kind === COORDINATOR_KIND).map(
+      (e) => e.native as Coordinated,
+    );
+  /** The judge's session, the newest one helm made for the coordinator. */
+  const judge = () =>
+    host.listSessions().filter((s) =>
+      s.role === "claims" && s.title.startsWith("Coordinator:")
+    ).sort((a, b) => Number(a.id.slice(3)) - Number(b.id.slice(3))).at(-1);
+  /** Spends `input` tokens in one call, mid-turn. */
+  const spend = (input: number) =>
+    driver.emit(
+      id,
+      claudeEvents.call("working", {
+        input,
+        cacheRead: 0,
+        cacheWrite: 0,
+      }),
+    );
+  /** The judge answers. */
+  const answer = async (verdict: "fine" | "wasteful", reason: string) => {
+    const call = judge()!;
+    driver.emit(
+      call.id,
+      claudeEvents.result(
+        JSON.stringify({ verdict, reason, advice: "Stop re-running it." }),
+      ),
+    );
+    await settle();
+  };
+  return { host, driver, run, id, session, looks, judge, spend, answer };
+}
+
+/** Lets queued work (the judge's answer, a nudge, a stop) run. */
+async function settle() {
+  for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+Deno.test("below hotBurn nothing is judged", async () => {
+  const r = await rig(1000);
+  r.spend(400);
+  r.spend(400);
+  await settle();
+  assertEquals(r.judge(), undefined);
+  await r.host.stop();
+});
+
+Deno.test("past hotBurn it is judged once, then again at twice that", async () => {
+  const r = await rig(1000);
+  r.spend(1200);
+  await settle();
+  const first = r.judge();
+  assert(first, "a judge was started");
+  // More spend while it is judging starts no second look.
+  r.spend(100);
+  await settle();
+  assertEquals(r.judge()!.id, first.id);
+  await r.answer("fine", "A large refactor, going well.");
+  assertEquals(r.looks(), [{
+    type: "verdict",
+    verdict: "fine",
+    reason: "A large refactor, going well.",
+    burn: 1200,
+  }]);
+  // The next look is at twice the spend it was looked at.
+  r.spend(1000);
+  await settle();
+  assertEquals(r.judge()!.id, first.id);
+  r.spend(200);
+  await settle();
+  assert(r.judge()!.id !== first.id);
+  await r.host.stop();
+});
+
+const reasons = (host: AgentHost, id: string) =>
+  host.eventsAfter(id, 0).filter((e) => e.kind === "helm.prompt").map((e) =>
+    (e.native as { origin: { reason?: string } }).origin.reason
+  );
+
+Deno.test("first 'wasteful' nudges and flags; the second throttles and stops", async () => {
+  const r = await rig(1000);
+  r.spend(1200);
+  await settle();
+  await r.answer("wasteful", "Re-running the same test.");
+  const nudge = r.host.eventsAfter(r.id, 0).filter((e) =>
+    e.kind === "helm.prompt" &&
+    (e.native as { origin: { reason?: string } }).origin.reason ===
+      "coordinator"
+  );
+  assertEquals(nudge.length, 1);
+  assert(String(nudge[0].text).includes("Re-running the same test."));
+  const look = r.looks()[0];
+  assertEquals(look.nudged, r.id);
+  assertEquals(look.acted, "flagged");
+  // The burn watch's flag: Needs you, with what the coordinator found.
+  assertEquals(r.session().burn?.throttled, false);
+  assert(r.session().burn!.detail.includes("Re-running the same test"));
+
+  r.spend(2400);
+  await settle();
+  await r.answer("wasteful", "Still re-running it.");
+  assertEquals(r.looks()[1].acted, "throttled");
+  assertEquals(r.session().burn?.throttled, true);
+  assertEquals(r.session().burn?.auto, true);
+  const stop = r.host.eventsAfter(r.id, 0).filter((e) =>
+    e.kind === "helm.interrupt"
+  );
+  assertEquals(stop.length, 1);
+  assert(String(stop[0].text).startsWith("Stopped: helm throttled"));
+  await r.host.stop();
+});
+
+Deno.test("lifting the throttle tells the stopped session to carry on", async () => {
+  const r = await rig(1000);
+  r.spend(1200);
+  await settle();
+  await r.answer("wasteful", "Looping.");
+  r.spend(2400);
+  await settle();
+  await r.answer("wasteful", "Still looping.");
+  // The stop ends its turn.
+  r.driver.emit(r.id, claudeEvents.result("stopped"));
+  assertEquals(r.session().status, "idle");
+  const lifted = await r.run({ kind: "refill-bus-budget", sessionId: r.id });
+  assertEquals(lifted.status, "succeeded");
+  await settle();
+  assertEquals(r.session().burn, undefined);
+  assertEquals(
+    reasons(r.host, r.id).filter((x) => x === "coordinator-release").length,
+    1,
+  );
+  await r.host.stop();
+});
+
+Deno.test("'Fine, carry on' starts the strikes over", async () => {
+  const r = await rig(1000);
+  r.spend(1200);
+  await settle();
+  await r.answer("wasteful", "Looping.");
+  await r.run({ kind: "answer-burn", sessionId: r.id, throttle: false });
+  r.spend(2400);
+  await settle();
+  await r.answer("wasteful", "Still looping.");
+  // A first strike again: flagged, not throttled.
+  assertEquals(r.looks()[1].acted, "flagged");
+  assertEquals(r.session().burn?.throttled, false);
+  await r.host.stop();
+});
+
+Deno.test("typing to the root starts a new request, and no 'carry on' for it", async () => {
+  const r = await rig(1000);
+  r.spend(1200);
+  await settle();
+  await r.answer("wasteful", "Looping.");
+  r.spend(2400);
+  await settle();
+  await r.answer("wasteful", "Still looping.");
+  r.driver.emit(r.id, claudeEvents.result("stopped"));
+  await r.run({ kind: "prompt", sessionId: r.id, text: "Just the README." });
+  await settle();
+  assertEquals(r.session().burn, undefined);
+  // What the user typed is what it goes on with.
+  assertEquals(
+    reasons(r.host, r.id).filter((x) => x === "coordinator-release").length,
+    0,
+  );
+  // What was spent before is the old request's: 900 is not enough now.
+  const judges = r.host.listSessions().filter((s) => s.role === "claims")
+    .length;
+  r.spend(900);
+  await settle();
+  assertEquals(
+    r.host.listSessions().filter((s) => s.role === "claims").length,
+    judges,
+  );
+  await r.host.stop();
+});

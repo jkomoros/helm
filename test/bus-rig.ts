@@ -7,6 +7,7 @@ import type {
 } from "../src/host/lifecycle.ts";
 import { PullFinder, type Runner } from "../src/host/pulls.ts";
 import { Store } from "../src/host/store.ts";
+import type { CoordinatorConfig } from "../src/host/coordinator.ts";
 import type { ProviderId } from "../src/host/types.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 
@@ -52,6 +53,8 @@ export interface Options {
   lifecycle?: LifecycleConfig;
   checker?: LifecycleChecker;
   liveCommit?: () => string | null;
+  /** The resource coordinator. Left out, off. */
+  coordinator?: CoordinatorConfig;
 }
 
 export async function rig(options: Options = {}) {
@@ -75,6 +78,7 @@ export async function rig(options: Options = {}) {
       resumeInterrupted: options.resume ?? false,
       bus: { ...DEFAULT_BUS_CONFIG, ...options.bus },
       ...(options.helmDir ? { helmDir: options.helmDir } : {}),
+      ...(options.coordinator ? { coordinator: options.coordinator } : {}),
       ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
       ...(options.worktreesRoot
         ? { worktreesRoot: options.worktreesRoot }

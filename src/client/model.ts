@@ -793,6 +793,10 @@ export class Transcript {
           note("Sub-agents may go on: you gave them more turns");
         }
         return;
+      case "helm.coordinator":
+        // The resource coordinator's look at what the request spent.
+        note(event.text ?? "");
+        return;
       case "helm.bus.chatter": {
         const from = typeof data.fromTitle === "string" ? data.fromTitle : "";
         const to = typeof data.toTitle === "string" ? data.toTitle : "";

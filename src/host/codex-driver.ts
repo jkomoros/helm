@@ -15,6 +15,15 @@
 
 import { dirname } from "node:path";
 import { tmpdir } from "node:os";
+import { childEnv } from "./child-env.ts";
+import {
+  isRecord,
+  RpcConnection,
+  RpcError,
+  type RpcMessage,
+  type RpcProcess,
+  spawnRpcProcess,
+} from "./json-rpc.ts";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -34,25 +43,11 @@ import type {
   ProfileDescription,
 } from "./types.ts";
 
-/** A JSON-RPC message as app-server writes it: no `jsonrpc` member. */
-export type RpcMessage = Record<string, unknown>;
-
-/** One running app-server, narrowed so a test can stand in for it. */
-export interface AppServerProcess {
-  /** Writes one message as one line of stdin. */
-  send(message: RpcMessage): void;
-  /** Every message it writes to stdout, in order; ends when it exits. */
-  messages: AsyncIterable<RpcMessage>;
-  /** Its last lines of stderr, for an error message. */
-  stderr(): string[];
-  kill(): void;
-}
-
 export type SpawnAppServer = (options: {
   executable: string;
   cwd: string;
   env: Record<string, string>;
-}) => AppServerProcess;
+}) => RpcProcess;
 
 export interface CodexDriverOptions {
   /** The installed Codex CLI. */
@@ -82,25 +77,14 @@ export const CODEX_MODES = ["read-only", "auto"];
 export const CODEX_FULL_ACCESS = "full-access";
 
 /**
- * Variables that must not leak from helm's own environment into Codex. Any
- * `CODEX_*` belongs to a Codex session helm may itself be running in, or
+ * Any `CODEX_*` belongs to a Codex session helm may itself be running in, or
  * names a home helm did not choose; the API-key variables would let a session
- * run on a key rather than the profile's subscription login. Claude Code's
- * session variables would make a `claude` the agent runs believe it is
- * nested, and `XPC_SERVICE_NAME` is how helm knows launchd restarts it.
+ * run on a key rather than the profile's subscription login.
  */
 const STRIPPED_ENV = [
   /^CODEX_/,
   /^OPENAI_API_KEY$/,
   /^AZURE_OPENAI_API_KEY$/,
-  /^CLAUDECODE$/,
-  /^CLAUDE_CODE_/,
-  /^CLAUDE_PID$/,
-  /^CLAUDE_CONFIG_DIR$/,
-  /^AI_AGENT$/,
-  /^XPC_SERVICE_NAME$/,
-  /^ANTHROPIC_API_KEY$/,
-  /^ANTHROPIC_AUTH_TOKEN$/,
 ];
 
 export function codexEnv(
@@ -108,10 +92,7 @@ export function codexEnv(
   configDir: string | undefined,
   executable: string,
 ): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(base)) {
-    if (!STRIPPED_ENV.some((pattern) => pattern.test(name))) env[name] = value;
-  }
+  const env = childEnv(base, STRIPPED_ENV);
   if (configDir) env.CODEX_HOME = configDir;
   // The npm-installed CLI is a Node script (`#!/usr/bin/env node`), and under
   // launchd PATH need not hold the Node it was installed with, which nvm
@@ -120,158 +101,14 @@ export function codexEnv(
   return env;
 }
 
-const STDERR_LINES_KEPT = 20;
-
 /** Starts `codex app-server` as a child process. */
-export const spawnAppServer: SpawnAppServer = ({ executable, cwd, env }) => {
-  const child = new Deno.Command(executable, {
-    args: ["app-server"],
-    cwd,
-    env,
-    clearEnv: true,
-    stdin: "piped",
-    stdout: "piped",
-    stderr: "piped",
-  }).spawn();
-  const writer = child.stdin.getWriter();
-  const encoder = new TextEncoder();
-  const stderr: string[] = [];
-  (async () => {
-    for await (const line of lines(child.stderr)) {
-      stderr.push(line);
-      if (stderr.length > STDERR_LINES_KEPT) stderr.shift();
-    }
-  })().catch(() => {});
-  async function* messages(): AsyncGenerator<RpcMessage> {
-    for await (const line of lines(child.stdout)) {
-      if (!line.trim()) continue;
-      try {
-        const message = JSON.parse(line);
-        if (isRecord(message)) yield message;
-      } catch {
-        stderr.push(`unparsed: ${line.slice(0, 200)}`);
-      }
-    }
-    await child.status;
-  }
-  return {
-    send(message) {
-      writer.write(encoder.encode(`${JSON.stringify(message)}\n`)).catch(
-        () => {},
-      );
-    },
-    messages: messages(),
-    stderr: () => [...stderr],
-    kill() {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Already gone.
-      }
-    },
-  };
-};
-
-async function* lines(
-  stream: ReadableStream<Uint8Array>,
-): AsyncGenerator<string> {
-  let buffer = "";
-  const decoder = new TextDecoder();
-  for await (const chunk of stream) {
-    buffer += decoder.decode(chunk, { stream: true });
-    let end;
-    while ((end = buffer.indexOf("\n")) >= 0) {
-      yield buffer.slice(0, end);
-      buffer = buffer.slice(end + 1);
-    }
-  }
-  if (buffer) yield buffer;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-class RpcError extends Error {}
-
-/**
- * Requests and responses over one app-server process. Its messages are read
- * by `pump`; notifications and the server's own requests go to the handlers.
- */
-class Connection {
-  #process: AppServerProcess;
-  #next = 0;
-  #pending = new Map<
-    number,
-    { resolve: (value: unknown) => void; reject: (error: Error) => void }
-  >();
-  #ended: Error | null = null;
-
-  constructor(process: AppServerProcess) {
-    this.#process = process;
-  }
-
-  request(method: string, params: unknown): Promise<unknown> {
-    if (this.#ended) return Promise.reject(this.#ended);
-    const id = ++this.#next;
-    return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject });
-      this.#process.send({ id, method, params });
-    });
-  }
-
-  notify(method: string): void {
-    this.#process.send({ method });
-  }
-
-  respond(id: unknown, result: unknown): void {
-    this.#process.send({ id, result });
-  }
-
-  respondError(id: unknown, message: string): void {
-    this.#process.send({ id, error: { code: -32601, message } });
-  }
-
-  /**
-   * Reads until the process ends, handing on what is not a response.
-   * Resolves then, with every request still waiting failed.
-   */
-  async pump(
-    onNotification: (message: RpcMessage) => void,
-    onRequest: (message: RpcMessage) => void,
-  ): Promise<void> {
-    try {
-      for await (const message of this.#process.messages) {
-        const hasMethod = typeof message.method === "string";
-        if ("id" in message && !hasMethod) {
-          const waiter = this.#pending.get(message.id as number);
-          this.#pending.delete(message.id as number);
-          if (!waiter) continue;
-          if (isRecord(message.error)) {
-            waiter.reject(
-              new RpcError(String(message.error.message ?? "request failed")),
-            );
-          } else {
-            waiter.resolve(message.result);
-          }
-        } else if (hasMethod && "id" in message) {
-          onRequest(message);
-        } else if (hasMethod) {
-          onNotification(message);
-        }
-      }
-    } finally {
-      this.#ended = new Error("Codex app-server exited.");
-      for (const waiter of this.#pending.values()) waiter.reject(this.#ended);
-      this.#pending.clear();
-    }
-  }
-}
+const spawnAppServer: SpawnAppServer = (options) =>
+  spawnRpcProcess({ ...options, args: ["app-server"] });
 
 interface LiveSession {
   configDir: string | undefined;
-  process: AppServerProcess;
-  connection: Connection;
+  process: RpcProcess;
+  connection: RpcConnection;
   threadId: string | null;
   /** The mode the process was opened in; another needs a new process. */
   mode: string;
@@ -440,7 +277,7 @@ export class CodexDriver implements AgentDriver {
   #callbacks: DriverCallbacks | null = null;
   #live = new Map<string, LiveSession>();
   /** Processes opened only to ask a question, never sent a prompt. */
-  #probes = new Set<AppServerProcess>();
+  #probes = new Set<RpcProcess>();
 
   constructor(options: CodexDriverOptions) {
     this.#options = options;
@@ -688,7 +525,7 @@ export class CodexDriver implements AgentDriver {
       env: this.#env(configDir),
     });
     this.#probes.add(process);
-    const connection = new Connection(process);
+    const connection = new RpcConnection(process, "Codex app-server");
     const pump = connection.pump(
       () => {},
       (request) =>
@@ -707,7 +544,7 @@ export class CodexDriver implements AgentDriver {
     }
   }
 
-  async #describe(connection: Connection): Promise<ProfileDescription> {
+  async #describe(connection: RpcConnection): Promise<ProfileDescription> {
     const [models, account] = await Promise.all([
       this.#models(connection),
       // Models without an account are still worth having.
@@ -720,7 +557,7 @@ export class CodexDriver implements AgentDriver {
    * The login app-server reports. Never asks it to refresh a token, so this
    * only reads what Codex already holds.
    */
-  async #account(connection: Connection): Promise<ProfileAccount | null> {
+  async #account(connection: RpcConnection): Promise<ProfileAccount | null> {
     const read = await connection.request("account/read", {});
     const account = isRecord(read) && isRecord(read.account)
       ? read.account
@@ -741,7 +578,7 @@ export class CodexDriver implements AgentDriver {
    * marked default is the model a new thread would get: the profile's
    * configured model when it sets one, else Codex's own default.
    */
-  async #models(connection: Connection): Promise<ModelDescription[]> {
+  async #models(connection: RpcConnection): Promise<ModelDescription[]> {
     const models: CodexModel[] = [];
     let cursor: string | null = null;
     do {
@@ -795,7 +632,7 @@ export class CodexDriver implements AgentDriver {
     );
   }
 
-  async #initialize(connection: Connection): Promise<void> {
+  async #initialize(connection: RpcConnection): Promise<void> {
     await connection.request("initialize", {
       clientInfo: {
         name: "helm",
@@ -824,7 +661,7 @@ export class CodexDriver implements AgentDriver {
     if (!settings || !this.source.capabilities.modes.includes(context.mode)) {
       return failed("mode-not-offered", `Mode ${context.mode} is not offered.`);
     }
-    let process: AppServerProcess;
+    let process: RpcProcess;
     try {
       process = this.#spawn({
         executable: this.#options.executable,
@@ -834,7 +671,7 @@ export class CodexDriver implements AgentDriver {
     } catch (error) {
       return failed("spawn-failed", error);
     }
-    const connection = new Connection(process);
+    const connection = new RpcConnection(process, "Codex app-server");
     const live: LiveSession = {
       configDir: context.configDir,
       process,

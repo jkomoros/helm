@@ -1,0 +1,202 @@
+/**
+ * JSON-RPC over a child process's stdio, one message a line: how helm talks
+ * to every provider CLI that serves a protocol of its own (`codex
+ * app-server`, `agy acp`).
+ */
+
+/**
+ * A message as the process writes it. Codex's have no `jsonrpc` member;
+ * ACP's do.
+ */
+export type RpcMessage = Record<string, unknown>;
+
+/** One running process, narrowed so a test can stand in for it. */
+export interface RpcProcess {
+  /** Writes one message as one line of stdin. */
+  send(message: RpcMessage): void;
+  /** Every message it writes to stdout, in order; ends when it exits. */
+  messages: AsyncIterable<RpcMessage>;
+  /** Its last lines of stderr, for an error message. */
+  stderr(): string[];
+  kill(): void;
+}
+
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+const STDERR_LINES_KEPT = 20;
+
+export function spawnRpcProcess({ executable, args, cwd, env }: {
+  executable: string;
+  args: string[];
+  cwd: string;
+  env: Record<string, string>;
+}): RpcProcess {
+  const child = new Deno.Command(executable, {
+    args,
+    cwd,
+    env,
+    clearEnv: true,
+    stdin: "piped",
+    stdout: "piped",
+    stderr: "piped",
+  }).spawn();
+  const writer = child.stdin.getWriter();
+  const encoder = new TextEncoder();
+  const stderr: string[] = [];
+  (async () => {
+    for await (const line of lines(child.stderr)) {
+      stderr.push(line);
+      if (stderr.length > STDERR_LINES_KEPT) stderr.shift();
+    }
+  })().catch(() => {});
+  async function* messages(): AsyncGenerator<RpcMessage> {
+    for await (const line of lines(child.stdout)) {
+      if (!line.trim()) continue;
+      try {
+        const message = JSON.parse(line);
+        if (isRecord(message)) yield message;
+      } catch {
+        stderr.push(`unparsed: ${line.slice(0, 200)}`);
+      }
+    }
+    await child.status;
+  }
+  return {
+    send(message) {
+      writer.write(encoder.encode(`${JSON.stringify(message)}\n`)).catch(
+        () => {},
+      );
+    },
+    messages: messages(),
+    stderr: () => [...stderr],
+    kill() {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    },
+  };
+}
+
+async function* lines(
+  stream: ReadableStream<Uint8Array>,
+): AsyncGenerator<string> {
+  let buffer = "";
+  const decoder = new TextDecoder();
+  for await (const chunk of stream) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let end;
+    while ((end = buffer.indexOf("\n")) >= 0) {
+      yield buffer.slice(0, end);
+      buffer = buffer.slice(end + 1);
+    }
+  }
+  if (buffer) yield buffer;
+}
+
+/** The process answered a request with an error. */
+export class RpcError extends Error {}
+
+/**
+ * Requests and responses over one process. Its messages are read by `pump`;
+ * notifications and the process's own requests go to the handlers.
+ */
+export class RpcConnection {
+  #process: RpcProcess;
+  #name: string;
+  /** Members every message sent carries. */
+  #envelope: RpcMessage;
+  #next = 0;
+  #pending = new Map<
+    number,
+    {
+      resolve: (value: unknown) => void;
+      reject: (error: Error) => void;
+      onResponse?: (message: RpcMessage) => void;
+    }
+  >();
+  #ended: Error | null = null;
+
+  /** `name` is what an error message calls the process. */
+  constructor(process: RpcProcess, name: string, envelope: RpcMessage = {}) {
+    this.#process = process;
+    this.#name = name;
+    this.#envelope = envelope;
+  }
+
+  /**
+   * `onResponse` is given the response verbatim, an error too, in its place
+   * among the notifications: the promise settles only later.
+   */
+  request(
+    method: string,
+    params: unknown,
+    onResponse?: (message: RpcMessage) => void,
+  ): Promise<unknown> {
+    if (this.#ended) return Promise.reject(this.#ended);
+    const id = ++this.#next;
+    return new Promise((resolve, reject) => {
+      this.#pending.set(id, { resolve, reject, onResponse });
+      this.#process.send({ ...this.#envelope, id, method, params });
+    });
+  }
+
+  notify(method: string, params?: unknown): void {
+    this.#process.send({
+      ...this.#envelope,
+      method,
+      ...(params === undefined ? {} : { params }),
+    });
+  }
+
+  respond(id: unknown, result: unknown): void {
+    this.#process.send({ ...this.#envelope, id, result });
+  }
+
+  respondError(id: unknown, message: string): void {
+    this.#process.send({
+      ...this.#envelope,
+      id,
+      error: { code: -32601, message },
+    });
+  }
+
+  /**
+   * Reads until the process ends, handing on what is not a response.
+   * Resolves then, with every request still waiting failed.
+   */
+  async pump(
+    onNotification: (message: RpcMessage) => void,
+    onRequest: (message: RpcMessage) => void,
+  ): Promise<void> {
+    try {
+      for await (const message of this.#process.messages) {
+        const hasMethod = typeof message.method === "string";
+        if ("id" in message && !hasMethod) {
+          const waiter = this.#pending.get(message.id as number);
+          this.#pending.delete(message.id as number);
+          if (!waiter) continue;
+          waiter.onResponse?.(message);
+          if (isRecord(message.error)) {
+            waiter.reject(
+              new RpcError(String(message.error.message ?? "request failed")),
+            );
+          } else {
+            waiter.resolve(message.result);
+          }
+        } else if (hasMethod && "id" in message) {
+          onRequest(message);
+        } else if (hasMethod) {
+          onNotification(message);
+        }
+      }
+    } finally {
+      this.#ended = new Error(`${this.#name} exited.`);
+      for (const waiter of this.#pending.values()) waiter.reject(this.#ended);
+      this.#pending.clear();
+    }
+  }
+}

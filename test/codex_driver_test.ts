@@ -1,10 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
-import {
-  type AppServerProcess,
-  CodexDriver,
-  codexEnv,
-  type RpcMessage,
-} from "../src/host/codex-driver.ts";
+import { CodexDriver, codexEnv } from "../src/host/codex-driver.ts";
+import type { RpcMessage, RpcProcess } from "../src/host/json-rpc.ts";
 import type {
   DriverCallbacks,
   PermissionDecision,
@@ -43,7 +39,7 @@ class Outbox implements AsyncIterable<RpcMessage> {
  * the real one did in the live check of 2026-12-15 (Codex 0.163.0), and lets
  * the test send notifications and server requests of its own.
  */
-class FakeAppServer implements AppServerProcess {
+class FakeAppServer implements RpcProcess {
   received: RpcMessage[] = [];
   killed = false;
   outbox = new Outbox();

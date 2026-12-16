@@ -24,6 +24,7 @@ import {
   tool as sdkTool,
 } from "@anthropic-ai/claude-agent-sdk";
 import { z } from "zod";
+import { childEnv } from "./child-env.ts";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -134,36 +135,11 @@ function toolServer(tools: SessionTool[]) {
 export const CLAUDE_MODES = ["auto", "acceptEdits", "default", "plan"];
 export const BYPASS_MODE = "bypassPermissions";
 
-/**
- * Variables that must not leak from helm's own environment into a provider
- * process. helm is often started from inside a Claude Code session, whose
- * variables would make the child believe it is a nested part of that session.
- * The two credential variables are dropped so a session can only ever run on
- * the profile's subscription login, never on an API key.
- */
-const STRIPPED_ENV = [
-  /^CLAUDECODE$/,
-  /^CLAUDE_CODE_/,
-  /^CLAUDE_PID$/,
-  /^CLAUDE_EFFORT$/,
-  /^CLAUDE_CONFIG_DIR$/,
-  /^CLAUDE_KEEP_ALIVE$/,
-  /^AI_AGENT$/,
-  // How helm knows launchd will restart it. A helm an agent starts to try a
-  // change must not believe that of itself.
-  /^XPC_SERVICE_NAME$/,
-  /^ANTHROPIC_API_KEY$/,
-  /^ANTHROPIC_AUTH_TOKEN$/,
-];
-
 export function providerEnv(
   base: Record<string, string>,
   configDir: string | undefined,
 ): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [name, value] of Object.entries(base)) {
-    if (!STRIPPED_ENV.some((pattern) => pattern.test(name))) env[name] = value;
-  }
+  const env = childEnv(base);
   if (configDir) env.CLAUDE_CONFIG_DIR = configDir;
   env.CLAUDE_AGENT_SDK_CLIENT_APP = "helm/0.1.0";
   // Asks the binary for `session_state_changed`, its own signal that a turn

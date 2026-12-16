@@ -1710,20 +1710,20 @@ pre code {
 }
 
 /* Long content shows its first lines until "Show all". */
-.fold:not(.open) {
+.clamp:not(.open) {
   max-height: 17.5em;
   overflow: hidden;
   -webkit-mask-image: linear-gradient(to bottom, #000 75%, transparent);
   mask-image: linear-gradient(to bottom, #000 75%, transparent);
 }
 
-.fold > pre,
-.fold .held-input,
+.clamp > pre,
+.clamp .held-input,
 .held .diff {
   max-height: none;
 }
 
-.fold-toggle {
+.clamp-toggle {
   font-size: 12.5px;
   color: var(--accent);
   margin-bottom: 4px;

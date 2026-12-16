@@ -265,8 +265,8 @@ function collapsible(
   if (lines <= COLLAPSE_LINES) return content;
   const open = context.expanded.has(key);
   return html`
-    <div class="fold ${open ? "open" : ""}">${content}</div>
-    <button class="plain fold-toggle" @click="${() => context.toggle(key)}">
+    <div class="clamp ${open ? "open" : ""}">${content}</div>
+    <button class="plain clamp-toggle" @click="${() => context.toggle(key)}">
       ${open ? "Show less" : `Show all ${lines} lines`}
     </button>
   `;

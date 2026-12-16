@@ -6687,6 +6687,11 @@ export class HelmApp extends LitElement {
           { kind: "refill-bus-budget", sessionId },
           `refill:${sessionId}`,
         ),
+      waitCommand: (action) =>
+        this.#command(
+          { kind: "wait", sessionId: id, action },
+          `wait:${id}`,
+        ),
       answerBurn: (sessionId, throttle) =>
         this.#command(
           { kind: "answer-burn", sessionId, throttle },

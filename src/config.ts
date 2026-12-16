@@ -20,6 +20,7 @@ import {
 } from "./host/claims/engine.ts";
 import { type LifecycleConfig, lifecycleConfig } from "./host/lifecycle.ts";
 import { DEFAULT_RED_CI_CONFIG, type RedCiConfig } from "./host/red-ci.ts";
+import { DEFAULT_SELF_PARK_CONFIG, type SelfParkConfig } from "./host/waits.ts";
 import {
   DEFAULT_WATCH_CONFIG,
   type WatchConfig,
@@ -148,6 +149,8 @@ export interface HelmConfig {
    * than most and may nudge or pause it. See `docs/coordinator.md`.
    */
   coordinator: CoordinatorConfig;
+  /** Sessions' own waits, and the judge of free-text ones: docs/self-park.md. */
+  selfPark: SelfParkConfig;
   /**
    * How claims are kept up: see `ClaimsConfig`. `agents` is off unless set
    * true here; with it off helm spends no quota on claims.
@@ -500,6 +503,48 @@ export function busConfig(raw: unknown): BusConfig {
   return config;
 }
 
+export function selfParkConfig(raw: unknown): SelfParkConfig {
+  const config = { ...DEFAULT_SELF_PARK_CONFIG };
+  if (raw === undefined) return config;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("helm config: selfPark must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  for (const key of Object.keys(given)) {
+    if (!(key in config)) {
+      throw new Error(`helm config: unknown selfPark.${key}`);
+    }
+  }
+  if (given.enabled !== undefined) {
+    if (typeof given.enabled !== "boolean") {
+      throw new Error("helm config: selfPark.enabled must be true or false");
+    }
+    config.enabled = given.enabled;
+  }
+  if (given.judgeModel !== undefined) {
+    if (typeof given.judgeModel !== "string" || !given.judgeModel.trim()) {
+      throw new Error("helm config: selfPark.judgeModel must be a model name");
+    }
+    config.judgeModel = given.judgeModel.trim();
+  }
+  if (given.judgeCallsPerDay !== undefined) {
+    const value = given.judgeCallsPerDay;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+      throw new Error(
+        "helm config: selfPark.judgeCallsPerDay must be a whole number",
+      );
+    }
+    config.judgeCallsPerDay = value;
+  }
+  if (given.labsDir !== undefined) {
+    if (typeof given.labsDir !== "string" || !given.labsDir.trim()) {
+      throw new Error("helm config: selfPark.labsDir must be a directory");
+    }
+    config.labsDir = given.labsDir.trim();
+  }
+  return config;
+}
+
 function coordinatorConfig(raw: unknown): CoordinatorConfig {
   if (raw === undefined) return { ...DEFAULT_COORDINATOR_CONFIG };
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
@@ -720,6 +765,7 @@ export function resolveConfig(
     ),
     bus: busConfig(raw.bus),
     coordinator: coordinatorConfig(raw.coordinator),
+    selfPark: selfParkConfig(raw.selfPark),
     claims: claimsConfig(raw.claims),
     topTierModels: stringList(raw.topTierModels, "topTierModels") ?? null,
     profileColors: profileColors(raw.profileColors),

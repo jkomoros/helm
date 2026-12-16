@@ -1,4 +1,5 @@
 import type { CheckRunner } from "../src/host/lifecycle.ts";
+import type { SelfParkConfig } from "../src/host/waits.ts";
 import { assertEquals } from "@std/assert";
 import { type BusConfig, DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
 import { AgentHost } from "../src/host/host.ts";
@@ -55,6 +56,8 @@ export interface Options {
   lifecycle?: LifecycleConfig;
   checker?: LifecycleChecker;
   liveCommit?: () => string | null;
+  /** Sessions' own waits and their judge. */
+  selfPark?: SelfParkConfig;
   /** Runs the commands waits were approved with. */
   waitCheck?: CheckRunner;
   /** The resource coordinator. Left out, off. */
@@ -87,6 +90,7 @@ export async function rig(options: Options = {}) {
       bus: { ...DEFAULT_BUS_CONFIG, ...options.bus },
       ...(options.helmDir ? { helmDir: options.helmDir } : {}),
       ...(options.coordinator ? { coordinator: options.coordinator } : {}),
+      ...(options.selfPark ? { selfPark: options.selfPark } : {}),
       ...(options.lifecycle ? { lifecycle: options.lifecycle } : {}),
       ...(options.lifecycleWatch
         ? { lifecycleWatch: options.lifecycleWatch }

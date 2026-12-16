@@ -205,9 +205,10 @@ export const GARDENER_TITLE = "Claims gardener";
 export interface AgentCall {
   /**
    * `templates`: a look for suggested templates, which borrows the seam;
-   * `coordinator`: the resource coordinator's look at a request.
+   * `coordinator`: the resource coordinator's look at a request;
+   * `wait-judge`: a look at a session's free-text wait (docs/self-park.md).
    */
-  kind: ClaimsRun["kind"] | "templates" | "coordinator";
+  kind: ClaimsRun["kind"] | "templates" | "coordinator" | "wait-judge";
   model: string;
   /** The whole system prompt. The agent gets no tools and no settings. */
   system: string;

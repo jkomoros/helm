@@ -36,6 +36,29 @@ import { type CheckRunner, githubName } from "./lifecycle.ts";
 /** A refusal, worded for the agent that asked. */
 export class WaitError extends Error {}
 
+export interface SelfParkConfig {
+  /** Off: no wait is watched or woken (a trial start's copy). */
+  enabled: boolean;
+  /** The model that judges free-text conditions. */
+  judgeModel: string;
+  /** Judge calls helm makes in a day, across every session. 0: none. */
+  judgeCallsPerDay: number;
+  /** The lib checkout a Topic is read from. */
+  labsDir: string;
+}
+
+export const DEFAULT_SELF_PARK_CONFIG: SelfParkConfig = {
+  enabled: true,
+  judgeModel: "sonnet",
+  judgeCallsPerDay: 50,
+  labsDir: "~/Code/lib",
+};
+
+/** What the judge is shown, at most. */
+export const MAX_EVIDENCE = 8_000;
+/** cant-tells in a row before the card says helm cannot see enough. */
+export const BLIND_AFTER = 3;
+
 export const MAX_CONDITIONS = 5;
 export const MAX_SUMMARY = 80;
 export const DEFAULT_DEADLINE_MS = 7 * 24 * 3600_000;
@@ -58,6 +81,7 @@ const KINDS = new Set<WaitCondition["kind"]>([
   "pr",
   "landed",
   "command",
+  "text",
 ]);
 
 /** The kinds the shared watch looks at every `WATCH_MS`. */
@@ -106,6 +130,18 @@ export interface WaitPort {
     >;
     /** Looks at CI now. */
     poke(): void;
+  };
+  /**
+   * The judge of free-text conditions: one tool-less call, whose answer is
+   * its text. Left out, `text` is refused.
+   */
+  judge?: {
+    config: SelfParkConfig;
+    call(prompt: string, system: string, title: string): Promise<string>;
+    /** Why no judge call may be made for the session now; null if one may. */
+    held(sessionId: string): string | null;
+    /** A Topic as `tickets show` prints it, or why it cannot be read. */
+    topic(ref: string): Promise<{ text: string } | { problem: string }>;
   };
 }
 
@@ -223,7 +259,10 @@ export function conditionHow(condition: WaitCondition): string {
       return `run in ${condition.cwd} every 10 minutes, for at most ` +
         `${COMMAND_TIMEOUT_MS / 1000}s; exit 0 wakes it`;
     case "text":
-      return `a judge reads the evidence every ${condition.everyHours}h`;
+      return `a judge model reads, every ${condition.everyHours}h: the ` +
+        "pull requests, issues and Tickets (top/n) you named, commits on " +
+        "main since you parked, and messages you receive. It cannot read " +
+        "web pages, Slack or email; name what it should read in refs";
   }
 }
 
@@ -246,6 +285,12 @@ export class WaitWatch {
   readonly #logged = new Map<string, string>();
   /** gh cannot be used: missing, or logged out. Said once, on the card. */
   #problem: string | null = null;
+  /** A Topic could not be read: no lib checkout, or no identity key. */
+  #topicsProblem: string | null = null;
+  /** Free-text conditions being judged now, by wait id and index. */
+  readonly #judging = new Map<string, Promise<void>>();
+  /** When each judge call of the last day was made. */
+  #judgeCalls: number[] = [];
   #names = new Map<string, string | null>();
 
   constructor(port: WaitPort) {
@@ -295,9 +340,42 @@ export class WaitWatch {
 
   /** Whether a session's open wait waits on the user. */
   waitsOnUser(sessionId: string): boolean {
-    return this.#open.get(sessionId)?.wait.conditions.some((each) =>
-      each.kind === "user"
-    ) ?? false;
+    const open = this.#open.get(sessionId);
+    if (!open) return false;
+    if (open.wait.conditions.some((each) => each.kind === "user")) return true;
+    // The judge said it needs the user, and has not said otherwise since.
+    return open.wait.conditions.some((each, index) =>
+      each.kind === "text" &&
+      this.#judged(sessionId, open, index).at(-1)?.verdict === "needs-user"
+    );
+  }
+
+  /** The judge's looks at one of a wait's conditions, oldest first. */
+  #judged(sessionId: string, open: Open, index: number): WaitCheckEvent[] {
+    return this.#port.store.eventsOfKinds(
+      sessionId,
+      [WAIT_CHECK_KIND],
+      open.seq,
+    ).map((event) => event.native as WaitCheckEvent)
+      .filter((check) =>
+        check.id === open.wait.id && check.condition === index &&
+        check.verdict !== "error"
+      );
+  }
+
+  /** When a wait's free-text condition is next judged. */
+  #judgeDue(sessionId: string, open: Open, index: number): number {
+    const condition = open.wait.conditions[index] as { everyHours: number };
+    // A failed look counts too, so a failing judge is not called again at once.
+    const last = this.#port.store.eventsOfKinds(
+      sessionId,
+      [WAIT_CHECK_KIND],
+      open.seq,
+    ).map((event) => event.native as WaitCheckEvent)
+      .findLast((check) =>
+        check.id === open.wait.id && check.condition === index
+      )?.at ?? open.wait.parkedAt;
+    return Date.parse(last) + condition.everyHours * 3_600_000;
   }
 
   /**
@@ -364,20 +442,59 @@ export class WaitWatch {
             : {}),
         };
       }),
-      next: times[0] ??
-        (wait.conditions.some((each) => isWatched(each))
-          ? new Date(
-            Math.max(this.#watchedAt, Date.parse(wait.parkedAt)) + WATCH_MS,
-          ).toISOString()
-          : null),
+      next: [
+        ...times,
+        ...(wait.conditions.some((each) => isWatched(each))
+          ? [
+            new Date(
+              Math.max(this.#watchedAt, Date.parse(wait.parkedAt)) + WATCH_MS,
+            ).toISOString(),
+          ]
+          : []),
+        ...(owed
+          ? []
+          : wait.conditions.flatMap((each, index) =>
+            each.kind === "text"
+              ? [new Date(this.#judgeDue(session.id, open as Open, index))
+                .toISOString()]
+              : []
+          )),
+      ].sort()[0] ?? null,
       ...(owed ? { owed } : {}),
-      ...(this.#problem &&
-          wait.conditions.some((each) =>
-            each.kind === "pr" || each.kind === "ci-green"
-          )
-        ? { problem: this.#problem }
+      ...(this.#problemOf(session.id, owed ? null : open as Open)
+        ? { problem: this.#problemOf(session.id, open as Open)! }
         : {}),
     };
+  }
+
+  /** What helm cannot do for a wait, said on its card. */
+  #problemOf(sessionId: string, open: Open | null): string | null {
+    if (!open) return null;
+    const { wait } = open;
+    const problems: string[] = [];
+    if (
+      this.#problem &&
+      wait.conditions.some((each) =>
+        each.kind === "pr" || each.kind === "ci-green" || each.kind === "text"
+      )
+    ) problems.push(this.#problem);
+    if (
+      this.#topicsProblem &&
+      wait.conditions.some((each) =>
+        each.kind === "text" && each.refs.some((ref) => TOPIC.test(ref))
+      )
+    ) problems.push(this.#topicsProblem);
+    for (const [index, each] of wait.conditions.entries()) {
+      if (each.kind !== "text") continue;
+      const recent = this.#judged(sessionId, open, index).slice(-BLIND_AFTER);
+      if (
+        recent.length === BLIND_AFTER &&
+        recent.every((check) => check.verdict === "cant-tell")
+      ) {
+        problems.push("helm can't see enough: Wake now or add a link");
+      }
+    }
+    return problems.length > 0 ? problems.join("; ") : null;
   }
 
   /**
@@ -616,6 +733,42 @@ export class WaitWatch {
         }
         return { kind, cmd, cwd: caller.cwd };
       }
+      case "text": {
+        if (!this.#port.judge || this.#port.judge.config.judgeCallsPerDay < 1) {
+          throw new WaitError(
+            `${where}: this helm has no judge for free text ` +
+              "(selfPark.judgeCallsPerDay is 0); use a kind it checks.",
+          );
+        }
+        const criteria = String(fields.criteria ?? "").trim();
+        if (!criteria || criteria.length > 1000) {
+          throw new WaitError(
+            `${where}: criteria must say, in at most 1000 characters, what ` +
+              "would let you go on.",
+          );
+        }
+        const refs = fields.refs === undefined ? [] : fields.refs;
+        if (
+          !Array.isArray(refs) || refs.length > 10 ||
+          refs.some((ref) => typeof ref !== "string" || ref.length > 300)
+        ) {
+          throw new WaitError(
+            `${where}: refs must be at most 10 links or names: a GitHub ` +
+              "pull request or issue (URL, owner/name#n, #n) or a Topic " +
+              "(top/n).",
+          );
+        }
+        const every = fields.every === undefined ? 6 : Number(fields.every);
+        if (!Number.isFinite(every) || every < 1 || every > 24) {
+          throw new WaitError(`${where}: every must be 1 to 24 hours.`);
+        }
+        return {
+          kind,
+          criteria,
+          refs: (refs as string[]).map((ref) => ref.trim()).filter(Boolean),
+          everyHours: every,
+        };
+      }
       default:
         throw new WaitError(`${where}: helm does not check kind "${kind}".`);
     }
@@ -713,6 +866,11 @@ export class WaitWatch {
     switch (action) {
       case "check":
         this.#watchedAt = 0;
+        if (open) {
+          for (const [index, each] of open.wait.conditions.entries()) {
+            if (each.kind === "text") this.#judge(sessionId, open, index);
+          }
+        }
         if (
           open?.wait.conditions.some((each) => each.kind === "ci-green")
         ) this.#port.ci?.poke();
@@ -773,6 +931,14 @@ export class WaitWatch {
     if (now - this.#watchedAt >= WATCH_MS) {
       this.#watchedAt = now;
       await this.#watch();
+    }
+    for (const [sessionId, open] of [...this.#open]) {
+      for (const [index, each] of open.wait.conditions.entries()) {
+        if (each.kind !== "text") continue;
+        if (this.#judgeDue(sessionId, open, index) <= now) {
+          this.#judge(sessionId, open, index);
+        }
+      }
     }
     for (const sessionId of this.#ended.keys()) this.#giveOwed(sessionId);
   }
@@ -953,6 +1119,235 @@ export class WaitWatch {
     }
   }
 
+  /** Judges a free-text condition, unless held, over budget or under way. */
+  #judge(sessionId: string, open: Open, index: number): void {
+    const judge = this.#port.judge;
+    const key = `${open.wait.id}:${index}`;
+    if (!judge || this.#judging.has(key) || judge.held(sessionId)) return;
+    const now = this.#port.now();
+    this.#judgeCalls = this.#judgeCalls.filter((at) => at > now - 86_400_000);
+    if (this.#judgeCalls.length >= judge.config.judgeCallsPerDay) return;
+    this.#judgeCalls.push(now);
+    const run = this.#runJudge(sessionId, open, index)
+      .catch((error) => console.error("helm: judging a wait failed", error))
+      .finally(() => this.#judging.delete(key));
+    this.#judging.set(key, run);
+  }
+
+  /** Every judge call under way, done: for tests. */
+  async settled(): Promise<void> {
+    while (this.#judging.size > 0) {
+      await Promise.all([...this.#judging.values()]);
+    }
+  }
+
+  async #runJudge(sessionId: string, open: Open, index: number) {
+    const judge = this.#port.judge!;
+    const session = this.#port.store.session(sessionId);
+    if (!session) return;
+    const condition = open.wait.conditions[index] as Extract<
+      WaitCondition,
+      { kind: "text" }
+    >;
+    const evidence = await this.#evidence(session, open, index, condition);
+    let answer: JudgeAnswer;
+    try {
+      answer = parseJudge(
+        await judge.call(
+          judgePrompt(condition.criteria, evidence),
+          JUDGE_SYSTEM,
+          `Wait judge: ${session.title}`.slice(0, 120),
+        ),
+      );
+    } catch (error) {
+      answer = {
+        verdict: "error",
+        reason: `the judge failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      };
+    }
+    // Ended meanwhile: the answer is for nobody.
+    if (this.#open.get(sessionId)?.wait.id !== open.wait.id) return;
+    // "met" stands only on words helm showed it, word for word.
+    if (
+      answer.verdict === "met" &&
+      !(answer.quote && squash(evidence).includes(squash(answer.quote)))
+    ) {
+      answer = {
+        verdict: "not-yet",
+        reason: `its quote is not in what helm showed it (${answer.reason})`,
+      };
+    }
+    const at = new Date(this.#port.now()).toISOString();
+    const check: WaitCheckEvent = {
+      id: open.wait.id,
+      condition: index,
+      verdict: answer.verdict,
+      ...(answer.quote ? { quote: answer.quote.slice(0, 500) } : {}),
+      reason: oneLine(answer.reason).slice(0, 300),
+      at,
+    };
+    this.#port.append(
+      sessionId,
+      helmEvent(
+        WAIT_CHECK_KIND,
+        `Checked: ${check.verdict} — ${check.reason}`,
+        check,
+      ),
+    );
+    if (answer.verdict === "met") {
+      this.#fire(
+        sessionId,
+        index,
+        `${check.reason} — “${oneLine(answer.quote!).slice(0, 300)}”`,
+      );
+      return;
+    }
+    if (answer.verdict === "needs-user") {
+      this.#port.append(
+        sessionId,
+        helmEvent(WAITING_ON_USER_KIND, `Waiting on you: ${check.reason}`, {
+          action: `the judge of its wait asks you: ${check.reason}`,
+        }),
+      );
+    }
+    this.#port.changed(sessionId);
+  }
+
+  /** What the judge is shown, at most `MAX_EVIDENCE` characters. */
+  async #evidence(
+    session: StoredSession,
+    open: Open,
+    index: number,
+    condition: Extract<WaitCondition, { kind: "text" }>,
+  ): Promise<string> {
+    const { store } = this.#port;
+    const parts: string[] = [];
+    const add = (title: string, body: string, cap: number) => {
+      if (body.trim()) parts.push(`== ${title} ==\n${clip(body.trim(), cap)}`);
+    };
+    const now = new Date(this.#port.now()).toISOString();
+    add(
+      "When it parked",
+      `Parked at ${open.wait.parkedAt}. Now ${now}.`,
+      200,
+    );
+    // Its words as it parked: the first it said after the call, else before.
+    const said = store.eventsOfKinds(session.id, ["assistant"], open.seq)
+      .find((event) => event.parentToolUseId === null && event.text) ??
+      store.newestOfKinds(session.id, ["assistant"], open.seq, 10)
+        .find((event) => event.parentToolUseId === null && event.text);
+    add("Its words when it parked", said?.text ?? "", 1000);
+    const before = this.#judged(session.id, open, index).at(-1);
+    if (before) {
+      add(
+        "The previous verdict",
+        `${before.verdict} at ${before.at}: ${before.reason}`,
+        400,
+      );
+    }
+    const own = await this.#name(session.repoRoot);
+    const { github, tickets, other } = refsIn(
+      [...condition.refs, condition.criteria],
+      own,
+    );
+    for (const { repo, number } of github.slice(0, 5)) {
+      add(`${repo}#${number}`, await this.#issue(session, repo, number), 1500);
+    }
+    for (const ref of tickets.slice(0, 3)) {
+      const topic = await this.#port.judge!.topic(ref);
+      if ("problem" in topic) {
+        this.#topicsProblem = topic.problem;
+        add(ref, `helm could not read it: ${topic.problem}`, 300);
+      } else {
+        this.#topicsProblem = null;
+        add(ref, keepEnds(topic.text, 1800), 1800);
+      }
+    }
+    if (other.length > 0) {
+      add(
+        "Links helm cannot read",
+        other.slice(0, 5).join("\n"),
+        500,
+      );
+    }
+    const messages = store.eventsOfKinds(
+      session.id,
+      ["helm.bus.received"],
+      open.seq,
+    ).flatMap((event) => event.text ? [event.text] : []).slice(-10);
+    add("Messages it received since", messages.join("\n---\n"), 1500);
+    add(
+      "Commits on main since it parked",
+      await this.#commits(session, open.wait.parkedAt),
+      1200,
+    );
+    return clip(parts.join("\n\n"), MAX_EVIDENCE);
+  }
+
+  /** A pull request or issue, as gh shows it: title, state, body, comments. */
+  async #issue(
+    session: StoredSession,
+    repo: string,
+    number: number,
+  ): Promise<string> {
+    const fields = ["--json", "title,state,body,comments"];
+    let result = await this.#port.run(
+      "gh",
+      ["pr", "view", String(number), "-R", repo, ...fields],
+      session.repoRoot,
+    );
+    if (this.#unusable(result)) {
+      return `helm could not read it: ${this.#problem}`;
+    }
+    if (!result.ok) {
+      result = await this.#port.run(
+        "gh",
+        ["issue", "view", String(number), "-R", repo, ...fields],
+        session.repoRoot,
+      );
+    }
+    if (!result.ok) return `helm could not read it: ${firstLine(result)}`;
+    try {
+      const view = JSON.parse(result.stdout);
+      const comments = Array.isArray(view.comments) ? view.comments : [];
+      return [
+        `${view.title ?? ""} [${view.state ?? ""}]`,
+        clip(String(view.body ?? ""), 600),
+        ...comments.slice(-5).map((comment: Record<string, unknown>) =>
+          `- ${
+            (comment.author as { login?: string } | undefined)?.login ?? "?"
+          }: ${clip(String(comment.body ?? ""), 300)}`
+        ),
+      ].join("\n");
+    } catch {
+      return "helm could not read it: gh gave no JSON";
+    }
+  }
+
+  /** The one-line log of main's commits since a time. */
+  async #commits(session: StoredSession, since: string): Promise<string> {
+    const root = session.repoRoot;
+    const head = await this.#port.run(
+      "git",
+      ["rev-parse", "--abbrev-ref", "origin/HEAD"],
+      root,
+    );
+    if (!head.ok) return "";
+    const branch = head.stdout.trim().replace(/^origin\//, "") || "main";
+    await this.#port.run("git", ["fetch", "--quiet", "origin", branch], root);
+    const log = await this.#port.run("git", [
+      "log",
+      "--format=%h %s (%an)",
+      `--since=${since}`,
+      "-n",
+      "30",
+      `origin/${branch}`,
+    ], root);
+    return log.ok ? log.stdout : "";
+  }
+
   /** gh is missing or logged out: said once, and tried again next time. */
   #unusable(result: RunResult): boolean {
     if (result.ok) {
@@ -1106,6 +1501,117 @@ export class WaitWatch {
       })
       .finally(() => this.#waking.delete(sessionId));
   }
+}
+
+/** A Topic's name in a ref or the criteria. */
+const TOPIC = /\btop\/\d+\b/;
+
+/** What the refs and criteria name: GitHub numbers, Tickets, other links. */
+export function refsIn(
+  texts: string[],
+  own: string | null,
+): {
+  github: { repo: string; number: number }[];
+  tickets: string[];
+  other: string[];
+} {
+  const github = new Map<string, { repo: string; number: number }>();
+  const tickets = new Set<string>();
+  const other = new Set<string>();
+  const addGithub = (repo: string, number: string) =>
+    github.set(`${repo}#${number}`, { repo, number: Number(number) });
+  for (const text of texts) {
+    let rest = text;
+    for (
+      const match of text.matchAll(
+        /https?:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)\S*/g,
+      )
+    ) {
+      addGithub(match[1], match[2]);
+      rest = rest.replace(match[0], " ");
+    }
+    for (const match of rest.matchAll(/https?:\/\/\S+/g)) other.add(match[0]);
+    rest = rest.replace(/https?:\/\/\S+/g, " ");
+    for (const match of rest.matchAll(/\b([\w.-]+\/[\w.-]+)#(\d+)\b/g)) {
+      addGithub(match[1], match[2]);
+      rest = rest.replace(match[0], " ");
+    }
+    if (own) {
+      for (const match of rest.matchAll(/(?:^|[\s(])#(\d+)\b/g)) {
+        addGithub(own, match[1]);
+      }
+    }
+    for (const match of rest.matchAll(/\btop\/\d+\b/g)) tickets.add(match[0]);
+  }
+  return {
+    github: [...github.values()],
+    tickets: [...tickets],
+    other: [...other],
+  };
+}
+
+interface JudgeAnswer {
+  verdict: WaitCheckEvent["verdict"];
+  quote?: string;
+  reason: string;
+}
+
+export const JUDGE_SYSTEM =
+  `You decide whether something an agent is waiting for has happened, from
+evidence helm gathered. You have no tools: judge only from the evidence given.
+Answer with one JSON object and nothing else:
+{"verdict": "met" | "not-yet" | "cant-tell" | "needs-user", "quote": "...", "reason": "..."}
+- "met": the evidence shows it has happened. "quote" must be words copied
+  exactly from the evidence that show it.
+- "not-yet": the evidence shows it has not happened yet.
+- "cant-tell": the evidence does not say either way.
+- "needs-user": it cannot happen without the user deciding or doing something.
+"reason" is one short sentence for the user. When in doubt, it is not "met".`;
+
+function judgePrompt(criteria: string, evidence: string): string {
+  return `The agent is waiting until: ${criteria}\n\nEvidence:\n\n${evidence}`;
+}
+
+/** The judge's answer, read leniently; anything unreadable is cant-tell. */
+export function parseJudge(text: string): JudgeAnswer {
+  const json = /\{[\s\S]*\}/.exec(text)?.[0];
+  try {
+    const parsed = JSON.parse(json ?? "");
+    const verdict = ["met", "not-yet", "cant-tell", "needs-user"].includes(
+        parsed.verdict,
+      )
+      ? parsed.verdict as JudgeAnswer["verdict"]
+      : "cant-tell";
+    return {
+      verdict,
+      ...(typeof parsed.quote === "string" && parsed.quote.trim()
+        ? { quote: parsed.quote.trim() }
+        : {}),
+      reason: typeof parsed.reason === "string" && parsed.reason.trim()
+        ? parsed.reason.trim()
+        : "the judge gave no reason",
+    };
+  } catch {
+    return { verdict: "cant-tell", reason: "the judge's answer was not JSON" };
+  }
+}
+
+/** Whitespace made one space, for comparing a quote with the evidence. */
+function squash(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function clip(text: string, length: number): string {
+  return text.length > length ? `${text.slice(0, length - 1)}…` : text;
+}
+
+/** The start and the end of a long text: a Topic's title and newest words. */
+function keepEnds(text: string, length: number): string {
+  if (text.length <= length) return text;
+  const head = Math.floor(length / 3);
+  return `${text.slice(0, head)}\n…\n${
+    text.slice(text.length - (length - head - 3))
+  }`;
 }
 
 /** Whether the shared watch looks at a condition. */

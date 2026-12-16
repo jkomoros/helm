@@ -79,6 +79,8 @@ export interface OverviewContext {
   dismissLifecycle: (sessionId: string) => void;
   /** The user's answer to a burn flag: throttle it, or let it carry on. */
   answerBurn: (sessionId: string, throttle: boolean) => void;
+  /** Check now, Wake now or Stop waiting, on the session's own wait. */
+  waitCommand: (action: "check" | "wake" | "stop") => void;
   busy: (key: string) => boolean;
 }
 
@@ -1083,6 +1085,84 @@ function goalSection(
   `;
 }
 
+const WAIT_ICONS: Record<string, string> = {
+  time: "🕒",
+  session: "↻",
+  user: "👤",
+  "ci-green": "✓",
+  pr: "⇄",
+  landed: "⤓",
+  command: "$",
+  text: "✎",
+};
+
+/**
+ * What the session parked itself on, one row per condition with how helm
+ * checks it and what it last saw, and the user's three ways out of it.
+ */
+function waitSection(
+  context: OverviewContext,
+): TemplateResult | typeof nothing {
+  const wait = context.session.wait;
+  if (!wait) return nothing;
+  const busy = context.busy(`wait:${context.session.id}`);
+  const parked = new Date(wait.parkedAt);
+  return html`
+    <section class="ov-wait">
+      <h2>Waiting for</h2>
+      <p class="wait-summary">${wait.summary}
+        <span class="muted">· since ${parked.toLocaleString([], {
+          weekday: "short",
+          hour: "numeric",
+          minute: "2-digit",
+        })}${wait.next
+          ? ` · next check ${
+            new Date(wait.next).toLocaleTimeString([], {
+              hour: "numeric",
+              minute: "2-digit",
+            })
+          }`
+          : ""}</span></p>
+      ${wait.owed
+        ? html`<p class="wait-owed">Woke, held: ${wait.owed}</p>`
+        : nothing}
+      ${wait.problem
+        ? html`<p class="wait-problem">${wait.problem}</p>`
+        : nothing}
+      <ul class="wait-conditions">
+        ${wait.conditions.map((each) =>
+          html`
+            <li>
+              <span class="wait-icon" aria-hidden="true">${WAIT_ICONS[
+                each.kind
+              ] ?? "·"}</span>
+              <div>
+                          <div>${each.text}</div>
+                          <div class="muted">${each.how}</div>
+                          ${each.last
+                            ? html`<div class="wait-last ${each.last.verdict}">
+                  ${each.last.verdict}: ${each.last.reason}
+                </div>`
+                            : nothing}
+                        </div>
+            </li>
+          `
+        )}
+      </ul>
+      ${wait.owed ? nothing : html`
+        <div class="wait-actions">
+          <button ?disabled="${busy}" title="Look at every condition now"
+            @click="${() => context.waitCommand("check")}">Check now</button>
+          <button ?disabled="${busy}" title="Wake it, saying the user woke it"
+            @click="${() => context.waitCommand("wake")}">Wake now</button>
+          <button ?disabled="${busy}" title="Leave it be: it waits on nothing"
+            @click="${() => context.waitCommand("stop")}">Stop waiting</button>
+        </div>
+      `}
+    </section>
+  `;
+}
+
 /** The user's own newest message, drawn as theirs, clamped until opened. */
 function saidBlock(
   said: NonNullable<OverviewContext["said"]>,
@@ -1152,6 +1232,7 @@ export function overviewView(context: OverviewContext): TemplateResult {
           each.sessionId === context.session.id
         ),
       )}
+      ${waitSection(context)}
       ${layout.sections.filter((each) => !bottom.has(each)).map((each) =>
         parts[each]()
       )}

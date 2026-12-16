@@ -128,9 +128,11 @@ helm gathers the evidence, about 8 KB at most:
 - `git log origin/<default> --since=<parkedAt>` in its repository;
 - bus messages it has received since it parked;
 - its previous verdict;
-- for a `top/NNN` ref, a read-only `deno task cf` read of that Topic, run from
-  `~/Code/lib`. Read commands only; helm never prints or looks at the identity
-  key. Without `cf` or the key the card says so.
+- for a `top/NNN` ref, a read-only `deno task -q tickets show top/NNN --last 5`,
+  run from `selfPark.labsDir` (`~/Code/lib`). Read commands only; helm checks
+  that the identity key (`APP_IDENTITY`, or
+  `~/.config/acme/identity.key`) exists and never reads or prints it.
+  Without the lib checkout or the key the card says so.
 
 It answers JSON
 `{verdict: met | not-yet | cant-tell | needs-user, condition,
@@ -142,7 +144,18 @@ in Needs you with its reason.
 
 No judge call is made while the session's family is throttled, or while every
 non-reserve Claude account is above 90% of its 5-hour window; the check waits
-for the next tick.
+for the next tick. A judge's answer that comes back after the wait ended is
+dropped. **Check now** on the card asks the judge at once (within the day's
+budget).
+
+Config, under `selfPark` in `helm.config.json`: `judgeModel` ("sonnet"),
+`judgeCallsPerDay` (50; 0 refuses `text` conditions), `labsDir` ("~/Code/lib").
+
+## 5½. Trial starts
+
+An update's trial start (port 0, a copy of the database) never watches or wakes:
+`main.ts` turns `selfPark.enabled` off there, so a copy cannot wake agents nor
+spend judge calls. Waits are re-armed only by the helm that serves.
 
 ## 6. Waking
 

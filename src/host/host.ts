@@ -233,7 +233,12 @@ import {
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
 import { type Attention, attentionOf } from "./attention.ts";
-import { WaitError, WaitWatch } from "./waits.ts";
+import {
+  DEFAULT_SELF_PARK_CONFIG,
+  type SelfParkConfig,
+  WaitError,
+  WaitWatch,
+} from "./waits.ts";
 import {
   type AcceptSuggestionCommand,
   type AnswerHeldActCommand,
@@ -367,6 +372,8 @@ export interface HostConfig {
   bus?: BusConfig;
   /** The resource coordinator. Left out, it is off. */
   coordinator?: CoordinatorConfig;
+  /** Sessions' own waits. Left out, the defaults: on. */
+  selfPark?: SelfParkConfig;
   /** How claims are kept up. Left out, helm runs no agents for them. */
   claims?: Partial<ClaimsConfig>;
   /** Patterns for the models the page marks top tier. Left out, its own. */
@@ -918,6 +925,7 @@ export class AgentHost implements HostApi {
   #claims: ClaimsEngine;
   #redCi: RedCiWatch;
   #waits: WaitWatch;
+  #waitCheck: CheckRunner;
   /** Sessions already told they run without claims. */
   #claimless = new Set<string>();
   /**
@@ -1115,6 +1123,8 @@ export class AgentHost implements HostApi {
     });
     const redCi = this.#redCi;
     const ciOn = options.config.redCi?.enabled ?? false;
+    const selfPark = options.config.selfPark ?? DEFAULT_SELF_PARK_CONFIG;
+    this.#waitCheck = options.waitCheck ?? runCheck;
     this.#waits = new WaitWatch({
       store: this.#store,
       now: this.#now,
@@ -1129,8 +1139,22 @@ export class AgentHost implements HostApi {
         }
       },
       run: this.#git,
-      check: options.waitCheck ?? runCheck,
+      check: this.#waitCheck,
       env: () => childEnv(Deno.env.toObject()),
+      judge: {
+        config: selfPark,
+        call: async (prompt, system, title) =>
+          (await this.#callAgent({
+            kind: "wait-judge",
+            model: selfPark.judgeModel,
+            system,
+            prompt,
+            title,
+            timeoutMs: 180_000,
+          }).result).text,
+        held: (sessionId) => this.#judgeHeld(sessionId),
+        topic: (ref) => this.#readTopic(ref, selfPark.labsDir),
+      },
       ...(ciOn
         ? {
           ci: {
@@ -1149,6 +1173,79 @@ export class AgentHost implements HostApi {
         }
         : {}),
     });
+  }
+
+  /** Starts the wait watch, and makes waits of `wait_for_green`'s old table. */
+  #startWaits(): void {
+    this.#waits.start();
+    // Waits wait_for_green kept in its own table, before it was a wait.
+    for (const { sessionId, repo } of this.#redCi.takeLegacyWaits()) {
+      const session = this.#store.session(sessionId);
+      if (!session || session.archived) continue;
+      this.#waits.park(session, {
+        conditions: [{ kind: "ci-green", repo }],
+        summary: `main of ${repo} green on CI`,
+      }).catch((error) =>
+        console.error("helm: carrying over a green wait failed", error)
+      );
+    }
+  }
+
+  /**
+   * Why no judge call may be made for a session's wait now: its family is
+   * throttled, or every everyday Claude account is above 90% of its
+   * 5-hour window. Null if one may.
+   */
+  #judgeHeld(sessionId: string): string | null {
+    if (this.#bus?.parked(sessionId)) return "its family is throttled";
+    const now = this.#now();
+    const limits = this.#store.limits();
+    const everyday = this.#profiles("claude").filter((profile) =>
+      !this.#isReserve(profile)
+    );
+    const full = everyday.length > 0 &&
+      everyday.every((profile) =>
+        limits.some((limit) =>
+          limit.profile === profile && limit.window === "five_hour" &&
+          (limit.utilization ?? 0) > 0.9 &&
+          (limit.resetsAt === null || limit.resetsAt * 1000 > now)
+        )
+      );
+    return full ? "every account is above 90% of its 5-hour window" : null;
+  }
+
+  /**
+   * A Topic, read with the lib checkout's own client: `tickets show`, which
+   * only reads. helm checks that the identity key is there, and never reads
+   * or prints it.
+   */
+  async #readTopic(
+    ref: string,
+    labsDir: string,
+  ): Promise<{ text: string } | { problem: string }> {
+    if (!/^top\/\d+$/.test(ref)) return { problem: `${ref} is not a Topic` };
+    const lib = expandHome(labsDir);
+    if (!existsSync(lib)) {
+      return { problem: `Tickets: no lib checkout at ${labsDir}` };
+    }
+    const env = childEnv(Deno.env.toObject());
+    const key = env.APP_IDENTITY ??
+      join(env.HOME ?? "", ".config", "acme", "identity.key");
+    if (!existsSync(key)) {
+      return { problem: "Tickets: no Acme identity key on this Mac" };
+    }
+    const outcome = await this.#waitCheck(
+      [Deno.execPath(), "task", "-q", "tickets", "show", ref, "--last", "5"],
+      { cwd: lib, env, timeoutMs: 60_000 },
+    );
+    if (outcome.code !== 0) {
+      return {
+        problem: `Tickets: reading ${ref} failed${
+          outcome.timedOut ? " (timed out)" : ""
+        }`,
+      };
+    }
+    return { text: outcome.stdout };
   }
 
   /** The watch of sessions' own waits, for tests. Pages go through `HostApi`. */
@@ -1292,17 +1389,9 @@ export class AgentHost implements HostApi {
     }
     this.#claims.start();
     this.#redCi.start();
-    this.#waits.start();
-    // Waits wait_for_green kept in its own table, before it was a wait.
-    for (const { sessionId, repo } of this.#redCi.takeLegacyWaits()) {
-      const session = this.#store.session(sessionId);
-      if (!session || session.archived) continue;
-      this.#waits.park(session, {
-        conditions: [{ kind: "ci-green", repo }],
-        summary: `main of ${repo} green on CI`,
-      }).catch((error) =>
-        console.error("helm: carrying over a green wait failed", error)
-      );
+    // A trial start leaves the copy's waits alone: it would wake its agents.
+    if ((this.#config.selfPark ?? DEFAULT_SELF_PARK_CONFIG).enabled) {
+      this.#startWaits();
     }
     // Sessions that failed because their directory went away are healed
     // now; any other whose directory is gone is healed when next spoken to.
@@ -4187,7 +4276,8 @@ export class AgentHost implements HostApi {
     if (!inView) this.#updateSession(sessionId, { archived: true }, false);
     this.#recordPrompt(session, call.prompt, HELM_ISSUER, {
       kind: "system",
-      reason: call.kind === "templates" || call.kind === "coordinator"
+      reason: call.kind === "templates" || call.kind === "coordinator" ||
+          call.kind === "wait-judge"
         ? call.kind
         : "claims",
     });

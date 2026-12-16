@@ -4313,6 +4313,7 @@ helm-info[open] .info-bubble {
 }
 
 .ov-work,
+.ov-wait,
 .ov-needs,
 .ov-assumptions {
   margin: 0 0 12px;
@@ -5358,4 +5359,54 @@ button.plain.parked-chip {
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+/* What a session parked itself on: quiet, like its dimmed row. */
+.ov-wait > h2 {
+  margin-bottom: 6px;
+}
+
+.ov-wait .wait-summary {
+  margin: 0 0 6px;
+}
+
+.wait-conditions {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+}
+
+.wait-conditions li {
+  display: flex;
+  gap: 8px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.wait-icon {
+  width: 1.2em;
+  text-align: center;
+  color: var(--muted);
+}
+
+.wait-last {
+  font-size: 12px;
+}
+
+.wait-last.met {
+  color: var(--accent);
+}
+
+.wait-owed,
+.wait-problem {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.wait-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }

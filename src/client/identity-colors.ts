@@ -3,7 +3,7 @@
  *
  * A profile's name is drawn in a colour of its own, the same wherever it
  * shows. A model's name is drawn in three parts: the vendor (`claude`,
- * `gpt`, `gemini`), muted; the family (`opus`, `terra`, `carbon`), in a
+ * `gpt`, `gemini`), in its provider's colour; the family (`opus`, `terra`, `carbon`), in a
  * colour that rises with the model's tier, the same ramp for every
  * provider; the version, in a third colour. The colours themselves are CSS
  * variables in `styles.css`, set for each theme; this module only says which.
@@ -146,17 +146,29 @@ export interface ModelSegment {
   part: ModelPart;
 }
 
-/** The words that name a vendor or a service, not a model. */
-const VENDORS = new Set([
-  "claude",
-  "anthropic",
-  "gpt",
-  "codex",
-  "openai",
-  "gemini",
-  "antigravity",
-  "google",
+/**
+ * The words that name a vendor or a service, not a model, and the provider
+ * each belongs to.
+ */
+const VENDORS: ReadonlyMap<string, string> = new Map([
+  ["claude", "claude"],
+  ["anthropic", "claude"],
+  ["gpt", "codex"],
+  ["codex", "codex"],
+  ["openai", "codex"],
+  ["gemini", "antigravity"],
+  ["antigravity", "antigravity"],
+  ["google", "antigravity"],
 ]);
+
+/**
+ * The class that colours a provider's name or mark: `provider-claude`, for
+ * a provider's id or a vendor word in a model's name; none for others.
+ */
+export function providerClass(name: string | null | undefined): string {
+  const provider = name ? VENDORS.get(name.toLowerCase()) : undefined;
+  return provider ? `provider-${provider}` : "";
+}
 
 /**
  * A model's displayed name in its parts: `claude-opus-5-5` is `claude`

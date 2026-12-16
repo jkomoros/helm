@@ -5,6 +5,7 @@ import {
   PROFILE_PALETTE_SIZE,
   profileClass,
   profileSlots,
+  providerClass,
   tierClass,
 } from "../src/client/identity-colors.ts";
 import { resolveConfig } from "../src/config.ts";
@@ -159,6 +160,25 @@ Deno.test("a model's name splits into vendor, family and version", () => {
   // Nothing is lost.
   for (const name of ["claude-haiku-4-5-20251001", "codex o9", "x--y"]) {
     assertEquals(modelSegments(name).map((s) => s.text).join(""), name);
+  }
+});
+
+Deno.test("a vendor word, or a provider, takes its provider's colour", () => {
+  assertEquals(providerClass("claude"), "provider-claude");
+  assertEquals(providerClass("Anthropic"), "provider-claude");
+  assertEquals(providerClass("codex"), "provider-codex");
+  assertEquals(providerClass("gpt"), "provider-codex");
+  assertEquals(providerClass("antigravity"), "provider-antigravity");
+  assertEquals(providerClass("gemini"), "provider-antigravity");
+  assertEquals(providerClass("opus"), "");
+  assertEquals(providerClass(null), "");
+  // Every vendor segment of a model's name has one.
+  for (const name of ["claude-opus-5-5", "codex gpt-6.1-terra"]) {
+    for (const segment of modelSegments(name)) {
+      if (segment.part === "vendor") {
+        assertNotEquals(providerClass(segment.text), "");
+      }
+    }
   }
 });
 

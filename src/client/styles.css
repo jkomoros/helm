@@ -26,7 +26,15 @@
   --profile-4: #22844a;
   --profile-5: #8f5a2a;
   --profile-6: #3460d0;
-  --profile-7: #c05a1e;
+  --profile-7: #4f6f8f;
+  /*
+   * Each provider, in its name in a model's and its mark: Claude's clay,
+   * OpenAI's monochrome, Gemini's sky. Clear of the tier ramp, the version's
+   * gold, the statuses and the profiles (whose orange gave way to slate).
+   */
+  --provider-claude: #b35c3a;
+  --provider-codex: var(--text);
+  --provider-antigravity: #1384c4;
   /* A model's family by tier, rising to the top tier's violet; its version. */
   --tier-1: #138a7e;
   --tier-2: #2f6fd0;
@@ -62,7 +70,9 @@
     --profile-4: #66cf8c;
     --profile-5: #d6a06a;
     --profile-6: #86a8ff;
-    --profile-7: #ff9a5a;
+    --profile-7: #9db8d4;
+    --provider-claude: #e3916c;
+    --provider-antigravity: #5cbcf2;
     --tier-1: #4fd1c0;
     --tier-2: #6fa8ff;
     --tier-3: #9d9cff;
@@ -200,6 +210,19 @@ select optgroup {
 .model-name .vendor,
 .model-name .sep {
   color: var(--muted);
+}
+
+.model-name .vendor.provider-claude,
+.usage-glyph.provider-claude {
+  color: var(--provider-claude);
+}
+.model-name .vendor.provider-codex,
+.usage-glyph.provider-codex {
+  color: var(--provider-codex);
+}
+.model-name .vendor.provider-antigravity,
+.usage-glyph.provider-antigravity {
+  color: var(--provider-antigravity);
 }
 
 .model-name .version {

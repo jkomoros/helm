@@ -87,6 +87,7 @@ import {
   modelTier,
   profileClass,
   profileSlots,
+  providerClass,
   tierClass,
 } from "./identity-colors.ts";
 import {
@@ -2406,9 +2407,9 @@ export class HelmApp extends LitElement {
   #usageName(row: ProfileUsage): TemplateResult {
     const provider = row.provider && this.#providerOf(row.provider);
     return html`
-      <span class="usage-glyph ${row.provider ?? ""}" title="${provider
-        ? provider.label
-        : ""}"
+      <span class="usage-glyph ${row.provider ?? ""} ${providerClass(
+        row.provider,
+      )}" title="${provider ? provider.label : ""}"
       >${row.provider ? providerGlyph(row.provider) : "·"}</span>
       <span class="usage-name">${this.#profileName(
         row.profile,
@@ -3022,7 +3023,11 @@ export class HelmApp extends LitElement {
         ? html`<span class="top-tier">${TOP_TIER_MARK} </span>`
         : nothing}${modelSegments(name).map((segment) =>
           html`<span class="${segment.part} ${
-            segment.part === "family" ? tierClass(tier) : ""
+            segment.part === "family"
+              ? tierClass(tier)
+              : segment.part === "vendor"
+              ? providerClass(segment.text)
+              : ""
           }">${segment.text}</span>`
         )}</span>
     `;

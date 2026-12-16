@@ -8,107 +8,239 @@ forgets it. Writing them all into `CLAUDE.md` by hand does not keep up, and an
 agent that edits `CLAUDE.md` for him is writing its own rules.
 
 A **claim** is one such steer, kept with the words the user typed that back it. helm
-records them, shows the shaky ones as questions, and tells every new session the
-ones that are settled. This note says what holds that together, what is built,
-and what is not. Revisit it when any of the rules below starts to get in the
-way: they are the point of the design, not an accident of it.
+records them, works out which are both load-bearing and shaky, puts those in
+front of him as questions, and tells every new session the ones that are
+settled. This note says what holds that together, what is built, and what is
+not. Revisit it when any of the rules below starts to get in the way: they are
+the point of the design, not an accident of it.
 
 ## The rules
 
 1. **Only words the user typed are evidence.** An agent's output, a tool result, a
    message from a sub-agent or a peer, and an agent-written memory are context
-   at most. The seed's quotes that were not typed by him are left out on load. A
-   prompt's origin is recorded on the event (`origin: human | agent | helm`) by
-   the code path that made it, and only `human` is queued for reading. A prompt
-   with no origin is not queued.
-2. **An agent can propose, never decide.** The extractor's findings become
-   proposals (`uncertain`, `proposed`) or one more quote under a claim that is
-   already there. A quote counts only if it is, word for word, in the typed
-   message. Words that go against an active claim open a question; they do not
-   change the claim.
-3. **A claim is never a permission.** No code that answers a permission request
-   reads claims. A claim whose words touch an outward act (push, merge, post,
-   deploy, delete, "without asking") is **held**: on record, and told to no
-   agent until the user releases that one claim. Releasing it tells agents his
-   preference. The permission card still comes to him.
-4. **helm never writes to a hand-written `CLAUDE.md` or `AGENTS.md`.** The
+   at most. Every input event carries `native.origin`, set by the host path that
+   made it (`InputOrigin` in `src/host/types.ts`: `human`, `relay`, `bus`,
+   `system`). Only `human` is queued to be read for steers. A `relay` is the
+   same words again, already read where they were typed, so it is neither a
+   second steer nor a repetition; `bus` and `system` are never evidence. The
+   agent's turn a message answered is kept beside the quote as context, and
+   shown, and never counted.
+2. **An agent proposes, never decides.** What the extractor finds becomes a
+   proposal (`uncertain`, `unscreened`, held) or one more quote under a claim
+   already there, and a quote counts only if it is, word for word, in the typed
+   message. What the gardener says becomes a link nobody has confirmed, a
+   suggestion, or a question. No agent's output activates a claim, confirms a
+   link, settles a question or releases a hold: those paths take a command from
+   the page.
+3. **Every new or reworded claim is held until the user says which kind it is.** At
+   confirm time he picks: about how agents work (it is told to agents), or
+   touching an outward act (it stays held until he releases that one claim by
+   name). A word list (`looksOutward`) only pre-selects the second button and
+   never decides. New words, or the same words reaching somewhere new, are held
+   again. The one exception is the first seed load, below.
+4. **A claim is never a permission.** No code that answers a permission request
+   reads claims. Releasing a held claim tells agents his preference; the page
+   says, before he releases it, which permission mode new sessions start in,
+   because that mode and not the claim decides what an agent may do unasked.
+5. **helm never writes to a hand-written `CLAUDE.md` or `AGENTS.md`.** The
    instructions are a separate document, generated from the active claims and
-   added to a session's system prompt after the `claude_code` preset.
-5. **The writer words; code decides.** An Opus session rewrites the active
-   claims as a document. Code keeps a line only if it ends with the id of a
-   claim that is active now, adds any claim the writer left out in its own
-   words, and never uses the writer's wording for a claim about an outward act.
-   What a session is given is worked out from the claims at that moment, so a
-   claim withdrawn a second ago is gone whatever the stored document says. The
-   writer is shown statements only, never the quotes.
-6. **The account rules hold.** Both agents run as ordinary sessions of the one
-   driver, on the existing login: no API key, no direct call, no `claude -p`.
-   They get no tools, no settings and no MCP servers, and any permission request
-   they make is refused.
+   added to a session's system prompt (also written to
+   `data/claims/instructions.md`).
+6. **Code writes the document; a model only drafts lines.** The preamble and
+   every heading are code's words (a heading comes from a claim's scope), and
+   each claim is one capped line with no markup, ending in its id. That
+   deterministic document is live as soon as the claims change. An Opus session
+   may draft a tighter line per claim; a drafted line is used only after the user
+   has read it beside the claim and approved it, and only while the claim's text
+   and scope are what they were then.
+7. **An option's words never become a claim.** A question's options carry
+   `effects` (keep, withdraw, narrow, replace) per claim. Picking one fills in a
+   preview; what is applied is a decision per claim, recorded with the answer. A
+   narrowed claim is the words the user types. An answer can be taken back
+   (`reopen`), which restores each claim nothing has changed since.
+8. **The account rules hold.** The three agents (extractor, writer, gardener)
+   run as ordinary sessions of the existing driver, on the existing login: no
+   API key, no direct call, no `claude -p`. Their sessions have role `claims`,
+   no tools, no settings and no MCP servers; they refuse further prompts and
+   refuse any permission request. `claims.agents` is **off by default**: helm
+   spends no quota on claims until the config says so.
 
-A claim is **active** (told to agents) when it is `consistent`, not held and not
-proposed. Everything else is stored and waits.
+A claim is **active** (told to agents) when it is `standing`, not held, and its
+integrity is `owner` or `trusted`. Everything else is stored and waits. The
+extractor and the writer are shown active claims only, so a held or rejected
+claim's words cannot come back in through them.
+
+## The model
+
+| Thing    | What it is                                                                                                                                                                   |
+| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Claim    | `text`, `kind`, `scope {repos, providers, when}`, `status`, `load`, `integrity`, `author`, `held`, `outward`, `flagged`, `replaces`, `supersededBy`, `sources`               |
+| Source   | The user's words verbatim, `stance` for or against, the agent turn they answered (context only), where and when typed                                                            |
+| Link     | A typed edge between two claims: `restsOn`, `refines`, `conflictsWith`, `related`; who stated it, why, and `proposed`, `confirmed` or `rejected`. Only confirmed links count |
+| Context  | Something the user typed about a claim, a link, a question or a whole group. Shown, and handed to the gardener above everything else                                             |
+| Question | Two or more claims that pull apart, or one that is unclear; sides with quotes; options with effects; an answer of per-claim decisions                                        |
+| Wording  | A model's drafted line for one claim, tied to a digest of that claim's text and scope                                                                                        |
+| Proposal | The gardener's suggested merge, scope or load for a claim. Accepting a scope change re-holds the claim; accepting a merge keeps both on record                               |
+| Score    | `priority = load × uncertainty`, with every part named in `reasons`. Worked out in one place, `src/host/claims/score.ts`                                                     |
+
+**Load** is how much rides on a claim: what was first judged, how many claims
+rest on it through confirmed links, how often it was said, whether it touches an
+outward act, and whether agents are held to it now. **Uncertainty** is how
+likely it is to be wrong as written: unsettled or disputed, worded by a model,
+from the seed and not yet confirmed, said against, in a confirmed conflict,
+confirmed long ago, or resting on a claim that is itself shaky. The Questions
+tab is ordered by it, the Hotspots tab draws it, and the gardener is shown the
+highest first.
 
 ## What is built
 
-| Piece                                                                                                                                                               | Where                                     |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| Tables: claims, quotes, append-only history, questions, the queue of typed messages, runs, instruction versions                                                     | `src/host/claims/store.ts`                |
-| What counts as outward, which sessions a scope reaches                                                                                                              | `src/host/claims/policy.ts`               |
-| Loading the seed (`deno task claims:import`, or the button in the view); safe to repeat                                                                             | `src/host/claims/seed.ts`                 |
-| Reading typed messages for steers: batched, bounded per day, three tries per message                                                                                | `src/host/claims/extract.ts`, `engine.ts` |
-| The instructions: written, checked, filtered per repository, kept with history in the database and as `data/claims/instructions.md` and `data/claims/history/vN.md` | `src/host/claims/instructions.ts`         |
-| Origin on every prompt, capture, the two agents as bare sessions                                                                                                    | `src/host/host.ts`                        |
-| The Claims view: questions, proposed, held, active, unsettled, gone, the instructions                                                                               | `src/client/claims-view.ts`               |
+| Piece                                                                                                           | Where                                          |
+| --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| The ledger (claims, sources, links, append-only history) behind `ClaimLedger`, and helm's own bookkeeping       | `src/host/claims/store.ts`                     |
+| What may be told, what reads as outward, which sessions a scope reaches                                         | `src/host/claims/policy.ts`                    |
+| Priority                                                                                                        | `src/host/claims/score.ts`                     |
+| Loading the seed (`deno task claims:import`, or the button)                                                     | `src/host/claims/seed.ts`                      |
+| Reading typed messages for steers: batched, bounded per day                                                     | `src/host/claims/extract.ts`                   |
+| The gardener's prompt and the checks on its answer                                                              | `src/host/claims/gardener.ts`                  |
+| The instructions and drafted lines                                                                              | `src/host/claims/instructions.ts`              |
+| Everything that changes a claim, scheduling and budgets                                                         | `src/host/claims/engine.ts`                    |
+| Origin on inputs, capture, claims sessions, the commands                                                        | `src/host/host.ts`, `src/web/protocol.ts`      |
+| The page: Questions, Hotspots (graph and list), Proposed, Held, Active, Unsettled, Gone, Gardener, Instructions | `src/client/claims-view.ts`, `claims-graph.ts` |
 
-Budget, in `helm.config.json` under `claims` (defaults in
-`DEFAULT_CLAIMS_CONFIG`): one run at a time; at most 12 readings and 6
-rewordings in any 24 hours; a reading waits 10 minutes for more messages and
-takes at most 20; the writer waits 90 seconds after the last change. With
-`"claims": {"agents": false}` helm spends nothing on claims: messages still
-queue, and the instructions are each claim in its own words. A trial start
-(port 0) never runs them.
+**The seed.** The first load keeps a claim active only if the seed has it
+consistent, it rests on words the user typed, and it does not read as outward. Those
+are marked `trusted`: shown as "from seed, not yet confirmed by you", counted in
+uncertainty, and raised to `owner` only by his confirming them. Everything else
+is held or a question. A second load is refused as a first load; later seeds
+bring proposals only.
 
-Scope is `global`, `repo:<name>`, or words. A proposal starts at the repository
-it was said in. A scope that names repositories reaches those only; a scope in
-other words ("when reviewing a PR") is passed on under a heading that says so,
-for the agent to read.
+**The gardener.** Propose-only, an ordinary helm session on the gardener model
+(Opus). It runs a while after the claims change (`gardenerDelayMinutes`) and on
+a sweep when nothing has (`gardenerSweepHours`), is shown at most
+`gardenerBatchClaims` of the highest-priority claims with their links and the user's
+notes, and is bounded by `maxGardenerRunsPerDay` and `maxGardenerTokensPerDay`.
+It adds no question beyond `maxOpenQuestions`, and none for a set of claims that
+already has one open. The Gardener tab has the switch, "last ran / next run /
+spent", and a "Look now" button. Its call goes through one function (`CallAgent`
+in `engine.ts`), which is the seam for running it as a bus-spawned session
+later.
 
-## What is not built
+All numbers are in `helm.config.json` under `claims`, with bounds
+(`DEFAULT_CLAIMS_CONFIG`, `CLAIMS_CONFIG_BOUNDS`). One claims run at a time. A
+trial start (port 0) never runs agents.
 
-Each of these is a design, not code. None has a stub that pretends to work.
+## Glidepath to the ACE wants engine
 
-- **Contradiction audit.** A background pass over the claims that finds pairs
-  that cannot both hold, and opens a question for each. Today a conflict is
-  found only by the seed, or when the extractor reads words against an active
-  claim. It would be a third kind of run with its own daily bound, and like the
-  extractor it could only open questions.
-- **A reviewer that flags an agent acting against a claim.** A read-only pass
-  over a session's log that puts a note in front of the user ("this session merged
-  main into its branch; `rebase-not-merge` says not to"). It must never
-  interrupt the session or answer a card: it reports, and its report is agent
-  output, so it is not evidence for anything.
-- **Scope inference.** Deciding from the words whether a steer holds everywhere.
-  The extractor's guess is kept as a note on the proposal and nothing acts on
-  it; widening is an edit the user makes.
-- **Periodic re-mining.** Reading transcripts from outside helm again, as the
-  seed was made. The loader accepts a new seed directory and keeps what is
-  settled, so a re-mine is a new `claims.json` and one more load.
-- **Per-claim version of what a session was told.** A session's log does not yet
-  record which instruction version it started with.
+The ACE wants engine keeps claims too
+(`app/docs/development/projects/wants-engine-unification/artifacts.md`, A1a to
+A1e). helm's claims are meant to end up there, or to sync with it, so the ledger
+uses its words wherever it has one and sits behind `ClaimLedger` (`write`,
+`amend`, `addSource`, `addLink`, `setLinkState`, `history`), which names nothing
+of SQLite's.
 
-## Known debt
+| helm                                                   | ACE claim                                     | Note                                                                                                                                                                       |
+| ------------------------------------------------------ | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `text`                                                 | `text`                                        | Same. helm caps it far below ACE's bound: a steer is a sentence or two.                                                                                                    |
+| `kind`                                                 | `kind`                                        | Same field. helm's values are free words for what a steer is about; ACE's come from the user model's item of understanding.                                                |
+| `sources[]`                                            | `sources[]`                                   | Same role. ACE names a source with revision and coverage; helm's is a verbatim quote with session and event seq, which is a stricter thing (only the owner's typed words). |
+| `author`                                               | author, and the want that owns it             | helm has no wants. `author` is `owner:<login>`, `seed` or `extractor`.                                                                                                     |
+| `integrity`                                            | `integrity`: `owner`, `trusted`, `unscreened` | Same three ranks, same order. helm: typed or confirmed by the user; seed wording resting on his quotes; worded by a model and unread.                                          |
+| `statedAt`                                             | time written                                  | Same.                                                                                                                                                                      |
+| `scope {repos, providers, when}`                       | `scope`                                       | Same shape (conditions that must all hold) over different facets.                                                                                                          |
+| `replaces`, `supersededBy`                             | `replaces`, `supersededBy`                    | Same. The old claim stays as history in both.                                                                                                                              |
+| links `{type, target}`                                 | `links` of `{type, target}`                   | `restsOn` and `related` are ACE's. `refines` and `conflictsWith` are helm's. ACE's `about` and `partOf` have no use here yet.                                              |
+| a source with `stance: against`, and status `disputed` | a claim stored `beside` the one it disputes   | Different shape, same fact. See the divergences.                                                                                                                           |
+
+**Divergences, and why.**
+
+1. **Supersession.** ACE: a write supersedes a claim when it carries at least
+   that claim's integrity. helm: only the user's act supersedes anything, whatever
+   the writer's integrity, because here every writer but him is a model reading
+   his words. helm's rule is the stricter case of ACE's with one owner and no
+   trusted writers, so moving loses nothing.
+2. **Dispute.** ACE stores the lower-integrity claim `beside` the one it
+   disputes. helm keeps the disputing words as an `against` source on the claim
+   and opens a question. To move: each `against` source becomes an `unscreened`
+   claim `beside` its target.
+3. **`held`, `outward`, `flagged`.** ACE has no such fields; whether a claim may
+   be acted on is the business of CFC labels and effects there. In helm they are
+   plain columns enforced by ordinary code. This is the main CFC debt, below.
+4. **`status`.** ACE derives standing from supersession. helm stores
+   `uncertain`, `disputed` and `retracted` as well, because a proposal nobody
+   has read and a claim the user turned down must both be kept and never told.
+5. **`load` and link `state`.** helm's own: ACE has no ranking of claims yet
+   ("ranking by a standing shaper" is not built there) and its links are
+   host-checked at write, not proposed and confirmed.
+6. **Questions, wordings, proposals, context notes, runs.** helm's bookkeeping
+   around the ledger, not claims. They stay in helm whatever keeps the ledger.
+
+**What moving would need.** A person-scoped record in the wants engine to hold
+these claims (one matter, "how I want agents to work"); a way to write at the
+owner's integrity from helm's confirm (ACE allows that only to the host); the
+`beside` conversion above; somewhere for `held`/`outward` to live, either as a
+label CFC compares or as a field the engine leaves alone; and helm's link types
+added to the fixed list or folded into `related`. Nothing in helm outside
+`store.ts` would change: the engine and the page talk to `ClaimLedger` and the
+snapshot. The two models do not conflict; helm's is the narrower one.
+
+## CFC debt
+
+The intended policy, in plain terms. Secret: nothing here is secret from the user;
+the claims and quotes are private to him and leave the machine only inside
+ordinary driver calls. Who may learn what: an agent learns the active claims
+that reach its repository and provider, and nothing held, proposed, disputed or
+rejected. What is released, and when: a claim's line, once the user has confirmed
+its words and said its kind; an outward claim's line, only on his release of
+that claim. Integrity: only words with the owner's integrity may become or
+change a claim; a model's words carry `unscreened` until he endorses them.
+
+Each of those is enforced in ordinary code, not by labels:
+
+- `isActive` (policy.ts) is a declassification gate written as an `if`. Real
+  CFC: the instructions document is an output whose label admits only claims
+  endorsed by the owner, and `held` is a confidentiality label that only the
+  owner's release removes.
+- "Only human-typed input is evidence" is an integrity label on input events
+  (`origin`), checked by one `if` in the host. Real CFC: the label travels with
+  the text and only weakens, so an extractor's reading of it could never come
+  out above `unscreened`.
+- The extractor, writer and gardener are kept from deciding by which functions
+  their output reaches. Real CFC: their outputs are low-integrity values that
+  cannot flow into a claim's active state without an owner endorsement.
+
+Suspected missing semantics: endorsement of a model-worded value by an owner's
+explicit UI act, per item; and a label that a rewording invalidates.
+
+## What is left
+
+**Known debt, not fixed here.**
 
 - The page can forge a human. Anything that can reach helm's WebSocket with the
   local key or an allowed login can send a `prompt` or a `claim-add`, and helm
-  takes it for the user. That is the Permissions debt in the README, not new here,
-  and claims inherit it: an agent that could do that could also answer its own
-  permission cards.
-- "Outward" is a list of words. It is broad on purpose (a wrong match costs one
-  press), and a steer that grants something in words not on the list would be
-  told to agents once the user confirmed it. The preamble of the instructions says
-  they grant nothing, and nothing in helm treats them as a grant.
+  takes it for the user. That is the Permissions debt in the README, and claims
+  inherit it.
 - A typed message is queued whole. A human who pastes an agent's text into a
   prompt has typed it, as far as helm can tell.
-- Nobody has reviewed the seed. It is loaded as it stands: 64 claims active, the
-  rest waiting in Questions, Held and Unsettled.
+- `relay` and `bus` origins are defined and refused as evidence, and nothing in
+  this branch produces them: the agent bus does. A relay is not yet linked back
+  to the claim its original words made.
+- A claim confirmed as "about how agents work" is told to agents on the user's
+  say-so; nothing checks that its words do not in fact ask for an outward act.
+  The preamble says the lines grant nothing, and nothing in helm treats them as
+  a grant.
+- Nobody has reviewed the seed.
+
+**Not built.** Each is a design, not code, and none has a stub that pretends.
+
+- **A reviewer that flags an agent acting against a claim.** A read-only pass
+  over a session's log that reports to the user. It must never interrupt a session
+  or answer a card, and its report is agent output, so it is evidence of
+  nothing.
+- **Periodic re-mining** of transcripts from outside helm. A later seed load
+  brings proposals only, so a re-mine is a new `claims.json` and one more load.
+- **Which instructions a session was told.** A session's log does not record the
+  claims revision it started with.
+- **Integrity decay with age.** The score counts an old confirmation as a little
+  uncertainty; nothing demotes a claim.
+- **The gardener on the bus.** It is a claims session today, behind the one call
+  seam.

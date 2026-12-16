@@ -296,10 +296,15 @@ Refresh, and an answer is reused for 30 seconds otherwise.
 ### Claims
 
 helm keeps what you have said about how agents should work as claims, each with
-the words you typed behind it, and tells new sessions the settled ones. It never
-writes to a hand-written `CLAUDE.md`, and a claim never answers a permission
-card. `docs/claims.md` has the rules, what is built and what is not.
-`deno task claims:import` loads the seed in `data/claims-seed`.
+the words you typed behind it, ranks them by how much rides on each times how
+likely it is to be wrong, asks you about the ones at the top, and tells new
+sessions the settled ones in a generated document. It never writes to a
+hand-written `CLAUDE.md`, a claim never answers a permission card, and nothing a
+model words reaches an agent until you have said yes to it. Open it from
+**Claims** in the sidebar (`#/claims`). `deno task claims:import` loads the seed
+in `data/claims-seed`. helm runs no agent for claims unless the config has
+`"claims": {"agents": true}`. `docs/claims.md` has the rules, how it maps onto
+the ACE wants engine, and what is not built.
 
 ### Updating
 

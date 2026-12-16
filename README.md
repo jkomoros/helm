@@ -345,11 +345,14 @@ sub-agents, and where it runs. It is open by default where the window is wide
 enough to sit beside the transcript, and lies over it where it is not; the
 choice is kept in the browser. Pull requests are those whose head is the branch
 checked out in the session's directory (not the repository's default branch),
-and those the session's log links to, newest first (`src/host/pulls.ts`). helm
-asks GitHub through the `gh` CLI, on the GitHub login already on this Mac, in
-the session's directory; without `gh`, or logged out, the rail says so. Nothing
-polls: a page asks when it shows the rail, when the session's turn ends, and on
-Refresh, and an answer is reused for 30 seconds otherwise.
+and those the agent links in its own messages or a `gh pr create`, `gh pr view`
+or `git push` it ran printed, newest first (`src/host/pulls.ts`); links in files
+it read, pages it fetched or the human's prompts do not count. helm asks GitHub
+through the `gh` CLI, on the GitHub login already on this Mac, in the session's
+directory; a link that leads nowhere is left out, and without `gh`, or logged
+out, the rail says so. Nothing polls: a page asks when it shows the rail, when
+the session's turn ends, and on Refresh, and an answer is reused for 30 seconds
+otherwise.
 
 ### Claims
 

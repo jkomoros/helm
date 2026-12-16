@@ -1594,10 +1594,6 @@ pre code {
   font-size: 11.5px;
 }
 
-.details-rail .problem {
-  color: var(--waiting);
-}
-
 .details-status {
   display: flex;
   align-items: center;

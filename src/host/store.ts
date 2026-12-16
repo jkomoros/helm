@@ -854,21 +854,44 @@ export class Store {
   }
 
   /**
-   * The verbatim events of a session that contain `needle`, newest first:
-   * how the details rail finds the pull requests a session's log links to.
+   * The agent's messages and the tool results of a session that contain
+   * `needle`, newest first, with the tool calls those results answer: how
+   * the details rail finds the pull requests a session links to.
    */
-  nativesContaining(
+  eventsContaining(
     sessionId: string,
     needle: string,
     limit: number,
-  ): string[] {
-    return this.#all(
-      `SELECT native FROM events WHERE session_id = ? AND instr(native, ?) > 0
+  ): { events: EventRecord[]; calls: Map<string, EventRecord> } {
+    const events = this.#all(
+      `SELECT * FROM events WHERE session_id = ?
+         AND kind IN ('assistant', 'tool_result') AND instr(native, ?) > 0
        ORDER BY seq DESC LIMIT ?`,
       sessionId,
       needle,
       limit,
-    ).map((row) => String(row.native));
+    ).map(eventFromRow);
+    const ids = [
+      ...new Set(
+        events.filter((event) => event.kind === "tool_result")
+          .map((event) => event.toolUseId)
+          .filter((id): id is string => id !== null),
+      ),
+    ];
+    const calls = new Map<string, EventRecord>();
+    if (ids.length > 0) {
+      const rows = this.#all(
+        `SELECT * FROM events WHERE session_id = ?
+           AND kind IN ('assistant', 'tool_use')
+           AND tool_use_id IN (${ids.map(() => "?").join(", ")})`,
+        sessionId,
+        ...ids,
+      );
+      for (const call of rows.map(eventFromRow)) {
+        calls.set(call.toolUseId!, call);
+      }
+    }
+    return { events, calls };
   }
 
   eventsBefore(sessionId: string, beforeSeq: number, limit: number): EventPage {

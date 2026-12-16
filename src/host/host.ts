@@ -72,7 +72,7 @@ import { machineTools } from "./machine-tools.ts";
 import type { Machines } from "../machines/machines.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
-import { PullFinder, pullLinks } from "./pulls.ts";
+import { PullFinder, sessionPullLinks } from "./pulls.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
   ACTIVITY_KINDS,
@@ -193,7 +193,7 @@ const RESUME_LOOKBACK = 200;
 const CONTEXT_LOOKBACK = 60;
 /** Resumes in a row with no word from the agent before helm leaves it be. */
 const MAX_FRUITLESS_RESUMES = 2;
-/** The newest events that mention GitHub, looked through for pull requests. */
+/** The newest agent messages and tool results that mention GitHub. */
 const LINK_SCAN = 200;
 /** More events than a session's log holds. */
 const WHOLE_LOG = 1_000_000_000;
@@ -969,10 +969,14 @@ export class AgentHost implements HostApi {
     return await this.#pulls.details({
       sessionId,
       cwd: session.cwd,
-      linked: () =>
-        pullLinks(
-          this.#store.nativesContaining(sessionId, "github.com/", LINK_SCAN),
-        ),
+      linked: () => {
+        const { events, calls } = this.#store.eventsContaining(
+          sessionId,
+          "github.com/",
+          LINK_SCAN,
+        );
+        return sessionPullLinks(events, calls);
+      },
     }, fresh);
   }
 

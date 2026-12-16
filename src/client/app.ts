@@ -2817,7 +2817,7 @@ export class HelmApp extends LitElement {
             </p>`
             : nothing}
           ${details?.pullsError
-            ? html`<p class="muted problem">${details.pullsError}</p>`
+            ? html`<p class="muted">${details.pullsError}</p>`
             : nothing}
           ${details
             ? html`<p class="muted small" title="${details.checkedAt}">

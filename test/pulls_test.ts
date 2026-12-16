@@ -13,15 +13,22 @@ import {
   pullFrom,
   pullLinks,
   type RunResult,
+  sessionPullLinks,
   summarizeChecks,
 } from "../src/host/pulls.ts";
+import {
+  normalizeClaudeEvent,
+  normalizeCodexEvent,
+} from "../src/host/normalize.ts";
+import type { EventRecord } from "../src/host/types.ts";
 import { Store } from "../src/host/store.ts";
 import type { PullSummary } from "../src/host/types.ts";
-import { claudeEvents, FakeDriver } from "./fake-driver.ts";
+import { claudeEvents, codexEvents, FakeDriver } from "./fake-driver.ts";
 import { parseClientMessage } from "../src/web/protocol.ts";
 
 const URL_A = "https://github.com/me/repo/pull/12";
 const URL_B = "https://github.com/me/other/pull/3";
+const URL_C = "https://github.com/me/third/pull/7";
 
 const ghPull = (url: string, extra: Record<string, unknown> = {}) => ({
   number: Number(url.split("/").pop()),
@@ -242,6 +249,122 @@ Deno.test("gh missing or logged out is said plainly, and nothing more is tried",
   );
 });
 
+/** Events as the store would give them back, numbered in order. */
+function records(
+  provider: "claude" | "codex",
+  natives: unknown[],
+): EventRecord[] {
+  return natives.map((native, index) => ({
+    sessionId: "s",
+    seq: index + 1,
+    ts: "",
+    source: "provider",
+    ...(provider === "claude"
+      ? normalizeClaudeEvent(native)
+      : normalizeCodexEvent(native)),
+    native,
+  }));
+}
+
+/** The links `sessionPullLinks` takes from events given oldest first. */
+function linksIn(events: EventRecord[]): string[] {
+  const calls = new Map(
+    events.filter((event) => event.kind !== "tool_result" && event.toolUseId)
+      .map((event) => [event.toolUseId!, event]),
+  );
+  return sessionPullLinks([...events].reverse(), calls);
+}
+
+Deno.test("only the agent's words and its gh pr create's output name its pull requests", () => {
+  assertEquals(
+    linksIn(records("claude", [
+      // Files it read or wrote, and the human's prompts, link anything.
+      claudeEvents.toolUse("Read", "read", { file_path: "/w/test.ts" }),
+      claudeEvents.toolResult("read", `const URL = "${URL_B}";`),
+      claudeEvents.toolUse("Write", "write", { content: `see ${URL_B}` }),
+      claudeEvents.toolResult("write", `wrote ${URL_B}`),
+      claudeEvents.toolUse("WebFetch", "fetch", { url: URL_B }),
+      claudeEvents.toolResult("fetch", `changelog: ${URL_B}`),
+      { type: "user", message: { role: "user", content: `look at ${URL_B}` } },
+      // A script that only quotes the command, and what it printed.
+      claudeEvents.toolUse("Bash", "quoted", {
+        command: "python3 - <<'EOF'\nprint('run: gh pr view 7')\nEOF",
+      }),
+      claudeEvents.toolResult("quoted", URL_B),
+      // What the agent says, and what gh pr create printed.
+      claudeEvents.assistant(`Opened ${URL_A}`),
+      claudeEvents.toolUse("Bash", "create", {
+        command: "cd /w && gh pr create --fill",
+      }),
+      claudeEvents.toolResult("create", `${URL_C}\n`),
+    ])),
+    [URL_C, URL_A],
+  );
+  assertEquals(
+    linksIn(records("codex", [
+      codexEvents.command(
+        "t",
+        "completed",
+        "c1",
+        "/bin/zsh -lc 'cat x'",
+        URL_B,
+      ),
+      codexEvents.command(
+        "t",
+        "completed",
+        "c2",
+        "/bin/zsh -lc 'git push -u origin feature'",
+        `remote: ${URL_C}`,
+      ),
+    ])),
+    [URL_C],
+  );
+});
+
+Deno.test("a link that leads nowhere is left out and spoils nothing else", async () => {
+  const { run } = fakeRun({ view: { [URL_B]: ghPull(URL_B) } });
+  const details = await new PullFinder(run).details({
+    sessionId: "s",
+    cwd: "/w",
+    linked: () => [URL_A, URL_B],
+  });
+  assertEquals(details.pulls.map((pull) => pull.url), [URL_B]);
+  assertEquals(details.pullsError, null);
+
+  // gh itself failing on the links is said, once.
+  const missing: RunResult = {
+    ok: false,
+    stdout: "",
+    stderr: "Failed to spawn 'gh': entity not found",
+  };
+  const broken = await new PullFinder((program) =>
+    program === "git"
+      ? Promise.resolve({ ok: true, stdout: "main\n", stderr: "" })
+      : Promise.resolve(missing)
+  ).details({ sessionId: "s", cwd: "/w", linked: () => [URL_A, URL_B] });
+  assertEquals(
+    broken.pullsError,
+    "The gh CLI is not installed, so pull requests are not shown.",
+  );
+});
+
+Deno.test("a branch gh cannot find on GitHub is no problem to show", async () => {
+  const { run } = fakeRun({
+    list: {
+      ok: false,
+      stdout: "",
+      stderr:
+        "GraphQL: Could not resolve to a Repository with the name 'me/repo'.",
+    },
+  });
+  const details = await new PullFinder(run).details({
+    sessionId: "s",
+    cwd: "/w",
+    linked: () => [],
+  });
+  assertEquals(details.pullsError, null);
+});
+
 Deno.test("the host finds the links in a session's log, newest first", async () => {
   const cwd = Deno.makeTempDirSync({ prefix: "helm-test-" });
   try {
@@ -277,9 +400,19 @@ Deno.test("the host finds the links in a session's log, newest first", async () 
     });
     const id = receipt.sessionId!;
     driver.emit(id, claudeEvents.assistant(`Opened ${URL_A}`));
+    driver.emit(id, claudeEvents.toolUse("Read", "read", { file_path: "x" }));
+    driver.emit(id, claudeEvents.toolResult("read", URL_B));
+    driver.emit(
+      id,
+      claudeEvents.toolUse("Bash", "pr", {
+        command: "gh pr view --json url",
+      }),
+    );
+    driver.emit(id, claudeEvents.toolResult("pr", `{"url":"${URL_C}"}`));
     const details = await host.sessionDetails(id);
     assertEquals(details?.sessionId, id);
-    assertEquals(seen, [[URL_A, URL_B]]);
+    // The prompt's link and the file's are not the session's.
+    assertEquals(seen, [[URL_C, URL_A]]);
     assertEquals(await host.sessionDetails("nope"), undefined);
     await host.stop();
   } finally {

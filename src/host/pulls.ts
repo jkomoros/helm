@@ -1,8 +1,7 @@
 /**
  * The pull requests a session has to do with, for the page's details rail:
- * those whose head is the branch checked out in its directory, and those its
- * log links to (a `gh pr create` prints the link, and an agent names the ones
- * it works on).
+ * those whose head is the branch checked out in its directory, and those the
+ * agent itself names or a `gh pr create` it ran printed (`sessionPullLinks`).
  *
  * GitHub is asked through the `gh` CLI, on the GitHub login already on this
  * Mac, in the session's directory. That is the user's own tool and login,
@@ -13,6 +12,7 @@
 
 import type {
   ChecksState,
+  EventRecord,
   PullState,
   PullSummary,
   ReviewState,
@@ -60,7 +60,7 @@ export type Runner = (
 export interface DetailsSource {
   sessionId: string;
   cwd: string;
-  /** Links to pull requests in its log, the most recently mentioned first. */
+  /** Links to its pull requests, the most recently mentioned first. */
   linked: () => string[];
 }
 
@@ -78,6 +78,104 @@ export function pullLinks(texts: string[], limit = MAX_LINKED): string[] {
     }
   }
   return [...seen];
+}
+
+/**
+ * A command whose output names the pull request it made, pushed to or
+ * showed: `gh pr create`, `gh pr view`, `git push`. Matched only where a
+ * command starts (a line's start, after `&&`, `||`, `;` or `|`, or after the
+ * quote of Codex's `zsh -lc '…'`), so a script that merely mentions one, such
+ * as a heredoc or a test, does not count.
+ */
+const PULL_COMMAND =
+  /(?:^|&&|\|\||[;|\n'"])\s*(?:\w+=\S*\s+)*(?:gh\s+pr\s+(?:create|view)|git\s+(?:-C\s+\S+\s+)?push)\b/;
+
+/** The text blocks of a Claude message, leaving out tool calls and thinking. */
+function textBlocks(content: unknown): string[] {
+  if (typeof content === "string") return [content];
+  if (!Array.isArray(content)) return [];
+  return content.filter(isRecord)
+    .filter((block) => block.type === "text" && typeof block.text === "string")
+    .map((block) => block.text as string);
+}
+
+/** A Codex item, from an `item/started` or `item/completed` notification. */
+function codexItem(native: unknown): Record<string, unknown> | null {
+  if (!isRecord(native) || !isRecord(native.params)) return null;
+  return isRecord(native.params.item) ? native.params.item : null;
+}
+
+/** The shell command a tool call ran, from Claude's Bash or Codex's shell. */
+function commandOf(call: EventRecord): string | null {
+  const item = codexItem(call.native);
+  if (typeof item?.command === "string") return item.command;
+  const message = isRecord(call.native) ? call.native.message : null;
+  const content = isRecord(message) ? message.content : null;
+  for (const block of Array.isArray(content) ? content.filter(isRecord) : []) {
+    if (
+      block.type === "tool_use" && block.id === call.toolUseId &&
+      isRecord(block.input) && typeof block.input.command === "string"
+    ) return block.input.command;
+  }
+  return null;
+}
+
+/**
+ * The texts of an event that may name a pull request the session works on.
+ *
+ * A session's log holds every link anything printed: files the agent read
+ * (test fixtures, changelogs), pages it fetched, search results, the human's
+ * prompts. Only two kinds count:
+ * - the agent's own words (an assistant message's text, not its tool calls
+ *   or thinking), which is how it names the pull requests it works on;
+ * - the output of a `PULL_COMMAND` it ran, which is where a `gh pr create`
+ *   prints the link to what it made.
+ * The human's prompts do not count: one that links a pull request to work on
+ * is answered by the agent, which names it; one that links it in passing
+ * (a brief, an example) should not put it in the rail.
+ *
+ * `calls` holds the tool calls that tool results answer, by id.
+ */
+export function pullTexts(
+  event: EventRecord,
+  calls: ReadonlyMap<string, EventRecord>,
+): string[] {
+  const native = isRecord(event.native) ? event.native : {};
+  const item = codexItem(native);
+  if (event.kind === "assistant") {
+    if (item) return item.type === "agentMessage" ? textBlocks(item.text) : [];
+    return textBlocks(isRecord(native.message) ? native.message.content : null);
+  }
+  if (event.kind !== "tool_result" || !event.toolUseId) return [];
+  if (item) {
+    const command = typeof item.command === "string" ? item.command : "";
+    return PULL_COMMAND.test(command) && typeof item.aggregatedOutput ===
+        "string"
+      ? [item.aggregatedOutput]
+      : [];
+  }
+  const call = calls.get(event.toolUseId);
+  const command = call ? commandOf(call) : null;
+  if (!command || !PULL_COMMAND.test(command)) return [];
+  const message = isRecord(native.message) ? native.message : {};
+  const content = Array.isArray(message.content) ? message.content : [];
+  return content.filter(isRecord)
+    .filter((block) =>
+      block.type === "tool_result" && block.tool_use_id === event.toolUseId
+    )
+    .flatMap((block) => textBlocks(block.content));
+}
+
+/**
+ * The links to pull requests a session has to do with, from its events
+ * newest first: see `pullTexts`.
+ */
+export function sessionPullLinks(
+  events: EventRecord[],
+  calls: ReadonlyMap<string, EventRecord>,
+  limit = MAX_LINKED,
+): string[] {
+  return pullLinks(events.flatMap((event) => pullTexts(event, calls)), limit);
 }
 
 const FAILED = new Set([
@@ -205,16 +303,38 @@ export const runCommand: Runner = async (program, args, cwd) => {
   }
 };
 
+/** What the rail says when `gh` itself cannot be used. */
+const NOT_INSTALLED =
+  "The gh CLI is not installed, so pull requests are not shown.";
+const NOT_LOGGED_IN =
+  "gh is not logged in to GitHub. Run gh auth login on this Mac.";
+
+/** Why `gh` itself cannot be used, or null when it ran and said no. */
+function ghUnusable(result: RunResult): string | null {
+  const line = result.stderr.trim().split("\n")[0] ?? "";
+  if (
+    /No such file|ENOENT|command not found|Failed to spawn|entity not found/i
+      .test(line)
+  ) return NOT_INSTALLED;
+  if (/auth login|not logged/i.test(result.stderr)) return NOT_LOGGED_IN;
+  return null;
+}
+
+/**
+ * Whether gh said there is nothing there: no such repository (or none this
+ * login can see), no such pull request, or a directory that is not a GitHub
+ * repository. Said of the branch's pull requests or of one link, that is no
+ * problem worth showing.
+ */
+function nothingThere(result: RunResult): boolean {
+  return /Could not resolve|not found|HTTP 40[34]|not accessible|no pull requests found|not a git repository|no git remotes|none of the git remotes/i
+    .test(result.stderr);
+}
+
 /** The first line of what a failed `gh` said, for the rail. */
 function problem(result: RunResult): string {
-  const line = result.stderr.trim().split("\n")[0] ?? "";
-  if (/not found|No such file|ENOENT/i.test(line)) {
-    return "The gh CLI is not installed, so pull requests are not shown.";
-  }
-  if (/auth login|not logged/i.test(result.stderr)) {
-    return "gh is not logged in to GitHub. Run gh auth login on this Mac.";
-  }
-  return line || "gh failed without saying why.";
+  return ghUnusable(result) ?? (result.stderr.trim().split("\n")[0] ||
+    "gh failed without saying why.");
 }
 
 export class PullFinder {
@@ -276,12 +396,12 @@ export class PullFinder {
         } catch {
           pullsError = "gh's answer could not be read.";
         }
-      } else if (!/not a git repository|no git remotes/i.test(result.stderr)) {
+      } else if (ghUnusable(result) || !nothingThere(result)) {
         pullsError = problem(result);
       }
     }
     const linked = source.linked().filter((url) => !pulls.has(url));
-    if (pullsError === null || !/not installed|not logged/.test(pullsError)) {
+    if (pullsError !== NOT_INSTALLED && pullsError !== NOT_LOGGED_IN) {
       const answers = await Promise.all(
         linked.map((url) =>
           this.#run("gh", ["pr", "view", url, "--json", FIELDS], cwd)
@@ -289,7 +409,10 @@ export class PullFinder {
       );
       for (const result of answers) {
         if (!result.ok) {
-          pullsError ??= problem(result);
+          // A link that leads nowhere (a placeholder, a private repository,
+          // a pull request since deleted) is left out quietly; only gh being
+          // unusable is worth a word, and once.
+          pullsError ??= ghUnusable(result);
           continue;
         }
         try {

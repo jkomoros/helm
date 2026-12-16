@@ -286,6 +286,22 @@ export function toolSummary(
   return line.length > 160 ? `${line.slice(0, 160)}…` : line;
 }
 
+/**
+ * The one line a folded bus message shows: its first sentence, or its first
+ * line if that is shorter, without the marks of markdown that open a line.
+ */
+export function busGist(text: string, limit = 140): string {
+  const line = text.split("\n")
+    .map((each) =>
+      each.replace(/^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)*/, "")
+        .replace(/[*_`]+/g, "").trim()
+    )
+    .find((each) => each && !/^[-=*_]{3,}$/.test(each)) ?? "";
+  const sentence = line.match(/^.+?[.!?:](?=\s|$)/)?.[0] ?? line;
+  const gist = sentence.replace(/\s+/g, " ");
+  return gist.length > limit ? `${gist.slice(0, limit - 1).trimEnd()}…` : gist;
+}
+
 export function isSubagentTool(name: string): boolean {
   return name === "Task" || name === "Agent";
 }

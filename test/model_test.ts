@@ -4,7 +4,12 @@ import {
   normalizeCodexEvent,
 } from "../src/host/normalize.ts";
 import type { EventRecord } from "../src/host/types.ts";
-import { MAIN_SCOPE, toolSummary, Transcript } from "../src/client/model.ts";
+import {
+  busGist,
+  MAIN_SCOPE,
+  toolSummary,
+  Transcript,
+} from "../src/client/model.ts";
 import { claudeEvents, codexEvents } from "./fake-driver.ts";
 
 /** Numbers provider events the way the host's log does. */
@@ -505,4 +510,22 @@ Deno.test("bus messages are items of their own, never the user's", () => {
     [items[1].direction, items[1].message, items[1].delivery],
     ["in", "report", "wait"],
   );
+});
+
+Deno.test("a folded bus message shows its first sentence, plainly", () => {
+  assertEquals(
+    busGist("Done. Landed abc123 on main.\nMore detail here."),
+    "Done.",
+  );
+  assertEquals(busGist("\n\n## Summary\n\nAll **tests** pass"), "Summary");
+  assertEquals(busGist("- first item\n- second"), "first item");
+  assertEquals(busGist("---\nReal start"), "Real start");
+  assertEquals(
+    busGist("Version 1.5 shipped today"),
+    "Version 1.5 shipped today",
+  );
+  assertEquals(busGist(""), "");
+  const long = busGist("word ".repeat(100), 40);
+  assertEquals(long.length, 40);
+  assert(long.endsWith("…"));
 });

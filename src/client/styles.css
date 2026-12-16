@@ -1193,13 +1193,98 @@ option.reserve {
   overflow-wrap: anywhere;
 }
 
-/* A bus message: an agent's words, kept apart from the human's bubble. */
+/*
+ * A bus message: an agent's words, kept apart from the human's bubble. It
+ * folds to one line (who, and its first sentence) and unfolds on a tap.
+ */
 .bus {
   max-width: 85%;
   padding: 6px 10px 8px;
   border: 1px dashed var(--line);
   border-radius: 8px;
   background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+details.bus {
+  padding: 0;
+  font-size: 12.5px;
+}
+
+details.bus > summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 10px;
+  color: var(--muted);
+  cursor: pointer;
+  list-style: none;
+}
+
+details.bus > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.bus > summary:hover {
+  color: var(--text);
+}
+
+details.bus[open] {
+  padding-bottom: 8px;
+}
+
+details.bus[open] > summary {
+  border-bottom: 1px dashed var(--line);
+  margin-bottom: 4px;
+}
+
+details.bus > :not(summary) {
+  margin-left: 10px;
+  margin-right: 10px;
+}
+
+.bus-who {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.bus-arrow {
+  font-family: var(--mono);
+}
+
+.bus-gist {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  opacity: 0.8;
+}
+
+details.bus[open] .bus-gist {
+  display: none;
+}
+
+details.bus[open] .bus-who {
+  max-width: none;
+  flex: 0 1 auto;
+}
+
+@media (pointer: coarse) {
+  details.bus > summary {
+    min-height: 40px;
+  }
+}
+
+@media (max-width: 600px) {
+  details.bus {
+    max-width: 100%;
+  }
 }
 
 .bus.parked {
@@ -1249,6 +1334,7 @@ option.reserve {
 }
 
 .bus-mark {
+  flex: none;
   padding: 0 5px;
   border: 1px solid var(--line);
   border-radius: 4px;

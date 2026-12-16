@@ -11,6 +11,7 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { renderMarkdown } from "./markdown.ts";
 import { copyable, splitCommand } from "./copy.ts";
 import {
+  busGist,
   type DraftBlock,
   isSubagentTool,
   type Item,
@@ -207,6 +208,34 @@ export class TranscriptView extends LitElement {
     this.requestUpdate();
   }
 
+  /** A bus message unfolded: how it came, the user's words, the text. */
+  #busOpen(item: Extract<Item, { type: "bus" }>, how: string): TemplateResult {
+    return html`
+      ${how ? html`<div class="bus-head">${how}</div>` : nothing}
+      ${item.relay
+        ? html`
+          <div
+            class="bus-relay"
+            title="helm copied these words from its own record of what you typed. The agent chose them and could not change them."
+          >
+            <div class="bus-head">
+              <span class="bus-mark verified">your words</span>
+              What you
+              (${item.relay.saidBy}) typed to
+              <a href="#/s/${item.relay.saidTo}">${item.relay
+                .saidToTitle || item.relay.saidTo}</a>
+              · ${item.relay.saidAt.slice(0, 16).replace("T", " ")} ·
+              passed on by ${item.relay.via.join(", then ")}
+            </div>
+            <div class="bus-body">${relayLines(item.relay)}</div>
+          </div>
+          <div class="bus-head">The agent's own words:</div>
+        `
+        : nothing}
+      <div class="bus-body">${item.text}</div>
+    `;
+  }
+
   #item(item: Item): TemplateResult {
     switch (item.type) {
       case "user":
@@ -217,67 +246,63 @@ export class TranscriptView extends LitElement {
         `;
       case "bus": {
         const incoming = item.direction === "in";
-        const what = item.message === "spawn"
-          ? incoming ? "Brief from parent session" : "Started sub-agent"
+        // A word for what it was, then the session at the other end.
+        const [arrow, what] = item.message === "spawn"
+          ? incoming ? ["↓", "brief from"] : ["↓", "started"]
           : item.message === "report"
-          ? incoming ? "Report from sub-agent" : "Reported to parent session"
+          ? incoming ? ["↑", "report from"] : ["↑", "report to"]
           : incoming
-          ? "Message from session"
-          : "Sent to session";
+          ? ["←", "from"]
+          : ["→", "to"];
         const how = item.delivery === "wait"
-          ? " · taken by its wait"
+          ? "Taken by its wait."
           : item.delivery === "logged"
-          ? " · not delivered: this session is archived"
+          ? "Not delivered: this session is archived."
           : "";
+        const open = this.#open.has(item.key);
         return html`
-          <div
+          <details
             class="item bus ${item.direction}"
             data-key="${item.key}"
-            title="Sent by an agent over the helm bus, not by you"
+            .open="${open}"
+            @toggle="${(event: Event) => this.#toggle(item.key, event)}"
           >
-            <div class="bus-head">
+            <summary
+              title="Sent by an agent over the helm bus, not by you.${how
+                ? ` ${how}`
+                : ""} ${open ? "Click to fold." : "Click to read it all."}"
+            >
               <span class="bus-mark">bus</span>
-              ${what}
-              <a href="#/s/${item.peer}">${item.peerTitle ||
-                item.peer}</a>${how}
-            </div>
-            ${item.relay
-              ? html`
-                <div
-                  class="bus-relay"
-                  title="helm copied these words from its own record of what you typed. The agent chose them and could not change them."
-                >
-                  <div class="bus-head">
-                    <span class="bus-mark verified">your words</span>
-                    What you
-                    (${item.relay.saidBy}) typed to
-                    <a href="#/s/${item.relay.saidTo}">${item.relay
-                      .saidToTitle || item.relay.saidTo}</a>
-                    · ${item.relay.saidAt.slice(0, 16).replace("T", " ")} ·
-                    passed on by ${item.relay.via.join(", then ")}
-                  </div>
-                  <div class="bus-body">${relayLines(item.relay)}</div>
-                </div>
-                <div class="bus-head">The agent's own words:</div>
-              `
-              : nothing}
-            <div class="bus-body">${item.text}</div>
-          </div>
+              <span class="bus-who"><span class="bus-arrow">${arrow}</span>
+                ${what} <a href="#/s/${item.peer}">${item.peerTitle ||
+                  item.peer}</a></span>
+              ${item.relay
+                ? html`<span class="bus-mark verified">your words</span>`
+                : nothing}
+              <span class="bus-gist">${busGist(item.text)}</span>
+            </summary>
+            ${open ? this.#busOpen(item, how) : nothing}
+          </details>
         `;
       }
-      case "helm":
+      case "helm": {
+        const open = this.#open.has(item.key);
         return html`
-          <div
-            class="item bus"
+          <details
+            class="item bus helm"
             data-key="${item.key}"
-            title="Written by helm itself, not by you"
+            .open="${open}"
+            @toggle="${(event: Event) => this.#toggle(item.key, event)}"
           >
-            <div class="bus-head">
-              <span class="bus-mark">helm</span> told the agent
-            </div>
-            <div class="bus-body">${item.text}</div>
-          </div>
+            <summary title="Written by helm itself, not by you">
+              <span class="bus-mark">helm</span>
+              <span class="bus-who">told the agent</span>
+              <span class="bus-gist">${busGist(item.text)}</span>
+            </summary>
+            ${open ? html`<div class="bus-body">${item.text}</div>` : nothing}
+          </details>
         `;
+      }
       case "bus-parked": {
         return html`
           <div class="item bus parked" data-key="${item.key}">

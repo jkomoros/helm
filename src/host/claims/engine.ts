@@ -182,6 +182,9 @@ export const CLAIMS_CONFIG_BOUNDS: Record<
   runTimeoutMinutes: [1, 60],
 };
 
+/** The title of the gardener's session, the one claims session in view. */
+export const GARDENER_TITLE = "Claims gardener";
+
 /** One call to an agent, as the host is asked to make it. */
 export interface AgentCall {
   kind: ClaimsRun["kind"];
@@ -207,6 +210,17 @@ export interface AgentCall {
 export interface AgentAnswer {
   text: string;
   tokens: number;
+}
+
+/**
+ * What a call's answer rejects with when the human stopped its session (or
+ * archived it) from the page. The run is recorded as stopped, not failed.
+ */
+export class AgentStopped extends Error {
+  constructor(message = "Stopped by you.") {
+    super(message);
+    this.name = "AgentStopped";
+  }
 }
 
 export type CallAgent = (
@@ -2018,7 +2032,8 @@ export class ClaimsEngine {
         this.#store.context(),
         this.#store.questions(),
       ),
-      title: `Claims: tending ${batch.length} claims`,
+      // One name for every pass: the session in the sidebar is the gardener.
+      title: GARDENER_TITLE,
     };
     if (batch.length < 2) {
       throw new ClaimsError("nothing-to-tend", "There is too little to tend.");
@@ -2392,7 +2407,7 @@ export class ClaimsEngine {
           // that fails over and over inside the day's tokens.
           this.#store.finishRun(
             runId,
-            "failed",
+            error instanceof AgentStopped ? "stopped" : "failed",
             message.slice(0, 500),
             estimate,
           );

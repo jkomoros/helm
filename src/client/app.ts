@@ -1432,15 +1432,19 @@ export class HelmApp extends LitElement {
     };
     for (const session of sessions) {
       // A claims run's session is reached from the Claims page, where the run
-      // is listed; one per run would bury the archive.
-      if (session.role === "claims") continue;
+      // is listed; one per run would bury the archive. The gardener's latest
+      // pass is the one in view, pinned with helm's other sessions of its own.
+      if (session.role === "claims" && session.archived) continue;
       if (nested(session)) {
         spawned.set(session.parentId!, [
           ...(spawned.get(session.parentId!) ?? []),
           session,
         ]);
       }
-      if (session.role === "orchestrator" && !session.archived) {
+      if (
+        (session.role === "orchestrator" || session.role === "claims") &&
+        !session.archived
+      ) {
         orchestrators.push(session);
       } else if (
         this.#heldCount(session) > 0 || session.overage === "held"
@@ -3505,31 +3509,55 @@ export class HelmApp extends LitElement {
             held.map((act) => this.#heldCard(act))
           }</div>`
           : nothing}
-        <div class="composer">
-          <textarea
-            rows="1"
-            data-draft="message:${session.id}"
-            placeholder="${active
-              ? `Message ${label} while it works…`
-              : `Message ${label}…`}"
-            @input="${(event: Event) =>
-              this.#autosize(event.currentTarget as HTMLTextAreaElement)}"
-            @keydown="${this.#composerKey}"
-          ></textarea>
-          ${active
-            ? html`
-              <button
-                class="stop"
-                title="Interrupt the turn"
-                @click="${command({
-                  kind: "interrupt",
-                  sessionId: session.id,
-                })}"
-              >Stop</button>
-            `
-            : nothing}
-          <button class="primary" @click="${this.#send}">Send</button>
-        </div>
+        ${session.role === "claims"
+          ? html`
+            <div class="composer">
+              <p class="muted">
+                helm runs this session for its claims. It only proposes, and
+                takes no messages: answer it on the
+                <a href="#/claims">Claims page</a>.
+              </p>
+              ${active
+                ? html`
+                  <button
+                    class="stop"
+                    title="Stop this run"
+                    @click="${command({
+                      kind: "interrupt",
+                      sessionId: session.id,
+                    })}"
+                  >Stop</button>
+                `
+                : nothing}
+            </div>
+          `
+          : html`
+            <div class="composer">
+              <textarea
+                rows="1"
+                data-draft="message:${session.id}"
+                placeholder="${active
+                  ? `Message ${label} while it works…`
+                  : `Message ${label}…`}"
+                @input="${(event: Event) =>
+                  this.#autosize(event.currentTarget as HTMLTextAreaElement)}"
+                @keydown="${this.#composerKey}"
+              ></textarea>
+              ${active
+                ? html`
+                  <button
+                    class="stop"
+                    title="Interrupt the turn"
+                    @click="${command({
+                      kind: "interrupt",
+                      sessionId: session.id,
+                    })}"
+                  >Stop</button>
+                `
+                : nothing}
+              <button class="primary" @click="${this.#send}">Send</button>
+            </div>
+          `}
         ${this.#subagent
           ? this.#subagentView(session, this.#subagent)
           : nothing}

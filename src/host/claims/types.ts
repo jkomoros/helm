@@ -521,7 +521,8 @@ export interface ClaimsRun {
   id: string;
   kind: "extract" | "wording" | "garden" | "say";
   sessionId: string | null;
-  state: "running" | "succeeded" | "failed";
+  /** `stopped`: the human stopped or archived its session from the page. */
+  state: "running" | "succeeded" | "failed" | "stopped";
   startedAt: string;
   finishedAt: string | null;
   /** A sentence on what came of it. */

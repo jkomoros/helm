@@ -1164,7 +1164,7 @@ export class ClaimsStore implements ClaimLedger {
 
   finishRun(
     id: string,
-    state: "succeeded" | "failed",
+    state: "succeeded" | "failed" | "stopped",
     outcome: string,
     tokens: number,
   ): void {

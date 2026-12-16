@@ -307,8 +307,28 @@ be. Nothing is stored for a set of claims that already has an open resolution or
 an open question, or that he dismissed while the claims are unchanged. It adds
 no question beyond `maxOpenQuestions`. The Gardener tab has the switch, "last
 ran / next run / spent", and a "Look now" button. Its call goes through one
-function (`CallAgent` in `engine.ts`), which is the seam for running it as a
-bus-spawned session later.
+function (`CallAgent` in `engine.ts`).
+
+Each pass is a helm session in view: "Claims gardener", top level, pinned in the
+sidebar beside the orchestrator. The human can read it, stop it and archive it;
+stopping or archiving it ends the run as `stopped` (counted against the day's
+budget like any run), and whatever it says after that is not read. It takes no
+messages: what the human types to it is refused and pointed at the Claims page,
+so nothing typed there can turn into a steer read back from its own output. Its
+model and mode cannot be changed from the page. It is still a `claims` session
+in every other respect: no tools, settings or MCP servers, every permission
+request refused, its own model and budget, and no place under the bus's limits
+(`occupies` in `bus.ts`).
+
+Each pass is a fresh session, and the previous one goes to the archive as the
+next starts, so one gardener is in view. A fresh session reads the claims as
+they stand and not its own earlier answers, which are unconfirmed suggestions
+and should not compound; it keeps each pass's tokens within what the budget
+estimates; and it needs no resume through the vendor binary. Archived passes are
+reached from the run list on the Claims page, as the extractor's and the
+writer's are (those are archived from the start). It is not a bus participant:
+it has no tools to use the bus with, and its answer goes back to the engine, not
+to another agent, so a bus parent would only add a report nobody should act on.
 
 The seed's questions came with answers that are words only: nothing says what
 each would do to a claim. The gardener is shown up to 12 such open questions
@@ -473,5 +493,3 @@ explicit UI act, per item; and a label that a rewording invalidates.
   design is under "An outward claim and the tap".
 - **Integrity decay with age.** The score counts an old confirmation as a little
   uncertainty; nothing demotes a claim.
-- **The gardener on the bus.** It is a claims session today, behind the one call
-  seam.

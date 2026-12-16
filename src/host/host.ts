@@ -43,6 +43,7 @@ import {
 import {
   type AgentAnswer,
   type AgentCall,
+  AgentStopped,
   type ClaimsConfig,
   ClaimsEngine,
   ClaimsError,
@@ -788,8 +789,10 @@ export class AgentHost implements HostApi {
         );
         this.#store.updateSession(session.id, {
           status: "idle",
-          statusDetail: "helm restarted while this session was working. " +
-            "Send a message to resume it.",
+          statusDetail: session.role === "claims"
+            ? "helm restarted during this run. A later run picks it up."
+            : "helm restarted while this session was working. " +
+              "Send a message to resume it.",
         }, { touch: false });
       }
     }
@@ -1656,10 +1659,21 @@ export class AgentHost implements HostApi {
         return this.#setMode(sessionId, command.mode, command.issuedBy);
       case "set-model":
         return this.#setModel(sessionId, command.model, command.issuedBy);
-      case "archive":
-        this.#requireSession(sessionId);
+      case "archive": {
+        const session = this.#requireSession(sessionId);
         this.#archive(sessionId, command.archived, command.issuedBy);
+        // A claims run put away from the page stops, as a stop would.
+        if (
+          command.archived && session.role === "claims" &&
+          this.#agentCalls.has(sessionId)
+        ) {
+          return this.#interrupt(sessionId, command.issuedBy, {
+            kind: "human",
+            issuedBy: command.issuedBy,
+          }).then(() => ({}));
+        }
         return Promise.resolve({});
+      }
       case "dismiss-archive-request": {
         const session = this.#requireSession(sessionId);
         if (session.archiveRequest) {
@@ -2268,10 +2282,19 @@ export class AgentHost implements HostApi {
    * permission request it somehow makes is refused. It runs on the default
    * profile's login, through the driver, like every other session.
    *
-   * This is the seam for the agent bus: a claims agent that needs tools (to
-   * read a transcript, say) would be spawned as a bus session here instead,
-   * and the engine, which only sees `AgentCall` in and an answer out, would
-   * not change.
+   * A gardener pass is the one claims session in view: it is left
+   * unarchived, at the top level, so the human can read it, stop it and
+   * archive it like any other (and stopping or archiving it ends the run as
+   * stopped). Each pass is a session of its own, which reads the claims
+   * afresh, and the previous pass goes to the archive as it starts. The
+   * extractor and the writer stay archived from the start: there is one of
+   * those per batch, and nothing in them to watch.
+   *
+   * None of them is on the bus: none has tools, so it could not use the bus,
+   * and what it says goes back to the engine, not to another agent. A claims
+   * agent that needs tools (to read a transcript, say) would be spawned as a
+   * bus session here instead, and the engine, which only sees `AgentCall` in
+   * and an answer out, would not change.
    */
   #callAgent(
     call: AgentCall,
@@ -2300,8 +2323,18 @@ export class AgentHost implements HostApi {
       sandboxWritePaths: [],
       role: "claims",
     });
-    // Kept out of the way of the sessions the human works in.
-    this.#updateSession(sessionId, { archived: true }, false);
+    const inView = call.kind === "garden";
+    for (const before of this.#store.listSessions()) {
+      // One gardener in view: the last pass is put away as this one starts.
+      // A claims session is in view only if it is a gardener's.
+      if (
+        inView && before.id !== sessionId && before.role === "claims" &&
+        !before.archived
+      ) this.#updateSession(before.id, { archived: true }, false);
+    }
+    // The extractor and the writer are kept out of the way of the sessions
+    // the human works in.
+    if (!inView) this.#updateSession(sessionId, { archived: true }, false);
     this.#recordPrompt(session, call.prompt, HELM_ISSUER, {
       kind: "system",
       reason: "claims",
@@ -2768,7 +2801,10 @@ export class AgentHost implements HostApi {
     if (session.role === "claims") {
       throw new CommandError(
         "helm-session",
-        "This is a call helm made for its claims. It takes no messages.",
+        "This is a session helm runs for its claims, and it takes no " +
+          "messages: what it says only proposes, and what it is shown comes " +
+          "from the claims themselves. Answer its suggestions on the Claims " +
+          "page, or add a note to a claim there.",
       );
     }
     this.#requireNotHeldForCredits(session);
@@ -3583,6 +3619,11 @@ export class AgentHost implements HostApi {
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
     const driver = this.#driverFor(session.provider);
+    // A claims run stopped from the page ends as stopped, and whatever its
+    // agent says after this is not read.
+    if (session.role === "claims") {
+      this.#agentCalls.get(sessionId)?.reject(new AgentStopped());
+    }
     this.#append(
       sessionId,
       helmEvent(
@@ -3678,12 +3719,24 @@ export class AgentHost implements HostApi {
     return Promise.resolve({});
   }
 
+  /** A claims session keeps the model and mode helm gave it. */
+  #requireNotClaims(role: StoredSession["role"]): void {
+    if (role === "claims") {
+      throw new CommandError(
+        "helm-session",
+        "This is a session helm runs for its claims. Its model and mode are " +
+          "set in the claims config.",
+      );
+    }
+  }
+
   async #setMode(
     sessionId: string,
     mode: string,
     issuedBy: string,
   ): Promise<Record<string, unknown>> {
-    const { provider } = this.#requireSession(sessionId);
+    const { provider, role } = this.#requireSession(sessionId);
+    this.#requireNotClaims(role);
     this.#requireMode(provider, mode);
     this.#requireSucceeded(
       await this.#driverFor(provider).setMode(sessionId, mode),
@@ -3882,7 +3935,8 @@ export class AgentHost implements HostApi {
     id: string,
     issuedBy: string,
   ): Promise<Record<string, unknown>> {
-    const { provider, profile } = this.#requireSession(sessionId);
+    const { provider, profile, role } = this.#requireSession(sessionId);
+    this.#requireNotClaims(role);
     const model = await this.#requireModel(provider, profile, id);
     this.#requireSucceeded(
       await this.#driverFor(provider).setModel(sessionId, id),

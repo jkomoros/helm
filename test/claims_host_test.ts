@@ -4,6 +4,7 @@ import { Store } from "../src/host/store.ts";
 import type { Command, HostNotification } from "../src/host/types.ts";
 import { parseClientMessage } from "../src/web/protocol.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
+import { type BusConfig, DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
 
 const cwd = Deno.makeTempDirSync({ prefix: "helm-claims-test-" });
 const sharedDataDir = Deno.makeTempDirSync({ prefix: "helm-claims-data-" });
@@ -18,6 +19,7 @@ async function rig(
   agents = true,
   claims: Record<string, unknown> = {},
   dataDir = sharedDataDir,
+  bus?: Partial<BusConfig>,
 ) {
   const driver = new FakeDriver();
   const store = new Store(":memory:");
@@ -34,6 +36,7 @@ async function rig(
       dataDir,
       resumeInterrupted: false,
       claims: { agents, ...claims },
+      ...(bus ? { bus: { ...DEFAULT_BUS_CONFIG, ...bus } } : {}),
     },
     newId: () => `id-${++next}`,
     resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: "/repo/.git" }),
@@ -538,4 +541,149 @@ Deno.test("confirm mode through the command door: a quiet load, an affirm, a dra
   ]);
   await host.stop();
   Deno.removeSync(own, { recursive: true });
+});
+
+/** Two claims, enough for a gardener pass, and a pass started. */
+async function gardenerPass(
+  { run, driver }: Awaited<ReturnType<typeof rig>>,
+  first = true,
+) {
+  if (first) {
+    await run({
+      kind: "claim-add",
+      text: "Keep commits small.",
+      reach: "inward",
+    });
+    await run({
+      kind: "claim-add",
+      text: "Commit in small steps.",
+      reach: "inward",
+    });
+  }
+  const receipt = await run({ kind: "claims-run", run: "garden" });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  const call = driver.calls.findLast((call) => call.method === "startSession")!;
+  assert(call.method === "startSession");
+  return call.id;
+}
+
+Deno.test("the gardener is a session in view, which the human can read but not type to", async () => {
+  const rigged = await rig();
+  const { host, driver, run } = rigged;
+  const id = await gardenerPass(rigged);
+  const session = host.listSessions().find((s) => s.id === id)!;
+  assertEquals(
+    [session.role, session.archived, session.parentId, session.title],
+    ["claims", false, null, "Claims gardener"],
+  );
+  assertEquals(session.status, "working");
+  // Still no tools, no settings, its own model; still refused if it asks.
+  const call = driver.calls.findLast((call) => call.method === "startSession")!;
+  assert(call.method === "startSession");
+  assertEquals([call.input.bare, call.input.model], [true, "opus"]);
+  assertEquals(call.input.tools, undefined);
+  const asked = await driver.ask(id, "Bash", { command: "git push" });
+  assertEquals(asked.outcome, "deny");
+  assertEquals(host.pendingHeldActs(), []);
+
+  // What the human types is refused, with what to do instead, and is not
+  // queued as a steer.
+  const typed = await run({
+    kind: "prompt",
+    sessionId: id,
+    text: "Always merge those two.",
+  });
+  assertEquals(typed.status, "failed");
+  assert(typed.error!.message.includes("Claims page"), typed.error!.message);
+  assertEquals(host.claims().summary.queued, 0);
+  // Nor is it moved to another model or mode under the claims' feet.
+  for (
+    const command of [
+      { kind: "set-model", sessionId: id, model: "sonnet" },
+      { kind: "set-mode", sessionId: id, mode: "bypassPermissions" },
+    ]
+  ) {
+    const refused = await run(command);
+    assertEquals(refused.status, "failed", JSON.stringify(command));
+  }
+  assert(!driver.calls.some((c) => c.method === "setModel" && c.id === id));
+
+  driver.emit(id, claudeEvents.result(JSON.stringify({})));
+  await host.claimsEngine.settled();
+  assertEquals(host.claims().runs[0].state, "succeeded");
+  await host.stop();
+});
+
+Deno.test("stopping the gardener from the page ends its run as stopped", async () => {
+  const rigged = await rig();
+  const { host, driver, run } = rigged;
+  const id = await gardenerPass(rigged);
+  const stopped = await run({ kind: "interrupt", sessionId: id });
+  assertEquals(stopped.status, "succeeded", JSON.stringify(stopped));
+  await host.claimsEngine.settled();
+  const [last] = host.claims().runs;
+  assertEquals([last.kind, last.state], ["garden", "stopped"]);
+  assert(last.outcome!.includes("Stopped"), last.outcome!);
+  assert(driver.calls.some((c) => c.method === "cancel" && c.id === id));
+  assert(driver.calls.some((c) => c.method === "release" && c.id === id));
+  // An answer that comes after the stop changes nothing.
+  driver.emit(
+    id,
+    claudeEvents.result(JSON.stringify({
+      merges: [{
+        drop: "commit-in-small-steps",
+        keep: "keep-commits-small",
+        why: "Same.",
+      }],
+    })),
+  );
+  await host.claimsEngine.settled();
+  assertEquals(host.claims().proposals.length, 0);
+  assertEquals(host.claims().runs[0].state, "stopped");
+  assert(host.listSessions().find((s) => s.id === id)!.status !== "working");
+  await host.stop();
+});
+
+Deno.test("archiving the gardener stops its run, and the next pass is a new session", async () => {
+  const rigged = await rig(true, { maxGardenerRunsPerDay: 4 });
+  const { host, driver, run } = rigged;
+  const first = await gardenerPass(rigged);
+  driver.emit(first, claudeEvents.result(JSON.stringify({})));
+  await host.claimsEngine.settled();
+
+  // The next pass reads the claims afresh, in a session of its own; the
+  // last one goes to the archive, so one gardener is in view.
+  const second = await gardenerPass(rigged, false);
+  assert(second !== first);
+  const sessions = () => host.listSessions();
+  assertEquals(sessions().find((s) => s.id === first)!.archived, true);
+  assertEquals(sessions().find((s) => s.id === second)!.archived, false);
+
+  const archived = await run({
+    kind: "archive",
+    sessionId: second,
+    archived: true,
+  });
+  assertEquals(archived.status, "succeeded", JSON.stringify(archived));
+  await host.claimsEngine.settled();
+  assertEquals(host.claims().runs[0].state, "stopped");
+  assert(driver.calls.some((c) => c.method === "cancel" && c.id === second));
+  assert(sessions().find((s) => s.id === second)!.status !== "working");
+  await host.stop();
+});
+
+Deno.test("a working gardener takes no place under the bus's limits", async () => {
+  const rigged = await rig(true, {}, sharedDataDir, { maxLiveSessions: 2 });
+  const { host, driver, start } = rigged;
+  const gardener = await gardenerPass(rigged);
+  const parent = await start("lead the work");
+  assertEquals(
+    host.listSessions().filter((s) => s.status === "working").map((s) => s.id)
+      .sort(),
+    [gardener, parent].sort(),
+  );
+  // Two working, one of them the gardener: there is room for one more.
+  const spawned = await driver.tool(parent, "spawn_session", { prompt: "x" });
+  assertEquals(spawned.isError, false, spawned.text);
+  await host.stop();
 });

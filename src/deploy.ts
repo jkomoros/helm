@@ -125,6 +125,11 @@ export class Deployer {
   #again = false;
   /** The commit that passed its preflight, with what it changes. */
   #ready: { commit: string; changes: string[] } | null = null;
+  /**
+   * Newer code being checked after something was already offered, so the
+   * pages say so rather than offer what would no longer start.
+   */
+  #checking: { commit: string; changes: string[] } | null = null;
   /** The commit that failed its preflight, with how. */
   #refused: { commit: string; problem: string; dirty?: boolean } | null = null;
   /** A human has agreed to the update, or none needs to. */
@@ -167,6 +172,16 @@ export class Deployer {
   /** What the pages show. Null when there is nothing newer to run. */
   status(): UpdateStatus | null {
     const canRestart = this.#options.supervised;
+    if (this.#checking) {
+      return {
+        ...this.#checking,
+        problem: null,
+        approved: this.#approved,
+        waitingFor: this.#landing(),
+        canRestart,
+        checking: true,
+      };
+    }
     if (this.#ready) {
       return {
         ...this.#ready,
@@ -193,13 +208,27 @@ export class Deployer {
     return () => this.#listeners.delete(listener);
   }
 
-  /** A human's answer, for the update their page was showing. */
-  approve(commit: string, approved: boolean, now = false): void {
-    if (this.#ready?.commit !== commit || !this.#options.supervised) return;
+  /**
+   * A human's answer, for the update their page was showing. It stands for
+   * newer code that passes its checks after it, until a check fails. Returns
+   * why it could not be taken, or null.
+   */
+  approve(commit: string, approved: boolean, now = false): string | null {
+    if (!this.#options.supervised) {
+      return "Nothing would start helm again, so restart it by hand.";
+    }
+    const offered = this.#checking?.commit ?? this.#ready?.commit;
+    if (offered !== commit) {
+      return offered
+        ? "helm's checkout has moved on since that update was offered; " +
+          "the page now shows the newer one."
+        : "That update is no longer on offer.";
+    }
     this.#approved = approved;
     this.#now = approved && now;
     this.#publish();
     this.consider();
+    return null;
   }
 
   #publish(): void {
@@ -284,14 +313,19 @@ export class Deployer {
       const commit = head();
       if (!commit || !running || commit === running) {
         this.#ready = null;
+        this.#checking = null;
         this.#refused = null;
         return;
       }
-      if (commit === this.#refused?.commit) return;
+      if (commit === this.#refused?.commit) {
+        this.#checking = null;
+        return;
+      }
       if (commit !== this.#ready?.commit) {
-        // Mid-turn, the orchestrator may have more to land.
-        const status = this.#orchestrator()?.status;
-        if (status === "working" || status === "waiting") return;
+        // Checked whether or not the orchestrator is mid-turn: it can stay
+        // mid-turn for as long as its sub-agents are landing, and a check
+        // changes nothing. Commits landed in a burst are settled by
+        // `watchHead`, and one landed during a check is checked after it.
         if (!await this.#try(running, commit)) continue;
         if (this.#refused) return;
         // Live already, without a restart.
@@ -312,7 +346,11 @@ export class Deployer {
     const { supervised, head, changes, automatic, preflight, page } =
       this.#options;
     const name = commit.slice(0, 7);
+    // Something was offered: the pages say newer code is being checked
+    // rather than drop the banner or offer what would no longer start.
+    const shown = this.#ready !== null || this.#checking !== null;
     this.#ready = null;
+    this.#checking = null;
     this.#refused = null;
     const dirt = this.#options.dirty?.() ?? null;
     if (dirt !== null) {
@@ -329,9 +367,15 @@ export class Deployer {
       return this.#tryPage(page, commit);
     }
     this.#note(`Checking ${name} before deploying it`);
+    const listed = changes?.(running, commit) ?? [];
+    if (shown) {
+      this.#checking = { commit, changes: listed };
+      this.#publish();
+    }
     const problem = await preflight();
     // What was tried is not what would start.
     if (this.#stopped || head() !== commit) return false;
+    this.#checking = null;
     if (problem !== null) {
       this.#refused = { commit, problem };
       this.#approved = automatic ?? false;
@@ -339,7 +383,7 @@ export class Deployer {
       await this.#reportFailure(name, problem);
       return true;
     }
-    this.#ready = { commit, changes: changes?.(running, commit) ?? [] };
+    this.#ready = { commit, changes: listed };
     if (automatic) this.#approved = true;
     if (!supervised) {
       this.#note(

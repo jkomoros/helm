@@ -21,6 +21,11 @@ Deno.test("each update state has a short label, the rest in the bubble", () => {
       "Update after 2 sub-agents",
     ],
     [{ approved: true }, "Updating…"],
+    [{ checking: true }, "Checking newer code"],
+    [
+      { checking: true, approved: true, waitingFor: ["A"] },
+      "Checking newer code",
+    ],
     [{ canRestart: false }, "Restart helm to update"],
     [{ problem: "tests failed" }, "Update failed its checks"],
     [

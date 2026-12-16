@@ -56,6 +56,11 @@ export interface UpdateStatus {
    * worktree; `problem` lists them. Moving them clears it.
    */
   dirty?: boolean;
+  /**
+   * The checkout moved past what was offered, and this newer commit is being
+   * checked. An answer to it stands once it passes.
+   */
+  checking?: boolean;
 }
 
 export type ServerMessage =

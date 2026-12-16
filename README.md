@@ -389,8 +389,10 @@ the ACE wants engine, and what is not built.
 ### Updating
 
 helm watches the commit of the checkout it serves (`src/deploy.ts`). When that
-moves, whoever moved it, and the orchestrator is not mid-turn, helm looks at
-which files changed since the code that is live, and takes one of two lanes.
+moves, whoever moved it, and has stayed put for a few seconds, helm looks at
+which files changed since the code that is live, and takes one of two lanes. It
+does not wait for the orchestrator's turn to end: the orchestrator stays
+mid-turn for as long as its sub-agents are landing, and a check changes nothing.
 
 **The page alone.** When every changed file is the page's (under `src/client/`,
 or its icons) or not run by helm at all (`test/`, `scripts/`, `docs/`, `*.md`),
@@ -417,7 +419,11 @@ either kind.
    waits only while the orchestrator has a sub-agent running: those are landing
    code, and each landing brings another update anyway. While it waits, the page
    names them and offers **Now**, which does not wait, and **Not yet**. launchd
-   starts helm again on the new code.
+   starts helm again on the new code. When more lands while an update is
+   offered, the page says the newer code is being checked, and an answer already
+   given stands for it once it passes (a failed check clears it). An answer from
+   a page showing an update that is no longer offered is refused, and the page
+   says why.
 
 `updateAutomatically` in the config takes away the question, not the checks or
 the wait for the orchestrator's sub-agents. Without the launchd agent nothing

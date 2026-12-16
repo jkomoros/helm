@@ -26,7 +26,8 @@ import {
 /** Where the pages learn of an update, and agree to it. */
 export interface Updates {
   status(): UpdateStatus | null;
-  approve(commit: string, approved: boolean, now?: boolean): void;
+  /** Returns why the answer could not be taken, or null. */
+  approve(commit: string, approved: boolean, now?: boolean): string | null;
   subscribe(listener: () => void): () => void;
 }
 
@@ -198,9 +199,15 @@ export function createHandler(options: WebServerOptions) {
         if (details) send(connection, { type: "details", details });
         return;
       }
-      case "approve-update":
-        updates?.approve(message.commit, message.approved, message.now);
+      case "approve-update": {
+        const refused = updates
+          ? updates.approve(message.commit, message.approved, message.now)
+          : "helm cannot update itself here.";
+        if (refused !== null) {
+          send(connection, { type: "error", message: refused });
+        }
         return;
+      }
       case "directory":
         send(connection, {
           type: "directory",

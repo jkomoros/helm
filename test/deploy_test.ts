@@ -131,6 +131,16 @@ Deno.test("a landed commit is deployed once the orchestrator's turn ends", async
   await stop();
 });
 
+Deno.test("a landed commit is deployed while the orchestrator is mid-turn", async () => {
+  const { deployer, state, stop } = await rig();
+  state.head = NEW;
+  // As `watchHead` does once the checkout settles.
+  deployer.consider();
+  await settle();
+  assertEquals([state.preflights, state.restarts], [1, 1]);
+  await stop();
+});
+
 Deno.test("a turn that lands nothing deploys nothing", async () => {
   const { state, endTurn, notes, stop } = await rig();
   await endTurn();
@@ -564,5 +574,78 @@ Deno.test("a checkout with changes outside a worktree is not tried, and is once 
   assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
   await settle();
   assertEquals([state.preflights, state.restarts], [1, 1]);
+  await stop();
+});
+
+Deno.test("Now acts after the checkout moved past the offered update, mid-turn", async () => {
+  const { host, driver, id, deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+  });
+  driver.emit(
+    id,
+    claudeEvents.toolUse("Agent", "call-1", {
+      description: "Land one",
+      run_in_background: true,
+    }),
+  );
+  driver.emit(id, claudeEvents.toolResult("call-1", "Async agent launched"));
+  state.head = NEW;
+  await endTurn();
+  deployer.approve(NEW, true);
+  await settle();
+  assertEquals(deployer.status()!.waitingFor, ["Land one"]);
+  // The orchestrator is mid-turn again, and another landing moves the
+  // checkout on.
+  await host.execute({
+    id: "f2",
+    kind: "feedback",
+    issuedBy: "local",
+    text: "one more thing",
+  });
+  const NEWER = "cccccccccccc";
+  state.head = NEWER;
+  deployer.consider();
+  await settle();
+  assertEquals(state.preflights, 2);
+  // The page offers what would start, and the human's answer stands for it.
+  assertEquals(deployer.status()!.commit, NEWER);
+  assertEquals(deployer.status()!.approved, true);
+  assertEquals(state.restarts, 0);
+  // A page still showing the older offer is not ignored in silence.
+  assert(deployer.approve(NEW, true, true) !== null);
+  assertEquals(deployer.approve(NEWER, true, true), null);
+  await settle();
+  assertEquals(state.restarts, 1);
+  await stop();
+});
+
+Deno.test("an answer given while newer code is checked stands for it", async () => {
+  const { host, deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+  });
+  state.head = NEW;
+  await endTurn();
+  await host.execute({
+    id: "f2",
+    kind: "feedback",
+    issuedBy: "local",
+    text: "one more thing",
+  });
+  let finish = (_: string | null) => {};
+  state.preflight = () => new Promise((resolve) => (finish = resolve));
+  const NEWER = "cccccccccccc";
+  state.head = NEWER;
+  deployer.consider();
+  await settle();
+  // The banner says newer code is being checked, rather than offering the
+  // old one or nothing.
+  assertEquals(deployer.status()!.commit, NEWER);
+  assertEquals(deployer.status()!.checking, true);
+  assertEquals(deployer.approve(NEWER, true, true), null);
+  await settle();
+  assertEquals(state.restarts, 0);
+  finish(null);
+  await settle();
+  assertEquals(state.restarts, 1);
   await stop();
 });

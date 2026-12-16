@@ -52,6 +52,19 @@ export function updateText(update: UpdateStatus): BannerText {
       ...changes,
     };
   }
+  if (update.checking) {
+    return {
+      label: "Checking newer code",
+      about: [
+        "More landed after the update was offered. helm checks it before " +
+        "restarting onto it.",
+        update.approved
+          ? "Your answer stands for it once it passes."
+          : "Update restarts helm onto it once it passes.",
+      ],
+      ...changes,
+    };
+  }
   if (!update.approved) {
     return {
       label: "Update ready",

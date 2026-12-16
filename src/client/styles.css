@@ -3281,6 +3281,58 @@ button.plain.needs:hover {
   margin: 0;
 }
 
+/* Where the person is in the round: a card at a time, a few per round. */
+.next-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.next-strip .dots {
+  display: flex;
+  gap: 4px;
+}
+
+.next-strip .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--muted);
+}
+
+.next-strip .dot.done {
+  background: var(--muted);
+}
+
+.next-strip .dot.current {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.next-strip .spacer {
+  flex: 1;
+}
+
+.next-done {
+  margin: 14px 0;
+  padding: 14px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+
+.next-done p {
+  margin: 0 0 10px;
+}
+
+.change-row.withdraw.drop {
+  border-left: none;
+  padding-left: 0;
+}
+
 .claim.resolution-card {
   border-color: var(--accent);
 }
@@ -3437,6 +3489,9 @@ button.plain.needs:hover {
   margin: 0 0 4px;
   font-size: 12.5px;
   color: var(--muted);
+}
+
+.claim .agent-turn .context {
   white-space: pre-wrap;
 }
 

@@ -259,15 +259,24 @@ against a transcript, so whoever can write `data/claims-seed` before the load
 can plant a quote under a held claim. That is the same trust helm places in its
 data directory everywhere.
 
-**Next.** The page opens on the queue and shows five cards at a time, the next
-arriving as one is cleared; "Later" sets a card aside until the page reloads. An
-affirm card shows the claim, his quotes, anything it clashes with and the
-gardener's sentence if it gave one, with one primary button (tell agents, or
-keep as outward, whichever the word list pre-selects), "Tweak the words" and
-"No". A resolution card shows each claim as it is and what it would become, in
-boxes he can edit, and one Apply. A question whose answers say what they do
+**Next.** The page opens on the queue and works through it in rounds of five,
+one card at a time: a strip says where he is ("2 of 5", a dot per card, how many
+wait after the round), with ← and "Skip →" to move within the round. Deciding a
+card shows the next; a finished round says how many more wait and offers the
+next five, so he can stop after any round. A card an agent replaces while he is
+on it (his note drafted a resolution, which now decides the claim) keeps its
+place in the round. An affirm card shows the claim, his quotes, anything it
+clashes with and the gardener's sentence if it gave one, with one primary yes
+(tell agents, or keep as outward, whichever the word list pre-selects) and "No";
+the other kind, "Edit the words" and "Not a claim" sit on a quiet row under
+them. A resolution card shows each claim as it is and what it would become, in
+boxes he can edit, and one Apply. One that only drops proposals nobody affirmed
+and no agent is told is a short "Drop this proposal?" card instead: "Drop it",
+"Keep it", and the "Not a claim" row, which sets the item aside (and so closes
+the card) rather than dropping it. A question whose answers say what they do
 shows each answer the same way. The header carries the queue's count, which
-opens this tab; it is not drawn when nothing waits.
+opens this tab; it is not drawn when nothing waits. `docs/claims-ux-audit.md`
+has the audit behind this, and what is still to do.
 
 **Saying more.** Every claim, question and resolution card has a box. What he
 types is a context note (his words, kept whether or not anyone answers). With

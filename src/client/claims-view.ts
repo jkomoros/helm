@@ -53,7 +53,7 @@ type Tab =
   | "suggestions"
   | "instructions";
 
-/** How many things the Next tab puts in front of the human at once. */
+/** How many cards a round of Next holds; it shows them one at a time. */
 const NEXT_SHOWN = 5;
 
 /** The two answers to "which kind is it", in words for the human. */
@@ -298,8 +298,13 @@ export class ClaimsPane {
   /** The claim picked in the hotspot view. */
   #picked: string | null = null;
   #answering = new Map<string, Answering>();
-  /** Cards set aside for later, until the page is reloaded. */
-  #later = new Set<string>();
+  /**
+   * The round of Next being worked through: the keys of its cards, fixed
+   * when it starts, so deciding one does not reshuffle the rest.
+   */
+  #round: string[] = [];
+  /** The key of the card shown. */
+  #at: string | null = null;
   /** The alternative shown on each resolution's card. */
   #alternative = new Map<number, number>();
   #graph = true;
@@ -418,7 +423,8 @@ export class ClaimsPane {
           ? html`
             <p class="agent-turn"
               title="Shown so you can judge the quote. It is not evidence.">
-              <span class="chip">the agent had said</span> ${source.context}
+              <span class="chip">the agent had said</span>
+              <span class="context">${source.context}</span>
             </p>
           `
           : nothing} ${source.stance === "against"
@@ -519,7 +525,7 @@ export class ClaimsPane {
                       <button
                         class="plain"
                         @click="${() => {
-                          this.#later.delete(`r:${reply.resolutionId}`);
+                          this.#focus(`r:${reply.resolutionId}`);
                           this.#tab = "next";
                           this.#redraw();
                         }}"
@@ -2112,28 +2118,17 @@ export class ClaimsPane {
               : nothing}
             <div class="claim-actions">
               <button
-                class="${likely === "inward" ? "primary" : ""}"
+                class="primary"
                 ?disabled="${busy}"
-                title="${TEACH_WHY}"
-                @click="${affirm("inward")}"
-              >Yes, teach agents</button>
-              <button
-                class="${likely === "outward" ? "primary" : ""}"
-                ?disabled="${busy}"
-                title="${RECORD_WHY}"
-                @click="${affirm("outward")}"
-              >Yes, just record it</button>
-              ${recordInfo()}
+                title="${likely === "inward" ? TEACH_WHY : RECORD_WHY}"
+                @click="${affirm(likely)}"
+              >${likely === "inward"
+                ? "Yes, teach agents"
+                : "Yes, just record it"}</button>
+              ${likely === "outward" ? recordInfo() : nothing}
               <button
                 ?disabled="${busy}"
-                @click="${() => {
-                  this.#editing = claim.id;
-                  this.#redraw();
-                }}"
-              >Tweak the words</button>
-              <button
-                class="plain"
-                ?disabled="${busy}"
+                title="Moves it to Gone, where it is kept so it is not proposed again."
                 @click="${() =>
                   this.#run({
                     kind: "claim-update",
@@ -2143,7 +2138,24 @@ export class ClaimsPane {
               >No</button>
             </div>
             <div class="claim-actions not-a-claim">
-              <span class="muted">Not a claim:</span>
+              <button
+                class="plain"
+                ?disabled="${busy}"
+                title="${likely === "inward" ? RECORD_WHY : TEACH_WHY}"
+                @click="${affirm(likely === "inward" ? "outward" : "inward")}"
+              >${likely === "inward"
+                ? "Yes, but just record it"
+                : "Yes, and teach agents"}</button>
+              ${likely === "inward" ? recordInfo() : nothing}
+              <button
+                class="plain"
+                ?disabled="${busy}"
+                @click="${() => {
+                  this.#editing = claim.id;
+                  this.#redraw();
+                }}"
+              >Edit the words</button>
+              <span class="muted">· Not a claim:</span>
               <button
                 class="plain"
                 ?disabled="${busy}"
@@ -2180,6 +2192,19 @@ export class ClaimsPane {
     // The thread stays where the human started it.
     const thread = resolution.about ??
       { kind: "resolution" as const, id: String(resolution.id) };
+    const dropOnly = resolution.alternatives.length === 1 &&
+      rows.every((row) => {
+        const claim = this.#claimOf(row.claimId);
+        return row.effect === "withdraw" && claim !== undefined &&
+          !claim.active && claim.integrity !== "owner";
+      });
+    if (dropOnly) return this.#dropCard(resolution, rows, thread);
+    // Boxes to edit, or a kind to say: only then is there anything to check
+    // before pressing Apply.
+    const boxes = rows.some((row) =>
+      row.effect === "revise" || row.effect === "add" ||
+      (row.effect === "keep" && !this.#claimOf(row.claimId)?.active)
+    );
     return html`
       <article class="claim next-card resolution-card" data-chord>
         <p class="next-kind">
@@ -2190,7 +2215,9 @@ export class ClaimsPane {
             : "A drafted change to this claim"}
         </p>
         <p class="claim-note">
-          <span class="chip">drafted by the ${resolution.by}, a model</span>
+          <span class="chip">${resolution.about
+            ? "drafted by a model, from your note"
+            : `drafted by the ${resolution.by}, a model`}</span>
           ${resolution.why}
         </p>
         ${this.#notes(thread, "Say what should be different", resolution.id)}
@@ -2216,14 +2243,16 @@ export class ClaimsPane {
             <p class="claim-note">${alternative.summary}</p>
           `
           : nothing} ${rows.map((row) => this.#changeRow(row))}
-        <p class="claim-note">
-          Nothing changes until you press Apply, and then all of it does at
-          once. The words in the boxes become your claims exactly as they
-          stand there, so change them first if they are not right.
-          ${resolution.about
-            ? "What you typed above is kept as a quote under the changed claims."
-            : nothing}
-        </p>
+        ${boxes
+          ? html`
+            <p class="claim-note">
+              Apply changes all of it at once, with the words as they stand in
+              the boxes. ${resolution.about
+                ? "Your note above is kept as a quote under them."
+                : nothing}
+            </p>
+          `
+          : nothing}
         <div class="claim-actions">
           <button
             class="primary"
@@ -2256,6 +2285,100 @@ export class ClaimsPane {
               }, busyKey)}"
           >Dismiss</button>
         </div>
+      </article>
+    `;
+  }
+
+  /**
+   * A drafted resolution that only drops proposals nobody affirmed and no
+   * agent is told: dropping one changes nothing agents are told, so the card
+   * is one question, with the answers "not a claim" offers beside it.
+   */
+  #dropCard(
+    resolution: Resolution,
+    rows: ChangeRow[],
+    thread: ContextNote["target"],
+  ): TemplateResult {
+    const busyKey = `resolution:${resolution.id}`;
+    const busy = this.#options.busy.has(busyKey);
+    const only = rows.length === 1 ? this.#claimOf(rows[0].claimId) : undefined;
+    const notAClaim = (kind: "feature" | "mechanism") => () =>
+      only && this.#run({
+        kind: "claim-update",
+        claimId: only.id,
+        action: "set-aside",
+        class: kind,
+      }, busyKey);
+    return html`
+      <article class="claim next-card resolution-card" data-chord>
+        <p class="next-kind">
+          Drop ${rows.length === 1 ? "this proposal" : "these proposals"}? No
+          agent was ever told ${rows.length === 1 ? "it" : "them"}.
+        </p>
+        ${rows.map((row) =>
+          html`
+            <div class="change-row withdraw drop">
+              <p class="claim-statement">${this.#claimOf(row.claimId)?.text ??
+                row.claimId}</p>
+            </div>
+          `
+        )} ${resolution.about ? nothing : html`
+          <p class="claim-note">
+            <span class="chip">drafted by the ${resolution.by}, a model</span>
+            ${resolution.why}
+          </p>
+        `} ${this.#notes(thread, "Say what should be different", resolution.id)}
+        <div class="claim-actions">
+          <button
+            class="primary"
+            data-sends
+            ?disabled="${busy}"
+            title="Moves it to Gone, where it is kept so it is not proposed again."
+            @click="${() =>
+              this.#run(
+                {
+                  kind: "claim-resolve",
+                  resolutionId: resolution.id,
+                  alternative: resolution.alternatives[0].n,
+                  edits: rows.map((row, index) => ({
+                    index,
+                    ...this.#rowEdit(row),
+                  })),
+                },
+                busyKey,
+              )}"
+          >Drop it</button>
+          <button
+            class="plain"
+            ?disabled="${busy}"
+            title="Keep it as a proposal. Nothing changes, and this is not drafted again while it stays as it is."
+            @click="${() =>
+              this.#run({
+                kind: "claim-resolve",
+                resolutionId: resolution.id,
+                dismiss: true,
+              }, busyKey)}"
+          >Keep it</button>
+        </div>
+        ${only
+          ? html`
+            <div class="claim-actions not-a-claim">
+              <span class="muted">Not a claim:</span>
+              <button
+                class="plain"
+                ?disabled="${busy}"
+                title="${FEATURE_WHY}"
+                @click="${notAClaim("feature")}"
+              >it is a feature request</button>
+              <button
+                class="plain"
+                ?disabled="${busy}"
+                title="${MECHANISM_WHY}"
+                @click="${notAClaim("mechanism")}"
+              >enforce it mechanically</button>
+            </div>
+          `
+          : nothing}
       </article>
     `;
   }
@@ -2469,55 +2592,147 @@ export class ClaimsPane {
               )}
             </ul>
           </details>
-          <button
-            class="plain"
-            title="Set this card aside until the page is reloaded, and show the next one"
-            @click="${() => {
-              this.#later.add(nextKey(item));
-              this.#redraw();
-            }}"
-          >Later</button>
         </div>
       </div>
     `;
   }
 
+  /**
+   * Puts a card in the round, where the person is, and shows it: what an
+   * agent drafted in answer to their note, which they asked to see.
+   */
+  #focus(key: string): void {
+    if (!this.#round.includes(key)) {
+      const at = this.#at ? this.#round.indexOf(this.#at) : -1;
+      this.#round.splice(at < 0 ? this.#round.length : at, 0, key);
+    }
+    this.#at = key;
+  }
+
+  /** Starts the next round: the first few cards still waiting. */
+  #nextRound(snapshot: ClaimsSnapshot): void {
+    this.#round = snapshot.next.slice(0, NEXT_SHOWN).map(nextKey);
+    this.#at = this.#round[0] ?? null;
+  }
+
+  /**
+   * The round as it stands. A card the person was talking on that an agent
+   * has since replaced (their note drafted a resolution, which now decides
+   * the claim) is swapped for the new card in its place, so the
+   * conversation stays where it was.
+   */
+  #roundItems(snapshot: ClaimsSnapshot): Map<string, NextItem> {
+    const live = new Map(snapshot.next.map((item) => [nextKey(item), item]));
+    this.#round = this.#round.map((key) => {
+      if (live.has(key)) return key;
+      const [kind, id] = [key.slice(0, 1), key.slice(2)];
+      const target = kind === "a"
+        ? "claim"
+        : kind === "q"
+        ? "question"
+        : kind === "r"
+        ? "resolution"
+        : null;
+      const drafted = target &&
+        snapshot.resolutions.find((resolution) =>
+          resolution.state === "open" && resolution.about?.kind === target &&
+          resolution.about.id === id && live.has(`r:${resolution.id}`) &&
+          !this.#round.includes(`r:${resolution.id}`)
+        );
+      if (!drafted) return key;
+      const swapped = `r:${drafted.id}`;
+      if (this.#at === key) this.#at = swapped;
+      return swapped;
+    });
+    return live;
+  }
+
   #next(snapshot: ClaimsSnapshot): TemplateResult {
-    const waiting = snapshot.next.filter((item) =>
-      !this.#later.has(nextKey(item))
-    );
-    const shown = waiting.slice(0, NEXT_SHOWN);
-    const aside = snapshot.next.length - waiting.length;
-    return html`
-      ${shown.length === 0
-        ? html`
-          <p class="claim-note">
-            ${snapshot.summary.seedAvailable
-              ? "Nothing is waiting yet. Load the prepared claims above to start."
-              : aside > 0
-              ? "Nothing else is waiting."
-              : "Nothing is waiting for you. Claims proposed from what you type, and anything that pulls apart, will come here."}
+    if (snapshot.next.length === 0) {
+      this.#round = [];
+      this.#at = null;
+      return html`
+        <p class="claim-note">
+          ${snapshot.summary.seedAvailable
+            ? "Nothing is waiting yet. Load the prepared claims above to start."
+            : "Nothing is waiting for you. Claims proposed from what you type, and anything that pulls apart, will come here."}
+        </p>
+      `;
+    }
+    if (this.#round.length === 0) this.#nextRound(snapshot);
+    const live = this.#roundItems(snapshot);
+    const waiting = this.#round.filter((key) => live.has(key));
+    const after = snapshot.next.length - waiting.length;
+    if (waiting.length === 0) {
+      return html`
+        <div class="next-done">
+          <p>
+            That's ${this.#round.length === 1
+              ? "the one"
+              : `all ${this.#round.length}`} in this round. ${after} more
+            ${after === 1 ? "is" : "are"} waiting.
           </p>
-        `
-        : shown.map((item) => this.#nextCard(item, snapshot))} ${waiting
-          .length > shown.length
-        ? html`
-          <p class="claim-note">
-            ${waiting.length - shown.length} more after these, the next
-            arriving as you clear one.
-          </p>
-        `
-        : nothing} ${aside > 0
-        ? html`
           <button
-            class="plain"
+            class="primary"
             @click="${() => {
-              this.#later.clear();
+              this.#nextRound(snapshot);
               this.#redraw();
             }}"
-          >Bring back the ${aside} set aside for later</button>
-        `
-        : nothing}
+          >Next ${Math.min(NEXT_SHOWN, after)}</button>
+        </div>
+      `;
+    }
+    // The card shown: the one picked, or the next one still waiting after
+    // it, going round.
+    if (!this.#at || !live.has(this.#at)) {
+      const from = this.#at ? this.#round.indexOf(this.#at) : -1;
+      this.#at = [
+        ...this.#round.slice(from + 1),
+        ...this.#round.slice(0, from + 1),
+      ].find((key) => live.has(key)) ?? waiting[0];
+    }
+    const at = this.#at;
+    const step = (by: number) => () => {
+      const index = waiting.indexOf(at);
+      this.#at = waiting[(index + by + waiting.length) % waiting.length];
+      this.#redraw();
+    };
+    return html`
+      <div class="next-strip">
+        <span>${this.#round.indexOf(at) + 1} of ${this.#round.length}</span>
+        <span class="dots">
+          ${this.#round.map((key) =>
+            html`
+              <span
+                class="dot ${key === at
+                  ? "current"
+                  : live.has(key)
+                  ? ""
+                  : "done"}"
+              ></span>
+            `
+          )}
+        </span>
+        ${after > 0
+          ? html`
+            <span>· ${after} more waiting after this round</span>
+          `
+          : nothing}
+        <span class="spacer"></span>
+        ${waiting.length > 1
+          ? html`
+            <button class="plain" title="The card before" @click="${step(
+              -1,
+            )}">←</button>
+            <button
+              class="plain"
+              title="Skip it for now. It comes round again in this round."
+              @click="${step(1)}"
+            >Skip →</button>
+          `
+          : nothing}
+      </div>
+      ${this.#nextCard(live.get(at)!, snapshot)}
     `;
   }
 

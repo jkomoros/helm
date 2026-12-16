@@ -65,6 +65,7 @@ function session(changes: Partial<SessionRecord> = {}): SessionRecord {
     lastSeq: 0,
     heldCount: 0,
     role: null,
+    parentId: null,
     running: [],
     subagents: [],
     context: null,
@@ -226,6 +227,20 @@ Deno.test("a session's menu follows its state", () => {
     outline(sessionMenu(session({ status: "waiting" }), context(actions)))
       .includes("Stop"),
   );
+});
+
+Deno.test("a session another one started can be taken over from its menu", () => {
+  const { actions, calls } = recorder();
+  const label = "Make it a session of your own";
+  assert(!outline(sessionMenu(session(), context(actions))).includes(label));
+  const items = sessionMenu(session({ parentId: "lead" }), context(actions));
+  assert(outline(items).includes(label));
+  const item = items.find((each) =>
+    each.kind === "action" && each.label === label
+  );
+  assert(item?.kind === "action");
+  item.run();
+  assertEquals(calls, [["detach"]]);
 });
 
 Deno.test("the orchestrator's menu leaves out what does not apply", () => {

@@ -1,0 +1,114 @@
+import { assertEquals } from "@std/assert";
+import { type BusConfig, DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
+import { AgentHost } from "../src/host/host.ts";
+import { Store } from "../src/host/store.ts";
+import { claudeEvents, FakeDriver } from "./fake-driver.ts";
+
+export const cwd = Deno.realPathSync(
+  Deno.makeTempDirSync({ prefix: "helm-bus-" }),
+);
+export const beneath = `${cwd}/beneath`;
+Deno.mkdirSync(beneath);
+export const elsewhere = Deno.realPathSync(
+  Deno.makeTempDirSync({ prefix: "helm-bus-other-" }),
+);
+/** Two linked worktrees of the rig's repository, as git would lay them out. */
+export const worktrees = ["old", "new"].map((name) => {
+  const dir = Deno.realPathSync(
+    Deno.makeTempDirSync({ prefix: `helm-bus-wt-${name}-` }),
+  );
+  Deno.writeTextFileSync(`${dir}/.git`, `gitdir: ${cwd}/.git/worktrees/x\n`);
+  return dir;
+});
+globalThis.addEventListener("unload", () => {
+  for (const dir of worktrees) Deno.removeSync(dir, { recursive: true });
+  Deno.removeSync(cwd, { recursive: true });
+  Deno.removeSync(elsewhere);
+});
+
+export interface Options {
+  store?: Store;
+  bus?: Partial<BusConfig>;
+  sandbox?: boolean;
+  resume?: boolean;
+  /** The worktrees the repository lists, read afresh at each asking. */
+  linkedWorktrees?: () => string[];
+  helmDir?: string;
+}
+
+export async function rig(options: Options = {}) {
+  const clock = { now: Date.parse("2026-01-01T00:00:00Z") };
+  const store = options.store ??
+    new Store(":memory:", () => new Date(clock.now));
+  const driver = new FakeDriver();
+  let next = store.listSessions().length * 100;
+  const host = new AgentHost({
+    store,
+    drivers: [driver],
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: options.sandbox ?? true,
+      idleReleaseMinutes: 0,
+      resumeInterrupted: options.resume ?? false,
+      bus: { ...DEFAULT_BUS_CONFIG, ...options.bus },
+      ...(options.helmDir ? { helmDir: options.helmDir } : {}),
+    },
+    newId: () => `id-${++next}`,
+    resolveRepo: (dir) =>
+      worktrees.includes(dir)
+        ? { repoRoot: cwd, externalGitDir: `${cwd}/.git` }
+        : { repoRoot: dir.startsWith(cwd) ? cwd : dir, externalGitDir: null },
+    linkedWorktrees: options.linkedWorktrees ?? (() => []),
+    now: () => clock.now,
+  });
+  await host.start();
+  // Unlike across rigs on one store: a receipt answers a repeated command id.
+  let commands = next;
+  const execute = (command: Record<string, unknown>) =>
+    host.execute(
+      { id: `c-${++commands}`, issuedBy: "alice", ...command } as never,
+    );
+  return {
+    host,
+    driver,
+    store,
+    clock,
+    execute,
+    async start(prompt = "lead the work") {
+      const receipt = await execute({
+        kind: "start",
+        trustDirectory: true,
+        cwd,
+        prompt,
+      });
+      assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+      return receipt.sessionId!;
+    },
+    /** Spawns a child of `parent` and returns its id. */
+    async spawn(parent: string, args: Record<string, unknown> = {}) {
+      const before = new Set(store.listSessions().map((s) => s.id));
+      const outcome = await driver.tool(parent, "spawn_session", {
+        prompt: "do the part",
+        ...args,
+      });
+      assertEquals(outcome.isError, false, outcome.text);
+      return store.listSessions().find((s) => !before.has(s.id))!.id;
+    },
+    /** A session's turn ends with `text`. */
+    finish(id: string, text: string) {
+      driver.emit(id, claudeEvents.assistant(text));
+      driver.emit(id, claudeEvents.result(text));
+    },
+    kinds: (id: string) => host.eventsAfter(id, 0).map((e) => e.kind),
+  };
+}
+
+/** Lets queued deliveries run. */
+export async function settle() {
+  for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+}
+
+export const status = (host: AgentHost, id: string) =>
+  host.listSessions().find((s) => s.id === id)!.status;

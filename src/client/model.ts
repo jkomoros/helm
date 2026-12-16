@@ -25,6 +25,51 @@ export interface ToolResult {
 
 export type Item =
   | { type: "user"; key: string; seq: number; text: string; by: string | null }
+  | {
+    /** What another session sent this one over the bus, or was sent by it. */
+    type: "bus";
+    key: string;
+    seq: number;
+    direction: "in" | "out";
+    message: "spawn" | "message" | "report";
+    /** The session at the other end, and its title when this was sent. */
+    peer: string;
+    peerTitle: string;
+    text: string;
+    /** For a message in: how it reached the agent. */
+    delivery: string | null;
+    /**
+     * Words of the user that helm itself copied into the message, apart
+     * from what the agent wrote.
+     */
+    relay: {
+      text: string;
+      /** The lines (from 1) the sender pointed to, if any. */
+      chosen: { from: number; to: number } | null;
+      saidBy: string;
+      saidAt: string;
+      saidTo: string;
+      saidToTitle: string;
+      /** The sessions that passed them on, in order. */
+      via: string[];
+    } | null;
+  }
+  | {
+    /** What helm itself told the agent: neither the user's nor an agent's. */
+    type: "helm";
+    key: string;
+    seq: number;
+    text: string;
+  }
+  | {
+    /** This family of sessions spent its bus-driven turns. */
+    type: "bus-parked";
+    key: string;
+    seq: number;
+    allowance: number;
+    /** Whether the user has yet to give it more. */
+    open: boolean;
+  }
   | { type: "text"; key: string; seq: number; text: string }
   | { type: "thinking"; key: string; seq: number; text: string }
   | {
@@ -218,6 +263,12 @@ export function toolSummary(
     case "Agent":
       summary = pick("description", "prompt");
       break;
+    case "mcp__helm__spawn_session":
+      summary = pick("name", "prompt");
+      break;
+    case "mcp__helm__send_message":
+      summary = pick("text");
+      break;
     case "WebFetch":
       summary = pick("url");
       break;
@@ -250,6 +301,8 @@ export class Transcript {
   #seen = new Set<number>();
   #itemCache = new Map<string, { signature: string; item: Item }>();
   #itemsByScope = new Map<string, Item[]>();
+  /** Where the user last gave the family its bus turns back, while items are built. */
+  #refilledAt = 0;
   #firstSeq = 0;
 
   /** Sequence number of the oldest complete event held; 0 when none. */
@@ -449,9 +502,10 @@ export class Transcript {
         items.push(item);
       }
     };
-    for (const event of this.#events.get(scope) ?? []) {
-      this.#itemsOf(event, scope, push);
-    }
+    const events = this.#events.get(scope) ?? [];
+    this.#refilledAt =
+      events.findLast((event) => event.kind === "helm.bus.refilled")?.seq ?? 0;
+    for (const event of events) this.#itemsOf(event, scope, push);
     this.#itemsByScope.set(scope, items);
     return items;
   }
@@ -480,7 +534,10 @@ export class Transcript {
             key: `${seq}:via`,
             seq,
             tone: "muted",
-            text: "Passed on by the session's agent",
+            // Weaker than a bus relay: helm did not carry these words to
+            // the sub-agent, so it cannot say they arrived as typed.
+            text: "Passed on by the session's agent, which retyped it: " +
+              "helm cannot verify the sub-agent got it as you wrote it",
           });
         }
         return;
@@ -513,6 +570,16 @@ export class Transcript {
       }
       case "helm.prompt": {
         const data = isRecord(native) ? native : {};
+        if (isRecord(data.origin) && data.origin.kind === "system") {
+          // helm's own words to the agent are not drawn as the user's.
+          push({
+            type: "helm",
+            key: `${seq}`,
+            seq,
+            text: typeof data.text === "string" ? data.text : event.text ?? "",
+          });
+          return;
+        }
         push({
           type: "user",
           key: `${seq}`,
@@ -522,6 +589,74 @@ export class Transcript {
         });
         return;
       }
+      case "helm.bus.received":
+      case "helm.bus.sent": {
+        const data = isRecord(native) ? native : {};
+        const incoming = event.kind === "helm.bus.received";
+        const text = (value: unknown) => typeof value === "string" ? value : "";
+        if (data.type === "detached") {
+          // helm's word that the user took a child over: no agent's message.
+          push({
+            type: "note",
+            key: `${seq}`,
+            seq,
+            tone: "muted",
+            text: event.text ?? "A session it started is now the user's own",
+            ...(typeof data.from === "string"
+              ? { link: { href: `#/s/${data.from}`, label: "Open it" } }
+              : {}),
+          });
+          return;
+        }
+        const message = data.type === "spawn" || data.type === "report"
+          ? data.type
+          : "message";
+        push({
+          type: "bus",
+          key: `${seq}`,
+          seq,
+          direction: incoming ? "in" : "out",
+          message,
+          peer: text(incoming ? data.from : data.to),
+          peerTitle: text(incoming ? data.fromTitle : data.toTitle),
+          text: text(data.text) || event.text || "",
+          delivery: incoming ? text(data.delivery) || null : null,
+          relay: isRecord(data.relay) && isRecord(data.relay.saidTo)
+            ? {
+              text: text(data.relay.text),
+              chosen: isRecord(data.relay.chosen) &&
+                  typeof data.relay.chosen.from === "number" &&
+                  typeof data.relay.chosen.to === "number"
+                ? { from: data.relay.chosen.from, to: data.relay.chosen.to }
+                : null,
+              saidBy: text(data.relay.saidBy),
+              saidAt: text(data.relay.saidAt),
+              saidTo: text(data.relay.saidTo.sessionId),
+              saidToTitle: text(data.relay.saidTo.title),
+              via: Array.isArray(data.relay.via)
+                ? data.relay.via.map((hop) =>
+                  isRecord(hop) ? text(hop.title) || text(hop.sessionId) : ""
+                )
+                : [],
+            }
+            : null,
+        });
+        return;
+      }
+      case "helm.bus.parked": {
+        const open = seq > this.#refilledAt;
+        push({
+          type: "bus-parked",
+          key: `${seq}`,
+          seq,
+          allowance: isRecord(native) ? Number(native.allowance) || 0 : 0,
+          open,
+        }, `${open}`);
+        return;
+      }
+      case "helm.bus.refilled":
+        note("Sub-agents may go on: you gave them more turns");
+        return;
       case "user": {
         // In a sub-agent's scope this is the task it was given. On the main
         // thread the human's prompts are helm's own events, so anything
@@ -706,7 +841,15 @@ export class Transcript {
         note("helm restarted; continuing");
         return;
       case "helm.interrupt":
-        note("Interrupted");
+        note(
+          isRecord(native) && isRecord(native.origin) &&
+            native.origin.kind === "bus"
+            ? "Stopped by its parent session"
+            : isRecord(native) && isRecord(native.origin) &&
+                native.origin.reason === "family-stopped"
+            ? "Stopped with the session that started it"
+            : "Interrupted",
+        );
         return;
       case "helm.note":
         note(event.text ?? "");

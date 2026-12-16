@@ -10,5 +10,15 @@
   "nameSessions": true,
   "idleReleaseMinutes": 30,
   "backupRemote": "git@github.com:you/helm-data.git",
-  "backupIntervalMinutes": 5
+  "backupIntervalMinutes": 5,
+  "bus": {
+    "enabled": true,
+    "nativeSubagents": false,
+    "maxDepth": 2,
+    "maxLiveChildren": 4,
+    "maxLiveSessions": 8,
+    "messagesPerMinute": 10,
+    "spawnsPerHour": 20,
+    "unattendedMessages": 60
+  }
 }

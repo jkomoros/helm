@@ -35,6 +35,8 @@ export interface SessionActions {
   openInTab(): void;
   rename(): void;
   interrupt(): void;
+  /** Takes a session another one started over as the user's own. */
+  detach?(): void;
   setMode(mode: string): void;
   setModel(model: string): void;
   move(provider: ProviderId, profile: string): void;
@@ -210,6 +212,14 @@ export function sessionMenu(
     action("Rename", actions.rename),
     ...(active
       ? [action("Stop", actions.interrupt, { title: "Interrupt the turn" })]
+      : []),
+    ...(session.parentId && actions.detach
+      ? [
+        action("Make it a session of your own", actions.detach, {
+          title: "It stops answering to the session that started it, " +
+            "which is told. It is not stopped.",
+        }),
+      ]
       : []),
     ...(modeItems.length > 0
       ? [

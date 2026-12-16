@@ -291,6 +291,10 @@ export class HelmApp extends LitElement {
     });
     addEventListener("hashchange", () => this.#route());
     this.addEventListener("need-older", () => this.#loadOlder());
+    this.addEventListener("refill-bus", () => {
+      const sessionId = this.#currentId;
+      if (sessionId) this.#command({ kind: "refill-bus-budget", sessionId });
+    });
     this.addEventListener("open-subagent", (event) => {
       const { id, title } = (event as CustomEvent).detail;
       if (this.#currentId) this.#showSubagent(this.#currentId, id, title);
@@ -1261,6 +1265,15 @@ export class HelmApp extends LitElement {
     const sessions = [...this.#sessions.values()].sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt)
     );
+    // A session another one spawned is listed under it, for as long as both
+    // are in view: an archived one goes with the archived.
+    const children = new Map<string, SessionRecord[]>();
+    const nested = (session: SessionRecord) => {
+      const parent = session.parentId
+        ? this.#sessions.get(session.parentId)
+        : undefined;
+      return parent !== undefined && !parent.archived && !session.archived;
+    };
     for (const session of sessions) {
       // A claims run's session is reached from the Claims page, where the run
       // is listed; one per run would bury the archive.
@@ -1268,7 +1281,12 @@ export class HelmApp extends LitElement {
       if (session.role === "orchestrator" && !session.archived) {
         orchestrators.push(session);
       } else if (this.#heldCount(session) > 0) needsYou.push(session);
-      else if (session.archived) archived.push(session);
+      else if (nested(session)) {
+        children.set(session.parentId!, [
+          ...(children.get(session.parentId!) ?? []),
+          session,
+        ]);
+      } else if (session.archived) archived.push(session);
       else {
         groups.set(session.group, [
           ...(groups.get(session.group) ?? []),
@@ -1276,7 +1294,7 @@ export class HelmApp extends LitElement {
         ]);
       }
     }
-    const row = (session: SessionRecord) => {
+    const row = (session: SessionRecord, depth = 0): TemplateResult => {
       const held = this.#heldCount(session);
       const needs = this.#needs(session);
       const where = session.cwd === session.group ? "" : baseName(session.cwd);
@@ -1302,7 +1320,7 @@ export class HelmApp extends LitElement {
       const menu = (at: Point | DOMRect, opener: HTMLElement) =>
         this.#openSessionMenu(session, at, opener);
       return html`
-        <div class="session-entry">
+        <div class="session-entry" style="--depth: ${depth}">
           <div class="rail-line ${this.#menuFor === key ? "menu-open" : ""}">
             ${this.#railRenaming === session.id
               ? html`
@@ -1329,10 +1347,12 @@ export class HelmApp extends LitElement {
               `
               : html`
                 <a
-                  class="session-row ${mark}"
+                  class="session-row ${mark} ${depth > 0 ? "child" : ""}"
                   aria-current="${mark === "current" ? "page" : "false"}"
                   title="${mark === "holds-current"
                     ? "Back to the session from its sub-agent"
+                    : depth > 0
+                    ? "Started by the session above"
                     : nothing}"
                   href="#/s/${session.id}"
                   @contextmenu="${(event: MouseEvent) =>
@@ -1394,6 +1414,10 @@ export class HelmApp extends LitElement {
             `
             : nothing}
         </div>
+        ${(children.get(session.id) ?? [])
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+          // Bounded, in case stored links ever formed a loop.
+          .map((child) => depth < 8 ? row(child, depth + 1) : nothing)}
       `;
     };
     return html`
@@ -1436,13 +1460,15 @@ export class HelmApp extends LitElement {
         ${this.#updateBanner()}
         <div class="groups">
           ${orchestrators.length > 0
-            ? html`<section class="pinned">${orchestrators.map(row)}</section>`
+            ? html`<section class="pinned">${
+              orchestrators.map((session) => row(session))
+            }</section>`
             : nothing}
           ${needsYou.length > 0
             ? html`
               <section class="needs-you">
                 <h2>Needs you</h2>
-                ${needsYou.map(row)}
+                ${needsYou.map((session) => row(session))}
               </section>
             `
             : nothing}
@@ -1450,7 +1476,7 @@ export class HelmApp extends LitElement {
             html`
               <section>
                 <h2 title="${root}">${baseName(root)}</h2>
-                ${list.map(row)}
+                ${list.map((session) => row(session))}
               </section>
             `
           )}
@@ -1467,7 +1493,9 @@ export class HelmApp extends LitElement {
                   ${this.#showArchived ? "Hide" : "Show"} archived
                   (${archived.length})
                 </button>
-                ${this.#showArchived ? archived.map(row) : nothing}
+                ${this.#showArchived
+                  ? archived.map((session) => row(session))
+                  : nothing}
               </section>
             `
             : nothing}
@@ -1695,6 +1723,7 @@ export class HelmApp extends LitElement {
         rename: () => this.#startRailRename(session.id),
         interrupt: () =>
           this.#command({ kind: "interrupt", sessionId: session.id }),
+        detach: () => this.#detach(session),
         setMode: (mode) =>
           this.#command({ kind: "set-mode", sessionId: session.id, mode }),
         setModel: (model) =>
@@ -1717,6 +1746,14 @@ export class HelmApp extends LitElement {
       `session:${session.id}`,
       `Actions for ${session.title}`,
       opener,
+    );
+  }
+
+  /** Takes a session another one started over as the user's own. */
+  #detach(session: SessionRecord): void {
+    this.#command(
+      { kind: "detach-session", sessionId: session.id },
+      `detach:${session.id}`,
     );
   }
 
@@ -2553,6 +2590,21 @@ export class HelmApp extends LitElement {
                 >${needsView(needs)}</button>
               `
               : html`<span>${STATUS_LABEL[session.status]}</span>`}
+            ${session.parentId
+              ? html`
+                <a
+                  href="#/s/${session.parentId}"
+                  title="The session that started this one over the bus"
+                >sub-agent of ${this.#sessions.get(session.parentId)?.title ??
+                  session.parentId}</a>
+                <button
+                  class="plain"
+                  title="Make it a session of your own: it stops answering to the session that started it, which is told. It is not stopped."
+                  ?disabled="${this.#busy.has(`detach:${session.id}`)}"
+                  @click="${() => this.#detach(session)}"
+                >Detach</button>
+              `
+              : nothing}
             ${this.#contextView(session)}
             <span class="path" title="${session.cwd}">${shortPath(
               session.cwd,

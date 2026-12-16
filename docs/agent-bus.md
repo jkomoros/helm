@@ -1,0 +1,465 @@
+# The agent bus
+
+## Why
+
+helm exists to run many agents at once, with a lead agent running the others.
+Until now delegation was each Claude session's private business: the model's
+built-in Agent tool started sub-agents inside the provider process. helm could
+not see them as sessions, the human could not message or stop one, they were
+lost with their parent, and nothing but Claude could be one.
+
+The bus makes a sub-agent a real helm session. One session spawns another,
+messages it, waits for it and stops it through helm, so every agent has its own
+event log, its own row in the sidebar and its own composer, and the same
+primitives will serve a session of any provider.
+
+Revisit this design when Codex sessions join the bus (the tool transport below),
+when agents need to reach sessions outside their own family, or when the limits
+prove too tight for real swarms.
+
+## Primitives
+
+Seven tools, offered to every Claude session by an in-process MCP server named
+`helm` (`mcp__helm__<name>` to Claude):
+
+| Tool               | What it does                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------------- |
+| `spawn_session`    | Starts a child session: `prompt`, optional `cwd`, `model`, `name`, `relay`, `quote`.           |
+| `send_message`     | Sends text to the parent (`to: "parent"`) or a child, optionally with a `relay` and a `quote`. |
+| `owner_messages`   | Lists what the user typed to the caller, or had relayed to it, each with its reference.        |
+| `list_sessions`    | The caller, its parent and its children, with status.                                          |
+| `read_session`     | A parent's or child's status and recent transcript, without what the user typed there.         |
+| `wait_for_session` | Blocks until a child's turn ends; returns its final message.                                   |
+| `stop_session`     | Interrupts a child's turn, unless the user started that turn.                                  |
+
+Sessions are named by helm session ids. A session can address its parent and its
+own children and nobody else: the lead routes between siblings.
+
+Delivery:
+
+- A message to a session that is working is queued by the provider and reaches
+  the running turn. A message to an idle session starts a turn. A parent's
+  message does not cut into a turn the user started in the child: it is held
+  until that turn ends.
+- When a child's turn ends, its final message is delivered to the parent as a
+  report, which wakes the parent the same way. If the parent is blocked in
+  `wait_for_session` on that child, the report is the tool's result instead, so
+  it arrives once.
+- A turn that only the human drove (the human typed to the child, and nothing
+  came over the bus since the last report) is not reported: talking to a child
+  directly does not wake its parent. The exception is a child whose last report
+  said its turn was cut short: the parent then hears how the human's turn came
+  out, or it would be left holding a failure for work that was since finished.
+- A turn helm stopped because the user stopped or archived the session above is
+  not reported either.
+
+## Durability
+
+Every bus message is two events, written in one transaction: `helm.bus.sent` in
+the sender's log and `helm.bus.received` in the receiver's, sharing a
+`messageId`. Each has its log's own sequence number. The parent link is a column
+on the session (`parent_id`).
+
+Delivery is a ledger in the log, and nothing about it lives only in memory:
+
+- `helm.bus.delivered {messageId}` is appended to the receiver's log once its
+  provider has taken the message. A received message with no such event beside
+  it is still owed, and is given, oldest first, whenever the receiver can take
+  it: when it is sent, when the receiver's turn or error ends, when the session
+  or one above it is unarchived, when the user refills the family's budget, and
+  at start. A delivery that fails (the provider cannot resume) is therefore
+  tried again, and a message to a session under an archived one waits for the
+  unarchiving.
+- `helm.bus.turn` is appended to a child's log at each turn end, saying which
+  turn end it settles, what drove the turn (bus input, the user, or both) and
+  whether a report was sent. A turn end with no such event after it is settled
+  at start, so a child that finished just as helm died still reports, once, and
+  a restart reports nothing twice.
+- Messages still owed are given at every start, also the deploy preflight's
+  trial start that resumes no interrupted turn.
+- **One function gives.** `Bus.#give` in `src/host/bus.ts` is the only place a
+  row of the ledger becomes an agent's input: the brief a child starts on, a
+  message or report given as it arrives or later, and one given again after a
+  restart. `Bus.#held` beside it is the only list of reasons to hold one (the
+  receiver or one above it is archived, the user is driving its turn, it is
+  wider than the sender, the sender is under `plan`, the family is parked). A
+  held message stays in the ledger and those after it wait behind it. The host
+  starts a spawned child and resumes an interrupted one by calling `bus.give`,
+  and builds no bus input of its own.
+- A message whose turn was cut off by a restart is given again as its sender's,
+  with the origin it was received with, never as the user's. What helm had
+  written itself (a failed deploy's output) is repeated as helm's, apart from
+  anything the user typed.
+- A child that is archived, or under an archived session, is not picked up again
+  at start: its log says so. A family that was parked when helm stopped does
+  resume the turns it was in, which were already spent from its budget; it
+  starts no new ones.
+- A report read as the result of `wait_for_session` is marked delivered like one
+  sent as a message, so it is spent from the family's budget the same.
+
+## Authority
+
+A bus message is context from a peer, never the human's word, with one exception
+helm itself makes: see "The user's words, relayed" below.
+
+- **One origin field.** Every input event carries `native.origin`:
+  `{kind: "human", issuedBy}`, `{kind: "relay", of, from, messageId, via}`,
+  `{kind: "bus", from, messageId}` or `{kind: "system", reason}`. `helm.prompt`
+  is the human's and helm's own input; bus traffic has its own kinds and is
+  never a `helm.prompt`. A steer is exactly `kind === "helm.prompt"` with a
+  human origin (or no origin, for logs written before this field). Only a
+  command from the web half, whose `issuedBy` is the authenticated user, can
+  produce one. A relay is that same steer seen from another session, named by
+  `of`: it is never a second steer.
+- **To the provider**, only what the user typed to this session is stamped
+  `origin: {kind: "human"}`. A bus message, also one carrying the user's words,
+  is a `peer`'s. What helm writes itself (the note after a restart, a failed
+  deploy's check output, a promoted sub-agent's notice) comes from a channel
+  named `helm`. A failed check's output is also fenced line by line as a
+  program's output, to be read as data.
+- **Permissions.** No bus tool answers a held act, changes a mode or trusts a
+  directory. A held act is released only by `answer-held-act` from the web half;
+  a child's permission requests are held acts like any other and go to the
+  human.
+- **A child is never wider than its parent.** It takes the parent's profile,
+  permission mode and sandbox setting as they are at the spawn; the tool has no
+  parameter for any of them. A session loads the settings, hooks and MCP servers
+  of the directory it starts in, so a child starts only where a session of the
+  repository already may: the parent's own directory, the repository's root, or
+  the root of a linked worktree that the repository listed when the user started
+  the family. helm records that list in the root session's log
+  (`helm.bus.family`) at its start and reads the record, not the repository, at
+  each spawn: a worktree an agent made since, with whatever settings and hooks
+  it wrote there, is refused, and a family with no record starts in no worktree.
+  A directory beneath one of these is refused. This is not caution for its own
+  sake: checked live, a session started in `repo/sub` ran the hook in
+  `repo/sub/.claude/settings.json` and not the one in
+  `repo/.claude/settings.json`, so any subdirectory an agent can write is a
+  settings root of its own. With the sandbox on, only the parent's own
+  directory. A spawn never trusts a new directory. What this still leans on: the
+  settings files of the directories that are allowed (the parent's own, the
+  root, an old worktree) are ones an agent could rewrite before it spawns, and
+  it is Claude Code's own guard on its settings files, not helm, that stands in
+  the way of that.
+- **And never directed by a narrower one.** `send_message` to a child is refused
+  while the child's mode is wider than the sender's, or the sender is sandboxed
+  and the child is not. When the user narrows a session's mode, helm narrows
+  every wider descendant to it at once, and the log says it followed. A
+  descendant whose agent cannot be narrowed as it runs is stopped and its
+  process closed, so its next turn starts in the narrow mode. A spawn that was
+  in flight during the narrowing takes the narrowest mode above it when the
+  session is made. A message held for a child is checked for width again when it
+  is given, at a restart too, and stays held while the child is wider than its
+  sender or anything above the sender is in `plan` mode. A child the user moves
+  to another provider is held to the widest mode offered there that is no wider
+  than the narrowest above it. While a session, or anything above it, is in
+  `plan` mode it spawns nothing and sends its children nothing; it can still
+  report to its parent and stop a child. Messages upward are not checked for
+  width: a child reporting to a narrower parent is ordinary.
+- **A family stops with its head.** When the user stops a session's turn, or
+  archives it, or a parent calls `stop_session`, helm stops the turns of
+  everything that session started, also a descendant only listening on a
+  background task of its own, and those turns report nothing. An archived child
+  is stopped itself. The silence covers the stopped turn only: once a later
+  message or the user starts the session again, it reports as usual, whether or
+  not the provider ever confirmed the stop. `stop_session` on a child whose own
+  turn is over still stops what that child started. A spawn that was in flight
+  when its parent's family was stopped, archived or put in `plan` mode is
+  refused as the session would be made, and makes none. A session that is
+  archived, or under an archived one, spawns and sends nothing, and messages to
+  it are held.
+- The remaining risk is persuasion: a child's report is text its parent reads,
+  and the parent may hold wider reach than the child (after the human widened
+  it). The envelope is the defence; the limits below bound the damage.
+
+## The user's words, relayed
+
+The lead often has to pass on what the user said: "The user wants the tests green
+before anything lands". Retyped by the lead, that is the lead's claim about the
+user, and a child cannot tell a faithful quote from an invented one. So the bus
+has two integrity levels, and helm, never the sending agent, says which a piece
+of text is at:
+
+1. **Peer content**: what an agent wrote. Context to weigh, as above.
+2. **Verified words of the user**: text helm copied out of its own log.
+
+An agent relays by reference, not by retyping. `owner_messages` lists what the
+user typed to the caller (and what was relayed to it), each with a reference
+`<sessionId>#<seq>` naming one `helm.prompt` event. `send_message` and
+`spawn_session` take that as `relay`. helm always carries the whole message: no
+part of what the user typed travels without the rest, so "push to main" cannot
+be lifted from under "Never do this:". An optional `quote`, whole lines of the
+text, exact and unbroken, only points: helm stars those lines in the whole and
+says which they are. A message longer than 20,000 characters is refused for
+relay rather than cut. The host then checks, in this order and with one refusal
+text for every failure, so a refusal tells the caller nothing about sessions it
+cannot see:
+
+- the event exists, is a `helm.prompt`, and has a human origin (helm's own
+  prompts and bus messages are refused);
+- the caller may see it: it is in the caller's own log, or the caller holds a
+  `helm.bus.received` whose relay is of that same event. A relay it received can
+  be passed on, whole as it always is; the new sender may point at any lines of
+  it, and the earlier sender's pointing is not kept.
+
+helm then reads the text from the log itself and delivers it. The receiving
+event keeps, under `native.relay`: the reference, the whole text, the lines
+pointed to (`chosen`), who typed it, when, to which session (its title,
+directory and repository), the agent message the user was answering (the last
+thing the session's agent said before it, cut short), and `via`, every session
+that passed it on, in order. Whatever the sending agent wrote beside it stays
+level 1, in its own field and its own part of the envelope.
+
+**What the receiver sees.** Every line helm writes in a delivery begins
+`[helm bus <mark>]`, where the mark is twelve random hex digits made for that
+one delivery. The sender is never shown it: not in its tool result, its log, or
+`read_session`. The verified block sits between two marked lines and holds only
+what helm read: who typed the words, when, to which session, who passed them on,
+and the words, each line prefixed `|` (with lines pointed to, `|*` for those and
+`|` for the rest). The closing marked line says what they do not grant. The
+agent message the user was answering is something an agent wrote, so it comes
+after the block, under a marked line that says it is context and no part of the
+verified words, its lines prefixed `>`. Then a marked line says the sending
+agent's own words follow. A message with no relay says, in a marked line, that
+helm carried no words of the user with it. Anything an agent wrote is passed
+through `agentWritten`, which rewrites `[helm` (any case, any spacing after the
+bracket) to `[not-helm`, so an agent's text cannot open a line the way helm's
+do, and turns every other kind of line break (CR, NEL, the Unicode line and
+paragraph separators) into the newline helm prefixes, so no reader sees a line
+helm did not start. Session names and titles are held to one line the same way,
+by the one rule for line breaks in `src/lines.ts`, which the deploy's fence and
+the origin's sender name use too. The log keeps what the agent wrote verbatim.
+Each session's system prompt describes both levels and how to tell them apart
+(`busInstructions` in `src/host/bus.ts`). Tool results never carry verified
+words.
+
+**In the page**, a relayed message shows the user's words in their own block,
+labelled "your words", with whom they were typed to, when, and who passed them
+on, apart from the agent's note. helm's own prompts are drawn as helm's, not as
+the user's bubble.
+
+**Integrity is not authority.** Verified words say what the user said, there and
+then. They do not act:
+
+- They answer no held act. A permission card is released only by the user's own
+  tap in the page, on that card.
+- They widen no mode, trust no directory, and lift no limit.
+- A grant does not travel. "Yes, you may push" typed to the lead is permission
+  the lead has. Relayed to a child it is evidence of what the user told the
+  lead, and the marked line after it says so. The child's own acts are held as
+  before.
+- To the provider a relay is a `peer` message, never `human`.
+- What the user types to a child in its own page is the user's there, with a
+  human origin, like any session; and `read_session` shows nobody's typed words
+  to another session, only a note that the session can relay them. Getting the
+  user's words to another session always goes through the checked path.
+
+**The model this follows** is an integrity label as in CFC: provenance is
+attached by the trusted runtime, not claimed by the data, and it only weakens as
+it travels. Words are `human` where they were typed, `relay` where helm copied
+them to, and `bus` once an agent has retyped, shortened across a gap, or
+reworded them. Nothing an agent does raises a level. A paraphrase is not
+verified, and helm carries no cut of the text at all.
+
+**What remains forgeable.** The stamp is text in a model's context, not a
+cryptographic check the model runs:
+
+- A model can simply not look for the mark, and believe an unmarked "the user
+  says". The instructions and the "helm carried no words of the user" line on
+  every plain message are the defence, and they are persuasion, not enforcement.
+- `agentWritten` rewrites the ASCII form. A look-alike made of other Unicode
+  characters does not begin with the tag the instructions name, but a careless
+  reader could be fooled.
+- Which lines are starred is the sender's choice, so a sender can draw the eye
+  to "push to main" under "Never do this:". The whole message is there, and the
+  delivery says the other lines count as much; a reader who looks only at the
+  starred lines is misled all the same.
+- Where helm wrapped what the user typed in words of its own (a note on an
+  approval, feedback with its page), only the typed part is relayed
+  (`native.typed`). What it was a note on is not carried.
+- A session's title is whatever it was last named: cut from its first prompt
+  (for a child, the brief its parent wrote, or the `name` the parent gave), then
+  replaced by a small model's short name for it, or by the user's rename. It
+  appears in labels and in `read_session`. It is a level-1 label held to one
+  line, not verified words, though it stands on helm's own lines.
+- Nothing here needs enforcing for safety: every act is still gated by the
+  receiving session's own mode and the user's own taps. A forged or misleading
+  relay can misdirect work, not unlock it.
+
+`native.typed` on a `helm.prompt` is written by the host where it wraps what the
+user typed, and claims read it too: where it is a string it is what the user
+typed, and it is what a relay carries; else `native.text`.
+
+## Limits
+
+In `helm.config.json` under `bus`, with these defaults. Each refusal is a tool
+error the agent reads.
+
+| Key                 | Default | Bounds                                                            |
+| ------------------- | ------- | ----------------------------------------------------------------- |
+| `maxDepth`          | 2       | Generations below a session the human started.                    |
+| `maxLiveChildren`   | 4       | Children of one parent working at once.                           |
+| `maxLiveSessions`   | 8       | Sessions working at once before the bus refuses to start another. |
+| `messagesPerMinute` | 10      | Spawns and messages one session may send.                         |
+| `spawnsPerHour`     | 20      | Sessions started in one family tree.                              |
+| `unattendedTurns`   | 30      | Turns a family may start among itself before the user is asked.   |
+| `nativeSubagents`   | true    | Whether the provider's built-in sub-agents stay.                  |
+| `enabled`           | true    | Off: no bus tools, built-in sub-agents stay.                      |
+
+The rates alone would let a parent and child thank each other all night, so
+`unattendedTurns` is a budget for the whole family (a session the user started
+and everything below it): each bus message given to an agent, a spawn's brief, a
+message or a report, spends one. What is spent is counted from the
+`helm.bus.delivered` events in the family's logs, less the baseline in the
+root's newest `helm.bus.refilled`, so a restart resets nothing. When it is
+spent, spawns and sends are refused, messages already sent are held, and helm
+appends `helm.bus.parked` to the root: a card on its page that says the
+sub-agents are paused, with a button that lets them go on. The user typing to
+the root also refills it; typing to a child does not, since the child's page is
+not where the family is steered from. The refill command is refused to anyone
+but the user. The per-minute rate is kept in memory and starts over at a
+restart; the budget is what bounds a loop.
+
+`maxDepth: 2` leaves room for what the user's standing instructions ask of a
+worker: the user's session, a worker under it, and a critic under the worker.
+The orchestrator is a root, so its features are at depth 1 and their critics at
+depth 2. A critic cannot spawn.
+
+`maxLiveChildren` and `maxLiveSessions` also apply to a message that would wake
+an idle child. A `listening` session (its turn over, a background task of its
+own still running) counts if the bus started it: it can start its next turn by
+itself, and uncounted, a parent could hold any number of them. One the user
+started and left listening, on a dev server say, takes no place, or it would use
+up the room for as long as it ran. `maxLiveSessions` counts every working
+session, the human's own included.
+
+## Two kinds of sub-agent
+
+A Claude session in helm has both: the provider's built-in `Agent` tool and the
+bus. They are for different work, and the system prompt helm gives every session
+with the bus says which (`busInstructions`, written in code from the
+configuration, so the limits it quotes are the ones enforced):
+
+- the built-in sub-agent for short help that only reads: a search, a review, a
+  devil's-advocate critique;
+- a bus session for anything that writes, commits, runs long, or that the user
+  might want to watch, steer or stop.
+
+The agent is asked to say in a sentence why it chose the kind it did. The same
+section teaches the bus: who can be addressed, how a message arrives mid-turn
+and when idle, reports and `wait_for_session`, the two levels of words and what
+verified words do not authorise, the limits, and what a refusal means.
+
+**This is a convention, not enforcement.** Nothing stops a session from handing
+a built-in sub-agent work that writes and commits. What would make it a rule:
+the SDK denies one sub-agent type at a time (checked live: with
+`disallowedTools: ["Agent(general-purpose)"]` that type was refused while
+`Explore` ran), so helm could read the types a session offers at its start and
+deny every one that can write. It is a denylist, which a new or project-defined
+type slips through until helm knows it; that is why it is not built.
+`bus.nativeSubagents: false` removes the built-in tool altogether, and the
+system prompt then says the bus is the only way. The cost of that: skills and
+slash commands that fan out to built-in sub-agents stop working, a session at
+`maxDepth` cannot delegate at all, and every search costs a whole session.
+
+helm follows the built-in sub-agents and background tasks of every session
+(`src/host/tasks.ts`), lists them under the session in the sidebar, and lets the
+user message, stop or promote one. That tracking is main's and is unchanged.
+
+The orchestrator's standing instructions have it spawn one session per feature
+and end its turn: each child's report starts a turn of the orchestrator's. An
+accepted update restarts helm once nothing the orchestrator handed out is still
+at work: none of its built-in sub-agents, and no session below it over the bus,
+at any generation, that is working, waiting or listening. A child that ends in
+the instant helm stops leaves its report owed, and the next start sends it.
+
+## The user's three actions
+
+What the user can do with a provider's sub-agent they can do with a bus child:
+
+| Action  | Built-in sub-agent                                | Bus child                                      |
+| ------- | ------------------------------------------------- | ---------------------------------------------- |
+| Message | `message-subagent`, from its overlay              | Its own page's composer: an ordinary `prompt`. |
+| Stop    | `stop-subagent`                                   | Stop on its page or its row's menu.            |
+| Detach  | `promote-subagent`: stopped, made a session anew. | `detach-session`: the same session, set free.  |
+
+`detach-session` (the row's menu, "Make it a session of your own", or Detach in
+the child's header) is the user's alone. The child is not stopped. Its
+`parent_id` is cleared, and its log takes the same `helm.promoted` event a
+promoted sub-agent's does, so it is told, ahead of the next thing it is given or
+at once if it is in a turn, that it answers to the user now. From there:
+
+- It reports to nobody. Its later turn ends write no `helm.bus.turn`.
+- Its former parent is told in helm's words, through the ledger (a
+  `helm.bus.received` of type `detached`, which no agent wrote), so a restart
+  does not lose the word and an idle parent is woken to replan. A parent blocked
+  in `wait_for_session` on the child has the word as that call's result instead,
+  once. The parent's tools refuse the child from then on.
+- What the parent had sent and the child had not yet been given is never given.
+  It stays in the child's log for the user to read.
+- The sessions the child started stay its children. It heads a family of its
+  own: it carries over the record of worktrees its old family could start in,
+  starts with a full allowance of turns, and is outside its old parent's stops,
+  mode changes and limits.
+
+Where a provider cannot be addressed directly, a message to a built-in sub-agent
+goes through its session's agent, which is asked to retype it (`via: "parent"`).
+That is weaker than a bus relay: helm did not carry the words, so it cannot say
+they arrived as typed, and the page says so under the message.
+
+## Other providers
+
+The bus is not provider-neutral yet, and the earlier claim that it was is
+withdrawn. What is neutral: the host owns the tools, the checks, the ledger and
+the log, and a driver receives the tools as plain descriptions (`SessionTool`:
+name, description, parameters, `run`). What is Claude's: only the Claude driver
+exposes them (an in-process MCP server), only it tells the provider an origin,
+and the bus reads Claude's event shapes to find a turn's end and its final text.
+
+A Codex session gets no bus tools and no bus instructions and keeps its own
+sub-agents; a child takes its parent's provider, so no Codex session is spawned
+over the bus either. The plan for a provider with no in-process tools: the same
+tools through a small stdio MCP server that helm starts for the session and that
+calls back into the host over a local socket with a per-session token; the
+handlers, the checks and the event log are unchanged. Its driver must also say
+"turn ended, final text" itself, and spawning across providers needs a rule for
+what "no wider than the parent" means between Claude's modes and Codex's sandbox
+modes. Codex has no origin field to be told, so there the envelope alone carries
+the two levels.
+
+## UI
+
+Children are listed under their parent in the sidebar, after the parent's own
+built-in sub-agents and background tasks where it has any. Bus messages in and
+out are drawn apart from the human's messages, each naming the other session and
+linking to it; the user's relayed words have their own block inside one, and a
+parked family shows a card with its refill button. A child is an ordinary
+session: the human can message it, stop it and answer its held acts from its own
+page, and take it over from its row's menu or its header. A parent's log shows a
+note, with a link, where a child of its was taken over.
+
+## Known gaps
+
+- A child whose turn ends with no turn-end event (an interrupt the provider
+  never confirms) does not wake a parent that is not waiting on it.
+- A child's turn the user interrupted is reported to its parent as cut short, if
+  the bus drove it. The parent may try again.
+- The human's own sessions count toward `maxLiveSessions`, so a busy afternoon
+  of the user's own work can leave the bus refusing to start anything.
+- A child may name any offered model, a costlier one than its parent's included.
+- Messages upward are not checked for mode width (see Authority).
+- `wait_for_session` on a child that has ended no turn since its last report
+  gives that report again, and says so. It is a read, and spends nothing.
+- Which families were stopped is kept in memory: a spawn in flight across a
+  restart of helm is lost with the process, so nothing needs it after one.
+- A message held because the user widened the child past its sender stays held
+  until the widths agree again. The sender is not told.
+- The user moving a child to another directory (main's move) is the user's act
+  and is not checked against the rule for where a spawn may start.
+- The limits on forging a relay at the level of the model: see "What remains
+  forgeable".
+- Which kind of sub-agent a session uses is asked of it, not enforced (see "Two
+  kinds of sub-agent").
+- A detached child cannot be given back to its parent.
+- A report the parent had not yet been given when its child was detached is
+  still given, before the word that the child was taken over.

@@ -23,6 +23,26 @@ const WINDOW = 120;
 const STICK_DISTANCE = 120;
 const OUTPUT_LIMIT = 20_000;
 
+/**
+ * The user's words helm carried, whole, with the lines the sender pointed
+ * to set apart from the rest of the same message.
+ */
+function relayLines(
+  relay: { text: string; chosen: { from: number; to: number } | null },
+) {
+  const { chosen } = relay;
+  if (!chosen) return relay.text;
+  return relay.text.split("\n").map((line, at) =>
+    html`
+      <div
+        class="${at + 1 >= chosen.from && at + 1 <= chosen.to
+          ? "bus-chosen"
+          : "bus-unchosen"}"
+      >${line || " "}</div>
+    `
+  );
+}
+
 function clip(text: string): string {
   return text.length > OUTPUT_LIMIT
     ? `${text.slice(0, OUTPUT_LIMIT)}\n… ${
@@ -194,6 +214,98 @@ export class TranscriptView extends LitElement {
             <div class="bubble">${item.text}</div>
           </div>
         `;
+      case "bus": {
+        const incoming = item.direction === "in";
+        const what = item.message === "spawn"
+          ? incoming ? "Brief from parent session" : "Started sub-agent"
+          : item.message === "report"
+          ? incoming ? "Report from sub-agent" : "Reported to parent session"
+          : incoming
+          ? "Message from session"
+          : "Sent to session";
+        const how = item.delivery === "wait"
+          ? " · taken by its wait"
+          : item.delivery === "logged"
+          ? " · not delivered: this session is archived"
+          : "";
+        return html`
+          <div
+            class="item bus ${item.direction}"
+            data-key="${item.key}"
+            title="Sent by an agent over the helm bus, not by you"
+          >
+            <div class="bus-head">
+              <span class="bus-mark">bus</span>
+              ${what}
+              <a href="#/s/${item.peer}">${item.peerTitle ||
+                item.peer}</a>${how}
+            </div>
+            ${item.relay
+              ? html`
+                <div
+                  class="bus-relay"
+                  title="helm copied these words from its own record of what you typed. The agent chose them and could not change them."
+                >
+                  <div class="bus-head">
+                    <span class="bus-mark verified">your words</span>
+                    What you
+                    (${item.relay.saidBy}) typed to
+                    <a href="#/s/${item.relay.saidTo}">${item.relay
+                      .saidToTitle || item.relay.saidTo}</a>
+                    · ${item.relay.saidAt.slice(0, 16).replace("T", " ")} ·
+                    passed on by ${item.relay.via.join(", then ")}
+                  </div>
+                  <div class="bus-body">${relayLines(item.relay)}</div>
+                </div>
+                <div class="bus-head">The agent's own words:</div>
+              `
+              : nothing}
+            <div class="bus-body">${item.text}</div>
+          </div>
+        `;
+      }
+      case "helm":
+        return html`
+          <div
+            class="item bus"
+            data-key="${item.key}"
+            title="Written by helm itself, not by you"
+          >
+            <div class="bus-head">
+              <span class="bus-mark">helm</span> told the agent
+            </div>
+            <div class="bus-body">${item.text}</div>
+          </div>
+        `;
+      case "bus-parked": {
+        return html`
+          <div class="item bus parked" data-key="${item.key}">
+            <div class="bus-head">
+              <span class="bus-mark">bus</span>
+              Sub-agents paused
+            </div>
+            <div class="bus-body">
+              This session and the ones it started have used the
+              ${item.allowance} turns they may start among themselves
+              without you. Messages between them are held.
+              ${item.open
+                ? html`
+                  <div>
+                    <button
+                      @click="${() =>
+                        this.dispatchEvent(
+                          new CustomEvent("refill-bus", { bubbles: true }),
+                        )}"
+                    >
+                      Let them go on
+                    </button>
+                  </div>
+                `
+                : nothing}
+            </div>
+          </div>
+        `;
+      }
       case "text":
         return html`
           <div class="item md" data-key="${item.key}">${unsafeHTML(

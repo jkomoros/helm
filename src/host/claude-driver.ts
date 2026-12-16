@@ -16,6 +16,7 @@
  * so a prompt can be delivered while a turn is running.
  */
 
+import { oneLine } from "../lines.ts";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -90,6 +91,8 @@ export interface ClaudeDriverOptions {
 
 /** The MCP server helm's own tools are offered under. */
 export const HELM_TOOL_SERVER = "helm";
+/** The built-in tool that starts a sub-agent inside the provider process. */
+const NATIVE_SUBAGENT_TOOLS = ["Agent"];
 /**
  * How long one call of a helm tool may take. The longest is a command on
  * another machine, whose own limit is an hour (`machine-tools.ts`).
@@ -102,10 +105,11 @@ export function helmToolName(name: string): string {
 }
 
 /** helm's tools for one session, as an in-process MCP server. */
-function toolServer(tools: SessionTool[]) {
+function toolServer(tools: SessionTool[], instructions: string | undefined) {
   return createSdkMcpServer({
     name: HELM_TOOL_SERVER,
     version: "0.1.0",
+    ...(instructions ? { instructions } : {}),
     alwaysLoad: true,
     timeout: TOOL_TIMEOUT_MS,
     tools: tools.map((tool) =>
@@ -299,7 +303,7 @@ export class ClaudeDriver implements AgentDriver {
       );
     }
     return Promise.resolve(
-      this.#open(nativeSessionId, input, false, input.text),
+      this.#open(nativeSessionId, input, false, input),
     );
   }
 
@@ -310,9 +314,7 @@ export class ClaudeDriver implements AgentDriver {
   ): Promise<CommandExecutionResult> {
     const live = this.#live.get(nativeSessionId);
     if (live && !live.closing) {
-      live.input.push(
-        userMessage(live.sdkSessionId, input.text, input.quiet === true),
-      );
+      live.input.push(userMessage(live.sdkSessionId, input));
       return Promise.resolve({ status: "succeeded" });
     }
     // Not worth a process of its own: the next prompt's turn reads the
@@ -331,10 +333,10 @@ export class ClaudeDriver implements AgentDriver {
       // The operation is ending; resume once it has, so two never share a
       // session.
       ? live.pump.then(() =>
-        this.#open(nativeSessionId, options.resume, true, input.text)
+        this.#open(nativeSessionId, options.resume, true, input)
       )
       : Promise.resolve(
-        this.#open(nativeSessionId, options.resume, true, input.text),
+        this.#open(nativeSessionId, options.resume, true, input),
       );
     return resumed;
   }
@@ -468,7 +470,7 @@ export class ClaudeDriver implements AgentDriver {
       },
     });
     this.#probes.add(query);
-    input.push(userMessage("", namingRequest(prompt)));
+    input.push(userMessage("", { text: namingRequest(prompt) }));
     try {
       for await (const message of query) {
         const result = message as {
@@ -576,7 +578,7 @@ export class ClaudeDriver implements AgentDriver {
     id: string,
     context: SessionContext,
     resume: boolean,
-    firstPrompt: string,
+    firstPrompt: PromptInput,
   ): CommandExecutionResult {
     const callbacks = this.#callbacks;
     if (!callbacks) return failed("not-started", "The driver is not started.");
@@ -667,10 +669,20 @@ export class ClaudeDriver implements AgentDriver {
         : {}),
       ...(context.tools?.length && !context.bare
         ? {
-          mcpServers: { [HELM_TOOL_SERVER]: toolServer(context.tools) },
+          mcpServers: {
+            [HELM_TOOL_SERVER]: toolServer(
+              context.tools,
+              context.toolInstructions,
+            ),
+          },
           allowedTools: context.tools.filter((tool) => !tool.asksPermission)
             .map((tool) => helmToolName(tool.name)),
         }
+        : {}),
+      // Taken away only where the config says so: a sub-agent the model
+      // starts inside its own process is one helm can show but not steer.
+      ...(context.withoutNativeSubagents
+        ? { disallowedTools: NATIVE_SUBAGENT_TOOLS }
         : {}),
       sandbox: context.sandbox
         ? {
@@ -825,17 +837,40 @@ async function copyTree(from: string, to: string): Promise<void> {
 }
 
 /**
+ * What the provider is told about who wrote a message. Only what the user
+ * typed to this session is stamped `human`. What another session sent is a
+ * `peer`'s, also when it carries the user's words: they were typed
+ * elsewhere, and are no instruction of the user's to this session. What
+ * helm wrote itself comes from a channel, not from a person.
+ */
+function sdkOrigin(input: PromptInput): Record<string, unknown> {
+  const { origin, sender } = input;
+  if (!origin || origin.kind === "human") return { kind: "human" };
+  if (origin.kind === "system") return { kind: "channel", server: "helm" };
+  return {
+    kind: "peer",
+    from: `helm:${origin.from}`,
+    ...(sender
+      ? {
+        name: oneLine(sender.title).slice(0, 64),
+        fromMode: sender.mode === BYPASS_MODE ? "bypass" : "prompting",
+      }
+      : {}),
+  };
+}
+
+/**
  * A message for the session's main thread. A quiet one is added to the
  * transcript without starting a turn, and read with whatever comes next.
  */
-function userMessage(sessionId: string, text: string, quiet = false) {
+function userMessage(sessionId: string, input: PromptInput) {
   return {
     type: "user",
-    message: { role: "user", content: text },
+    message: { role: "user", content: input.text },
     parent_tool_use_id: null,
     session_id: sessionId,
-    origin: { kind: "human" },
-    ...(quiet ? { shouldQuery: false } : {}),
+    origin: sdkOrigin(input),
+    ...(input.quiet ? { shouldQuery: false } : {}),
   };
 }
 

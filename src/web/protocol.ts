@@ -322,6 +322,10 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         archived: raw.archived,
       };
+    case "refill-bus-budget":
+      return { ...base, kind: "refill-bus-budget", sessionId: sessionId() };
+    case "detach-session":
+      return { ...base, kind: "detach-session", sessionId: sessionId() };
     case "move":
       return {
         ...base,

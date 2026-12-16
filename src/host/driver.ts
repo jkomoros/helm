@@ -15,7 +15,7 @@
  * session, so it has no inventory to read back yet.
  */
 
-import type { ProfileDescription } from "./types.ts";
+import type { InputOrigin, ProfileDescription } from "./types.ts";
 
 export interface DriverCapabilities {
   prompt: boolean;
@@ -118,10 +118,29 @@ export interface SessionContext {
   bare?: boolean;
   /** helm's own tools for this session, already bound to it. */
   tools?: SessionTool[];
+  /** How to use `tools`, told to the agent along with them. */
+  toolInstructions?: string;
+  /**
+   * Takes away the provider's built-in sub-agents, so that delegation goes
+   * through `tools` and every sub-agent is a session helm can see.
+   */
+  withoutNativeSubagents?: boolean;
 }
 
 export interface PromptInput {
   text: string;
+  /**
+   * Who the text is from. The driver tells the provider, where the provider
+   * has a way to be told, so that only `human` input passes for the user's.
+   * The host always says; without one the text is taken as the human's, as
+   * the log takes an input event with no origin.
+   */
+  origin?: InputOrigin;
+  /**
+   * For bus input, the sending session as it stands now: a provider that
+   * weighs a peer's message by the sender's permission mode is told it.
+   */
+  sender?: { title: string; mode: string };
   /**
    * Put it in the agent's context without starting a turn, where the
    * provider can: it is read with whatever comes next. A driver that cannot

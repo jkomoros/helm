@@ -5,6 +5,7 @@ import type {
   PermissionDecision,
   PromptInput,
   PromptOptions,
+  SessionTool,
   SourceDescriptor,
   StartInput,
   SubagentAddress,
@@ -76,6 +77,10 @@ export class FakeDriver implements AgentDriver {
   readUsage?: AgentDriver["readUsage"];
   /** When set, the next start or prompt fails with this message. */
   failNext: string | null = null;
+  /** While set, every start or prompt fails with this message. */
+  failing: string | null = null;
+  /** helm's own tools, as each session was last handed them. */
+  tools = new Map<string, SessionTool[]>();
   /**
    * When set, each start or prompt waits for what it returns before the
    * provider has the message, as a slow provider would.
@@ -144,8 +149,8 @@ export class FakeDriver implements AgentDriver {
   }
 
   #deliver(id: string): CommandExecutionResult {
-    if (this.failNext) {
-      const message = this.failNext;
+    if (this.failNext || this.failing) {
+      const message = this.failNext ?? this.failing!;
       this.failNext = null;
       return {
         status: "failed",
@@ -158,6 +163,7 @@ export class FakeDriver implements AgentDriver {
 
   async startSession(id: string, input: StartInput) {
     this.calls.push({ method: "startSession", id, input });
+    this.tools.set(id, input.tools ?? []);
     await this.gate?.();
     const result = this.#deliver(id);
     if (this.provider !== "claude" && result.status === "succeeded") {
@@ -168,6 +174,7 @@ export class FakeDriver implements AgentDriver {
 
   async prompt(id: string, input: PromptInput, options: PromptOptions) {
     this.calls.push({ method: "prompt", id, input, options });
+    this.tools.set(id, options.resume.tools ?? []);
     // Like Claude, a quiet word does not start a process of its own; Codex
     // has none.
     if (input.quiet && (this.provider !== "claude" || !this.live.has(id))) {
@@ -216,6 +223,18 @@ export class FakeDriver implements AgentDriver {
     this.calls.push({ method: "release", id });
     this.close(id);
     return Promise.resolve();
+  }
+
+  /** The agent in a session calls one of helm's tools. */
+  async tool(
+    id: string,
+    name: string,
+    args: Record<string, unknown> = {},
+  ): Promise<{ text: string; isError: boolean }> {
+    const tool = this.tools.get(id)?.find((tool) => tool.name === name);
+    if (!tool) throw new Error(`Session ${id} has no tool ${name}`);
+    const outcome = await tool.run(args);
+    return { text: outcome.text, isError: outcome.isError === true };
   }
 
   /** The provider emits one event. */

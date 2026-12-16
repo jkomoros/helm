@@ -8,6 +8,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
+import { type BusConfig, DEFAULT_BUS_CONFIG } from "./host/bus.ts";
 import {
   CLAIMS_CONFIG_BOUNDS,
   type ClaimsConfig,
@@ -89,6 +90,11 @@ export interface HelmConfig {
    * lose nothing.
    */
   updateAutomatically: boolean;
+  /**
+   * The agent bus, by which one session spawns and messages another, and
+   * the limits that keep agents from multiplying. See `docs/agent-bus.md`.
+   */
+  bus: BusConfig;
   /**
    * How claims are kept up: see `ClaimsConfig`. `agents` is off unless set
    * true here; with it off helm spends no quota on claims.
@@ -183,6 +189,44 @@ function stringList(value: unknown, name: string): string[] | undefined {
     throw new Error(`helm config: ${name} must be a list of strings`);
   }
   return value as string[];
+}
+
+function busConfig(raw: unknown): BusConfig {
+  if (raw === undefined) return { ...DEFAULT_BUS_CONFIG };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("helm config: bus must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  const config = { ...DEFAULT_BUS_CONFIG };
+  for (const key of Object.keys(given)) {
+    if (!(key in config)) throw new Error(`helm config: unknown bus.${key}`);
+  }
+  for (const key of ["enabled", "nativeSubagents"] as const) {
+    if (given[key] === undefined) continue;
+    if (typeof given[key] !== "boolean") {
+      throw new Error(`helm config: bus.${key} must be true or false`);
+    }
+    config[key] = given[key];
+  }
+  for (
+    const key of [
+      "maxDepth",
+      "maxLiveChildren",
+      "maxLiveSessions",
+      "messagesPerMinute",
+      "spawnsPerHour",
+      "unattendedTurns",
+    ] as const
+  ) {
+    const value = given[key];
+    if (value === undefined) continue;
+    // A limit is never lifted by a typo: it is a whole number or an error.
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+      throw new Error(`helm config: bus.${key} must be a whole number`);
+    }
+    config[key] = value;
+  }
+  return config;
 }
 
 /**
@@ -292,6 +336,7 @@ export function resolveConfig(
       ? raw.backupIntervalMinutes
       : 5,
     updateAutomatically: raw.updateAutomatically === true,
+    bus: busConfig(raw.bus),
     claims: claimsConfig(raw.claims),
   };
 }

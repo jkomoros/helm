@@ -832,12 +832,14 @@ Deno.test("files sent with feedback are kept, and the agent is told where", asyn
   Deno.removeSync(dataDir, { recursive: true });
 });
 
-Deno.test("an ordinary session has no role and no standing instructions", async () => {
+Deno.test("an ordinary session has no role and none of the orchestrator's instructions", async () => {
   const { host, driver, start } = await rig(undefined, cwd);
   await start();
   const call = driver.calls[0];
   assert(call.method === "startSession");
-  assertEquals(call.input.instructions, undefined);
+  // Only what every session with the bus is told.
+  assert(!call.input.instructions!.includes("orchestrator"));
+  assert(call.input.instructions!.startsWith("# Working with other agents"));
   assertEquals(host.listSessions()[0].role, null);
   await host.stop();
 });

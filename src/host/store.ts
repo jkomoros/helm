@@ -60,6 +60,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- to Claude. Null for a Claude session that was never moved, which goes by
   -- helm's id.
   provider_session_id TEXT,
+  -- The session that spawned this one over the bus.
+  parent_id TEXT,
   -- The group a human chose to list the session under in place of
   -- repo_root. Null for its own.
   group_root TEXT
@@ -152,6 +154,7 @@ export interface NewSession {
   sandbox: boolean;
   sandboxWritePaths: string[];
   role?: SessionRole | null;
+  parentId?: string | null;
 }
 
 export type NewEvent = Omit<EventRecord, "seq" | "ts" | "sessionId">;
@@ -237,6 +240,7 @@ function sessionFromRow(row: Row): StoredSession {
     lastSeq: row.last_seq as number,
     heldCount: row.held_count as number,
     role: row.role as SessionRole | null,
+    parentId: (row.parent_id as string | null) ?? null,
   };
 }
 
@@ -280,6 +284,9 @@ export class Store {
       this.#db.exec(
         "ALTER TABLE sessions ADD COLUMN provider_session_id TEXT",
       );
+    }
+    if (!columns.has("parent_id")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN parent_id TEXT");
     }
     if (!columns.has("group_root")) {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN group_root TEXT");
@@ -348,8 +355,8 @@ export class Store {
     this.#run(
       `INSERT INTO sessions (id, provider, title, cwd, repo_root, profile, mode,
          model, sandbox, status, created_at, updated_at, sandbox_write_paths,
-         role)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?)`,
+         role, parent_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?)`,
       session.id,
       session.provider,
       session.title,
@@ -363,6 +370,7 @@ export class Store {
       now,
       JSON.stringify(session.sandboxWritePaths),
       session.role ?? null,
+      session.parentId ?? null,
     );
     return this.session(session.id)!;
   }
@@ -430,6 +438,7 @@ export class Store {
         | "cwd"
         | "repoRoot"
         | "groupRoot"
+        | "parentId"
       > & {
         providerStarted: boolean;
         providerSessionId: string | null;
@@ -470,6 +479,9 @@ export class Store {
     }
     if (changes.groupRoot !== undefined) {
       columns.push(["group_root", changes.groupRoot]);
+    }
+    if (changes.parentId !== undefined) {
+      columns.push(["parent_id", changes.parentId]);
     }
     if (changes.sandboxWritePaths !== undefined) {
       columns.push([
@@ -525,17 +537,6 @@ export class Store {
     ) !== undefined;
   }
 
-  /** The newest event of a kind in a session's log. */
-  lastEventOfKind(sessionId: string, kind: string): EventRecord | undefined {
-    const row = this.#get(
-      `SELECT * FROM events WHERE session_id = ? AND kind = ?
-       ORDER BY seq DESC LIMIT 1`,
-      sessionId,
-      kind,
-    );
-    return row && eventFromRow(row);
-  }
-
   /** Directories sessions have run in, most recently used first. */
   recentDirectories(limit: number): string[] {
     return this.#all(
@@ -553,53 +554,199 @@ export class Store {
    * a gap or a repeat.
    */
   appendEvent(sessionId: string, event: NewEvent): EventRecord {
-    return this.#transaction(() => {
-      const next = this.#get(
-        `UPDATE sessions SET last_seq = last_seq + 1 WHERE id = ?
-         RETURNING last_seq`,
-        sessionId,
-      );
-      if (!next) throw new Error(`No session ${sessionId}`);
-      const record: EventRecord = {
-        ...event,
-        sessionId,
-        seq: next.last_seq as number,
-        ts: this.#timestamp(),
-      };
+    return this.#transaction(() => this.#appendEvent(sessionId, event));
+  }
+
+  /**
+   * Appends events to several logs, all or none: the two ends of a bus
+   * message are one fact.
+   */
+  appendEvents(entries: [sessionId: string, event: NewEvent][]): EventRecord[] {
+    return this.#transaction(() =>
+      entries.map(([sessionId, event]) => this.#appendEvent(sessionId, event))
+    );
+  }
+
+  #appendEvent(sessionId: string, event: NewEvent): EventRecord {
+    const next = this.#get(
+      `UPDATE sessions SET last_seq = last_seq + 1 WHERE id = ?
+       RETURNING last_seq`,
+      sessionId,
+    );
+    if (!next) throw new Error(`No session ${sessionId}`);
+    const record: EventRecord = {
+      ...event,
+      sessionId,
+      seq: next.last_seq as number,
+      ts: this.#timestamp(),
+    };
+    this.#run(
+      `INSERT INTO events (session_id, seq, ts, source, kind, role, text,
+         tool_name, tool_use_id, parent_tool_use_id, native)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      sessionId,
+      record.seq,
+      record.ts,
+      record.source,
+      record.kind,
+      record.role,
+      record.text,
+      record.toolName,
+      record.toolUseId,
+      record.parentToolUseId,
+      JSON.stringify(record.native ?? null),
+    );
+    // The complete message replaces the streaming deltas that built it.
+    // They are drafts no reader is sent again, so they go, rather than
+    // keep every token of every session forever. Only its own thread's:
+    // a sub-agent finishing a message must not take the start of the
+    // message the main thread is still streaming, or a page opening now
+    // would get that message's deltas without the block they belong to.
+    if (SUPERSEDING.has(record.kind)) {
       this.#run(
-        `INSERT INTO events (session_id, seq, ts, source, kind, role, text,
-           tool_name, tool_use_id, parent_tool_use_id, native)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `DELETE FROM events WHERE session_id = ? AND kind = ? AND seq < ?
+           AND parent_tool_use_id IS ?`,
         sessionId,
+        DELTA_KIND,
         record.seq,
-        record.ts,
-        record.source,
-        record.kind,
-        record.role,
-        record.text,
-        record.toolName,
-        record.toolUseId,
         record.parentToolUseId,
-        JSON.stringify(record.native ?? null),
       );
-      // The complete message replaces the streaming deltas that built it.
-      // They are drafts no reader is sent again, so they go, rather than
-      // keep every token of every session forever. Only its own thread's:
-      // a sub-agent finishing a message must not take the start of the
-      // message the main thread is still streaming, or a page opening now
-      // would get that message's deltas without the block they belong to.
-      if (SUPERSEDING.has(record.kind)) {
-        this.#run(
-          `DELETE FROM events WHERE session_id = ? AND kind = ? AND seq < ?
-             AND parent_tool_use_id IS ?`,
-          sessionId,
-          DELTA_KIND,
-          record.seq,
-          record.parentToolUseId,
-        );
-      }
-      return record;
-    });
+    }
+    return record;
+  }
+
+  /** The newest event of a kind, optionally of one `native.type`. */
+  lastEventOfKind(
+    sessionId: string,
+    kind: string,
+    type?: string,
+  ): EventRecord | undefined {
+    const row = type === undefined
+      ? this.#get(
+        `SELECT * FROM events WHERE session_id = ? AND kind = ?
+         ORDER BY seq DESC LIMIT 1`,
+        sessionId,
+        kind,
+      )
+      : this.#get(
+        `SELECT * FROM events WHERE session_id = ? AND kind = ?
+           AND json_extract(native, '$.type') = ?
+         ORDER BY seq DESC LIMIT 1`,
+        sessionId,
+        kind,
+        type,
+      );
+    return row && eventFromRow(row);
+  }
+
+  /** How many events of a kind a session has after `afterSeq`. */
+  countEventsOfKind(sessionId: string, kind: string, afterSeq: number): number {
+    return this.#get(
+      `SELECT count(*) AS n FROM events
+       WHERE session_id = ? AND kind = ? AND seq > ?`,
+      sessionId,
+      kind,
+      afterSeq,
+    )!.n as number;
+  }
+
+  /** One event of a session's log. */
+  event(sessionId: string, seq: number): EventRecord | undefined {
+    const row = this.#get(
+      `SELECT * FROM events WHERE session_id = ? AND seq = ?`,
+      sessionId,
+      seq,
+    );
+    return row && eventFromRow(row);
+  }
+
+  /** Events of the kinds given with `seq` in (`after`, `before`), oldest first. */
+  eventsOfKinds(
+    sessionId: string,
+    kinds: string[],
+    after: number,
+    before = Number.MAX_SAFE_INTEGER,
+    limit = 1000,
+  ): EventRecord[] {
+    return this.#all(
+      `SELECT * FROM events
+       WHERE session_id = ? AND kind IN (${kinds.map(() => "?").join(", ")})
+         AND seq > ? AND seq < ?
+       ORDER BY seq LIMIT ?`,
+      sessionId,
+      ...kinds,
+      after,
+      before,
+      limit,
+    ).map(eventFromRow);
+  }
+
+  /** The newest events of the kinds given, newest first. */
+  newestOfKinds(
+    sessionId: string,
+    kinds: string[],
+    before: number,
+    limit: number,
+  ): EventRecord[] {
+    return this.#all(
+      `SELECT * FROM events
+       WHERE session_id = ? AND kind IN (${kinds.map(() => "?").join(", ")})
+         AND seq < ?
+       ORDER BY seq DESC LIMIT ?`,
+      sessionId,
+      ...kinds,
+      before,
+      limit,
+    ).map(eventFromRow);
+  }
+
+  /**
+   * Bus messages a session was sent and its agent has not been given: those
+   * with no `helm.bus.delivered` beside them. Oldest first.
+   */
+  undeliveredBus(sessionId: string): EventRecord[] {
+    return this.#all(
+      `SELECT * FROM events r
+       WHERE r.session_id = ? AND r.kind = 'helm.bus.received'
+         AND json_extract(r.native, '$.delivery') IN ('prompt', 'logged')
+         AND NOT EXISTS (
+           SELECT 1 FROM events d
+           WHERE d.session_id = r.session_id AND d.kind = 'helm.bus.delivered'
+             AND json_extract(d.native, '$.messageId') =
+               json_extract(r.native, '$.messageId')
+         )
+       ORDER BY r.seq`,
+      sessionId,
+    ).map(eventFromRow);
+  }
+
+  /** How many bus messages these sessions' agents have ever been given. */
+  busDeliveries(sessionIds: string[]): number {
+    if (sessionIds.length === 0) return 0;
+    return this.#get(
+      `SELECT count(*) AS n FROM events
+       WHERE session_id IN (${sessionIds.map(() => "?").join(", ")})
+         AND kind = 'helm.bus.delivered'`,
+      ...sessionIds,
+    )!.n as number;
+  }
+
+  /** The newest message a session received that carried these words of the user. */
+  busRelayReceived(
+    sessionId: string,
+    of: { sessionId: string; seq: number },
+  ): EventRecord | undefined {
+    const row = this.#get(
+      `SELECT * FROM events
+       WHERE session_id = ? AND kind = 'helm.bus.received'
+         AND json_extract(native, '$.relay.of.sessionId') = ?
+         AND json_extract(native, '$.relay.of.seq') = ?
+       ORDER BY seq DESC LIMIT 1`,
+      sessionId,
+      of.sessionId,
+      of.seq,
+    );
+    return row && eventFromRow(row);
   }
 
   /** Events after `afterSeq`, oldest first, at most `limit` of them. */

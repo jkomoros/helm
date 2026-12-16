@@ -169,6 +169,107 @@ export interface StoredSession {
   heldCount: number;
   /** Null for an ordinary session. */
   role: SessionRole | null;
+  /** The session that spawned this one over the bus. Null: the human did. */
+  parentId: string | null;
+}
+
+/**
+ * `spawn` starts a child, `report` is a child's final message of a turn.
+ * `detached` is helm's own word to a parent that the user took a child of
+ * its over: it carries no agent's text.
+ */
+export type BusMessageType = "spawn" | "message" | "report" | "detached";
+
+/**
+ * Words the user typed in one session, as helm carries them to another.
+ * Every field is the host's: read from the log, never taken from the agent
+ * that asked for the relay.
+ */
+export interface RelayedWords {
+  /** The human-typed `helm.prompt` they are from. */
+  of: { sessionId: string; seq: number };
+  /** The words exactly as typed: always the whole message. */
+  text: string;
+  /**
+   * The whole lines of it, counted from 1, that the sender pointed to, if
+   * it pointed to any. helm marks them; it never carries them alone.
+   */
+  chosen: { from: number; to: number } | null;
+  /** Who typed them, and when. */
+  saidBy: string;
+  saidAt: string;
+  /** The session they were typed to, as it was when first relayed. */
+  saidTo: { sessionId: string; title: string; cwd: string; repoRoot: string };
+  /**
+   * What the agent there had last said, which the user was answering. An
+   * agent's words: context, not the user's. Null at the start of a session.
+   */
+  answering: string | null;
+  /** The sessions that passed the words on, oldest first, with their titles then. */
+  via: { sessionId: string; title: string }[];
+}
+
+/** `native` of a `helm.bus.sent` event, in the sender's log. */
+export interface BusSent {
+  messageId: string;
+  type: BusMessageType;
+  to: string;
+  toTitle: string;
+  /** What the sending agent wrote. */
+  text: string;
+  /** The user's words helm carried with it, if the sender asked for any. */
+  relay?: RelayedWords;
+  /**
+   * On a report: whether the turn it tells of ran to its end. Decides
+   * whether a later turn the human alone drove is reported too.
+   */
+  outcome?: "completed" | "failed";
+}
+
+/** `native` of a `helm.bus.received` event, in the receiver's log. */
+export interface BusReceived {
+  messageId: string;
+  type: BusMessageType;
+  from: string;
+  fromTitle: string;
+  /** What the sending agent wrote. */
+  text: string;
+  /** The user's words helm carried with it. */
+  relay?: RelayedWords;
+  origin: InputOrigin;
+  /**
+   * `prompt`: to be given to the agent as input; `helm.bus.delivered` says
+   * when it was. `wait`: returned to its `wait_for_session` call. `logged`:
+   * held, the receiver being archived; given when it is unarchived.
+   */
+  delivery: "prompt" | "wait" | "logged";
+}
+
+/** `native` of `helm.bus.delivered`, in the receiver's log: the agent has it. */
+export interface BusDelivered {
+  messageId: string;
+}
+
+/**
+ * `native` of `helm.bus.turn`, in a child's log: the ledger entry for one of
+ * its turn ends. It says what drove the turn and whether its parent was told,
+ * so nothing has to be inferred from the order of other events.
+ */
+export interface BusTurn {
+  /** The `seq` of the turn end this settles. */
+  ended: number;
+  outcome: "completed" | "failed";
+  /** Bus messages that drove the turn, and whether the user typed into it. */
+  drivenBy: { bus: string[]; human: boolean };
+  /** The report made of it. Null: none was owed, the user alone drove it. */
+  report: string | null;
+}
+
+/** `native` of `helm.bus.parked` and `helm.bus.refilled`, in a root's log. */
+export interface BusParked {
+  /** Turns the bus started in the family since the user last spoke to it. */
+  spent: number;
+  allowance: number;
 }
 
 /**
@@ -532,10 +633,30 @@ export interface SetModelCommand extends CommandBase {
   model: string;
 }
 
+/**
+ * Makes a session another one started over the bus a session of the user's
+ * own: it has no parent from here on, owes it no reports, and takes no
+ * messages from it. It is not stopped. The session that started it is told.
+ * Only the user may issue it.
+ */
+export interface DetachSessionCommand extends CommandBase {
+  kind: "detach-session";
+  sessionId: string;
+}
+
 export interface ArchiveCommand extends CommandBase {
   kind: "archive";
   sessionId: string;
   archived: boolean;
+}
+
+/**
+ * Gives the family of sessions `sessionId` belongs to its allowance of
+ * bus-driven turns back. Only the user may issue it.
+ */
+export interface RefillBusBudgetCommand extends CommandBase {
+  kind: "refill-bus-budget";
+  sessionId: string;
 }
 
 /**
@@ -746,6 +867,8 @@ export type Command =
   | SetModeCommand
   | SetModelCommand
   | ArchiveCommand
+  | DetachSessionCommand
+  | RefillBusBudgetCommand
   | MoveCommand
   | SetGroupCommand
   | SetMachineCommand

@@ -10,8 +10,8 @@ tailnet, which interleaves Claude with Codex and Antigravity (Gemini) and grows
 its own features.
 
 v0 is the "move-in" milestone: small and solid enough to run real Claude and
-Codex sessions in. It does not yet do an agent-to-agent bus, or rollback of a
-self-update that goes wrong.
+Codex sessions in. It does not yet do the agent bus for Codex or Antigravity
+sessions, or rollback of a self-update that goes wrong.
 
 The design is worth revisiting when any of these stops being true:
 
@@ -209,6 +209,15 @@ Two halves with a narrow boundary between them, in one process for now.
   titled from its prompt at once, then renamed in the background with a few
   words from Haiku (one tool-less query on the Claude login, a little quota;
   `nameSessions: false` turns it off), unless the human has renamed it first.
+- `bus.ts`: the agent bus. One session spawns, messages, awaits and stops
+  another through tools helm gives every Claude session, so a sub-agent is a
+  helm session with its own log and its own row in the sidebar. It carries the
+  user's own words between sessions by reference, stamped by the host, keeps a
+  delivery ledger in the log, and parks a family that has spent its turns.
+  Claude's built-in sub-agents stay beside it, and each session's system prompt
+  says which to use for what (a convention, not enforced); a Codex session has
+  no bus tools yet and keeps its own. `docs/agent-bus.md` has the design, the
+  limits (`bus` in the config file) and the reasons.
 
 - `handoff.ts`: what a session's agent is given to go on after the session is
   moved to another account or directory. See
@@ -248,11 +257,12 @@ They are written to `attachments/` in the data directory, which the backup
 includes, and the orchestrator is given their paths. Nothing deletes them.
 
 It coordinates rather than writing changes itself: each feature goes to a
-sub-agent of its own, which designs, implements and tests it in a linked
-worktree and lands it on the checkout helm serves. Sub-agents run in the
-background, so the orchestrator keeps answering while they work and tells the
-user what each landed when it reports. Deploying is helm's part, because the
-orchestrator is a child of the process that has to restart.
+sub-agent of its own (a session spawned over the bus, listed under the
+orchestrator), which designs, implements and tests it in a linked worktree and
+lands it on the checkout helm serves. The orchestrator need not wait: each
+sub-agent's report starts a turn of its own, in which it tells the user what
+landed. Deploying is helm's part, because the orchestrator is a child of the
+process that has to restart.
 
 **Sub-agents in the sidebar.** A session that has started sub-agents has an
 expander on its row, listing each with its state (running, done, failed,
@@ -315,10 +325,10 @@ call; a move leaves it unknown until the new agent's first call.
   one that was not costs nothing until spoken to. Its row under the old session
   then says "own session" and links there.
 
-This is the provider's sub-agents. The agent bus (`docs/agent-bus.md`, not yet
-landed) makes a sub-agent a helm session, and there the same three actions are
-the child's own composer, its Stop, and detaching it from its parent. The words
-of an input keep the bus's `origin` shape.
+This is the provider's sub-agents. The agent bus (`docs/agent-bus.md`) makes a
+sub-agent a helm session, and there the same three actions are the child's own
+composer, its Stop, and detaching it from its parent (`detach-session`). The
+words of an input keep the bus's `origin` shape.
 
 Antigravity reports a sub-agent as one call that is over at once, and nothing of
 its work, so its sub-agents are drawn as that call and are not listed, messaged
@@ -418,11 +428,12 @@ before it reloads.
 
 Set in `claude-driver.ts`: the `claude_code` system prompt preset;
 `settingSources: ["user", "project", "local"]`, so CLAUDE.md, hooks, skills, MCP
-servers, sub-agents and permission rules load as they do in the CLI; the
-installed binary as `pathToClaudeCodeExecutable`; and the session's profile as
-`CLAUDE_CONFIG_DIR`. A profile is a Claude configuration directory (`~/.claude`,
-`~/.claude-work`), each its own login with its own rate limits, which the
-sidebar shows as the provider reports them.
+servers and permission rules load as they do in the CLI (the built-in Agent tool
+stays unless `bus.nativeSubagents` is false); the installed binary as
+`pathToClaudeCodeExecutable`; and the session's profile as `CLAUDE_CONFIG_DIR`.
+A profile is a Claude configuration directory (`~/.claude`, `~/.claude-work`),
+each its own login with its own rate limits, which the sidebar shows as the
+provider reports them.
 
 Wherever the page names a profile (the sidebar's limits, the new-session form, a
 session's header) it shows the account the profile is signed in to, beside it.
@@ -583,6 +594,17 @@ What v0 enforces in its own code, and what it leaves to the provider.
   `allow_once` and `reject_once` options, never an "always" one. Where it offers
   more than one way to allow, it is asking a question, not permission; helm has
   no card for that, answers `cancelled`, and the agent asks in words instead.
+- What one agent may do to another. A session reaches only its parent and its
+  own children over the bus. A child takes its parent's profile, permission mode
+  and sandbox setting, and works only in its parent's repository; no bus tool
+  answers a held act, changes a mode or trusts a directory, so a child's
+  permission requests are held for a human like any other. A bus message is
+  logged under its own event kinds with a `bus` origin, never as a
+  `helm.prompt`, which only the human and helm itself produce. The user's words
+  reach another session as the user's only when helm copies them from its log at
+  an agent's reference (a `relay` origin); relayed, they answer no held act and
+  carry no permission with them. Depth, live children, live sessions and send
+  rate are capped.
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
   every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,
@@ -621,6 +643,9 @@ What v0 enforces in its own code, and what it leaves to the provider.
   that and helm cannot tell: it does not read the file.
 - An MCP server's form request to the user, allowed, is answered with an empty
   form: helm has no form of its own to fill in yet.
+- What the model does with what another agent tells it. A bus message reaches it
+  marked as a peer's, in words and in the SDK's own `origin` field, but whether
+  it is persuaded is the model's affair.
 
 **Not done yet**
 

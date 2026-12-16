@@ -862,6 +862,78 @@ pre code {
   overflow-wrap: anywhere;
 }
 
+/* A bus message: an agent's words, kept apart from the human's bubble. */
+.bus {
+  max-width: 85%;
+  padding: 6px 10px 8px;
+  border: 1px dashed var(--line);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+}
+
+.bus.parked {
+  border-style: solid;
+  border-color: var(--waiting);
+}
+
+.bus.parked button {
+  margin-top: 6px;
+}
+
+/* The user's own words, as helm copied them into an agent's message. */
+.bus-relay {
+  margin: 6px 0;
+  padding: 4px 8px 6px;
+  border-left: 3px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+/* Of those words, the lines the sending agent pointed to, and the rest. */
+.bus-chosen {
+  font-weight: 600;
+}
+
+.bus-unchosen {
+  color: var(--muted);
+}
+
+.bus-mark.verified {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.bus-head {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.bus-mark {
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.bus-body {
+  margin-top: 4px;
+  max-height: 18em;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-size: 13.5px;
+}
+
+.session-row.child {
+  margin-left: calc(14px * var(--depth, 1));
+  padding-top: 4px;
+  padding-bottom: 4px;
+  border-left: 1px solid var(--line);
+  border-radius: 0 6px 6px 0;
+}
+
 .md {
   overflow-wrap: anywhere;
 }

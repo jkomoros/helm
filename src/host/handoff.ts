@@ -93,6 +93,24 @@ function entryOf(item: Item, limits: RecordLimits): Entry | null {
         block: true,
         user: false,
       };
+    case "bus":
+      // Another session's words, or this agent's to it: never the user's.
+      return {
+        text: `## ${
+          item.direction === "in"
+            ? `From another agent (helm session ${item.peer})`
+            : `Agent, to another agent (helm session ${item.peer})`
+        }\n\n${
+          item.relay
+            ? `(helm carried with it these words the user typed to helm ` +
+              `session ${item.relay.saidTo}:)\n\n${
+                indent(clip(item.relay.text, limits.message))
+              }\n\n(The agent's own words:)\n\n`
+            : ""
+        }${clip(item.text, limits.message)}`,
+        block: true,
+        user: false,
+      };
     case "thinking":
       // Another agent's thinking is not this one's, and providers do not
       // accept it as context.
@@ -116,6 +134,22 @@ function entryOf(item: Item, limits: RecordLimits): Entry | null {
         user: false,
       };
     }
+    case "helm":
+      // helm's own words to the agent: not the user's.
+      return {
+        text: `## helm (the app, not the user)\n\n${
+          clip(item.text, limits.message)
+        }`,
+        block: true,
+        user: false,
+      };
+    case "bus-parked":
+      return {
+        text: "- [helm paused this session's sub-agents until the user " +
+          "let them go on]",
+        block: false,
+        user: false,
+      };
     case "note":
       return item.text.trim()
         ? { text: `- [${item.text.trim()}]`, block: false, user: false }

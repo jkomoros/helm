@@ -391,3 +391,118 @@ Deno.test("Codex notifications normalize to the kinds Claude's share", () => {
     ["mcpServer/startupStatus/updated", "system", null, null, null],
   ]);
 });
+
+Deno.test("bus messages are items of their own, never the user's", () => {
+  const transcript = new Transcript();
+  const bus = (
+    seq: number,
+    kind: string,
+    native: Record<string, unknown>,
+  ): EventRecord => ({
+    sessionId: "s",
+    seq,
+    ts: "",
+    source: "helm",
+    kind,
+    role: kind === "helm.bus.received" ? "user" : "system",
+    text: String(native.text),
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native,
+  });
+  transcript.add([
+    bus(1, "helm.bus.sent", {
+      messageId: "m1",
+      type: "spawn",
+      to: "c1",
+      toTitle: "Part one",
+      text: "do the part",
+    }),
+    bus(2, "helm.bus.received", {
+      messageId: "m2",
+      type: "report",
+      from: "c1",
+      fromTitle: "Part one",
+      text: "done",
+      origin: { kind: "bus", from: "c1", messageId: "m2" },
+      delivery: "wait",
+    }),
+    // Bookkeeping the transcript does not draw.
+    bus(3, "helm.bus.delivered", { messageId: "m2", text: "" }),
+    bus(4, "helm.bus.turn", { ended: 2, text: "" }),
+    bus(5, "helm.bus.received", {
+      messageId: "m3",
+      type: "message",
+      from: "p0",
+      fromTitle: "Lead",
+      text: "so hold the release",
+      relay: {
+        of: { sessionId: "p0", seq: 4 },
+        text: "Wait for the audit.",
+        chosen: { from: 1, to: 1 },
+        saidBy: "alice",
+        saidAt: "2026-01-01T00:00:00.000Z",
+        saidTo: { sessionId: "p0", title: "Lead", cwd: "/x", repoRoot: "/x" },
+        answering: null,
+        via: [{ sessionId: "p0", title: "Lead" }],
+      },
+      origin: { kind: "relay", of: { sessionId: "p0", seq: 4 }, from: "p0" },
+      delivery: "prompt",
+    }),
+    bus(6, "helm.bus.parked", { spent: 30, allowance: 30, text: "" }),
+    {
+      ...bus(7, "helm.prompt", {
+        text: "helm restarted",
+        issuedBy: "helm",
+        origin: { kind: "system", reason: "resume" },
+      }),
+      role: "user",
+    },
+  ], false);
+  const items = transcript.items(MAIN_SCOPE);
+  assertEquals(items.map((item) => item.type), [
+    "bus",
+    "bus",
+    "bus",
+    "bus-parked",
+    "helm",
+  ]);
+  // The user's words helm carried are kept apart from the agent's own.
+  assert(items[2].type === "bus");
+  assertEquals(items[2].text, "so hold the release");
+  assertEquals(items[2].relay, {
+    text: "Wait for the audit.",
+    chosen: { from: 1, to: 1 },
+    saidBy: "alice",
+    saidAt: "2026-01-01T00:00:00.000Z",
+    saidTo: "p0",
+    saidToTitle: "Lead",
+    via: ["Lead"],
+  });
+  // The card asks for a refill until one is given.
+  assert(items[3].type === "bus-parked" && items[3].open);
+  transcript.add(
+    [bus(8, "helm.bus.refilled", { baseline: 30, text: "" })],
+    false,
+  );
+  const after = transcript.items(MAIN_SCOPE)[3];
+  assert(after.type === "bus-parked" && !after.open);
+  assertEquals(items[0], {
+    type: "bus",
+    key: "1",
+    seq: 1,
+    direction: "out",
+    message: "spawn",
+    peer: "c1",
+    peerTitle: "Part one",
+    text: "do the part",
+    delivery: null,
+    relay: null,
+  });
+  assert(items[1].type === "bus");
+  assertEquals(
+    [items[1].direction, items[1].message, items[1].delivery],
+    ["in", "report", "wait"],
+  );
+});

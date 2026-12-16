@@ -9,11 +9,14 @@ import {
 } from "../src/host/claude-driver.ts";
 import type { PermissionRequest } from "../src/host/driver.ts";
 
+const human = { kind: "human", issuedBy: "alice" } as const;
+
 /** Stands in for the SDK's `query()`: echoes each prompt as a turn. */
 function fakeSdk() {
   const opened: {
     options: Record<string, unknown>;
     received: string[];
+    origins: unknown[];
     interrupts: number;
     stopped: string[];
     quiet: string[];
@@ -29,6 +32,7 @@ function fakeSdk() {
     const record = {
       options,
       received: [] as string[],
+      origins: [] as unknown[],
       interrupts: 0,
       stopped: [] as string[],
       quiet: [] as string[],
@@ -53,6 +57,7 @@ function fakeSdk() {
             continue;
           }
           record.received.push(message.message.content);
+          record.origins.push((next.value as { origin?: unknown }).origin);
           yield { type: "system", subtype: "init" };
           yield { type: "result", result: `echo ${message.message.content}` };
         }
@@ -154,6 +159,7 @@ Deno.test("the driver asks the SDK for Claude Code parity", async () => {
   await driver.startSession("s1", {
     ...context,
     text: "hi",
+    origin: human,
     configDir: "/home/.claude-second",
     sandboxWritePaths: ["/repo/.git"],
   });
@@ -388,8 +394,10 @@ Deno.test("prompts reach one long-lived query, and events come back in order", a
     query: sdk.query,
   });
   await driver.start(seen.callbacks);
-  await driver.startSession("s1", { ...context, text: "one" });
-  await driver.prompt("s1", { text: "two" }, { resume: context });
+  await driver.startSession("s1", { ...context, text: "one", origin: human });
+  await driver.prompt("s1", { text: "two", origin: human }, {
+    resume: context,
+  });
   await tick();
   assertEquals(sdk.opened.length, 1);
   assertEquals(sdk.opened[0].received, ["one", "two"]);
@@ -417,12 +425,12 @@ Deno.test("a released session is resumed by id on its next prompt", async () => 
     query: sdk.query,
   });
   await driver.start(seen.callbacks);
-  await driver.startSession("s1", { ...context, text: "one" });
+  await driver.startSession("s1", { ...context, text: "one", origin: human });
   await tick();
   await driver.release("s1");
   assertEquals(driver.isLive("s1"), false);
   assertEquals(seen.closed, [["s1", undefined]]);
-  await driver.prompt("s1", { text: "two" }, {
+  await driver.prompt("s1", { text: "two", origin: human }, {
     resume: { ...context, mode: "plan" },
   });
   assertEquals(sdk.opened.length, 2);
@@ -442,7 +450,7 @@ Deno.test("a provider that dies reports the error and can be resumed", async () 
     query: sdk.query,
   });
   await driver.start(seen.callbacks);
-  await driver.startSession("s1", { ...context, text: "one" });
+  await driver.startSession("s1", { ...context, text: "one", origin: human });
   await tick();
   sdk.opened[0].fail(new Error("Claude Code process exited with code 1"));
   await tick();
@@ -461,7 +469,7 @@ Deno.test("permission requests cross the boundary and the answer's input runs", 
     query: sdk.query,
   });
   await driver.start(seen.callbacks);
-  await driver.startSession("s1", { ...context, text: "one" });
+  await driver.startSession("s1", { ...context, text: "one", origin: human });
   const canUseTool = sdk.opened[0].options.canUseTool as (
     name: string,
     input: Record<string, unknown>,
@@ -492,7 +500,12 @@ Deno.test("bypass is refused unless the config allows it", async () => {
     query: sdk.query,
   });
   await refusing.start(collector().callbacks);
-  const bypass = { ...context, mode: "bypassPermissions", text: "x" };
+  const bypass = {
+    ...context,
+    mode: "bypassPermissions",
+    text: "x",
+    origin: human,
+  };
   assertEquals((await refusing.startSession("s1", bypass)).status, "failed");
   assertEquals(
     (await refusing.setMode("s1", "bypassPermissions")).status,
@@ -520,7 +533,7 @@ Deno.test("the model is switched live, and named when a session is resumed", asy
     query: sdk.query,
   });
   await driver.start(collector().callbacks);
-  await driver.startSession("s1", { ...context, text: "hi" });
+  await driver.startSession("s1", { ...context, text: "hi", origin: human });
   assertEquals("model" in sdk.opened[0].options, false);
   assertEquals((await driver.setModel("s1", "small")).status, "succeeded");
   assertEquals(sdk.opened[0].models, ["small"]);
@@ -529,7 +542,7 @@ Deno.test("the model is switched live, and named when a session is resumed", asy
   assertEquals(refused.error?.message, "Model 'gone' not found");
   await driver.release("s1");
   assertEquals((await driver.setModel("s1", "small")).result, { live: false });
-  await driver.prompt("s1", { text: "again" }, {
+  await driver.prompt("s1", { text: "again", origin: human }, {
     resume: { ...context, model: "small" },
   });
   assertEquals(sdk.opened[1].options.model, "small");
@@ -579,7 +592,7 @@ Deno.test("models are listed without a prompt, reusing the profile's live sessio
   assertEquals(env.CLAUDE_CONFIG_DIR, "/home/.claude-second");
   assertEquals(env.ANTHROPIC_API_KEY, undefined);
 
-  await driver.startSession("s1", { ...context, text: "hi" });
+  await driver.startSession("s1", { ...context, text: "hi", origin: human });
   await driver.describeProfile(undefined);
   assertEquals(sdk.opened.length, 2);
   // Another profile is another login, so it is asked for itself.
@@ -634,6 +647,101 @@ Deno.test("a model's answer is cleaned into a name, or refused", () => {
   );
   assertEquals(sessionName("   "), null);
   assertEquals(sessionName("x".repeat(61)), null);
+});
+
+Deno.test("helm's tools reach the model, and a peer's message is not stamped human", async () => {
+  const sdk = fakeSdk();
+  const driver = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: sdk.query,
+  });
+  await driver.start(collector().callbacks);
+  const ran: Record<string, unknown>[] = [];
+  await driver.startSession("s1", {
+    ...context,
+    text: "hi",
+    origin: human,
+    withoutNativeSubagents: true,
+    toolInstructions: "how to use them",
+    tools: [{
+      name: "spawn_session",
+      description: "Starts a session",
+      parameters: {
+        prompt: { type: "string", description: "The brief" },
+        limit: { type: "number", description: "A number", optional: true },
+      },
+      run: (args) => {
+        ran.push(args);
+        return Promise.resolve({ text: "Refused: no", isError: true });
+      },
+    }],
+  });
+  await driver.prompt("s1", {
+    text: "from a peer",
+    origin: { kind: "bus", from: "s0", messageId: "m1" },
+    sender: { title: "Lead", mode: "bypassPermissions" },
+  }, { resume: context });
+  // The user's words relayed from another session are still a peer's
+  // message here, and what helm writes itself is nobody's typing.
+  await driver.prompt("s1", {
+    text: "with the user's words",
+    origin: {
+      kind: "relay",
+      of: { sessionId: "s0", seq: 3 },
+      from: "s0",
+      messageId: "m2",
+      via: ["s0"],
+    },
+    sender: { title: "Lead", mode: "auto" },
+  }, { resume: context });
+  await driver.prompt("s1", {
+    text: "helm restarted",
+    origin: { kind: "system", reason: "resume" },
+  }, { resume: context });
+  await tick();
+  const { options, origins } = sdk.opened[0];
+  assertEquals(options.allowedTools, ["mcp__helm__spawn_session"]);
+  assertEquals(options.disallowedTools, ["Agent"]);
+  const servers = options.mcpServers as Record<string, {
+    type: string;
+    instance: {
+      _registeredTools: Record<string, {
+        handler: (args: unknown, extra: unknown) => Promise<unknown>;
+      }>;
+    };
+  }>;
+  assertEquals(Object.keys(servers), ["helm"]);
+  assertEquals(servers.helm.type, "sdk");
+  const registered = servers.helm.instance._registeredTools;
+  assertEquals(Object.keys(registered), ["spawn_session"]);
+  assertEquals(await registered.spawn_session.handler({ prompt: "x" }, {}), {
+    content: [{ type: "text", text: "Refused: no" }],
+    isError: true,
+  });
+  assertEquals(ran, [{ prompt: "x" }]);
+  assertEquals(origins, [
+    { kind: "human" },
+    { kind: "peer", from: "helm:s0", name: "Lead", fromMode: "bypass" },
+    { kind: "peer", from: "helm:s0", name: "Lead", fromMode: "prompting" },
+    { kind: "channel", server: "helm" },
+  ]);
+  await driver.stop();
+
+  // Without tools, the options say nothing of them.
+  const plain = fakeSdk();
+  const other = new ClaudeDriver({
+    executable: "claude",
+    allowBypassPermissions: false,
+    baseEnv: {},
+    query: plain.query,
+  });
+  await other.start(collector().callbacks);
+  await other.startSession("s1", { ...context, text: "hi", origin: human });
+  assertEquals(plain.opened[0].options.mcpServers, undefined);
+  assertEquals(plain.opened[0].options.disallowedTools, undefined);
+  await other.stop();
 });
 
 Deno.test("one sub-agent is stopped by its task id; a quiet word starts no turn", async () => {

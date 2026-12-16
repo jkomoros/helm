@@ -143,12 +143,17 @@ helm itself makes: see "The user's words, relayed" below.
   This is not caution for its own sake: checked live, a session started in
   `repo/sub` ran the hook in `repo/sub/.claude/settings.json` and not the one in
   `repo/.claude/settings.json`, so any subdirectory an agent can write is a
-  settings root of its own. With the sandbox on, only the parent's own
-  directory. A spawn never trusts a new directory. What this still leans on: the
-  settings files of the directories that are allowed (the parent's own, the
-  root, an old worktree) are ones an agent could rewrite before it spawns, and
-  it is Claude Code's own guard on its settings files, not helm, that stands in
-  the way of that.
+  settings root of its own. Or, with `worktree` (a new branch name), a new
+  linked worktree that helm itself makes of that directory's repository, from
+  the commit its primary checkout has checked out: what is in it is what is
+  committed there, no wider than the root. helm's own live checkout is never a
+  child's directory (the orchestrator's children each get a worktree this way).
+  With the sandbox on, only the parent's own directory, and no new worktree. A
+  spawn never trusts a new directory. What this still leans on: the settings
+  files of the directories that are allowed (the parent's own, the root, an old
+  worktree) are ones an agent could rewrite before it spawns, and it is Claude
+  Code's own guard on its settings files, not helm, that stands in the way of
+  that.
 - **And never directed by a narrower one.** `send_message` to a child is refused
   while the child's mode is wider than the sender's, or the sender is sandboxed
   and the child is not. When the user narrows a session's mode, helm narrows

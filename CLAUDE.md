@@ -26,6 +26,9 @@ debt section.
 
 ## Working here
 
+- No session works in helm's live checkout (the directory the running helm
+  serves, and what launchd would start after a crash). Every change goes through
+  a linked worktree, and lands with `git merge --ff-only` there.
 - `deno task check` and `deno task test` must pass before a commit.
 - A live session spends real subscription quota. Test against
   `test/fake-driver.ts` first; keep live prompts tiny and few.

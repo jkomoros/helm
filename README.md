@@ -261,11 +261,13 @@ includes, and the orchestrator is given their paths. Nothing deletes them.
 
 It coordinates rather than writing changes itself: each feature goes to a
 sub-agent of its own (a session spawned over the bus, listed under the
-orchestrator), which designs, implements and tests it in a linked worktree and
-lands it on the checkout helm serves. The orchestrator need not wait: each
-sub-agent's report starts a turn of its own, in which it tells the user what
-landed. Deploying is helm's part, because the orchestrator is a child of the
-process that has to restart.
+orchestrator), which helm starts in a new linked worktree, and which designs,
+implements and tests it there and lands it on the checkout helm serves with
+`git merge --ff-only`. Only the orchestrator works in that checkout itself (see
+[helm's own checkout](#helms-own-checkout)). The orchestrator need not wait:
+each sub-agent's report starts a turn of its own, in which it tells the user
+what landed. Deploying is helm's part, because the orchestrator is a child of
+the process that has to restart.
 
 **Sub-agents in the sidebar.** A session that has started sub-agents has an
 expander on its row, listing each with its state (running, done, failed,
@@ -292,6 +294,18 @@ their directory belongs to. "Show under" lists one under another group (an
 existing one, or the repository of a directory typed in) without changing where
 its agent works; "Its own directory" puts it back (`set-group`, kept in the
 session's `group_root`). The details rail offers the same under Where.
+
+**A new session in a repository starts in a worktree.** The new-session form
+asks helm about the directory typed in. In a repository's primary checkout it
+offers "New worktree", ticked, with a branch named from the first prompt: helm
+runs `git worktree add -b <branch>` from the commit the checkout has checked
+out, beside the repository's other linked worktrees (`git worktree list`), or in
+`~/Code/worktrees/<repository>/<branch>` for its first (`worktreesRoot` in the
+config). The session starts there and is listed under the repository, and a
+provider trusted in the repository is trusted there. Untick it to work in the
+checkout itself, except in helm's own. A bus child inherits its parent's
+directory, so the children of a session in a worktree work there too, and
+`spawn_session` takes a `worktree` to give a child one of its own.
 
 **How full the context is.** A session's header shows how much of its model's
 context window its own thread used on its newest call ("62% context"; hover for
@@ -422,6 +436,22 @@ the resumed agent is told which it was, so it can ask again. After two resumes
 in a row with no word from the agent, helm leaves the session for a human. A
 start on port 0 is a trial and resumes nothing: never start a second helm on a
 copy of the live database with any other port.
+
+**A checkout with changes is not deployed.** Before it tries a new commit, helm
+looks at its checkout, and every 15 seconds besides. Changes to tracked files,
+untracked files that are not ignored, or a branch other than `main` mean
+something worked there rather than in a worktree, and what would start is not
+what was landed. Every page then shows "helm's checkout has changes outside a
+worktree", with the files and the sessions whose logs name them in a call that
+writes (a file edit, or a command; best-effort), and the update is held, saying
+so in plain words rather than with the checks' output. **Move to a worktree**
+(`rescue-checkout`) moves each session's files into a new worktree on a branch
+`helm-wip-<its title>`, and those of nobody's into one more: tracked changes by
+`git stash`, staged and unstaged as they were, untracked files by moving them,
+never over another file. Each worktree starts from the commit the checkout had.
+The checkout goes back to `main`; a branch it was on that has commits of its own
+is left as it is. Each session involved gets a line in its log saying where its
+files went, and the held update is tried at once. Nothing is discarded.
 
 **Pages carry on.** Every field names itself with `data-draft`, and each
 keystroke is stored in the tab as it is typed (`src/client/drafts.ts`); a new
@@ -574,6 +604,46 @@ conversation so far are in the old directory.
 ## Permissions debt
 
 What v0 enforces in its own code, and what it leaves to the provider.
+
+### helm's own checkout
+
+The checkout helm runs from is what launchd starts after a crash, and what an
+update is tried from; work left in it half-done blocks every update and could
+start. Two sessions once worked there, one on a branch of its own, because
+nothing but instructions said not to. Now:
+
+- **Enforced:** no session starts in it, moves into it, or is made of a
+  sub-agent there, except the orchestrator, which stays there. The host refuses,
+  pointing at "New worktree" (or `worktree` for a bus child).
+- **Enforced, for Claude sessions:** a PreToolUse hook helm passes through the
+  Agent SDK (`hooks`, beside the settings' own) refuses Edit, Write, MultiEdit
+  and NotebookEdit of a path inside it, resolved through `..` and symbolic
+  links, in every session and every permission mode, the orchestrator and
+  Claude's own sub-agents included (`src/host/guard.ts`).
+- **Best-effort, for Claude sessions:** the same hook reads Bash commands as a
+  shell would split them. One that is in the checkout (it starts there, `cd`s
+  there, or names it with `git -C`) may run only read-only git (status, log,
+  diff, show, rev-parse, fetch, worktree list, add and remove, branch listing
+  and `-d`, `merge --ff-only`, push) and reading tools (cat, ls, grep, rg, find
+  without `-exec` or `-delete`, sed without `-i`, and the like). From anywhere,
+  a redirection into it, `rm`, `mv`, `touch`, `mkdir`, `tee`, `sed -i` and the
+  like naming a path in it, and a copy into it are refused. Not seen: what runs
+  inside `$(...)`, variables, scripts, and a program that writes there on its
+  own.
+- **For Codex:** since no session starts in the checkout, a session in "Auto"
+  (workspace-write) or "Read only" cannot write it: Codex's sandbox lets it
+  write only its own directory and temporary ones, and asks the human (a held
+  act) to go further, unless its own exec-policy rules let a command through.
+  "Full access", behind `allowBypassPermissions`, is not confined, and a Codex
+  session that already worked there before this keeps it until it is moved.
+- **For Antigravity:** only the refusal to start or move there. Its commands are
+  unconfined unless its own sandbox is on.
+- **Noticed:** if the checkout has changes anyway, every page says so and offers
+  to move them (see [Updating](#updating)).
+
+The real fix is for helm to run from a directory only helm updates, apart from
+the checkout agents land in; that means reinstalling the launchd agent, and is
+not done.
 
 **Enforced by helm**
 

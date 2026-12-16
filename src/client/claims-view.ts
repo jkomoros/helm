@@ -964,12 +964,12 @@ export class ClaimsPane {
   #question(question: Question): TemplateResult {
     const busy = this.#options.busy.has(question.id);
     const state = this.#answeringFor(question);
-    const worth = Math.max(
-      0,
-      ...question.claimIds.map((id) =>
-        this.snapshot?.scores[id]?.priority ?? 0
-      ),
-    );
+    // A question ranks as its most pressing claim does, and says why.
+    const top = question.claimIds
+      .map((id) => this.snapshot?.scores[id])
+      .filter((score): score is Score => score !== undefined)
+      .sort((a, b) => b.priority - a.priority)[0];
+    const worth = top?.priority ?? 0;
     const pickOption = (option: Question["options"][number]) => {
       state.option = option.n;
       // What the option says it does is filled in, to read before applying,
@@ -1021,28 +1021,45 @@ export class ClaimsPane {
             </span>
           </div>
         </header>
-        ${question.sides.map((side) =>
-          html`
-            <div class="side">
-              ${side.label
-                ? html`
-                  <h3>${side.label}</h3>
-                `
-                : nothing} ${side.quotes.map((quote) =>
+        ${top
+          ? html`
+            <details class="claim-score">
+              <summary>
+                Asked because its most pressing claim scores load ${top.load} ×
+                uncertainty ${top.uncertainty}
+              </summary>
+              <ul>
+                ${top.reasons.map((reason) =>
                   html`
-                    <blockquote>
-                      <span class="quote">${quote.quote}</span>
-                      <footer>
-                        ${[day(quote.date), quote.origin].filter(Boolean).join(
-                          " · ",
-                        )}
-                      </footer>
-                    </blockquote>
+                    <li>${reason}</li>
                   `
                 )}
-            </div>
+              </ul>
+            </details>
           `
-        )} ${question.options.length > 0
+          : nothing} ${question.sides.map((side) =>
+            html`
+              <div class="side">
+                ${side.label
+                  ? html`
+                    <h3>${side.label}</h3>
+                  `
+                  : nothing} ${side.quotes.map((quote) =>
+                    html`
+                      <blockquote>
+                        <span class="quote">${quote.quote}</span>
+                        <footer>
+                          ${[day(quote.date), quote.origin].filter(Boolean)
+                            .join(
+                              " · ",
+                            )}
+                        </footer>
+                      </blockquote>
+                    `
+                  )}
+              </div>
+            `
+          )} ${question.options.length > 0
           ? html`
             <div class="options">
               ${question.options.map((option) =>

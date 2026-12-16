@@ -59,9 +59,10 @@ function ownUncertainty(
     reasons.push(`uncertainty +${amount}: ${why}`);
   };
   if (claim.status === "disputed") add(0.9, "said both ways");
-  else if (claim.status === "uncertain") add(0.6, "not settled");
-  else add(0.1, "standing");
-  if (claim.integrity === "unscreened") add(0.3, "worded by a model, unread");
+  else if (claim.status === "uncertain") {
+    // Uncertain is unscreened: one reason, not two for the same fact.
+    add(0.9, "not settled: worded by a model, and you have not said yes");
+  } else add(0.1, "standing");
   if (claim.integrity === "trusted") {
     add(0.2, "from the seed, not yet confirmed by you");
   }

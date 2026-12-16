@@ -144,6 +144,60 @@ Deno.test("Bash: reading helm's checkout, and landing in it, goes ahead", () => 
   }
 });
 
+Deno.test("Bash: looking at processes and the machine from the checkout goes ahead", () => {
+  for (
+    const command of [
+      "ps -axo pid,ppid,etime,command | grep -v grep | grep 'deno task start'",
+      "pgrep -fl helm",
+      "lsof -nP -iTCP:4780 -sTCP:LISTEN",
+      "pwd && date && which deno && uname -a && whoami && id",
+      "env",
+      "printenv HOME",
+      "tail -n 50 data/helm.log",
+      "du -sh data && df -h .",
+      "plutil -p ~/Library/LaunchAgents/dev.helm.server.plist",
+      "plutil -lint ~/Library/LaunchAgents/dev.helm.server.plist",
+      "deno --version",
+      "hostname",
+      "sysctl -n hw.ncpu",
+      "defaults read com.apple.finder",
+      "launchctl print gui/501/dev.helm.server",
+      "launchctl list | grep helm",
+      "uptime; sw_vers; vm_stat",
+    ]
+  ) {
+    assertEquals(bash(command, helm), null, command);
+  }
+});
+
+Deno.test("Bash: what can write or run something else is still refused in the checkout", () => {
+  for (
+    const command of [
+      "env touch x",
+      "env -i FOO=1 deno fmt",
+      "find . -name '*.ts' -exec rm {} +",
+      "find . -delete",
+      "plutil -convert xml1 helm.plist",
+      "plutil -p x.plist -o y.plist",
+      "plutil -replace Label -string x helm.plist",
+      "deno fmt",
+      "deno check src/main.ts",
+      "deno --version && deno task test",
+      "hostname evil",
+      "sysctl -w kern.x=1",
+      "sysctl kern.x=1",
+      "defaults write com.x key 1",
+      "launchctl kickstart -k gui/501/dev.helm.server",
+      "launchctl bootout gui/501/dev.helm.server",
+      "pkill -f helm",
+      "kill 123",
+      "xargs rm",
+    ]
+  ) {
+    assert(bash(command, helm), command);
+  }
+});
+
 Deno.test("Bash: a here-document's lines are not commands", () => {
   assertEquals(bash(`cat <<EOF > notes.md\ncd ${helm}\nrm -rf src\nEOF`), null);
   assert(bash(`cat <<EOF > notes.md\nhi\nEOF\ncd ${helm} && rm x`));

@@ -514,6 +514,23 @@ const READERS = new Set([
   "nl",
   "fold",
   "wait",
+  // Processes and the machine, none of which can change anything.
+  "ps",
+  "pgrep",
+  "lsof",
+  "printenv",
+  "uname",
+  "whoami",
+  "id",
+  "groups",
+  "uptime",
+  "sw_vers",
+  "arch",
+  "vm_stat",
+  "netstat",
+  "getconf",
+  "locale",
+  "tty",
 ]);
 
 const FIND_WRITES = new Set([
@@ -547,6 +564,26 @@ function reads(name: string, args: string[]): boolean {
       return !args.some((arg) => FIND_WRITES.has(arg));
     case "sed":
       return !inPlace(args);
+    case "hostname":
+      // A name given sets it.
+      return operands(args).length === 0;
+    case "sysctl":
+      // `-w`, or a `name=value`, sets one.
+      return !args.some((arg) => arg.startsWith("-w") || arg.includes("="));
+    case "plutil":
+      // Printing and checking only: every other mode rewrites the file.
+      return ["-p", "-lint", "-help"].includes(args[0]) &&
+        !args.some((arg) =>
+          ["-convert", "-insert", "-replace", "-remove", "-extract", "-o"]
+            .includes(arg)
+        );
+    case "defaults":
+      return ["read", "read-type", "domains", "find"].includes(args[0]);
+    case "launchctl":
+      return ["list", "print", "print-disabled", "blame"].includes(args[0]);
+    case "deno":
+      return args.length === 1 &&
+        ["--version", "-V", "--help", "-h"].includes(args[0]);
     case "gh": {
       const sub = operands(args).slice(0, 2).join(" ");
       return !GH_WRITES.includes(sub);

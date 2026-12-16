@@ -85,18 +85,20 @@ export function resetTime(
     : date.toLocaleDateString([], { weekday: "short", hour: "numeric" });
 }
 
-/** A mark for each provider, beside its profiles. */
+/**
+ * A mark for each provider, beside its profiles. Each differs from the others
+ * and from `TOP_TIER_MARK`, which says something else: Gemini's is a disc in
+ * two halves, the twins its name is for.
+ */
+export const PROVIDER_MARK: Readonly<Record<string, string>> = {
+  claude: "✻",
+  codex: "◆",
+  antigravity: "◐",
+};
+
+/** A provider's mark, or its initial when it has none. */
 export function providerGlyph(provider: string): string {
-  switch (provider) {
-    case "claude":
-      return "✻";
-    case "codex":
-      return "◆";
-    case "antigravity":
-      return "✦";
-    default:
-      return provider.slice(0, 1).toUpperCase();
-  }
+  return PROVIDER_MARK[provider] ?? provider.slice(0, 1).toUpperCase();
 }
 
 /** One profile's line in the panel. */

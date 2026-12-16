@@ -1,7 +1,10 @@
 import { assertEquals } from "@std/assert";
 import type { ProfileLimit } from "../src/host/types.ts";
+import { TOP_TIER_MARK } from "../src/client/top-tier.ts";
 import {
   profileUsage,
+  PROVIDER_MARK,
+  providerGlyph,
   resetTime,
   shortProfile,
   shortWindowLabel,
@@ -117,4 +120,16 @@ Deno.test("expanded or collapsed is remembered", () => {
   new UsagePreference(storage).set(true);
   assertEquals(new UsagePreference(storage).expanded, true);
   assertEquals(new UsagePreference(null).expanded, false);
+});
+
+Deno.test("each provider's mark is its own, and none is the top-tier mark", () => {
+  const marks = [...Object.values(PROVIDER_MARK), TOP_TIER_MARK];
+  assertEquals(new Set(marks).size, marks.length);
+  assertEquals(Object.keys(PROVIDER_MARK).sort(), [
+    "antigravity",
+    "claude",
+    "codex",
+  ]);
+  assertEquals(providerGlyph("antigravity"), PROVIDER_MARK.antigravity);
+  assertEquals(providerGlyph("other"), "O");
 });

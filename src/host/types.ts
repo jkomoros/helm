@@ -272,6 +272,8 @@ export interface BusReceived {
 /** `native` of `helm.bus.delivered`, in the receiver's log: the agent has it. */
 export interface BusDelivered {
   messageId: string;
+  /** Taken as the result of `wait_for_session`, not given as a message. */
+  via?: "wait";
 }
 
 /**

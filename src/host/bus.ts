@@ -588,8 +588,8 @@ export class Bus {
   #config: BusConfig;
   #now: () => number;
   #waiters = new Set<Waiter>();
-  /** Messages being given to their agent now: in memory, as nothing outlives a restart in flight. */
-  #giving = new Set<string>();
+  /** Messages being given to their agent now, by id: in memory, as nothing outlives a restart in flight. */
+  #giving = new Map<string, Promise<unknown>>();
   /**
    * When each session lately sent something, for the rate limit. The one
    * limit kept in memory: a restart forgets at most a minute of it. Every
@@ -1291,11 +1291,11 @@ export class Bus {
   async #wait(callerId: string, args: Record<string, unknown>) {
     const caller = this.#caller(callerId);
     let child = this.#child(caller, args.sessionId);
+    const seconds = Math.min(
+      MAX_WAIT_SECONDS,
+      Math.max(1, Number(args.timeoutSeconds) || DEFAULT_WAIT_SECONDS),
+    );
     if (live(child.status)) {
-      const seconds = Math.min(
-        MAX_WAIT_SECONDS,
-        Math.max(1, Number(args.timeoutSeconds) || DEFAULT_WAIT_SECONDS),
-      );
       const outcome = await new Promise<
         "settled" | "timeout" | "cancelled" | "detached"
       >(
@@ -1335,16 +1335,27 @@ export class Bus {
     }
     // Taken here, the report is this call's result and is not also sent as
     // a message.
-    const report = this.#report(child, "wait") ?? this.#take(caller, child);
-    if (report) {
-      return `${label(child)} ended its turn (${child.status}). Its final ` +
-        `message, an agent's words:\n\n` + agentWritten(report.text);
+    const fresh = this.#report(child, "wait");
+    const taken = await this.#take(caller, child, seconds);
+    // Reports still owed from earlier turns come first, oldest first.
+    const reports = [...taken.texts, ...(fresh ? [fresh.text] : [])];
+    if (reports.length > 0) {
+      return `${label(child)} ended its turn (${child.status}). ` +
+        (reports.length === 1
+          ? `Its final message, an agent's words:\n\n`
+          : `Its ${reports.length} reports you had not had, oldest first, ` +
+            `an agent's words:\n\n`) +
+        reports.map(agentWritten).join("\n\n---\n\n");
     }
     // Each report reaches the agent once: one it has had is not repeated.
-    return this.#lastReport(child)
+    if (taken.inFlight) {
+      return `${label(child)} has ended no turn since its last report ` +
+        `(${child.status}), and that report is reaching you as a message ` +
+        `now, so it is not repeated here.`;
+    }
+    return this.#reported(child)
       ? `${label(child)} has ended no turn since its last report ` +
-        `(${child.status}), and that report has already been given to you ` +
-        `(or is reaching you as a message now), ` +
+        `(${child.status}), and that report has already been given to you, ` +
         `so it is not repeated here. read_session shows the child's final ` +
         `message if you need it again.`
       : `${label(child)} has no report for you (${child.status}): no turn ` +
@@ -1352,27 +1363,59 @@ export class Bus {
         `said last.`;
   }
 
-  /** The message id of the newest report a child made, if it made one. */
-  #lastReport(child: StoredSession): string | null {
-    const turn = this.#port.store.lastEventOfKind(child.id, BUS_TURN)
-      ?.native as BusTurn | undefined;
-    return turn?.report ?? null;
+  /** Whether a child ever made a report, whatever turns followed it. */
+  #reported(child: StoredSession): boolean {
+    return this.#port.store.eventsOfKinds(child.id, [BUS_TURN], 0)
+      .some((event) => (event.native as BusTurn).report);
   }
 
   /**
-   * A report already made, and not yet given to the waiting parent nor
-   * being given to it now, taken as a wait's result: it is marked delivered
-   * here, so it is spent once and never also given as a message.
+   * The reports a child made that the waiting parent has not been given,
+   * oldest first, taken as a wait's result: each is marked delivered, as
+   * the wait's, so it is spent once and never also given as a message. One
+   * being given as a message right now is waited for, up to the wait's own
+   * time; if that delivery fails, the wait takes it, and if it is still
+   * on its way, the wait leaves it be and says so.
    */
-  #take(parent: StoredSession, child: StoredSession): { text: string } | null {
-    const messageId = this.#lastReport(child);
-    if (!messageId || this.#giving.has(messageId)) return null;
-    const owed = this.#port.store.undeliveredBus(parent.id).find((event) =>
-      (event.native as BusReceived).messageId === messageId
-    );
-    if (!owed) return null;
-    this.delivered(parent.id, messageId);
-    return { text: (owed.native as BusReceived).text };
+  async #take(
+    parent: StoredSession,
+    child: StoredSession,
+    seconds: number,
+  ): Promise<{ texts: string[]; inFlight: boolean }> {
+    const owed = () =>
+      this.#port.store.undeliveredBus(parent.id).filter((event) => {
+        const message = event.native as BusReceived;
+        return message.type === "report" && message.from === child.id;
+      });
+    const flying = owed().map((event) =>
+      this.#giving.get((event.native as BusReceived).messageId)
+    ).filter((delivery) => delivery !== undefined);
+    if (flying.length > 0) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled(flying),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, seconds * 1000);
+          // A wait must not keep the process from exiting.
+          if (typeof timer === "object") timer.unref();
+          else Deno.unrefTimer(timer);
+        }),
+      ]);
+      clearTimeout(timer);
+    }
+    const texts: string[] = [];
+    let inFlight = false;
+    for (const event of owed()) {
+      const message = event.native as BusReceived;
+      // What is still on its way, and anything after it, arrives in order.
+      if (inFlight || this.#giving.has(message.messageId)) {
+        inFlight = true;
+        continue;
+      }
+      this.delivered(parent.id, message.messageId, "wait");
+      texts.push(message.text);
+    }
+    return { texts, inFlight };
   }
 
   async #stop(callerId: string, args: Record<string, unknown>) {
@@ -1585,19 +1628,20 @@ export class Bus {
     }
     const from = store.session(message.from);
     // While it is on its way, a wait does not take it too.
-    this.#giving.add(message.messageId);
+    const delivery = this.#port.deliver(
+      sessionId,
+      from
+        ? busEnvelope(
+          message,
+          from,
+          session.parentId === from.id ? "parent" : "child",
+        )
+        : agentWritten(message.text),
+      message.origin,
+    );
+    this.#giving.set(message.messageId, delivery);
     try {
-      await this.#port.deliver(
-        sessionId,
-        from
-          ? busEnvelope(
-            message,
-            from,
-            session.parentId === from.id ? "parent" : "child",
-          )
-          : agentWritten(message.text),
-        message.origin,
-      );
+      await delivery;
     } finally {
       this.#giving.delete(message.messageId);
     }
@@ -1829,9 +1873,9 @@ export class Bus {
   }
 
   /** Records that a session's agent was given a message. Said once. */
-  delivered(sessionId: string, messageId: string): void {
+  delivered(sessionId: string, messageId: string, via?: "wait"): void {
     if (this.#acked(sessionId, messageId)) return;
-    const native: BusDelivered = { messageId };
+    const native: BusDelivered = via ? { messageId, via } : { messageId };
     this.#port.append([[sessionId, ledgerEvent(BUS_DELIVERED, null, native)]]);
   }
 
@@ -1840,8 +1884,21 @@ export class Bus {
     const { store } = this.#port;
     const owed = store.undeliveredBus(sessionId);
     const session = store.session(sessionId);
+    // A report a wait took was its tool's result, never input to give
+    // again after a restart.
+    const taken = new Set(
+      again.length === 0 ? [] : store.eventsOfKinds(
+        sessionId,
+        [BUS_DELIVERED],
+        Math.min(...again.map((event) => event.seq)),
+      ).filter((event) => (event.native as BusDelivered).via === "wait")
+        .map((event) => (event.native as BusDelivered).messageId),
+    );
     return [
-      ...again.filter((event) => !owed.some((one) => one.seq === event.seq)),
+      ...again.filter((event) =>
+        !owed.some((one) => one.seq === event.seq) &&
+        !taken.has((event.native as BusReceived).messageId)
+      ),
       ...owed,
     ].filter((event) => {
       // What a session's parent sent it and it had not had when the user
@@ -1957,7 +2014,13 @@ export class Bus {
    * changes, and at the next start.
    */
   async give(sessionId: string, again: EventRecord[] = []): Promise<void> {
+    const repeat = new Set(again.map((event) => event.seq));
     for (const event of this.#owed(sessionId, again)) {
+      // While one was being given, a wait may have taken a later one.
+      if (
+        !repeat.has(event.seq) &&
+        this.#acked(sessionId, (event.native as BusReceived).messageId)
+      ) continue;
       if (!(await this.#give(sessionId, event))) return;
     }
   }
@@ -2147,7 +2210,7 @@ export class Bus {
             ledgerEvent(
               BUS_DELIVERED,
               null,
-              { messageId } satisfies BusDelivered,
+              { messageId, via: "wait" } satisfies BusDelivered,
             ),
           ] as [string, NewEvent],
         ]

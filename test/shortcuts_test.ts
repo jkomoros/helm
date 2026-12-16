@@ -179,12 +179,20 @@ Deno.test("? matches whatever the layout's key for it", () => {
 });
 
 Deno.test("no two shortcuts share keys, and a sequence's first key is none", () => {
+  // Claims' keys win over the page's while Next shows, so they are checked
+  // apart: among themselves, and against every sequence's first key.
   const seen = new Map<string, string>();
+  const claims = new Map<string, string>();
   for (const entry of SHORTCUTS) {
     if (entry.scope === "typing") continue;
     const keys = entry.keys.join(" ");
-    assert(!seen.has(keys), `${entry.id} and ${seen.get(keys)}: ${keys}`);
-    seen.set(keys, entry.id);
+    const table = entry.scope === "claims" ? claims : seen;
+    assert(!table.has(keys), `${entry.id} and ${table.get(keys)}: ${keys}`);
+    table.set(keys, entry.id);
+  }
+  for (const entry of SHORTCUTS) {
+    if (entry.keys.length < 2 || entry.scope === "typing") continue;
+    assert(!claims.has(entry.keys[0]), `${entry.keys[0]} starts ${entry.id}`);
   }
   for (const entry of SHORTCUTS) {
     if (entry.keys.length < 2 || entry.scope === "typing") continue;
@@ -218,6 +226,7 @@ Deno.test("help lists every shortcut once, in its group's order", () => {
   assertEquals(groups.map((each) => each.group), [
     "Getting around",
     "This session",
+    "Claims",
     "Writing",
     "App",
   ]);
@@ -365,4 +374,22 @@ Deno.test("after b parks the open session, the next for you, else stay", () => {
   assertEquals(afterPark(["a", "b"], "x"), "a");
   assertEquals(afterPark(["b"], "b"), null);
   assertEquals(afterPark([], "b"), null);
+});
+
+Deno.test("on Claims' Next, its keys win over the page's", () => {
+  const claims = state({ scopes: new Set<Scope>(["page", "claims"]) });
+  assertEquals(match(claims, press("j")), { run: "claims-next" });
+  assertEquals(match(claims, press("k")), { run: "claims-previous" });
+  assertEquals(match(claims, press("y")), { run: "claims-yes" });
+  assertEquals(match(claims, press("x")), { run: "claims-no" });
+  assertEquals(match(claims, press("r")), { run: "claims-note" });
+  // The page's other keys still work there.
+  assertEquals(match(claims, press("n")), { run: "next-needs" });
+  assertEquals(match(claims, press("g")), { pending: "g" });
+  // Elsewhere, Claims' keys do nothing and j is the sidebar's again.
+  const page = state({ scopes: new Set<Scope>(["page"]) });
+  assertEquals(match(page, press("y")), null);
+  assertEquals(match(page, press("j")), { run: "next-session" });
+  // Typing in a card's note box, none fires.
+  assertEquals(match({ ...claims, typing: true }, press("y")), null);
 });

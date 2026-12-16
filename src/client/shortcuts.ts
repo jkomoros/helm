@@ -12,17 +12,25 @@
 
 /**
  * Where a shortcut works. `page`: anywhere not typing. `session`: while a
- * session is open. `typing`: in a text box; listed in help, handled by the
- * box itself or the Esc chain, never by `match`.
+ * session is open. `claims`: while Claims shows Next, where its keys win
+ * over the page's (`j`/`k` move between cards, not sessions). `typing`: in
+ * a text box; listed in help, handled by the box itself or the Esc chain,
+ * never by `match`.
  */
-export type Scope = "page" | "session" | "typing";
+export type Scope = "page" | "session" | "claims" | "typing";
 
-export type Group = "Getting around" | "This session" | "Writing" | "App";
+export type Group =
+  | "Getting around"
+  | "This session"
+  | "Claims"
+  | "Writing"
+  | "App";
 
 /** The order groups are listed in help. */
 export const GROUPS: readonly Group[] = [
   "Getting around",
   "This session",
+  "Claims",
   "Writing",
   "App",
 ];
@@ -242,6 +250,42 @@ export const SHORTCUTS = [
     group: "This session",
     scope: "session",
   },
+  // Claims, on Next: the card shown is the one they act on.
+  {
+    id: "claims-yes",
+    keys: ["y"],
+    label: "Yes: the card's main answer",
+    group: "Claims",
+    scope: "claims",
+  },
+  {
+    id: "claims-no",
+    keys: ["x"],
+    label: "No",
+    group: "Claims",
+    scope: "claims",
+  },
+  {
+    id: "claims-next",
+    keys: ["j"],
+    label: "Skip to the next card; at a round's end, the next five",
+    group: "Claims",
+    scope: "claims",
+  },
+  {
+    id: "claims-previous",
+    keys: ["k"],
+    label: "The card before",
+    group: "Claims",
+    scope: "claims",
+  },
+  {
+    id: "claims-note",
+    keys: ["r"],
+    label: "Say more about the card",
+    group: "Claims",
+    scope: "claims",
+  },
   // Writing
   {
     id: "send",
@@ -301,7 +345,10 @@ type Entry = (typeof SHORTCUTS)[number];
 export type AnyShortcutId = Entry["id"];
 
 /** The shortcuts the page binds a handler to: those `match` can return. */
-export type ShortcutId = Extract<Entry, { scope: "page" | "session" }>["id"];
+export type ShortcutId = Extract<
+  Entry,
+  { scope: "page" | "session" | "claims" }
+>["id"];
 
 /** A sequence waits this long for its second key. */
 export const SEQUENCE_MS = 1500;
@@ -354,7 +401,7 @@ export function keyName(press: Pick<KeyPress, "key" | "code">): string {
 
 function bound(
   entry: Entry,
-): entry is Extract<Entry, { scope: "page" | "session" }> {
+): entry is Extract<Entry, { scope: "page" | "session" | "claims" }> {
   return entry.scope !== "typing";
 }
 
@@ -383,12 +430,15 @@ export function match(state: KeyState, press: KeyPress): Match {
     );
     return found && bound(found) ? { run: found.id } : null;
   }
-  for (const entry of SHORTCUTS) {
-    if (!live(entry) || !bound(entry)) continue;
-    if (entry.keys.length === 1 && entry.keys[0] === key) {
-      return { run: entry.id };
-    }
-  }
+  // A narrower scope's key wins over the page's: Claims' `j` before the
+  // sidebar's.
+  const single = (entry: Entry) =>
+    live(entry) && bound(entry) && entry.keys.length === 1 &&
+    entry.keys[0] === key;
+  const found =
+    SHORTCUTS.find((entry) => single(entry) && entry.scope === "claims") ??
+      SHORTCUTS.find(single);
+  if (found && bound(found)) return { run: found.id };
   if (SHORTCUTS.some((entry) => live(entry) && entry.keys[0] === key)) {
     return { pending: key };
   }

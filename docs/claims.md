@@ -156,21 +156,21 @@ off.
 
 ## What is built
 
-| Piece                                                                                                                                 | Where                                          |
-| ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| The ledger (claims, sources, links, append-only history) behind `ClaimLedger`, and helm's own bookkeeping                             | `src/host/claims/store.ts`                     |
-| What may be told, what reads as outward, which sessions a scope reaches                                                               | `src/host/claims/policy.ts`                    |
-| Priority, and the queue                                                                                                               | `src/host/claims/score.ts`                     |
-| Loading the seed (`deno task claims:import`, or the button)                                                                           | `src/host/claims/seed.ts`                      |
-| Reading typed messages for steers: batched, bounded per day                                                                           | `src/host/claims/extract.ts`                   |
-| The gardener's prompt, which claims it is shown together, and the checks on its answer and on any drafted resolution                  | `src/host/claims/gardener.ts`                  |
-| Replying to what he types about a claim                                                                                               | `src/host/claims/say.ts`                       |
-| The instructions and drafted lines                                                                                                    | `src/host/claims/instructions.ts`              |
-| Which instructions each session was told, and the note when they change                                                               | `src/host/claims/told.ts`                      |
-| Reading the hand-written CLAUDE.md and AGENTS.md files, to leave out what they already say                                            | `src/host/claims/handwritten.ts`               |
-| Everything that changes a claim, scheduling and budgets                                                                               | `src/host/claims/engine.ts`                    |
-| Origin on inputs, capture, claims sessions, the commands                                                                              | `src/host/host.ts`, `src/web/protocol.ts`      |
-| The page: Next, then Questions, Hotspots (graph and list), Proposed, Held, Active, Unsettled, Set aside, Gone, Gardener, Instructions | `src/client/claims-view.ts`, `claims-graph.ts` |
+| Piece                                                                                                                                                                            | Where                                          |
+| -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| The ledger (claims, sources, links, append-only history) behind `ClaimLedger`, and helm's own bookkeeping                                                                        | `src/host/claims/store.ts`                     |
+| What may be told, what reads as outward, which sessions a scope reaches                                                                                                          | `src/host/claims/policy.ts`                    |
+| Priority, and the queue                                                                                                                                                          | `src/host/claims/score.ts`                     |
+| Loading the seed (`deno task claims:import`, or the button)                                                                                                                      | `src/host/claims/seed.ts`                      |
+| Reading typed messages for steers: batched, bounded per day                                                                                                                      | `src/host/claims/extract.ts`                   |
+| The gardener's prompt, which claims it is shown together, and the checks on its answer and on any drafted resolution                                                             | `src/host/claims/gardener.ts`                  |
+| Replying to what he types about a claim                                                                                                                                          | `src/host/claims/say.ts`                       |
+| The instructions and drafted lines                                                                                                                                               | `src/host/claims/instructions.ts`              |
+| Which instructions each session was told, and the note when they change                                                                                                          | `src/host/claims/told.ts`                      |
+| Reading the hand-written CLAUDE.md and AGENTS.md files, to leave out what they already say                                                                                       | `src/host/claims/handwritten.ts`               |
+| Everything that changes a claim, scheduling and budgets                                                                                                                          | `src/host/claims/engine.ts`                    |
+| Origin on inputs, capture, claims sessions, the commands                                                                                                                         | `src/host/host.ts`, `src/web/protocol.ts`      |
+| The page: Next, Told, Waiting and Not a claim; under More, On record only, Questions, Hotspots (graph and list), Gone, Gardener, Instructions. Keys on Next: `y` `x` `j` `k` `r` | `src/client/claims-view.ts`, `claims-graph.ts` |
 
 **A claim is a nudge.** Every item has a `class` (`ClaimClass` in `types.ts`):
 `nudge`, a preference, correction or assumption about how agents work that an
@@ -186,7 +186,7 @@ it was.
 - **Set aside.** Anything but a nudge is set aside (`isAside` in `policy.ts`):
   kept on record with his quotes, held, with no score, on no card, about no
   question, in front of no gardener, and told to no agent (`isActive` refuses
-  it, and so do `confirm` and `release-hold`). It shows on the **Set aside**
+  it, and so do `confirm` and `release-hold`). It shows on the **Not a claim**
   tab, so nothing vanishes silently. An open question left about nothing but
   set-aside items is closed, and a drafted resolution about one goes stale.
 - **Who may class.** The extractor classes what it finds; a new non-nudge is set
@@ -231,15 +231,15 @@ be offered.
   claim agents are told do they raise a question.
 - **The threshold.** A claim whose wording is a model's (`unscreened`) gets a
   card on Next once its backing quotes come from at least `offerAfterSessions`
-  distinct sessions (default 2, from 1 to 10). Until then it waits in Proposed,
-  which says so. Offered after one saying all the same: a claim judged high load
-  (wrong, it loses work), one that clashes with a claim he affirmed, one the
-  gardener would affirm next, and one he said is a claim after all. A seed quote
-  counts by its transcript, so the seed's claims count as repeats with nothing
-  special; a seed claim found consistent (`trusted`) and a claim he typed are
-  offered as before. The card says how often and where ("3 times, in 3 sessions:
-  twice in helm, once in app") and ranks higher with each further session
-  (`repeated:` in the card's reasons).
+  distinct sessions (default 2, from 1 to 10). Until then it waits on the
+  Waiting tab, which says so. Offered after one saying all the same: a claim
+  judged high load (wrong, it loses work), one that clashes with a claim he
+  affirmed, one the gardener would affirm next, and one he said is a claim after
+  all. A seed quote counts by its transcript, so the seed's claims count as
+  repeats with nothing special; a seed claim found consistent (`trusted`) and a
+  claim he typed are offered as before. The card says how often and where ("3
+  times, in 3 sessions: twice in helm, once in app") and ranks higher with each
+  further session (`repeated:` in the card's reasons).
 - **Scope from where it was said.** `suggestedScope` in `score.ts`, code and no
   model: every backing quote from one repository suggests that repository; two
   or more suggest everywhere, unless his own quoted words name just one of them.
@@ -306,10 +306,10 @@ proposal nobody affirmed and no agent is told it takes effect at once
 note helm says so in its own words, with "Undo: it is a claim after all" beside
 them. The reply's text is the agent's and is not trusted to say what happened;
 the `outcome` on the reply is. The card stays in its place on Next, as a short
-"Set aside from what you said" card, until he carries on, so nothing happens
-behind him. Undo is the `reclaim` press, also on the Set aside tab; after it the
-item counts as sorted by him and no agent sets it aside again. For a claim he
-affirmed, or one agents are told, the same reading is a suggestion card. The
+"Not a claim, from what you said" card, until he carries on, so nothing happens
+behind him. Undo is the `reclaim` press, also on the Not a claim tab; after it
+the item counts as sorted by him and no agent sets it aside again. For a claim
+he affirmed, or one agents are told, the same reading is a suggestion card. The
 reply agent does not draft a resolution whose only change is to withdraw
 proposals nobody affirmed and no agent is told: its prompt says so, and
 `readSay` drops such an alternative if it comes anyway, the reply then saying

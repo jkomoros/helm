@@ -60,7 +60,7 @@ Every action the page offers, and where it lives now:
 | Banners           | Update / Not yet / Now, checkout alert, ⓘ info bubbles                                                                                                                                                                                                                                                                         |
 | Footer            | Usage (expand, per profile detail)                                                                                                                                                                                                                                                                                             |
 | New session       | Templates, directory, worktree option, prompt, Start                                                                                                                                                                                                                                                                           |
-| Claims            | Tabs (Next, Questions, Hotspots, Proposed, Held, Active, Unsettled, Gone, Gardener, Instructions), Graph/List, per card: Affirm (tell agents) / Affirm outward (record) / Tweak / No, Apply answer, Not worth asking, Take it back, notes, Add claim/link                                                                      |
+| Claims            | Tabs (Next, Told, Waiting, Not a claim; More: On record only, Questions, Hotspots, Gone, Gardener, Instructions), Graph/List, per card: Affirm (tell agents) / Affirm outward (record) / Tweak / No, Apply answer, Not worth asking, Take it back, notes, Add claim/link                                                       |
 | Overlays          | Feedback (attach, send), directory dialog                                                                                                                                                                                                                                                                                      |
 
 ## The shortcut map
@@ -154,6 +154,25 @@ than moving focus to Deny. `x` is the way to deny.
 On the Claims page, `j`/`k` move between cards in the current tab, and the first
 `j` focuses the first card. `[` / `]` move to the previous / next tab. `y`, `⇧Y`
 and `x` all have "Take it back", which stays the undo.
+
+**As built for Claims (claims audit, phase 3).** Next shows one card at a time,
+so that card is the focused one: no focusing key is needed, and the keys live in
+their own scope, `claims`, active only while Next shows. There they win over the
+page's keys of the same letter; every other page key still works.
+
+| Keys | On Claims' Next                                                     |
+| ---- | ------------------------------------------------------------------- |
+| `y`  | The card's main answer (Yes, Apply, Drop it, Carry on, Accept)      |
+| `x`  | No (No, Dismiss, Keep it, Not worth asking)                         |
+| `j`  | Skip to the next card in the round; at a round's end, the next five |
+| `k`  | The card before                                                     |
+| `r`  | Into the card's note box ("Say more")                               |
+
+Each key presses the button on the card that carries its `data-key`, so the
+card's template stays the one place that says what "yes" means there, and the
+button shows its keycap. A card with no such button (a question with several
+answers) takes no `y`. `⇧Y` (the other kind of yes) and `t` (edit the words) are
+not bound: the second yes is on the quiet row, a press away.
 
 ### Typing (in any text box)
 

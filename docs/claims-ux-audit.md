@@ -203,13 +203,36 @@ once, and the extractor's own "outward" was narrowed to match. The wide list is
 kept only to guard what the writer may draft. See `docs/claims.md`, "Saying
 more".
 
-**Phase 3: vocabulary and layout (page).**
+**Phase 3: vocabulary and layout (page). Done.**
 
 1. The four words and the tab row with More.
 2. The add form behind a button.
 3. Keyboard on Next, Gmail-style: `j`/`k` move, `y` yes, `n` no, `x` not a
    claim, `c` comment. These go through `shortcuts.ts`, so they show in the
    shortcut sheet.
+
+What was built, where it differs from the lines above:
+
+- The tab row is **Next, Told, Waiting, Not a claim**, and **More** holds On
+  record only, Questions, Hotspots, Gone, Gardener and Instructions. A place
+  under More shows its name on the More button while it is open. Waiting is
+  Proposed, Held (not outward) and Unsettled together.
+- Every claim card carries one word for where it stands: _told to agents_,
+  _waiting for you_, _on record only_, _not a claim_ or _gone_; its title says
+  the finer state for whoever asks. The `held` and status chips and "from
+  earlier transcripts" are gone; "worded by a model" stays, as it says whose
+  sentence it is. Withdraw is **Drop**, Hold is **Stop telling agents**. The
+  phase 2 card reads "Not a claim, from what you said".
+- The header counts the places: "3 told to agents · 9 waiting for you · …".
+- "+ Add a claim" at the end of the tab row opens the form; a locked assumption
+  sent to Claims opens it too.
+- Next's paragraph is one line under the strip, and says once when no agent is
+  on to answer notes (the note box no longer does, on every card).
+- Keys: `n` and `c` are the page's (next session for you, new session), so No is
+  `x`, as `keyboard-shortcuts.md` already planned, and the note box is `r`. `j`
+  skips (and starts the next five at a round's end), `k` goes back, `y` is the
+  card's main answer. "Not a claim" has no key: it is two buttons, and a press
+  away. See `keyboard-shortcuts.md`, "As built for Claims".
 
 ## For the user to decide
 

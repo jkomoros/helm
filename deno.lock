@@ -7,6 +7,7 @@
     "npm:dompurify@3.5.1": "3.5.1",
     "npm:lit@3.3.3": "3.3.3",
     "npm:marked@18.4.1": "18.4.1",
+    "npm:puppeteer-core@*": "23.11.1",
     "npm:puppeteer-core@23": "23.11.1",
     "npm:zod@4.6.7": "4.6.7"
   },

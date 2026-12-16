@@ -1084,8 +1084,11 @@ export class HelmApp extends LitElement {
   #onKey(event: KeyboardEvent): void {
     // A menu, a bubble, a held card or a field handled it already.
     if (event.defaultPrevented) return;
-    const scopes = new Set<"page" | "session">(["page"]);
+    const scopes = new Set<"page" | "session" | "claims">(["page"]);
     if (this.#currentId) scopes.add("session");
+    else if (this.#showClaims && this.#claimsPane.onNext()) {
+      scopes.add("claims");
+    }
     const result = match({
       pending: this.#pendingKey,
       typing: isTyping(document.activeElement as HTMLElement | null),
@@ -1363,6 +1366,26 @@ export class HelmApp extends LitElement {
 
   /** What each shortcut does; the type makes one for every shortcut. */
   #bindings: Record<ShortcutId, { run(): void; enabled(): boolean }> = {
+    "claims-yes": {
+      enabled: () => true,
+      run: () => this.#claimsPane.key("yes"),
+    },
+    "claims-no": {
+      enabled: () => true,
+      run: () => this.#claimsPane.key("no"),
+    },
+    "claims-next": {
+      enabled: () => true,
+      run: () => this.#claimsPane.key("next"),
+    },
+    "claims-previous": {
+      enabled: () => true,
+      run: () => this.#claimsPane.key("previous"),
+    },
+    "claims-note": {
+      enabled: () => true,
+      run: () => this.#claimsPane.key("note"),
+    },
     "next-session": {
       enabled: () => true,
       run: () => this.#openByKey(step(this.#rowIds(), this.#currentId, true)),

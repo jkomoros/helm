@@ -41,19 +41,33 @@ import type { Receipt } from "../host/types.ts";
 import { byPriority, clusterOf, layoutGraph } from "./claims-graph.ts";
 import type { NewCommand } from "./connection.ts";
 import type { Drafts } from "./drafts.ts";
+import { keycap } from "./keycaps.ts";
+import type { AnyShortcutId } from "./shortcuts.ts";
 
+/** Where the page shows something: the four places, and the rest under More. */
 type Tab =
   | "next"
+  | "told"
+  | "waiting"
+  | "aside"
+  | "record"
   | "questions"
   | "hotspots"
+  | "gone"
+  | "suggestions"
+  | "instructions";
+
+/**
+ * Where a claim stands, finer than the page's places: the cards' buttons
+ * differ by it. The person sees only `stateWord`'s four words.
+ */
+type State =
   | "proposed"
   | "held"
   | "active"
   | "unsettled"
   | "aside"
-  | "gone"
-  | "suggestions"
-  | "instructions";
+  | "gone";
 
 /** How many cards a round of Next holds; it shows them one at a time. */
 const NEXT_SHOWN = 5;
@@ -77,11 +91,11 @@ function agentWords(by: string): string {
 const FEATURE_WHY =
   "It asks for a product to change (helm, say), not for agents to work " +
   "differently. It is set aside, told to no agent and not proposed again; " +
-  "you can send it to be built from the Set aside tab.";
+  "you can send it to be built from the Not a claim tab.";
 const MECHANISM_WHY =
   "It should be enforced by a mechanism (a hook, a guard, a check), not " +
   "left to an agent remembering. It is set aside, told to no agent and not " +
-  "proposed again; you can send it to be built from the Set aside tab.";
+  "proposed again; you can send it to be built from the Not a claim tab.";
 
 /**
  * What a set-aside item becomes when sent to be built: the human's own
@@ -112,81 +126,83 @@ export function buildRequest(claim: Claim): string {
 const recordInfo = () =>
   html`<helm-info .label="${"Why just record it"}" .content="${RECORD_WHY}"></helm-info>`;
 
-const TABS: { tab: Tab; label: string; about: string }[] = [
+/**
+ * The page's places. The first four are the tab row; the rest sit under
+ * More, for when the person wants to look around.
+ */
+const TABS: { tab: Tab; label: string; about: string; more?: true }[] = [
   {
     tab: "next",
     label: "Next",
-    about: "What is most worth a minute of yours, a few at a time: mostly " +
-      "things to say yes to. Nothing is told to an agent, and no drafted " +
-      "word becomes a claim, until you press the button on its card. The " +
-      "other tabs hold everything, for when you want to look around.",
+    about: "One card at a time, five to a round. Nothing reaches an agent " +
+      "until you press the button on its card.",
+  },
+  {
+    tab: "told",
+    label: "Told",
+    about: "Told to agents: what new sessions are told.",
+  },
+  {
+    tab: "waiting",
+    label: "Waiting",
+    about: "Waiting for you: on record, and told to no agent yet. Some were " +
+      "worded by a model from what you typed, some prepared from your " +
+      "earlier transcripts, some said two ways. Each comes to Next when it " +
+      "is worth asking; you can also decide one here.",
+  },
+  {
+    tab: "aside",
+    label: "Not a claim",
+    about: "Things you typed that ask for a product to change, or for a " +
+      "mechanism to enforce something. Kept with your words, offered on " +
+      "Next no more and told to no agent. Say one is a claim after all, or " +
+      "send it to be built.",
+  },
+  {
+    tab: "record",
+    label: "On record only",
+    more: true,
+    about: "Yours, kept, and told to no agent, because each would let " +
+      "agents act on their own (pushing, merging, posting, deleting). A " +
+      "claim must not stand in for your go on each such act.",
   },
   {
     tab: "questions",
     label: "Questions",
+    more: true,
     about: "Where what you have said points two ways, or is not yet clear. " +
-      "The ones about claims that matter most and are most in doubt come " +
-      "first. You say what happens to each claim; an answer can be taken back.",
+      "The ones that matter most and are most in doubt come first. An " +
+      "answer can be taken back.",
   },
   {
     tab: "hotspots",
     label: "Hotspots",
+    more: true,
     about: "Every claim in play, ranked by how much rides on it times how " +
       "likely it is to be wrong as written. Pick one to see why.",
   },
   {
-    tab: "proposed",
-    label: "Proposed",
-    about: "Worded by a model from messages you typed, or prepared from " +
-      "earlier transcripts and not found settled there. None reaches an " +
-      "agent until you say yes and say which kind it is. One you have said " +
-      "only once waits here quietly, and comes to Next once you have said " +
-      "it again in another session.",
-  },
-  {
-    tab: "held",
-    label: "Held",
-    about: "On record and not given to agents: prepared from your earlier " +
-      "transcripts and not yet affirmed, or yours with its kind not yet " +
-      "said, or one you chose to just record because it would let agents " +
-      "act on their own (pushing, merging, posting, deleting, acting " +
-      "unasked). Those are recorded as yours and told to no agent: a claim " +
-      "must not stand in for your go on each such act.",
-  },
-  { tab: "active", label: "Active", about: "What new sessions are told." },
-  {
-    tab: "unsettled",
-    label: "Unsettled",
-    about: "On record, and not clear or consistent enough to tell agents.",
-  },
-  {
-    tab: "aside",
-    label: "Set aside",
-    about: "Not claims: things you typed that read as a request to change a " +
-      "product, or as something a mechanism should enforce. Kept here with " +
-      "your words so nothing is lost. None is offered on Next, asked about " +
-      "or told to an agent. Say one is a claim after all, or send it to be " +
-      "built.",
-  },
-  {
     tab: "gone",
     label: "Gone",
-    about: "Replaced or turned down. Kept so they are not proposed again.",
+    more: true,
+    about: "Turned down or replaced. Kept so they are not proposed again.",
   },
   {
     tab: "suggestions",
     label: "Gardener",
-    about: "An agent that reads the claims most in doubt, with the claims " +
-      "each is likeliest to touch, and drafts resolutions, links, merges, " +
-      "scopes and questions. It only proposes: nothing here changes a claim " +
-      "until you accept it.",
+    more: true,
+    about: "An agent that reads the claims most in doubt and drafts " +
+      "resolutions, links, merges, scopes and questions. It only proposes: " +
+      "nothing here changes a claim until you accept it.",
   },
   {
     tab: "instructions",
     label: "Instructions",
-    about: "The document helm generates from the active claims. Each session " +
-      "is given a fixed preamble and the lines that reach its repository and " +
-      "provider. helm never writes to your CLAUDE.md or AGENTS.md.",
+    more: true,
+    about: "The document helm generates from the claims told to agents. " +
+      "Each session is given a fixed preamble and the lines that reach its " +
+      "repository and provider. helm never writes to your CLAUDE.md or " +
+      "AGENTS.md.",
   },
 ];
 
@@ -199,7 +215,7 @@ const LINK_WORDS: Record<LinkType, string> = {
 
 const EFFECT_WORDS: Record<Effect, string> = {
   keep: "Keep it as written",
-  withdraw: "Withdraw it",
+  withdraw: "Drop it",
   narrow: "Replace it with words I type",
   replace: "Replace it with another claim",
 };
@@ -220,7 +236,7 @@ export interface ClaimsPaneOptions {
   busy: Set<string>;
 }
 
-function tabOf(claim: Claim): Tab {
+function stateOf(claim: Claim): State {
   if (claim.status === "superseded" || claim.status === "retracted") {
     return "gone";
   }
@@ -229,6 +245,63 @@ function tabOf(claim: Claim): Tab {
   if (claim.active) return "active";
   if (claim.status === "standing") return "held";
   return "unsettled";
+}
+
+/** The place a claim is listed in. */
+export function placeOf(claim: Claim): Tab {
+  const state = stateOf(claim);
+  switch (state) {
+    case "gone":
+    case "aside":
+      return state;
+    case "active":
+      return "told";
+    case "held":
+      return claim.outward === true ? "record" : "waiting";
+    default:
+      return "waiting";
+  }
+}
+
+/**
+ * The one word a card uses for where a claim stands: four for the places,
+ * and Gone. The finer states (proposed, held, unsettled) are all "waiting
+ * for you" to the person; the title says which, for whoever asks.
+ */
+export function stateWord(claim: Claim): { word: string; title: string } {
+  switch (placeOf(claim)) {
+    case "told":
+      return {
+        word: "told to agents",
+        title: "In the instructions new sessions are given.",
+      };
+    case "record":
+      return {
+        word: "on record only",
+        title: "Yours, kept, and told to no agent: it would let agents act " +
+          "on their own.",
+      };
+    case "aside":
+      return {
+        word: "not a claim",
+        title: "A feature request or something to enforce mechanically, " +
+          "kept with your words.",
+      };
+    case "gone":
+      return {
+        word: "gone",
+        title: "Turned down or replaced. Kept so it is not proposed again.",
+      };
+    default:
+      return {
+        word: "waiting for you",
+        title: claim.integrity === "unscreened"
+          ? "Worded by a model from what you typed. Told to no agent until you say yes."
+          : claim.status === "standing"
+          ? "On record and told to no agent until you say yes."
+          : "Not clear or consistent enough to tell agents yet.",
+      };
+  }
 }
 
 function day(date: string | null | undefined): string {
@@ -321,6 +394,8 @@ export class ClaimsPane {
    * box and never put in it: a claim counts only words the user typed.
    */
   #beside: string | null = null;
+  /** The add box is open. */
+  #adding = false;
 
   constructor(options: ClaimsPaneOptions) {
     this.#options = options;
@@ -329,11 +404,46 @@ export class ClaimsPane {
   /** Shows the add box with `text`, the agent's words, beside it. */
   startFrom(text: string): void {
     this.#beside = text;
+    this.#adding = true;
   }
 
   /** Shows the queue of things to decide. */
   showNext(): void {
     this.#tab = "next";
+  }
+
+  /** Whether Next is what shows, so its keys are live. */
+  onNext(): boolean {
+    return this.snapshot !== null && (this.#tab ?? "next") === "next";
+  }
+
+  /**
+   * A Next key: presses the button on the card shown that carries it, as a
+   * click would, so the card's template stays the one place that says what
+   * "yes" means there. `note` goes into the card's note box.
+   */
+  key(what: "yes" | "no" | "next" | "previous" | "note"): void {
+    const pane = document.querySelector("main.claims");
+    if (!pane) return;
+    if (what === "note") {
+      pane.querySelector<HTMLInputElement>(
+        ".next-current .claim-context input",
+      )?.focus();
+      return;
+    }
+    const data = { yes: "y", no: "x", next: "j", previous: "k" }[what];
+    const scope = what === "next" || what === "previous"
+      ? pane
+      : pane.querySelector(".next-current");
+    const button = scope?.querySelector<HTMLButtonElement>(
+      `button[data-key="${data}"]`,
+    );
+    if (button && !button.disabled) button.click();
+  }
+
+  /** A key's cap on a button, shown only on Next, where the key works. */
+  #cap(id: AnyShortcutId): TemplateResult | typeof nothing {
+    return (this.#tab ?? "next") === "next" ? keycap(id) : nothing;
   }
 
   /** A newer summary than the claims held: they are asked for again. */
@@ -560,11 +670,10 @@ export class ClaimsPane {
         >
           <input
             data-draft="${key}"
-            placeholder="${placeholder}${answers
+            placeholder="${placeholder}"
+            title="${answers || !answered
               ? ""
-              : answered
-              ? " (kept as your note; no agent is on to answer)"
-              : ""}"
+              : "Kept as your note: no agent is on to answer it."}"
           >
           <button ?disabled="${this.#options.busy.has(key)}">
             ${answers ? "Say" : "Add note"}
@@ -608,8 +717,8 @@ export class ClaimsPane {
         <span class="chip">helm</span>
         ${stands
           ? html`
-            Set aside as <b>${what}</b>: not a claim. No agent was ever told
-            it, so nothing they are told changed. It is kept under Set aside.
+            Not a claim: <b>${what}</b>. No agent was ever told it, so nothing
+            they are told changed. It is kept under Not a claim.
             <button
               ?disabled="${this.#options.busy.has(outcome.claimId)}"
               title="It is about how agents work after all. It comes back as a proposal for you to affirm, and no agent sets it aside again."
@@ -683,12 +792,15 @@ export class ClaimsPane {
         </span>
         ${link.state === "proposed"
           ? html`
-            <button ?disabled="${busy}" @click="${settle("confirmed")}">
-              Confirm
+            <button data-key="y" ?disabled="${busy}" @click="${settle(
+              "confirmed",
+            )}">
+              Confirm ${this.#cap("claims-yes")}
             </button>
-            <button class="plain" ?disabled="${busy}" @click="${settle(
-              "rejected",
-            )}">No</button>
+            <button class="plain" data-key="x" ?disabled="${busy}"
+              @click="${settle(
+                "rejected",
+              )}">No ${this.#cap("claims-no")}</button>
           `
           : link.state === "confirmed"
           ? html`
@@ -912,7 +1024,7 @@ export class ClaimsPane {
     `;
   }
 
-  #actions(claim: Claim, tab: Tab, busy: boolean): TemplateResult {
+  #actions(claim: Claim, tab: State, busy: boolean): TemplateResult {
     const act = (
       action: "reject" | "hold" | "restore",
       label: string,
@@ -945,13 +1057,17 @@ export class ClaimsPane {
         }}"
       >Edit</button>
     `;
-    const no = act("reject", tab === "proposed" ? "No" : "Withdraw");
+    const no = act(
+      "reject",
+      tab === "proposed" ? "No" : "Drop",
+      "Moves it to Gone. It is kept there so it is not proposed again.",
+    );
     if (tab === "aside") {
       const canSend = this.snapshot?.summary.canSend === true;
       return html`
         <button
           ?disabled="${busy}"
-          title="It is about how agents work after all. It comes back as a proposal, held, for you to affirm."
+          title="It is about how agents work after all. It comes back waiting for your yes."
           @click="${() =>
             this.#run({
               kind: "claim-update",
@@ -978,16 +1094,16 @@ export class ClaimsPane {
     if (tab === "gone") {
       return act(
         "restore",
-        "Bring back, held",
-        "Puts it back on record. No agent is told it until you say which kind it is.",
+        "Bring back",
+        "Puts it back, waiting for you. No agent is told it until you say which kind it is.",
       );
     }
     if (tab === "active") {
       return html`
         ${claim.integrity === "trusted" ? confirm : nothing} ${act(
           "hold",
-          "Hold",
-          "Stop telling agents this, and keep it on record",
+          "Stop telling agents",
+          "Stop telling agents this, and keep it, waiting for you",
         )} ${edit} ${no}
       `;
     }
@@ -1014,7 +1130,7 @@ export class ClaimsPane {
   }
 
   /** How often it was said, and what that means for where the claim is. */
-  #said(claim: Claim, tab: Tab): TemplateResult | typeof nothing {
+  #said(claim: Claim, tab: State): TemplateResult | typeof nothing {
     const said = saidOf(claim);
     const text = saidText(said);
     const again = repeatsAfterTold(claim);
@@ -1042,16 +1158,19 @@ export class ClaimsPane {
   }
 
   #claim(claim: Claim): TemplateResult {
-    const tab = tabOf(claim);
+    const tab = stateOf(claim);
     const busy = this.#options.busy.has(claim.id);
     const open = this.#open.has(claim.id);
     const replacement = claim.supersededBy && this.#claimOf(claim.supersededBy);
     const against = claim.beside && this.#claimOf(claim.beside);
+    const word = stateWord(claim);
     return html`
       <article class="claim">
         <header>
           <p class="claim-statement">${claim.text}</p>
           <div class="claim-facts">
+            <span class="chip state-chip ${placeOf(claim)}" title="${word
+              .title}">${word.word}</span>
             <span class="chip" title="Where it reaches">${scopeLine(
               claim.scope,
             )}</span>
@@ -1066,13 +1185,6 @@ export class ClaimsPane {
                   title="The sentence above is a model's. Only the quotes below are yours."
                 >worded by a model</span>
               `
-              : claim.integrity === "trusted"
-              ? html`
-                <span
-                  class="chip held-chip"
-                  title="Its wording was prepared from your earlier transcripts, where it was found said consistently. No agent is told it until you affirm it."
-                >from earlier transcripts, not yet affirmed</span>
-              `
               : nothing} ${isAside(claim)
               ? html`
                 <span class="chip held-chip">${CLASS_WORDS[
@@ -1081,8 +1193,8 @@ export class ClaimsPane {
                 <span class="chip" title="Who said it is not a claim">${classedByHuman(
                     claim,
                   )
-                  ? "set aside by you"
-                  : `set aside by ${agentWords(claim.classBy ?? "")}`}</span>
+                  ? "said by you"
+                  : `said by ${agentWords(claim.classBy ?? "")}`}</span>
                 ${claim.sentAt
                   ? html`
                     <span class="chip" title="Sent to helm's orchestrator as your feedback">sent
@@ -1090,24 +1202,15 @@ export class ClaimsPane {
                   `
                   : nothing}
               `
-              : nothing} ${claim.held && tab !== "gone" && tab !== "aside"
-              ? html`
-                <span class="chip held-chip">${claim.outward
-                  ? "held: just recorded"
-                  : "held"}</span>
-              `
               : nothing} ${claim.flagged && claim.outward === null &&
-                tab !== "aside"
+                placeOf(claim) === "waiting"
               ? html`
                 <span class="chip"
                   title="Its words read as letting agents act on their own (push, post, delete…). You decide whether to teach it or just record it.">
-                  may be record-only
+                  may be on record only
                 </span>
               `
               : nothing}
-            ${tab === "aside" ? nothing : html`
-              <span class="chip">${claim.status}</span>
-            `}
             <code title="The id its line in the instructions ends with">${claim
               .id}</code>
           </div>
@@ -1200,15 +1303,16 @@ export class ClaimsPane {
       this.#redraw();
     };
     const others = (this.snapshot?.claims ?? []).filter((other) =>
-      other.id !== claimId && tabOf(other) !== "gone"
+      other.id !== claimId && stateOf(other) !== "gone"
     );
     return html`
       <div class="decision">
         <p class="claim-statement">
           ${claim?.text ?? claimId}
-          ${claim?.held
+          ${claim
             ? html`
-              <span class="chip held-chip">held</span>
+              <span class="chip state-chip ${placeOf(claim)}">${stateWord(claim)
+                .word}</span>
             `
             : nothing}
         </p>
@@ -1314,17 +1418,17 @@ export class ClaimsPane {
       const claim = this.#claimOf(claimId);
       switch (decision.effect) {
         case "keep":
-          if (claim && tabOf(claim) === "gone") {
-            return `${text} was withdrawn or replaced, and is brought back${
-              reach || ", held until you say which kind it is"
+          if (claim && stateOf(claim) === "gone") {
+            return `${text} was dropped or replaced, and is brought back${
+              reach || ", waiting for you to say which kind it is"
             }.`;
           }
           return `${text} is confirmed as written${reach}.`;
         case "withdraw":
-          return `${text} is withdrawn.`;
+          return `${text} is dropped.`;
         case "narrow":
           return `${text} is replaced by the words you type${
-            reach || ", which stay held until you say which kind they are"
+            reach || ", which wait for you to say which kind they are"
           }.`;
         case "replace":
           return `${text} is replaced by “${
@@ -1661,9 +1765,9 @@ export class ClaimsPane {
                     <td>${score.uncertainty}</td>
                     <td>
                       ${claim.text}
-                      <span class="muted">${clusterOf(claim)} · ${tabOf(
+                      <span class="muted">${clusterOf(claim)} · ${stateWord(
                         claim,
-                      )}</span>
+                      ).word}</span>
                     </td>
                   </tr>
                 `;
@@ -1720,9 +1824,9 @@ export class ClaimsPane {
           ${proposal.kind === "aside"
             ? html`
               This reads as <b>${CLASS_WORDS[proposal.class ?? "feature"]}</b>,
-              not as a claim about how agents work. Accepting sets it aside:
-              agents are no longer told it, and it is kept on the Set aside
-              tab. No keeps it a claim, and it is not asked again.
+              not as a claim about how agents work. Accepting makes it not a
+              claim: agents are no longer told it, and it is kept on the Not a
+              claim tab. No keeps it a claim, and it is not asked again.
             `
             : proposal.kind === "merge"
             ? "These two say the same thing: keep the second, and mark the first as replaced by it."
@@ -1752,9 +1856,13 @@ export class ClaimsPane {
           : nothing}
         <p class="claim-note">Why (a model's words): ${proposal.why}</p>
         <div class="claim-actions">
-          <button ?disabled="${busy}" @click="${decide(true)}">Accept</button>
-          <button class="plain" ?disabled="${busy}" @click="${decide(false)}">
-            No
+          <button data-key="y" ?disabled="${busy}" @click="${decide(
+            true,
+          )}">Accept ${this.#cap("claims-yes")}</button>
+          <button class="plain" data-key="x" ?disabled="${busy}" @click="${decide(
+            false,
+          )}">
+            No ${this.#cap("claims-no")}
           </button>
         </div>
       </article>
@@ -1781,11 +1889,14 @@ export class ClaimsPane {
           <div><span class="muted">Line</span> ${wording.line}</div>
         </div>
         <div class="claim-actions">
-          <button ?disabled="${busy}" @click="${decide(true)}">
-            Use this line
+          <button data-key="y" ?disabled="${busy}" @click="${decide(true)}">
+            Use this line ${this.#cap("claims-yes")}
           </button>
-          <button class="plain" ?disabled="${busy}" @click="${decide(false)}">
-            Keep my words
+          <button class="plain" data-key="x" ?disabled="${busy}"
+            @click="${decide(
+              false,
+            )}">
+            Keep my words ${this.#cap("claims-no")}
           </button>
         </div>
       </article>
@@ -1984,13 +2095,7 @@ export class ClaimsPane {
     const drafts = row.effect === "revise" || row.effect === "add";
     const text = row.text ?? claim?.text ?? "";
     const scope = row.scope ?? claim?.scope ?? {};
-    const state = !claim
-      ? ""
-      : claim.active
-      ? "told to agents now"
-      : claim.integrity === "unscreened"
-      ? "proposed, told to no agent"
-      : "held, told to no agent";
+    const state = claim ? stateWord(claim).word : "";
     const likely = this.#likelyReach(
       row.effect === "add" ? undefined : claim,
       row.text,
@@ -2095,7 +2200,6 @@ export class ClaimsPane {
           <span class="chip" title="Where it reaches">${scopeLine(
             claim.scope,
           )}</span>
-          <span class="chip">${claim.load} load</span>
           ${claim.integrity === "unscreened"
             ? html`
               <span
@@ -2103,18 +2207,11 @@ export class ClaimsPane {
                 title="The sentence above is a model's. Only the quotes below are yours."
               >worded by a model</span>
             `
-            : claim.integrity === "trusted"
-            ? html`
-              <span
-                class="chip"
-                title="Prepared from your earlier transcripts, where it was found said consistently."
-              >from earlier transcripts</span>
-            `
             : nothing} ${claim.flagged
             ? html`
               <span class="chip held-chip"
                 title="Its words read as letting agents act on their own (push, post, delete…). You decide whether to teach it or just record it.">
-                may be record-only
+                may be on record only
               </span>
             `
             : nothing}
@@ -2182,14 +2279,16 @@ export class ClaimsPane {
             <div class="claim-actions">
               <button
                 class="primary"
+                data-key="y"
                 ?disabled="${busy}"
                 title="${likely === "inward" ? TEACH_WHY : RECORD_WHY}"
                 @click="${affirm(likely)}"
               >${likely === "inward"
                 ? "Yes, teach agents"
-                : "Yes, just record it"}</button>
+                : "Yes, just record it"} ${this.#cap("claims-yes")}</button>
               ${likely === "outward" ? recordInfo() : nothing}
               <button
+                data-key="x"
                 ?disabled="${busy}"
                 title="Moves it to Gone, where it is kept so it is not proposed again."
                 @click="${() =>
@@ -2198,7 +2297,7 @@ export class ClaimsPane {
                     claimId: claim.id,
                     action: "reject",
                   }, claim.id)}"
-              >No</button>
+              >No ${this.#cap("claims-no")}</button>
             </div>
             <div class="claim-actions not-a-claim">
               <button
@@ -2317,6 +2416,7 @@ export class ClaimsPane {
         <div class="claim-actions">
           <button
             class="primary"
+            data-key="y"
             data-sends
             ?disabled="${busy}"
             @click="${() =>
@@ -2333,9 +2433,10 @@ export class ClaimsPane {
                 busyKey,
                 key,
               )}"
-          >Apply</button>
+          >Apply ${this.#cap("claims-yes")}</button>
           <button
             class="plain"
+            data-key="x"
             ?disabled="${busy}"
             title="Set it aside. Nothing changes, and it is not drafted again while these claims stay as they are."
             @click="${() =>
@@ -2344,7 +2445,7 @@ export class ClaimsPane {
                 resolutionId: resolution.id,
                 dismiss: true,
               }, busyKey)}"
-          >Dismiss</button>
+          >Dismiss ${this.#cap("claims-no")}</button>
         </div>
       </article>
     `;
@@ -2392,6 +2493,7 @@ export class ClaimsPane {
         <div class="claim-actions">
           <button
             class="primary"
+            data-key="y"
             data-sends
             ?disabled="${busy}"
             title="Moves it to Gone, where it is kept so it is not proposed again."
@@ -2408,9 +2510,10 @@ export class ClaimsPane {
                 },
                 busyKey,
               )}"
-          >Drop it</button>
+          >Drop it ${this.#cap("claims-yes")}</button>
           <button
             class="plain"
+            data-key="x"
             ?disabled="${busy}"
             title="Keep it as a proposal. Nothing changes, and this is not drafted again while it stays as it is."
             @click="${() =>
@@ -2419,7 +2522,7 @@ export class ClaimsPane {
                 resolutionId: resolution.id,
                 dismiss: true,
               }, busyKey)}"
-          >Keep it</button>
+          >Keep it ${this.#cap("claims-no")}</button>
         </div>
         ${only
           ? html`
@@ -2527,10 +2630,13 @@ export class ClaimsPane {
               <div class="claim-actions">
                 <button
                   class="${ready.length === 1 ? "primary" : ""}"
+                  data-key="${ready.length === 1 ? "y" : nothing}"
                   data-sends
                   ?disabled="${busy}"
                   @click="${apply(option)}"
-                >Apply answer ${option.n}</button>
+                >Apply answer ${option.n} ${ready.length === 1
+                  ? this.#cap("claims-yes")
+                  : nothing}</button>
               </div>
             </section>
           `
@@ -2564,6 +2670,7 @@ export class ClaimsPane {
           >Decide claim by claim</button>
           <button
             class="plain"
+            data-key="x"
             ?disabled="${busy}"
             title="Set it aside without changing any claim"
             @click="${() =>
@@ -2572,7 +2679,7 @@ export class ClaimsPane {
                 questionId: question.id,
                 dismiss: true,
               }, question.id)}"
-          >Not worth asking</button>
+          >Not worth asking ${this.#cap("claims-no")}</button>
         </div>
         ${this.#notes(
           { kind: "question", id: question.id },
@@ -2747,25 +2854,24 @@ export class ClaimsPane {
         { kind: "claim" as const, id: claim.id };
     return html`
       <article class="claim next-card">
-        <p class="next-kind">Set aside from what you said: not a claim</p>
+        <p class="next-kind">Not a claim, from what you said</p>
         <p class="claim-statement">${claim.text}</p>
         <div class="claim-facts">
           <span class="chip held-chip">${CLASS_WORDS[
             claim.class as keyof typeof CLASS_WORDS
           ]}</span>
-          <span class="chip">set aside by ${agentWords(
-            claim.classBy ?? "",
-          )}</span>
+          <span class="chip">said by ${agentWords(claim.classBy ?? "")}</span>
         </div>
         ${this.#notes(target, "Say more about this")}
         <div class="claim-actions">
           <button
             class="primary"
+            data-key="y"
             @click="${() => {
               this.#passed.add(`a:${claim.id}`);
               this.#redraw();
             }}"
-          >Carry on →</button>
+          >Carry on → ${this.#cap("claims-yes")}</button>
         </div>
       </article>
     `;
@@ -2800,11 +2906,14 @@ export class ClaimsPane {
           </p>
           <button
             class="primary"
+            data-key="j"
             @click="${() => {
               this.#nextRound(snapshot);
               this.#redraw();
             }}"
-          >Next ${Math.min(NEXT_SHOWN, after)}</button>
+          >Next ${Math.min(NEXT_SHOWN, after)} ${this.#cap(
+            "claims-next",
+          )}</button>
         </div>
       `;
     }
@@ -2843,20 +2952,31 @@ export class ClaimsPane {
         <span class="spacer"></span>
         ${waiting.length > 1
           ? html`
-            <button class="plain" title="The card before" @click="${step(
-              -1,
-            )}">←</button>
             <button
               class="plain"
+              data-key="k"
+              title="The card before"
+              @click="${step(-1)}"
+            >← ${this.#cap("claims-previous")}</button>
+            <button
+              class="plain"
+              data-key="j"
               title="Skip it for now. It comes round again in this round."
               @click="${step(1)}"
-            >Skip →</button>
+            >Skip → ${this.#cap("claims-next")}</button>
           `
           : nothing}
       </div>
-      ${live.has(at)
-        ? this.#nextCard(live.get(at)!, snapshot)
-        : this.#asideCard(this.#claimOf(at.slice(2))!)}
+      <p class="claim-note next-line">
+        ${TABS[0].about}${(snapshot.summary.replies?.max ?? 0) > 0
+          ? nothing
+          : " No agent is on to answer notes, so a note you type is kept."}
+      </p>
+      <div class="next-current">
+        ${live.has(at)
+          ? this.#nextCard(live.get(at)!, snapshot)
+          : this.#asideCard(this.#claimOf(at.slice(2))!)}
+      </div>
     `;
   }
 
@@ -2883,9 +3003,10 @@ export class ClaimsPane {
       if (receipt.status !== "succeeded") return;
       if (box) box.value = "";
       this.#beside = null;
+      this.#adding = false;
       this.#tab = (receipt.result as { held?: boolean })?.held
-        ? "held"
-        : "active";
+        ? reach === "outward" ? "record" : "waiting"
+        : "told";
       this.#redraw();
     });
   }
@@ -2900,7 +3021,7 @@ export class ClaimsPane {
     const { summary } = snapshot;
     const byTab = new Map<Tab, Claim[]>();
     for (const claim of snapshot.claims) {
-      const tab = tabOf(claim);
+      const tab = placeOf(claim);
       byTab.set(tab, [...(byTab.get(tab) ?? []), claim]);
     }
     const priority = (claim: Claim) => snapshot.scores[claim.id]?.priority ?? 0;
@@ -2926,6 +3047,36 @@ export class ClaimsPane {
         : byTab.get(tab)?.length ?? 0;
     const tab = this.#tab ?? "next";
     const about = TABS.find((entry) => entry.tab === tab)!.about;
+    const places = (["told", "waiting", "record", "aside"] as const).map((
+      place,
+    ) => [place, byTab.get(place)?.length ?? 0] as const);
+    const words = {
+      told: "told to agents",
+      waiting: "waiting for you",
+      record: "on record only",
+      aside: "not a claim",
+    };
+    const tabButton = (entry: (typeof TABS)[number]) =>
+      html`
+        <button
+          class="${entry.tab === tab ? "current" : ""}"
+          @click="${(event: Event) => {
+            this.#tab = entry.tab;
+            (event.target as Element).closest("details")?.removeAttribute(
+              "open",
+            );
+            this.#redraw();
+          }}"
+        >
+          ${entry.label} ${count(entry.tab) !== null
+            ? html`
+              <span class="count">${count(entry.tab)}</span>
+            `
+            : nothing}
+        </button>
+      `;
+    const inMore = TABS.find((entry) => entry.tab === tab)?.more === true;
+    const adding = this.#adding || this.#beside !== null;
     const instructions = snapshot.instructions;
     return html`
       <main class="pane claims">
@@ -2933,17 +3084,14 @@ export class ClaimsPane {
           <a class="back" href="#">Sessions</a>
           <h1>Claims</h1>
           <span class="muted">
-            ${summary.active} told to agents · ${summary.held} held${summary
-                .unsettled > 0
-              ? ` · ${summary.unsettled} unsettled`
-              : ""} · ${summary.proposed} proposed${summary.aside > 0
-              ? ` · ${summary.aside} set aside`
-              : ""}
+            ${places.filter(([place, n]) =>
+              n > 0 || place === "told" || place === "waiting"
+            ).map(([place, n]) => `${n} ${words[place]}`).join(" · ")}
           </span>
         </header>
         <div class="claims-body">
           <datalist id="claim-ids">
-            ${snapshot.claims.filter((claim) => tabOf(claim) !== "gone").map((
+            ${snapshot.claims.filter((claim) => stateOf(claim) !== "gone").map((
               claim,
             ) =>
               html`
@@ -2962,67 +3110,77 @@ export class ClaimsPane {
               </div>
             `
             : nothing}
-          ${this.#beside === null ? nothing : html`
-            <div class="claim-beside">
-              <span class="muted">A locked assumption, in the agent's words.
-                Say it as you want agents to hold it, in your own words
-                below:</span>
-              <q>${this.#beside}</q>
-              <button
-                class="plain"
-                aria-label="Put it away"
-                @click="${() => {
-                  this.#beside = null;
-                  this.#redraw();
-                }}"
-              >✕</button>
-            </div>
-          `}
-          <form class="claim-new" @submit="${(event: Event) =>
-            this.#add(event)}">
-            <textarea
-              rows="2"
-              data-draft="claims:new"
-              placeholder="Say how you want agents to work, in a sentence or two"
-            ></textarea>
-            <div class="claim-actions">
-              <label>Reaches
-                <input
-                  data-draft="claims:new:scope"
-                  placeholder="everywhere, or repo:app, provider:codex (when …)"
-                >
-              </label>
-              <select data-draft="claims:new:reach" title="Which kind it is">
-                <option value="">Hold it until I say which kind</option>
-                <option value="inward">Teach agents</option>
-                <option value="outward">Just record it: it would let agents act on their own</option>
-              </select>
-              <button
-                class="primary"
-                ?disabled="${this.#options.busy.has("claims:new")}"
-              >Add claim</button>
-            </div>
-          </form>
           <nav class="claim-tabs">
-            ${TABS.map((entry) =>
-              html`
-                <button
-                  class="${entry.tab === tab ? "current" : ""}"
-                  @click="${() => {
-                    this.#tab = entry.tab;
-                    this.#redraw();
-                  }}"
-                >
-                  ${entry.label} ${count(entry.tab) !== null
-                    ? html`
-                      <span class="count">${count(entry.tab)}</span>
-                    `
-                    : nothing}
-                </button>
-              `
-            )}
+            ${TABS.filter((entry) => !entry.more).map(tabButton)}
+            <details class="claim-more">
+              <summary class="${inMore ? "current" : ""}">
+                ${inMore
+                  ? TABS.find((entry) => entry.tab === tab)!.label
+                  : "More"} ▾
+              </summary>
+              <div class="claim-more-menu">
+                ${TABS.filter((entry) => entry.more).map(tabButton)}
+              </div>
+            </details>
+            <span class="spacer"></span>
+            <button
+              class="plain"
+              aria-expanded="${adding ? "true" : "false"}"
+              @click="${() => {
+                this.#adding = !adding;
+                if (!this.#adding) this.#beside = null;
+                this.#redraw();
+              }}"
+            >${adding ? "Close the add box" : "+ Add a claim"}</button>
           </nav>
-          <p class="claim-note">${about}</p>
+          ${adding
+            ? html`
+              ${this.#beside === null ? nothing : html`
+                <div class="claim-beside">
+                  <span class="muted">A locked assumption, in the agent's words.
+                    Say it as you want agents to hold it, in your own words
+                    below:</span>
+                  <q>${this.#beside}</q>
+                  <button
+                    class="plain"
+                    aria-label="Put it away"
+                    @click="${() => {
+                      this.#beside = null;
+                      this.#redraw();
+                    }}"
+                  >✕</button>
+                </div>
+              `}
+              <form class="claim-new" @submit="${(event: Event) =>
+                this.#add(event)}">
+                <textarea
+                  rows="2"
+                  data-draft="claims:new"
+                  placeholder="Say how you want agents to work, in a sentence or two"
+                ></textarea>
+                <div class="claim-actions">
+                  <label>Reaches
+                    <input
+                      data-draft="claims:new:scope"
+                      placeholder="everywhere, or repo:app, provider:codex (when …)"
+                    >
+                  </label>
+                  <select data-draft="claims:new:reach" title="Which kind it is">
+                    <option value="">Wait until I say which kind</option>
+                    <option value="inward">Teach agents</option>
+                    <option value="outward">Just record it: it would let agents act on their own</option>
+                  </select>
+                  <button
+                    class="primary"
+                    ?disabled="${this.#options.busy.has("claims:new")}"
+                  >Add claim</button>
+                </div>
+              </form>
+            `
+            : nothing}
+          ${tab === "next" ? nothing : html`
+            <p class="claim-note">${about}</p>
+          `}
           ${tab === "next"
             ? this.#next(snapshot)
             : tab === "questions"

@@ -450,6 +450,15 @@ export class Store {
     this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     this.#db.exec(SCHEMA);
     this.#migrate();
+    // Without statistics SQLite reads `session_id = ? AND kind = ?` through
+    // the primary key, walking the session's whole log (and its megabytes of
+    // tool output) to find one kind, instead of through `events_by_kind`:
+    // 60 ms a lookup on a long session, many per event (docs/perf.md).
+    // `optimize` analyses what has none or has grown tenfold since, once
+    // (about a second on a few hundred megabytes), and is a few milliseconds
+    // after. A larger page cache keeps the hot pages out of `pread`.
+    this.#db.exec(`PRAGMA cache_size = -65536;
+      PRAGMA analysis_limit = 1000; PRAGMA optimize = 0x10002;`);
   }
 
   /** Brings a file made by an earlier helm up to `SCHEMA`. */

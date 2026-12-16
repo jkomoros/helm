@@ -1,0 +1,96 @@
+/**
+ * Replays a session's own recent provider events into it, on a copy of a
+ * real database with fake providers, as a page with that session open would
+ * see them: what one busy session costs the host per event. See
+ * perf-harness.ts for how to copy the database; never use the live one.
+ *
+ *   deno run -A --cpu-prof --cpu-prof-dir=/tmp/helm-perf/prof \
+ *     scripts/perf-replay.ts /tmp/helm-perf <sessionId> [events]
+ */
+
+import { join } from "node:path";
+import process from "node:process";
+import { DatabaseSync } from "node:sqlite";
+import { loadConfig } from "../src/config.ts";
+import { AgentHost } from "../src/host/host.ts";
+import { Store } from "../src/host/store.ts";
+import { FakeDriver } from "../test/fake-driver.ts";
+
+const [dataDir, sessionId, countArg] = Deno.args;
+if (!dataDir || !sessionId) {
+  throw new Error("usage: perf-replay.ts <dataDir> <sessionId> [events]");
+}
+const count = Number(countArg ?? 300);
+const helmDir = Deno.env.get("HELM_DIR") ?? "/Users/me/Code/helm";
+const path = join(dataDir, "helm.db");
+
+// The events to play, read before helm opens the file.
+const raw = new DatabaseSync(path, { readOnly: true });
+const natives = raw.prepare(
+  `SELECT native FROM events WHERE session_id = ? AND source = 'provider'
+   ORDER BY seq DESC LIMIT ?`,
+).all(sessionId, count).map((row) => JSON.parse(String(row.native)))
+  .reverse();
+raw.close();
+
+const config = loadConfig(helmDir);
+const store = new Store(path);
+const claude = new FakeDriver("claude");
+const host = new AgentHost({
+  store,
+  drivers: [claude, new FakeDriver("codex")],
+  config: {
+    ...config,
+    dataDir,
+    helmDir,
+    resumeInterrupted: false,
+    suggestTemplates: false,
+    lifecycleWatch: { ...config.lifecycleWatch, max: 0 },
+    claims: { ...config.claims, agents: false },
+    selfPark: { ...config.selfPark, enabled: false },
+    reapWorktrees: false,
+    redCi: { ...config.redCi, enabled: false },
+  },
+});
+await host.start();
+
+// A page: the sidebar from hello, and this session open.
+JSON.stringify(host.listSessions());
+host.eventsTail(sessionId, 200);
+host.sessionOverview(sessionId);
+let bytes = 0;
+const kinds = new Map<string, number>();
+host.subscribe((notification) => {
+  kinds.set(notification.type, (kinds.get(notification.type) ?? 0) + 1);
+  if (notification.type === "overview") {
+    if (notification.sessionIds.includes(sessionId)) {
+      bytes += JSON.stringify(host.sessionOverview(sessionId)).length;
+    }
+  } else if (
+    notification.type !== "event" ||
+    notification.event.sessionId === sessionId
+  ) {
+    bytes += JSON.stringify(notification).length;
+  }
+});
+
+const cpu = process.cpuUsage();
+const start = performance.now();
+for (const native of natives) {
+  claude.emit(sessionId, native);
+  // Let microtasks and timers queued by the event run, as the live loop does.
+  await new Promise((resolve) => setTimeout(resolve, 0));
+}
+const wall = performance.now() - start;
+const used = process.cpuUsage(cpu);
+const ms = (used.user + used.system) / 1000;
+console.log(
+  `${natives.length} events: wall ${wall.toFixed(0)} ms, cpu ${
+    ms.toFixed(0)
+  } ms, ${(ms / natives.length).toFixed(2)} ms/event, sent ${
+    (bytes / 1024).toFixed(0)
+  } KiB, ${JSON.stringify([...kinds])}`,
+);
+await host.stop();
+store.close();
+Deno.exit(0);

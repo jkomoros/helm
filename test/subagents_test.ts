@@ -6,7 +6,10 @@ import {
   RailState,
   rowMark,
   runningIn,
+  sessionAncestors,
   subagentTree,
+  tallyBelow,
+  underLine,
 } from "../src/client/subagents.ts";
 import type { SubagentSummary } from "../src/host/types.ts";
 
@@ -99,4 +102,68 @@ Deno.test("the sidebar marks only the innermost open row as current", () => {
   // Another session's rows are not marked.
   assertEquals(rowMark({ sessionId: "t", subagentId: null }, deep, agents), "");
   assertEquals(rowMark(row(null), null, agents), "");
+});
+
+Deno.test("a session's ancestors run up its parents, stopping at a loop", () => {
+  const parents: Record<string, string | null> = {
+    c: "b",
+    b: "a",
+    a: null,
+    x: "y",
+    y: "x",
+  };
+  assertEquals(sessionAncestors((id) => parents[id], "c"), ["b", "a"]);
+  assertEquals(sessionAncestors((id) => parents[id], "a"), []);
+  assertEquals(sessionAncestors((id) => parents[id], "x"), ["y"]);
+  // A parent not known still counts; its own parent is not looked past.
+  assertEquals(sessionAncestors((id) => parents[id], "orphan"), []);
+});
+
+Deno.test("what is below a session is tallied at every depth, once", () => {
+  type S = { id: string; state: "working" | "needs-you" | null };
+  const tree: Record<string, S[]> = {
+    root: [
+      { id: "a", state: "working" },
+      { id: "b", state: null },
+      { id: "c", state: "needs-you" },
+    ],
+    b: [{ id: "d", state: "working" }, { id: "e", state: "needs-you" }],
+    // A loop back to the top is not walked again.
+    d: [{ id: "root", state: "working" }],
+  };
+  assertEquals(
+    tallyBelow("root", (id) => tree[id] ?? [], (each) => each.state),
+    { working: 2, needsYou: 2 },
+  );
+});
+
+Deno.test("a folded row says what under it is live, and nothing if none", () => {
+  assertEquals(underLine({ total: 12, working: 0, needsYou: 0 }), "");
+  assertEquals(
+    underLine({ total: 12, working: 2, needsYou: 1 }),
+    "12 sub-agents · 1 needs you · 2 working",
+  );
+  assertEquals(
+    underLine({ total: 1, working: 1, needsYou: 0 }),
+    "1 sub-agent · 1 working",
+  );
+  assertEquals(
+    underLine({ total: 3, working: 0, needsYou: 2 }),
+    "3 sub-agents · 2 need you",
+  );
+});
+
+Deno.test("opening a rail row keeps it open, and is kept", () => {
+  const saved = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => void saved.set(key, value),
+  };
+  const rail = new RailState(storage);
+  rail.open("s1");
+  rail.open("s1");
+  assertEquals(rail.isOpen("s1"), true);
+  assertEquals(new RailState(storage).isOpen("s1"), true);
+  rail.toggle("s1");
+  assertEquals(new RailState(storage).isOpen("s1"), false);
 });

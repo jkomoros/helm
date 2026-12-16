@@ -99,8 +99,12 @@ import {
   railTree,
   rowMark,
   runningIn,
+  sessionAncestors,
   SUBAGENT_STATE_LABEL,
   subagentTree,
+  tallyBelow,
+  type Under,
+  underLine,
 } from "./subagents.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
@@ -647,6 +651,9 @@ export class HelmApp extends LitElement {
         ? this.#openSubagentFor(id, subagentId)
         : null;
     }
+    if (id && (id !== this.#currentId || opened)) {
+      this.#revealInRail(id, subagentId);
+    }
     if (id !== this.#currentId) {
       this.#currentId = id;
       this.#transcript = null;
@@ -685,6 +692,24 @@ export class HelmApp extends LitElement {
     const transcript = this.#transcript;
     if (seq === undefined || !transcript?.hasMoreBefore) return;
     if (transcript.firstSeq > seq) this.#loadOlder();
+  }
+
+  /**
+   * Opens the sidebar's rows above what the page now shows, so a session or
+   * sub-agent reached by its address is in view under them.
+   */
+  #revealInRail(sessionId: string, subagentId: string | null): void {
+    const above = sessionAncestors(
+      (id) => this.#sessions.get(id)?.parentId,
+      sessionId,
+    );
+    for (const id of above) this.#rail.open(id);
+    if (subagentId === null) return;
+    const agents = this.#sessions.get(sessionId)?.subagents ?? [];
+    this.#rail.open(sessionId);
+    for (const agent of ancestors(agents, subagentId)) {
+      this.#rail.open(agent.id);
+    }
   }
 
   /** What the overlay needs of a sub-agent the address names. */
@@ -1382,6 +1407,9 @@ export class HelmApp extends LitElement {
     // A session another one spawned is listed under it, for as long as both
     // are in view: an archived one goes with the archived.
     const children = new Map<string, SessionRecord[]>();
+    // Every session started by another and in view with it, wherever it is
+    // listed, for the line a folded row shows of what is under it.
+    const spawned = new Map<string, SessionRecord[]>();
     const nested = (session: SessionRecord) => {
       const parent = session.parentId
         ? this.#sessions.get(session.parentId)
@@ -1392,6 +1420,12 @@ export class HelmApp extends LitElement {
       // A claims run's session is reached from the Claims page, where the run
       // is listed; one per run would bury the archive.
       if (session.role === "claims") continue;
+      if (nested(session)) {
+        spawned.set(session.parentId!, [
+          ...(spawned.get(session.parentId!) ?? []),
+          session,
+        ]);
+      }
       if (session.role === "orchestrator" && !session.archived) {
         orchestrators.push(session);
       } else if (
@@ -1428,6 +1462,29 @@ export class HelmApp extends LitElement {
       const detailsView = [this.#modelName(session), ...(where ? [where] : [])]
         .flatMap((part) => [" · ", part]);
       const { nodes, hidden, showing } = this.#railOf(session);
+      const open = this.#rail.isOpen(session.id);
+      const kids = depth < 8
+        ? [...(children.get(session.id) ?? [])].sort((a, b) =>
+          a.createdAt.localeCompare(b.createdAt)
+        )
+        // Bounded, in case stored links ever formed a loop.
+        : [];
+      const below = tallyBelow(
+        session.id,
+        (id) => spawned.get(id) ?? [],
+        (each) =>
+          this.#needs(each) || each.status === "waiting"
+            ? "needs-you"
+            : each.status === "working"
+            ? "working"
+            : null,
+      );
+      const under: Under = {
+        total: nodes.length + kids.length,
+        working: below.working + runningIn(nodes),
+        needsYou: below.needsYou,
+      };
+      const folded = open ? "" : underLine(under);
       const gauge = contextGauge(session.context);
       const key = `session:${session.id}`;
       const mark = rowMark(
@@ -1516,10 +1573,22 @@ export class HelmApp extends LitElement {
                 menu(button.getBoundingClientRect(), button);
               }}"
             >⋯</button>
-            ${this.#expander(session.id, nodes)}
+            ${this.#expander(session.id, nodes, under)}
           </div>
+          ${folded
+            ? html`
+              <button
+                class="plain under-line ${under.needsYou > 0 ? "needs" : ""}"
+                aria-label="Show ${folded}"
+                @click="${() => {
+                  this.#rail.open(session.id);
+                  this.requestUpdate();
+                }}"
+              >${folded}</button>
+            `
+            : nothing}
           ${this.#subagentList(session.id, nodes)}
-          ${this.#rail.isOpen(session.id) && (hidden > 0 || showing)
+          ${open && (hidden > 0 || showing)
             ? html`
               <button
                 class="plain show-cleared"
@@ -1530,10 +1599,7 @@ export class HelmApp extends LitElement {
             `
             : nothing}
         </div>
-        ${(children.get(session.id) ?? [])
-          .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-          // Bounded, in case stored links ever formed a loop.
-          .map((child) => depth < 8 ? row(child, depth + 1) : nothing)}
+        ${open ? kids.map((child) => row(child, depth + 1)) : nothing}
       `;
     };
     return html`
@@ -1637,20 +1703,32 @@ export class HelmApp extends LitElement {
     ].filter(Boolean).join("\n");
   }
 
-  /** The button that opens or closes a row's sub-agents, if it has any. */
+  /**
+   * The button that opens or closes what is under a row, if anything: its
+   * sub-agents, and for a session the sessions it started.
+   */
   #expander(
     id: string,
     nodes: RailNode[],
+    under: Under = {
+      total: nodes.length,
+      working: runningIn(nodes),
+      needsYou: 0,
+    },
   ): TemplateResult | typeof nothing {
-    if (nodes.length === 0) return nothing;
+    if (under.total === 0) return nothing;
     const open = this.#rail.isOpen(id);
-    const running = runningIn(nodes);
-    const label = `${nodes.length} sub-agent${nodes.length === 1 ? "" : "s"}${
-      running > 0 ? `, ${running} running` : ""
-    }`;
+    const running = under.working;
+    const label = [
+      `${under.total} sub-agent${under.total === 1 ? "" : "s"}`,
+      ...(under.needsYou > 0 ? [`${under.needsYou} waiting on you`] : []),
+      ...(running > 0 ? [`${running} running`] : []),
+    ].join(", ");
     return html`
       <button
-        class="expander ${open ? "open" : ""} ${running > 0 ? "busy" : ""}"
+        class="expander ${open ? "open" : ""} ${running > 0
+          ? "busy"
+          : ""} ${under.needsYou > 0 ? "needs" : ""}"
         aria-expanded="${open}"
         aria-label="${open ? "Hide" : "Show"} ${label}"
         title="${label}"
@@ -1659,7 +1737,7 @@ export class HelmApp extends LitElement {
           this.requestUpdate();
         }}"
       >
-        <span class="count">${nodes.length}</span>
+        <span class="count">${under.total}</span>
         <span class="chevron" aria-hidden="true"></span>
       </button>
     `;
@@ -1789,7 +1867,7 @@ export class HelmApp extends LitElement {
   #setShowCleared(sessionId: string, show: boolean): void {
     if (show) {
       this.#showCleared.add(sessionId);
-      if (!this.#rail.isOpen(sessionId)) this.#rail.toggle(sessionId);
+      this.#rail.open(sessionId);
     } else {
       this.#showCleared.delete(sessionId);
     }

@@ -114,12 +114,90 @@ export class RailState {
 
   toggle(id: string): void {
     if (!this.#open.delete(id)) this.#open.add(id);
+    this.#save();
+  }
+
+  /** Opens a row, if it is closed. */
+  open(id: string): void {
+    if (this.#open.has(id)) return;
+    this.#open.add(id);
+    this.#save();
+  }
+
+  #save(): void {
     try {
       this.#storage?.setItem(STORE, JSON.stringify([...this.#open]));
     } catch {
       // Kept for this page only.
     }
   }
+}
+
+/**
+ * The sessions above one in the sidebar, nearest first: its parent, the
+ * parent's parent, and so on. Stops at a loop or a parent not known.
+ */
+export function sessionAncestors(
+  parentOf: (id: string) => string | null | undefined,
+  id: string,
+): string[] {
+  const found: string[] = [];
+  const seen = new Set([id]);
+  let parentId = parentOf(id);
+  while (parentId && !seen.has(parentId)) {
+    found.push(parentId);
+    seen.add(parentId);
+    parentId = parentOf(parentId);
+  }
+  return found;
+}
+
+/** What a folded row stands for: what is under it, and what of that is live. */
+export interface Under {
+  /** Rows the expander opens. */
+  total: number;
+  working: number;
+  needsYou: number;
+}
+
+/**
+ * How the sessions below one stand, at any depth: each counted once, a loop
+ * in stored links counted no further.
+ */
+export function tallyBelow<T extends { id: string }>(
+  id: string,
+  childrenOf: (id: string) => T[],
+  stateOf: (session: T) => "working" | "needs-you" | null,
+): { working: number; needsYou: number } {
+  const tally = { working: 0, needsYou: 0 };
+  const seen = new Set([id]);
+  const walk = (at: string) => {
+    for (const child of childrenOf(at)) {
+      if (seen.has(child.id)) continue;
+      seen.add(child.id);
+      const state = stateOf(child);
+      if (state === "working") tally.working++;
+      else if (state === "needs-you") tally.needsYou++;
+      walk(child.id);
+    }
+  };
+  walk(id);
+  return tally;
+}
+
+/**
+ * The line a folded row shows under it, so nothing live is hidden by the
+ * fold: empty when nothing under it is working or waiting on you.
+ */
+export function underLine(under: Under): string {
+  if (under.working === 0 && under.needsYou === 0) return "";
+  return [
+    `${under.total} sub-agent${under.total === 1 ? "" : "s"}`,
+    ...(under.needsYou > 0
+      ? [`${under.needsYou} need${under.needsYou === 1 ? "s" : ""} you`]
+      : []),
+    ...(under.working > 0 ? [`${under.working} working`] : []),
+  ].join(" · ");
 }
 
 /** What the page shows: a session, and the sub-agent open over it, if any. */

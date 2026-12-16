@@ -595,6 +595,20 @@ pre code {
   padding: 1px 6px;
 }
 
+/* What a folded row holds that is live, in line with a child's title. */
+.groups button.plain.under-line {
+  display: block;
+  margin: 0 0 2px calc(var(--rail-indent) * (var(--depth, 0) + 1) + 13px);
+  padding: 1px 6px;
+  font-size: var(--rail-meta);
+  line-height: var(--rail-leading);
+  color: var(--working);
+}
+
+.groups button.plain.under-line.needs {
+  color: var(--waiting);
+}
+
 .groups button.plain.show-archived {
   margin-top: 8px;
   padding: 3px 6px;
@@ -751,6 +765,12 @@ pre code {
 
 .expander.busy .count {
   color: var(--working);
+  font-weight: 700;
+}
+
+/* Something under a folded row waits on you: that outranks working. */
+.expander.needs .count {
+  color: var(--waiting);
   font-weight: 700;
 }
 

@@ -55,10 +55,16 @@ From the top:
    with its words as the note, then goes to the agent as usual. Other labels
    (`plan`, `report`, `done-when`, the user's own) follow as cards of their own,
    newest first; the overview has no control to mark one. Mark cards are drawn
-   whole: they are the point. A card whose text has list items shows
-   **progress**: "3/7 done" in its header once the agent has said any, each item
-   drawn as done (✓), under way (●) or to do (○), and the agent's one-line note
-   under the text.
+   whole while they are open: they are the point. A mark the user decided on
+   folds to one quiet line below the open ones, in the same order: "pitch v1 ·
+   you pushed back · 2 turns ago ▸" or "plan v1 · approved ✓ ▸", which opens the
+   whole card under it. A new version of the label replaces it, open again.
+   Every mark has ✕, which **dismisses** it from the overview: the card goes,
+   with its reviews and progress, and a note "Dismissed pitch v1 · Undo" stays
+   about 8 seconds; Undo puts it back as it was. A card whose text has list
+   items shows **progress**: "3/7 done" in its header once the agent has said
+   any, each item drawn as done (✓), under way (●) or to do (○), and the agent's
+   one-line note under the text.
 
 3. **Reviews**, a line under each mark card's header: "3 reviews before v3 · 1
    since · 1 running ▸", the children started to review the draft that became
@@ -187,7 +193,7 @@ run. Nothing polls.
 
 ## Records
 
-Eight event kinds, in the session's own log, append-only like every other:
+Nine event kinds, in the session's own log, append-only like every other:
 
 - `helm.mark {label, op: "mark" | "unmark", text, source: {from, to,
   turnEnd?}, author: "agent" | "user", origin: {kind: "human", issuedBy} |
@@ -203,6 +209,20 @@ Eight event kinds, in the session's own log, append-only like every other:
   next version. `supersedes` is the seq of the mark it replaces.
 - `helm.decided {mark, verdict: "approve" | "revise", note?, issuedBy}`, on the
   current mark of its label only.
+- `helm.mark.dismissed {mark, dismissed, issuedBy, origin: {kind: "human",
+  issuedBy}}`:
+  the user took the mark at seq `mark` off their overview (`dismissed: true`, ✕)
+  or put it back (`false`, Undo). The newest for a mark wins. It is the user
+  tidying their view, not a decision, so it is a kind of its own and not an
+  `unmark`: an unmark says "this is not the pitch" and changes what the agent's
+  tools see (`mark_progress` is refused without a current mark, and a re-mark
+  would be a new version), while a dismissed mark stays the label's current mark
+  for the agent, its progress and decisions. The agent is not told. It hides the
+  mark from the overview's cards, from a parent's Needs you, and from "Pitch to
+  approve" (with any question the marked message ended on); a new version of the
+  label shows again. Any of the session's own marks may be dismissed, not only
+  the current one, so a dismissal that crosses a new version in flight lands on
+  the version the user saw, and leaves the new one showing.
 - `helm.mark.requested {label, toolUseId?}`: an agent called `mark_message`.
 - `helm.mark.refused {request, label, reason}`: a request its turn could not
   settle into a mark.
@@ -371,6 +391,10 @@ record.
   (`mark-message`, `decide`), whose `issuedBy` the server fills in from the
   authenticated login, and the host refuses either from helm itself or from a
   session (`fromHuman` in `bus.ts`). No bus tool writes a decision.
+- A dismissal and its undo come only from the web half's `dismiss-mark` command,
+  refused from helm or a session (`fromHuman`), on a `helm.mark` of the session
+  named. No bus tool dismisses, and nothing tells the agent: what the user hides
+  from their own view is not a message to it.
 - An agent marks only through `mark_message`, which takes nothing but a label:
   helm writes the origin (`{kind: "agent"}`), the session (the caller) and the
   text (its own turn's final message). It cannot write a mark of the user's,
@@ -452,6 +476,14 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   the newest wins, as between two of the user's.
 - Labels are kept in lower case, so "Pitch" and "pitch" are one label.
 - Unmarking does not restart the version count.
+- Any decision folds a mark, approve or push back; only the pitch's card offers
+  them. A push back's "N turns ago" counts the session's turn ends since it,
+  "just now" before the first.
+- Undo lasts as long as the note (about 8 seconds) and is the page's alone: a
+  reload loses the way back to a dismissed mark until its label's next version.
+  Nothing on the page lists dismissed marks.
+- Dismissing does not unpark a session or count as a reply: it records the view,
+  and the session's next turn starts as it would have.
 - Push back records `revise` once the message has gone; if it fails to send,
   nothing is recorded, and the words and the push-back stay for the next try.
 - A session whose turn was cut off without a turn end (a restart) shows the

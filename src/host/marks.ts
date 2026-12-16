@@ -51,6 +51,23 @@ export interface MarkEvent {
   request?: number;
 }
 
+/**
+ * The user took a mark off their overview, or (with `dismissed: false`, the
+ * toast's Undo) put it back. A view of the user's, not a decision: the agent
+ * is not told, its mark stays current for `mark_progress` and the next
+ * version, and a new version of the label shows again.
+ */
+export const MARK_DISMISSED_KIND = "helm.mark.dismissed";
+
+/** `native` of a `helm.mark.dismissed` event. */
+export interface MarkDismissed {
+  /** The seq of the `helm.mark` dismissed. */
+  mark: number;
+  dismissed: boolean;
+  issuedBy: string;
+  origin: { kind: "human"; issuedBy: string };
+}
+
 /** `native` of a `helm.mark.requested` event. */
 export interface MarkRequested {
   label: string;
@@ -266,6 +283,49 @@ export function decisionOf(
     verdict,
     ...(trimmed ? { note: trimmed } : {}),
     issuedBy,
+  };
+}
+
+/**
+ * The user's dismissal of a mark from their overview, or its undoing. Any
+ * mark of the session's own (an unmark has nothing to dismiss); not only the
+ * current one, so a dismissal that crosses a new version in flight still
+ * lands, on the version the user saw.
+ */
+export function dismissalOf(
+  mark: EventRecord | undefined,
+  dismissed: boolean,
+  issuedBy: string,
+): MarkDismissed {
+  requireUser(issuedBy, "dismisses a mark");
+  if (
+    !mark || mark.kind !== MARK_KIND || (mark.native as MarkEvent).op !== "mark"
+  ) {
+    throw new MarkError("no-mark", "There is no such mark to dismiss.");
+  }
+  return {
+    mark: mark.seq,
+    dismissed,
+    issuedBy,
+    origin: { kind: "human", issuedBy },
+  };
+}
+
+export function markDismissedEvent(
+  native: MarkDismissed,
+  label: string,
+): NewEvent {
+  return {
+    source: "helm",
+    kind: MARK_DISMISSED_KIND,
+    role: "system",
+    text: native.dismissed
+      ? `Dismissed ${label} from the overview`
+      : `Put ${label} back on the overview`,
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native,
   };
 }
 

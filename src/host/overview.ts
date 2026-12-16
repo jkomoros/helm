@@ -16,8 +16,10 @@ import { ASSUMPTION_KINDS, AssumptionFold } from "./assumptions.ts";
 import {
   DECIDED_KIND,
   type DecidedEvent,
+  MARK_DISMISSED_KIND,
   MARK_KIND,
   MARK_PROGRESS_KIND,
+  type MarkDismissed,
   type MarkEvent,
   markItems,
   type MarkProgress,
@@ -48,6 +50,7 @@ export const OVERVIEW_KINDS = [
   MARK_KIND,
   DECIDED_KIND,
   MARK_PROGRESS_KIND,
+  MARK_DISMISSED_KIND,
   "result",
   "helm.error",
   BUS_SENT,
@@ -207,6 +210,11 @@ export class OverviewFold {
   /** The agent's newest word on each mark's items, by the mark's seq. */
   progress = new Map<number, Logged<MarkProgress>>();
   #items = new Map<number, string[]>();
+  /**
+   * The marks the user took off their overview, by seq; the newest word on
+   * each wins, so Undo puts one back.
+   */
+  dismissed = new Set<number>();
   /** Its own turn ends, ascending. */
   points: number[] = [];
   /** Its own newest turn end. */
@@ -241,6 +249,13 @@ export class OverviewFold {
             },
           ),
         );
+        return true;
+      }
+      case MARK_DISMISSED_KIND: {
+        const native = event.native as MarkDismissed;
+        if (typeof native?.mark !== "number") return false;
+        if (native.dismissed) this.dismissed.add(native.mark);
+        else this.dismissed.delete(native.mark);
         return true;
       }
       case DECIDED_KIND:
@@ -311,6 +326,11 @@ export class OverviewFold {
     return Math.max(0, ownEnd ? after : after - 1);
   }
 
+  /** Its own turn ends after the event at `seq`. */
+  turnEndsAfter(seq: number): number {
+    return this.points.filter((point) => point > seq).length;
+  }
+
   /** Whether the family it heads is parked, waiting for more turns. */
   isParked(): boolean {
     return this.parked > this.refilled;
@@ -362,6 +382,12 @@ export class OverviewFold {
    */
   view(
     reviewer: (sessionId: string) => OverviewReview | null = () => null,
+    /**
+     * Marks the user dismissed too: what the agent's side reads (the
+     * version an approval names, the handoff on a move) is not the user's
+     * view, and a dismissal must not change it.
+     */
+    withDismissed = false,
   ): OverviewMark[] {
     // The reviews of a label's version: those started after the version
     // before it was marked and before it was (of the draft it became), and
@@ -388,6 +414,8 @@ export class OverviewFold {
     for (const [label, all] of labels) {
       const last = all.at(-1)!;
       if (last.native.op !== "mark") continue;
+      // The user took it off their view; its reviews and progress go too.
+      if (!withDismissed && this.dismissed.has(last.seq)) continue;
       const versions = all.filter((each) => each.native.op === "mark");
       const before = versions.at(-2);
       const decided = this.decisions.findLast((each) =>
@@ -429,6 +457,7 @@ export class OverviewFold {
             verdict: decided.native.verdict,
             ...(decided.native.note ? { note: decided.native.note } : {}),
             at: decided.ts,
+            turnsAgo: this.turnEndsAfter(decided.seq),
           }
           : null,
         reviews,

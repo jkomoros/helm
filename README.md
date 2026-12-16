@@ -427,13 +427,17 @@ final message when the turn ends; the user can override from a message's quiet
 `helm.mark` event holding helm's copy of the message and who marked it, and
 Approve and Push back record a `helm.decided`, the user's alone. Approve also
 tells the agent, once per mark, in a note drawn as helm's words; Push back sends
-the user's own message. Codex and Antigravity sessions have no bus tools, so
-make no marks: their overview shows the latest reply. A child the agent starts
-with `spawn_session`'s `reviews: "pitch"` reviews the draft that becomes the
-next pitch, or the current one; the card says who reviewed this version before
-and since it was marked, how each stands and what each reported, or that it is
-not reviewed since an earlier version. Under the pitch, **Assumptions** lists
-the judgement calls the agent noted with the bus tool `note_assumption`, one
+the user's own message. A mark the user decided on folds to one quiet line below
+the open ones ("pitch v1 · you pushed back · 2 turns ago ▸"), and ✕ on any mark
+dismisses it from the overview, with Undo for a few seconds: a
+`helm.mark.dismissed` record of the user's view, of which the agent is told
+nothing. Codex and Antigravity sessions have no bus tools, so make no marks:
+their overview shows the latest reply. A child the agent starts with
+`spawn_session`'s `reviews: "pitch"` reviews the draft that becomes the next
+pitch, or the current one; the card says who reviewed this version before and
+since it was marked, how each stands and what each reported, or that it is not
+reviewed since an earlier version. Under the pitch, **Assumptions** lists the
+judgement calls the agent noted with the bus tool `note_assumption`, one
 sentence each: the user locks one (✓, a record, and a note to the agent on
 helm's channel) or rejects one (✗, with a message of their own saying why), and
 an agent can neither settle one nor replace one the user locked

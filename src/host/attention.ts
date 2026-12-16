@@ -15,8 +15,9 @@
  *     doing something outside helm. Any session may: what it waits on is
  *     the human's to do, not its parent's;
  *   - its agent marked a pitch or plan, which waits on the human's decision.
- *     A decision on it also clears it. As with a question, a sub-agent's
- *     goes to its parent.
+ *     A decision on it also clears it, and so does dismissing it from the
+ *     overview, with any question its message ended on. As with a
+ *     question, a sub-agent's goes to its parent.
  *
  * Neither shows while it works, nor for an archived session or a claims
  * call.
@@ -53,6 +54,13 @@ export function attentionOf(
     };
   }
   const marked = state.marked;
+  // The user took it off their overview: done with it, as Mark as done is,
+  // question and all.
+  // Only the agent's own mark, of its newest words: one the user made of an
+  // older message says nothing of a question asked since.
+  if (marked?.dismissed && marked.byAgent && marked.seq > words.seq) {
+    return { unread, asks: false };
+  }
   if (
     marked && marked.byAgent && session.parentId === null &&
     open(marked.seq) && marked.seq > (state.decidedSeq ?? 0) &&

@@ -8,6 +8,7 @@
 import type {
   FamilyLanding,
   MemberLanding,
+  OverviewMark,
   OverviewReply,
   SessionOverview,
   SessionStatus,
@@ -65,6 +66,40 @@ const STATE: Record<SessionStatus, string> = {
 export function turnsAgo(turns: number): string {
   if (turns <= 0) return "this turn";
   return turns === 1 ? "1 turn ago" : `${turns} turns ago`;
+}
+
+/**
+ * The marks in the order the overview draws them: the open ones first, full
+ * (the pitch, then the rest newest first), then those the user decided on,
+ * folded to one line, in the same order. A new version of a label replaces
+ * its card, decided or not, so it opens again.
+ */
+export function markOrder(
+  marks: OverviewMark[],
+): { mark: OverviewMark; settled: boolean }[] {
+  const ordered = [
+    ...marks.filter((mark) => mark.label === "pitch"),
+    ...marks.filter((mark) => mark.label !== "pitch"),
+  ].map((mark) => ({ mark, settled: mark.decision !== null }));
+  return [
+    ...ordered.filter((each) => !each.settled),
+    ...ordered.filter((each) => each.settled),
+  ];
+}
+
+/**
+ * A decided mark folded to one line: "pitch v1 · you pushed back · 2 turns
+ * ago", "pitch v1 · approved ✓".
+ */
+export function settledLine(mark: OverviewMark): string {
+  const name = `${mark.label} v${mark.version}`;
+  const decision = mark.decision;
+  if (!decision) return name;
+  if (decision.verdict === "approve") return `${name} · approved ✓`;
+  const turns = decision.turnsAgo ?? 0;
+  return `${name} · you pushed back · ${
+    turns <= 0 ? "just now" : turnsAgo(turns)
+  }`;
 }
 
 /**

@@ -549,6 +549,17 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         note: optionalText(raw.note, "note", 20_000),
       };
     }
+    case "dismiss-mark":
+      if (typeof raw.dismissed !== "boolean") {
+        throw new Error("dismissed must be true or false");
+      }
+      return {
+        ...base,
+        kind: "dismiss-mark",
+        sessionId: sessionId(),
+        mark: seq(raw.mark, "mark"),
+        dismissed: raw.dismissed,
+      };
     case "settle-assumption": {
       if (raw.verdict !== "lock" && raw.verdict !== "reject") {
         throw new Error("verdict must be lock or reject");

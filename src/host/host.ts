@@ -163,7 +163,10 @@ import {
   DECIDED_KIND,
   decidedEvent,
   decisionOf,
+  dismissalOf,
+  MARK_DISMISSED_KIND,
   MARK_KIND,
+  markDismissedEvent,
   MarkError,
   markEvent,
   markLabel,
@@ -2126,7 +2129,8 @@ export class AgentHost implements HostApi {
         command.kind === "set-parked" ||
         // A record of the user's about the log, which no turn need finish.
         command.kind === "mark-message" || command.kind === "decide" ||
-        command.kind === "settle-assumption";
+        command.kind === "settle-assumption" ||
+        command.kind === "dismiss-mark";
       // The feedback that starts the orchestrator creates its session before
       // anything else can run, so a second one finds it; and it heads the
       // session's queue, so the second waits until the agent has the first.
@@ -2514,6 +2518,8 @@ export class AgentHost implements HostApi {
         return Promise.resolve(this.#decide(command, sessionId));
       case "settle-assumption":
         return Promise.resolve(this.#settleAssumption(command, sessionId));
+      case "dismiss-mark":
+        return Promise.resolve(this.#dismissMark(command, sessionId));
       case "dismiss-archive-request": {
         const session = this.#requireSession(sessionId);
         if (session.archiveRequest) {
@@ -4380,7 +4386,9 @@ export class AgentHost implements HostApi {
       recordPath: this.#writeRecord(session.id, moved.seq, events),
       interrupted,
       text,
-      marks: this.#overviewOf(session.id).view().map((mark) => ({
+      marks: this.#overviewOf(session.id).view(undefined, true).map((
+        mark,
+      ) => ({
         label: mark.label,
         version: mark.version,
         author: mark.author,
@@ -4866,7 +4874,9 @@ export class AgentHost implements HostApi {
       const told = fold.decisions.findLast((each) =>
         each.native.mark === native.mark
       )?.native.verdict === "approve";
-      const version = fold.view().find((each) => each.seq === native.mark)
+      const version = fold.view(undefined, true).find((each) =>
+        each.seq === native.mark
+      )
         ?.version;
       const session = this.#store.session(sessionId)!;
       if (
@@ -4909,6 +4919,30 @@ export class AgentHost implements HostApi {
           !this.#driverFor(session.provider).isLive(sessionId)
         ) this.#fail(sessionId, "Could not tell the agent of the approval.");
       });
+      return { seq: record.seq };
+    } catch (error) {
+      if (error instanceof MarkError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The user takes a mark off their overview, or puts it back (Undo). A
+   * record of their view, not a decision: the agent is told nothing, and
+   * nothing it can do reaches it.
+   */
+  #dismissMark(
+    command: Extract<Command, { kind: "dismiss-mark" }>,
+    sessionId: string,
+  ): Record<string, unknown> {
+    this.#requireSession(sessionId);
+    try {
+      const mark = this.#store.event(sessionId, command.mark);
+      const native = dismissalOf(mark, command.dismissed, command.issuedBy);
+      const label = (mark!.native as { label: string }).label;
+      const record = this.#append(sessionId, markDismissedEvent(native, label));
       return { seq: record.seq };
     } catch (error) {
       if (error instanceof MarkError) {
@@ -6372,7 +6406,10 @@ export class AgentHost implements HostApi {
    */
   #markMoved(records: EventRecord[]): void {
     for (const record of records) {
-      if (record.kind !== MARK_KIND && record.kind !== DECIDED_KIND) continue;
+      if (
+        record.kind !== MARK_KIND && record.kind !== DECIDED_KIND &&
+        record.kind !== MARK_DISMISSED_KIND
+      ) continue;
       const session = this.#store.session(record.sessionId);
       if (!session) continue;
       const attention = attentionOf(

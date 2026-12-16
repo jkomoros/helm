@@ -30,9 +30,11 @@ import {
   landingSummary,
   lastSaid,
   latestReply,
+  markOrder,
   newestReply,
   overviewLayout,
   redline,
+  settledLine,
   statusLine,
   tail,
   turnsAgo,
@@ -59,6 +61,8 @@ export interface OverviewContext {
   toggle: (key: string) => void;
   approve: (mark: OverviewMark) => void;
   pushBack: (mark: OverviewMark) => void;
+  /** Takes a mark off the overview; the page offers Undo. */
+  dismiss: (mark: OverviewMark) => void;
   /** The user locks an open assumption. */
   lock: (assumption: OverviewAssumption) => void;
   /** The user rejects one: the composer takes their reason first. */
@@ -338,6 +342,45 @@ function reviewsLine(
   `;
 }
 
+/** ✕: takes a mark off the overview. Not a decision: the agent is not told. */
+function dismissButton(
+  mark: OverviewMark,
+  context: OverviewContext,
+): TemplateResult {
+  return html`
+    <button
+      class="plain mark-dismiss"
+      aria-label="Dismiss ${mark.label} v${mark.version}"
+      title="Dismiss from the overview (the agent is not told)"
+      ?disabled="${context.busy(`dismiss:${mark.seq}`)}"
+      @click="${() => context.dismiss(mark)}"
+    >✕</button>
+  `;
+}
+
+/**
+ * A mark the user decided on, folded to one line that opens to the whole
+ * card: "pitch v1 · you pushed back · 2 turns ago ▸".
+ */
+function settledCard(
+  mark: OverviewMark,
+  context: OverviewContext,
+): TemplateResult {
+  const key = `settled:${mark.seq}`;
+  const open = context.open.has(key);
+  return html`
+    <div class="ov-settled ${mark.decision?.verdict ?? ""}">
+      <button
+        class="plain settled-line"
+        aria-expanded="${open}"
+        @click="${() => context.toggle(key)}"
+      >${settledLine(mark)} ${open ? "▾" : "▸"}</button>
+      ${open ? nothing : dismissButton(mark, context)}
+    </div>
+    ${open ? markCard(mark, context) : nothing}
+  `;
+}
+
 /** One mark: the pitch, the plan, or the user's own label. */
 function markCard(
   mark: OverviewMark,
@@ -371,6 +414,7 @@ function markCard(
               : "▸"}</button>
           `
           : nothing}
+        ${dismissButton(mark, context)}
       </header>
       ${reviewsLine(mark, context)}
       ${showing && mark.previous
@@ -422,18 +466,23 @@ function markCard(
   `;
 }
 
-/** The marks: the pitch first, then each other label, newest first. */
+/**
+ * The marks: those still open first, whole (the pitch, then each other
+ * label, newest first); then those the user decided on, one line each.
+ */
 function markCards(
   overview: SessionOverview,
   context: OverviewContext,
 ): TemplateResult | typeof nothing {
-  const marks = [
-    ...overview.marks.filter((mark) => mark.label === "pitch"),
-    ...overview.marks.filter((mark) => mark.label !== "pitch"),
-  ];
+  const marks = markOrder(overview.marks);
   if (marks.length === 0) return nothing;
   return html`<div class="ov-marks">${
-    marks.map((mark) => markCard(mark, context))
+    marks.map(({ mark, settled }) =>
+      keyed(
+        mark.seq,
+        settled ? settledCard(mark, context) : markCard(mark, context),
+      )
+    )
   }</div>`;
 }
 

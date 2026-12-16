@@ -790,7 +790,13 @@ export interface OverviewMark {
   /** The version before, to show what changed. */
   previous: { version: number; text: string } | null;
   /** The user's newest decision on this version. */
-  decision: { verdict: "approve" | "revise"; note?: string; at: string } | null;
+  decision: {
+    verdict: "approve" | "revise";
+    note?: string;
+    at: string;
+    /** The session's own turn ends since the decision. */
+    turnsAgo?: number;
+  } | null;
   /**
    * The children started to review this version, not archived: of the
    * draft before it was marked ("before"), or of it since ("since").
@@ -1406,6 +1412,18 @@ export interface DecideCommand extends CommandBase {
 }
 
 /**
+ * The user takes a mark off their overview, or with `dismissed: false` puts
+ * it back. Their view only: the agent is not told.
+ */
+export interface DismissMarkCommand extends CommandBase {
+  kind: "dismiss-mark";
+  sessionId: string;
+  /** The seq of the `helm.mark`. */
+  mark: number;
+  dismissed: boolean;
+}
+
+/**
  * The user settles an agent's assumption: locks it (a record, and a note to
  * the agent on helm's channel), or rejects it, once their message saying why
  * has been sent.
@@ -1738,6 +1756,7 @@ export type Command =
   | DismissArchiveRequestCommand
   | MarkMessageCommand
   | DecideCommand
+  | DismissMarkCommand
   | SettleAssumptionCommand
   | ClaimsCommand;
 

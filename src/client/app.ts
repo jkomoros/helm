@@ -3781,6 +3781,33 @@ export class HelmApp extends LitElement {
     });
   }
 
+  /**
+   * Takes a mark off the overview, with Undo in the note for 8 seconds. The
+   * user tidying their view: the agent is not told.
+   */
+  async #dismissMark(sessionId: string, mark: OverviewMark): Promise<void> {
+    const receipt = await this.#command(
+      { kind: "dismiss-mark", sessionId, mark: mark.seq, dismissed: true },
+      `dismiss:${mark.seq}`,
+    );
+    if (receipt.status !== "succeeded") return;
+    this.#note(`Dismissed ${mark.label} v${mark.version}`, {
+      label: "Undo",
+      run: () => {
+        clearTimeout(this.#noticeTimer);
+        this.#notice = null;
+        this.#noticeAction = null;
+        this.requestUpdate();
+        this.#command({
+          kind: "dismiss-mark",
+          sessionId,
+          mark: mark.seq,
+          dismissed: false,
+        });
+      },
+    });
+  }
+
   #startRailRename(sessionId: string): void {
     this.#drafts.clear(`rail-rename:${sessionId}`);
     this.#railRenaming = sessionId;
@@ -6067,6 +6094,7 @@ export class HelmApp extends LitElement {
           verdict: "approve",
         }, `decide:${mark.seq}`),
       pushBack: (mark) => this.#pushBackOn(id, mark),
+      dismiss: (mark) => this.#dismissMark(id, mark),
       lock: (assumption) =>
         this.#command({
           kind: "settle-assumption",

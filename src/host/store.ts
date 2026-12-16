@@ -253,9 +253,15 @@ export interface AttentionState {
   /**
    * The newest mark of a pitch or a plan, and the newest decision on any
    * mark: a pitch or plan its agent marked waits on the user until either
-   * is answered.
+   * is answered. One the user dismissed from their overview waits on them
+   * no more, nor does the question its message ended on.
    */
-  marked?: { seq: number; label: string; byAgent: boolean } | null;
+  marked?: {
+    seq: number;
+    label: string;
+    byAgent: boolean;
+    dismissed?: boolean;
+  } | null;
   decidedSeq?: number;
 }
 
@@ -816,6 +822,18 @@ export class Store {
        ORDER BY seq DESC LIMIT 1`,
       id,
     );
+    // A mark the user took off their overview waits on them no more; Undo
+    // (the newest word on it) puts it back.
+    const dismissed = marked
+      ? this.#get(
+        `SELECT json_extract(native, '$.dismissed') AS dismissed FROM events
+         WHERE session_id = ? AND kind = 'helm.mark.dismissed'
+           AND json_extract(native, '$.mark') = ?
+         ORDER BY seq DESC LIMIT 1`,
+        id,
+        marked.seq as number,
+      )
+      : undefined;
     return {
       seenSeq: row.seen_seq as number,
       doneSeq: row.done_seq as number,
@@ -834,6 +852,7 @@ export class Store {
           seq: marked.seq as number,
           label: marked.label as string,
           byAgent: marked.origin === "agent",
+          ...(dismissed?.dismissed ? { dismissed: true } : {}),
         }
         : null,
       decidedSeq: (decided?.seq as number | undefined) ?? 0,

@@ -3938,6 +3938,47 @@ helm-info[open] .info-bubble {
   color: var(--muted);
 }
 
+/* ✕ on a mark: takes it off the overview. */
+.mark-dismiss {
+  margin-left: auto;
+  padding: 0 6px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+.mark-dismiss:hover {
+  color: var(--text);
+}
+
+/* A mark the user decided on, folded to one quiet line. */
+.ov-settled {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 2px 4px 2px 14px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+  font-size: 12.5px;
+}
+
+.ov-settled.approve {
+  border-left-color: var(--working);
+}
+
+.ov-settled .settled-line {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0;
+  text-align: left;
+  color: inherit;
+  overflow-wrap: anywhere;
+}
+
+.ov-settled + .ov-card {
+  margin-top: -4px;
+}
+
 .ov-card > footer {
   display: flex;
   flex-wrap: wrap;
@@ -4591,6 +4632,16 @@ helm-info[open] .info-bubble {
 
   .ov-card {
     padding: 8px 10px;
+  }
+
+  .mark-dismiss {
+    min-width: 44px;
+    min-height: 44px;
+    margin: -10px -6px -10px auto;
+  }
+
+  .ov-settled {
+    padding-left: 10px;
   }
 
   .member {

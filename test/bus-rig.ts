@@ -2,6 +2,7 @@ import { assertEquals } from "@std/assert";
 import { type BusConfig, DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
+import type { ProviderId } from "../src/host/types.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 
 export const cwd = Deno.realPathSync(
@@ -34,6 +35,8 @@ export interface Options {
   /** The worktrees the repository lists, read afresh at each asking. */
   linkedWorktrees?: () => string[];
   helmDir?: string;
+  /** Providers offered beside Claude, each with a driver of its own. */
+  providers?: ProviderId[];
 }
 
 export async function rig(options: Options = {}) {
@@ -41,10 +44,13 @@ export async function rig(options: Options = {}) {
   const store = options.store ??
     new Store(":memory:", () => new Date(clock.now));
   const driver = new FakeDriver();
+  const others = new Map(
+    (options.providers ?? []).map((id) => [id, new FakeDriver(id)]),
+  );
   let next = store.listSessions().length * 100;
   const host = new AgentHost({
     store,
-    drivers: [driver],
+    drivers: [driver, ...others.values()],
     config: {
       profiles: ["~/.claude"],
       defaultProfile: "~/.claude",
@@ -73,6 +79,8 @@ export async function rig(options: Options = {}) {
   return {
     host,
     driver,
+    /** The driver of a provider offered beside Claude. */
+    other: (id: ProviderId) => others.get(id)!,
     store,
     clock,
     execute,

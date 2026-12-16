@@ -24,7 +24,7 @@ Seven tools, offered to every Claude session by an in-process MCP server named
 
 | Tool               | What it does                                                                                   |
 | ------------------ | ---------------------------------------------------------------------------------------------- |
-| `spawn_session`    | Starts a child session: `prompt`, optional `cwd`, `model`, `name`, `relay`, `quote`.           |
+| `spawn_session`    | Starts a child: `prompt`, optional `cwd`, `provider`, `model`, `name`, `relay`, `quote`.       |
 | `send_message`     | Sends text to the parent (`to: "parent"`) or a child, optionally with a `relay` and a `quote`. |
 | `owner_messages`   | Lists what the user typed to the caller, or had relayed to it, each with its reference.        |
 | `list_sessions`    | The caller, its parent and its children, with status.                                          |
@@ -416,23 +416,60 @@ they arrived as typed, and the page says so under the message.
 
 ## Other providers
 
-The bus is not provider-neutral yet, and the earlier claim that it was is
-withdrawn. What is neutral: the host owns the tools, the checks, the ledger and
-the log, and a driver receives the tools as plain descriptions (`SessionTool`:
-name, description, parameters, `run`). What is Claude's: only the Claude driver
-exposes them (an in-process MCP server), only it tells the provider an origin,
-and the bus reads Claude's event shapes to find a turn's end and its final text.
+A lead often wants a second opinion from a model that does not share its blind
+spots: "spin up a Gemini sub-agent to critique the design". So a Claude session
+may start a child of any provider helm offers, by naming it in `spawn_session`'s
+`provider`: its id, its label, or a name a person would use for it (`gemini`,
+`gpt`; `aliases` in `providers.ts`). Left out, the child takes its parent's
+provider, as before. Where helm offers only Claude the parameter and the
+instructions about it are left out.
 
-A Codex session gets no bus tools and no bus instructions and keeps its own
-sub-agents; a child takes its parent's provider, so no Codex session is spawned
-over the bus either. The plan for a provider with no in-process tools: the same
-tools through a small stdio MCP server that helm starts for the session and that
-calls back into the host over a local socket with a per-session token; the
-handlers, the checks and the event log are unchanged. Its driver must also say
-"turn ended, final text" itself, and spawning across providers needs a rule for
-what "no wider than the parent" means between Claude's modes and Codex's sandbox
-modes. Codex has no origin field to be told, so there the envelope alone carries
-the two levels.
+**How such a child is held.** Every rule above applies, with these for the gap
+between providers:
+
+- **Width.** Every provider's modes sit on one scale (`width` in
+  `providers.ts`): 0 reads only, 1 asks before edits and commands, 2 edits
+  unasked, 3 what is judged or confined to be routine, 4 asks for nothing. A
+  mode's name means the same width under every provider that has it, so
+  `modeWidth` reads it from the name. The child takes the widest of its
+  provider's modes that is no wider than the narrowest above it (`#modeWithin`);
+  a Claude parent in Accept edits gets a Codex child in Read only, since Codex
+  has nothing between. Where every mode is wider the spawn is refused.
+  `send_message`'s width check compares on the same scale.
+- **Sandbox.** helm's sandbox switch is Claude's. A parent with a sandboxed
+  session at or above it starts no child of another provider, since nothing
+  would confine it the same way.
+- **Cost.** No provider says what its models cost against another's, so a child
+  of another provider runs on its provider's default model, and a `model` named
+  for one is refused. The user can change it.
+- **Login.** It runs on its provider's default profile: the parent's profile is
+  a directory of another vendor's.
+- **Directory.** A provider loads its own settings, hooks and MCP servers from
+  the directory (`.gemini/`, `.codex/`), which a session of another provider
+  never vetted. So the repository must already be known to that provider: the
+  user has run a session of it there. A spawn never trusts a directory for any
+  provider.
+
+**What the child has.** No bus tools: only the Claude driver can hand a session
+helm's tools (an in-process MCP server). Its system prompt says another agent
+started it, how to read the envelope, and that its last message each turn goes
+back as its report (`childInstructions`). Its parent can message it, wait on it,
+read it and stop it as any child; the user can type to it, stop it, take it over
+and answer its held acts. It cannot message its parent mid-turn or start
+sessions of its own.
+
+**Reading its turns.** The bus finds a turn's end by the normalized `result`
+kind every dialect maps to, whether it ran to its end by the dialect's own word
+(`turnSucceeded` in `dialect.ts`: Claude's `success`, Codex's `completed`, ACP's
+`end_turn`), and its final text by `spokenText`: Claude's result, Codex's last
+`agentMessage`, or ACP's last whole message, never a thought or a fragment.
+
+**Not yet.** A Codex or Antigravity session has no bus tools, so it cannot lead.
+The plan for that: the same tools through a small stdio MCP server that helm
+starts for the session and that calls back into the host over a local socket
+with a per-session token; the handlers, the checks and the event log are
+unchanged. Codex has no origin field to be told, so there the envelope alone
+carries the two levels.
 
 ## UI
 
@@ -454,6 +491,15 @@ note, with a link, where a child of its was taken over.
 - The human's own sessions count toward `maxLiveSessions`, so a busy afternoon
   of the user's own work can leave the bus refusing to start anything.
 - A child may name any offered model, a costlier one than its parent's included.
+- A child of another provider cannot report mid-turn or ask its parent a
+  question; it speaks only through its final message each turn.
+- Antigravity's `plan` counts as width 0 like Claude's, but its own words for it
+  ("plans before it executes a task") do not promise it waits for approval.
+  Unchecked against `agy`: if it acts unasked, a Gemini child narrowed to plan
+  is wider than the user chose.
+- A Codex child that uses Codex's own sub-agents logs their threads' messages
+  and turn ends beside its own, and the bus does not tell them apart by thread:
+  a sub-agent's last message could be reported as the child's.
 - Messages upward are not checked for mode width (see Authority).
 - `wait_for_session` on a child that has ended no turn since its last report
   gives that report again, and says so. It is a read, and spends nothing.

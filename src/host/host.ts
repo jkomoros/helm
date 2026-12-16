@@ -25,6 +25,7 @@ import {
   BusError,
   busEvents,
   busInstructions,
+  childInstructions,
   DEFAULT_BUS_CONFIG,
   FAMILY_STOPPED,
   fromHuman,
@@ -576,6 +577,7 @@ export class AgentHost implements HostApi {
             this.#stopFamily(sessionId);
           },
           stopBelow: (sessionId) => this.#stopFamily(sessionId),
+          providers: () => [...this.#drivers.keys()],
         },
         bus,
         options.now,
@@ -1531,8 +1533,13 @@ export class AgentHost implements HostApi {
       session.role === "orchestrator" && this.#config.helmDir
         ? orchestratorInstructions(this.#config.helmDir, this.#bus !== null)
         : "",
-      // Which kind of sub-agent to use, and how to read what the bus brings.
-      bus ? busInstructions(bus.config) : "",
+      // Which kind of sub-agent to use, and how to read what the bus brings;
+      // or, for a child with no bus tools, that its last word is its report.
+      bus
+        ? busInstructions(bus.config, [...this.#drivers.keys()])
+        : session.parentId && session.role !== "claims"
+        ? childInstructions()
+        : "",
       // What the human has said about how agents should work, as it stands
       // now: worked out again for every start and resume. A call made for
       // claims is given none of it.
@@ -1797,17 +1804,26 @@ export class AgentHost implements HostApi {
     ) {
       throw new CommandError(
         "untrusted-directory",
-        `No session has run in ${repo.repoRoot} before.`,
+        spawn
+          ? `No ${
+            PROVIDERS[provider].label
+          } session has run in ${repo.repoRoot} before, and only the user ` +
+            `starts the first one there.`
+          : `No session has run in ${repo.repoRoot} before.`,
       );
     }
     // A child is no wider than anything above it is now: the user may have
-    // narrowed its parent while the spawn waited on the provider.
+    // narrowed its parent while the spawn waited on the provider. Those
+    // above may be of another provider, so the child takes its own
+    // provider's mode that is no wider than the narrowest of them.
     spawn?.still();
     const above = spawn ? this.#bus?.lineage(spawn.parent.id) ?? [] : [];
-    const narrowest = narrowestMode([
-      mode,
-      ...above.map((session) => session.mode),
-    ]);
+    const narrowest = spawn
+      ? this.#modeWithin(
+        provider,
+        Math.min(...[mode, ...above.map((s) => s.mode)].map(modeWidth)),
+      )
+      : mode;
     const session = this.#store.createSession({
       id: sessionId,
       provider,
@@ -1967,7 +1983,19 @@ export class AgentHost implements HostApi {
   async #spawn(request: SpawnRequest): Promise<string> {
     if (this.#stopped) throw new BusError("helm is stopping.");
     const { parent } = request;
-    const model = await this.#childModel(parent, request.model);
+    const provider = request.provider ?? parent.provider;
+    const across = provider !== parent.provider;
+    if (across && request.model) {
+      throw new BusError(
+        `helm cannot compare what a ${PROVIDERS[provider].label} model ` +
+          `costs with what yours does, so a ${PROVIDERS[provider].label} ` +
+          `child runs on its default model. Leave \`model\` out; the user ` +
+          `can change it.`,
+      );
+    }
+    const model = across
+      ? undefined
+      : await this.#childModel(parent, request.model);
     const sessionId = this.#newId();
     try {
       await this.#startSession(
@@ -1977,9 +2005,12 @@ export class AgentHost implements HostApi {
           kind: "start",
           cwd: request.cwd,
           prompt: request.prompt,
-          provider: parent.provider,
-          profile: parent.profile,
-          mode: parent.mode,
+          provider,
+          // Another provider's logins are its own: its default one.
+          profile: across ? this.#defaultProfile(provider) : parent.profile,
+          mode: across
+            ? this.#modeWithin(provider, modeWidth(parent.mode))
+            : parent.mode,
           sandbox: parent.sandbox,
           model,
           title: request.title,
@@ -2282,6 +2313,27 @@ export class AgentHost implements HostApi {
       console.error("helm: keeping a session's record failed", error);
       return null;
     }
+  }
+
+  /**
+   * The widest of a provider's modes that lets a session do no more than
+   * `width` unasked: what a child of that provider gets under a parent of
+   * another. Refused where every mode it offers is wider.
+   */
+  #modeWithin(provider: ProviderId, width: number): string {
+    const offered = this.#driverFor(provider).source.capabilities.modes
+      .filter((mode) => modeWidth(mode) <= width);
+    if (offered.length === 0) {
+      throw new CommandError(
+        "mode-too-wide",
+        `Every mode ${
+          PROVIDERS[provider].label
+        } offers lets a session do more than yours does.`,
+      );
+    }
+    return offered.reduce((wide, mode) =>
+      modeWidth(mode) > modeWidth(wide) ? mode : wide
+    );
   }
 
   /**
@@ -2869,19 +2921,15 @@ export class AgentHost implements HostApi {
     );
     // A child took its mode from this session. Narrowed here, no session
     // this one started is left asking the user for less than it does.
+    // A child of another provider takes the widest of its own modes that
+    // is no wider: the parent's mode may have no namesake there.
     for (const below of this.#bus?.descendants(sessionId) ?? []) {
       if (modeWidth(below.mode) <= modeWidth(mode)) continue;
-      if (
-        !this.#driverFor(below.provider).source.capabilities.modes.includes(
-          mode,
-        )
-      ) {
-        continue;
-      }
+      const narrowed = this.#modeWithin(below.provider, modeWidth(mode));
       let stopped = false;
       try {
         this.#requireSucceeded(
-          await this.#driverFor(below.provider).setMode(below.id, mode),
+          await this.#driverFor(below.provider).setMode(below.id, narrowed),
         );
       } catch (error) {
         // Its agent could not be narrowed as it runs, so it does not run:
@@ -2894,15 +2942,15 @@ export class AgentHost implements HostApi {
         await this.#driverFor(below.provider).release(below.id).catch(() => {});
         stopped = true;
       }
-      this.#updateSession(below.id, { mode }, false);
+      this.#updateSession(below.id, { mode: narrowed }, false);
       this.#append(
         below.id,
         helmEvent(
           "helm.mode",
           "system",
-          `Permission mode: ${mode} (narrowed with the session that started ` +
-            `it${stopped ? "; its turn was stopped to do so" : ""})`,
-          { mode, issuedBy: HELM_ISSUER, following: sessionId },
+          `Permission mode: ${narrowed} (narrowed with the session that ` +
+            `started it${stopped ? "; its turn was stopped to do so" : ""})`,
+          { mode: narrowed, issuedBy: HELM_ISSUER, following: sessionId },
         ),
       );
     }

@@ -10,8 +10,9 @@ tailnet, which interleaves Claude with Codex and Antigravity (Gemini) and grows
 its own features.
 
 v0 is the "move-in" milestone: small and solid enough to run real Claude and
-Codex sessions in. It does not yet do the agent bus for Codex or Antigravity
-sessions, or rollback of a self-update that goes wrong.
+Codex sessions in. A Claude session can start Codex and Antigravity sessions
+over the agent bus, but a Codex or Antigravity session has no bus tools of its
+own yet; nor is there rollback of a self-update that goes wrong.
 
 The design is worth revisiting when any of these stops being true:
 
@@ -215,9 +216,11 @@ Two halves with a narrow boundary between them, in one process for now.
   user's own words between sessions by reference, stamped by the host, keeps a
   delivery ledger in the log, and parks a family that has spent its turns.
   Claude's built-in sub-agents stay beside it, and each session's system prompt
-  says which to use for what (a convention, not enforced); a Codex session has
-  no bus tools yet and keeps its own. `docs/agent-bus.md` has the design, the
-  limits (`bus` in the config file) and the reasons.
+  says which to use for what (a convention, not enforced). A Claude session may
+  start a child of another provider (a Gemini critic, say); a Codex or
+  Antigravity session has no bus tools yet and keeps its own sub-agents.
+  `docs/agent-bus.md` has the design, the limits (`bus` in the config file) and
+  the reasons.
 
 - `handoff.ts`: what a session's agent is given to go on after the session is
   moved to another account or directory. See

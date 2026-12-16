@@ -21,6 +21,16 @@ export interface ProviderFacts {
   label: string;
   /** Its agent, as an agent or a human is told of it. */
   agent: string;
+  /**
+   * Other names an agent may give it when it asks for a sub-agent of this
+   * provider: the model family or the company, as a person would say it.
+   */
+  aliases: string[];
+  /**
+   * The model family its sessions run on, where that is not the label: what
+   * an agent is told the provider is.
+   */
+  family?: string;
   /** The directory it keeps its login in, which it finds without being told. */
   configDir: string;
   modes: Record<string, ProviderMode>;
@@ -40,6 +50,7 @@ export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
   claude: {
     label: "Claude",
     agent: "Claude Code",
+    aliases: ["anthropic"],
     configDir: "~/.claude",
     defaultMode: "auto",
     arrival: { asking: "default", edits: "acceptEdits", wide: "auto" },
@@ -78,6 +89,8 @@ export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
   codex: {
     label: "Codex",
     agent: "Codex",
+    aliases: ["openai", "gpt"],
+    family: "GPT",
     configDir: "~/.codex",
     defaultMode: "auto",
     arrival: { asking: "read-only", edits: "auto", wide: "auto" },
@@ -108,6 +121,8 @@ export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
   antigravity: {
     label: "Antigravity",
     agent: "Antigravity",
+    aliases: ["gemini", "google", "agy"],
+    family: "Gemini",
     configDir: "~/.gemini",
     defaultMode: "auto",
     arrival: { asking: "default", edits: "accept-edits", wide: "auto" },
@@ -139,3 +154,31 @@ export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
     },
   },
 };
+
+/**
+ * The provider a name stands for: its id, its label, or one of its aliases,
+ * in any case. Null for a name that is none of them.
+ */
+export function providerNamed(name: string): ProviderId | null {
+  const wanted = name.trim().toLowerCase();
+  const ids: ProviderId[] = ["claude", "codex", "antigravity"];
+  return ids.find((id) =>
+    [id, PROVIDERS[id].label, ...PROVIDERS[id].aliases].some((known) =>
+      known.toLowerCase() === wanted
+    )
+  ) ?? null;
+}
+
+/**
+ * How much a mode lets a session do unasked, on the scale every provider's
+ * modes share. A mode's name means the same width wherever two providers
+ * use it ("auto", "default", "plan"), so the name alone says. Null for a
+ * mode no provider has.
+ */
+export function widthOfMode(mode: string): number | null {
+  for (const facts of Object.values(PROVIDERS)) {
+    const known = facts.modes[mode];
+    if (known) return known.width;
+  }
+  return null;
+}

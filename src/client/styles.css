@@ -637,32 +637,164 @@ pre code {
   display: none;
 }
 
-.limits-profile {
-  font-weight: 600;
-  margin-top: 4px;
-}
-
-.account {
-  font-weight: normal;
-  color: var(--muted);
-  margin-left: 0.4em;
-}
-
-.limit {
+/*
+ * Usage, at the foot of the rail. Collapsed, a line per profile: its mark,
+ * its name, the window that binds it first. Expanded, every window.
+ */
+.usage {
   display: grid;
-  grid-template-columns: 62px 1fr 34px;
+  gap: 1px;
+}
+
+.usage button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  margin: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.usage-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0 4px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.usage-head:hover {
+  color: var(--text);
+}
+
+.usage-head .chevron {
+  display: inline-block;
+  font-size: 9px;
+  transition: transform 120ms ease;
+}
+
+.usage.expanded .usage-head .chevron {
+  transform: rotate(90deg);
+}
+
+.usage-line {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) 56px 32px;
   align-items: center;
   gap: 6px;
+  min-height: 22px;
+  padding: 0 4px;
+  margin: 0 -4px;
+  border-radius: 5px;
 }
 
-.limit .reset {
-  grid-column: 1 / -1;
+button.usage-line:hover {
+  background: color-mix(in srgb, var(--line) 55%, transparent);
+}
+
+.usage-glyph {
+  text-align: center;
   font-size: 11px;
-  margin-top: -3px;
+  color: var(--muted);
 }
 
-.limit .reset:empty {
-  display: none;
+/* ◆ draws larger than the other marks. */
+.usage-glyph.codex {
+  font-size: 8px;
+}
+
+.usage-name {
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-pct {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.usage-none {
+  grid-column: span 2;
+  text-align: right;
+  color: var(--muted);
+  opacity: 0.7;
+}
+
+.usage-profile {
+  display: grid;
+  gap: 1px;
+  padding-bottom: 4px;
+}
+
+.usage-profile .usage-line {
+  grid-template-columns: 14px auto minmax(0, 1fr);
+}
+
+.usage-account {
+  font-size: 11px;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-window {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr) 30px 58px;
+  align-items: center;
+  gap: 6px;
+  min-height: 18px;
+  padding-left: 20px;
+  font-size: 11.5px;
+}
+
+.usage-window .usage-none {
+  grid-column: 1 / -1;
+  text-align: left;
+}
+
+.usage-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.usage-reset {
+  font-size: 10.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.85;
+}
+
+.usage .warn .usage-pct {
+  color: var(--waiting);
+}
+
+.usage .full .usage-pct {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.usage .warn .meter span {
+  background: var(--waiting);
+}
+
+.usage .full .meter span {
+  background: var(--error);
+}
+
+@media (pointer: coarse) {
+  .usage-head,
+  button.usage-line {
+    min-height: 44px;
+  }
 }
 
 .meter {
@@ -676,10 +808,6 @@ pre code {
   display: block;
   height: 100%;
   background: var(--working);
-}
-
-.limit.hot .meter span {
-  background: var(--error);
 }
 
 .context-gauge {

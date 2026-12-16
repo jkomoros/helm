@@ -52,6 +52,19 @@ import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { Sounds } from "./sounds.ts";
 import {
+  percentOf,
+  type ProfileUsage,
+  profileUsage,
+  providerGlyph,
+  resetTime,
+  shortProfile,
+  shortWindowLabel,
+  tightest,
+  usageLevel,
+  UsagePreference,
+  WINDOW_LABEL,
+} from "./usage.ts";
+import {
   contextGauge,
   contextRemaining,
   offeredModel,
@@ -88,16 +101,6 @@ interface OpenSubagent {
   /** Where its call is in the log, so the page can load back that far. */
   seq?: number;
 }
-
-const WINDOW_LABEL: Record<string, string> = {
-  five_hour: "5-hour",
-  seven_day: "Weekly",
-  seven_day_opus: "Weekly Opus",
-  seven_day_sonnet: "Weekly Sonnet",
-  // Antigravity's, for the models it offers that are not Google's.
-  "3p_five_hour": "5-hour other models",
-  "3p_seven_day": "Weekly other models",
-};
 
 const VIEW_STORE = "helm.view";
 /** A reload waits until nothing has been typed for this long. */
@@ -145,20 +148,6 @@ function baseName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
 }
 
-function resetLabel(resetsAt: number | null): string {
-  if (!resetsAt) return "";
-  const date = new Date(resetsAt * 1000);
-  const hours = (date.getTime() - Date.now()) / 3_600_000;
-  if (hours <= 0) return "";
-  return hours < 20
-    ? `resets ${
-      date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })
-    }`
-    : `resets ${
-      date.toLocaleDateString([], { weekday: "short", hour: "numeric" })
-    }`;
-}
-
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
 export class HelmApp extends LitElement {
@@ -180,6 +169,8 @@ export class HelmApp extends LitElement {
   /** What a link to a sub-agent called it, for one the session has not listed. */
   #subagentTitles = new Map<string, string>();
   #rail = new RailState(tabStorage());
+  /** Whether the usage panel shows every window. */
+  #usage = new UsagePreference(browserStorage());
   /** Whether the details rail beside an open session is shown. */
   #detailsRail = new DetailsPreference(
     browserStorage(),
@@ -1521,11 +1512,6 @@ export class HelmApp extends LitElement {
     ].filter(Boolean).join("\n");
   }
 
-  #accountView(profile: string): TemplateResult | typeof nothing {
-    const label = this.#accountLabel(profile);
-    return label ? html`<span class="account">${label}</span>` : nothing;
-  }
-
   /** The button that opens or closes a row's sub-agents, if it has any. */
   #expander(
     id: string,
@@ -2018,47 +2004,118 @@ export class HelmApp extends LitElement {
     this.requestUpdate();
   }
 
+  /**
+   * Usage at the foot of the rail. Collapsed, a line per profile with the
+   * window that binds it first; expanded, every window with when it resets.
+   */
   #limitsView(): TemplateResult | typeof nothing {
     if (this.#limits.length === 0) return nothing;
-    const profiles = new Map<string, ProfileLimit[]>();
-    for (const limit of this.#limits) {
-      if (!(limit.window in WINDOW_LABEL)) continue;
-      profiles.set(limit.profile, [
-        ...(profiles.get(limit.profile) ?? []),
-        limit,
-      ]);
-    }
+    const rows = profileUsage(this.#description?.providers ?? [], this.#limits);
+    const expanded = this.#usage.expanded;
+    const toggle = (open: boolean) => {
+      this.#usage.set(open);
+      this.requestUpdate();
+    };
     return html`
-      ${[...profiles].map(([profile, limits]) =>
-        html`
-          <div class="limits">
-            <div class="limits-profile" title="${this.#accountTitle(profile)}">
-              ${profile}
-              ${this.#accountView(profile)}
-            </div>
-            ${limits.map((limit) => {
-              const percent = limit.utilization === null
-                ? null
-                : Math.round(limit.utilization * 100);
-              return html`
-                <div
-                  class="limit ${limit.status === "allowed" ? "" : "hot"}"
-                  title="As of ${new Date(limit.updatedAt).toLocaleString()}"
-                >
-                  <span>${WINDOW_LABEL[limit.window]}</span>
-                  <span class="meter"><span
-                    style="width:${percent ?? 0}%"
-                  ></span></span>
-                  <span>${percent === null
-                    ? limit.status
-                    : `${percent}%`}</span>
-                  <span class="reset">${resetLabel(limit.resetsAt)}</span>
-                </div>
-              `;
-            })}
-          </div>
-        `
-      )}
+      <section class="usage ${expanded ? "expanded" : ""}">
+        <button
+          class="usage-head"
+          aria-expanded="${expanded}"
+          @click="${() => toggle(!expanded)}"
+        >
+          Usage <span class="chevron" aria-hidden="true">▸</span>
+        </button>
+        ${rows.map((row) =>
+          expanded ? this.#usageDetail(row) : html`
+            <button
+              class="usage-line ${usageLevel(row.tightest)}"
+              title="${this.#usageTitle(row)}"
+              @click="${() => toggle(true)}"
+            >
+              ${this.#usageName(row)} ${this.#usageMeter(row.tightest)}
+            </button>
+          `
+        )}
+      </section>
+    `;
+  }
+
+  #usageName(row: ProfileUsage): TemplateResult {
+    const provider = row.provider && this.#providerOf(row.provider);
+    return html`
+      <span class="usage-glyph ${row.provider ?? ""}" title="${provider
+        ? provider.label
+        : ""}"
+      >${row.provider ? providerGlyph(row.provider) : "·"}</span>
+      <span class="usage-name">${shortProfile(row.profile)}</span>
+    `;
+  }
+
+  /** A window's bar and percentage; a muted dash while nothing is known. */
+  #usageMeter(limit: ProfileLimit | null): TemplateResult {
+    if (!limit) return html`<span class="usage-none">—</span>`;
+    const percent = percentOf(limit);
+    const width = limit.status === "allowed" ? percent ?? 0 : 100;
+    return html`
+      <span class="meter"><span style="width:${width}%"></span></span>
+      <span class="usage-pct">${percent !== null
+        ? `${percent}%`
+        : limit.status === "allowed"
+        ? "—"
+        : "limit"}</span>
+    `;
+  }
+
+  /** Who the profile is, and each window with when it resets. */
+  #usageTitle(row: ProfileUsage): string {
+    return [
+      this.#accountTitle(row.profile),
+      "",
+      ...row.limits.map((limit) => this.#windowTitle(limit)),
+      row.limits.length === 0 ? "No usage reported yet" : "",
+    ].join("\n").trim();
+  }
+
+  #windowTitle(limit: ProfileLimit): string {
+    const percent = percentOf(limit);
+    const reset = resetTime(limit.resetsAt);
+    return [
+      `${WINDOW_LABEL[limit.window]} ${
+        percent === null ? limit.status : `${percent}%`
+      }`,
+      limit.status === "allowed" ? "" : ` (${limit.status})`,
+      reset ? ` · resets ${reset}` : "",
+    ].join("");
+  }
+
+  #usageDetail(row: ProfileUsage): TemplateResult {
+    const account = this.#accountLabel(row.profile);
+    return html`
+      <div class="usage-profile">
+        <div class="usage-line" title="${this.#accountTitle(row.profile)}">
+          ${this.#usageName(row)}
+          <span class="usage-account">${account ?? ""}</span>
+        </div>
+        ${row.limits.length === 0
+          ? html`<div class="usage-window"><span class="usage-none"
+            >—</span></div>`
+          : row.limits.map((limit) =>
+            html`
+              <div
+                class="usage-window ${usageLevel(limit)}"
+                title="${this.#windowTitle(limit)}\\nAs of ${new Date(
+                  limit.updatedAt,
+                ).toLocaleString()}"
+              >
+                <span class="usage-label">${shortWindowLabel(
+                  limit.window,
+                )}</span>
+                ${this.#usageMeter(limit)}
+                <span class="usage-reset">${resetTime(limit.resetsAt)}</span>
+              </div>
+            `
+          )}
+      </div>
     `;
   }
 
@@ -2396,19 +2453,14 @@ export class HelmApp extends LitElement {
 
   /** A profile as a choice: its name, who it is signed in as, how used. */
   #profileLabel(profile: string): string {
-    const hottest = this.#limits
-      .filter((limit) =>
-        limit.profile === profile && limit.window in WINDOW_LABEL &&
-        limit.utilization !== null
-      )
-      .sort((a, b) => b.utilization! - a.utilization!)[0];
+    const hottest = tightest(
+      this.#limits.filter((limit) => limit.profile === profile),
+    );
     return [
       profile,
       this.#accountLabel(profile),
-      hottest &&
-      `${WINDOW_LABEL[hottest.window]} ${
-        Math.round(hottest.utilization! * 100)
-      }%`,
+      hottest && percentOf(hottest) !== null &&
+      `${WINDOW_LABEL[hottest.window]} ${percentOf(hottest)}%`,
     ].filter(Boolean).join(" · ");
   }
 

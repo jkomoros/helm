@@ -174,7 +174,7 @@ function stringList(value: unknown, name: string): string[] | undefined {
  * The `claims` part of the config. Everything has a default, and `agents`
  * is off unless set true: helm spends no quota on claims until asked to.
  */
-function claimsConfig(raw: unknown): ClaimsConfig {
+export function claimsConfig(raw: unknown): ClaimsConfig {
   const config: ClaimsConfig = { ...DEFAULT_CLAIMS_CONFIG };
   if (raw === undefined) return config;
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {

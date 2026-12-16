@@ -1941,6 +1941,375 @@ button.plain.needs:hover {
 
 /* Phone width: one column, the list or the pane. */
 
+/* Claims */
+
+a.button {
+  border: 1px solid var(--line);
+  background: var(--raised);
+  border-radius: 6px;
+  padding: 5px 11px;
+  color: inherit;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.sidebar header {
+  flex-wrap: wrap;
+}
+
+.claims-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px max(16px, calc((100% - 860px) / 2)) 40px;
+}
+
+.claims .banner.seed {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  margin-bottom: 12px;
+  max-height: none;
+  white-space: normal;
+}
+
+.claims .banner.seed button {
+  margin-left: 8px;
+}
+
+.claim-new textarea,
+.claim-edit textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.claim-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.claim-actions input {
+  flex: 1;
+  min-width: 160px;
+}
+
+.claim-actions label,
+.claim-edit label {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.claim-new .claim-actions {
+  justify-content: flex-end;
+}
+
+.claim-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 18px;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 6px;
+}
+
+.claim-tabs button.current {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.claim-tabs .count {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.claim-note {
+  margin: 6px 0;
+  font-size: 13px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.claim {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+
+.claim.question-card {
+  border-color: var(--waiting);
+}
+
+.claim-statement {
+  margin: 0 0 4px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.claim-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.claim-facts code {
+  font: 11.5px var(--mono);
+}
+
+.held-chip {
+  color: var(--waiting);
+  border-color: var(--waiting);
+}
+
+.claim blockquote {
+  margin: 8px 0 0;
+  padding: 2px 0 2px 10px;
+  border-left: 3px solid var(--line);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+  max-height: 14em;
+  overflow-y: auto;
+}
+
+.claim blockquote .quote {
+  white-space: pre-wrap;
+}
+
+.claim blockquote.against {
+  border-left-color: var(--error);
+}
+
+.claim blockquote footer {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.claim .side h3 {
+  margin: 10px 0 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.claim .options {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  margin-top: 10px;
+}
+
+.claim .options button {
+  text-align: left;
+  white-space: normal;
+}
+
+.claim-edit {
+  margin-top: 8px;
+}
+
+.claim-edit label input {
+  margin-left: 6px;
+  width: min(100%, 320px);
+}
+
+.instructions {
+  margin-top: 8px;
+  white-space: pre-wrap;
+  overflow-x: auto;
+  font: 12.5px/1.5 var(--mono);
+}
+
+.runs summary {
+  margin-top: 10px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.claims .muted {
+  font-size: 12.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.claims h3 {
+  margin: 12px 0 4px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.claim-actions button.current,
+.claim .options button.current {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.claim .agent-turn {
+  margin: 0 0 4px;
+  font-size: 12.5px;
+  color: var(--muted);
+  white-space: pre-wrap;
+}
+
+.claim-score {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.claim-score ul,
+.claim .preview,
+.claim-links,
+.claim-history,
+.settled {
+  margin: 4px 0;
+  padding-left: 18px;
+  font-size: 13px;
+}
+
+.claim-link.proposed {
+  color: var(--muted);
+}
+
+.claim-link button {
+  margin-left: 6px;
+  padding: 1px 8px;
+  font-size: 12px;
+}
+
+.claim-history code {
+  font: 11.5px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+.claim-detail,
+.claim-release,
+.decision {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.claim-release p {
+  margin: 0;
+  font-size: 13.5px;
+}
+
+.decision .claim-statement {
+  font-weight: 500;
+}
+
+.decision textarea {
+  width: 100%;
+  margin-top: 6px;
+  resize: vertical;
+}
+
+.decision select {
+  max-width: 100%;
+}
+
+.claim .preview {
+  margin-top: 10px;
+  padding: 8px 8px 8px 26px;
+  border-radius: 6px;
+  background: var(--code);
+}
+
+.wording-diff {
+  display: grid;
+  gap: 4px;
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.gardener {
+  margin: 10px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.claim-graph {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+
+.claim-graph .cluster {
+  fill: var(--panel);
+  stroke: var(--line);
+}
+
+.claim-graph .cluster-name {
+  font-size: 11px;
+  fill: var(--muted);
+}
+
+.claim-graph .node {
+  fill: var(--waiting);
+  stroke: var(--waiting);
+  cursor: pointer;
+}
+
+.claim-graph .node.active {
+  fill: var(--accent);
+  stroke: var(--accent);
+}
+
+.claim-graph .node.picked {
+  stroke: var(--text);
+  stroke-width: 2.5;
+}
+
+.claim-graph .edge {
+  stroke: var(--muted);
+  stroke-width: 1.2;
+}
+
+.claim-graph .edge.proposed {
+  stroke-dasharray: 3 3;
+}
+
+.claim-graph .edge.conflictsWith {
+  stroke: var(--error);
+}
+
+.claim-rank {
+  width: 100%;
+  margin-top: 10px;
+  border-collapse: collapse;
+  font-size: 13.5px;
+}
+
+.claim-rank th,
+.claim-rank td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.claim-rank tbody tr {
+  cursor: pointer;
+}
+
+.claim-rank tr.picked {
+  background: var(--code);
+}
+
 @media (max-width: 760px) {
   .session > .update {
     display: flex;
@@ -1958,6 +2327,7 @@ button.plain.needs:hover {
 
   .app.showing-list .pane,
   .app.showing-session .sidebar,
+  .app.showing-claims .sidebar,
   .app.showing-new .sidebar {
     display: none;
   }

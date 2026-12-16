@@ -18,6 +18,7 @@ import type {
   SessionRecord,
   SubagentSummary,
 } from "../host/types.ts";
+import type { ClaimsSummary } from "../host/claims/types.ts";
 import type { ServerMessage, UpdateStatus } from "../web/protocol.ts";
 import {
   type Attachment,
@@ -25,6 +26,7 @@ import {
   base64Of,
   filesIn,
 } from "./attachments.ts";
+import { ClaimsPane } from "./claims-view.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
 import {
@@ -192,6 +194,9 @@ export class HelmApp extends LitElement {
   #focusComposer = false;
   #busy = new Set<string>();
   #showFeedback = false;
+  #showClaims = false;
+  #claims: ClaimsSummary | null = null;
+  #claimsPane: ClaimsPane;
   /** Feedback sent, by command id, that helm has not answered yet. */
   #sending = new Set<string>();
   /** Why feedback put back in the panel did not go. */
@@ -244,6 +249,20 @@ export class HelmApp extends LitElement {
         this.requestUpdate();
       },
     );
+    this.#claimsPane = new ClaimsPane({
+      command: (command, busyKey) => this.#command(command, busyKey),
+      ask: (claimId) => {
+        if (this.#showClaims) {
+          this.#connection.send({
+            type: "claims",
+            ...(claimId ? { claimId } : {}),
+          });
+        }
+      },
+      update: () => this.requestUpdate(),
+      drafts: this.#drafts,
+      busy: this.#busy,
+    });
     this.#restoring = this.#savedView();
     if (this.#restoring) {
       this.#showNew = this.#restoring.showNew;
@@ -349,12 +368,23 @@ export class HelmApp extends LitElement {
         }
         this.#limits = message.limits;
         this.#update = message.update;
+        this.#claims = message.claims;
+        // What it held may be from before the connection dropped.
+        this.#claimsPane.snapshot = null;
         this.#route(true);
         this.#restoreView();
         this.#resumeOutbox();
         this.#askDetails();
         break;
       }
+      case "claims":
+        this.#claims = message.summary;
+        this.#claimsPane.summarized(message.summary);
+        break;
+      case "claims-snapshot":
+        this.#claims = message.snapshot.summary;
+        this.#claimsPane.snapshot = message.snapshot;
+        break;
       case "update":
         this.#update = message.update;
         break;
@@ -516,7 +546,15 @@ export class HelmApp extends LitElement {
     } else if (opened) {
       this.#reachSubagent();
     }
-    if (!id && this.#loaded && this.#sessions.size === 0) this.#showNew = true;
+    const showClaims = !id && location.hash === "#/claims";
+    if (showClaims && (!this.#showClaims || reconnected)) {
+      this.#showNew = false;
+      this.#connection.send({ type: "claims" });
+    }
+    this.#showClaims = showClaims;
+    if (
+      !id && !showClaims && this.#loaded && this.#sessions.size === 0
+    ) this.#showNew = true;
     this.requestUpdate();
   }
 
@@ -1315,6 +1353,19 @@ export class HelmApp extends LitElement {
             title="${this.#connected ? "Connected" : "Reconnecting"}"
           >${this.#connected ? "" : "reconnecting…"}</span>
           ${this.#soundButton()}
+          <a
+            class="button"
+            href="#/claims"
+            title="What helm takes you to have said about how agents should work"
+          >Claims${this.#claims &&
+              this.#claims.openQuestions + this.#claims.proposed > 0
+            ? html`
+              <span
+                class="held-count"
+                title="Questions and proposals waiting for you"
+              >${this.#claims.openQuestions + this.#claims.proposed}</span>
+            `
+            : nothing}</a>
           <button
             title="Say what should change about helm"
             @click="${() => this.#openFeedback()}"
@@ -3038,7 +3089,13 @@ export class HelmApp extends LitElement {
     const session = this.#currentId
       ? this.#sessions.get(this.#currentId)
       : undefined;
-    const showing = session ? "session" : this.#showNew ? "new" : "list";
+    const showing = session
+      ? "session"
+      : this.#showClaims
+      ? "claims"
+      : this.#showNew
+      ? "new"
+      : "list";
     const details = session !== undefined && this.#detailsRail.open;
     return html`
       <div class="app showing-${showing} ${details ? "with-details" : ""}">
@@ -3047,6 +3104,8 @@ export class HelmApp extends LitElement {
           ? html`${this.#sessionView(session)}${
             details ? this.#detailsView(session) : nothing
           }`
+          : this.#showClaims
+          ? this.#claimsPane.render()
           : this.#showNew
           ? this.#newSession()
           : html`

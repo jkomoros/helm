@@ -167,24 +167,78 @@ Deno.test("a lock made while the agent's process is closed is told when it next 
   assertEquals(of(r, id, "helm.assumption.told"), []);
   await r.execute({ kind: "prompt", sessionId: id, text: "carry on" });
   await settle();
-  assertEquals(notes(r, id).length, 1);
+  // No quiet note can reach a process that is not running: the lock goes
+  // first in helm's framing of the input that starts it, before the turn.
+  const sent = r.driver.calls.findLast((call) =>
+    call.method === "prompt" || call.method === "startSession"
+  )!;
+  const text = (sent as { input: { text: string } }).input.text;
+  assert(text.startsWith("[helm: The user locked your assumption a1"), text);
+  assertStringIncludes(text, "carry on");
+  assertEquals(of(r, id, "helm.assumption.told").length, 1);
+  // The log keeps the user's prompt as they typed it.
+  const prompt = of(r, id, "helm.prompt").at(-1)!;
+  assertEquals((prompt.native as { text: string }).text, "carry on");
+  await r.execute({ kind: "prompt", sessionId: id, text: "more" });
+  await settle();
   assertEquals(of(r, id, "helm.assumption.told").length, 1);
   await r.host.stop();
 });
 
-Deno.test("a reject is the user's record with their words, and tells the agent nothing", async () => {
+Deno.test("a reject is recorded only after the user's message saying why has gone", async () => {
   const r = await rig();
   const id = await r.start();
   await r.driver.tool(id, "note_assumption", { text: "Use SQLite." });
-  const rejected = await r.execute({
-    kind: "settle-assumption",
+  // A send that fails records nothing.
+  r.driver.failNext = "down";
+  const failed = await r.execute({
+    kind: "prompt",
     sessionId: id,
-    assumption: "a1",
-    verdict: "reject",
-    note: "We need Postgres for the replicas.",
+    text: "We need Postgres for the replicas.",
+    rejects: "a1",
   });
-  assertEquals(rejected.status, "succeeded", JSON.stringify(rejected));
+  assertEquals(failed.status, "failed");
+  assertEquals(of(r, id, "helm.assumption.settled"), []);
+  assertEquals(states(r, id), ["a1:open"]);
+  // Nor does one with nothing said, or of one not open: nothing is sent.
+  const calls = r.driver.calls.length;
+  const empty = await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "  ",
+    rejects: "a1",
+  });
+  assertEquals(empty.status, "failed");
+  const unknown = await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "no",
+    rejects: "a7",
+  });
+  assertEquals(unknown.error?.code, "no-assumption");
+  assertEquals(r.driver.calls.length, calls);
+  const sent = await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "We need Postgres for the replicas.",
+    rejects: "a1",
+  });
+  assertEquals(sent.status, "succeeded", JSON.stringify(sent));
   await settle();
+  // The agent is told, in helm's framing, whose words are whose.
+  const input =
+    (r.driver.calls.findLast((call) => call.method === "prompt") as {
+      input: { text: string };
+    }).input.text;
+  assertStringIncludes(input, "rejects your assumption a1: “Use SQLite.”");
+  assertStringIncludes(input, "We need Postgres for the replicas.");
+  // What is kept as typed, and as the note, is only the user's words.
+  const prompt = of(r, id, "helm.prompt").at(-1)!;
+  assertEquals(
+    (prompt.native as { typed: string }).typed,
+    "We need Postgres for the replicas.",
+  );
+  assertEquals((prompt.native as { rejects: string }).rejects, "a1");
   assertEquals(notes(r, id), []);
   const [a1] = r.host.sessionOverview(id)!.assumptions;
   assertEquals(a1.state, "rejected");
@@ -272,9 +326,15 @@ Deno.test("the fold's states survive a restart, and locks are told once across i
   const second = await rig({ store });
   assertEquals(states(second, id), before);
   // The lock was never told; the next input tells it, once.
+  assertEquals(of(second, id, "helm.assumption.told"), []);
   await second.execute({ kind: "prompt", sessionId: id, text: "go" });
   await settle();
-  assertEquals(notes(second, id).length, 1);
+  const told = of(second, id, "helm.assumption.told");
+  assertEquals(told.length, 1);
+  assertEquals(
+    (told[0].native as { settled: number[] }).settled,
+    [of(second, id, "helm.assumption.settled")[0].seq],
+  );
   // A locked one stays unreplaceable after the restart too.
   const call = await second.driver.tool(id, "note_assumption", {
     text: "one, changed",

@@ -971,6 +971,12 @@ export interface PromptCommand extends CommandBase {
   text: string;
   /** Screenshots and the like. With any, `text` may be empty. */
   files?: AttachedFile[];
+  /**
+   * The id of an open assumption this message rejects, saying why. helm
+   * puts the agent's words before it in its own framing, and records the
+   * reject once the message has gone.
+   */
+  rejects?: string;
 }
 
 /**

@@ -148,6 +148,7 @@ import {
 import {
   AssumptionError,
   lockedNote,
+  rejectFrame,
   settledEvent,
   toldEvent,
 } from "./assumptions.ts";
@@ -2803,6 +2804,7 @@ export class AgentHost implements HostApi {
     origin: InputOrigin,
     typed?: string,
     attached: SavedAttachment[] = [],
+    rejects?: string,
   ): void {
     const human = origin.kind === "human";
     // Found before the prompt is appended: the agent's turn it answers.
@@ -2814,6 +2816,7 @@ export class AgentHost implements HostApi {
         issuedBy,
         origin,
         ...(human && typed !== undefined ? { typed } : {}),
+        ...(human && rejects !== undefined ? { rejects } : {}),
         ...(attached.length > 0
           ? {
             attachments: attached.map(({ name, ref }) => ({ name, ref })),
@@ -3401,6 +3404,8 @@ export class AgentHost implements HostApi {
     typed?: string,
     /** Files the person attached, which `text` names. */
     attached: SavedAttachment[] = [],
+    /** The assumption it rejects, which `text` frames. */
+    rejects?: string,
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
     if (!text.trim()) throw new CommandError("empty-prompt", "Write a prompt.");
@@ -3415,7 +3420,15 @@ export class AgentHost implements HostApi {
     }
     this.#requireNotHeldForCredits(session);
     const origin = promptOrigin(issuedBy);
-    this.#recordPrompt(session, text, issuedBy, origin, typed, attached);
+    this.#recordPrompt(
+      session,
+      text,
+      issuedBy,
+      origin,
+      typed,
+      attached,
+      rejects,
+    );
     if (session.archived) this.#archive(sessionId, false, issuedBy);
     // The user is here: the family's allowance is theirs to give back, and
     // what the bus held for this session follows what they typed.
@@ -3433,27 +3446,85 @@ export class AgentHost implements HostApi {
     sessionId: string,
   ): Promise<Record<string, unknown>> {
     const files = command.files ?? [];
-    if (files.length === 0) {
+    const rejects = command.rejects;
+    if (files.length === 0 && rejects === undefined) {
       return await this.#prompt(sessionId, command.text, command.issuedBy);
     }
     const session = this.#requireSession(sessionId);
-    const { dataDir } = this.#config;
-    if (!dataDir) {
-      throw new CommandError("no-attachments", "This helm cannot keep files.");
-    }
-    const attached = saveAttachments(dataDir, files);
     const typed = command.text.trim();
+    // Checked before anything is sent: a reject of one not open sends
+    // nothing, and the words stay in the box.
+    const rejected = rejects === undefined
+      ? null
+      : this.#rejection(sessionId, rejects, typed, command.issuedBy);
+    let attached: SavedAttachment[] = [];
+    if (files.length > 0) {
+      const { dataDir } = this.#config;
+      if (!dataDir) {
+        throw new CommandError(
+          "no-attachments",
+          "This helm cannot keep files.",
+        );
+      }
+      attached = saveAttachments(dataDir, files);
+    }
     const text = [
+      ...(rejected ? [rejectFrame(rejected.id, rejected.text)] : []),
       typed || "See what is attached.",
-      attachedNote(attached, session.provider),
+      ...(attached.length > 0
+        ? [attachedNote(attached, session.provider)]
+        : []),
     ].join("\n\n");
-    return await this.#prompt(
+    const result = await this.#prompt(
       sessionId,
       text,
       command.issuedBy,
       typed,
       attached,
+      rejected?.id,
     );
+    if (rejected) {
+      // The message has gone: the reject is recorded, with only the words
+      // the user typed as its note. One the agent replaced meanwhile is
+      // left as it is; the user's message said what they meant.
+      try {
+        const native = this.#overviewOf(sessionId).assumptions.settle(
+          rejected.id,
+          "reject",
+          typed,
+          command.issuedBy,
+        );
+        this.#append(sessionId, settledEvent(native));
+      } catch (error) {
+        if (!(error instanceof AssumptionError)) throw error;
+      }
+    }
+    return result;
+  }
+
+  /** The open assumption a message rejects, or why it cannot. */
+  #rejection(
+    sessionId: string,
+    id: string,
+    typed: string,
+    issuedBy: string,
+  ): { id: string; text: string } {
+    const fold = this.#overviewOf(sessionId).assumptions;
+    try {
+      fold.settle(id, "reject", typed, issuedBy);
+    } catch (error) {
+      if (error instanceof AssumptionError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+    if (!typed) {
+      throw new CommandError(
+        "empty-prompt",
+        "Say why you reject it: the agent is told your words.",
+      );
+    }
+    return { id, text: fold.text(id) ?? "" };
   }
 
   /**
@@ -3506,6 +3577,22 @@ export class AgentHost implements HostApi {
     else if (this.#startedAsks.get(session.id) !== !!context.sandboxAsks) {
       this.#startedAsks.delete(session.id);
     }
+    // A process that is not running takes no quiet note: what the user
+    // locked meanwhile goes first, in helm's words, with what starts it.
+    const locks = live || !text.trim()
+      ? []
+      : this.#overviewOf(session.id).assumptions.untold();
+    if (locks.length > 0) text = `[helm: ${lockedNote(locks)}]\n\n${text}`;
+    const told = (result: CommandExecutionResult) => {
+      if (locks.length === 0 || result.status !== "succeeded") return;
+      this.#append(
+        session.id,
+        toldEvent(
+          { settled: locks.map((lock) => lock.seq) },
+          locks.map((lock) => lock.id),
+        ),
+      );
+    };
     const from = {
       ...(origin ? this.#input(text, origin) : { text }),
       ...imagesOf(attached),
@@ -3519,10 +3606,9 @@ export class AgentHost implements HostApi {
         { resume: context },
       );
       this.#keepProviderSessionId(session.id, result);
+      told(result);
       if (!live && result.status === "succeeded") {
         this.#toldAtStart(session, "resume", context);
-        // Its process runs now: what the user locked meanwhile is told.
-        await this.#tellLocks(session);
       }
       return result;
     }
@@ -3533,10 +3619,9 @@ export class AgentHost implements HostApi {
       ...opening,
     });
     this.#keepProviderSessionId(session.id, result);
+    told(result);
     if (result.status === "succeeded") {
       this.#toldAtStart(session, "start", context);
-      // A session started anew (moved, or never started): the same.
-      await this.#tellLocks(session);
     }
     if (result.status !== "succeeded" && opening.continues) {
       this.#carryFailed(session.id);

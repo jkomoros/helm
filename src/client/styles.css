@@ -3733,8 +3733,27 @@ helm-info[open] .info-bubble {
 
 .assumption-note {
   flex: 1 0 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
   font-size: 12.5px;
   color: var(--muted);
+}
+
+.push-back.reject q {
+  overflow-wrap: anywhere;
+}
+
+@media (pointer: coarse) {
+  .assumption-actions button {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  .assumption-claim,
+  .assumption-fold {
+    min-height: 44px;
+  }
 }
 
 .assumption-fold {
@@ -4046,19 +4065,22 @@ helm-info[open] .info-bubble {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  /* An agent's words beside the add box: shown, never put in it. */
-  .claim-beside {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: baseline;
-    gap: 4px 8px;
-    margin: 0 0 6px;
-    padding: 6px 10px;
-    border-left: 3px solid var(--provider-claude);
-    font-size: 13px;
-  }
+}
 
-  .claim-beside q {
-    flex: 1 1 16em;
-  }
+/* An agent's words beside the add box: shown, never put in it. */
+.claim-beside {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  margin: 0 0 6px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--provider-claude);
+  font-size: 13px;
+}
 
+.claim-beside q {
+  flex: 1 1 16em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

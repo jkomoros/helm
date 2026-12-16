@@ -395,6 +395,9 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         text: text(raw.text, "text", MAX_TEXT),
         files: attachedFiles(raw.files),
+        ...(raw.rejects === undefined
+          ? {}
+          : { rejects: text(raw.rejects, "rejects", 20) }),
       };
     case "feedback":
       return {

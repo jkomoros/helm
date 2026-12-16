@@ -60,11 +60,11 @@ From the top:
    agent made, each one sentence in its own words, drawn in the agent's frame
    (never as a permission card or in the user's accent). The header counts them
    ("🔒 2 locked · 3 open"). Each open one has ✓ (lock) and ✗ (reject). Lock is
-   one tap. Reject puts the agent's words, quoted, in the composer with "No: "
-   after them, and the next message sent records the reject with its words as
-   the note, then goes to the agent as usual. Locked ones fold into a list one
-   tap away, each with "Make it a claim…"; rejected and replaced ones into
-   another.
+   one tap. Reject shows the agent's words above the composer (never in it) and
+   focuses it; the next message sent carries `rejects` on its `prompt` command,
+   and goes to the agent after helm's own framing of the quote. Locked ones fold
+   into a list one tap away, each with "Make it a claim…"; rejected and replaced
+   ones into another.
 5. **Work.** Every session below over the bus, parents before children, indented
    by generation: its state or current activity, its newest report to its parent
    folded to one line (opens in place; a failed one is open with its error), how
@@ -118,7 +118,17 @@ Seven event kinds, in the session's own log, append-only like every other:
   stays in the log.
 - `helm.assumption.settled {assumption, verdict: "lock" | "reject", note?,
   issuedBy, origin: {kind: "human", issuedBy}}`:
-  the user's `settle-assumption`, on an open one only. The first settles it.
+  the user's, on an open one only; the first settles it. A lock comes from
+  `settle-assumption`. A reject comes from a `prompt` with `rejects: "aN"`: helm
+  checks the assumption is open and the message not empty before sending
+  anything, sends the agent
+  `[helm: the user rejects your assumption aN: “…”. What they typed about it
+  follows.]`
+  and their words, and records the reject only once that has gone, with only
+  what they typed as `note`. The `helm.prompt` keeps the framed text for the
+  agent, `typed` (what claims read, and what the transcript shows) and
+  `rejects`. `settle-assumption` takes `reject` too, for a client that has
+  already sent its message.
 - `helm.assumption.told {settled}`: the seqs of the locks helm told the agent
   of, on its own channel.
 
@@ -129,9 +139,11 @@ already replaced one. A lock tells the agent, in a quiet note on helm's channel
 (`origin {kind: "system", reason: "assumption-locked"}`, never the user's input,
 starting no turn): "The user locked your assumption a2: “…” Hold to it. If one
 must change, ask the user." Only a running process takes a quiet note: one that
-is not running is told right after its next input starts it. What was told is
-logged, so a restart tells the rest and nothing twice. A reject tells the agent
-nothing of its own: the user's message is what it is told.
+is not running is told in helm's framing ahead of the input that next starts it
+(`[helm: The user locked …]`), so it knows before that turn's work; the logged
+prompt stays as the user typed it. What was told is logged, so a restart tells
+the rest and nothing twice. A reject tells the agent nothing of its own: the
+user's message is what it is told.
 
 A review is no event of its own: the spawn's `helm.bus.sent` (type `spawn`, in
 the parent's log) carries `reviews {label, mark, version}`, the parent's mark
@@ -333,7 +345,11 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 - Ids are `a1`, `a2`, … per session, so the agent and the user can name one.
 - A lock is not undone from the page; an agent that needs one changed asks the
   user, who says so in a message.
-- A reject's note is the whole message sent, the quote included.
+- A reject's note is only what the user typed; the quote is helm's framing.
+- A reject whose assumption the agent replaced while the message was in flight
+  is not recorded; the message itself still went.
+- Locks are told at least once: a crash between telling and logging it tells it
+  again after the restart.
 - Rejecting and pushing back are one at a time: starting either clears the
   other, so one message answers one thing.
 - A descendant's open assumptions are not listed in Needs you; they are on its

@@ -75,6 +75,8 @@ export class AssumptionFold {
 
   /** Takes one event in; true if it was one of the fold's. */
   apply(event: EventRecord): boolean {
+    // Only helm writes these; nothing a provider reports is taken as one.
+    if (event.source !== "helm") return false;
     switch (event.kind) {
       case ASSUMPTION_KIND: {
         const native = event.native as AssumptionEvent;
@@ -280,6 +282,15 @@ export function foldAssumptions(events: EventRecord[]): AssumptionFold {
   const fold = new AssumptionFold();
   for (const event of events) fold.apply(event);
   return fold;
+}
+
+/**
+ * helm's framing of a message that rejects an assumption: the agent's own
+ * words, named as such, before what the user typed.
+ */
+export function rejectFrame(id: string, text: string): string {
+  return `[helm: the user rejects your assumption ${id}: “${text}”. ` +
+    "What they typed about it follows.]";
 }
 
 /** What helm tells the agent, on its own channel, of a lock. */

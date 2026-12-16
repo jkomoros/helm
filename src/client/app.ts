@@ -68,8 +68,6 @@ import {
   lastSaid,
   newestReply,
   type PendingReject,
-  rejectAfterSend,
-  rejectDraft,
   type SessionView,
   ViewChoice,
 } from "./overview-model.ts";
@@ -932,30 +930,21 @@ export class HelmApp extends LitElement {
   }
 
   /**
-   * The user rejects an assumption: the composer takes the agent's words,
-   * quoted, and the reject is recorded once their message has gone.
+   * The user rejects an assumption: their next message says why. The
+   * agent's words are shown beside the composer, never put in it, so what
+   * is sent as typed is theirs alone; helm frames the quote itself.
    */
   #rejectOn(sessionId: string, assumption: OverviewAssumption): void {
-    this.#rejecting = { sessionId, assumption: assumption.id };
+    this.#rejecting = {
+      sessionId,
+      assumption: assumption.id,
+      text: assumption.text,
+    };
     if (this.#pushBack?.sessionId === sessionId) this.#pushBack = null;
-    const key = `message:${sessionId}`;
-    const before = this.#drafts.get(key);
-    const draft = rejectDraft(
-      assumption.text,
-      typeof before === "string" ? before : "",
-    );
-    this.#drafts.set(key, draft);
     this.requestUpdate();
-    this.updateComplete.then(() => {
-      const box = this.querySelector<HTMLTextAreaElement>(
-        ".composer textarea",
-      );
-      if (!box || box.dataset.draft !== key) return;
-      box.value = draft;
-      this.#autosize(box);
-      box.focus();
-      box.setSelectionRange(draft.length, draft.length);
-    });
+    this.updateComplete.then(() =>
+      this.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus()
+    );
   }
 
   /** Opens claims' add box with a locked assumption's words beside it. */
@@ -1386,11 +1375,14 @@ export class HelmApp extends LitElement {
       : null;
     if (rejecting) this.#rejecting = null;
     // Its draft stays until helm has the message, unless more is typed.
+    // A reject is recorded by helm once the message has gone, with only
+    // these words as its note.
     const receipt = await this.#command({
       kind: "prompt",
       sessionId,
       text,
       ...(files.length > 0 ? { files: sentFiles(files) } : {}),
+      ...(rejecting ? { rejects: rejecting.assumption } : {}),
     });
     if (receipt.status === "succeeded") attachments.sent();
     // Nothing attached is lost to a failed send either.
@@ -1408,17 +1400,9 @@ export class HelmApp extends LitElement {
         });
       } else if (!this.#pushBack) this.#pushBack = pushBack;
     }
-    if (rejecting) {
-      // Recorded once the agent has the words; a failed send rejects
-      // nothing, and the next try still does.
-      const settle = rejectAfterSend(
-        rejecting,
-        sessionId,
-        text,
-        receipt.status === "succeeded",
-      );
-      if (settle) await this.#command(settle);
-      else if (!this.#rejecting) this.#rejecting = rejecting;
+    // A failed send rejects nothing, and the next try still does.
+    if (rejecting && receipt.status !== "succeeded" && !this.#rejecting) {
+      this.#rejecting = rejecting;
     }
     const showing = box.isConnected && box.dataset.draft === draft;
     if (receipt.status === "succeeded") {
@@ -4344,8 +4328,10 @@ export class HelmApp extends LitElement {
           : nothing}
         ${rejecting
           ? html`
-            <div class="push-back">
-              Your next message rejects assumption ${rejecting.assumption}.
+            <div class="push-back reject">
+              <span>Your next message rejects ${rejecting.assumption}, saying
+                why. The agent's words:
+                <q>${rejecting.text}</q></span>
               <button
                 class="plain"
                 aria-label="Do not reject it"

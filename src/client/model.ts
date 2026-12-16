@@ -658,7 +658,10 @@ export class Transcript {
         const files = sentFiles(data);
         // With files, the text names where they were saved, for the agent;
         // the human is shown what they typed, and the files themselves.
-        const typed = files.length > 0 && typeof data.typed === "string"
+        // A reject is helm's framing of the agent's words before theirs: the
+        // human is shown what they typed.
+        const typed = (files.length > 0 || typeof data.rejects === "string") &&
+            typeof data.typed === "string"
           ? data.typed
           : null;
         push({

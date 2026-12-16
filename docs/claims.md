@@ -14,6 +14,16 @@ settled. This note says what holds that together, what is built, and what is
 not. Revisit it when any of the rules below starts to get in the way: they are
 the point of the design, not an accident of it.
 
+**Revisited 2026-12-15: confirm mode.** The user asked to ramp up slowly and to be
+mostly in a confirm mode: a few high-leverage things at a time that he can
+affirm, with helm working out where his steers contradict and how to make them
+cohere. Three things changed. A seed load now tells agents nothing (rule 3 lost
+its exception). An agent may now draft a claim's words and scope, including a
+condition in words, as a resolution or on a question's answer (rule 7 was
+rewritten). And the page opens on a queue, **Next**, ordered for a plain yes
+first. Rule 2 did not change: every path that makes anything true of a claim
+still takes a command from the page.
+
 ## The rules
 
 1. **Only words the user typed are evidence.** An agent's output, a tool result, a
@@ -29,15 +39,18 @@ the point of the design, not an accident of it.
    proposal (`uncertain`, `unscreened`, held) or one more quote under a claim
    already there, and a quote counts only if it is, word for word, in the typed
    message. What the gardener says becomes a link nobody has confirmed, a
-   suggestion, or a question. No agent's output activates a claim, confirms a
-   link, settles a question or releases a hold: those paths take a command from
-   the page.
+   suggestion, a question, a recommendation to affirm, or a drafted resolution.
+   Its reply to something he typed is shown under his words and is nothing more.
+   No agent's output activates a claim, confirms a link, settles a question,
+   applies a resolution or releases a hold: those paths take a command from the
+   page.
 3. **Every new or reworded claim is held until the user says which kind it is.** At
    confirm time he picks: about how agents work (it is told to agents), or
    touching an outward act (it is kept on record and told to no agent; see rule
-   4). A word list (`looksOutward`) only pre-selects the second button and never
-   decides. New words, or the same words reaching somewhere new, are held again.
-   The one exception is the first seed load, below.
+   4). A word list (`looksOutward`) only pre-selects one of the two and never
+   decides, so the common case is one press. New words, or the same words
+   reaching somewhere new, are held again. There is no exception: a seed load
+   brings every claim in held.
 4. **A claim is never a permission.** No code that answers a permission request
    reads claims. And a claim never stands in for his go on an outward act: one
    he has marked outward is told to no agent, and cannot be released. See "An
@@ -54,18 +67,28 @@ the point of the design, not an accident of it.
    may draft a tighter line per claim; a drafted line is used only after the user
    has read it beside the claim and approved it, and only while the claim's text
    and scope are what they were then.
-7. **An option's words never become a claim.** A question's options carry
-   `effects` (keep, withdraw, narrow, replace) per claim. Picking one fills in a
-   preview; what is applied is a decision per claim, recorded with the answer. A
-   narrowed claim is the words the user types. An answer can be taken back
-   (`reopen`), which restores each claim nothing has changed since and leaves
-   one that has (reworded, moved, released) exactly as it is.
-8. **The account rules hold.** The three agents (extractor, writer, gardener)
-   run as ordinary sessions of the existing driver, on the existing login: no
-   API key, no direct call, no `claude -p`. Their sessions have role `claims`,
-   no tools, no settings and no MCP servers; they refuse further prompts and
-   refuse any permission request. `claims.agents` is **off by default**: helm
-   spends no quota on claims until the config says so.
+7. **An agent may draft a claim's words; they become a claim, at `owner`
+   integrity, only by the user pressing apply on a card that showed him those exact
+   words.** A draft lives in a resolution's alternative or on a question
+   option's `narrow` effect, and is not a claim, a quote or a line in the
+   instructions. He can change the words before pressing; history records what
+   was drafted, by whom, and whether he changed it. The host applies only what
+   the stored draft names, change for change: the page may alter the words and
+   scope of a drafted revision and say which kind each claim is, and nothing
+   else (`resolve` in `engine.ts`). A resolution is refused once a claim it
+   names has been reworded, moved or withdrawn since it was drafted. Drafted
+   words are never stored as a quote of his: the claim made from them carries
+   the quotes of the claim it came from. An option's label is still only a
+   label. An answer can be taken back (`reopen`), which restores each claim
+   nothing has changed since and leaves one that has exactly as it is; an
+   applied resolution has no one-press undo.
+8. **The account rules hold.** The agents (extractor, writer, gardener, and the
+   one that replies to what he types about a claim) run as ordinary sessions of
+   the existing driver, on the existing login: no API key, no direct call, no
+   `claude -p`. Their sessions have role `claims`, no tools, no settings and no
+   MCP servers; they refuse further prompts and refuse any permission request.
+   `claims.agents` is **off by default**: helm spends no quota on claims until
+   the config says so.
 
 A claim is **active** (told to agents) when it is `standing`, not held, not
 marked outward, and its integrity is `owner` or `trusted`. Everything else is
@@ -74,16 +97,19 @@ a held or rejected claim's words cannot come back in through them.
 
 ## The model
 
-| Thing    | What it is                                                                                                                                                                                       |
-| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Claim    | `text`, `kind`, `scope {repos, providers, when}`, `load`, `integrity`, `author`, `held`, `outward`, `flagged`, `replaces`, `supersededBy`, `retracted`, `beside`, `sources`; `status` is derived |
-| Source   | The user's words verbatim, `stance` for or against, the agent turn they answered (context only), where and when typed                                                                                |
-| Link     | A typed edge between two claims: `restsOn`, `refines`, `conflictsWith`, `related`; who stated it, why, and `proposed`, `confirmed` or `rejected`. Only confirmed links count                     |
-| Context  | Something the user typed about a claim, a link, a question or a whole group. Shown, and handed to the gardener above everything else                                                                 |
-| Question | Two or more claims that pull apart, or one that is unclear; sides with quotes; options with effects; an answer of per-claim decisions                                                            |
-| Wording  | A model's drafted line for one claim, tied to a digest of that claim's text and scope                                                                                                            |
-| Proposal | The gardener's suggested merge, scope or load for a claim. Accepting a scope change re-holds the claim; accepting a merge keeps both on record                                                   |
-| Score    | `priority = load × uncertainty`, with every part named in `reasons`. Worked out in one place, `src/host/claims/score.ts`                                                                         |
+| Thing      | What it is                                                                                                                                                                                                                                       |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claim      | `text`, `kind`, `scope {repos, providers, when}`, `load`, `integrity`, `author`, `held`, `outward`, `flagged`, `replaces`, `supersededBy`, `retracted`, `beside`, `sources`; `status` is derived                                                 |
+| Source     | The user's words verbatim, `stance` for or against, the agent turn they answered (context only), where and when typed                                                                                                                                |
+| Link       | A typed edge between two claims: `restsOn`, `refines`, `conflictsWith`, `related`; who stated it, why, and `proposed`, `confirmed` or `rejected`. Only confirmed links count                                                                     |
+| Context    | Something the user typed about a claim, a link, a question or a whole group. Shown, and handed to the gardener above everything else                                                                                                                 |
+| Question   | Two or more claims that pull apart, or one that is unclear; sides with quotes; options with effects; an answer of per-claim decisions                                                                                                            |
+| Wording    | A model's drafted line for one claim, tied to a digest of that claim's text and scope                                                                                                                                                            |
+| Proposal   | The gardener's suggested merge, scope or load for a claim. Accepting a scope change re-holds the claim; accepting a merge keeps both on record                                                                                                   |
+| Resolution | An agent's draft of how claims that pull apart could cohere: one to three alternatives, each a set of per-claim changes (`keep`, `withdraw`, `revise` with drafted words or scope, `add` a claim split off another), applied whole or not at all |
+| Reply      | An agent's answer to a note the user typed on a claim, a question or a resolution. Shown under the note; never evidence                                                                                                                              |
+| Next       | The queue: everything waiting for him, ordered by `nextQueue` in `score.ts`, each item with its `rank` and the reasons for it                                                                                                                    |
+| Score      | `priority = load × uncertainty`, with every part named in `reasons`. Worked out in one place, `src/host/claims/score.ts`                                                                                                                         |
 
 **Load** is how much rides on a claim: what was first judged, how many claims
 rest on it through confirmed links, how often it was said, whether it touches an
@@ -94,32 +120,68 @@ confirmed long ago, or resting on a claim that is itself shaky. The Questions
 tab is ordered by it, the Hotspots tab draws it, and the gardener is shown the
 highest first.
 
+**The queue** is a second ordering, for confirm mode: what is most worth a
+minute of his and most likely a plain yes. A claim waiting for his yes ranks by
+its load, how often and in how many sessions he said it, and whether the seed
+found it consistent; it sinks when nothing he typed backs it, when he said
+something against it, or when it clashes with a claim not yet settled. It
+**rises** when it clashes with a claim he has affirmed, since that clash is now
+about what agents are told. A drafted resolution, a question whose answers say
+what they do, and the gardener's recommendation all rank above the rest. A claim
+with a resolution or a question open about it is decided on that card and has
+none of its own. It is arithmetic over the record, so it is the same with
+`claims.agents` off.
+
 ## What is built
 
-| Piece                                                                                                           | Where                                          |
-| --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
-| The ledger (claims, sources, links, append-only history) behind `ClaimLedger`, and helm's own bookkeeping       | `src/host/claims/store.ts`                     |
-| What may be told, what reads as outward, which sessions a scope reaches                                         | `src/host/claims/policy.ts`                    |
-| Priority                                                                                                        | `src/host/claims/score.ts`                     |
-| Loading the seed (`deno task claims:import`, or the button)                                                     | `src/host/claims/seed.ts`                      |
-| Reading typed messages for steers: batched, bounded per day                                                     | `src/host/claims/extract.ts`                   |
-| The gardener's prompt and the checks on its answer                                                              | `src/host/claims/gardener.ts`                  |
-| The instructions and drafted lines                                                                              | `src/host/claims/instructions.ts`              |
-| Everything that changes a claim, scheduling and budgets                                                         | `src/host/claims/engine.ts`                    |
-| Origin on inputs, capture, claims sessions, the commands                                                        | `src/host/host.ts`, `src/web/protocol.ts`      |
-| The page: Questions, Hotspots (graph and list), Proposed, Held, Active, Unsettled, Gone, Gardener, Instructions | `src/client/claims-view.ts`, `claims-graph.ts` |
+| Piece                                                                                                                      | Where                                          |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
+| The ledger (claims, sources, links, append-only history) behind `ClaimLedger`, and helm's own bookkeeping                  | `src/host/claims/store.ts`                     |
+| What may be told, what reads as outward, which sessions a scope reaches                                                    | `src/host/claims/policy.ts`                    |
+| Priority, and the queue                                                                                                    | `src/host/claims/score.ts`                     |
+| Loading the seed (`deno task claims:import`, or the button)                                                                | `src/host/claims/seed.ts`                      |
+| Reading typed messages for steers: batched, bounded per day                                                                | `src/host/claims/extract.ts`                   |
+| The gardener's prompt, which claims it is shown together, and the checks on its answer and on any drafted resolution       | `src/host/claims/gardener.ts`                  |
+| Replying to what he types about a claim                                                                                    | `src/host/claims/say.ts`                       |
+| The instructions and drafted lines                                                                                         | `src/host/claims/instructions.ts`              |
+| Everything that changes a claim, scheduling and budgets                                                                    | `src/host/claims/engine.ts`                    |
+| Origin on inputs, capture, claims sessions, the commands                                                                   | `src/host/host.ts`, `src/web/protocol.ts`      |
+| The page: Next, then Questions, Hotspots (graph and list), Proposed, Held, Active, Unsettled, Gone, Gardener, Instructions | `src/client/claims-view.ts`, `claims-graph.ts` |
 
-**The seed.** The first load keeps a claim active only if the seed has it
-consistent, it rests on words the user typed, and it does not read as outward. Those
-are marked `trusted`: shown as "from seed, not yet confirmed by you", counted in
-uncertainty, and raised to `owner` only by his confirming them. Everything else
-is held or a question. A second load is refused as a first load; later seeds
-bring proposals only. The page loads in two steps: it first counts what a load
-would do (how many claims would be told to agents at once, unread), and loads
-only on a second press. The label "typed by the user" on a seed quote is the seed
-file's own say-so; nothing checks it against a transcript, so whoever can write
-`data/claims-seed` before the first load can plant an active claim. That is the
-same trust helm places in its data directory everywhere.
+**The seed.** A load tells agents nothing. Every claim comes in held, whatever
+the seed says of it, and is told to an agent only after the user affirms it, which
+also raises it to `owner`. What the seed found consistent, resting on words he
+typed, is marked `trusted`: that only ranks it earlier in the queue. Everything
+else is `unscreened`, like a model's wording. A second load is refused as a
+first load; later seeds bring proposals only. Because nothing goes live, the
+page loads it in one step and says how many claims are waiting. The label "typed
+by the user" on a seed quote is the seed file's own say-so; nothing checks it
+against a transcript, so whoever can write `data/claims-seed` before the load
+can plant a quote under a held claim. That is the same trust helm places in its
+data directory everywhere.
+
+**Next.** The page opens on the queue and shows five cards at a time, the next
+arriving as one is cleared; "Later" sets a card aside until the page reloads. An
+affirm card shows the claim, his quotes, anything it clashes with and the
+gardener's sentence if it gave one, with one primary button (tell agents, or
+keep as outward, whichever the word list pre-selects), "Tweak the words" and
+"No". A resolution card shows each claim as it is and what it would become, in
+boxes he can edit, and one Apply. A question whose answers say what they do
+shows each answer the same way. The header carries the queue's count, which
+opens this tab; it is not drawn when nothing waits.
+
+**Saying more.** Every claim, question and resolution card has a box. What he
+types is a context note (his words, kept whether or not anyone answers). With
+agents on, it is also put to one fresh call on the gardener's model (`reply` in
+`engine.ts`), shown that claim, the claims nearest it and the thread so far,
+which answers with a short reply and, when his words change what a claim should
+say, a drafted resolution. He locks that in by applying it, and the note that
+prompted it is then kept as a quote under the changed claim. The reply is an
+agent's words: it is stored apart from notes and quotes, shown marked as such,
+and never handed to the gardener. A claims session still answers once and takes
+no further prompt, so each turn is a new call given the thread. Bounded by
+`maxSayRunsPerDay`; past it, or with agents off, the note is kept and the box
+says so.
 
 **An outward claim and the tap.** The user's ruling (2026-12-15): helm's default
 mode stays `auto`, and a released outward claim must never substitute for his
@@ -150,23 +212,38 @@ is built:
 
 **The gardener.** Propose-only, an ordinary helm session on the gardener model
 (Opus). It runs a while after the claims change (`gardenerDelayMinutes`) and on
-a sweep when nothing has (`gardenerSweepHours`), is shown at most
-`gardenerBatchClaims` of the highest-priority claims with their links and the user's
-notes, and is bounded by `maxGardenerRunsPerDay` and `maxGardenerTokensPerDay`.
-It adds no question beyond `maxOpenQuestions`, and none for a set of claims that
-already has one open. The Gardener tab has the switch, "last ran / next run /
-spent", and a "Look now" button. Its call goes through one function (`CallAgent`
-in `engine.ts`), which is the seam for running it as a bus-spawned session
-later.
+a sweep when nothing has (`gardenerSweepHours`), and is bounded by
+`maxGardenerRunsPerDay` and `maxGardenerTokensPerDay`. Every affirm, apply,
+answer and note marks the record changed, so it looks again.
+
+It is shown at most `gardenerBatchClaims` claims, chosen so that the pairs that
+matter are in front of it (`gardenerBatch`): the newest proposals first, then
+the most in doubt until half the seats are filled, then for each claim seated
+the claims it most resembles or is linked to, active or held (`affinity`: an
+existing link, the same kind, scopes that meet, shared words). The prompt lists
+those pairs. From that it may draft **resolutions** where claims cannot all be
+followed as written; say which held claims to **affirm** next and why; and
+suggest links, merges, scopes, loads and questions as before. Every item is
+checked against the claims it was shown (`readSuggestions`, `readResolution`):
+an alternative that names a claim outside its resolution, an unknown effect,
+words longer than a claim may be, or a new claim already on record is dropped
+whole, since half a set of changes is not the coherent record it was drafted to
+be. Nothing is stored for a set of claims that already has an open resolution or
+an open question, or that he dismissed while the claims are unchanged. It adds
+no question beyond `maxOpenQuestions`. The Gardener tab has the switch, "last
+ran / next run / spent", and a "Look now" button. Its call goes through one
+function (`CallAgent` in `engine.ts`), which is the seam for running it as a
+bus-spawned session later.
 
 The seed's questions came with answers that are words only: nothing says what
 each would do to a claim. The gardener is shown up to 12 such open questions
 whose claims are all in its batch, and may say what each answer means for each
-claim. That is stored on the option (`effectsBy: "gardener"`) and does one
-thing: it fills in the card's per-claim choices when the user picks that answer, for
-him to change before Apply. So the seed's questions get filled in over several
-passes, and with `agents` off they are not filled in at all. A claim withdrawn
-or replaced can be brought back from the Gone tab; it comes back held.
+claim, drafting the narrower words where an answer keeps a claim only in part.
+That is stored on the option (`effectsBy: "gardener"`) and does one thing: it
+fills in the card, so the answer is one press that he can still change first. So
+the seed's questions get filled in over several passes, and with `agents` off
+they are not filled in at all and are settled by hand. A claim withdrawn or
+replaced can be brought back from the Gone tab; it comes back held.
 
 All numbers are in `helm.config.json` under `claims`, with bounds
 (`DEFAULT_CLAIMS_CONFIG`, `CLAIMS_CONFIG_BOUNDS`). One claims run at a time. A
@@ -259,7 +336,8 @@ rejected. What is released, and when: a claim's line, once the user has confirme
 its words and said it is about how agents work; an outward claim's line, never
 (until helm can hold each act it covers for his tap). Integrity: only words with
 the owner's integrity may become or change a claim; a model's words carry
-`unscreened` until he endorses them.
+`unscreened` until he endorses them, and a model's draft is endorsed only by his
+apply on the card that showed it.
 
 Each of those is enforced in ordinary code, not by labels:
 
@@ -295,7 +373,18 @@ explicit UI act, per item; and a label that a rewording invalidates.
   say-so; nothing checks that its words do not in fact ask for an outward act.
   The preamble says the lines grant nothing, and nothing in helm treats them as
   a grant.
-- Nobody has reviewed the seed.
+- Nobody has reviewed the seed. It no longer matters for what agents are told:
+  each claim is read on its card before it is affirmed.
+- The agents' prompts (the gardener's, rewritten for resolutions, and the new
+  reply prompt) have only been run against the tests' canned answers, never a
+  live model. The checks on their answers are what is verified.
+- The host cannot tell words the user changed on a card from words the page
+  invented: both arrive as his edit. It does check that only claims and effects
+  the stored draft names are touched. The rest is the Permissions debt.
+- The extractor is shown active claims only, so until claims are affirmed it
+  will propose again things the held seed claims already say. The gardener is
+  shown those pairs and can suggest the merge.
+- An applied resolution cannot be taken back in one press, as an answer can.
 
 **Not built.** Each is a design, not code, and none has a stub that pretends.
 

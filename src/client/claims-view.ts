@@ -18,19 +18,24 @@ import type {
   Decision,
   Effect,
   LinkType,
+  NextItem,
+  OptionEffect,
   Proposal,
   Question,
+  Resolution,
   Scope,
   Score,
   Source,
   Wording,
 } from "../host/claims/types.ts";
+import { looksOutward } from "../host/claims/policy.ts";
 import type { Receipt } from "../host/types.ts";
 import { byPriority, clusterOf, layoutGraph } from "./claims-graph.ts";
 import type { NewCommand } from "./connection.ts";
 import type { Drafts } from "./drafts.ts";
 
 type Tab =
+  | "next"
   | "questions"
   | "hotspots"
   | "proposed"
@@ -41,7 +46,18 @@ type Tab =
   | "suggestions"
   | "instructions";
 
+/** How many things the Next tab puts in front of the human at once. */
+const NEXT_SHOWN = 5;
+
 const TABS: { tab: Tab; label: string; about: string }[] = [
+  {
+    tab: "next",
+    label: "Next",
+    about: "What is most worth a minute of yours, a few at a time: mostly " +
+      "things to say yes to. Nothing is told to an agent, and no drafted " +
+      "word becomes a claim, until you press the button on its card. The " +
+      "other tabs hold everything, for when you want to look around.",
+  },
   {
     tab: "questions",
     label: "Questions",
@@ -58,15 +74,16 @@ const TABS: { tab: Tab; label: string; about: string }[] = [
   {
     tab: "proposed",
     label: "Proposed",
-    about: "Worded by a model from messages you typed, or from the seed with " +
-      "no quote of yours. None reaches an agent until you say yes and say " +
-      "which kind it is.",
+    about: "Worded by a model from messages you typed, or prepared from " +
+      "earlier transcripts and not found settled there. None reaches an " +
+      "agent until you say yes and say which kind it is.",
   },
   {
     tab: "held",
     label: "Held",
-    about: "Yours, and not given to agents: either you have not yet said " +
-      "which kind it is, or you said it touches an outward act (pushing, " +
+    about: "On record and not given to agents: prepared from your earlier " +
+      "transcripts and not yet affirmed, or yours with its kind not yet " +
+      "said, or one you said touches an outward act (pushing, " +
       "merging, posting, deleting, acting unasked). Those are kept on " +
       "record and told to no agent: a claim must not stand in for your go " +
       "on each such act.",
@@ -85,9 +102,10 @@ const TABS: { tab: Tab; label: string; about: string }[] = [
   {
     tab: "suggestions",
     label: "Gardener",
-    about: "An agent that reads the claims most in doubt and suggests links, " +
-      "merges, scopes and questions. It only proposes: nothing here changes " +
-      "a claim until you accept it, and accepting never lets a held claim go.",
+    about: "An agent that reads the claims most in doubt, with the claims " +
+      "each is likeliest to touch, and drafts resolutions, links, merges, " +
+      "scopes and questions. It only proposes: nothing here changes a claim " +
+      "until you accept it.",
   },
   {
     tab: "instructions",
@@ -153,7 +171,47 @@ export function scopeLine(scope: Scope): string {
 
 interface Answering {
   option?: number;
-  decisions: Map<string, { effect: Effect; by?: string; reach?: Reach }>;
+  decisions: Map<
+    string,
+    {
+      effect: Effect;
+      by?: string;
+      reach?: Reach;
+      /** What the option picked drafted for a narrowing, to start from. */
+      draft?: string;
+      draftScope?: Scope;
+    }
+  >;
+}
+
+/** One claim's part in a resolution or an answer, as a card shows it. */
+interface ChangeRow {
+  /** Where its fields keep their drafts. */
+  key: string;
+  claimId: string;
+  effect: "keep" | "withdraw" | "revise" | "add" | "replace";
+  /** Drafted words and scope, for `revise` and `add`. */
+  text?: string;
+  scope?: Scope;
+  /** For `replace`: the claim that takes its place. */
+  by?: string;
+}
+
+function nextKey(item: NextItem): string {
+  switch (item.kind) {
+    case "affirm":
+      return `a:${item.claimId}`;
+    case "resolution":
+      return `r:${item.resolutionId}`;
+    case "question":
+      return `q:${item.questionId}`;
+    case "proposal":
+      return `p:${item.proposalId}`;
+    case "link":
+      return `l:${item.linkId}`;
+    case "wording":
+      return `w:${item.wordingId}`;
+  }
 }
 
 export class ClaimsPane {
@@ -165,13 +223,20 @@ export class ClaimsPane {
   #open = new Set<string>();
   /** The claim picked in the hotspot view. */
   #picked: string | null = null;
-  /** What loading the seed would do, once asked. */
-  #seedPreview: Record<string, unknown> | null = null;
   #answering = new Map<string, Answering>();
+  /** Cards set aside for later, until the page is reloaded. */
+  #later = new Set<string>();
+  /** The alternative shown on each resolution's card. */
+  #alternative = new Map<number, number>();
   #graph = true;
 
   constructor(options: ClaimsPaneOptions) {
     this.#options = options;
+  }
+
+  /** Shows the queue of things to decide. */
+  showNext(): void {
+    this.#tab = "next";
   }
 
   /** A newer summary than the claims held: they are asked for again. */
@@ -201,55 +266,32 @@ export class ClaimsPane {
     return receipt;
   }
 
-  /** Loading the seed takes two steps: count what it would do, then do it. */
-  #seedBanner(): TemplateResult {
+  /** A field's draft if the human has typed in it, else what it started with. */
+  #field(key: string, kept: string): string {
+    const typed = this.#options.drafts.get(key);
+    return typeof typed === "string" ? typed : kept;
+  }
+
+  /** Loading the seed tells agents nothing, so it is one step. */
+  #seedBanner(count: number): TemplateResult {
     const busy = this.#options.busy.has("claims:import");
-    const preview = this.#seedPreview;
-    const count = (key: string) =>
-      typeof preview?.[key] === "number" ? preview[key] : 0;
-    if (!preview) {
-      return html`
-        <button
-          ?disabled="${busy}"
-          @click="${async () => {
-            const receipt = await this.#run(
-              { kind: "claims-import", preview: true },
-              "claims:import",
-            );
-            if (receipt.status === "succeeded") {
-              this.#seedPreview = { ...receipt.result };
-              this.#redraw();
-            }
-          }}"
-        >See what loading them would do</button>
-      `;
-    }
     return html`
-      <p>
-        Loading now would add <b>${count("claims")}</b> claims: <b>${count(
-          "active",
-        )}</b> told to agents at once, in the seed's wording, which you have not
-        read; <b>${count("held")}</b> held; <b>${count("proposed")}</b>
-        proposed. ${count("questions")} questions would be asked.
-      </p>
-      <div class="claim-actions">
-        <button
-          class="primary"
-          ?disabled="${busy}"
-          @click="${async () => {
-            await this.#run({ kind: "claims-import" }, "claims:import");
-            this.#seedPreview = null;
+      <button
+        class="primary"
+        ?disabled="${busy}"
+        @click="${async () => {
+          const receipt = await this.#run(
+            { kind: "claims-import" },
+            "claims:import",
+          );
+          if (receipt.status === "succeeded") {
+            this.#tab = "next";
             this.#redraw();
-          }}"
-        >Load them, and tell agents the ${count("active")}</button>
-        <button
-          class="plain"
-          @click="${() => {
-            this.#seedPreview = null;
-            this.#redraw();
-          }}"
-        >Not now</button>
-      </div>
+          }
+        }}"
+      >Load the ${count > 0
+        ? `${count} `
+        : ""}prepared claims to review</button>
     `;
   }
 
@@ -332,24 +374,77 @@ export class ClaimsPane {
     `;
   }
 
+  /**
+   * What the human has typed about something, each message with the reply
+   * an agent gave it, and the box to say more. The reply is an agent's
+   * words and is marked so; only the human's messages are ever evidence.
+   */
   #notes(
     target: ContextNote["target"],
     placeholder: string,
+    /** The resolution whose card this is on, which needs no pointer to itself. */
+    onCard?: number,
   ): TemplateResult {
     const key = `claims:note:${target.kind}:${target.id}`;
-    const notes = (this.snapshot?.context ?? []).filter((note) =>
+    const snapshot = this.snapshot;
+    const notes = (snapshot?.context ?? []).filter((note) =>
       note.target.kind === target.kind && note.target.id === target.id
     );
+    const replies = new Map(
+      (snapshot?.replies ?? []).map((reply) => [reply.noteId, reply]),
+    );
+    const spent = snapshot?.summary.replies;
+    const answered = target.kind === "claim" || target.kind === "question" ||
+      target.kind === "resolution";
+    const answers = answered && (spent?.max ?? 0) > 0;
     return html`
       <div class="claim-context">
-        ${notes.map((note) =>
-          html`
+        ${notes.map((note) => {
+          const reply = replies.get(note.id);
+          const drafted = reply?.resolutionId != null &&
+            reply.resolutionId !== onCard &&
+            snapshot?.resolutions.some((resolution) =>
+              resolution.id === reply.resolutionId
+            );
+          return html`
             <p class="claim-note typed">
-              <span class="chip">your note</span> ${note.text}
+              <span class="chip">you</span> ${note.text}
               <span class="muted">${day(note.ts)}</span>
             </p>
-          `
-        )}
+            ${!reply ? nothing : reply.state === "waiting"
+              ? html`
+                <p class="claim-note reply">
+                  ${spent && spent.today >= spent.max
+                    ? `Kept. Today's ${spent.max} replies are spent, so an agent will answer when there is room.`
+                    : "Kept. An agent is reading it…"}
+                </p>
+              `
+              : reply.state === "failed"
+              ? html`
+                <p class="claim-note reply">
+                  ${reply.text ?? "No answer came back. Your note is kept."}
+                </p>
+              `
+              : html`
+                <p class="claim-note reply"
+                  title="An agent's words. Shown to help you decide; never evidence, never a claim.">
+                  <span class="chip">an agent's reply</span> ${reply.text}
+                  ${drafted
+                    ? html`
+                      <button
+                        class="plain"
+                        @click="${() => {
+                          this.#later.delete(`r:${reply.resolutionId}`);
+                          this.#tab = "next";
+                          this.#redraw();
+                        }}"
+                      >See what it drafted</button>
+                    `
+                    : nothing}
+                </p>
+              `}
+          `;
+        })}
         <form
           class="claim-actions"
           @submit="${(event: Event) => {
@@ -363,8 +458,17 @@ export class ClaimsPane {
               });
           }}"
         >
-          <input data-draft="${key}" placeholder="${placeholder}">
-          <button ?disabled="${this.#options.busy.has(key)}">Add note</button>
+          <input
+            data-draft="${key}"
+            placeholder="${placeholder}${answers
+              ? ""
+              : answered
+              ? " (kept as your note; no agent is on to answer)"
+              : ""}"
+          >
+          <button ?disabled="${this.#options.busy.has(key)}">
+            ${answers ? "Say" : "Add note"}
+          </button>
         </form>
       </div>
     `;
@@ -548,8 +652,9 @@ export class ClaimsPane {
 
   // One claim
 
-  #editForm(claim: Claim): TemplateResult {
+  #editForm(claim: Claim, reach: Reach | "" = ""): TemplateResult {
     const key = `claims:edit:${claim.id}`;
+    const kind = () => this.#field(`${key}:reach`, reach);
     // A field left alone keeps what the claim has. One emptied is sent
     // empty: no words is refused, and no scope is everywhere.
     const field = (name: string, kept: string) => {
@@ -580,6 +685,9 @@ export class ClaimsPane {
               action: "edit",
               ...fields(),
               load: load(),
+              ...(kind() === "inward" || kind() === "outward"
+                ? { reach: kind() as Reach }
+                : {}),
             },
             claim.id,
             key,
@@ -599,6 +707,22 @@ export class ClaimsPane {
               html`
                 <option value="${value}" ?selected="${value === claim.load}">
                   ${value}
+                </option>
+              `
+            )}
+          </select>
+        </label>
+        <label>
+          Which kind
+          <select data-draft="${key}:reach">
+            ${([
+              ["", "Hold it until I say"],
+              ["inward", "About how agents work: tell agents"],
+              ["outward", "Touches an outward act: keep, tell no agent"],
+            ] as const).map(([value, label]) =>
+              html`
+                <option value="${value}" ?selected="${value === kind()}">
+                  ${label}
                 </option>
               `
             )}
@@ -732,8 +856,8 @@ export class ClaimsPane {
               ? html`
                 <span
                   class="chip held-chip"
-                  title="Its wording came from the seed. Agents are told it, and it counts as uncertain until you confirm it."
-                >from seed, not yet confirmed by you</span>
+                  title="Its wording was prepared from your earlier transcripts, where it was found said consistently. No agent is told it until you affirm it."
+                >from earlier transcripts, not yet affirmed</span>
               `
               : nothing} ${claim.held && tab !== "gone"
               ? html`
@@ -919,8 +1043,19 @@ export class ClaimsPane {
             <textarea
               rows="2"
               data-draft="${key}"
+              .value="${decision.draft ?? ""}"
               placeholder="What holds instead, in your words"
             ></textarea>
+            ${decision.draft || decision.draftScope
+              ? html`
+                <p class="claim-note">
+                  A model drafted this${decision.draftScope
+                    ? `, to reach ${scopeLine(decision.draftScope)}`
+                    : ""}. It becomes your claim as it stands when you apply;
+                  change it first if it is not right.
+                </p>
+              `
+              : nothing}
           `
           : nothing}
       </div>
@@ -981,18 +1116,26 @@ export class ClaimsPane {
         state.decisions.set(effect.claimId, {
           effect: effect.effect,
           ...(effect.by ? { by: effect.by } : {}),
+          ...(effect.text ? { draft: effect.text } : {}),
+          ...(effect.scope ? { draftScope: effect.scope } : {}),
         });
       }
       this.#redraw();
     };
     const apply = () => {
       const decisions: Decision[] = [...state.decisions].map((
-        [claimId, decision],
+        [claimId, { draft, draftScope, ...decision }],
       ) => ({
         claimId,
         ...decision,
         ...(decision.effect === "narrow"
-          ? { text: this.#draft(`claims:q:${question.id}:${claimId}`) }
+          ? {
+            text: this.#field(
+              `claims:q:${question.id}:${claimId}`,
+              draft ?? "",
+            ),
+            ...(draftScope ? { scope: scopeLine(draftScope) } : {}),
+          }
           : {}),
       }));
       this.#run(
@@ -1039,29 +1182,7 @@ export class ClaimsPane {
               </ul>
             </details>
           `
-          : nothing} ${question.sides.map((side) =>
-            html`
-              <div class="side">
-                ${side.label
-                  ? html`
-                    <h3>${side.label}</h3>
-                  `
-                  : nothing} ${side.quotes.map((quote) =>
-                    html`
-                      <blockquote>
-                        <span class="quote">${quote.quote}</span>
-                        <footer>
-                          ${[day(quote.date), quote.origin].filter(Boolean)
-                            .join(
-                              " · ",
-                            )}
-                        </footer>
-                      </blockquote>
-                    `
-                  )}
-              </div>
-            `
-          )} ${question.options.length > 0
+          : nothing} ${this.#sides(question)} ${question.options.length > 0
           ? html`
             <div class="options">
               ${question.options.map((option) =>
@@ -1079,7 +1200,8 @@ export class ClaimsPane {
             </div>
             <p class="claim-note">
               An option is a label for your decision. Its words never become a
-              claim; what changes is what you set for each claim below.
+              claim; what changes is what you set for each claim below, and
+              any new words are the ones in the box there.
               ${question.options.some((option) => option.effectsBy)
                 ? `Picking one fills that in as the ${
                   question.options.find((option) => option.effectsBy)?.effectsBy
@@ -1545,6 +1667,621 @@ export class ClaimsPane {
     `;
   }
 
+  // Next: the queue of things to decide
+
+  /**
+   * Which kind a claim's words most likely are, to pre-select. Decides
+   * nothing: the human's press on the card, with this showing, is the word.
+   */
+  #likelyReach(claim: Claim | undefined, text?: string, scope?: Scope): Reach {
+    if (claim?.outward === true) return "outward";
+    const drafted = looksOutward(text ?? "") ||
+      looksOutward(scope?.when ?? "");
+    // What they already called inward stays so, unless the new words are
+    // the first to read as outward.
+    if (claim?.outward === false) {
+      return drafted && !looksOutward(claim.text) ? "outward" : "inward";
+    }
+    return claim?.flagged || drafted ? "outward" : "inward";
+  }
+
+  #reachSelect(key: string, likely: Reach): TemplateResult {
+    const current = this.#field(key, likely);
+    return html`
+      <select data-draft="${key}" title="Which kind these words are">
+        ${([
+          ["inward", "about how agents work: tell agents"],
+          ["outward", "touches an outward act: keep, tell no agent"],
+          ["", "hold until I say which kind"],
+        ] as const).map(([value, label]) =>
+          html`
+            <option value="${value}" ?selected="${value === current}">
+              ${label}
+            </option>
+          `
+        )}
+      </select>
+    `;
+  }
+
+  /** What a row would send: the words and scope as they stand, and the kind. */
+  #rowEdit(row: ChangeRow): { text?: string; scope?: string; reach?: Reach } {
+    const claim = this.#claimOf(row.claimId);
+    const drafts = row.effect === "revise" || row.effect === "add";
+    const reach = row.effect === "withdraw" || row.effect === "replace" ||
+        (row.effect === "keep" && claim?.active)
+      ? ""
+      : this.#field(
+        `${row.key}:reach`,
+        this.#likelyReach(
+          row.effect === "add" ? undefined : claim,
+          row.text,
+          row.scope,
+        ),
+      );
+    return {
+      ...(drafts
+        ? {
+          text: this.#field(row.key, row.text ?? claim?.text ?? ""),
+          scope: this.#field(
+            `${row.key}:scope`,
+            scopeLine(row.scope ?? claim?.scope ?? {}),
+          ).trim() || "everywhere",
+        }
+        : {}),
+      ...(reach === "inward" || reach === "outward" ? { reach } : {}),
+    };
+  }
+
+  /** One claim as it is, and what the change would make of it. */
+  #changeRow(row: ChangeRow): TemplateResult {
+    const claim = this.#claimOf(row.claimId);
+    const drafts = row.effect === "revise" || row.effect === "add";
+    const text = row.text ?? claim?.text ?? "";
+    const scope = row.scope ?? claim?.scope ?? {};
+    const state = !claim
+      ? ""
+      : claim.active
+      ? "told to agents now"
+      : claim.integrity === "unscreened"
+      ? "proposed, told to no agent"
+      : "held, told to no agent";
+    const likely = this.#likelyReach(
+      row.effect === "add" ? undefined : claim,
+      row.text,
+      row.scope,
+    );
+    return html`
+      <div class="change-row ${row.effect}">
+        ${row.effect === "add"
+          ? html`
+            <p class="change-effect">A new claim, split from the one above</p>
+          `
+          : html`
+            <p class="claim-statement">${claim?.text ?? row.claimId}</p>
+            <div class="claim-facts">
+              <span class="chip" title="Where it reaches">${scopeLine(
+                claim?.scope ?? {},
+              )}</span>
+              <span class="chip">${state}</span>
+            </div>
+            ${(claim?.sources ?? []).slice(0, 2).map((source) =>
+              this.#source(source, false)
+            )}
+            <p class="change-effect">
+              ${row.effect === "keep"
+                ? claim?.active
+                  ? "Stays as it is."
+                  : "Stays as written, and is yours:"
+                : row.effect === "withdraw"
+                ? "Is withdrawn."
+                : row.effect === "replace"
+                ? html`
+                  Is replaced by: “${this.#claimOf(row.by ?? "")?.text ??
+                    row.by}”
+                `
+                : "Becomes:"}
+            </p>
+          `} ${drafts
+          ? html`
+            <textarea rows="2" data-draft="${row
+              .key}" .value="${text}"></textarea>
+            <div class="claim-actions">
+              <label>Reaches
+                <input data-draft="${row.key}:scope" .value="${scopeLine(
+                  scope,
+                )}">
+              </label>
+              ${this.#reachSelect(`${row.key}:reach`, likely)}
+            </div>
+          `
+          : row.effect === "keep" && !claim?.active
+          ? html`
+            <div class="claim-actions">
+              ${this.#reachSelect(`${row.key}:reach`, likely)}
+            </div>
+          `
+          : nothing}
+      </div>
+    `;
+  }
+
+  #affirmCard(
+    item: Extract<NextItem, { kind: "affirm" }>,
+    claim: Claim,
+  ): TemplateResult {
+    const busy = this.#options.busy.has(claim.id);
+    const open = this.#open.has(claim.id);
+    const likely = this.#likelyReach(claim);
+    const affirm = (reach: Reach) => () =>
+      this.#run({
+        kind: "claim-update",
+        claimId: claim.id,
+        action: "confirm",
+        reach,
+      }, claim.id);
+    return html`
+      <article class="claim next-card">
+        <p class="next-kind">
+          ${claim.integrity === "owner"
+            ? "Your words. Which kind are they?"
+            : "Is this how you want agents to work?"}
+        </p>
+        <p class="claim-statement">${claim.text}</p>
+        <div class="claim-facts">
+          <span class="chip" title="Where it reaches">${scopeLine(
+            claim.scope,
+          )}</span>
+          <span class="chip">${claim.load} load</span>
+          ${claim.integrity === "unscreened"
+            ? html`
+              <span
+                class="chip held-chip"
+                title="The sentence above is a model's. Only the quotes below are yours."
+              >worded by a model</span>
+            `
+            : claim.integrity === "trusted"
+            ? html`
+              <span
+                class="chip"
+                title="Prepared from your earlier transcripts, where it was found said consistently."
+              >from earlier transcripts</span>
+            `
+            : nothing} ${claim.flagged
+            ? html`
+              <span class="chip held-chip"
+                title="Its words read as touching an outward act. You decide.">
+                may be outward
+              </span>
+            `
+            : nothing}
+        </div>
+        ${item.recommended
+          ? html`
+            <p class="claim-note">
+              <span class="chip">the gardener, a model</span>
+              ${item.recommended}
+            </p>
+          `
+          : nothing} ${item.conflicts.map((id) => {
+            const other = this.#claimOf(id);
+            return html`
+              <p class="claim-note conflict">
+                <span class="chip held-chip">conflicts with</span>
+                “${other?.text ?? id}”
+                ${other?.active
+                  ? "(told to agents now)"
+                  : other?.integrity === "owner"
+                  ? "(yours)"
+                  : "(not yet settled)"}
+              </p>
+            `;
+          })} ${claim.notes
+          ? html`
+            <p class="claim-note">${claim.notes}</p>
+          `
+          : nothing} ${this.#sources(claim)} ${claim.sources.length > 2
+          ? html`
+            <button class="plain" @click="${() => this.#toggle(claim.id)}">
+              ${open ? "Fewer quotes" : `All ${claim.sources.length} quotes`}
+            </button>
+          `
+          : nothing} ${this.#editing === claim.id
+          ? this.#editForm(claim, likely)
+          : html`
+            <div class="claim-actions">
+              <button
+                class="${likely === "inward" ? "primary" : ""}"
+                ?disabled="${busy}"
+                title="It is about how agents work. Agents are told it from their next session."
+                @click="${affirm("inward")}"
+              >Affirm: tell agents</button>
+              <button
+                class="${likely === "outward" ? "primary" : ""}"
+                ?disabled="${busy}"
+                title="It touches pushing, merging, posting, deleting or acting unasked. It is kept on record as yours and told to no agent."
+                @click="${affirm("outward")}"
+              >Affirm, but outward: keep, tell no agent</button>
+              <button
+                ?disabled="${busy}"
+                @click="${() => {
+                  this.#editing = claim.id;
+                  this.#redraw();
+                }}"
+              >Tweak the words</button>
+              <button
+                class="plain"
+                ?disabled="${busy}"
+                @click="${() =>
+                  this.#run({
+                    kind: "claim-update",
+                    claimId: claim.id,
+                    action: "reject",
+                  }, claim.id)}"
+              >No</button>
+            </div>
+          `} ${this.#notes(
+            { kind: "claim", id: claim.id },
+            "Say more about this claim",
+          )}
+      </article>
+    `;
+  }
+
+  #resolutionCard(resolution: Resolution): TemplateResult {
+    const key = `claims:r:${resolution.id}`;
+    const busyKey = `resolution:${resolution.id}`;
+    const busy = this.#options.busy.has(busyKey);
+    const alternative =
+      resolution.alternatives.find((alternative) =>
+        alternative.n === this.#alternative.get(resolution.id)
+      ) ?? resolution.alternatives[0];
+    const rows: ChangeRow[] = alternative.changes.map((change, index) => ({
+      key: `${key}:${alternative.n}:${index}`,
+      ...change,
+    }));
+    // The thread stays where the human started it.
+    const thread = resolution.about ??
+      { kind: "resolution" as const, id: String(resolution.id) };
+    return html`
+      <article class="claim next-card resolution-card">
+        <p class="next-kind">
+          ${resolution.about
+            ? "Drafted from what you said"
+            : resolution.claimIds.length > 1
+            ? "These pull apart. A way to settle them:"
+            : "A drafted change to this claim"}
+        </p>
+        <p class="claim-note">
+          <span class="chip">drafted by the ${resolution.by}, a model</span>
+          ${resolution.why}
+        </p>
+        ${this.#notes(thread, "Say what should be different", resolution.id)}
+        ${resolution.alternatives.length > 1
+          ? html`
+            <div class="options">
+              ${resolution.alternatives.map((option) =>
+                html`
+                  <button
+                    class="${option.n === alternative.n ? "current" : ""}"
+                    ?disabled="${busy}"
+                    @click="${() => {
+                      this.#alternative.set(resolution.id, option.n);
+                      this.#redraw();
+                    }}"
+                  >${option.n}. ${option.summary || "Another reading"}</button>
+                `
+              )}
+            </div>
+          `
+          : alternative.summary
+          ? html`
+            <p class="claim-note">${alternative.summary}</p>
+          `
+          : nothing} ${rows.map((row) => this.#changeRow(row))}
+        <p class="claim-note">
+          Nothing changes until you press Apply, and then all of it does at
+          once. The words in the boxes become your claims exactly as they
+          stand there, so change them first if they are not right.
+          ${resolution.about
+            ? "What you typed above is kept as a quote under the changed claims."
+            : nothing}
+        </p>
+        <div class="claim-actions">
+          <button
+            class="primary"
+            ?disabled="${busy}"
+            @click="${() =>
+              this.#run(
+                {
+                  kind: "claim-resolve",
+                  resolutionId: resolution.id,
+                  alternative: alternative.n,
+                  edits: rows.map((row, index) => ({
+                    index,
+                    ...this.#rowEdit(row),
+                  })),
+                },
+                busyKey,
+                key,
+              )}"
+          >Apply</button>
+          <button
+            class="plain"
+            ?disabled="${busy}"
+            title="Set it aside. Nothing changes, and it is not drafted again while these claims stay as they are."
+            @click="${() =>
+              this.#run({
+                kind: "claim-resolve",
+                resolutionId: resolution.id,
+                dismiss: true,
+              }, busyKey)}"
+          >Dismiss</button>
+        </div>
+      </article>
+    `;
+  }
+
+  #sides(question: Question): TemplateResult[] {
+    return question.sides.map((side) =>
+      html`
+        <div class="side">
+          ${side.label
+            ? html`
+              <h3>${side.label}</h3>
+            `
+            : nothing} ${side.quotes.map((quote) =>
+              html`
+                <blockquote>
+                  <span class="quote">${quote.quote}</span>
+                  <footer>
+                    ${[day(quote.date), quote.origin].filter(Boolean).join(
+                      " · ",
+                    )}
+                  </footer>
+                </blockquote>
+              `
+            )}
+        </div>
+      `
+    );
+  }
+
+  /** A question in the queue: each answer that says what it does is one press. */
+  #questionCard(question: Question): TemplateResult {
+    const busy = this.#options.busy.has(question.id);
+    const ready = question.options.filter((option) => option.effects?.length);
+    const unread = question.options.filter((option) => !option.effects?.length);
+    const rowsOf = (option: Question["options"][number]): ChangeRow[] =>
+      (option.effects ?? []).map((effect: OptionEffect) => ({
+        key: `claims:q:${question.id}:o${option.n}:${effect.claimId}`,
+        claimId: effect.claimId,
+        effect: effect.effect === "narrow" ? "revise" : effect.effect,
+        ...(effect.text ? { text: effect.text } : {}),
+        ...(effect.scope ? { scope: effect.scope } : {}),
+        ...(effect.by ? { by: effect.by } : {}),
+      }));
+    const apply = (option: Question["options"][number]) => () => {
+      const rows = rowsOf(option);
+      const decisions: Decision[] = (option.effects ?? []).map((
+        effect,
+        index,
+      ) => ({
+        claimId: effect.claimId,
+        effect: effect.effect,
+        ...(effect.by ? { by: effect.by } : {}),
+        ...this.#rowEdit(rows[index]),
+      }));
+      this.#run(
+        {
+          kind: "claim-answer",
+          questionId: question.id,
+          option: option.n,
+          decisions,
+        },
+        question.id,
+        `claims:q:${question.id}`,
+      );
+    };
+    return html`
+      <article class="claim next-card question-card">
+        <p class="next-kind">Only you can settle this</p>
+        <p class="claim-statement">${question.question}</p>
+        ${this.#sides(question)} ${ready.map((option) =>
+          html`
+            <section class="answer">
+              <h3>
+                ${option.n}. ${option.text}
+                ${option.effectsBy
+                  ? html`
+                    <span class="chip"
+                      title="What this answer does to each claim is a model's reading. Check it before you apply.">
+                      as the ${option.effectsBy} read it
+                    </span>
+                  `
+                  : nothing}
+              </h3>
+              ${rowsOf(option).map((row) => this.#changeRow(row))}
+              <div class="claim-actions">
+                <button
+                  class="${ready.length === 1 ? "primary" : ""}"
+                  ?disabled="${busy}"
+                  @click="${apply(option)}"
+                >Apply answer ${option.n}</button>
+              </div>
+            </section>
+          `
+        )} ${ready.length === 0
+          ? html`
+            <p class="claim-note">
+              Nobody has yet said what each answer would do to each claim, so
+              this one is settled by hand.
+              ${this.snapshot?.summary.gardener.enabled
+                ? "The gardener fills that in as it reads the questions."
+                : nothing}
+            </p>
+          `
+          : unread.length > 0
+          ? html`
+            <p class="claim-note">
+              Other answers, with nothing yet said of what they do:
+              ${unread.map((option) => `${option.n}. ${option.text}`).join(
+                " · ",
+              )}
+            </p>
+          `
+          : nothing}
+        <div class="claim-actions">
+          <button
+            ?disabled="${busy}"
+            @click="${() => {
+              this.#tab = "questions";
+              this.#redraw();
+            }}"
+          >Decide claim by claim</button>
+          <button
+            class="plain"
+            ?disabled="${busy}"
+            title="Set it aside without changing any claim"
+            @click="${() =>
+              this.#run({
+                kind: "claim-answer",
+                questionId: question.id,
+                dismiss: true,
+              }, question.id)}"
+          >Not worth asking</button>
+        </div>
+        ${this.#notes(
+          { kind: "question", id: question.id },
+          "Say more about this question",
+        )}
+      </article>
+    `;
+  }
+
+  #nextCard(item: NextItem, snapshot: ClaimsSnapshot): TemplateResult {
+    let card: TemplateResult | null = null;
+    switch (item.kind) {
+      case "affirm": {
+        const claim = this.#claimOf(item.claimId);
+        card = claim ? this.#affirmCard(item, claim) : null;
+        break;
+      }
+      case "resolution": {
+        const resolution = snapshot.resolutions.find((resolution) =>
+          resolution.id === item.resolutionId
+        );
+        card = resolution ? this.#resolutionCard(resolution) : null;
+        break;
+      }
+      case "question": {
+        const question = snapshot.questions.find((question) =>
+          question.id === item.questionId
+        );
+        card = question ? this.#questionCard(question) : null;
+        break;
+      }
+      case "proposal": {
+        const proposal = snapshot.proposals.find((proposal) =>
+          proposal.id === item.proposalId
+        );
+        card = proposal ? this.#proposal(proposal) : null;
+        break;
+      }
+      case "link": {
+        const link = snapshot.links.find((link) => link.id === item.linkId);
+        card = link
+          ? html`
+            <article class="claim">
+              <p class="claim-note">
+                A link nobody has confirmed. It counts for nothing until you do.
+              </p>
+              <p class="claim-statement">
+                ${this.#claimOf(link.from)?.text ?? link.from}
+              </p>
+              <ul class="claim-links">
+                ${this.#linkRow(link, link.from)}
+              </ul>
+            </article>
+          `
+          : null;
+        break;
+      }
+      case "wording": {
+        const wording = snapshot.wordings.find((wording) =>
+          wording.id === item.wordingId
+        );
+        card = wording ? this.#wording(wording) : null;
+        break;
+      }
+    }
+    if (!card) return html``;
+    return html`
+      <div class="next-item">
+        ${card}
+        <div class="next-foot">
+          <details class="claim-score">
+            <summary>Why this is here</summary>
+            <ul>
+              ${item.reasons.map((reason) =>
+                html`
+                  <li>${reason}</li>
+                `
+              )}
+            </ul>
+          </details>
+          <button
+            class="plain"
+            title="Set this card aside until the page is reloaded, and show the next one"
+            @click="${() => {
+              this.#later.add(nextKey(item));
+              this.#redraw();
+            }}"
+          >Later</button>
+        </div>
+      </div>
+    `;
+  }
+
+  #next(snapshot: ClaimsSnapshot): TemplateResult {
+    const waiting = snapshot.next.filter((item) =>
+      !this.#later.has(nextKey(item))
+    );
+    const shown = waiting.slice(0, NEXT_SHOWN);
+    const aside = snapshot.next.length - waiting.length;
+    return html`
+      ${shown.length === 0
+        ? html`
+          <p class="claim-note">
+            ${snapshot.summary.seedAvailable
+              ? "Nothing is waiting yet. Load the prepared claims above to start."
+              : aside > 0
+              ? "Nothing else is waiting."
+              : "Nothing is waiting for you. Claims proposed from what you type, and anything that pulls apart, will come here."}
+          </p>
+        `
+        : shown.map((item) => this.#nextCard(item, snapshot))} ${waiting
+          .length > shown.length
+        ? html`
+          <p class="claim-note">
+            ${waiting.length - shown.length} more after these, the next
+            arriving as you clear one.
+          </p>
+        `
+        : nothing} ${aside > 0
+        ? html`
+          <button
+            class="plain"
+            @click="${() => {
+              this.#later.clear();
+              this.#redraw();
+            }}"
+          >Bring back the ${aside} set aside for later</button>
+        `
+        : nothing}
+    `;
+  }
+
   // The whole pane
 
   #add(event: Event): void {
@@ -1599,19 +2336,16 @@ export class ClaimsPane {
     const waiting = summary.suggestions +
       snapshot.links.filter((link) => link.state === "proposed").length;
     const count = (tab: Tab): number | null =>
-      tab === "questions"
+      tab === "next"
+        ? snapshot.next.length
+        : tab === "questions"
         ? openQuestions.length
         : tab === "suggestions"
         ? waiting
         : tab === "instructions" || tab === "hotspots"
         ? null
         : byTab.get(tab)?.length ?? 0;
-    const tab = this.#tab ??
-      (openQuestions.length > 0
-        ? "questions"
-        : (byTab.get("proposed")?.length ?? 0) > 0
-        ? "proposed"
-        : "active");
+    const tab = this.#tab ?? "next";
     const about = TABS.find((entry) => entry.tab === tab)!.about;
     const instructions = snapshot.instructions;
     return html`
@@ -1620,9 +2354,8 @@ export class ClaimsPane {
           <a class="back" href="#">Sessions</a>
           <h1>Claims</h1>
           <span class="muted">
-            ${summary.active} told to agents${summary.unconfirmed > 0
-              ? ` (${summary.unconfirmed} from the seed, not yet confirmed by you)`
-              : ""} · ${summary.held} held${summary.unsettled > 0
+            ${summary.active} told to agents · ${summary.held} held${summary
+                .unsettled > 0
               ? ` · ${summary.unsettled} unsettled`
               : ""} · ${summary.proposed} proposed
           </span>
@@ -1640,12 +2373,11 @@ export class ClaimsPane {
           ${summary.seedAvailable
             ? html`
               <div class="banner seed">
-                Claims mined from your earlier transcripts are waiting in the
-                data directory. Loading them tells agents only the ones that are
-                consistent, rest on words you typed and do not read as outward;
-                those are marked as not yet confirmed by you. Everything else
-                is held.
-                ${this.#seedBanner()}
+                ${summary.seedClaims > 0 ? summary.seedClaims : "Some"} claims
+                prepared from your earlier transcripts are waiting. Loading
+                them tells agents nothing: each is held until you affirm it,
+                and the likeliest come to you first, a few at a time.
+                ${this.#seedBanner(summary.seedClaims)}
               </div>
             `
             : nothing}
@@ -1694,7 +2426,9 @@ export class ClaimsPane {
             )}
           </nav>
           <p class="claim-note">${about}</p>
-          ${tab === "questions"
+          ${tab === "next"
+            ? this.#next(snapshot)
+            : tab === "questions"
             ? this.#questions(snapshot.questions)
             : tab === "hotspots"
             ? this.#hotspots(snapshot)

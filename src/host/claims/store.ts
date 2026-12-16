@@ -15,6 +15,7 @@
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
 import { isActive, statusOf } from "./policy.ts";
 import type {
+  AppliedChange,
   Claim,
   ClaimChange,
   ClaimLink,
@@ -30,6 +31,8 @@ import type {
   QuestionOption,
   QuestionSide,
   QueuedSteer,
+  Reply,
+  Resolution,
   Scope,
   Source,
   Wording,
@@ -240,6 +243,41 @@ CREATE TABLE IF NOT EXISTS claim_proposals (
   created_at TEXT NOT NULL,
   decided_by TEXT,
   UNIQUE (kind, claim_id, body)
+);
+-- An agent's draft of how to settle claims that pull apart. It changes
+-- nothing until the human applies one of its alternatives.
+CREATE TABLE IF NOT EXISTS claim_resolutions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  claim_ids TEXT NOT NULL,
+  why TEXT NOT NULL,
+  alternatives TEXT NOT NULL,
+  by TEXT NOT NULL,
+  about TEXT,
+  state TEXT NOT NULL,
+  basis TEXT NOT NULL,
+  applied TEXT,
+  decided_by TEXT,
+  decided_at TEXT,
+  created_at TEXT NOT NULL
+);
+-- An agent's answer to a note the human typed. Never evidence.
+CREATE TABLE IF NOT EXISTS claim_replies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  note_id INTEGER NOT NULL UNIQUE,
+  state TEXT NOT NULL,
+  text TEXT,
+  resolution_id INTEGER,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  ts TEXT NOT NULL
+);
+-- Held claims the gardener would affirm next, and why. Raises a card's
+-- rank and nothing else.
+CREATE TABLE IF NOT EXISTS claim_recommendations (
+  claim_id TEXT PRIMARY KEY,
+  digest TEXT NOT NULL,
+  why TEXT NOT NULL,
+  by TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS claim_instructions (
   version INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -476,6 +514,34 @@ function proposalFromRow(row: Row): Proposal {
     by: row.by as string,
     state: row.state as Proposal["state"],
     createdAt: row.created_at as string,
+  };
+}
+
+function resolutionFromRow(row: Row): Resolution {
+  return {
+    id: row.id as number,
+    claimIds: JSON.parse(row.claim_ids as string),
+    why: row.why as string,
+    alternatives: JSON.parse(row.alternatives as string),
+    by: row.by as string,
+    about: row.about ? JSON.parse(row.about as string) : null,
+    state: row.state as Resolution["state"],
+    basis: JSON.parse(row.basis as string),
+    applied: row.applied ? JSON.parse(row.applied as string) : null,
+    decidedBy: row.decided_by as string | null,
+    decidedAt: row.decided_at as string | null,
+    createdAt: row.created_at as string,
+  };
+}
+
+function replyFromRow(row: Row): Reply {
+  return {
+    id: row.id as number,
+    noteId: row.note_id as number,
+    state: row.state as Reply["state"],
+    text: row.text as string | null,
+    resolutionId: row.resolution_id as number | null,
+    ts: row.ts as string,
   };
 }
 
@@ -719,7 +785,6 @@ export class ClaimsStore implements ClaimLedger {
     proposed: number;
     held: number;
     unsettled: number;
-    unconfirmed: number;
   } {
     const gone = "superseded_by IS NULL AND retracted = 0";
     return {
@@ -736,10 +801,6 @@ export class ClaimsStore implements ClaimLedger {
       unsettled: this.#count(
         `SELECT count(*) AS n FROM claims WHERE beside IS NOT NULL
            AND integrity != 'unscreened' AND ${gone}`,
-      ),
-      unconfirmed: this.#count(
-        `SELECT count(*) AS n FROM claims WHERE ${ACTIVE}
-           AND integrity = 'trusted'`,
       ),
     };
   }
@@ -916,6 +977,11 @@ export class ClaimsStore implements ClaimLedger {
   context(): ContextNote[] {
     return this.#all("SELECT * FROM claim_context ORDER BY id")
       .map((row) => this.#contextFromRow(row));
+  }
+
+  contextNote(id: number): ContextNote | undefined {
+    const row = this.#get("SELECT * FROM claim_context WHERE id = ?", id);
+    return row && this.#contextFromRow(row);
   }
 
   // Questions
@@ -1281,6 +1347,144 @@ export class ClaimsStore implements ClaimLedger {
       id,
     );
     this.#touch();
+  }
+
+  // Resolutions: an agent's draft of how to settle claims that pull apart
+
+  addResolution(
+    resolution: Pick<
+      Resolution,
+      "claimIds" | "why" | "alternatives" | "by" | "about" | "basis"
+    >,
+  ): Resolution {
+    const row = this.#get(
+      `INSERT INTO claim_resolutions (claim_ids, why, alternatives, by, about,
+         state, basis, created_at) VALUES (?, ?, ?, ?, ?, 'open', ?, ?)
+       RETURNING *`,
+      JSON.stringify(resolution.claimIds),
+      resolution.why,
+      JSON.stringify(resolution.alternatives),
+      resolution.by,
+      resolution.about ? JSON.stringify(resolution.about) : null,
+      JSON.stringify(resolution.basis),
+      this.#timestamp(),
+    )!;
+    this.#touch();
+    return resolutionFromRow(row);
+  }
+
+  resolution(id: number): Resolution | undefined {
+    const row = this.#get("SELECT * FROM claim_resolutions WHERE id = ?", id);
+    return row && resolutionFromRow(row);
+  }
+
+  resolutions(): Resolution[] {
+    return this.#all("SELECT * FROM claim_resolutions ORDER BY id")
+      .map(resolutionFromRow);
+  }
+
+  /** Settles an open resolution. Undefined when it is not open. */
+  settleResolution(
+    id: number,
+    state: "applied" | "dismissed" | "stale",
+    applied: { n: number; changes: AppliedChange[] } | null,
+    by: string,
+  ): Resolution | undefined {
+    const row = this.#get(
+      `UPDATE claim_resolutions SET state = ?, applied = ?, decided_by = ?,
+         decided_at = ? WHERE id = ? AND state = 'open' RETURNING *`,
+      state,
+      applied ? JSON.stringify(applied) : null,
+      by,
+      this.#timestamp(),
+      id,
+    );
+    if (row) this.#touch();
+    return row && resolutionFromRow(row);
+  }
+
+  // Replies: an agent's answer to a note the human typed
+
+  /** Marks a note as waiting for an answer. */
+  awaitReply(noteId: number): void {
+    this.#run(
+      `INSERT OR IGNORE INTO claim_replies (note_id, state, ts)
+       VALUES (?, 'waiting', ?)`,
+      noteId,
+      this.#timestamp(),
+    );
+    this.#touch();
+  }
+
+  replies(): Reply[] {
+    return this.#all("SELECT * FROM claim_replies ORDER BY id")
+      .map(replyFromRow);
+  }
+
+  /** The oldest note still waiting for an answer, and how often it was tried. */
+  waitingReply(): (Reply & { attempts: number }) | undefined {
+    const row = this.#get(
+      "SELECT * FROM claim_replies WHERE state = 'waiting' ORDER BY id LIMIT 1",
+    );
+    return row && { ...replyFromRow(row), attempts: row.attempts as number };
+  }
+
+  waitingReplies(): number {
+    return this.#count(
+      "SELECT count(*) AS n FROM claim_replies WHERE state = 'waiting'",
+    );
+  }
+
+  /** Counts one more try at answering. */
+  tryReply(id: number): void {
+    this.#run(
+      "UPDATE claim_replies SET attempts = attempts + 1 WHERE id = ?",
+      id,
+    );
+  }
+
+  settleReply(
+    id: number,
+    state: "answered" | "failed",
+    text: string | null,
+    resolutionId: number | null,
+  ): void {
+    this.#run(
+      `UPDATE claim_replies SET state = ?, text = ?, resolution_id = ?, ts = ?
+       WHERE id = ?`,
+      state,
+      text,
+      resolutionId,
+      this.#timestamp(),
+      id,
+    );
+    this.#touch();
+  }
+
+  // The gardener's word on which held claims to affirm next
+
+  recommend(claimId: string, digest: string, why: string, by: string): void {
+    this.#run(
+      `INSERT INTO claim_recommendations (claim_id, digest, why, by,
+         created_at) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (claim_id) DO UPDATE SET digest = excluded.digest,
+         why = excluded.why, by = excluded.by,
+         created_at = excluded.created_at`,
+      claimId,
+      digest,
+      why,
+      by,
+      this.#timestamp(),
+    );
+    this.#touch();
+  }
+
+  recommendations(): { claimId: string; digest: string; why: string }[] {
+    return this.#all("SELECT * FROM claim_recommendations").map((row) => ({
+      claimId: row.claim_id as string,
+      digest: row.digest as string,
+      why: row.why as string,
+    }));
   }
 
   // Instructions

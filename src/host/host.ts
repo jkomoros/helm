@@ -1546,9 +1546,12 @@ export class AgentHost implements HostApi {
         if (!link) throw new CommandError("bad-link", "Say which link.");
         return { linkId: link.id };
       }
-      case "claim-context":
-        claims.addContext(command.target, command.text, by);
-        return {};
+      case "claim-context": {
+        const note = claims.addContext(command.target, command.text, by);
+        return { noteId: note.id, answering: note.answering };
+      }
+      case "claim-resolve":
+        return claims.resolve(command.resolutionId, command, by);
       case "claim-wording":
         claims.decideWording(command.wordingId, command.approve, by);
         return {};
@@ -1560,7 +1563,7 @@ export class AgentHost implements HostApi {
         return {};
       case "claims-import":
         return {
-          ...await claims.importSeed(undefined, { preview: command.preview }),
+          ...await claims.importSeed(),
         };
       case "claims-run":
         return started(

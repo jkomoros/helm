@@ -177,6 +177,7 @@ const NOTE_TARGETS: ContextNote["target"]["kind"][] = [
   "link",
   "cluster",
   "question",
+  "resolution",
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -205,6 +206,24 @@ function decisions(value: unknown): Decision[] | undefined {
       effect,
       by: optionalText(item.by, "by", 200),
       text: optionalText(item.text, "text", MAX_CLAIM),
+      scope: optionalText(item.scope, "scope", 2000),
+      reach: reach(item.reach),
+    };
+  });
+}
+
+/** What the human changed on a resolution's card before applying it. */
+function resolveEdits(value: unknown) {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.length > 20) {
+    throw new Error("edits must be a list of at most 20");
+  }
+  return value.map((item: unknown) => {
+    if (!isRecord(item)) throw new Error("an edit must be an object");
+    return {
+      index: seq(item.index, "index"),
+      text: optionalText(item.text, "text", MAX_CLAIM),
+      scope: optionalText(item.scope, "scope", 2000),
       reach: reach(item.reach),
     };
   });
@@ -533,10 +552,22 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         proposalId: seq(raw.proposalId, "proposalId"),
         accept: raw.accept === true,
       };
+    case "claim-resolve":
+      return {
+        ...base,
+        kind: "claim-resolve",
+        resolutionId: seq(raw.resolutionId, "resolutionId"),
+        alternative: raw.alternative === undefined || raw.alternative === null
+          ? undefined
+          : seq(raw.alternative, "alternative"),
+        edits: resolveEdits(raw.edits),
+        quotes: raw.quotes !== false,
+        dismiss: raw.dismiss === true,
+      };
     case "claims-gardener":
       return { ...base, kind: "claims-gardener", on: raw.on === true };
     case "claims-import":
-      return { ...base, kind: "claims-import", preview: raw.preview === true };
+      return { ...base, kind: "claims-import" };
     case "claims-run":
       if (
         raw.run !== "extract" && raw.run !== "wording" && raw.run !== "garden"

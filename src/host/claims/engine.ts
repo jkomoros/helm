@@ -5,16 +5,17 @@
  *
  * The rule everything here follows: only the human's own words and decisions
  * change what agents are told. An agent may propose a claim, point at words
- * that back one, suggest a link, a merge or a question, and draft a tighter
- * line. None of that reaches a session until the human has said yes to that
- * one thing, on a method below that takes `by`. Every new or reworded claim
+ * that back one, suggest a link, a merge or a question, draft a tighter line,
+ * and draft how claims that pull apart could cohere (a resolution). None of
+ * that reaches a session, and no drafted word becomes a claim, until the
+ * human has said yes to that one thing, on a method below that takes `by`. Every new or reworded claim
  * is held until the human says what it reaches, and a claim about an outward
  * act (pushing, merging, posting, deleting) stays held until the human
  * releases that one claim by name. Nothing in this file answers a permission
  * request or is consulted when one is. `docs/claims.md` has the reasoning.
  */
 
-import { mkdirSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   EXTRACTOR_SYSTEM,
@@ -24,10 +25,12 @@ import {
   worthReading,
 } from "./extract.ts";
 import {
+  type DraftedResolution,
   GARDENER,
   GARDENER_SYSTEM,
   gardenerBatch,
   gardenerPrompt,
+  neighbours,
   readSuggestions,
 } from "./gardener.ts";
 import {
@@ -48,12 +51,22 @@ import {
   MAX_TEXT,
   normalizeScope,
   parseScope,
+  resolutionBasis,
   sameScope,
+  scopeText,
 } from "./policy.ts";
-import { scoreClaims } from "./score.ts";
+import {
+  readSay,
+  SAY_SYSTEM,
+  type SayAbout,
+  sayPrompt,
+  threadOf,
+} from "./say.ts";
+import { nextQueue, scoreClaims } from "./score.ts";
 import { importSeed, readSeed, type SeedResult } from "./seed.ts";
 import type { ClaimFields, ClaimsStore } from "./store.ts";
 import {
+  type AppliedChange,
   type Claim,
   type ClaimAction,
   type ClaimLink,
@@ -66,9 +79,11 @@ import {
   type GardenerStatus,
   LINK_TYPES,
   type LinkType,
+  type NextItem,
   type Proposal,
   type QuestionAnswer,
   type QueuedSteer,
+  type Resolution,
   type Scope,
 } from "./types.ts";
 
@@ -97,6 +112,11 @@ export interface ClaimsConfig {
   maxExtractRunsPerDay: number;
   maxWriterRunsPerDay: number;
   maxGardenerRunsPerDay: number;
+  /**
+   * Replies, in any 24 hours, to what the human types about a claim, a
+   * question or a resolution. Each is one call on the gardener's model.
+   */
+  maxSayRunsPerDay: number;
   /** Tokens the gardener may spend in any 24 hours. */
   maxGardenerTokensPerDay: number;
   /** Minutes after a change to the claims before the gardener looks. */
@@ -123,6 +143,7 @@ export const DEFAULT_CLAIMS_CONFIG: ClaimsConfig = {
   maxExtractRunsPerDay: 12,
   maxWriterRunsPerDay: 2,
   maxGardenerRunsPerDay: 2,
+  maxSayRunsPerDay: 20,
   maxGardenerTokensPerDay: 200_000,
   gardenerDelayMinutes: 15,
   gardenerSweepHours: 24,
@@ -146,6 +167,7 @@ export const CLAIMS_CONFIG_BOUNDS: Record<
   maxExtractRunsPerDay: [0, 48],
   maxWriterRunsPerDay: [0, 12],
   maxGardenerRunsPerDay: [0, 12],
+  maxSayRunsPerDay: [0, 100],
   maxGardenerTokensPerDay: [0, 2_000_000],
   gardenerDelayMinutes: [1, 24 * 60],
   gardenerSweepHours: [1, 24 * 30],
@@ -214,6 +236,13 @@ const MAX_ATTEMPTS = 3;
 /** The most suggested links and suggested changes left waiting at once. */
 const MAX_WAITING_LINKS = 40;
 const MAX_WAITING_CHANGES = 24;
+const MAX_WAITING_RESOLUTIONS = 12;
+/** Claims a reply is shown: the ones talked about, and the nearest to them. */
+const SAY_CLAIMS = 12;
+const SAY_NEIGHBOURS = 4;
+const MAX_SAY_ATTEMPTS = 2;
+/** Who settles a resolution the record has moved on from. */
+const HELM = "helm";
 const HISTORY_SHOWN = 60;
 const DETAIL_HISTORY = 200;
 const RUNS_SHOWN = 20;
@@ -225,6 +254,7 @@ const BUDGET: Record<ClaimsRun["kind"], keyof ClaimsConfig> = {
   extract: "maxExtractRunsPerDay",
   wording: "maxWriterRunsPerDay",
   garden: "maxGardenerRunsPerDay",
+  say: "maxSayRunsPerDay",
 };
 
 function unref(timer: ReturnType<typeof setTimeout>): void {
@@ -253,9 +283,21 @@ function estimateTokens(system: string, prompt: string): number {
   return Math.ceil((system.length + prompt.length) / 3) + ANSWER_ALLOWANCE;
 }
 
-/** Thrown to undo a seed load made only to count what it would do. */
-class SeedPreview extends Error {
-  result: SeedResult | undefined;
+/** The targets a note on which an agent may answer. */
+const ANSWERED = new Set<ContextNote["target"]["kind"]>([
+  "claim",
+  "question",
+  "resolution",
+]);
+
+/** A change the human made to one drafted change before applying it. */
+export interface ResolveEdit {
+  /** Which of the alternative's changes, by position. */
+  index: number;
+  text?: string;
+  /** As written: `everywhere`, `repo:x (when ...)`. */
+  scope?: string;
+  reach?: Reach;
 }
 
 /** What a claim shows that is worked out, not stored. */
@@ -272,7 +314,7 @@ export class ClaimsEngine {
   #timers: Record<
     ClaimsRun["kind"],
     ReturnType<typeof setTimeout> | null
-  > = { extract: null, wording: null, garden: null };
+  > = { extract: null, wording: null, garden: null, say: null };
   /** When the gardener is next due, for the page. */
   #gardenAt: number | null = null;
   /** The run in progress. One at a time, of any kind. */
@@ -282,7 +324,12 @@ export class ClaimsEngine {
     extract: 0,
     wording: 0,
     garden: 0,
+    say: 0,
   };
+  /** The queue, kept until the record next changes. */
+  #queued: { revision: number; items: NextItem[] } | null = null;
+  /** How many claims the seed file holds, kept until the file changes. */
+  #seedCounted: { stamp: string; claims: number } | null = null;
   #startedAt: number;
   #stopped = false;
 
@@ -309,7 +356,7 @@ export class ClaimsEngine {
 
   stop(): void {
     this.#stopped = true;
-    for (const kind of ["extract", "wording", "garden"] as const) {
+    for (const kind of ["extract", "wording", "garden", "say"] as const) {
       const timer = this.#timers[kind];
       if (timer !== null) clearTimeout(timer);
       this.#timers[kind] = null;
@@ -336,25 +383,78 @@ export class ClaimsEngine {
     return this.#dataDir && join(this.#dataDir, "claims-seed");
   }
 
-  #seedAvailable(): boolean {
+  /** How many claims a seed not yet loaded holds. Null when there is none. */
+  #seedWaiting(): number | null {
     const directory = this.#seedDir();
-    if (!directory || this.#store.meta("seed-imported")) return false;
+    if (!directory || this.#store.meta("seed-imported")) return null;
+    const file = join(directory, "claims.json");
     try {
-      return statSync(join(directory, "claims.json")).isFile();
+      const stat = statSync(file);
+      if (!stat.isFile()) return null;
+      const stamp = `${stat.mtimeMs} ${stat.size}`;
+      if (this.#seedCounted?.stamp !== stamp) {
+        let claims = 0;
+        try {
+          const seed = JSON.parse(readFileSync(file, "utf8")) as {
+            claims?: unknown;
+          };
+          if (Array.isArray(seed?.claims)) claims = seed.claims.length;
+        } catch {
+          // Not readable as a seed: the load itself will say so.
+        }
+        this.#seedCounted = { stamp, claims };
+      }
+      return this.#seedCounted.claims;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  /**
+   * What waits for the human, the most worth their minute first. Worked out
+   * from the record by `nextQueue`, with or without agents.
+   */
+  #queue(claims?: Claim[], links?: ClaimLink[]): NextItem[] {
+    const revision = this.#store.revision();
+    if (this.#queued?.revision === revision) return this.#queued.items;
+    const all = claims ?? this.#store.claims();
+    const digests = new Map(all.map((claim) => [claim.id, claimDigest(claim)]));
+    const items = nextQueue({
+      claims: all,
+      links: links ?? this.#store.links(),
+      questions: this.#store.questions(),
+      proposals: this.#store.proposals(),
+      resolutions: this.#store.resolutions(),
+      wordings: this.#store.wordings(),
+      // A recommendation is for the words it was made about.
+      recommended: new Map(
+        this.#store.recommendations().filter((item) =>
+          digests.get(item.claimId) === item.digest
+        ).map((item) => [item.claimId, item.why]),
+      ),
+      now: this.#now(),
+    });
+    this.#queued = { revision, items };
+    return items;
   }
 
   /** A few counts, cheap enough to send with every change. */
   summary(): ClaimsSummary {
+    const seed = this.#seedWaiting();
     return {
       revision: this.#store.revision(),
       ...this.#store.counts(),
       openQuestions: this.#store.openQuestions(),
       suggestions: this.#store.openProposals() + this.#store.waitingWordings(),
       queued: this.#store.queuedCount(),
-      seedAvailable: this.#seedAvailable(),
+      seedAvailable: seed !== null,
+      seedClaims: seed ?? 0,
+      next: this.#queue().length,
+      replies: {
+        today: this.#store.runsSince("say", this.#since()).runs,
+        max: this.#config.agents ? this.#config.maxSayRunsPerDay : 0,
+        waiting: this.#store.waitingReplies(),
+      },
       instructionsVersion: this.#store.instructions()?.version ?? null,
       agents: this.#config.agents,
       gardener: this.#gardenerStatus(),
@@ -382,6 +482,11 @@ export class ClaimsEngine {
       ),
       wordings: this.#store.wordings().filter((wording) => wording.line),
       proposals: this.#store.proposals(),
+      resolutions: this.#store.resolutions().filter((resolution) =>
+        resolution.state === "open"
+      ),
+      replies: this.#store.replies(),
+      next: this.#queue(claims, links),
       instructions: this.#store.instructions() ?? null,
       history: this.#store.history(HISTORY_SHOWN),
       runs: this.#store.runs(RUNS_SHOWN),
@@ -437,6 +542,7 @@ export class ClaimsEngine {
   /** After the human changed something: the gardener has something to look at. */
   #changed(byHuman = true): void {
     this.#guard("keeping the instructions in step", () => {
+      this.#sweepResolutions();
       this.#refreshDocument();
       if (byHuman) this.#markDirty();
       this.#schedule();
@@ -477,7 +583,13 @@ export class ClaimsEngine {
       : parseScope(written);
   }
 
-  /** A claim in the human's own typed words. Held unless they said inward. */
+  /**
+   * A claim the human made: in words they typed, or (`drafted`) in words an
+   * agent drafted that they applied from a card that showed them. Held
+   * unless they said inward. Typed words are their own quote. Drafted words
+   * are not a quote of theirs, even changed before applying: the claim
+   * carries the quotes of the claim it came from (`carry`) instead.
+   */
   #createTyped(
     text: string | undefined,
     fields: {
@@ -487,41 +599,67 @@ export class ClaimsEngine {
       reach?: Reach;
       context: string | null;
       replaces?: string;
+      drafted?: { by: string; edited: boolean; carry?: Claim; note: string };
     },
     by: string,
   ): Claim {
     const words = this.#words(text);
     return this.#store.transaction(() => {
       const now = this.#now().toISOString();
-      const claim = this.#store.write({
-        id: claimId(words, (id) => this.#store.has(id)),
-        text: words,
-        kind: (fields.kind ?? "").slice(0, MAX_KIND),
-        scope: normalizeScope(fields.scope),
-        load: fields.load,
-        integrity: "owner",
-        author: `owner:${by}`,
-        held: true,
-        outward: null,
-        flagged: looksOutward(words),
-        confirmedAt: now,
-        replaces: fields.replaces ?? null,
-        ...this.#reach(fields.reach),
-      }, by);
-      this.#store.addSource({
-        claimId: claim.id,
-        quote: words,
-        stance: "for",
-        context: fields.context,
-        kind: "view",
-        sessionId: null,
-        messageRef: null,
-        repo: null,
-        statedAt: now,
-        attachedBy: by,
-      });
+      const claim = this.#store.write(
+        {
+          id: claimId(words, (id) => this.#store.has(id)),
+          text: words,
+          kind: (fields.kind ?? "").slice(0, MAX_KIND),
+          scope: normalizeScope(fields.scope),
+          load: fields.load,
+          integrity: "owner",
+          author: fields.drafted && !fields.drafted.edited
+            ? fields.drafted.by
+            : `owner:${by}`,
+          held: true,
+          outward: null,
+          flagged: looksOutward(words) || looksOutward(fields.scope.when ?? ""),
+          confirmedAt: now,
+          replaces: fields.replaces ?? null,
+          ...this.#reach(fields.reach),
+        },
+        by,
+        fields.drafted?.note ?? null,
+      );
+      if (fields.drafted) {
+        if (fields.drafted.carry) {
+          this.#carryQuotes(fields.drafted.carry, claim.id, by);
+        }
+      } else {
+        this.#store.addSource({
+          claimId: claim.id,
+          quote: words,
+          stance: "for",
+          context: fields.context,
+          kind: "view",
+          sessionId: null,
+          messageRef: null,
+          repo: null,
+          statedAt: now,
+          attachedBy: by,
+        });
+      }
       return this.#store.claim(claim.id)!;
     });
+  }
+
+  /**
+   * Puts the quotes that back one claim under a claim made from it. They
+   * are the human's typed words either way; this only says they bear on the
+   * new claim too, on the human's apply.
+   */
+  #carryQuotes(from: Claim, to: string, by: string): void {
+    for (const source of from.sources) {
+      if (source.stance !== "for") continue;
+      const { id: _id, createdAt: _createdAt, ...quote } = source;
+      this.#store.addSource({ ...quote, claimId: to, attachedBy: by });
+    }
   }
 
   /** A steer typed into the claims view: the human's words, on record at once. */
@@ -741,8 +879,10 @@ export class ClaimsEngine {
   /**
    * The human's answer to a question: what happens to each claim in it. An
    * option's words are never made into a claim or a quote; picking one is
-   * recorded as a decision, and the only new words are ones the human typed
-   * (`narrow`). The answer keeps what it changed, so it can be taken back.
+   * recorded as a decision. The only new words are a `narrow`: ones the
+   * human typed, or ones an agent drafted on the option they picked, shown
+   * on the card and sent back as shown or as they changed them. The answer
+   * keeps what it changed, so it can be taken back.
    */
   answer(
     questionId: string,
@@ -762,9 +902,15 @@ export class ClaimsEngine {
       const option = question.options.find((option) =>
         option.n === answer.option
       );
+      // A drafted narrowing is read off the option below, never sent back
+      // through here as if the human had typed it.
       const decisions: Decision[] = answer.decisions?.length
         ? answer.decisions
-        : option?.effects ?? [];
+        : (option?.effects ?? []).map(({ claimId, effect, by }) => ({
+          claimId,
+          effect,
+          ...(by ? { by } : {}),
+        }));
       if (decisions.length === 0) {
         throw new ClaimsError(
           "no-answer",
@@ -801,13 +947,45 @@ export class ClaimsEngine {
             changes = { retracted: true };
             break;
           case "narrow": {
-            const narrowed = this.#createTyped(decision.text, {
-              scope: claim.scope,
+            // What the option picked drafted for this claim, if anything.
+            const draft = option?.effects?.find((effect) =>
+              effect.claimId === claim.id && effect.effect === "narrow" &&
+              (effect.text !== undefined || effect.scope !== undefined)
+            );
+            const typed = decision.text?.replace(/\s+/g, " ").trim();
+            const draftText = draft ? draft.text ?? claim.text : undefined;
+            const draftScope = draft?.scope ?? claim.scope;
+            const words = typed || draftText;
+            const scope = decision.scope?.trim()
+              ? parseScope(decision.scope)
+              : draftScope;
+            const edited = words !== draftText ||
+              !sameScope(scope, draftScope);
+            const drafter = option?.effectsBy ?? question.by;
+            const narrowed = this.#createTyped(words ?? "", {
+              scope,
               load: claim.load,
               kind: claim.kind,
               reach: decision.reach,
               context: `Answer to: ${question.question}`,
               replaces: claim.id,
+              ...(draft
+                ? {
+                  drafted: {
+                    by: drafter,
+                    edited,
+                    carry: claim,
+                    note:
+                      `Drafted by ${drafter} on option ${option?.n}: “${draftText}” for ${
+                        scopeText(draftScope)
+                      }. ${
+                        edited
+                          ? "Changed by you before applying."
+                          : "Applied as shown."
+                      }`,
+                  },
+                }
+                : {}),
             }, by);
             record.created.push(narrowed.id);
             changes = { supersededBy: narrowed.id };
@@ -947,9 +1125,11 @@ export class ClaimsEngine {
   }
 
   /**
-   * Something the human typed about a claim, a link, a question or a group
-   * of claims (a `cluster`, named by the claims' `kind`). Kept as their
-   * words, and a reason for the gardener to look again.
+   * Something the human typed about a claim, a link, a question, a
+   * resolution or a group of claims (a `cluster`, named by the claims'
+   * `kind`). Kept as their words, and a reason for the gardener to look
+   * again. On a claim, a question or a resolution, with agents on, it is
+   * also put to an agent, whose reply is shown under it (`reply`).
    */
   addContext(target: ContextNote["target"], text: string, by: string) {
     const words = text.trim().slice(0, MAX_NOTE);
@@ -960,17 +1140,278 @@ export class ClaimsEngine {
       ? this.#store.link(Number(target.id)) !== undefined
       : target.kind === "question"
       ? this.#store.question(target.id) !== undefined
+      : target.kind === "resolution"
+      ? this.#store.resolution(Number(target.id)) !== undefined
       : target.kind === "cluster" && target.id.length <= MAX_KIND;
     if (!exists) throw new ClaimsError("no-target", "Nothing to note that on.");
+    const answering = this.#config.agents && ANSWERED.has(target.kind) &&
+      this.#config.maxSayRunsPerDay > 0;
     const note = this.#store.transaction(() => {
       const note = this.#store.addContext({ target, text: words, by });
       if (target.kind === "claim") {
         this.#store.record(target.id, by, "context", words);
       }
+      if (answering) this.#store.awaitReply(note.id);
       return note;
     });
     this.#changed();
-    return note;
+    return { ...note, answering };
+  }
+
+  /**
+   * The human's press on a drafted resolution: one alternative, applied
+   * whole in one transaction, or the resolution set aside. This is the only
+   * way an agent's drafted words become a claim. What is applied is what
+   * the stored alternative drafted, change for change; `edits` may alter
+   * the words and scope of a drafted `revise` or `add` and say what each
+   * kept or new claim reaches, and nothing else. Refused when a claim it
+   * names has changed since it was drafted: its words are then about a
+   * record that is no longer there.
+   */
+  resolve(
+    id: number,
+    decision: {
+      alternative?: number;
+      edits?: ResolveEdit[];
+      /** Put what the human typed in its thread under the changed claims. */
+      quotes?: boolean;
+      dismiss?: boolean;
+    },
+    by: string,
+  ): { created: string[] } {
+    const resolution = this.#store.resolution(id);
+    if (!resolution) {
+      throw new ClaimsError("no-resolution", "No such resolution.");
+    }
+    if (resolution.state === "applied" || resolution.state === "dismissed") {
+      throw new ClaimsError("settled", "This resolution is already settled.");
+    }
+    if (resolution.state === "stale" || this.#moved(resolution)) {
+      if (resolution.state === "open") {
+        this.#store.settleResolution(id, "stale", null, HELM);
+        this.#changed();
+      }
+      throw new ClaimsError(
+        "stale",
+        "A claim it names has changed since this was drafted. Nothing was applied.",
+      );
+    }
+    if (decision.dismiss) {
+      this.#store.settleResolution(id, "dismissed", null, by);
+      this.#changed();
+      return { created: [] };
+    }
+    const alternative = resolution.alternatives.find((alternative) =>
+      alternative.n === decision.alternative
+    );
+    if (!alternative) {
+      throw new ClaimsError("bad-resolution", "Say which alternative.");
+    }
+    const edits = new Map<number, ResolveEdit>();
+    for (const edit of decision.edits ?? []) {
+      const change = alternative.changes[edit.index];
+      const drafts = change?.effect === "revise" || change?.effect === "add";
+      if (
+        !change || edits.has(edit.index) ||
+        ((edit.text !== undefined || edit.scope !== undefined) && !drafts) ||
+        (edit.reach !== undefined && change.effect === "withdraw")
+      ) {
+        throw new ClaimsError(
+          "bad-resolution",
+          "That is not a change this resolution drafted.",
+        );
+      }
+      edits.set(edit.index, edit);
+    }
+    const said = decision.quotes === false ? [] : this.#saidFor(resolution);
+    const result = this.#store.transaction(() => {
+      const applied: AppliedChange[] = [];
+      const created: string[] = [];
+      const now = this.#now().toISOString();
+      const label =
+        `Resolution ${id}, alternative ${alternative.n}, drafted by ${resolution.by}` +
+        (resolution.why ? `: ${resolution.why.slice(0, 300)}` : "");
+      alternative.changes.forEach((change, index) => {
+        const edit = edits.get(index);
+        const claim = this.#require(change.claimId);
+        const reach = edit?.reach;
+        if (change.effect === "keep") {
+          this.#store.amend(
+            claim.id,
+            this.#confirmed(claim, reach),
+            by,
+            "resolve",
+            label,
+          );
+          applied.push({
+            ...change,
+            edited: false,
+            ...(reach ? { reach } : {}),
+          });
+          return;
+        }
+        if (change.effect === "withdraw") {
+          this.#store.amend(
+            claim.id,
+            { retracted: true },
+            by,
+            "resolve",
+            label,
+          );
+          applied.push({ ...change, edited: false });
+          return;
+        }
+        const draftText = change.text ?? claim.text;
+        const draftScope = change.scope ?? claim.scope;
+        const text = edit?.text === undefined
+          ? draftText
+          : this.#words(edit.text);
+        const scope = edit?.scope === undefined
+          ? draftScope
+          : parseScope(edit.scope);
+        const edited = text !== draftText || !sameScope(scope, draftScope);
+        const note = `${label}. Drafted: “${draftText}” for ${
+          scopeText(draftScope)
+        }. ${edited ? "Changed by you before applying." : "Applied as shown."}`;
+        let target = claim.id;
+        if (change.effect === "add") {
+          target = this.#createTyped(text, {
+            scope,
+            load: claim.load,
+            kind: claim.kind,
+            reach,
+            context: null,
+            drafted: { by: resolution.by, edited, carry: claim, note },
+          }, by).id;
+          created.push(target);
+        } else {
+          this.#words(text);
+          this.#store.amend(
+            claim.id,
+            {
+              text,
+              scope: normalizeScope(scope),
+              retracted: false,
+              beside: null,
+              integrity: "owner",
+              confirmedAt: now,
+              // New words, or the same words somewhere new: held until the
+              // human says which kind they are, which the card asks.
+              held: true,
+              outward: null,
+              flagged: claim.flagged || looksOutward(text) ||
+                looksOutward(scope.when ?? ""),
+              ...this.#reach(reach),
+            },
+            by,
+            "resolve",
+            note,
+          );
+        }
+        for (const note of said) {
+          this.#store.addSource({
+            claimId: target,
+            quote: note.text,
+            stance: "for",
+            context: "Typed about this in the claims view.",
+            kind: "view",
+            sessionId: null,
+            messageRef: `note:${note.id}`,
+            repo: null,
+            statedAt: note.ts,
+            attachedBy: by,
+          });
+        }
+        applied.push({
+          ...change,
+          text,
+          scope: normalizeScope(scope),
+          edited,
+          ...(change.effect === "add" ? { created: target } : {}),
+          ...(reach ? { reach } : {}),
+        });
+      });
+      // The clash it settled is no longer one.
+      for (const link of this.#store.links()) {
+        if (
+          link.type === "conflictsWith" && link.state !== "rejected" &&
+          resolution.claimIds.includes(link.from) &&
+          resolution.claimIds.includes(link.target)
+        ) this.#store.setLinkState(link.id, "rejected", by);
+      }
+      if (
+        !this.#store.settleResolution(id, "applied", {
+          n: alternative.n,
+          changes: applied,
+        }, by)
+      ) throw new ClaimsError("settled", "This resolution is already settled.");
+      return { created };
+    });
+    this.#changed();
+    return result;
+  }
+
+  /** Whether a claim a resolution names is no longer what it was drafted about. */
+  #moved(resolution: Resolution): boolean {
+    return resolution.claimIds.some((id) => {
+      const claim = this.#store.claim(id);
+      return !claim || resolutionBasis(claim) !== resolution.basis[id];
+    });
+  }
+
+  /** Open resolutions the record has moved on from are set aside as stale. */
+  #sweepResolutions(): void {
+    for (const resolution of this.#store.resolutions()) {
+      if (resolution.state === "open" && this.#moved(resolution)) {
+        this.#store.settleResolution(resolution.id, "stale", null, HELM);
+      }
+    }
+  }
+
+  /** What the human typed that a resolution was drafted in answer to. */
+  #saidFor(resolution: Resolution): ContextNote[] {
+    const reply = this.#store.replies().find((reply) =>
+      reply.resolutionId === resolution.id
+    );
+    const note = reply && this.#store.contextNote(reply.noteId);
+    return note ? [note] : [];
+  }
+
+  /**
+   * Stores a checked draft as a resolution waiting for the human. One at a
+   * time per set of claims, and none the human set aside while the claims
+   * are still what they were then.
+   */
+  #draft(
+    drafted: DraftedResolution,
+    by: string,
+    about: ContextNote["target"] | null,
+  ): Resolution | undefined {
+    const key = (ids: string[]) => [...ids].sort().join(" ");
+    const basis: Record<string, string> = {};
+    for (const id of drafted.claimIds) {
+      const claim = this.#store.claim(id);
+      if (!claim || isGone(claim)) return undefined;
+      basis[id] = resolutionBasis(claim);
+    }
+    const same = this.#store.resolutions().filter((earlier) =>
+      key(earlier.claimIds) === key(drafted.claimIds)
+    );
+    if (about) {
+      // The human asked again: the newer draft takes the older one's place.
+      for (const earlier of same) {
+        if (earlier.state === "open") {
+          this.#store.settleResolution(earlier.id, "stale", null, HELM);
+        }
+      }
+    } else if (
+      same.some((earlier) =>
+        earlier.state === "open" ||
+        (earlier.state === "dismissed" &&
+          JSON.stringify(earlier.basis) === JSON.stringify(basis))
+      )
+    ) return undefined;
+    return this.#store.addResolution({ ...drafted, by, about, basis });
   }
 
   /** The human's yes or no to a line a writer drafted for one claim. */
@@ -1052,13 +1493,10 @@ export class ClaimsEngine {
 
   /**
    * Loads the seed from `claims-seed` in the data directory, or from the
-   * directory given. A first load may leave some claims active; a later one
-   * only adds proposals.
+   * directory given. Every claim it brings is held: a load tells agents
+   * nothing, and each claim is told only once the human affirms it.
    */
-  async importSeed(
-    from?: string,
-    options: { preview?: boolean } = {},
-  ): Promise<SeedResult> {
+  async importSeed(from?: string): Promise<SeedResult> {
     const directory = from ?? this.#seedDir();
     const seed = directory && await readSeed(directory);
     if (!seed) {
@@ -1067,24 +1505,9 @@ export class ClaimsEngine {
         "There is no claims.json in the claims-seed directory.",
       );
     }
-    const load = () =>
-      importSeed(this.#store, seed.claims, seed.questions, {
-        maxOpenQuestions: this.#config.maxOpenQuestions,
-      });
-    if (options.preview) {
-      // What a load would do, without doing it: loaded, counted, undone.
-      const undone = new SeedPreview();
-      try {
-        this.#store.transaction(() => {
-          undone.result = load();
-          throw undone;
-        });
-      } catch (error) {
-        if (error !== undone) throw error;
-      }
-      return undone.result!;
-    }
-    const result = load();
+    const result = importSeed(this.#store, seed.claims, seed.questions, {
+      maxOpenQuestions: this.#config.maxOpenQuestions,
+    });
     this.#changed();
     return result;
   }
@@ -1167,6 +1590,22 @@ export class ClaimsEngine {
     this.#scheduleExtract();
     this.#scheduleWriter();
     this.#scheduleGardener();
+    this.#scheduleSay();
+  }
+
+  #scheduleSay(): void {
+    if (this.#store.waitingReplies() === 0) {
+      return this.#arm("say", null, () => {});
+    }
+    this.#arm(
+      "say",
+      Math.max(
+        0,
+        this.#failedAt.say + 30_000 - this.#now().getTime(),
+        this.#budgetWait("say"),
+      ),
+      () => this.reply(),
+    );
   }
 
   #scheduleExtract(): void {
@@ -1459,10 +1898,12 @@ export class ClaimsEngine {
   garden(): Promise<void> {
     const claims = this.#store.claims();
     const links = this.#store.links();
+    // The most in doubt, and with each the claims it is likeliest to touch.
     const batch = gardenerBatch(
       claims,
       scoreClaims(claims, links, this.#now()),
       this.#config.gardenerBatchClaims,
+      links,
     );
     const call = {
       model: this.#config.gardenerModel,
@@ -1489,12 +1930,15 @@ export class ClaimsEngine {
           batch,
           this.#store.links(),
           this.#store.questions(),
+          this.#store.claims({ sources: false }).map((claim) => claim.text),
         );
         const counts = this.#store.transaction(() => this.#suggest(found));
         if (this.#store.meta("gardener-dirty") === dirty) {
           this.#store.setMeta("gardener-dirty", "");
         }
-        return `Looked at ${batch.length} claims: ${counts.links} links, ` +
+        return `Looked at ${batch.length} claims: ${counts.resolutions} ` +
+          `resolutions drafted, ${counts.affirm} claims to affirm next, ` +
+          `${counts.links} links, ` +
           `${counts.changes} changes and ${counts.questions} questions ` +
           "suggested" +
           (counts.answers > 0
@@ -1510,10 +1954,36 @@ export class ClaimsEngine {
 
   /**
    * Stores what the gardener suggested, as things waiting for the human.
-   * This is all its answer can do: no claim's field is written here.
+   * This is all its answer can do: no claim's field is written here. A
+   * drafted resolution is stored as a draft, and its words reach a claim
+   * only through `resolve`, on the human's press.
    */
   #suggest(found: ReturnType<typeof readSuggestions>) {
-    const counts = { links: 0, changes: 0, questions: 0, answers: 0 };
+    const counts = {
+      links: 0,
+      changes: 0,
+      questions: 0,
+      answers: 0,
+      resolutions: 0,
+      affirm: 0,
+    };
+    let waitingResolutions =
+      this.#store.resolutions().filter((resolution) =>
+        resolution.state === "open"
+      ).length;
+    for (const drafted of found.resolutions) {
+      if (waitingResolutions >= MAX_WAITING_RESOLUTIONS) break;
+      if (this.#draft(drafted, GARDENER, null)) {
+        counts.resolutions++;
+        waitingResolutions++;
+      }
+    }
+    for (const item of found.affirm) {
+      const claim = this.#store.claim(item.id);
+      if (!claim) continue;
+      this.#store.recommend(claim.id, claimDigest(claim), item.why, GARDENER);
+      counts.affirm++;
+    }
     // What an answer would do is filled in for the human to read and change.
     // It decides nothing: only their press on the question does.
     for (const item of found.answers) {
@@ -1635,6 +2105,117 @@ export class ClaimsEngine {
       counts.questions++;
     }
     return counts;
+  }
+
+  // Replies to what the human typed about a claim
+
+  /** What a note is about, and the claims that concerns. */
+  #about(target: ContextNote["target"]): SayAbout | null {
+    if (target.kind === "claim") {
+      const claim = this.#store.claim(target.id);
+      return claim
+        ? { target, what: `the claim “${claim.text}”`, claimIds: [claim.id] }
+        : null;
+    }
+    if (target.kind === "question") {
+      const question = this.#store.question(target.id);
+      return question
+        ? {
+          target,
+          what: `the question “${question.question.slice(0, 400)}”`,
+          claimIds: question.claimIds,
+        }
+        : null;
+    }
+    if (target.kind === "resolution") {
+      const resolution = this.#store.resolution(Number(target.id));
+      return resolution
+        ? {
+          target,
+          what: `a drafted resolution: ${resolution.why}`,
+          claimIds: resolution.claimIds,
+        }
+        : null;
+    }
+    return null;
+  }
+
+  /**
+   * Has an agent answer the oldest note still waiting for a reply: one fresh
+   * call, given the claim, its neighbours and the thread. What comes back is
+   * a reply to show and perhaps a drafted resolution, and nothing else.
+   */
+  reply(): Promise<void> {
+    const waiting = this.#store.waitingReply();
+    if (!waiting) {
+      throw new ClaimsError(
+        "nothing-waiting",
+        "No note is waiting for a reply.",
+      );
+    }
+    const note = this.#store.contextNote(waiting.noteId);
+    const about = note && this.#about(note.target);
+    const claims = this.#store.claims();
+    const links = this.#store.links();
+    const byId = new Map(claims.map((claim) => [claim.id, claim]));
+    const focus = (about?.claimIds ?? []).map((id) => byId.get(id))
+      .filter((claim): claim is Claim => claim !== undefined && !isGone(claim));
+    if (!note || !about || focus.length === 0) {
+      this.#store.settleReply(
+        waiting.id,
+        "failed",
+        "The claims this is about are no longer in play.",
+        null,
+      );
+      this.#changed(false);
+      throw new ClaimsError("no-target", "Nothing left to answer about.");
+    }
+    const shown = new Map(focus.map((claim) => [claim.id, claim]));
+    for (const claim of focus) {
+      for (const near of neighbours(claim, claims, links, SAY_NEIGHBOURS)) {
+        if (shown.size < SAY_CLAIMS) shown.set(near.id, near);
+      }
+    }
+    const batch = [...shown.values()];
+    const call = {
+      model: this.#config.gardenerModel,
+      system: SAY_SYSTEM,
+      prompt: sayPrompt(
+        about,
+        batch,
+        links,
+        threadOf(note.target, this.#store.context(), this.#store.replies()),
+        note,
+      ),
+      title: `Claims: answering a note on a ${note.target.kind}`,
+    };
+    this.#requireFree("say");
+    return this.#run("say", call, {
+      started: () => this.#store.tryReply(waiting.id),
+      succeeded: (answer) => {
+        const read = readSay(answer, batch, claims.map((claim) => claim.text));
+        const drafted = this.#store.transaction(() => {
+          const drafted = read.resolution
+            ? this.#draft(read.resolution, GARDENER, note.target)
+            : undefined;
+          this.#store.settleReply(
+            waiting.id,
+            "answered",
+            read.reply,
+            drafted?.id ?? null,
+          );
+          return drafted;
+        });
+        return "Answered a note" +
+          (drafted ? ", and drafted a resolution" : "") +
+          (read.dropped ? `. Left out: ${read.dropped}` : "");
+      },
+      failed: () => {
+        if (waiting.attempts + 1 >= MAX_SAY_ATTEMPTS) {
+          this.#store.settleReply(waiting.id, "failed", null, null);
+        }
+      },
+    });
   }
 
   // Runs

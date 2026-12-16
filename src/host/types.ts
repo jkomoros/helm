@@ -838,7 +838,11 @@ export interface ClaimLinkCommand extends CommandBase {
   state?: "confirmed" | "rejected";
 }
 
-/** Something the human typed about a claim, a link, a group or a question. */
+/**
+ * Something the human typed about a claim, a link, a group, a question or a
+ * resolution. On a claim, a question or a resolution, with agents on, an
+ * agent's reply is shown under it.
+ */
 export interface ClaimContextCommand extends CommandBase {
   kind: "claim-context";
   target: ContextNote["target"];
@@ -859,17 +863,35 @@ export interface ClaimProposalCommand extends CommandBase {
   accept: boolean;
 }
 
+/**
+ * The human's press on a resolution an agent drafted: apply one alternative
+ * whole, or set the resolution aside. `edits` are what they changed on the
+ * card before pressing, and what each kept or new claim reaches.
+ */
+export interface ClaimResolveCommand extends CommandBase {
+  kind: "claim-resolve";
+  resolutionId: number;
+  alternative?: number;
+  edits?: {
+    index: number;
+    text?: string;
+    scope?: string;
+    reach?: "inward" | "outward";
+  }[];
+  /** Whether what they typed in its thread goes under the changed claims. */
+  quotes?: boolean;
+  dismiss?: boolean;
+}
+
 /** Switches the gardener's own runs on or off. */
 export interface ClaimsGardenerCommand extends CommandBase {
   kind: "claims-gardener";
   on: boolean;
 }
 
-/** Loads the seed found in the data directory. */
+/** Loads the seed found in the data directory. Every claim comes in held. */
 export interface ClaimsImportCommand extends CommandBase {
   kind: "claims-import";
-  /** Only count what a load would do: nothing is loaded. */
-  preview?: boolean;
 }
 
 /** Starts a claims run now instead of when it comes due. */
@@ -887,6 +909,7 @@ export type ClaimsCommand =
   | ClaimContextCommand
   | ClaimWordingCommand
   | ClaimProposalCommand
+  | ClaimResolveCommand
   | ClaimsGardenerCommand
   | ClaimsImportCommand
   | ClaimsRunCommand;
@@ -900,6 +923,7 @@ export const CLAIMS_COMMAND_KINDS: readonly ClaimsCommand["kind"][] = [
   "claim-context",
   "claim-wording",
   "claim-proposal",
+  "claim-resolve",
   "claims-gardener",
   "claims-import",
   "claims-run",

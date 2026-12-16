@@ -186,6 +186,21 @@ export function claimDigest(claim: Pick<Claim, "text" | "scope">): string {
   return digest(`${claim.text}\n${scopeText(claim.scope)}`);
 }
 
+/**
+ * What a drafted resolution is about, per claim: its words, where it
+ * applies, and whether it is still in play. A resolution is applied only
+ * while each claim it names still has the digest it was drafted with.
+ * Whether the claim is held is left out: affirming a claim does not change
+ * what a draft about it says.
+ */
+export function resolutionBasis(
+  claim: Pick<Claim, "text" | "scope" | "status">,
+): string {
+  return digest(
+    `${claim.text}\n${scopeText(claim.scope)}\n${isGone(claim) ? "gone" : ""}`,
+  );
+}
+
 /** An id for a new claim: readable, and its own even for like statements. */
 export function claimId(text: string, taken: (id: string) => boolean) {
   const slug = text.toLowerCase().replace(/[^a-z0-9]+/g, "-")

@@ -10,8 +10,8 @@
  * same through the running helm. `--force` loads all the same (waiting for
  * the database rather than failing when helm is writing).
  *
- * A first load may leave some claims active, marked as from the seed and
- * not yet confirmed. A later load only adds proposals.
+ * A load tells agents nothing: every claim it brings is held until it is
+ * affirmed in the Claims view. A later load only adds proposals.
  */
 
 import { dirname, join, resolve } from "node:path";
@@ -58,7 +58,7 @@ try {
     },
   });
   const result = await engine.importSeed(from);
-  const { active, held, unconfirmed, openQuestions } = engine.summary();
+  const { active, held, proposed, openQuestions } = engine.summary();
   console.log(
     (result.again
       ? `helm claims: a seed was loaded before, so this one only proposes. `
@@ -67,8 +67,9 @@ try {
       `links and ${result.questions} questions added (${result.untouched} ` +
       `claims already there left as they were; ${result.notTyped} quotes ` +
       `left out as not typed by you).\n` +
-      `Now ${active} active (${unconfirmed} on the seed's word, not yet ` +
-      `confirmed by you), ${held} held, ${openQuestions} open questions.`,
+      `None of them is told to agents until you affirm it. Now ${active} ` +
+      `active, ${held} held, ${proposed} proposed, ${openQuestions} open ` +
+      `questions.`,
   );
 } catch (error) {
   console.error(

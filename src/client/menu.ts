@@ -509,7 +509,7 @@ export function placeUnder(
 
 /** What the sidebar header's "⋯" menu does, and the state it shows. */
 export interface HeaderMenuContext {
-  /** Questions and proposals in Claims waiting for the user. */
+  /** How many things in Claims wait for the user to decide. */
   claimsWaiting: number;
   /** Whether a chime plays when a session finishes or needs the user. */
   sounds: boolean;

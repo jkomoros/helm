@@ -13,7 +13,7 @@
  * The rank of whoever stands behind a claim's words, highest first, as in
  * ACE. `owner`: the human typed the words, or read them and said yes.
  * `trusted`: from the seed, which found it said consistently in quotes the
- * human typed; the wording not yet confirmed by them. `unscreened`: worded
+ * human typed; the wording not yet affirmed by them, and so told to no agent. `unscreened`: worded
  * by a model, and either seen by nobody or not found settled. Only the human's own act raises a claim's integrity.
  */
 export type Integrity = "owner" | "trusted" | "unscreened";
@@ -112,7 +112,10 @@ export interface ClaimLink {
 /** Something the human typed about a claim, a link or a group of claims. */
 export interface ContextNote {
   id: number;
-  target: { kind: "claim" | "link" | "cluster" | "question"; id: string };
+  target: {
+    kind: "claim" | "link" | "cluster" | "question" | "resolution";
+    id: string;
+  };
   text: string;
   by: string;
   ts: string;
@@ -198,8 +201,8 @@ export interface ClaimChange {
 
 /**
  * What happens to one claim when a question is answered. `keep`: it holds as
- * written. `withdraw`: it is retracted. `narrow`: the human types what holds
- * instead, and that replaces it. `replace`: a claim already on record (`by`)
+ * written. `withdraw`: it is retracted. `narrow`: what holds instead, typed
+ * by the human or drafted by an agent and applied by them, replaces it. `replace`: a claim already on record (`by`)
  * takes its place.
  */
 export type Effect = "keep" | "withdraw" | "narrow" | "replace";
@@ -209,10 +212,28 @@ export interface Decision {
   effect: Effect;
   /** For `replace`: the claim that takes its place. */
   by?: string;
-  /** For `narrow`: the words the human typed. */
+  /**
+   * For `narrow`: the words that hold instead. The human typed them, or an
+   * agent drafted them on the option and the human applied them as shown.
+   */
   text?: string;
+  /** For `narrow`: where the new words apply, as written, when not as before. */
+  scope?: string;
   /** For `keep` and `narrow`: the human's word on outwardness. */
   reach?: "inward" | "outward";
+}
+
+/**
+ * What an option does to one claim. For `narrow`, `text` and `scope` are a
+ * draft of what would hold instead, when an agent wrote one: shown on the
+ * card, the human's to change, and a claim only by their pressing apply.
+ */
+export interface OptionEffect {
+  claimId: string;
+  effect: Effect;
+  by?: string;
+  text?: string;
+  scope?: Scope;
 }
 
 export interface QuestionOption {
@@ -221,9 +242,10 @@ export interface QuestionOption {
   /**
    * What picking it does, when whoever wrote the option could say. The words
    * of an option are a label for the human's decision and never become a
-   * claim or a quote.
+   * claim or a quote. A `narrow` effect may carry a draft of the narrower
+   * claim, which becomes one only on the human's apply.
    */
-  effects?: Pick<Decision, "claimId" | "effect" | "by">[];
+  effects?: OptionEffect[];
   /**
    * Who said what the option does, when that was not whoever wrote it: the
    * gardener reading an option the seed left as words only. It is a reading
@@ -298,6 +320,106 @@ export interface Proposal {
   createdAt: string;
 }
 
+/**
+ * One claim's part in a resolution. `keep`: it holds as written. `withdraw`:
+ * it is retracted. `revise`: its words, or where it applies, or both, become
+ * what is drafted here. `add`: a new claim beside `from`, for when one claim
+ * should be one policy in one place and another elsewhere.
+ */
+export interface ResolutionChange {
+  effect: "keep" | "withdraw" | "revise" | "add";
+  /** The claim changed; for `add`, the claim the new one is split from. */
+  claimId: string;
+  /** Drafted words. Left out of a `revise` that only moves the claim. */
+  text?: string;
+  /** Drafted scope. Left out of a `revise` that only rewords the claim. */
+  scope?: Scope;
+}
+
+/** One way of settling it: a set of changes applied together or not at all. */
+export interface ResolutionAlternative {
+  n: number;
+  /** One sentence on what this reading is. An agent's words. */
+  summary: string;
+  changes: ResolutionChange[];
+}
+
+/** A change as it was applied, beside what had been drafted. */
+export interface AppliedChange extends ResolutionChange {
+  /** For `add`: the claim made. */
+  created?: string;
+  /** Whether the human changed the drafted words or scope before applying. */
+  edited: boolean;
+  reach?: "inward" | "outward";
+}
+
+/**
+ * An agent's draft of how to make claims that pull apart cohere: a few
+ * alternatives, the most coherent first. It changes nothing. The human
+ * presses apply on one alternative, having been shown its exact words (and
+ * free to change them first), and that press is what makes the words a
+ * claim.
+ */
+export interface Resolution {
+  id: number;
+  claimIds: string[];
+  /** One sentence on what pulls apart. An agent's words. */
+  why: string;
+  alternatives: ResolutionAlternative[];
+  /** Who drafted it: `gardener`. */
+  by: string;
+  /** What it was drafted in answer to, when the human asked in a thread. */
+  about: ContextNote["target"] | null;
+  /**
+   * `stale`: a claim it names changed after it was drafted, so its words are
+   * no longer about the record as it is.
+   */
+  state: "open" | "applied" | "dismissed" | "stale";
+  /** Each claim's words and scope when drafted, as a digest. */
+  basis: Record<string, string>;
+  applied: { n: number; changes: AppliedChange[] } | null;
+  decidedBy: string | null;
+  decidedAt: string | null;
+  createdAt: string;
+}
+
+/**
+ * An agent's answer to something the human typed about a claim, a question
+ * or a resolution. Shown under their message. Never evidence, never a claim.
+ */
+export interface Reply {
+  id: number;
+  /** The context note it answers. */
+  noteId: number;
+  state: "waiting" | "answered" | "failed";
+  text: string | null;
+  /** The resolution it drafted, when it drafted one. */
+  resolutionId: number | null;
+  ts: string;
+}
+
+/**
+ * One thing put before the human to decide, in the order worth their time.
+ * Worked out in `score.ts`, with every part of `rank` named in `reasons`.
+ */
+export type NextItem =
+  & { rank: number; reasons: string[] }
+  & (
+    | {
+      kind: "affirm";
+      claimId: string;
+      /** The gardener's sentence on why to affirm it next, when it gave one. */
+      recommended: string | null;
+      /** Claims it is said to conflict with, the human's own first. */
+      conflicts: string[];
+    }
+    | { kind: "resolution"; resolutionId: number }
+    | { kind: "question"; questionId: string }
+    | { kind: "proposal"; proposalId: number }
+    | { kind: "link"; linkId: number }
+    | { kind: "wording"; wordingId: number }
+  );
+
 /** One stored version of the generated instructions, as a whole document. */
 export interface InstructionsVersion {
   version: number;
@@ -330,8 +452,6 @@ export interface ClaimsSummary {
   held: number;
   /** Said both ways, and not yet settled. */
   unsettled: number;
-  /** Active on the seed's word alone, not yet confirmed by the human. */
-  unconfirmed: number;
   openQuestions: number;
   /** Suggestions of the gardener's, and reworded lines, waiting. */
   suggestions: number;
@@ -339,6 +459,12 @@ export interface ClaimsSummary {
   queued: number;
   /** Whether a seed is in the data directory and has not been loaded. */
   seedAvailable: boolean;
+  /** How many claims that seed holds. */
+  seedClaims: number;
+  /** How many things are in the queue for the human to decide. */
+  next: number;
+  /** Replies to what the human typed about a claim: spent today, and the most. */
+  replies: { today: number; max: number; waiting: number };
   instructionsVersion: number | null;
   /** Whether helm may run agents for claims at all. */
   agents: boolean;
@@ -356,6 +482,11 @@ export interface ClaimsSnapshot {
   questions: Question[];
   wordings: Wording[];
   proposals: Proposal[];
+  resolutions: Resolution[];
+  /** An agent's answers to what the human typed, by the note each answers. */
+  replies: Reply[];
+  /** The queue of things to decide, most worth the human's time first. */
+  next: NextItem[];
   /** The newest instructions, as stored. Null before the first. */
   instructions: InstructionsVersion | null;
   /** The newest changes, newest first. */
@@ -369,7 +500,7 @@ export interface ClaimsSnapshot {
 /** One call to an agent on the claims' behalf. */
 export interface ClaimsRun {
   id: string;
-  kind: "extract" | "wording" | "garden";
+  kind: "extract" | "wording" | "garden" | "say";
   sessionId: string | null;
   state: "running" | "succeeded" | "failed";
   startedAt: string;

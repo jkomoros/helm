@@ -378,9 +378,11 @@ the words you typed behind it, ranks them by how much rides on each times how
 likely it is to be wrong, asks you about the ones at the top, and tells new
 sessions the settled ones in a generated document. It never writes to a
 hand-written `CLAUDE.md`, a claim never answers a permission card, and nothing a
-model words reaches an agent until you have said yes to it. Open it from
-**Claims** in the sidebar (`#/claims`). `deno task claims:import` loads the seed
-in `data/claims-seed`. helm runs no agent for claims unless the config has
+model words reaches an agent until you have said yes to it. Open it from the
+count in the sidebar header, or **Claims** in its "⋯" menu (`#/claims`): the
+**Next** tab is a short queue of things to affirm, a few at a time.
+`deno task claims:import` loads the seed in `data/claims-seed`, held: a load
+tells agents nothing. helm runs no agent for claims unless the config has
 `"claims": {"agents": true}`. `docs/claims.md` has the rules, how it maps onto
 the ACE wants engine, and what is not built.
 

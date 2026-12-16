@@ -23,7 +23,6 @@ import {
   scopeText,
   statusOf,
 } from "../src/host/claims/policy.ts";
-import { scoreClaims } from "../src/host/claims/score.ts";
 import { importSeed } from "../src/host/claims/seed.ts";
 import { ClaimsStore } from "../src/host/claims/store.ts";
 import type { Claim, QueuedSteer } from "../src/host/claims/types.ts";
@@ -279,7 +278,7 @@ Deno.test("every change to a claim is in its history, with who made it", () => {
 
 // The seed
 
-Deno.test("the first seed load activates only what is consistent, typed and unflagged", () => {
+Deno.test("a seed load tells agents nothing: every claim comes in held", async () => {
   const claims = store();
   const result = importSeed(claims, SEED, QUESTIONS);
   assertEquals(result.again, false);
@@ -287,13 +286,18 @@ Deno.test("the first seed load activates only what is consistent, typed and unfl
   assertEquals(result.notTyped, 2);
   assertEquals(result.questions, 2);
   assertEquals(result.links, 1);
-  const active = claims.claims().filter((claim) => claim.active);
-  assertEquals(active.map((claim) => claim.id), ["small-commits"]);
-  // Active on the seed's word, and marked as not the human's yet.
-  assertEquals(active[0].integrity, "trusted");
-  assertEquals(active[0].sources.length, 1);
-  assertEquals(claims.claim("push-freely")!.held, true);
-  assertEquals(claims.claim("merge-when-green")!.held, true);
+  // Whatever the seed says of a claim, no agent is told it.
+  assertEquals(claims.claims().filter((claim) => claim.active), []);
+  assert(claims.claims().every((claim) => claim.held));
+  assertEquals(claims.counts().active, 0);
+  // What the seed found consistent in typed words is marked as the likeliest
+  // yes, and is still only a held claim.
+  const small = claims.claim("small-commits")!;
+  assertEquals([small.integrity, small.held, small.sources.length], [
+    "trusted",
+    true,
+    1,
+  ]);
   // No words of the human's under it: a proposal, like a model's.
   const memory = claims.claim("only-a-memory")!;
   assertEquals([memory.status, memory.integrity, memory.sources.length], [
@@ -303,26 +307,29 @@ Deno.test("the first seed load activates only what is consistent, typed and unfl
   ]);
   // The seed's clash waits for the human like any other link.
   assertEquals(claims.links()[0].state, "proposed");
-  const scores = scoreClaims(claims.claims(), claims.links(), new Date());
-  assert(
-    scores["small-commits"].reasons.some((reason) =>
-      reason.includes("not yet confirmed by you")
-    ),
-  );
-});
 
-Deno.test("a seed load can be counted first, without loading anything", async () => {
+  // Through the engine, from a directory: one step, and the instructions
+  // stay empty until the human affirms something.
   const directory = await Deno.makeTempDir();
   await Deno.writeTextFile(`${directory}/claims.json`, JSON.stringify(SEED));
-  const { engine, store } = rig({ agents: false });
-  const preview = await engine.importSeed(directory, { preview: true });
-  assert(preview.claims > 0 && preview.active > 0);
-  assertEquals(store.claims().length, 0);
-  assertEquals(store.meta("seed-imported"), undefined);
-  const loaded = await engine.importSeed(directory);
-  assertEquals(loaded, preview);
-  assertEquals(store.claims().length, preview.claims);
-  engine.stop();
+  const loaded = rig({ agents: false });
+  const counts = await loaded.engine.importSeed(directory);
+  assertEquals([counts.claims, counts.held, counts.proposed], [5, 4, 1]);
+  assertEquals(loaded.engine.summary().active, 0);
+  assertEquals(
+    loaded.engine.instructionsFor({ repoName: "app", provider: "claude" }),
+    "",
+  );
+  // Affirming is what tells agents, and makes the words the human's.
+  const affirmed = loaded.engine.update("small-commits", "confirm", {
+    reach: "inward",
+  }, "alice");
+  assertEquals([affirmed.active, affirmed.integrity], [true, "owner"]);
+  assert(
+    loaded.engine.instructionsFor({ repoName: "app", provider: "claude" })
+      .includes("Keep commits small."),
+  );
+  loaded.engine.stop();
   await Deno.remove(directory, { recursive: true });
 });
 
@@ -344,7 +351,7 @@ Deno.test("a later seed load only proposes, and changes nothing that is there", 
       { id: "no-words" },
     ],
   }, QUESTIONS);
-  assertEquals([again.again, again.untouched, again.claims, again.active], [
+  assertEquals([again.again, again.untouched, again.claims, again.held], [
     true,
     5,
     1,
@@ -1041,7 +1048,7 @@ Deno.test("a gardener pass over the seed only proposes", async () => {
   engine.stop();
 });
 
-Deno.test("the gardener cannot write a condition, or ask again what was refused", async () => {
+Deno.test("a scope the gardener suggests cannot carry a condition, and it cannot ask again what was refused", async () => {
   const { engine, store, answer, tick } = rig({ maxGardenerRunsPerDay: 5 });
   importSeed(store, SEED, QUESTIONS);
   const suggest = async (scope: string) => {
@@ -1254,7 +1261,7 @@ Deno.test("the gardener reads what a seed question's answers would do, and that 
 Deno.test("a claim brought back comes back held, and the counts match the tabs", () => {
   const { engine, store } = rig();
   importSeed(store, SEED, QUESTIONS);
-  const claim = store.claims().find((claim) => claim.active)!;
+  const claim = store.claim("small-commits")!;
   assertThrows(() => engine.update(claim.id, "restore", {}, "alice"));
   engine.update(claim.id, "reject", {}, "alice");
   const back = engine.update(claim.id, "restore", {}, "alice");
@@ -1470,7 +1477,7 @@ Deno.test("a seed claim replaced by one the load does not have is gone", () => {
     ["old-way", "old-way-2", "old-way-3"].map((id) => store.claim(id)!.status),
     ["retracted", "retracted", "retracted"],
   );
-  assertEquals([result.held, result.proposed, result.active], [0, 0, 0]);
+  assertEquals([result.held, result.proposed], [0, 0]);
   assert(store.claims().every((claim) => !claim.active));
 });
 

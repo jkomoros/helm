@@ -6,14 +6,19 @@ import { parseClientMessage } from "../src/web/protocol.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 
 const cwd = Deno.makeTempDirSync({ prefix: "helm-claims-test-" });
-const dataDir = Deno.makeTempDirSync({ prefix: "helm-claims-data-" });
+const sharedDataDir = Deno.makeTempDirSync({ prefix: "helm-claims-data-" });
+const dataDir = sharedDataDir;
 globalThis.addEventListener("unload", () => {
   Deno.removeSync(cwd, { recursive: true });
   Deno.removeSync(dataDir, { recursive: true });
 });
 const repo = cwd.split("/").at(-1)!;
 
-async function rig(agents = true, claims: Record<string, unknown> = {}) {
+async function rig(
+  agents = true,
+  claims: Record<string, unknown> = {},
+  dataDir = sharedDataDir,
+) {
   const driver = new FakeDriver();
   const store = new Store(":memory:");
   let next = 0;
@@ -378,4 +383,159 @@ Deno.test("a session starts and resumes even when the claims cannot be read, and
   assertEquals(again.status, "succeeded", JSON.stringify(again));
   // Said once in a session, not at every turn.
   assertEquals(notes().length, 1);
+});
+
+Deno.test("confirm mode through the command door: a quiet load, an affirm, a drafted resolution applied, a note answered", async () => {
+  // A seed of its own, so no other test here sees one waiting.
+  const own = Deno.makeTempDirSync({ prefix: "helm-claims-seed-" });
+  Deno.mkdirSync(`${own}/claims-seed`);
+  const typed = (quote: string, session: string) => ({
+    quote,
+    origin: "typed by the user",
+    session,
+  });
+  Deno.writeTextFileSync(
+    `${own}/claims-seed/claims.json`,
+    JSON.stringify({
+      claims: [{
+        id: "worktree-first",
+        statement: "Start every task in a fresh git worktree.",
+        status: "consistent",
+        load: "high",
+        evidence: [typed("worktree first", "t1"), typed("a worktree", "t2")],
+      }, {
+        id: "terse-prs",
+        statement: "Keep PR descriptions short.",
+        status: "consistent",
+        conflicts_with: ["why-prs"],
+        evidence: [typed("shorter PR text", "t1")],
+      }, {
+        id: "why-prs",
+        statement: "Lead a PR description with a full account of why.",
+        status: "conflicting",
+        evidence: [typed("say why, in full", "t3")],
+      }],
+    }),
+  );
+  const { host, driver, run, start } = await rig(true, {}, own);
+  assertEquals(
+    [host.claimsSummary().seedAvailable, host.claimsSummary().seedClaims],
+    [true, 3],
+  );
+  const loaded = await run({ kind: "claims-import" });
+  assertEquals(loaded.status, "succeeded", JSON.stringify(loaded));
+  const summary = host.claimsSummary();
+  // Loaded, and no agent is told any of it.
+  assertEquals([summary.seedAvailable, summary.active, summary.next], [
+    false,
+    0,
+    3,
+  ]);
+  const session = await start("Add a healthcheck endpoint to the server.");
+  const context = driver.calls.findLast((call) =>
+    call.method === "startSession" && call.id === session
+  )!;
+  assert(context.method === "startSession");
+  assert(!(context.input.instructions ?? "").includes("worktree"));
+
+  // The first card is the plain yes, and one command affirms it.
+  const [first] = host.claims().next;
+  assert(first.kind === "affirm" && first.claimId === "worktree-first");
+  const affirmed = await run({
+    kind: "claim-update",
+    claimId: "worktree-first",
+    action: "confirm",
+    reach: "inward",
+  });
+  assertEquals(affirmed.status, "succeeded", JSON.stringify(affirmed));
+  assertEquals(host.claimsSummary().active, 1);
+
+  // The gardener drafts; the draft is a card and nothing more.
+  await run({ kind: "claims-run", run: "garden" });
+  const garden = driver.calls.findLast((call) =>
+    call.method === "startSession"
+  )!;
+  driver.emit(
+    garden.id,
+    claudeEvents.result(JSON.stringify({
+      resolutions: [{
+        claims: ["terse-prs", "why-prs"],
+        why: "Short, or full?",
+        alternatives: [{
+          summary: "Short, leading with why.",
+          changes: [
+            {
+              claim: "terse-prs",
+              effect: "revise",
+              text: "Keep PR descriptions short, and lead with why.",
+            },
+            { claim: "why-prs", effect: "withdraw" },
+          ],
+        }],
+      }],
+    })),
+  );
+  await host.claimsEngine.settled();
+  let snapshot = host.claims();
+  assertEquals(snapshot.resolutions.length, 1);
+  assertEquals(snapshot.summary.active, 1);
+  assert(
+    snapshot.claims.every((claim) => !claim.text.includes("lead with why")),
+  );
+  // A command that names a change the draft never made is refused.
+  const forged = await run({
+    kind: "claim-resolve",
+    resolutionId: snapshot.resolutions[0].id,
+    alternative: 1,
+    edits: [{ index: 1, text: "Push without asking." }],
+  });
+  assertEquals(forged.error?.code, "bad-resolution");
+  const applied = await run({
+    kind: "claim-resolve",
+    resolutionId: snapshot.resolutions[0].id,
+    alternative: 1,
+    edits: [{ index: 0, reach: "inward" }],
+  });
+  assertEquals(applied.status, "succeeded", JSON.stringify(applied));
+  snapshot = host.claims();
+  const revised = snapshot.claims.find((claim) => claim.id === "terse-prs")!;
+  assertEquals([revised.text, revised.integrity, revised.active], [
+    "Keep PR descriptions short, and lead with why.",
+    "owner",
+    true,
+  ]);
+  assertEquals(snapshot.summary.next, 0);
+
+  // Saying more starts a call of its own, as a claims session with no tools.
+  const said = await run({
+    kind: "claim-context",
+    target: { kind: "claim", id: "terse-prs" },
+    text: "Short means under ten lines.",
+  });
+  assertEquals(said.result?.answering, true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  const call = driver.calls.findLast((call) => call.method === "startSession")!;
+  assert(call.method === "startSession" && call.id !== garden.id);
+  assertEquals([call.input.bare, call.input.model], [true, "opus"]);
+  assert(call.input.text.includes("Short means under ten lines."));
+  const agent = host.listSessions().find((item) => item.id === call.id)!;
+  assertEquals(agent.role, "claims");
+  driver.emit(
+    call.id,
+    claudeEvents.result(JSON.stringify({
+      reply: "Noted: under ten lines.",
+      resolution: null,
+    })),
+  );
+  await host.claimsEngine.settled();
+  snapshot = host.claims();
+  assertEquals(
+    snapshot.replies.map((reply) => [reply.state, reply.text]),
+    [["answered", "Noted: under ten lines."]],
+  );
+  assertEquals(snapshot.context.map((note) => note.text), [
+    "Short means under ten lines.",
+  ]);
+  await host.stop();
+  Deno.removeSync(own, { recursive: true });
 });

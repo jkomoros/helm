@@ -5,12 +5,12 @@
  * Nobody has reviewed the seed, and a file is not the human. So:
  *
  * - Only a quote the seed marks as typed by the human is kept as a source.
- * - The first load may leave a claim active when the seed calls it
- *   consistent, it rests on such a quote, and neither the seed nor its own
- *   words mark it as touching an outward act. It is active on the seed's
- *   word (`integrity: trusted`), shown as not yet confirmed, and counted as
- *   uncertain until the human confirms it.
- * - Every other claim is stored held.
+ * - Every claim is stored held, whatever the seed says of it. A load tells
+ *   agents nothing: a claim is told only once the human has affirmed it.
+ * - What the seed calls consistent, resting on such a quote, is marked
+ *   `integrity: trusted`: the likeliest to be a plain yes, and put before
+ *   the human first. Everything else is `unscreened`, like a model's
+ *   wording.
  * - A later load never changes a claim that is there, and never adds a quote
  *   under one. A claim it has that helm does not becomes a proposal, like
  *   anything else an agent words.
@@ -41,7 +41,7 @@ export interface SeedResult {
   /** Whether helm had loaded a seed before this. */
   again: boolean;
   claims: number;
-  active: number;
+  /** Found consistent in the human's typed words: held, the likeliest yes. */
   held: number;
   /** Stored as proposals: on a later load, or with no typed quote. */
   proposed: number;
@@ -88,7 +88,6 @@ export function importSeed(
   const result: SeedResult = {
     again,
     claims: 0,
-    active: 0,
     held: 0,
     proposed: 0,
     sources: 0,
@@ -135,9 +134,7 @@ export function importSeed(
         ? "unscreened"
         : "trusted";
       if (claimStatus === "disputed") disputed.add(id);
-      const held = !(integrity === "trusted" && claimStatus === "standing" &&
-        !flagged && words.length <= MAX_TEXT);
-      const claim = store.write({
+      store.write({
         id,
         text: words.slice(0, MAX_TEXT),
         kind: (text(seed.kind) ?? "").slice(0, MAX_KIND),
@@ -145,16 +142,17 @@ export function importSeed(
         load: load(seed.load),
         integrity,
         author: SEED_ACTOR,
-        held,
+        // A file is not the human: nothing it holds is told to an agent
+        // until they have read it and said yes.
+        held: true,
         outward: null,
         flagged,
         notes: notes.filter(Boolean).join(" ") || null,
       }, SEED_ACTOR);
       added.add(id);
       result.claims++;
-      if (claim.active) result.active++;
-      else if (integrity === "unscreened") result.proposed++;
-      else if (held) result.held++;
+      if (integrity === "unscreened") result.proposed++;
+      else result.held++;
       for (const quote of typed.slice(0, MAX_QUOTES_PER_CLAIM)) {
         const wasNew = store.addSource({
           claimId: id,
@@ -183,22 +181,13 @@ export function importSeed(
       if (by && by !== id && store.has(by)) {
         // Replaced is replaced, whatever status the seed gave it besides.
         const was = store.claim(id)!;
-        store.amend(
-          id,
-          { supersededBy: by, held: true },
-          SEED_ACTOR,
-          "supersede",
-        );
-        if (was.active) result.active--;
+        store.amend(id, { supersededBy: by }, SEED_ACTOR, "supersede");
+        if (was.integrity === "unscreened") result.proposed--;
+        else result.held--;
       } else if (seed.status === "superseded") {
         // Replaced by something this load does not have: gone all the same.
         const was = store.claim(id)!;
-        store.amend(
-          id,
-          { retracted: true, held: true },
-          SEED_ACTOR,
-          "supersede",
-        );
+        store.amend(id, { retracted: true }, SEED_ACTOR, "supersede");
         if (was.integrity === "unscreened") result.proposed--;
         else result.held--;
       }

@@ -373,12 +373,35 @@ export class HelmApp extends LitElement {
     `;
   }
 
-  /** The header's "⋯": what is used now and then, with Claims' count. */
+  /**
+   * How many things wait for the human in Claims, on the header itself. It
+   * opens the queue. Not drawn when nothing waits, so the header's one row
+   * is no fuller than it was.
+   */
+  #claimsNext(): TemplateResult | typeof nothing {
+    const waiting = this.#claims?.next ?? 0;
+    if (waiting === 0) return nothing;
+    return html`
+      <button
+        class="icon-button claims-next"
+        title="${waiting} waiting for you in Claims"
+        aria-label="Claims: ${waiting} waiting for you"
+        @click="${() => {
+          this.#claimsPane.showNext();
+          location.hash = "#/claims";
+          this.requestUpdate();
+        }}"
+      >
+        <span aria-hidden="true">✓</span>
+        <span class="held-count">${waiting > 99 ? "99+" : waiting}</span>
+      </button>
+    `;
+  }
+
+  /** The header's "⋯": what is used now and then. */
   #headerMore(): TemplateResult {
     const key = "header";
-    const waiting = this.#claims
-      ? this.#claims.openQuestions + this.#claims.proposed
-      : 0;
+    const waiting = this.#claims?.next ?? 0;
     return html`
       <button
         class="icon-button header-more"
@@ -406,9 +429,6 @@ export class HelmApp extends LitElement {
         }}"
       >
         <span aria-hidden="true">⋯</span>
-        ${waiting > 0
-          ? html`<span class="held-count">${waiting}</span>`
-          : nothing}
       </button>
     `;
   }
@@ -1573,7 +1593,7 @@ export class HelmApp extends LitElement {
               />
             </svg>
           </button>
-          ${this.#headerMore()}
+          ${this.#claimsNext()} ${this.#headerMore()}
           <button
             class="primary new-button"
             title="New session"

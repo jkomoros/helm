@@ -210,7 +210,8 @@ pre code {
 /*
  * One row at any width: the brand, the connection, small icon buttons, a
  * "⋯" for what is used now and then, and New. Add to the "⋯" menu
- * (`headerMenu` in menu.ts), not here.
+ * (`headerMenu` in menu.ts), not here. The one exception is the count of
+ * what waits in Claims, drawn only when something does.
  */
 .sidebar header {
   display: flex;
@@ -260,11 +261,17 @@ pre code {
   line-height: 1;
 }
 
-/* Claims' count, on the "⋯" that leads to it. */
-.header-more .held-count {
-  position: absolute;
-  top: -6px;
-  right: -7px;
+/* What waits in Claims, on the header itself: it opens the queue. */
+.claims-next {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  width: auto;
+  padding: 0 4px;
+}
+
+.claims-next .held-count {
   min-width: 17px;
   padding: 0 4px;
   font-size: 10.5px;
@@ -2438,6 +2445,77 @@ button.plain.needs:hover {
 
 .claim.question-card {
   border-color: var(--waiting);
+}
+
+/* The queue: one card per thing to decide. */
+.next-item {
+  margin: 14px 0;
+}
+
+.next-item .claim {
+  margin: 0;
+}
+
+.next-kind {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.next-foot {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px 0;
+}
+
+.next-foot .claim-score {
+  margin: 0;
+}
+
+.claim.resolution-card {
+  border-color: var(--accent);
+}
+
+/* One claim as it is, and what a change would make of it. */
+.change-row {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-left: 3px solid var(--line);
+}
+
+.change-row.withdraw .claim-statement {
+  text-decoration: line-through;
+  text-decoration-color: var(--muted);
+}
+
+.change-row textarea {
+  width: 100%;
+  resize: vertical;
+}
+
+.change-effect {
+  margin: 6px 0 4px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.claim .answer {
+  margin-top: 10px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.claim-note.reply {
+  margin-left: 14px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+}
+
+.claim-note.conflict {
+  color: var(--text);
 }
 
 .claim-statement {

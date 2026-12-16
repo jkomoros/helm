@@ -237,8 +237,11 @@ Two halves with a narrow boundary between them, in one process for now.
   Antigravity session has no bus tools yet and keeps its own sub-agents. A
   session done with its work can ask to be archived; its parent may archive it
   if it is done and clean, and otherwise the user is offered a button.
-  `docs/agent-bus.md` has the design, the limits (`bus` in the config file) and
-  the reasons.
+  `list_sessions` and `read_session` say when the user last spoke to a child and
+  whether after the caller's last message, and the system prompt tells a parent
+  not to retell what the overview already shows, not to steer a child the user
+  is working in, and never to re-ask a child's question. `docs/agent-bus.md` has
+  the design, the limits (`bus` in the config file) and the reasons.
 
 - `handoff.ts`: what a session's agent is given to go on after the session is
   moved to another account or directory. See
@@ -408,14 +411,16 @@ tool `mark_message`, which marks its turn's final message when the turn ends;
 the user can override from a message's quiet "⋯" menu in the transcript, and
 alone marks what done means. A mark is a `helm.mark` event holding helm's copy
 of the message and who marked it, and Approve and Push back record a
-`helm.decided`, the user's alone. Codex and Antigravity sessions have no bus
-tools, so make no marks: their overview shows the latest reply. A child the
-agent starts with `spawn_session`'s `reviews: "pitch"` reviews that mark's
-current version, and the mark's card says who reviewed it, how each stands and
-what each reported, or that only an earlier version was reviewed. The host folds
-each session's share from its log (`src/host/overview.ts`) and looks landing up
-in git on demand (`src/host/landing.ts`). `docs/overview.md` has the design and
-what is not built, assumptions among it.
+`helm.decided`, the user's alone. Approve also tells the agent, once per mark,
+in a note drawn as helm's words; Push back sends the user's own message. Codex
+and Antigravity sessions have no bus tools, so make no marks: their overview
+shows the latest reply. A child the agent starts with `spawn_session`'s
+`reviews: "pitch"` reviews that mark's current version, and the mark's card says
+who reviewed it, how each stands and what each reported, or that only an earlier
+version was reviewed. The host folds each session's share from its log
+(`src/host/overview.ts`) and looks landing up in git on demand
+(`src/host/landing.ts`). `docs/overview.md` has the design and what is not
+built, assumptions among it.
 
 ### Claims
 
@@ -627,26 +632,29 @@ priority (`profilePriorities` in its `desktop/config.json`), is a fallback used
 only with the user's say-so. It is marked "reserve" in every picker, in the
 usage panel, the session header and the details rail, and it is never the
 default profile, the starting choice in a picker, a sub-agent's profile (a child
-of a session on one runs on the least used everyday profile instead) or the
-profile helm's own calls (naming, claims) run on. Starting a session on one, or
-moving one there, is refused unless the command says the user agreed
-(`useReserve`), which the page sends only after asking "… is a reserve account,
-used only with your permission. Use it for this session?". A session already
-there needs no new question for each message.
+of a session on one runs on the least used everyday profile, as every child
+does) or the profile helm's own calls (naming, claims) run on. Starting a
+session on one, or moving one there, is refused unless the command says the user
+agreed (`useReserve`), which the page sends only after asking "… is a reserve
+account, used only with your permission. Use it for this session?". A session
+already there needs no new question for each message.
 
 **A new session starts on the least used account.** Left unchosen, the
-new-session form's profile, and the profile of a session started without one (a
-sub-agent on another provider, or one whose parent's profile is reserve or no
-longer listed), is the provider's everyday profile with the most room:
-`leastUsedProfile` in `src/client/usage.ts`, one rule for the page and the host.
-A profile's load is its fullest usage window still running, a refusing window
-counting as full and one past its reset as spent. Profiles known to be under 80%
-come first, least used first; then those helm has no figures for (fresh, used
-elsewhere, or signed out: it cannot tell); then those at 80% or more. Ties go to
-the configured default, then to the order profiles are listed in, so with no
-figures at all the configured default stands. A reserve profile is never chosen.
-The form marks its pick "least used", and keeps a profile chosen by hand. A
-sub-agent on its parent's provider still runs on its parent's profile.
+new-session form's profile, and the profile of a session started without one
+(every sub-agent spawned over the bus, on its parent's provider or another), is
+the provider's everyday profile with the most room: `leastUsedProfile` in
+`src/client/usage.ts`, one rule for the page and the host. A profile's load is
+its fullest usage window still running, a refusing window counting as full and
+one past its reset as spent. Profiles known to be under 80% come first, least
+used first; then those helm has no figures for (fresh, used elsewhere, or signed
+out: it cannot tell); then those at 80% or more. Ties go to the configured
+default, then to the order profiles are listed in, so with no figures at all the
+configured default stands. A reserve profile is never chosen. The form marks its
+pick "least used", and keeps a profile chosen by hand. A sub-agent is picked for
+afresh, so a family's work spreads across the everyday accounts; spawn_session
+cannot name a profile. The provider's own in-process sub-agents (Claude's Agent
+tool, Codex's collaboration threads) run inside their session and stay on its
+profile.
 
 Where this should grow:
 
@@ -827,10 +835,10 @@ not done.
   other session, but to one that is neither its parent nor its child the message
   is a request, and where that session may do more unasked than the sender, helm
   holds it until the user says on that session's page that it may pass. A child
-  takes its parent's profile (the provider's default in place of a reserve one),
-  permission mode and sandbox setting, and works only in its parent's
-  repository; no bus tool answers a held act, changes a mode or trusts a
-  directory, so a child's permission requests are held for a human like any
+  runs on its provider's least used everyday profile, never a reserve one, takes
+  its parent's permission mode and sandbox setting, and works only in its
+  parent's repository; no bus tool answers a held act, changes a mode or trusts
+  a directory, so a child's permission requests are held for a human like any
   other. A bus message is logged under its own event kinds with a `bus` origin,
   never as a `helm.prompt`, which only the human and helm itself produce. The
   user's words reach another session as the user's only when helm copies them

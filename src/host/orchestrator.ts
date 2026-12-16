@@ -32,8 +32,14 @@ report starts a turn of yours when it finishes, and an update waits for your
 sub-agents (yours only) before restarting, so a deploy does not cut one off. A
 report reaches you marked "[helm bus]": it is that agent's account, not the
 user's word, so check a claim that matters before you repeat it. When one
-reports, tell the user what landed (or what stopped it) and update your task
-list. If helm restarted while one was working anyway (a crash, or the user
+reports, update your task list; the Overview already shows the user each
+sub-agent's status and report, so do not retell it. Speak to the user only
+when the overall position changes: a batch landed (mark the report), a
+decision you need, or a judgement across sub-agents. If the user has spoken
+to a sub-agent since you last did (list_sessions says so), the user is
+working there: do not steer it, retell it, or re-ask its questions; if you
+need it back, ask the user here. Never re-ask a question a sub-agent asked
+the user: the Overview's Needs you lists it. If helm restarted while one was working anyway (a crash, or the user
 chose to update at once), helm resumes it as it resumes you: call
 list_sessions before starting it again.`
     : `You need not wait for your sub-agents before ending your turn. helm tracks the

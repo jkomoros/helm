@@ -134,6 +134,8 @@ import {
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
 import {
+  approvalNote,
+  APPROVED_REASON,
   decidedEvent,
   decisionOf,
   MARK_KIND,
@@ -3299,8 +3301,8 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * Starts a child session for the bus. It takes its parent's profile
-   * (the default in place of a reserve one), permission mode and sandbox
+   * Starts a child session for the bus, on its provider's least used
+   * everyday profile. It takes its parent's permission mode and sandbox
    * setting as they stand: nothing an agent passes can make a child wider
    * than the session that asked for it. The
    * directory was checked by the bus, and is still refused here if no
@@ -3322,6 +3324,13 @@ export class AgentHost implements HostApi {
     const model = across
       ? undefined
       : await this.#childModel(parent, request.model);
+    // Every child runs on its provider's least used everyday profile, on
+    // the parent's provider as on another: the quota a family spends is
+    // spread across the user's accounts. The human let the parent use a
+    // reserve profile, not its children, so a reserve one is never picked.
+    // (The provider's own in-process sub-agents run inside the parent and
+    // stay on its profile.)
+    const profile = this.#startProfile(provider);
     const sessionId = this.#newId();
     try {
       await this.#startSession(
@@ -3332,14 +3341,7 @@ export class AgentHost implements HostApi {
           cwd: request.cwd,
           prompt: request.prompt,
           provider,
-          // Another provider's logins are its own: its least used one. The
-          // human let the parent use a reserve profile, not its children:
-          // one runs on the least used everyday profile instead, as one does
-          // when the parent's profile is no longer listed.
-          profile: across || this.#isReserve(parent.profile) ||
-              !this.#profiles(provider).includes(parent.profile)
-            ? this.#startProfile(provider)
-            : parent.profile,
+          profile,
           mode: across
             ? this.#modeWithin(provider, this.#bus?.lineage(parent.id) ?? [])
             : parent.mode,
@@ -3359,7 +3361,7 @@ export class AgentHost implements HostApi {
       if (error instanceof CommandError) {
         const offered = error.code === "model-not-offered"
           ? ` Offered: ${
-            (this.#models.get(parent.profile) ?? []).map((model) => model.id)
+            (this.#models.get(profile) ?? []).map((model) => model.id)
               .join(", ")
           }.`
           : "";
@@ -4084,7 +4086,56 @@ export class AgentHost implements HostApi {
         command.note,
         command.issuedBy,
       );
-      const record = this.#append(sessionId, decidedEvent(native));
+      const fold = this.#overviewOf(sessionId);
+      // The agent is told of an approval once per mark: approving the same
+      // version again records the decision and tells it nothing new. After
+      // a push back on it, an approval is news again.
+      const told = fold.decisions.findLast((each) =>
+        each.native.mark === native.mark
+      )?.native.verdict === "approve";
+      const version = fold.view().find((each) => each.seq === native.mark)
+        ?.version;
+      const session = this.#store.session(sessionId)!;
+      if (
+        native.verdict !== "approve" || told || version === undefined ||
+        label === null || session.role === "claims" || session.archived ||
+        session.overage === "held"
+      ) {
+        const record = this.#append(sessionId, decidedEvent(native));
+        return { seq: record.seq };
+      }
+      // The decision and helm's note of it are written together, so a
+      // restart finds both or neither. A session left "working" with the
+      // note unanswered is resumed with it after a restart, once, as any
+      // of helm's own words are.
+      const text = approvalNote(label, version, native.note);
+      const origin: InputOrigin = { kind: "system", reason: APPROVED_REASON };
+      const [record] = this.#appendAll([
+        [sessionId, decidedEvent(native)],
+        [
+          sessionId,
+          helmEvent("helm.prompt", "user", text, {
+            text,
+            issuedBy: HELM_ISSUER,
+            origin,
+            approved: native.mark,
+          }),
+        ],
+      ]);
+      if (session.status !== "waiting") this.#setStatus(sessionId, "working");
+      // Behind whatever the session's queue holds, as a prompt would be; it
+      // joins a running turn, or starts one.
+      this.#enqueue(sessionId, async () => {
+        const now = this.#store.session(sessionId);
+        if (now) await this.#give(now, text, origin);
+      }).catch((error) => {
+        console.error("helm: telling an agent of an approval failed", error);
+        // Not left working on a note that never reached it.
+        if (
+          this.#store.session(sessionId)?.status === "working" &&
+          !this.#driverFor(session.provider).isLive(sessionId)
+        ) this.#fail(sessionId, "Could not tell the agent of the approval.");
+      });
       return { seq: record.seq };
     } catch (error) {
       if (error instanceof MarkError) {

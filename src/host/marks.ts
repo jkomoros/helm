@@ -287,6 +287,33 @@ export function markEvent(native: MarkEvent): NewEvent {
   };
 }
 
+/**
+ * The reason on the origin of helm's note telling an agent the user approved
+ * its mark. Only `#decide` in the host writes it, after a decision of the
+ * user's; nothing an agent sends can.
+ */
+export const APPROVED_REASON = "approved";
+
+/** Whether an event is helm's note of the user's approval. */
+export function isApprovalNote(event: EventRecord): boolean {
+  if (event.kind !== "helm.prompt" || event.source !== "helm") return false;
+  const origin = (event.native as { origin?: unknown } | null)?.origin as
+    | { kind?: unknown; reason?: unknown }
+    | undefined;
+  return origin?.kind === "system" && origin.reason === APPROVED_REASON;
+}
+
+/** What the agent is told when the user approves its mark. */
+export function approvalNote(
+  label: string,
+  version: number,
+  note: string | undefined,
+): string {
+  const said = note ? `\n\nThe note they gave with it:\n\n${note}` : "";
+  return `[From helm, not the user] The user approved your ${label} ` +
+    `v${version}.${said}`;
+}
+
 export function decidedEvent(native: DecidedEvent): NewEvent {
   return {
     source: "helm",

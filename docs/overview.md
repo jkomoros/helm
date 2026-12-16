@@ -205,9 +205,24 @@ record.
 - Only a session's own messages are marked, never a provider sub-agent's.
 - A decision is on the current mark of its label, in the same session; one on a
   version since replaced is refused.
-- Approve is a record only: the agent is not told, and nothing starts. The user
-  says what to do next in the composer. Push back is a record and the message
-  the user sends with it.
+- Approve records the decision and tells the agent: in the same transaction helm
+  writes a `helm.prompt` with origin `{kind: "system", reason:
+  "approved"}`
+  and `issuedBy: "helm"` ("[From helm, not the user] The user approved your
+  pitch v2.", and the user's note if they gave one), drawn as helm's words,
+  never as the user's. It is given like any input (`#give`): it joins a running
+  turn, or starts one. Only `#decide` writes that reason, after a decision of
+  the user's; no bus tool reaches it. A second approval of the same mark records
+  a decision and tells nothing, unless the user pushed back on it in between. A
+  session archived, held for usage credits, or a claims session gets the record
+  only. A restart between the write and the agent answering resumes the session
+  with the note once, as any of helm's own words (`#resumeInterrupted`), so it
+  needs no ledger of its own. In a child, the turn the note drives counts as the
+  user's: it is not reported to the parent, a parent's message waits for it to
+  end and cannot stop it, as with a turn the user typed, and `list_sessions`
+  counts the note as the user speaking there. `read_session` does not show the
+  note's text, since it may hold the user's words. Push back is a record and the
+  message the user sends with it.
 - As everywhere in helm, a process that can read the local key can send these
   commands as the user (see the README's Permissions debt).
 
@@ -237,7 +252,6 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   the newest wins, as between two of the user's.
 - Labels are kept in lower case, so "Pitch" and "pitch" are one label.
 - Unmarking does not restart the version count.
-- Approve does not message the agent.
 - Push back records `revise` once the message has gone; if it fails to send,
   nothing is recorded, and the words and the push-back stay for the next try.
 - A session whose turn was cut off without a turn end (a restart) shows the

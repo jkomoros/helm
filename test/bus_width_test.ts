@@ -383,3 +383,93 @@ Deno.test("review A: a root moved to Codex sandboxes its Claude child", async ()
   assert(!wider(session(child), session(root)));
   await host.stop();
 });
+
+// ---------------------------------------------------------------------------
+// Second pass of the devil's-advocate review, on bus-width 9986699. Each test
+// below fails on that commit because of the finding it names.
+
+// Review finding C: `#narrowFamily` closes a descendant's process first and
+// records its sandbox and mode only afterwards, and it does so outside the
+// session's command queue. A prompt that reaches the descendant while its
+// process is being closed starts a new process from the old record:
+// unsandboxed, in the old mode, under a root that is now confined. Here the
+// fake's release closes whatever is live, so the turn is only started and
+// then cut off. The real Claude driver is worse: `release` closes the
+// process it found when called, and a prompt that finds it closing opens a
+// new one from the context it was given (`prompt` in claude-driver.ts), which
+// nothing then closes. The record says sandboxed; the process is not.
+Deno.test({
+  name:
+    "review C: a prompt during the narrowing does not start the child unsandboxed",
+  fn: async () => {
+    const { host, session, execute, start, spawn, claude } = await mixed({
+      defaultSandbox: false,
+    });
+    const root = await start({ sandbox: false });
+    const child = await spawn(root);
+    claude.emit(child, claudeEvents.result("done"));
+    claude.emit(root, claudeEvents.result("done"));
+    await settle();
+    // Closing a real process takes a while; this one waits to be told.
+    let closed!: () => void;
+    const closing = new Promise<void>((resolve) => (closed = resolve));
+    const release = claude.release.bind(claude);
+    claude.release = async (id: string) => {
+      if (id === child) await closing;
+      return release(id);
+    };
+    claude.calls = [];
+    const moving = execute({
+      kind: "move",
+      sessionId: root,
+      provider: "codex",
+      trustDirectory: true,
+    });
+    await settle();
+    // The user types to the child while helm is closing its process.
+    const typed = execute({ kind: "prompt", sessionId: child, text: "go on" });
+    await settle();
+    closed();
+    await moving;
+    await typed;
+    await settle();
+    assertEquals(session(root).provider, "codex");
+    assertEquals(session(child).sandbox, true);
+    for (const call of claude.calls) {
+      if (call.id !== child) continue;
+      if (call.method === "prompt") {
+        assertEquals(call.options.resume.sandbox, true, "prompted unsandboxed");
+      }
+      if (call.method === "startSession") {
+        assertEquals(call.input.sandbox, true, "started unsandboxed");
+      }
+    }
+    // And whatever process it has now runs in the sandbox it is recorded in:
+    // if one is live, it was started after the record changed.
+    const live = claude.isLive(child);
+    const last = claude.calls.filter((c) => c.id === child).at(-1);
+    assert(
+      !live || last?.method !== "release",
+      "a live process outlived the release",
+    );
+    await host.stop();
+  },
+});
+
+// Claude's plan mode reads only, but allow rules may still run commands
+// there; the switch exists, so such a child is sandboxed with the rest.
+Deno.test("a Claude child in plan is sandboxed when its root becomes confined", async () => {
+  const { host, execute, session, start, spawn, move, claude } = await mixed({
+    defaultSandbox: false,
+  });
+  const root = await start({ sandbox: false });
+  const child = await spawn(root);
+  claude.emit(root, claudeEvents.result("done"));
+  claude.emit(child, claudeEvents.result("done"));
+  await settle();
+  await execute({ kind: "set-mode", sessionId: child, mode: "plan" });
+  await move(root, "codex");
+  assertEquals(session(child).mode, "plan");
+  assertEquals(session(child).sandbox, true);
+  await host.stop();
+});

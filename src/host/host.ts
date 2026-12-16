@@ -3409,27 +3409,39 @@ export class AgentHost implements HostApi {
 
   /**
    * Narrows every session the one given started, at any remove, that is now
-   * wider than a session above it. One whose provider has helm's sandbox
-   * switch is sandboxed if anything above it is confined; then each takes
+   * wider than a session above it, or unsandboxed under a confined one where
+   * its provider has helm's switch. Such a one is sandboxed; then each takes
    * the widest mode its own provider offers that is no wider than anything
-   * above it, or where none is, its narrowest. A descendant whose sandbox
-   * was turned on, whose agent cannot be narrowed as it runs, or for which
-   * no mode is narrow enough, is stopped and its process closed, so its next
-   * turn starts as it is now recorded.
+   * above it, or where none is, its narrowest.
+   *
+   * The record changes first, for the whole family and before anything is
+   * awaited, so a prompt or bus message that reaches a descendant from then
+   * on starts it as it is now recorded. Its agent is then narrowed in its
+   * own command queue, behind anything that read the record before: one
+   * whose sandbox was turned on, whose agent cannot be narrowed as it runs,
+   * or for which no mode is narrow enough, is stopped and its process
+   * closed. The descendants are narrowed side by side.
    */
   async #narrowFamily(sessionId: string): Promise<void> {
     const below = this.#bus?.descendants(sessionId) ?? [];
     // Those nearer first, so each is measured against the narrowed above.
     const depth = (id: string) => this.#bus?.lineage(id).length ?? 0;
+    const narrowed: Promise<void>[] = [];
     for (const { id } of below.sort((a, b) => depth(a.id) - depth(b.id))) {
       const session = this.#store.session(id);
       if (!session) continue;
       const above = this.#bus?.lineage(id).slice(1) ?? [];
-      if (!above.some((one) => wider(session, one))) continue;
       const driver = this.#driverFor(session.provider);
       const { modes, sandbox: hasSwitch } = driver.source.capabilities;
+      // The switch is there, so even a session in a mode that only reads
+      // is sandboxed under a confined one: allow rules may still run
+      // commands there.
       const sandbox = session.sandbox ||
         (hasSwitch && above.some(confined));
+      if (
+        sandbox === session.sandbox &&
+        !above.some((one) => wider(session, one))
+      ) continue;
       const fit = fitMode(
         session.provider,
         modes,
@@ -3438,24 +3450,7 @@ export class AgentHost implements HostApi {
         above,
       );
       const mode = fit ?? narrowestOf(session.provider, modes);
-      let stopped = fit === null || sandbox !== session.sandbox;
-      if (!stopped && mode !== session.mode) {
-        try {
-          this.#requireSucceeded(await driver.setMode(id, mode));
-        } catch (error) {
-          // Its agent could not be narrowed as it runs, so it does not
-          // run: its process is closed, and starts narrow next time.
-          console.error("helm: narrowing a child's mode failed", id, error);
-          stopped = true;
-        }
-      }
-      if (stopped) {
-        await this.#interrupt(id, HELM_ISSUER, {
-          kind: "system",
-          reason: FAMILY_STOPPED,
-        }).catch(() => {});
-        await driver.release(id).catch(() => {});
-      }
+      const restart = fit === null || sandbox !== session.sandbox;
       this.#updateSession(id, { mode, sandbox }, false);
       const what = [
         `Permission mode: ${mode}`,
@@ -3470,11 +3465,46 @@ export class AgentHost implements HostApi {
         helmEvent(
           "helm.mode",
           "system",
-          `${what} (${why}${stopped ? "; its turn was stopped to do so" : ""})`,
+          `${what} (${why}${
+            restart ? "; its process is closed to do so" : ""
+          })`,
           { mode, sandbox, issuedBy: HELM_ISSUER, following: sessionId },
         ),
       );
+      if (!restart && mode === session.mode) continue;
+      narrowed.push(this.#enqueue(id, async () => {
+        if (!restart) {
+          try {
+            this.#requireSucceeded(await driver.setMode(id, mode));
+            return;
+          } catch (error) {
+            // Its agent could not be narrowed as it runs, so it does not
+            // run: its process is closed, and starts narrow next time.
+            console.error("helm: narrowing a child's mode failed", id, error);
+            this.#append(
+              id,
+              helmEvent(
+                "helm.mode",
+                "system",
+                `Permission mode: ${mode} (its agent could not be narrowed ` +
+                  `as it ran, so its turn was stopped and its process closed)`,
+                { mode, sandbox, issuedBy: HELM_ISSUER, following: sessionId },
+              ),
+            );
+          }
+        }
+        await this.#interrupt(id, HELM_ISSUER, {
+          kind: "system",
+          reason: FAMILY_STOPPED,
+        }).catch((error) =>
+          console.error("helm: stopping a narrowed child failed", id, error)
+        );
+        await driver.release(id).catch((error) =>
+          console.error("helm: closing a narrowed child failed", id, error)
+        );
+      }));
     }
+    await Promise.all(narrowed);
   }
 
   async #setModel(

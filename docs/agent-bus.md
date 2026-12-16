@@ -200,16 +200,21 @@ helm itself makes: see "The user's words, relayed" below.
   session above it becomes confined (a root moved back to Claude with the
   default sandbox, or moved to Codex's `auto`). A session whose sandbox is
   turned on that way is stopped and its process closed, since a sandbox is set
-  as the process starts; it keeps its mode. Where the provider has no switch,
-  helm cannot keep the sandbox and cannot see whether the provider's own
-  settings confine it, so the session is held to a mode that is confined or that
-  only reads: a child of a sandboxed parent moved to Antigravity lands in
-  `plan`, while one moved to Codex keeps `auto`. Refusing the move was the other
-  choice; it would leave the user no way to try another provider on a sandboxed
-  family, and narrowing gets the same guarantee. Past this, the provider's own
-  permission system is the enforcement, as for every session: helm only chooses
-  the mode and the switch. The user can widen the child afterwards, as any
-  session; then its parent may no longer direct it.
+  as the process starts; it keeps its mode. Claude's `plan` is sandboxed too,
+  since allow rules may run commands there. helm records the whole family's new
+  modes and sandboxes before it awaits anything, then narrows each agent in its
+  own command queue, side by side: a prompt or bus message that reaches a
+  descendant meanwhile starts it as now recorded, and one already on its way is
+  closed after it. Where the provider has no switch, helm cannot keep the
+  sandbox and cannot see whether the provider's own settings confine it, so the
+  session is held to a mode that is confined or that only reads: a child of a
+  sandboxed parent moved to Antigravity lands in `plan`, while one moved to
+  Codex keeps `auto`. Refusing the move was the other choice; it would leave the
+  user no way to try another provider on a sandboxed family, and narrowing gets
+  the same guarantee. Past this, the provider's own permission system is the
+  enforcement, as for every session: helm only chooses the mode and the switch.
+  The user can widen the child afterwards, as any session; then its parent may
+  no longer direct it.
 - **And never directed by a narrower one.** `send_message` to a child is refused
   while the child is wider than the sender. When the user narrows a session's
   mode, or moves it to another provider, helm narrows every descendant now wider
@@ -564,10 +569,13 @@ note, with a link, where a child of its was taken over.
   of the user's own work can leave the bus refusing to start anything.
 - A child of another provider cannot report mid-turn or ask its parent a
   question; it speaks only through its final message each turn.
-- Antigravity's `plan` counts as width 0 like Claude's, but its own words for it
-  ("plans before it executes a task") do not promise it waits for approval.
-  Unchecked against `agy`: if it acts unasked, a Gemini child narrowed to plan
-  is wider than the user chose.
+- Antigravity's `plan` counts as width 0 like Claude's. `agy`'s help calls it
+  "research and plan without making changes", but `providers.ts` says "plans
+  before it executes a task", and the binary carries a two-phase plan mode in
+  which leaving plan hands over to an execution turn. Whether `agy acp` in
+  `plan` ever acts without asking the client is unchecked: it needs one small
+  live check, which waits on the user. If it does act, a Gemini child narrowed
+  to `plan` (as under any confined session) is wider than the user chose.
 - Messages upward are not checked for mode width (see Authority).
 - `wait_for_session` on a child that has ended no turn since its last report
   says the report was already given and does not repeat it; `read_session` shows
@@ -588,17 +596,10 @@ note, with a link, where a child of its was taken over.
 - helm cannot see whether Antigravity's own settings turn its sandbox on, so an
   Antigravity session always counts as unconfined: under a confined session it
   is held to `plan`, even where it is confined.
-- Antigravity's `plan` counts as width 0 on its own description ("research and
-  plan without making changes"). Whether its agent ever goes on to act after
-  leaving plan mode without asking the client has not been checked live.
 - Codex's `auto` counts as confined, but how far its sandbox reaches is Codex's
   own `config.toml` (`[sandbox_workspace_write]`: `network_access`,
   `writable_roots`), which helm does not read or pin. A user who widens it there
   widens every Codex session in `auto`.
-- A narrowing cut short (helm stopped partway through a family) leaves the later
-  descendants as they were. helm does not narrow again at its next start: it
-  cannot tell such a child from one the user widened on purpose. A message from
-  the narrower parent is still held by the width check.
 - The user moving a child to another directory (main's move) is the user's act
   and is not checked against the rule for where a spawn may start.
 - The limits on forging a relay at the level of the model: see "What remains

@@ -3301,8 +3301,8 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * Starts a child session for the bus. It takes its parent's profile
-   * (the default in place of a reserve one), permission mode and sandbox
+   * Starts a child session for the bus, on its provider's least used
+   * everyday profile. It takes its parent's permission mode and sandbox
    * setting as they stand: nothing an agent passes can make a child wider
    * than the session that asked for it. The
    * directory was checked by the bus, and is still refused here if no
@@ -3324,6 +3324,13 @@ export class AgentHost implements HostApi {
     const model = across
       ? undefined
       : await this.#childModel(parent, request.model);
+    // Every child runs on its provider's least used everyday profile, on
+    // the parent's provider as on another: the quota a family spends is
+    // spread across the user's accounts. The human let the parent use a
+    // reserve profile, not its children, so a reserve one is never picked.
+    // (The provider's own in-process sub-agents run inside the parent and
+    // stay on its profile.)
+    const profile = this.#startProfile(provider);
     const sessionId = this.#newId();
     try {
       await this.#startSession(
@@ -3334,14 +3341,7 @@ export class AgentHost implements HostApi {
           cwd: request.cwd,
           prompt: request.prompt,
           provider,
-          // Another provider's logins are its own: its least used one. The
-          // human let the parent use a reserve profile, not its children:
-          // one runs on the least used everyday profile instead, as one does
-          // when the parent's profile is no longer listed.
-          profile: across || this.#isReserve(parent.profile) ||
-              !this.#profiles(provider).includes(parent.profile)
-            ? this.#startProfile(provider)
-            : parent.profile,
+          profile,
           mode: across
             ? this.#modeWithin(provider, this.#bus?.lineage(parent.id) ?? [])
             : parent.mode,
@@ -3361,7 +3361,7 @@ export class AgentHost implements HostApi {
       if (error instanceof CommandError) {
         const offered = error.code === "model-not-offered"
           ? ` Offered: ${
-            (this.#models.get(parent.profile) ?? []).map((model) => model.id)
+            (this.#models.get(profile) ?? []).map((model) => model.id)
               .join(", ")
           }.`
           : "";

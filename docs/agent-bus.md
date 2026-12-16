@@ -300,20 +300,21 @@ helm itself makes: see "The user's words, relayed" below.
   parent's model has no such name the choice stands. A session's model is kept
   as the provider reports it, so helm finds the offered id that stands for it.
   The user can still change a child's model.
-- **A child is never wider than its parent.** It takes the parent's profile (or,
-  for a parent on a reserve profile, the provider's default: the user allowed
-  the reserve for the parent alone), permission mode and sandbox setting as they
-  are at the spawn; the tool has no parameter for any of them. A session loads
-  the settings, hooks and MCP servers of the directory it starts in, so a child
-  starts only where a session of the repository already may: the parent's own
-  directory, the repository's root, or the root of a linked worktree that the
-  repository listed when the user started the family. helm records that list in
-  the root session's log (`helm.bus.family`) at its start and reads the record,
-  not the repository, at each spawn: a worktree an agent made since, with
-  whatever settings and hooks it wrote there, is refused, and a family with no
-  record starts in no worktree. A directory beneath one of these is refused.
-  This is not caution for its own sake: checked live, a session started in
-  `repo/sub` ran the hook in `repo/sub/.claude/settings.json` and not the one in
+- **A child is never wider than its parent.** It runs on its provider's least
+  used everyday profile (never a reserve one, even under a parent on one: the
+  user allowed the reserve for the parent alone), and takes the parent's
+  permission mode and sandbox setting as they are at the spawn; the tool has no
+  parameter for any of them. A session loads the settings, hooks and MCP servers
+  of the directory it starts in, so a child starts only where a session of the
+  repository already may: the parent's own directory, the repository's root, or
+  the root of a linked worktree that the repository listed when the user started
+  the family. helm records that list in the root session's log
+  (`helm.bus.family`) at its start and reads the record, not the repository, at
+  each spawn: a worktree an agent made since, with whatever settings and hooks
+  it wrote there, is refused, and a family with no record starts in no worktree.
+  A directory beneath one of these is refused. This is not caution for its own
+  sake: checked live, a session started in `repo/sub` ran the hook in
+  `repo/sub/.claude/settings.json` and not the one in
   `repo/.claude/settings.json`, so any subdirectory an agent can write is a
   settings root of its own. Or, with `worktree` (a new branch name), a new
   linked worktree that helm itself makes of that directory's repository, from
@@ -717,8 +718,8 @@ between providers:
 - **Cost.** No provider says what its models cost against another's, so a child
   of another provider runs on its provider's default model, and a `model` named
   for one is refused. The user can change it.
-- **Login.** It runs on its provider's default profile: the parent's profile is
-  a directory of another vendor's.
+- **Login.** It runs on its provider's least used everyday profile, as a child
+  on its parent's provider does.
 - **Directory.** A provider loads its own settings, hooks and MCP servers from
   the directory (`.gemini/`, `.codex/`), which a session of another provider
   never vetted. So the repository must already be known to that provider: the

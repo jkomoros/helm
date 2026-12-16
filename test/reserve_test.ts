@@ -533,3 +533,54 @@ Deno.test("a child of a session on a reserve profile runs on the least used", as
   assertEquals(session(child.id).profile, "~/.claude-second");
   await host.stop();
 });
+
+Deno.test("a child on its parent's provider runs on the least used everyday profile", async () => {
+  const { host, store, claude, start, session } = await rig();
+  const later = Math.floor(Date.now() / 1000) + 3600;
+  const write = (profile: string, utilization: number) =>
+    store.writeLimit({
+      profile,
+      window: "five_hour",
+      status: "allowed",
+      utilization,
+      resetsAt: later,
+    });
+  const parent = await start({ profile: "~/.claude" });
+  // The reserve one has the most room, and is still never picked.
+  write("~/.claude-other", 0);
+  write("~/.claude", 0.6);
+  write("~/.claude-second", 0.2);
+  const spawn = async () => {
+    const before = new Set(host.listSessions().map((one) => one.id));
+    const outcome = await claude.tool(parent, "spawn_session", {
+      prompt: "do the part",
+    });
+    assertEquals(outcome.isError, false, outcome.text);
+    const child = host.listSessions().find((one) =>
+      one.parentId === parent && !before.has(one.id)
+    )!;
+    return session(child.id).profile;
+  };
+  assertEquals(await spawn(), "~/.claude-second");
+  // Picked afresh at each spawn: the parent's own, once it has more room.
+  write("~/.claude", 0.1);
+  assertEquals(await spawn(), "~/.claude");
+  // A tie goes to the configured default.
+  write("~/.claude-second", 0.1);
+  assertEquals(await spawn(), "~/.claude");
+  await host.stop();
+});
+
+Deno.test("with no figures, a child runs on the configured default, not its parent's", async () => {
+  const { host, claude, start, session } = await rig({
+    defaultProfile: "~/.claude-second",
+  });
+  const parent = await start({ profile: "~/.claude" });
+  const outcome = await claude.tool(parent, "spawn_session", {
+    prompt: "do the part",
+  });
+  assertEquals(outcome.isError, false, outcome.text);
+  const child = host.listSessions().find((one) => one.parentId === parent)!;
+  assertEquals(session(child.id).profile, "~/.claude-second");
+  await host.stop();
+});

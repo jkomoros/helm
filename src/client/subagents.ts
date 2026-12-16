@@ -186,11 +186,11 @@ export function tallyBelow<T extends { id: string }>(
 }
 
 /**
- * The line a folded row shows under it, so nothing live is hidden by the
- * fold: empty when nothing under it is working or waiting on you.
+ * What a folded row's line of dots says it stands for, so what is under the
+ * fold is seen whatever its state: empty only when nothing is under it.
  */
 export function underLine(under: Under): string {
-  if (under.working === 0 && under.needsYou === 0) return "";
+  if (under.total === 0) return "";
   return [
     `${under.total} sub-agent${under.total === 1 ? "" : "s"}`,
     ...(under.needsYou > 0

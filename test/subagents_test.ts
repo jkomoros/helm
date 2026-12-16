@@ -141,8 +141,13 @@ Deno.test("what is below a session is tallied at every depth, once", () => {
   );
 });
 
-Deno.test("a folded row says what under it is live, and nothing if none", () => {
-  assertEquals(underLine({ total: 12, working: 0, needsYou: 0 }), "");
+Deno.test("a folded row says what is under it, all idle or not", () => {
+  assertEquals(underLine({ total: 0, working: 0, needsYou: 0 }), "");
+  assertEquals(
+    underLine({ total: 12, working: 0, needsYou: 0 }),
+    "12 sub-agents",
+  );
+  assertEquals(underLine({ total: 1, working: 0, needsYou: 0 }), "1 sub-agent");
   assertEquals(
     underLine({ total: 12, working: 2, needsYou: 1 }),
     "12 sub-agents · 1 needs you · 2 working",

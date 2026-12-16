@@ -142,10 +142,14 @@ function readItems(
   if (session.role === "claims" || session.archived) return [];
   return [
     unread
-      ? action("Mark as read", () => actions.setRead("read"), key("mark-read"))
+      ? action(
+        "Mark as read",
+        () => actions.setRead("read"),
+        key("toggle-unread"),
+      )
       : action("Mark as unread", () => actions.setRead("unread"), {
         title: "Show it as new until it is opened again.",
-        ...key("mark-unread"),
+        ...key("toggle-unread"),
       }),
     ...(session.asks
       ? [
@@ -430,6 +434,7 @@ export function sessionMenu(
             ? "Put it back in Needs you and the next key."
             : "Not now: keep it, dimmed, out of Needs you and the next key " +
               "until something new needs you.",
+          ...key("park"),
         },
       ),
     ]),

@@ -41,6 +41,7 @@ import { SENT_TAG } from "../host/claims/policy.ts";
 import { sendOnChord } from "./keys.ts";
 import { keycap, MAC, tip } from "./keycaps.ts";
 import {
+  afterPark,
   caughtUpNote,
   escape,
   helpGroups,
@@ -1343,12 +1344,6 @@ export class HelmApp extends LitElement {
         else this.#note(caughtUpNote(queue, this.#currentId));
       },
     },
-    list: {
-      enabled: () => location.hash !== "" && location.hash !== "#",
-      run: () => {
-        location.hash = "";
-      },
-    },
     "open-row": {
       enabled: () =>
         (document.activeElement as Element | null)?.matches?.(
@@ -1372,6 +1367,12 @@ export class HelmApp extends LitElement {
     "go-list": {
       enabled: () => true,
       run: () => {
+        // On a phone the list is a page of its own: go back to it.
+        const sidebar = this.querySelector<HTMLElement>(".sidebar");
+        if (!sidebar || sidebar.getClientRects().length === 0) {
+          location.hash = "";
+          return;
+        }
         this.#focusRow(".sidebar a.session-row", this.#currentId);
       },
     },
@@ -1519,13 +1520,21 @@ export class HelmApp extends LitElement {
       enabled: () => this.#currentId !== null,
       run: () => this.#toggleDetails(),
     },
-    "mark-unread": {
+    "toggle-unread": {
       enabled: () => this.#markable() !== null,
-      run: () => this.#markByKey("unread"),
+      run: () => {
+        const session = this.#markable()!;
+        const unread = this.#keptUnread === session.id ||
+          (session.unread && !this.#looking(session));
+        this.#markByKey(unread ? "read" : "unread");
+      },
     },
-    "mark-read": {
+    park: {
       enabled: () => this.#markable() !== null,
-      run: () => this.#markByKey("read"),
+      run: () => {
+        const session = this.#markable()!;
+        this.#park(session, !session.parked);
+      },
     },
     "mark-done": {
       enabled: () => this.#markable()?.asks === true,
@@ -3737,15 +3746,21 @@ export class HelmApp extends LitElement {
   }
 
   /**
-   * Parks a session or unparks it, with Undo in the note. See
+   * Parks a session or unparks it, with Undo (and `z`) in the note. Parking
+   * the open session goes on to the next for the user, as `n` would;
+   * unparking stays, as the user unparks one to deal with it. See
    * docs/parking.md.
    */
   async #park(session: SessionRecord, parked: boolean): Promise<void> {
+    // `n`'s queue as it stands, before the park reshapes the sidebar.
+    const queue = nextQueue(this.#needingIds(), this.#unreadIds());
     const receipt = await this.#command(
       { kind: "set-parked", sessionId: session.id, parked },
       `park:${session.id}`,
     );
     if (receipt.status !== "succeeded") return;
+    const moved = parked && this.#currentId === session.id;
+    if (moved) this.#openByKey(afterPark(queue, session.id));
     this.#note(`${parked ? "Parked" : "Unparked"} ${session.title}`, {
       label: "Undo",
       run: () => {
@@ -3757,6 +3772,10 @@ export class HelmApp extends LitElement {
           kind: "set-parked",
           sessionId: session.id,
           parked: !parked,
+        }).then((undone) => {
+          if (undone.status === "succeeded" && moved) {
+            this.#openByKey(session.id);
+          }
         });
       },
     });
@@ -5639,7 +5658,7 @@ export class HelmApp extends LitElement {
         <div class="pane-head">
           <a class="plain back" href="#" title="${tip(
             "Back to the list",
-            "list",
+            "go-list",
           )}">Sessions</a>
           ${this.#renaming
             ? html`
@@ -5709,7 +5728,7 @@ export class HelmApp extends LitElement {
                   title="Parked: out of Needs you and the next key. Unpark it."
                   ?disabled="${this.#busy.has(`park:${session.id}`)}"
                   @click="${() => this.#park(session, false)}"
-                >Parked · Unpark</button>
+                >Parked · Unpark ${keycap("park")}</button>
               `
               : nothing}
             ${session.parentId

@@ -1,5 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
 import {
+  afterPark,
   caughtUpNote,
   escape,
   ESCAPE_ORDER,
@@ -41,7 +42,8 @@ Deno.test("single keys run their shortcut", () => {
   assertEquals(match(state(), press("j")), { run: "next-session" });
   assertEquals(match(state(), press("k")), { run: "previous-session" });
   assertEquals(match(state(), press("n")), { run: "next-needs" });
-  assertEquals(match(state(), press("u")), { run: "list" });
+  assertEquals(match(state(), press("u")), { run: "toggle-unread" });
+  assertEquals(match(state(), press("b")), { run: "park" });
   assertEquals(match(state(), press("r")), { run: "reply" });
   assertEquals(match(state(), press("c")), { run: "new-session" });
   assertEquals(match(state(), press(".")), { run: "menu" });
@@ -62,9 +64,9 @@ Deno.test("phase 3: the rest of the session's keys", () => {
   assertEquals(runs(";"), { run: "fold" });
   assertEquals(runs("f"), { run: "feedback" });
   // Shifted letters are keys of their own: ⇧U is not u.
-  assertEquals(runs("U", { code: "KeyU" }), { run: "mark-unread" });
-  assertEquals(runs("u"), { run: "list" });
-  assertEquals(runs("I", { code: "KeyI" }), { run: "mark-read" });
+  assertEquals(runs("U", { code: "KeyU" }), null);
+  assertEquals(runs("u"), { run: "toggle-unread" });
+  assertEquals(runs("I", { code: "KeyI" }), null);
   assertEquals(runs("D", { code: "KeyD" }), { run: "mark-done" });
   assertEquals(runs("S", { code: "KeyS" }), { run: "stop" });
   assertEquals(runs("M", { code: "KeyM" }), { run: "sounds" });
@@ -230,7 +232,8 @@ Deno.test("keycapText on a Mac and elsewhere", () => {
   assertEquals(keycapText("send", false), "Ctrl↵");
   assertEquals(keycapText("go-claims", true), "g c");
   assertEquals(keycapText("leave-box", false), "Esc");
-  assertEquals(keycapText("mark-unread", true), "⇧U");
+  assertEquals(keycapText("mark-done", true), "⇧D");
+  assertEquals(keycapText("park", true), "b");
   assertEquals(keycapText("unfold-row", false), "→");
   assertEquals(keycapText("go-orchestrator", false), "g h");
 });
@@ -352,4 +355,14 @@ Deno.test("the first-run tip shows a few times, until closed or ? is used", asyn
   // Anything else stored is left alone, not shown again.
   assertEquals(nudge("junk"), { show: false });
   assertEquals(nudge("-1"), { show: false });
+});
+
+Deno.test("after b parks the open session, the next for you, else stay", () => {
+  // The queue as it was before the park, the parked one still in it.
+  assertEquals(afterPark(["a", "b", "c"], "b"), "c");
+  assertEquals(afterPark(["a", "b", "c"], "c"), "a");
+  // Not queued (read and asking nothing): the first.
+  assertEquals(afterPark(["a", "b"], "x"), "a");
+  assertEquals(afterPark(["b"], "b"), null);
+  assertEquals(afterPark([], "b"), null);
 });

@@ -60,13 +60,6 @@ export const SHORTCUTS = [
     scope: "page",
   },
   {
-    id: "list",
-    keys: ["u"],
-    label: "Back to the list",
-    group: "Getting around",
-    scope: "page",
-  },
-  {
     id: "open-row",
     keys: ["o"],
     label: "Open the focused row",
@@ -83,7 +76,7 @@ export const SHORTCUTS = [
   {
     id: "go-list",
     keys: ["g", "l"],
-    label: "Go to the list",
+    label: "Back to the list",
     group: "Getting around",
     scope: "page",
   },
@@ -173,6 +166,13 @@ export const SHORTCUTS = [
     scope: "session",
   },
   {
+    id: "park",
+    keys: ["b"],
+    label: "Park and go to the next for you / unpark",
+    group: "This session",
+    scope: "session",
+  },
+  {
     id: "undo",
     keys: ["z"],
     label: "Undo",
@@ -208,16 +208,9 @@ export const SHORTCUTS = [
     scope: "session",
   },
   {
-    id: "mark-unread",
-    keys: ["U"],
-    label: "Mark unread",
-    group: "This session",
-    scope: "session",
-  },
-  {
-    id: "mark-read",
-    keys: ["I"],
-    label: "Mark read",
+    id: "toggle-unread",
+    keys: ["u"],
+    label: "Mark unread / read",
     group: "This session",
     scope: "session",
   },
@@ -568,6 +561,18 @@ export function caughtUpNote(
     : queue.length === 0
     ? "All caught up."
     : "Nothing else needs you or is unread.";
+}
+
+/**
+ * Where `b` goes after parking `parked`: the next in `n`'s queue (taken
+ * before the park, so the parked one is still in it), wrapping round; null
+ * to stay, when nothing else is queued.
+ */
+export function afterPark(
+  queue: readonly string[],
+  parked: string,
+): string | null {
+  return nextNeeding(queue, parked);
 }
 
 /** Whether keys are shown as on a Mac: ⌘ rather than Ctrl. */

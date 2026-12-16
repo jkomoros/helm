@@ -785,12 +785,13 @@ Deno.test("the open session's menu shows the keys that act on it", () => {
   assertEquals(
     keys(true, { status: "working", asks: true }),
     {
-      "Mark as unread": "mark-unread",
+      "Mark as unread": "toggle-unread",
       "Mark as done": "mark-done",
       Rename: "rename",
       Stop: "stop",
       "Move to account": "move",
       "Feedback about this session…": "feedback",
+      Park: "park",
       Archive: "archive",
     },
   );
@@ -808,7 +809,7 @@ Deno.test("the open session's menu shows the keys that act on it", () => {
         ? [item.shortcut]
         : []
     ),
-    ["mark-read"],
+    ["toggle-unread"],
   );
   // A row's menu for another session: its keys would act on the open one.
   assertEquals(keys(false, { status: "working", asks: true }), {});

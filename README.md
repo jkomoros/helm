@@ -101,6 +101,25 @@ the system's window management treats it as any other app.
 
 In any of these the sidebar's ⋯ menu has **Copy link**, and **Open in browser**.
 
+### Phone
+
+The desktop page comes first; on a phone (up to 760px wide) every flow still
+works, one pane at a time: the list, then a session, then back. The list scrolls
+as one page with usage at its foot. A session's header shows its status,
+**More** (account, model, mode, Archive, Feedback) and **Details**, which lies
+over the whole screen. Overview and Chat are one or the other, never side by
+side. A long press on a row opens its menu; a selection in a reply offers
+Comment and Add to message; wide tables and code scroll sideways in place. Where
+a finger presses, text buttons answer a finger's width around them.
+
+Deliberately desktop-only:
+
+- Keyboard shortcuts and their keycaps (they come back on a tablet with a
+  keyboard), and hover tooltips.
+- The chat as a drawer beside the Overview, and the details rail beside the
+  session (below 1100px it lies over the session instead).
+- Right-click menus: a long press or a row's ⋯ does the same.
+
 ### Keep it running
 
 `scripts/launchd.sh install` installs a launchd agent that starts helm at login

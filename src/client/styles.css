@@ -259,6 +259,23 @@ a.plain:hover {
   color: var(--text);
 }
 
+/*
+ * Where a finger presses, a text button answers a finger's width around its
+ * words, without taking that room from the layout. :where() keeps any rule
+ * that places a button elsewhere in charge of it.
+ */
+@media (pointer: coarse) {
+  :where(button.plain, a.plain) {
+    position: relative;
+  }
+
+  :where(button.plain, a.plain)::after {
+    content: "";
+    position: absolute;
+    inset: -8px -4px;
+  }
+}
+
 input,
 textarea {
   border: 1px solid var(--line);
@@ -339,8 +356,9 @@ pre code {
 }
 
 @media (hover: none), (pointer: coarse) {
+  /* Opaque: a long line scrolls beneath it, and would show through. */
   .code-block > .copy-code {
-    opacity: 0.85;
+    opacity: 1;
     padding: 3px 9px;
   }
 
@@ -1590,6 +1608,41 @@ option.reserve {
   text-overflow: ellipsis;
 }
 
+/* Its settings, behind More on a phone; one with the rest elsewhere. */
+.facts-more {
+  display: contents;
+}
+
+.facts-toggle {
+  display: none;
+}
+
+/* A finger's size for the header's buttons and pickers. */
+@media (pointer: coarse) {
+  .pane-head .back,
+  .pane-head > button,
+  .view-toggle button,
+  .session-facts button,
+  .session-facts select,
+  .session-facts a {
+    min-height: 40px;
+  }
+
+  .pane-head .back {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3em;
+  }
+
+  .view-toggle button {
+    padding: 2px 14px;
+  }
+
+  .session-facts select {
+    font-size: 14px;
+  }
+}
+
 .path {
   max-width: 260px;
   overflow: hidden;
@@ -1857,6 +1910,12 @@ details.bus[open] .bus-who {
 .md td {
   border: 1px solid var(--line);
   padding: 3px 8px;
+  /*
+   * A narrow pane scrolls the table sideways rather than squeezing a column
+   * down to a letter a line.
+   */
+  min-width: 8ch;
+  overflow-wrap: normal;
 }
 
 .md a {
@@ -3894,8 +3953,25 @@ button.plain.needs:hover {
     display: none;
   }
 
+  /*
+   * The list scrolls as one page, usage at its foot, so a phone's short
+   * screen goes to sessions. The header stays.
+   */
   .sidebar {
     border-right: none;
+    overflow-y: auto;
+  }
+
+  .sidebar > header {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--panel);
+  }
+
+  .sidebar .groups {
+    flex: none;
+    overflow: visible;
   }
 
   .back {
@@ -3913,6 +3989,25 @@ button.plain.needs:hover {
 
   .path {
     max-width: 150px;
+  }
+
+  .facts-toggle {
+    display: inline-block;
+  }
+
+  .session-facts:not(.open) .facts-more {
+    display: none;
+  }
+
+  /* Its status beside its dot, not a line below it. */
+  .session-facts .needs {
+    flex: 1 1 0;
+    min-width: 0;
+    text-align: left;
+  }
+
+  .session-facts .account-select {
+    max-width: 100%;
   }
 
   .expander {

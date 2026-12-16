@@ -355,6 +355,11 @@ export class HelmApp extends LitElement {
   #formKey = 0;
   #showArchived = false;
   #renaming = false;
+  /**
+   * On a phone the session's header shows its status, and its settings
+   * (account, model, mode, Archive, Feedback) only once asked for.
+   */
+  #factsOpen = false;
   #focusComposer = false;
   #busy = new Set<string>();
   #showFeedback = false;
@@ -6310,7 +6315,7 @@ export class HelmApp extends LitElement {
               `
             )}
           </div>
-          <div class="session-facts">
+          <div class="session-facts ${this.#factsOpen ? "open" : ""}">
             <span class="dot ${session.status}"></span>
             ${needs
               ? html`
@@ -6352,6 +6357,7 @@ export class HelmApp extends LitElement {
               `
               : nothing}
             ${this.#contextView(session)}
+            <span class="facts-more">
             <span class="path" title="${session.cwd}">${shortPath(
               session.cwd,
             )}</span>
@@ -6418,6 +6424,16 @@ export class HelmApp extends LitElement {
                 @click="${() => this.#openFeedback()}"
               >Feedback</button>
             `}
+            </span>
+            <button
+              class="plain facts-toggle"
+              aria-expanded="${this.#factsOpen}"
+              aria-label="${this.#factsOpen ? "Fewer" : "More"} settings"
+              @click="${() => {
+                this.#factsOpen = !this.#factsOpen;
+                this.requestUpdate();
+              }}"
+            >${this.#factsOpen ? "Less" : "More"}</button>
             <button
               class="plain details-toggle ${this.#detailsRail.open
                 ? "open"

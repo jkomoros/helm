@@ -15,10 +15,10 @@
  */
 
 import { dirname, join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { loadConfig } from "../src/config.ts";
 import { ClaimsEngine } from "../src/host/claims/engine.ts";
 import { ClaimsStore } from "../src/host/claims/store.ts";
-import { Store } from "../src/host/store.ts";
 
 async function helmRunning(port: number): Promise<boolean> {
   if (port === 0) return false;
@@ -44,11 +44,13 @@ if (!force && await helmRunning(port)) {
   Deno.exit(1);
 }
 
-const store = new Store(join(dataDir, "helm.db"));
+// Claims keep their own tables, so the script opens the file itself and
+// touches nothing of the sessions'.
+const store = new DatabaseSync(join(dataDir, "helm.db"));
 try {
-  store.database.exec("PRAGMA busy_timeout = 10000");
+  store.exec("PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 10000");
   const engine = new ClaimsEngine({
-    store: new ClaimsStore(store.database),
+    store: new ClaimsStore(store),
     dataDir,
     // A script runs no agents.
     callAgent: () => {

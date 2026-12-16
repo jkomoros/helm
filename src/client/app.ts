@@ -1213,6 +1213,9 @@ export class HelmApp extends LitElement {
       b.updatedAt.localeCompare(a.updatedAt)
     );
     for (const session of sessions) {
+      // A claims run's session is reached from the Claims page, where the run
+      // is listed; one per run would bury the archive.
+      if (session.role === "claims") continue;
       if (session.role === "orchestrator" && !session.archived) {
         orchestrators.push(session);
       } else if (this.#heldCount(session) > 0) needsYou.push(session);

@@ -124,6 +124,12 @@ export interface HelmConfig {
    * list marks none.
    */
   topTierModels: string[] | null;
+  /**
+   * Pins a profile's name to one of the page's eight profile colours, 0 to
+   * 7, by its short name: `{ "claude-second": 3 }`. Left out, each profile
+   * takes the colour its name hashes to (`src/client/identity-colors.ts`).
+   */
+  profileColors: Record<string, number> | null;
 }
 
 export function expandHome(path: string): string {
@@ -213,6 +219,21 @@ function stringList(value: unknown, name: string): string[] | undefined {
     throw new Error(`helm config: ${name} must be a list of strings`);
   }
   return value as string[];
+}
+
+function profileColors(raw: unknown): Record<string, number> | null {
+  if (raw === undefined || raw === null) return null;
+  if (
+    typeof raw !== "object" || Array.isArray(raw) ||
+    Object.values(raw).some((slot) =>
+      !Number.isInteger(slot) || slot < 0 || slot > 7
+    )
+  ) {
+    throw new Error(
+      "helm config: profileColors must map profile names to 0 to 7",
+    );
+  }
+  return raw as Record<string, number>;
 }
 
 function busConfig(raw: unknown): BusConfig {
@@ -413,6 +434,7 @@ export function resolveConfig(
     bus: busConfig(raw.bus),
     claims: claimsConfig(raw.claims),
     topTierModels: stringList(raw.topTierModels, "topTierModels") ?? null,
+    profileColors: profileColors(raw.profileColors),
   };
 }
 

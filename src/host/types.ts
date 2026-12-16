@@ -1082,6 +1082,8 @@ export interface HostDescription {
    * them; left out, the page's own defaults.
    */
   topTierModels?: string[];
+  /** Profiles the config pins to a colour, 0 to 7; left out, none. */
+  profileColors?: Record<string, number>;
   /** What is out of place in helm's own checkout; left out when nothing. */
   checkout?: CheckoutReport;
 }

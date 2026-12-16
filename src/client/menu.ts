@@ -13,6 +13,7 @@ import type {
 } from "../host/types.ts";
 import { offeredModel } from "./session-model.ts";
 import { choiceLabel, isTopTier } from "./top-tier.ts";
+import { modelTier, tierClass } from "./identity-colors.ts";
 import { everyNode, type RailNode } from "./subagents.ts";
 import { reserveHeading, splitReserve } from "./reserve.ts";
 
@@ -27,6 +28,8 @@ export type MenuItem =
     title?: string;
     /** Greyed: a reserve account, there when asked for. */
     muted?: boolean;
+    /** Classes for its label: a profile's or a model tier's colour. */
+    tone?: string;
   }
   | { kind: "submenu"; label: string; items: MenuItem[]; muted?: boolean }
   /** A label over the items that follow, not itself a choice. */
@@ -70,6 +73,8 @@ export interface SessionMenuContext {
   /** Patterns for the top-tier models, when the config sets them. */
   topTierModels?: string[];
   profileLabel(profile: string): string;
+  /** The class that colours a profile's name; left out, none. */
+  profileTone?(profile: string): string;
   /** Its sub-agents as the sidebar shows them now. */
   rail: RailNode[];
   /** How many cleared sub-agents are left out of `rail`. */
@@ -141,6 +146,9 @@ export function sessionMenu(
       {
         checked: each === current,
         title: each.description,
+        tone: tierClass(
+          modelTier(each.id, context.models, context.topTierModels),
+        ),
       },
     );
   const secondary = context.models.filter((each) => each.secondary);
@@ -172,6 +180,7 @@ export function sessionMenu(
       {
         disabled: context.moving,
         ...(muted ? { muted } : {}),
+        tone: context.profileTone?.(profile) ?? "",
       },
     );
   // Reserve accounts act as if they were not there, behind one muted line at

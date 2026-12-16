@@ -75,6 +75,13 @@ import {
 } from "./session-model.ts";
 import { choiceLabel, isTopTier, TOP_TIER_MARK } from "./top-tier.ts";
 import {
+  modelSegments,
+  modelTier,
+  profileClass,
+  profileSlots,
+  tierClass,
+} from "./identity-colors.ts";
+import {
   RESERVE_TOGGLE,
   reserveHeading,
   reserveToggleLabel,
@@ -198,6 +205,8 @@ export class HelmApp extends LitElement {
   #usage = new UsagePreference(browserStorage());
   /** The lists showing their reserve accounts; each starts without them. */
   #showingReserve = new Set<string>();
+  /** Each profile's colour, kept until the profiles or the config change. */
+  #slots: { key: string; slots: Map<string, number> } | null = null;
   /** Whether the details rail beside an open session is shown. */
   #detailsRail = new DetailsPreference(
     browserStorage(),
@@ -1840,6 +1849,7 @@ export class HelmApp extends LitElement {
       models: this.#description?.models[session.profile] ?? [],
       topTierModels: this.#description?.topTierModels,
       profileLabel: (profile) => this.#profileLabel(profile),
+      profileTone: (profile) => this.#profileTone(profile),
       rail: nodes,
       hiddenSubagents: hidden,
       showingCleared: showing,
@@ -2229,7 +2239,9 @@ export class HelmApp extends LitElement {
         ? provider.label
         : ""}"
       >${row.provider ? providerGlyph(row.provider) : "·"}</span>
-      <span class="usage-name">${shortProfile(row.profile)}${this.#isReserve(
+      <span class="usage-name">${this.#profileName(
+        row.profile,
+      )}${this.#isReserve(
           row.profile,
         )
         ? html`
@@ -2375,7 +2387,7 @@ export class HelmApp extends LitElement {
           value="${model.id}"
           ?selected="${model === chosen}"
           title="${model.description}"
-          class="${this.#topTier(model.id, models) ? "top-tier" : ""}"
+          class="${this.#modelTone(model.id, models)}"
         >${choiceLabel(
           model.label,
           this.#topTier(model.id, models),
@@ -2517,7 +2529,9 @@ export class HelmApp extends LitElement {
                           <option
                             value="${each}"
                             ?selected="${each === profile}"
-                            class="${this.#isReserve(each) ? "reserve" : ""}"
+                            class="${this.#isReserve(each)
+                              ? "reserve"
+                              : ""} ${this.#profileTone(each)}"
                           >${[
                             each,
                             this.#accountLabel(each),
@@ -2702,7 +2716,9 @@ export class HelmApp extends LitElement {
               Allow it for this session?</strong>
           </div>
           <div class="held-reason">
-            helm stopped it as soon as ${shortProfile(session.profile)} said
+            helm stopped it as soon as ${this.#profileName(
+              session.profile,
+            )} said
             so; anything spent before then is spent. Allowed, it may use them
             on this account from now on, and carries on. Not allowed, it stays
             stopped.
@@ -2760,13 +2776,73 @@ export class HelmApp extends LitElement {
     return isTopTier(model, models, this.#description?.topTierModels);
   }
 
-  /** A session's service and model, called out when the model is top tier. */
-  #modelName(session: SessionRecord): TemplateResult | string {
+  /**
+   * A session's service and model, its vendor, family and version each in
+   * its own colour, the family's rising with its tier; called out with a ✦
+   * when the model is top tier.
+   */
+  #modelName(session: SessionRecord): TemplateResult {
     const models = this.#description?.models[session.profile] ?? [];
     const name = serviceAndModel(session, models);
-    return this.#topTier(session.model, models)
-      ? html`<span class="top-tier" title="Top-tier model">${TOP_TIER_MARK} ${name}</span>`
-      : name;
+    const tier = modelTier(
+      session.model,
+      models,
+      this.#description?.topTierModels,
+    );
+    return html`
+      <span
+        class="model-name"
+        title="${tier === 4 ? "Top-tier model" : ""}"
+      >${tier === 4
+        ? html`<span class="top-tier">${TOP_TIER_MARK} </span>`
+        : nothing}${modelSegments(name).map((segment) =>
+          html`<span class="${segment.part} ${
+            segment.part === "family" ? tierClass(tier) : ""
+          }">${segment.text}</span>`
+        )}</span>
+    `;
+  }
+
+  /** The classes for a model as a choice: its tier's colour. */
+  #modelTone(
+    model: string | null | undefined,
+    models: ModelDescription[],
+  ): string {
+    const tier = modelTier(model, models, this.#description?.topTierModels);
+    return tier === 4 ? "tier-4 top-tier" : tierClass(tier);
+  }
+
+  /** The palette slot of each everyday profile, and the config's pins. */
+  #profileSlots(): Map<string, number> {
+    const profiles = (this.#description?.providers ?? []).flatMap((
+      provider,
+    ) =>
+      provider.profiles.filter((profile) =>
+        !provider.reserveProfiles?.includes(profile)
+      )
+    );
+    const pins = this.#description?.profileColors ?? {};
+    const key = JSON.stringify([profiles, pins]);
+    if (this.#slots?.key !== key) {
+      this.#slots = { key, slots: profileSlots(profiles, pins) };
+    }
+    return this.#slots.slots;
+  }
+
+  /** The class that colours a profile's name: muted for a reserve one. */
+  #profileTone(profile: string): string {
+    return profileClass(
+      profile,
+      this.#profileSlots(),
+      this.#isReserve(profile),
+    );
+  }
+
+  /** A profile's short name, in its colour. */
+  #profileName(profile: string): TemplateResult {
+    return html`<span class="${this.#profileTone(profile)}">${
+      shortProfile(profile)
+    }</span>`;
   }
 
   #modelSelect(session: SessionRecord): TemplateResult {
@@ -2778,7 +2854,7 @@ export class HelmApp extends LitElement {
           value="${model.id}"
           .selected="${model === current}"
           title="${model.description}"
-          class="${this.#topTier(model.id, models) ? "top-tier" : ""}"
+          class="${this.#modelTone(model.id, models)}"
         >${choiceLabel(model.label, this.#topTier(model.id, models))}</option>
       `;
     const secondary = models.filter((model) => model.secondary);
@@ -2805,7 +2881,7 @@ export class HelmApp extends LitElement {
             value=""
             .selected="${true}"
             disabled
-            class="${this.#topTier(session.model, models) ? "top-tier" : ""}"
+            class="${this.#modelTone(session.model, models)}"
           >
             ${session.model
               ? choiceLabel(
@@ -2905,7 +2981,8 @@ export class HelmApp extends LitElement {
         <option
           value="${value(provider.id, profile)}"
           .selected="${value(provider.id, profile) === current}"
-          class="${this.#isReserve(profile) ? "reserve" : ""}"
+          class="${this.#isReserve(profile) ? "reserve" : ""} ${this
+            .#profileTone(profile)}"
         >${this.#profileLabel(profile)}</option>
       `;
     // Reserve accounts wait behind one muted choice at the foot, all but the
@@ -2961,7 +3038,12 @@ export class HelmApp extends LitElement {
         }}"
       >
                     ${listed ? nothing : html`
-                      <option value="${current}" .selected="${true}" disabled>
+                      <option
+                        value="${current}"
+                        .selected="${true}"
+                        disabled
+                        class="${this.#profileTone(session.profile)}"
+                      >
                         ${this.#profileLabel(session.profile)}
                       </option>
                     `}
@@ -3402,9 +3484,9 @@ export class HelmApp extends LitElement {
             `}
             <dt>Account</dt>
             <dd title="${this.#accountTitle(session.profile)}">
-              ${provider?.label ?? session.provider} · ${this.#accountLabel(
-                session.profile,
-              ) ?? session.profile}
+              ${provider?.label ?? session.provider} · <span
+                class="${this.#profileTone(session.profile)}"
+              >${this.#accountLabel(session.profile) ?? session.profile}</span>
               ${this.#isReserve(session.profile)
                 ? html`<span class="badge reserve">reserve</span>`
                 : nothing}

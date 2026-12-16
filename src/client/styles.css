@@ -15,6 +15,24 @@
   --idle: #a9a59d;
   /* A provider's top-tier model, wherever its name shows: no status's colour. */
   --top-tier: #8a3fc4;
+  /*
+   * Profiles, each in a colour of its own: see src/client/identity-colors.ts.
+   * Slots are by hash of the name, so the order here is free.
+   */
+  --profile-0: #b8327f;
+  --profile-1: #0d7d92;
+  --profile-2: #6f7d00;
+  --profile-3: #c03a4a;
+  --profile-4: #22844a;
+  --profile-5: #8f5a2a;
+  --profile-6: #3460d0;
+  --profile-7: #c05a1e;
+  /* A model's family by tier, rising to the top tier's violet; its version. */
+  --tier-1: #138a7e;
+  --tier-2: #2f6fd0;
+  --tier-3: #5148d4;
+  --tier-4: var(--top-tier);
+  --model-version: #94700a;
   --code: #efede8;
   --radius: 8px;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
@@ -37,6 +55,18 @@
     --error: #f0736a;
     --idle: #5d6067;
     --top-tier: #c99bff;
+    --profile-0: #f07ac0;
+    --profile-1: #4cc4dc;
+    --profile-2: #bcd35a;
+    --profile-3: #ff8a94;
+    --profile-4: #66cf8c;
+    --profile-5: #d6a06a;
+    --profile-6: #86a8ff;
+    --profile-7: #ff9a5a;
+    --tier-1: #4fd1c0;
+    --tier-2: #6fa8ff;
+    --tier-3: #9d9cff;
+    --model-version: #dcbc5c;
     --code: #121315;
   }
 }
@@ -101,6 +131,79 @@ select:has(option.top-tier:checked) {
 select:has(option.top-tier:checked) option:not(.top-tier),
 select:has(option.top-tier:checked) optgroup {
   color: var(--text);
+}
+
+/*
+ * A profile's name, and a model's name in its parts: see
+ * src/client/identity-colors.ts. A closed select takes its chosen option's.
+ */
+.profile-c0,
+select:has(option.profile-c0:checked) {
+  color: var(--profile-0);
+}
+.profile-c1,
+select:has(option.profile-c1:checked) {
+  color: var(--profile-1);
+}
+.profile-c2,
+select:has(option.profile-c2:checked) {
+  color: var(--profile-2);
+}
+.profile-c3,
+select:has(option.profile-c3:checked) {
+  color: var(--profile-3);
+}
+.profile-c4,
+select:has(option.profile-c4:checked) {
+  color: var(--profile-4);
+}
+.profile-c5,
+select:has(option.profile-c5:checked) {
+  color: var(--profile-5);
+}
+.profile-c6,
+select:has(option.profile-c6:checked) {
+  color: var(--profile-6);
+}
+.profile-c7,
+select:has(option.profile-c7:checked) {
+  color: var(--profile-7);
+}
+.profile-reserve,
+select:has(option.profile-reserve:checked) {
+  color: var(--muted);
+}
+
+.tier-1,
+select:has(option.tier-1:checked) {
+  color: var(--tier-1);
+}
+.tier-2,
+select:has(option.tier-2:checked) {
+  color: var(--tier-2);
+}
+.tier-3,
+select:has(option.tier-3:checked) {
+  color: var(--tier-3);
+}
+.tier-4,
+select:has(option.tier-4:checked) {
+  color: var(--tier-4);
+}
+
+/* Each option is its own colour, or the text's, whatever the select's. */
+select option,
+select optgroup {
+  color: var(--text);
+}
+
+.model-name .vendor,
+.model-name .sep {
+  color: var(--muted);
+}
+
+.model-name .version {
+  color: var(--model-version);
 }
 
 button:disabled {

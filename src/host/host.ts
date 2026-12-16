@@ -194,6 +194,8 @@ export interface HostConfig {
   claims?: Partial<ClaimsConfig>;
   /** Patterns for the models the page marks top tier. Left out, its own. */
   topTierModels?: string[] | null;
+  /** Profiles pinned to a colour on the page. Left out, by their names. */
+  profileColors?: Record<string, number> | null;
 }
 
 export interface RepoInfo {
@@ -938,6 +940,9 @@ export class AgentHost implements HostApi {
       recentDirectories: this.#store.recentDirectories(RECENT_DIRECTORIES),
       ...(this.#config.topTierModels
         ? { topTierModels: this.#config.topTierModels }
+        : {}),
+      ...(this.#config.profileColors
+        ? { profileColors: this.#config.profileColors }
         : {}),
       ...(this.#checkout ? { checkout: this.#checkout } : {}),
     };

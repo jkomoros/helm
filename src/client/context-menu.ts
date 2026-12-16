@@ -268,7 +268,9 @@ export class ContextMenu extends LitElement {
         <span class="menu-check" aria-hidden="true">${radio && item.checked
           ? "✓"
           : ""}</span>
-        <span class="menu-label">${item.label}</span>
+        <span class="menu-label ${item.kind === "action"
+          ? item.tone ?? ""
+          : ""}">${item.label}</span>
         ${submenu
           ? html`<span class="menu-arrow" aria-hidden="true">›</span>`
           : nothing}

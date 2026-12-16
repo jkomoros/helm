@@ -65,6 +65,7 @@ import {
 } from "./details.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
 import { formTemplate, templateDrafts } from "./templates.ts";
+import { matchTemplates } from "./template-match.ts";
 import { Tab } from "./tab.ts";
 import { type BannerText, checkoutText, updateText } from "./banner-text.ts";
 import "./info-bubble.ts";
@@ -4019,11 +4020,13 @@ export class HelmApp extends LitElement {
                   required
                   rows="5"
                   @input="${() => {
-                    // The branch it proposes follows the prompt until edited.
-                    if (!this.#drafts.get("new:branch")) this.requestUpdate();
+                    // The branch it proposes, and the templates it offers,
+                    // follow the prompt.
+                    this.requestUpdate();
                   }}"
                 ></textarea>
               </label>
+              ${this.#templateMatches(description.templates, cwd)}
               <button
                 class="primary"
                 title="${tip("Start", "send")}"
@@ -4113,6 +4116,47 @@ export class HelmApp extends LitElement {
       ${picked?.description
         ? html`<p class="hint">${picked.description}</p>`
         : nothing}
+    `;
+  }
+
+  /**
+   * Saved templates that fit the first prompt typed so far, offered as chips
+   * while none is picked. Not while a suggestion is being edited: picking
+   * would overwrite it.
+   */
+  #templateMatches(
+    templates: SessionTemplate[],
+    cwd: string,
+  ): TemplateResult | typeof nothing {
+    if (this.#pickedTemplate() || this.#editedSuggestion()) return nothing;
+    const prompt = this.#drafts.get("new:prompt");
+    if (typeof prompt !== "string") return nothing;
+    const found = matchTemplates(prompt, templates, cwd || null);
+    if (found.length === 0) return nothing;
+    return html`
+      <div class="template-matches">
+        <span class="hint">Use a template?</span>
+        ${found.map((each) =>
+          html`
+            <button
+              type="button"
+              class="template-chip"
+              title="${[each.description, each.cwd].filter(Boolean).join(
+                "\n",
+              )}"
+              @click="${async () => {
+                this.#pickTemplate(each.id);
+                await this.updateComplete;
+                const box = this.querySelector<HTMLTextAreaElement>(
+                  ".new-session textarea[name=prompt]",
+                );
+                box?.focus();
+                box?.setSelectionRange(box.value.length, box.value.length);
+              }}"
+            >${each.name}</button>
+          `
+        )}
+      </div>
     `;
   }
 

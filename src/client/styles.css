@@ -2142,6 +2142,28 @@ details.bus[open] .bus-who {
   font-size: 13px;
 }
 
+.new-session .template-matches {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: -6px;
+}
+
+.new-session .template-chip {
+  padding: 2px 10px;
+  font-size: 12.5px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  background: none;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.new-session .template-chip:hover {
+  background: var(--raised);
+}
+
 .new-session details.system-prompt summary {
   cursor: pointer;
   font-size: 13px;

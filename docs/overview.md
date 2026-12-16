@@ -1,0 +1,203 @@
+# The overview of a session
+
+Status: built (v1). Reviews, assumptions and agent-made marks are not.
+
+## Why
+
+A session's page was a chat transcript. Coming back to one, the user had to read
+back to work out what they were trying to do, what was done, what was pending,
+and how the sub-agents fitted in. Their work has a shape: the agent researches
+with sub-agents, has its design attacked by adversarial sub-agents, then pitches
+it (the problem, why the design is well layered, why it will not be regretted in
+six months); there is some back and forth; then an orchestrating agent runs a
+swarm of sub-agents to completion. What they want on returning is that shape,
+not the scroll: the latest pitch, where the work below stands, and what waits on
+them, with the chat a click away.
+
+The overview is a **view** over a session. It reads what the log and the
+family's logs already record and adds two small records of the user's own (marks
+and decisions). It changes nothing about how a session or the bus runs.
+
+Revisit this design if sessions start writing structured progress of their own
+(then the overview should read that, not infer it), or if families grow past a
+few dozen sessions (then the family needs paging, see the defaults below).
+
+## What the user sees
+
+Every session opens on its overview. The header has an `Overview | Chat` toggle;
+the choice is kept per session in the tab (`ViewChoice` in
+`src/client/overview-model.ts`). Chat opens the existing transcript: a drawer
+over the overview on a wide window, the whole pane on a phone (760px and below).
+A plain chat with no marks and no sub-agents shows a slim overview: the status
+line, its newest reply, and the composer.
+
+From the top:
+
+1. **Status line.** The session's state and what it is doing now, from its
+   newest open tool call ("Working · running deno task test", "editing bus.ts");
+   while it rests and a session below works, which one and on what; then how the
+   family below stands ("below: 2 working, 3 done, 1 failed"). Deterministic, no
+   model (`statusLine`, `activityOf`).
+2. **Pitch.** The newest version of the `pitch` mark: "PITCH v3 · 2 turns ago",
+   whose words they are and who marked them, the text as helm copied it, and
+   "what changed since v2 ▸", which opens a paragraph redline in place of the
+   text. Approve, and Push back…, which focuses the composer: the next message
+   sent records a `revise` decision with its words as the note, then goes to the
+   agent as usual. When nothing is marked `pitch`, the slot shows the newest
+   final message labelled "latest reply · not marked", with a "Mark as…" menu.
+   Other labels (`plan`, `done-when`, the user's own) follow as cards of their
+   own.
+3. **Reviews** and **Assumptions**: slots reserved for v2, not drawn.
+4. **Work.** Every session below over the bus, parents before children, indented
+   by generation: its state or current activity, its newest report to its parent
+   folded to one line (opens in place; a failed one is open with its error), how
+   many of the provider's own sub-agents it has, and its landing. Then the
+   session's own provider sub-agents. A summary line counts sessions and
+   landings, and Refresh looks landing up again. Each row links to its session;
+   a child's "sub-agent of …" link takes the user back to the parent's overview.
+5. **Needs you**, only when there is something: every held act in the family
+   (permission requests, questions, `wait: true` panels), drawn with the real
+   held card so it is answered in place, with "in <session> ↗" for one that is
+   not this session's; a descendant whose turn ended on a question; a parked
+   family, with the button that lets it go on; a failed descendant; a
+   descendant's pitch the user has not decided on. Items are helm's words about
+   where to look, never drawn like a permission card.
+6. **Latest reply.** The newest thing the agent said, while a turn streams it,
+   or when it is newer than what the pitch slot shows. The same text is never on
+   the screen twice.
+7. **The composer**, the page's own, unchanged.
+
+**One place each.** A held act is drawn in Needs you in the overview and above
+the composer in the chat, never both on one screen (the drawer's overview leaves
+the open session's own held acts out). A descendant's state is its row in Work;
+what it needs is in Needs you, linked to its home. The session's own pitch is
+decided on its card; only a descendant's is listed in Needs you.
+
+## Records
+
+Two event kinds, in the session's own log, append-only like every other:
+
+- `helm.mark {label, op: "mark" | "unmark", text, source: {from, to,
+  turnEnd?}, author: "agent" | "user", origin: {kind: "human", issuedBy},
+  supersedes}`.
+  `text` is helm's copy of the message when it was marked: what `spokenText`
+  reads from an agent's whole message (Claude's turn result, or an assistant
+  message), or what the user typed in a `helm.prompt` (`native.typed` where helm
+  wrapped it). A mark never points at a delta: deltas are deleted when their
+  message lands. `label` is open text, one line, at most 40 characters, kept in
+  lower case; `pitch`, `plan` and `done-when` are drawn as known labels.
+  Versions are the successive marks of one label. An unmark takes the label's
+  current mark away; earlier versions stay in the log, and the next mark is the
+  next version. `supersedes` is the seq of the mark it replaces.
+- `helm.decided {mark, verdict: "approve" | "revise", note?, issuedBy}`, on the
+  current mark of its label only.
+
+The `origin` field has room for `{kind: "agent"}`, which nothing writes yet.
+
+## What each part reads
+
+The host keeps an `OverviewFold` per session (`src/host/overview.ts`), fed from
+its single append path (`#append` and `#appendAll`, as the activity and context
+folds are), and made from the log the first time a page asks, after a restart
+included. It reads only the kinds it needs (`store.eventsOfKinds`, a page at a
+time): marks, decisions, turn ends, prompts, the bus's sent reports, parked and
+refilled, from the whole log; tool calls and results only since the newest turn
+end.
+
+- **Marks and decisions**: the `helm.mark` and `helm.decided` events.
+- **N turns ago**: the session's own turn ends (`result`, `helm.error`, not a
+  sub-agent's) and the prompts the user typed, after the marked message.
+- **Latest reply**: the final message of the newest turn, read on demand by
+  `turnSpoken` (`src/host/turns.ts`): what the turn end carries, else the last
+  whole message the agent said in that turn. Cached per turn end.
+- **Activity**: the newest tool call still open in the session's own thread.
+  Claude's calls are blocks of an assistant message and close with a
+  `tool_result` block; Codex's and ACP's are `tool_use` and `tool_result`
+  events. A turn end closes them all.
+- **Family**: bus children by `parentId`, at any depth; each one's status from
+  its record, its report from the newest `helm.bus.sent` of type `report` in its
+  own log; native sub-agents from `tasks.ts`, as the sidebar has them.
+- **Parked**: the family head's newest `helm.bus.parked` after its newest
+  `helm.bus.refilled`.
+- **Held acts and questions**: what the page already holds for every session.
+- **Landing**, on demand, never in the log (`src/host/landing.ts`, through
+  `HostApi.familyLanding`): per directory, `uncommitted` (changes in the
+  worktree), `committed` (commits the primary checkout's HEAD does not have),
+  `landed` (none, and the branch moved since it was made, by its reflog),
+  `nothing`, or `shared` (the primary checkout itself, or a directory another
+  session of the family already accounts for). Pull requests come from
+  `pulls.ts`, as the details rail has them. Reused for 30 seconds unless
+  refreshed; asked when the overview is shown, when the session's turn ends, and
+  on Refresh.
+
+`HostApi.sessionOverview(id)` puts the folds of the session and everything below
+it together (`composeOverview`). The host announces a change with an `overview`
+notification naming the session and every session above it, coalesced per tick;
+the server sends the new overview to each page whose open session is among them,
+and with every `open`. Git and GitHub stay behind the `landing` request.
+
+A moved session's record (`handoff.ts`) opens with its current marks, each
+labelled with whose words they are and the user's decision, before the session
+record.
+
+## Authority
+
+- A mark and a decision are the user's. Both come only from a command of the web
+  half (`mark-message`, `decide`), whose `issuedBy` the server fills in from the
+  authenticated login, and the host refuses either from helm itself or from a
+  session (`fromHuman` in `bus.ts`). No bus tool writes either.
+- `done-when` marks only a `helm.prompt` the user typed (`humanTyped`): never an
+  agent's message, helm's own prompt or a bus message.
+- Only a session's own messages are marked, never a provider sub-agent's.
+- A decision is on the current mark of its label, in the same session; one on a
+  version since replaced is refused.
+- Approve is a record only: the agent is not told, and nothing starts. The user
+  says what to do next in the composer. Push back is a record and the message
+  the user sends with it.
+- As everywhere in helm, a process that can read the local key can send these
+  commands as the user (see the README's Permissions debt).
+
+## Provisional defaults
+
+Chosen to keep going, not decided by the user. Change any of them freely.
+
+- The fold is kept per session, and a family's overview is put together when
+  asked, rather than one fold per family root: a family is a dozen sessions at
+  most, and a session's share then needs no rebuilding when it is detached or
+  its parent archived.
+- The overview is the default view for every session, the orchestrator and a
+  `claims` session included.
+- A user's prompt may carry any label; `done-when` only a user's prompt. An
+  agent's message may carry any label but `done-when`.
+- Labels are kept in lower case, so "Pitch" and "pitch" are one label.
+- Unmarking does not restart the version count.
+- Approve does not message the agent.
+- Push back records `revise` before the message is sent; if the message then
+  fails to send, the decision stands and the words stay in the composer.
+- A session whose turn was cut off without a turn end (a restart) shows the
+  activity it had open until its next turn ends; the status line shows activity
+  only while the session is working or waiting.
+- "Landed" is read from the branch's reflog; a branch made elsewhere and
+  fetched, or with its reflog expired, reads as `nothing` once it is merged.
+- Landing is looked up for every session of the family on each ask, one git
+  lookup per distinct directory.
+- Pull request badges show two per row at most.
+- The "Mark as…" menu on a transcript message shows on hover, and always on
+  touch.
+
+## Not done
+
+- **Reviews.** A slot for adversarial reviews of the pitch, and `reviews:` on
+  `spawn_session` to say a child is one, so its report lands there.
+- **Assumptions.** `note_assumption` for an agent to record one, and lock and
+  reject for the user, shown under the pitch.
+- **Agent-made marks.** A bus tool `mark_message(label)` that marks the caller's
+  final message of the turn it is called in, settled at turn end like
+  `helm.bus.turn` so a restart loses nothing, with the system prompt asking an
+  agent to mark its pitches. The record already has room for an agent origin.
+  Dropped from v1 to keep the overview a view that changes nothing in the bus.
+- **Done-when progress**: reading the work against what done was said to be.
+- **Who is driving.** A child the user typed to would show "you're driving";
+  nothing records that yet.
+- Paging a large family, and landing for a session whose directory is a
+  subdirectory of a worktree (it is read as that worktree's).

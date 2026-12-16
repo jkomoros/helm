@@ -1,14 +1,18 @@
 import { assertEquals } from "@std/assert";
 import {
   ancestors,
+  DOT_CAP,
+  type DotSource,
   parsePlace,
   placeHash,
   RailState,
   rowMark,
   runningIn,
   sessionAncestors,
+  shownTone,
   subagentTree,
   tallyBelow,
+  underDots,
   underLine,
 } from "../src/client/subagents.ts";
 import type { SubagentSummary } from "../src/host/types.ts";
@@ -166,4 +170,79 @@ Deno.test("opening a rail row keeps it open, and is kept", () => {
   assertEquals(new RailState(storage).isOpen("s1"), true);
   rail.toggle("s1");
   assertEquals(new RailState(storage).isOpen("s1"), false);
+});
+
+const source = (
+  id: string,
+  tone: DotSource["tone"],
+  below = { working: 0, needsYou: 0 },
+): DotSource => ({
+  id,
+  kind: "session",
+  title: id,
+  tone,
+  status: tone,
+  model: "",
+  below,
+});
+
+Deno.test("a dot takes the most urgent tone under it", () => {
+  const none = { working: 0, needsYou: 0 };
+  assertEquals(shownTone("idle", none), "idle");
+  assertEquals(shownTone("done", { working: 1, needsYou: 0 }), "working");
+  assertEquals(shownTone("listening", { working: 2, needsYou: 0 }), "working");
+  assertEquals(shownTone("working", { working: 0, needsYou: 1 }), "waiting");
+  assertEquals(shownTone("failed", { working: 1, needsYou: 0 }), "failed");
+  assertEquals(shownTone("error", { working: 0, needsYou: 1 }), "waiting");
+});
+
+Deno.test("dots put what needs you first, then work, then failures, else as made", () => {
+  const { dots, more } = underDots([
+    source("a", "done"),
+    source("b", "working"),
+    source("c", "idle", { working: 0, needsYou: 1 }),
+    source("d", "failed"),
+    source("e", "waiting"),
+    source("f", "listening"),
+    source("g", "idle", { working: 1, needsYou: 0 }),
+  ]);
+  assertEquals(dots.map((dot) => dot.id), ["c", "e", "b", "g", "d", "a", "f"]);
+  assertEquals(dots.map((dot) => dot.shown), [
+    "waiting",
+    "waiting",
+    "working",
+    "working",
+    "failed",
+    "done",
+    "listening",
+  ]);
+  assertEquals(more, 0);
+});
+
+Deno.test("a dot's details say its status, what is live under it, and its model", () => {
+  const [dot] = underDots([{
+    ...source("a", "idle", { working: 2, needsYou: 1 }),
+    status: "Idle",
+    model: "Claude Opus 5.5",
+  }]).dots;
+  assertEquals(
+    dot.detail,
+    "Idle · 1 under it needs you · 2 under it working · Claude Opus 5.5",
+  );
+  assertEquals(underDots([source("b", "done")]).dots[0].detail, "done");
+});
+
+Deno.test("dots stop at the cap, the rest counted, the urgent kept", () => {
+  const many = Array.from(
+    { length: 20 },
+    (_, i) => source(`s${i}`, i === 19 ? "waiting" : "done"),
+  );
+  const { dots, more } = underDots(many);
+  // One place goes to the "+N", so the line is never wider than the cap.
+  assertEquals(dots.length, DOT_CAP - 1);
+  assertEquals(more, 20 - (DOT_CAP - 1));
+  assertEquals(dots[0].id, "s19");
+  const exact = underDots(many.slice(0, DOT_CAP));
+  assertEquals(exact.dots.length, DOT_CAP);
+  assertEquals(exact.more, 0);
 });

@@ -274,3 +274,111 @@ export function rowMark(
     ? "holds-current"
     : "";
 }
+
+/**
+ * How a dot under a folded row is drawn: a session's status, or a
+ * sub-agent's state (`running` drawn as `working`).
+ */
+export type DotTone =
+  | "waiting"
+  | "working"
+  | "error"
+  | "failed"
+  | "listening"
+  | "idle"
+  | "stopped"
+  | "done";
+
+/** One thing directly under a row, as a dot stands for it. */
+export interface DotSource {
+  id: string;
+  kind: "session" | "subagent";
+  title: string;
+  /** Its own tone, before what is under it is counted. */
+  tone: DotTone;
+  /** Its own status in words. */
+  status: string;
+  /** Its service and model, if it has its own. */
+  model: string;
+  /** What is live under it, at any depth. */
+  below: { working: number; needsYou: number };
+}
+
+/** A dot as the row draws it. */
+export interface UnderDot extends DotSource {
+  /** The tone drawn: its own, raised to the most urgent under it. */
+  shown: DotTone;
+  /** The words its bubble shows, after the title. */
+  detail: string;
+}
+
+/** At most this many dots under a row; the rest are a "+N". */
+export const DOT_CAP = 12;
+
+/**
+ * The tone a dot is drawn in: one waiting on you anywhere under it outranks
+ * its own, and one working under it outranks its own unless that is
+ * already live or failed.
+ */
+export function shownTone(
+  tone: DotTone,
+  below: { working: number; needsYou: number },
+): DotTone {
+  if (below.needsYou > 0) return "waiting";
+  if (
+    below.working > 0 &&
+    !["waiting", "working", "error", "failed"].includes(tone)
+  ) return "working";
+  return tone;
+}
+
+const DOT_RANK: Record<DotTone, number> = {
+  waiting: 0,
+  working: 1,
+  error: 2,
+  failed: 2,
+  listening: 3,
+  idle: 3,
+  stopped: 3,
+  done: 3,
+};
+
+/**
+ * The dots a folded row shows of what is directly under it, given in the
+ * order made: what waits on you first, then what works, then what failed,
+ * then the rest as made. Past `cap`, `more` counts what is left out.
+ */
+export function underDots(
+  sources: DotSource[],
+  cap = DOT_CAP,
+): { dots: UnderDot[]; more: number } {
+  const dots = sources
+    .map((source, index) => {
+      const shown = shownTone(source.tone, source.below);
+      const live = [
+        ...(source.below.needsYou > 0
+          ? [
+            `${source.below.needsYou} under it need${
+              source.below.needsYou === 1 ? "s" : ""
+            } you`,
+          ]
+          : []),
+        ...(source.below.working > 0
+          ? [`${source.below.working} under it working`]
+          : []),
+      ];
+      const detail = [
+        source.status,
+        ...live,
+        ...(source.model ? [source.model] : []),
+      ]
+        .join(" · ");
+      return { dot: { ...source, shown, detail }, index };
+    })
+    .sort((a, b) =>
+      DOT_RANK[a.dot.shown] - DOT_RANK[b.dot.shown] || a.index - b.index
+    )
+    .map(({ dot }) => dot);
+  const shown = dots.length > cap ? dots.slice(0, cap - 1) : dots;
+  return { dots: shown, more: dots.length - shown.length };
+}

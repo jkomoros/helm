@@ -595,18 +595,109 @@ pre code {
   padding: 1px 6px;
 }
 
-/* What a folded row holds that is live, in line with a child's title. */
-.groups button.plain.under-line {
-  display: block;
-  margin: 0 0 2px calc(var(--rail-indent) * (var(--depth, 0) + 1) + 13px);
-  padding: 1px 6px;
-  font-size: var(--rail-meta);
-  line-height: var(--rail-leading);
-  color: var(--working);
+/*
+ * What a folded row holds, a dot for each, in line with a child's title. A
+ * dot's bubble shows under the line, hovered, focused or tapped.
+ */
+.under-dots {
+  position: relative;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: -3px 0 1px calc(var(--rail-indent) * (var(--depth, 0) + 1) + 9px);
 }
 
-.groups button.plain.under-line.needs {
-  color: var(--waiting);
+.under-dots .dot-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 0;
+  padding: 3px;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  cursor: pointer;
+}
+
+.under-dots .dot-button:hover,
+.under-dot.peeked .dot-button {
+  background: color-mix(in srgb, var(--text) 10%, transparent);
+}
+
+.under-dots .dot {
+  width: 7px;
+  height: 7px;
+}
+
+/* Waiting on you: the one to see first. */
+.under-dots .dot.waiting {
+  width: 9px;
+  height: 9px;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--waiting) 30%, transparent);
+}
+
+.under-dots .dot.done,
+.under-dots .dot.stopped {
+  opacity: 0.45;
+}
+
+.under-dots .dot.failed {
+  opacity: 0.8;
+}
+
+.under-dots .dots-more {
+  margin-left: 2px;
+  padding: 0 4px;
+  min-height: 0;
+  font-size: var(--rail-small);
+  color: var(--muted);
+}
+
+.dot-bubble {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  z-index: 30;
+  width: max-content;
+  max-width: min(280px, 100%);
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: var(--text);
+  box-shadow: 0 6px 20px rgb(0 0 0 / 18%);
+  font-size: var(--rail-meta);
+  line-height: 1.35;
+  cursor: pointer;
+}
+
+.dot-bubble-title,
+.dot-bubble-detail {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.dot-bubble-detail {
+  color: var(--muted);
+}
+
+.under-dot.peeked .dot-bubble,
+.dot-button:focus-visible + .dot-bubble {
+  display: block;
+}
+
+@media (hover: hover) {
+  .under-dot:hover .dot-bubble {
+    display: block;
+  }
+}
+
+/* Bigger targets where fingers press. */
+@media (pointer: coarse) {
+  .under-dots .dot-button {
+    padding: 6px;
+  }
 }
 
 .groups button.plain.show-archived {
@@ -879,6 +970,12 @@ pre code {
 
 .dot.error {
   background: var(--error);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dot.working {
+    animation: none;
+  }
 }
 
 @keyframes pulse {

@@ -91,6 +91,7 @@ import {
 } from "./reserve.ts";
 import {
   ancestors,
+  type DotSource,
   parsePlace,
   type Place,
   placeHash,
@@ -104,6 +105,7 @@ import {
   subagentTree,
   tallyBelow,
   type Under,
+  underDots,
   underLine,
 } from "./subagents.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
@@ -270,6 +272,8 @@ export class HelmApp extends LitElement {
   #railRenaming: string | null = null;
   /** Sessions whose cleared sub-agents this page is showing. */
   #showCleared = new Set<string>();
+  /** The dot under a folded row whose bubble a tap pinned open, if any. */
+  #peekDot: string | null = null;
   /** The session feedback is about, when it was asked for from its menu. */
   #feedbackAbout: string | null = null;
   /**
@@ -329,6 +333,16 @@ export class HelmApp extends LitElement {
       if (document.visibilityState === "hidden") this.#saveView();
     });
     addEventListener("hashchange", () => this.#route());
+    // A press anywhere but the dots closes the bubble a tap opened.
+    document.addEventListener("pointerdown", (event) => {
+      if (
+        this.#peekDot !== null &&
+        !(event.target as Element | null)?.closest?.(".under-dots")
+      ) {
+        this.#peekDot = null;
+        this.requestUpdate();
+      }
+    }, true);
     this.addEventListener("need-older", () => this.#loadOlder());
     this.addEventListener("refill-bus", () => {
       const sessionId = this.#currentId;
@@ -1469,15 +1483,16 @@ export class HelmApp extends LitElement {
         )
         // Bounded, in case stored links ever formed a loop.
         : [];
+      const liveOf = (each: SessionRecord) =>
+        this.#needs(each) || each.status === "waiting"
+          ? "needs-you"
+          : each.status === "working"
+          ? "working"
+          : null;
       const below = tallyBelow(
         session.id,
         (id) => spawned.get(id) ?? [],
-        (each) =>
-          this.#needs(each) || each.status === "waiting"
-            ? "needs-you"
-            : each.status === "working"
-            ? "working"
-            : null,
+        liveOf,
       );
       const under: Under = {
         total: nodes.length + kids.length,
@@ -1485,6 +1500,48 @@ export class HelmApp extends LitElement {
         needsYou: below.needsYou,
       };
       const folded = open ? "" : underLine(under);
+      // One dot for each session or sub-agent directly under the row,
+      // sessions first, each as made. Those listed elsewhere (waiting on
+      // you, at the top) are here too: they are what most wants seeing.
+      const dotSources = (): DotSource[] => [
+        ...[...(spawned.get(session.id) ?? [])]
+          .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+          .map((child): DotSource => {
+            const live = liveOf(child);
+            const needs = this.#needs(child);
+            const tally = tallyBelow(
+              child.id,
+              (id) => spawned.get(id) ?? [],
+              liveOf,
+            );
+            return {
+              id: child.id,
+              kind: "session",
+              title: child.title,
+              tone: live === "needs-you" ? "waiting" : child.status,
+              status: needs ? needsText(needs) : STATUS_LABEL[child.status],
+              model: serviceAndModel(
+                child,
+                this.#description?.models[child.profile] ?? [],
+              ),
+              below: {
+                working: tally.working + runningIn(this.#railOf(child).nodes),
+                needsYou: tally.needsYou,
+              },
+            };
+          }),
+        ...nodes.map((node): DotSource => ({
+          id: node.agent.id,
+          kind: "subagent",
+          title: node.agent.description,
+          tone: node.agent.state === "running" ? "working" : node.agent.state,
+          status: node.agent.promotedTo
+            ? "own session"
+            : SUBAGENT_STATE_LABEL[node.agent.state],
+          model: "",
+          below: { working: runningIn(node.children), needsYou: 0 },
+        })),
+      ];
       const gauge = contextGauge(session.context);
       const key = `session:${session.id}`;
       const mark = rowMark(
@@ -1584,16 +1641,7 @@ export class HelmApp extends LitElement {
             ${this.#expander(session.id, nodes, under)}
           </div>
           ${folded
-            ? html`
-              <button
-                class="plain under-line ${under.needsYou > 0 ? "needs" : ""}"
-                aria-label="Show ${folded}"
-                @click="${() => {
-                  this.#rail.open(session.id);
-                  this.requestUpdate();
-                }}"
-              >${folded}</button>
-            `
+            ? this.#underDots(session.id, folded, dotSources(), nodes)
             : nothing}
           ${this.#subagentList(session.id, nodes)}
           ${open && (hidden > 0 || showing)
@@ -1748,6 +1796,74 @@ export class HelmApp extends LitElement {
         <span class="count">${under.total}</span>
         <span class="chevron" aria-hidden="true"></span>
       </button>
+    `;
+  }
+
+  /**
+   * What a folded row holds, a dot for each: hovered or focused, a dot says
+   * what it is; pressed, it opens it. A tap on a touch screen first shows
+   * what it is, and a second tap (on it or on its bubble) opens it.
+   */
+  #underDots(
+    sessionId: string,
+    summary: string,
+    sources: DotSource[],
+    nodes: RailNode[],
+  ): TemplateResult {
+    const { dots, more } = underDots(sources);
+    const go = (dot: (typeof dots)[number]) => {
+      this.#peekDot = null;
+      if (dot.kind === "session") {
+        location.hash = placeHash(dot.id);
+        return;
+      }
+      const node = nodes.find((each) => each.agent.id === dot.id);
+      if (node) this.#openSubagent(sessionId, node);
+    };
+    return html`
+      <div class="under-dots" role="group" aria-label="${summary}">
+        ${dots.map((dot) => {
+          const key = `${sessionId}:${dot.id}`;
+          const peeked = this.#peekDot === key;
+          return html`
+            <span class="under-dot ${peeked ? "peeked" : ""}">
+              <button
+                class="dot-button"
+                aria-label="${dot.title}: ${dot.detail}"
+                @click="${(event: PointerEvent) => {
+                  const touch = event.pointerType
+                    ? event.pointerType !== "mouse"
+                    : event.detail > 0 && matchMedia("(hover: none)").matches;
+                  if (touch && !peeked) {
+                    this.#peekDot = key;
+                    this.requestUpdate();
+                  } else go(dot);
+                }}"
+              ><span class="dot ${dot.shown}"></span></button>
+              <span
+                class="dot-bubble"
+                aria-hidden="true"
+                @click="${() => go(dot)}"
+              >
+                <span class="dot-bubble-title">${dot.title}</span>
+                <span class="dot-bubble-detail">${dot.detail}</span>
+              </span>
+            </span>
+          `;
+        })}
+        ${more > 0
+          ? html`
+            <button
+              class="plain dots-more"
+              aria-label="Show all ${summary}"
+              @click="${() => {
+                this.#rail.open(sessionId);
+                this.requestUpdate();
+              }}"
+            >+${more}</button>
+          `
+          : nothing}
+      </div>
     `;
   }
 

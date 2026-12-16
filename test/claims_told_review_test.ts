@@ -1,6 +1,6 @@
 // Devil's-advocate review of branch claims-instructions (items 9 and 12).
-// Each test here states what should hold and FAILS on the branch because of
-// the finding it names; each is ignored so the suite stays green.
+// Each test here states what should hold and failed on the branch, before
+// its fix, because of the finding it names.
 
 import { assert, assertEquals } from "@std/assert";
 import { join } from "node:path";
@@ -34,7 +34,6 @@ const said = (file: string, line: string) =>
 // opposite ("Never commit directly to main" drops "Commit directly to main").
 Deno.test({
   name: "review F1: a line the file forbids is not dropped (in-order match)",
-  ignore: true,
   fn() {
     assertEquals(
       said("- Never commit directly to main.\n", "Commit directly to main."),
@@ -52,7 +51,6 @@ Deno.test({
 // steer, and a claim that says to do it is dropped.
 Deno.test({
   name: 'review F2: a line under a "Don\'t" heading is not taken as said',
-  ignore: true,
   fn() {
     assertEquals(
       said(
@@ -68,7 +66,6 @@ Deno.test({
 // that reverses the file's preference is dropped.
 Deno.test({
   name: "review F3: a reversed preference is not taken as said",
-  ignore: true,
   fn() {
     assertEquals(
       said("Prefer tabs over spaces.\n", "Prefer spaces over tabs."),
@@ -81,7 +78,6 @@ Deno.test({
 // negation words somewhere, not on the same clause.
 Deno.test({
   name: "review F4: a negation on another clause does not make a match",
-  ignore: true,
   fn() {
     assertEquals(
       said(
@@ -97,7 +93,6 @@ Deno.test({
 // including the number that is the whole point of the steer.
 Deno.test({
   name: "review F5: a different number is a different steer",
-  ignore: true,
   fn() {
     assertEquals(
       said("Keep lines under 100 columns.\n", "Keep lines under 80 columns."),
@@ -111,7 +106,6 @@ Deno.test({
 // unconditional claim is dropped and the agent only has the narrower rule.
 Deno.test({
   name: "review F6: a conditional rule does not say the unconditional one",
-  ignore: true,
   fn() {
     assertEquals(
       said(
@@ -129,7 +123,6 @@ Deno.test({
 Deno.test({
   name:
     "review F7: Codex's skipped AGENTS.md beside an override causes no drop",
-  ignore: true,
   fn() {
     const repo = temp("helm-review-repo-");
     Deno.mkdirSync(join(repo, ".git"));
@@ -145,7 +138,6 @@ Deno.test({
 // is dropped though Codex never sees it.
 Deno.test({
   name: "review F8: a line past Codex's AGENTS.md size cap causes no drop",
-  ignore: true,
   fn() {
     const repo = temp("helm-review-repo-");
     Deno.mkdirSync(join(repo, ".git"));
@@ -214,7 +206,6 @@ async function rig() {
 // though its provider takes quiet notes.
 Deno.test({
   name: "review F9: a running Claude session is told again after a failed note",
-  ignore: true,
   async fn() {
     const cwd = temp("helm-review-cwd-");
     const { host, claude, run, told } = await rig();
@@ -262,7 +253,6 @@ Deno.test({
 Deno.test({
   name:
     "review F10: a start records what that start was given, not what holds later",
-  ignore: true,
   async fn() {
     const cwd = temp("helm-review-cwd-");
     const { host, codex, run, told } = await rig();
@@ -300,19 +290,30 @@ Deno.test({
     open();
     await starting;
     await second;
-    const given = call.input.instructions ?? "";
-    const start = told(id).find((event) => event.how === "start")!;
-    assert(start, JSON.stringify(told(id)));
-    for (const claimId of start.claimIds) {
-      const text = claimId === "lead-a-pr-with-why"
-        ? "Lead a PR with why."
-        : "Number the options you give.";
-      assert(
-        given.includes(text),
-        `recorded ${claimId} at start; the start was not given it. ` +
-          JSON.stringify(told(id)),
-      );
-    }
+    // A message during a slow start starts the session again; each start
+    // records what it was given, whichever finishes first.
+    const texts: Record<string, string> = {
+      "lead-a-pr-with-why": "Lead a PR with why.",
+      "number-the-options-you-give": "Number the options you give.",
+    };
+    const given = codex.calls.flatMap((call) =>
+      call.method === "startSession" && call.id === id
+        ? [call.input.instructions ?? ""]
+        : []
+    );
+    const starts = told(id).filter((event) => event.how === "start");
+    assert(starts.length > 0, JSON.stringify(told(id)));
+    // One record per start, each naming exactly what that start was given.
+    const ids = (claimIds: string[]) => [...claimIds].sort().join(" ");
+    assertEquals(
+      starts.map((start) => ids(start.claimIds)).sort(),
+      given.map((text) =>
+        ids(
+          Object.keys(texts).filter((claimId) => text.includes(texts[claimId])),
+        )
+      ).sort(),
+      JSON.stringify(told(id)),
+    );
     await host.stop();
   },
 });

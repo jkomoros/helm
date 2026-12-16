@@ -227,10 +227,12 @@ before its next input: on helm's channel (origin `system`, never `human`), quiet
 the new section whole, and saying they grant nothing. It is not a `helm.prompt`,
 is never read for steers and spends no bus budget. The log records it as
 `how: "note"`. A provider that takes no quiet input (Codex and Antigravity
-today) cannot be told mid-run: the log says so once (`how: "kept"`, with the
-revision it waits for in `pending`), and its next start gives it the new text.
-Calls helm makes for claims are given no claims and get neither. Only the change
-notes show in the transcript; the start records are there for the record.
+today) cannot be told mid-run: the log says so once for each revision it waits
+for (`how: "kept"`, with that revision in `pending`), and its next start gives
+it the new text. A note that does not get through for any other reason is tried
+again before each later input; `pending` never stops a later try. Calls helm
+makes for claims are given no claims and get neither. Only the change notes show
+in the transcript; the start records are there for the record.
 
 This default is provisional; the user has not decided how a running session learns
 of a change. Restarting the process would cut off a running turn, which is not
@@ -239,29 +241,41 @@ days behind. A note sent at the next input changes nothing until the agent is
 next asked something, and then reaches it with that input.
 
 **What a hand-written file already says.** When it works out a session's lines,
-helm reads the hand-written files the session's provider loads for its
-directory, and leaves out a claim line one of them already says. For Claude that
-is `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` in the working
-directory and every directory above it. For Codex it is `AGENTS.override.md` and
-`AGENTS.md`, and for Antigravity `GEMINI.md` and `AGENTS.md`, from the
-repository's top down to the working directory. helm only reads these files and
-never writes to them (rule 5).
+helm reads the hand-written files the session's provider surely loads for its
+directory, and leaves out a claim line one of them already says. helm only reads
+these files and never writes to them (rule 5).
 
+- **Claude:** `CLAUDE.md`, `.claude/CLAUDE.md` and `CLAUDE.local.md` in the
+  working directory and every directory above it.
+- **Codex:** one file per directory, `AGENTS.override.md` or else `AGENTS.md`,
+  from the repository's top (the nearest directory with `.git`) down to the
+  working directory, and no more than 32 KiB of them all together. Both are
+  Codex's own rules, as the strings of codex-cli 0.163.0 show
+  (`project_doc_max_bytes = 32768`, "project doc exceeds remaining budget;
+  truncating"). A larger or smaller limit set in `~/.codex/config.toml` is not
+  seen, since that file is in a login directory.
+- **Antigravity:** `GEMINI.md` and `AGENTS.md` in the working directory only.
+  Its binary names both as rule files but not where it looks for them, so only
+  what it surely loads is read.
 - **Not read:** anything inside a provider's login directory, such as the user's
   global `~/.claude/CLAUDE.md`. Rule 1 of `CLAUDE.md` is that helm reads nothing
   in a profile but a session's transcript, and the user has not said this file may
-  be read. So a line only the global file says is still given. Provisional.
-  Files in subdirectories below the working directory are not read either: a
-  provider loads them only once the agent works there, and dropping a line for
-  one would lose it everywhere else. `@path` imports are not followed.
-- **How "already says" is matched:** in code, not by a model. A model call costs
-  quota, and the claims agents are off by default. Both texts are reduced to
-  content words: lowercased, stop-words out, lightly stemmed, with "n't" read as
-  "not". A line is a duplicate when its words appear in order in a file, or when
-  one sentence of a file holds at least 80% of the line's content words and the
-  same negations ("never force push" does not match "force push freely"). Lines
-  with fewer than three content words need the in-order match. The match is
-  tuned to miss rather than to drop wrongly: a miss only repeats something the
+  be read. So helm does not even look at a path inside one. The walk up from the
+  working directory stops at the first login directory it meets, and a file
+  whose link leads into one is skipped. A line only the global file says is
+  still given. Provisional. Files in subdirectories below the working directory
+  are not read either: a provider loads them only once the agent works there,
+  and dropping a line for one would lose it everywhere else. `@path` imports are
+  not followed.
+- **How "already says" is matched (provisional, and strict on purpose):** in
+  code, not by a model. A model call costs quota, and the claims agents are off
+  by default. A line is left out only when one sentence or list item of a file
+  is the same text once case, punctuation, markup, spacing and a trailing claim
+  id are set aside. It must also sit under no heading, and after no lead-in
+  ending in a colon, that holds a negation or a condition ("## Don't", "When
+  releasing:", "Things to avoid:"). Since the texts must be the same, neither
+  side can have a negation, a condition, a number or an order of words that the
+  other lacks. Rewordings are not caught. A miss only repeats something the
   agent already has, while a wrong drop loses a steer for that directory.
 - **Where it shows:** each line left out is noted per provider and directory
   under "Left out where a hand-written file already says it" in

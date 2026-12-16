@@ -87,37 +87,52 @@ Deno.test("a line a hand-written file already says is matched, and only then", (
 - Work in a git worktree under ~/Code/worktrees, never in the shared
   checkout.
 - Number the options you give, so the user can answer by number.
-- Never force push.
+- **Lead** every PR description with \`why\`.
 
-Lead every PR description with why the change matters.
+Run deno task check before a commit. Keep commits small.
+
+## Never
+
+- Force push to main.
+
+Things to avoid:
+
+- Rebasing a shared branch.
 `,
   }]);
-  // Word for word, across a wrapped line.
+  // The same list item, across a wrapped line, whatever the case, markup
+  // and punctuation, with or without the claim's id.
   assertEquals(
-    alreadySaid("Never in the shared checkout.", files),
+    alreadySaid(
+      "Work in a git worktree under ~/code/worktrees, never in the shared checkout",
+      files,
+    ),
     "/repo/CLAUDE.md",
   );
-  // The same words, reworded a little.
   assertEquals(
-    alreadySaid("Number the options you give.", files),
+    alreadySaid("Lead every PR description with why.", files),
     "/repo/CLAUDE.md",
   );
+  assertEquals(
+    alreadySaid(
+      "Number the options you give, so the user can answer by number. [number-the-options]",
+      files,
+    ),
+    "/repo/CLAUDE.md",
+  );
+  // One sentence of a paragraph.
+  assertEquals(alreadySaid("Keep commits small.", files), "/repo/CLAUDE.md");
+  // Part of an item, or a reworded one, is a different text.
+  assertEquals(alreadySaid("Never in the shared checkout.", files), null);
+  assertEquals(alreadySaid("Number the options you give.", files), null);
   assertEquals(
     alreadySaid("Lead a PR description with why the change matters", files),
-    "/repo/CLAUDE.md",
-  );
-  // A negation the file does not have, or lacks one it has.
-  assertEquals(alreadySaid("Force push freely.", files), null);
-  assertEquals(
-    alreadySaid("Never number the options you give.", files),
     null,
   );
+  // Under a negative heading, or a lead-in that avoids it.
+  assertEquals(alreadySaid("Force push to main.", files), null);
+  assertEquals(alreadySaid("Rebasing a shared branch.", files), null);
   // Something else.
-  assertEquals(
-    alreadySaid("Run deno task check before a commit.", files),
-    null,
-  );
-  // Two words in common are not the same steer.
   assertEquals(alreadySaid("Number your commits.", files), null);
 });
 

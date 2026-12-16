@@ -473,3 +473,204 @@ Deno.test("a Claude child in plan is sandboxed when its root becomes confined", 
   assertEquals(session(child).sandbox, true);
   await host.stop();
 });
+
+// ---------------------------------------------------------------------------
+// Third pass of the devil's-advocate review, on bus-width d992b42.
+
+// Review finding D: a spawn gives its child's brief through `bus.give`
+// directly, outside the child's command queue, so the narrowing that
+// `#narrowFamily` queues for the child does not wait for the start. If the
+// parent is narrowed while the child's agent is starting, the start goes on
+// with the context read before (the old mode). The queued `setMode` then
+// finds no live session: Antigravity's driver answers "succeeded, not live"
+// while a start is in flight (`#set` in acp-driver.ts, no `sessionId` yet),
+// and this fake answers "succeeded" as well. The agent runs wider than its
+// record and its log say. (Claude's own start registers its process at once,
+// so for a Claude child the queued work reaches the process; this one is an
+// Antigravity child, which a Claude parent can now start.)
+Deno.test({
+  name:
+    "review D: a child whose start is in flight when its parent is narrowed does not start wide",
+  fn: async () => {
+    const { host, store, session, execute, start, claude, agy } = await mixed({
+      defaultSandbox: false,
+    });
+    // An Antigravity session has run here once: the user's own start.
+    const first = await start({ provider: "antigravity" });
+    agy.emit(first, claudeEvents.result("done"));
+    const parent = await start({ sandbox: false });
+    let opened!: () => void;
+    const opening = new Promise<void>((resolve) => (opened = resolve));
+    agy.gate = () => opening;
+    const before = new Set(store.listSessions().map((s) => s.id));
+    const spawning = claude.tool(parent, "spawn_session", {
+      prompt: "do the part",
+      provider: "antigravity",
+    });
+    await settle();
+    const child = store.listSessions().find((s) => !before.has(s.id))?.id;
+    assert(child, "the spawn did not reach the start");
+    assertEquals(session(child).mode, "auto");
+    // As Antigravity's driver does, a mode set before the agent is up
+    // reaches nothing.
+    const reached: string[] = [];
+    const setMode = agy.setMode.bind(agy);
+    agy.setMode = (id: string, mode: string) => {
+      if (id === child && agy.isLive(id)) reached.push(mode);
+      return setMode(id, mode);
+    };
+    // The user narrows the parent while the child's agent is starting.
+    const narrowed = await execute({
+      kind: "set-mode",
+      sessionId: parent,
+      mode: "default",
+    });
+    assertEquals(narrowed.status, "succeeded", JSON.stringify(narrowed));
+    assertEquals(session(child).mode, "default");
+    agy.gate = null;
+    opened();
+    const spawned = await spawning;
+    assertEquals(spawned.isError, false, spawned.text);
+    await settle();
+    // What the agent runs in: the mode it started in, unless a setMode
+    // reached it once it was up.
+    const calls = agy.calls.filter((c) => c.id === child);
+    const started = calls.find((c) => c.method === "startSession") as {
+      input: { mode: string };
+    };
+    const running = reached.at(-1) ?? started.input.mode;
+    assertEquals(running, session(child).mode, JSON.stringify(calls));
+    await host.stop();
+  },
+});
+
+// Review finding E: `#move` is queued for the session it moves, but it reads
+// the session and fits its mode and sandbox before it awaits (closing the
+// old process, carrying the transcript), and writes them back after. A
+// narrowing of a session above it that lands in that gap records the moved
+// session narrow, and the move then writes its earlier, wider choice over
+// it. The narrowing's own queued work, behind the move, then calls the old
+// provider's driver, and the record is never put right.
+Deno.test({
+  name:
+    "review E: narrowing a parent while its child is being moved leaves the child no wider",
+  fn: async () => {
+    const { host, session, execute, start, spawn, claude } = await mixed({
+      defaultSandbox: false,
+    });
+    const parent = await start({ sandbox: false });
+    const child = await spawn(parent);
+    claude.emit(child, claudeEvents.result("done"));
+    claude.emit(parent, claudeEvents.result("done"));
+    await settle();
+    // Closing the child's Claude process takes a while.
+    let closed!: () => void;
+    const closing = new Promise<void>((resolve) => (closed = resolve));
+    const release = claude.release.bind(claude);
+    claude.release = async (id: string) => {
+      if (id === child) await closing;
+      return release(id);
+    };
+    const moving = execute({
+      kind: "move",
+      sessionId: child,
+      provider: "antigravity",
+      trustDirectory: true,
+    });
+    await settle();
+    // Meanwhile the user narrows the parent. (Its receipt waits on the
+    // child's queue, so behind the move.)
+    const narrowing = execute({
+      kind: "set-mode",
+      sessionId: parent,
+      mode: "default",
+    });
+    await settle();
+    assertEquals(session(child).mode, "default");
+    closed();
+    const narrowed = await narrowing;
+    assertEquals(narrowed.status, "succeeded", JSON.stringify(narrowed));
+    const moved = await moving;
+    assertEquals(moved.status, "succeeded", JSON.stringify(moved));
+    await settle();
+    const [p, c] = [session(parent), session(child)];
+    assertEquals(c.provider, "antigravity");
+    assert(
+      !wider(c, p),
+      `child ${c.provider}/${c.mode} under parent ${p.provider}/${p.mode}`,
+    );
+    await host.stop();
+  },
+});
+
+// Sandboxed under a confined session, in a mode that asks before commands,
+// a session's commands are not let through for running in the sandbox.
+Deno.test("a sandboxed child in default under a sandboxed parent starts with sandboxed commands asking", async () => {
+  const { host, execute, session, start, spawn, claude } = await mixed();
+  const parent = await start({ sandbox: true });
+  const child = await spawn(parent);
+  claude.emit(child, claudeEvents.result("done"));
+  claude.emit(parent, claudeEvents.result("done"));
+  await settle();
+  await execute({ kind: "set-mode", sessionId: parent, mode: "default" });
+  await settle();
+  assertEquals(session(child).mode, "default");
+  claude.calls = [];
+  await execute({ kind: "prompt", sessionId: child, text: "go on" });
+  await settle();
+  const started = claude.calls.find((c) =>
+    c.id === child && (c.method === "startSession" || c.method === "prompt")
+  ) as
+    | { method: "startSession"; input: { sandboxAsks?: boolean } }
+    | { method: "prompt"; options: { resume: { sandboxAsks?: boolean } } }
+    | undefined;
+  assert(started, JSON.stringify(claude.calls));
+  const asks = started.method === "startSession"
+    ? started.input.sandboxAsks
+    : started.options.resume.sandboxAsks;
+  assertEquals(asks, true);
+  await host.stop();
+});
+
+// The user's mode change is done once the family's record is: it does not
+// wait behind a child's slow move.
+Deno.test("a parent's set-mode does not wait on a child's queue", async () => {
+  const { host, session, execute, start, spawn, claude } = await mixed({
+    defaultSandbox: false,
+  });
+  const parent = await start({ sandbox: false });
+  const child = await spawn(parent);
+  claude.emit(child, claudeEvents.result("done"));
+  claude.emit(parent, claudeEvents.result("done"));
+  await settle();
+  let closed!: () => void;
+  const closing = new Promise<void>((resolve) => (closed = resolve));
+  const release = claude.release.bind(claude);
+  claude.release = async (id: string) => {
+    if (id === child) await closing;
+    return release(id);
+  };
+  const moving = execute({
+    kind: "move",
+    sessionId: child,
+    provider: "antigravity",
+    trustDirectory: true,
+  });
+  await settle();
+  let done = false;
+  const narrowing = execute({
+    kind: "set-mode",
+    sessionId: parent,
+    mode: "default",
+  }).then((receipt) => {
+    done = true;
+    return receipt;
+  });
+  await settle();
+  assert(done, "the parent's set-mode waited on its child's move");
+  assertEquals(session(child).mode, "default");
+  closed();
+  assertEquals((await narrowing).status, "succeeded");
+  assertEquals((await moving).status, "succeeded");
+  await host.stop();
+});

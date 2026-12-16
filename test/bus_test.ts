@@ -859,10 +859,12 @@ Deno.test("plan mode directs nobody, a narrowed parent narrows its family, and a
   await execute({ kind: "set-mode", sessionId: parent, mode: "default" });
   // Narrowing the parent narrows every session it started.
   assertEquals([mode(child), mode(grandchild)], ["default", "default"]);
+  // Sandboxed under a sandboxed parent, in a mode that asks before
+  // commands, its sandboxed commands must now ask too: its process is
+  // closed and starts again so, rather than told the mode as it runs.
+  await settle();
   assert(
-    driver.calls.some((c) =>
-      c.method === "setMode" && c.id === grandchild && c.mode === "default"
-    ),
+    driver.calls.some((c) => c.method === "release" && c.id === grandchild),
   );
   // Widening it again widens nobody else.
   await execute({ kind: "set-mode", sessionId: parent, mode: "auto" });

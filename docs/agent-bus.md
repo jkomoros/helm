@@ -202,19 +202,32 @@ helm itself makes: see "The user's words, relayed" below.
   turned on that way is stopped and its process closed, since a sandbox is set
   as the process starts; it keeps its mode. Claude's `plan` is sandboxed too,
   since allow rules may run commands there. helm records the whole family's new
-  modes and sandboxes before it awaits anything, then narrows each agent in its
-  own command queue, side by side: a prompt or bus message that reaches a
-  descendant meanwhile starts it as now recorded, and one already on its way is
-  closed after it. Where the provider has no switch, helm cannot keep the
-  sandbox and cannot see whether the provider's own settings confine it, so the
-  session is held to a mode that is confined or that only reads: a child of a
-  sandboxed parent moved to Antigravity lands in `plan`, while one moved to
-  Codex keeps `auto`. Refusing the move was the other choice; it would leave the
-  user no way to try another provider on a sandboxed family, and narrowing gets
-  the same guarantee. Past this, the provider's own permission system is the
-  enforcement, as for every session: helm only chooses the mode and the switch.
-  The user can widen the child afterwards, as any session; then its parent may
-  no longer direct it.
+  modes and sandboxes before it awaits anything, then brings each agent to its
+  record in its own command queue, side by side: a prompt or bus message that
+  reaches a descendant meanwhile starts it as now recorded, and one already on
+  its way is closed after it. The user's command is done once the record is; it
+  does not wait on a descendant's queue. A spawn's first message goes through
+  the child's queue too, so a narrowing during the start reaches the agent once
+  it is up; and a move reads the mode and sandbox it writes from the record and
+  the lineage as they are when it writes them.
+- **Sandboxed commands that still ask.** Claude Code lets a command through
+  unasked for running in its sandbox (`autoAllowBashIfSandboxed`). For a session
+  sandboxed under a confined one, in `plan` or `default`, helm turns that off,
+  per session (`sandboxAsks`): a sandboxed command there could otherwise do more
+  than a confined session above it that only reads. A narrowing that leaves a
+  session so is applied by closing its process, since the setting is fixed as
+  the process starts. Whether sandboxed `plan` lets commands through at all is
+  not yet checked live; this is the default until it is, and the user's to
+  change. Where the provider has no switch, helm cannot keep the sandbox and
+  cannot see whether the provider's own settings confine it, so the session is
+  held to a mode that is confined or that only reads: a child of a sandboxed
+  parent moved to Antigravity lands in `plan`, while one moved to Codex keeps
+  `auto`. Refusing the move was the other choice; it would leave the user no way
+  to try another provider on a sandboxed family, and narrowing gets the same
+  guarantee. Past this, the provider's own permission system is the enforcement,
+  as for every session: helm only chooses the mode and the switch. The user can
+  widen the child afterwards, as any session; then its parent may no longer
+  direct it.
 - **And never directed by a narrower one.** `send_message` to a child is refused
   while the child is wider than the sender. When the user narrows a session's
   mode, or moves it to another provider, helm narrows every descendant now wider
@@ -600,6 +613,9 @@ note, with a link, where a child of its was taken over.
   own `config.toml` (`[sandbox_workspace_write]`: `network_access`,
   `writable_roots`), which helm does not read or pin. A user who widens it there
   widens every Codex session in `auto`.
+- A session the user narrows directly to `plan` or `default`, under a confined
+  one, keeps letting its sandboxed commands through until its process next
+  starts: only a narrowing that follows a session above closes it.
 - The user moving a child to another directory (main's move) is the user's act
   and is not checked against the rule for where a spawn may start.
 - The limits on forging a relay at the level of the model: see "What remains

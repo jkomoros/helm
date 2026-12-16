@@ -105,6 +105,12 @@ export interface SessionContext {
   /** Left out, the provider chooses, or keeps a resumed session's own. */
   model?: string;
   sandbox: boolean;
+  /**
+   * Commands in the sandbox still ask, where they would otherwise go ahead
+   * for being sandboxed: for a session sandboxed under a confined one, in a
+   * mode that asks before commands.
+   */
+  sandboxAsks?: boolean;
   /** Paths outside `cwd` the sandbox lets commands write to. */
   sandboxWritePaths?: string[];
   title?: string;

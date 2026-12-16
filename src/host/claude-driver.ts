@@ -741,7 +741,7 @@ export class ClaudeDriver implements AgentDriver {
       sandbox: context.sandbox
         ? {
           enabled: true,
-          autoAllowBashIfSandboxed: true,
+          autoAllowBashIfSandboxed: !context.sandboxAsks,
           ...(context.sandboxWritePaths?.length
             ? { filesystem: { allowWrite: context.sandboxWritePaths } }
             : {}),

@@ -905,6 +905,29 @@ export class Store {
     return { events, calls };
   }
 
+  /**
+   * A session's calls of the given tools that name `needle` anywhere in
+   * them, newest first: how helm finds who wrote a file it did not expect.
+   */
+  callsNaming(
+    sessionId: string,
+    toolNames: string[],
+    needle: string,
+    limit: number,
+  ): EventRecord[] {
+    return this.#all(
+      `SELECT * FROM events WHERE session_id = ?
+         AND kind IN ('assistant', 'tool_use')
+         AND tool_name IN (${toolNames.map(() => "?").join(", ")})
+         AND instr(native, ?) > 0
+       ORDER BY seq DESC LIMIT ?`,
+      sessionId,
+      ...toolNames,
+      needle,
+      limit,
+    ).map(eventFromRow);
+  }
+
   eventsBefore(sessionId: string, beforeSeq: number, limit: number): EventPage {
     return this.#page(sessionId, beforeSeq, limit);
   }

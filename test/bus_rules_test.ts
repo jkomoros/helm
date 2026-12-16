@@ -6,6 +6,7 @@ import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import { cwd, rig, settle, status, worktrees } from "./bus-rig.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
+import { tempRepo } from "./git-repo.ts";
 
 Deno.test("a child starts only in a worktree that was there when the user started the family", async () => {
   const [old, made] = worktrees;
@@ -50,9 +51,11 @@ Deno.test("a family with no record of its worktrees starts a child in none", asy
 });
 
 Deno.test("the first feedback is relayed as what the user typed, without helm's wrapping", async () => {
+  const helm = tempRepo("helm");
   const { host, driver, execute } = await rig({
     sandbox: false,
-    helmDir: cwd,
+    helmDir: helm.dir,
+    worktreesRoot: helm.worktreesRoot,
   });
   const receipt = await execute({
     kind: "feedback",
@@ -65,11 +68,21 @@ Deno.test("the first feedback is relayed as what the user typed, without helm's 
   const native = prompt.native as { text: string; typed?: string };
   assertEquals(native.typed, "Make the rail wider.");
   assert(native.text !== native.typed);
+  // helm's own checkout is the orchestrator's alone: a child of it gets a
+  // worktree, or is refused.
+  const refused = await driver.tool(id, "spawn_session", { prompt: "widen" });
+  assertEquals(refused.isError, true);
+  assertStringIncludes(refused.text, "worktree");
   const spawned = await driver.tool(id, "spawn_session", {
     prompt: "widen it",
     relay: `${id}#${prompt.seq}`,
+    worktree: "wider-rail",
   });
   assertEquals(spawned.isError, false, spawned.text);
+  assertEquals(
+    host.listSessions().find((s) => s.id !== id)!.cwd,
+    `${helm.worktreesRoot}/helm/wider-rail`,
+  );
   const child = host.listSessions().find((s) => s.id !== id)!.id;
   const brief = driver.calls.findLast((c) =>
     c.id === child && c.method === "startSession"
@@ -79,6 +92,8 @@ Deno.test("the first feedback is relayed as what the user typed, without helm's 
     line.startsWith("    | ")
   );
   assertEquals(mine, ["    | Make the rail wider."]);
+  await host.stop();
+  helm.remove();
 });
 
 Deno.test("a title the user gives is one line, whatever breaks it was typed with", async () => {

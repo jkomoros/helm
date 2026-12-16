@@ -12,6 +12,7 @@
   "idleReleaseMinutes": 30,
   "backupRemote": "git@github.com:you/helm-data.git",
   "backupIntervalMinutes": 5,
+  "worktreesRoot": "~/Code/worktrees",
   "bus": {
     "enabled": true,
     "nativeSubagents": true,

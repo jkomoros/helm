@@ -93,6 +93,12 @@ export interface HelmConfig {
   /** Minutes between backups. */
   backupIntervalMinutes: number;
   /**
+   * Where a repository's first linked worktree goes, as
+   * `<worktreesRoot>/<repository>/<branch>`, when a new session asks for
+   * one. Later ones go beside the repository's others.
+   */
+  worktreesRoot: string;
+  /**
    * Restart onto new code once it passes its checks and the orchestrator has
    * no sub-agent running, without a human pressing Update. Other sessions are
    * not waited for; the restart resumes them. Off until a reload is known to
@@ -399,6 +405,11 @@ export function resolveConfig(
       ? raw.backupIntervalMinutes
       : 5,
     updateAutomatically: raw.updateAutomatically === true,
+    worktreesRoot: expandHome(
+      typeof raw.worktreesRoot === "string" && raw.worktreesRoot
+        ? raw.worktreesRoot
+        : "~/Code/worktrees",
+    ),
     bus: busConfig(raw.bus),
     claims: claimsConfig(raw.claims),
     topTierModels: stringList(raw.topTierModels, "topTierModels") ?? null,

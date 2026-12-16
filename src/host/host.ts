@@ -15,6 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { branchName, validBranchName } from "../branch-name.ts";
 import { expandHome } from "../config.ts";
 import { saveAttachments } from "./attachments.ts";
 import {
@@ -59,6 +60,18 @@ import {
   renderRecord,
 } from "./handoff.ts";
 import { acpUpdate } from "./acp.ts";
+import {
+  addWorktree,
+  type CheckoutDirt,
+  GitError,
+  HOME_BRANCH,
+  inspectCheckout,
+  isPrimaryCheckout,
+  rescueCheckout,
+  type RescueGroup,
+  worktreePlace,
+} from "./checkout.ts";
+import { CheckoutGuard } from "./guard.ts";
 import { PROVIDERS } from "./providers.ts";
 import type {
   AgentDriver,
@@ -89,10 +102,12 @@ import {
   type AnswerOverageCommand,
   type BusReceived,
   CARRY_FAILED_KIND,
+  type CheckoutReport,
   CLAIMS_COMMAND_KINDS,
   type ClaimsCommand,
   type ClearSubagentsCommand,
   type Command,
+  type DirectoryInfo,
   type EventPage,
   type EventRecord,
   type FeedbackCommand,
@@ -117,6 +132,7 @@ import {
   type ProviderDescription,
   type ProviderId,
   type Receipt,
+  type RescueCheckoutCommand,
   type SessionDetails,
   type SessionPlace,
   type SessionRecord,
@@ -155,8 +171,17 @@ export interface HostConfig {
   nameSessions?: boolean;
   /** Where files sent with feedback are kept. Without it they are refused. */
   dataDir?: string;
-  /** helm's own checkout, where the orchestrator session works. */
+  /**
+   * helm's own checkout, where the orchestrator session works, and no other
+   * session may.
+   */
   helmDir?: string;
+  /**
+   * Where a repository's first linked worktree goes, under a directory named
+   * after it, when it has none to put it beside. Left out,
+   * `~/Code/worktrees`.
+   */
+  worktreesRoot?: string;
   /**
    * Whether `start` continues the turns the previous process was cut off in.
    * Never on a copy of a database whose own helm is running: both would then
@@ -218,8 +243,38 @@ const MAX_FRUITLESS_RESUMES = 2;
 const LINK_SCAN = 200;
 /** More events than a session's log holds. */
 const WHOLE_LOG = 1_000_000_000;
+/** How far back helm looks for who wrote a file in its checkout. */
+const ATTRIBUTION_DAYS = 7;
+/** The newest calls of each session read for that. */
+const ATTRIBUTION_CALLS = 2000;
+/** Calls that can write a file: file edits and commands, of any provider. */
+const WRITING_TOOLS = [
+  "Edit",
+  "Write",
+  "MultiEdit",
+  "NotebookEdit",
+  "Bash",
+  "Shell",
+];
 const ACTIVITY_KIND_SET = new Set(ACTIVITY_KINDS);
 const ACTIVITY_TOOL_SET = new Set(ACTIVITY_TOOLS);
+
+/**
+ * Whether `text` names the relative path `file` as a whole path, or the end
+ * of one: not as part of a longer name.
+ */
+function namesPath(text: string, file: string): boolean {
+  for (
+    let at = text.indexOf(file);
+    at >= 0;
+    at = text.indexOf(file, at + 1)
+  ) {
+    const before = text[at - 1] ?? " ";
+    const after = text[at + file.length] ?? " ";
+    if (/[\s"'\/=:]/.test(before) && !/[\w.\/-]/.test(after)) return true;
+  }
+  return false;
+}
 
 /** Whether an event can change what a session has running. */
 function aboutActivity(event: EventRecord): boolean {
@@ -564,6 +619,11 @@ export class AgentHost implements HostApi {
    */
   #creditsSeen = new Map<string, number>();
   #now: () => number;
+  /** helm's own checkout, which no session but the orchestrator works in. */
+  #guard: CheckoutGuard | null;
+  /** What is out of place in that checkout, as last looked at. */
+  #checkout: CheckoutReport | null = null;
+  #checkoutSeen = "";
 
   constructor(options: HostOptions) {
     this.#store = options.store;
@@ -581,6 +641,9 @@ export class AgentHost implements HostApi {
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#now = options.now ?? Date.now;
     this.#resolveRepo = options.resolveRepo ?? resolveRepoWithGit;
+    this.#guard = options.config.helmDir
+      ? new CheckoutGuard(options.config.helmDir)
+      : null;
     const bus = options.config.bus ?? DEFAULT_BUS_CONFIG;
     this.#bus = bus.enabled
       ? new Bus(
@@ -865,7 +928,68 @@ export class AgentHost implements HostApi {
       ...(this.#config.topTierModels
         ? { topTierModels: this.#config.topTierModels }
         : {}),
+      ...(this.#checkout ? { checkout: this.#checkout } : {}),
     };
+  }
+
+  directoryInfo(named: string): DirectoryInfo | undefined {
+    let dir: string;
+    try {
+      dir = this.#directory(named);
+    } catch {
+      return undefined;
+    }
+    const primary = isPrimaryCheckout(dir);
+    const resolved = this.#resolveRepo(dir).repoRoot;
+    const repoRoot = primary
+      ? dir
+      : resolved !== dir || this.#resolveRepo(dir).externalGitDir
+      ? resolved
+      : null;
+    let place: string | null = null;
+    if (repoRoot) {
+      try {
+        place = dirname(
+          worktreePlace(repoRoot, "branch", this.#worktreesRoot()),
+        );
+      } catch {
+        place = null;
+      }
+    }
+    return {
+      dir,
+      repoRoot,
+      primary,
+      helm: this.#inHelm(dir),
+      worktreePlace: place,
+    };
+  }
+
+  #worktreesRoot(): string {
+    return expandHome(this.#config.worktreesRoot ?? "~/Code/worktrees");
+  }
+
+  /** Whether `dir` is helm's own checkout or inside it. */
+  #inHelm(dir: string): boolean {
+    return this.#guard?.inside(dir, dir) ?? false;
+  }
+
+  /**
+   * Refuses helm's own checkout as a session's directory. It is what the
+   * running helm starts from, so half-finished work there is what would
+   * start after a crash, and it blocks every update.
+   */
+  #refuseHelm(dir: string, byAgent: boolean): void {
+    if (!this.#inHelm(dir)) return;
+    throw new CommandError(
+      "helm-checkout",
+      `${dir} is helm's own live checkout, which the running helm starts ` +
+        `from, so no session works in it. ` +
+        (byAgent
+          ? "Pass `worktree` (a new branch name) to start the child in a " +
+            "new linked worktree of it."
+          : "Tick “New worktree” to start in a new linked worktree of it."),
+    );
   }
 
   #describe(provider: ProviderId): ProviderDescription {
@@ -1063,6 +1187,188 @@ export class AgentHost implements HostApi {
     this.#append(sessionId, helmEvent("helm.note", "system", text, { text }));
   }
 
+  // helm's own checkout
+
+  /** What is out of place in helm's checkout, as last looked at. */
+  get checkout(): CheckoutReport | null {
+    return this.#checkout;
+  }
+
+  /**
+   * Looks at helm's checkout again: changes to tracked files, untracked
+   * files that are not ignored, or a branch other than its own. Tells the
+   * pages when what it finds changed.
+   */
+  inspectCheckout(): CheckoutReport | null {
+    const { helmDir } = this.#config;
+    if (!helmDir || this.#stopped) return this.#checkout;
+    let dirt: CheckoutDirt | null;
+    try {
+      dirt = inspectCheckout(helmDir);
+    } catch (error) {
+      console.error("helm: looking at its own checkout failed", error);
+      return this.#checkout;
+    }
+    const seen = dirt ? JSON.stringify([dirt.branch, dirt.files]) : "";
+    if (seen === this.#checkoutSeen) return this.#checkout;
+    this.#checkoutSeen = seen;
+    this.#checkout = dirt ? this.#checkoutReport(helmDir, dirt) : null;
+    this.#notify({ type: "checkout", checkout: this.#checkout });
+    return this.#checkout;
+  }
+
+  #checkoutReport(dir: string, dirt: CheckoutDirt): CheckoutReport {
+    const writers = this.#attribute(dir, dirt.files.map((file) => file.path));
+    const ids = [...new Set(writers.values())].filter((id): id is string =>
+      id !== null
+    );
+    return {
+      dir,
+      branch: dirt.branch,
+      home: HOME_BRANCH,
+      files: dirt.files.map((file) => ({
+        path: file.path,
+        status: file.status,
+        sessionId: writers.get(file.path) ?? null,
+      })),
+      sessions: ids.map((id) => ({
+        id,
+        title: this.#store.session(id)?.title ?? id,
+      })),
+    };
+  }
+
+  /**
+   * Which session last named each file in a call that writes, as far as the
+   * log shows: a file edit by its path, or a command that names it. Only
+   * sessions active in the last few days are read. Best-effort: a file a
+   * script wrote, or one named by a relative path from elsewhere, is
+   * nobody's.
+   */
+  #attribute(dir: string, files: string[]): Map<string, string | null> {
+    const writers = new Map<string, string | null>(
+      files.map((file) => [file, null]),
+    );
+    if (files.length === 0) return writers;
+    const newest = new Map<string, string>();
+    const since = Date.now() - ATTRIBUTION_DAYS * 86_400_000;
+    for (const session of this.#store.listSessions()) {
+      if (session.role === "claims" || Date.parse(session.updatedAt) < since) {
+        continue;
+      }
+      // A session working in the checkout names its files relatively too.
+      const local = this.#inHelm(session.cwd);
+      const calls = this.#store.callsNaming(
+        session.id,
+        WRITING_TOOLS,
+        local ? "" : dir,
+        ATTRIBUTION_CALLS,
+      );
+      // Each call read here names the checkout, or was made in it, so a
+      // relative path in it is taken as the checkout's.
+      for (const call of calls) {
+        const text = JSON.stringify(call.native);
+        for (const file of files) {
+          if (!namesPath(text, file) || (newest.get(file) ?? "") >= call.ts) {
+            continue;
+          }
+          newest.set(file, call.ts);
+          writers.set(file, session.id);
+        }
+      }
+    }
+    return writers;
+  }
+
+  /**
+   * Moves what is out of place in helm's checkout into new worktrees, one
+   * per session it is put down to and one for the rest, and puts the
+   * checkout back on its branch. Each session involved is told where its
+   * files went.
+   */
+  #rescueCheckout(): Record<string, unknown> {
+    const { helmDir } = this.#config;
+    if (!helmDir) {
+      throw new CommandError(
+        "no-checkout",
+        "This helm does not know its own checkout.",
+      );
+    }
+    // Looked at afresh, whatever was seen last.
+    this.#checkoutSeen = "\0";
+    const report = this.inspectCheckout();
+    if (!report) return { groups: [] };
+    const bySession = new Map<string | null, string[]>();
+    for (const file of report.files) {
+      bySession.set(file.sessionId, [
+        ...(bySession.get(file.sessionId) ?? []),
+        file.path,
+      ]);
+    }
+    const stamp = new Date().toISOString().slice(0, 16).replace(/[-:]/g, "")
+      .replace("T", "-");
+    const groups = [...bySession].map(([sessionId, files]) => {
+      const title = sessionId ? this.#store.session(sessionId)?.title : null;
+      return {
+        sessionId,
+        short: title ? branchName(title) : stamp,
+        files,
+      } satisfies RescueGroup & { sessionId: string | null };
+    });
+    let result;
+    try {
+      result = rescueCheckout(helmDir, groups, {
+        fallbackRoot: this.#worktreesRoot(),
+        home: report.home,
+      });
+    } catch (error) {
+      if (error instanceof GitError) {
+        throw new CommandError("git-failed", error.message);
+      }
+      throw error;
+    } finally {
+      this.inspectCheckout();
+    }
+    for (const [index, moved] of result.groups.entries()) {
+      const sessionId = groups.filter((group) =>
+        group.files.some((file) =>
+          moved.files.includes(file)
+        )
+      )[0]?.sessionId ?? groups[index]?.sessionId;
+      if (!sessionId || !this.#store.session(sessionId)) continue;
+      this.note(
+        sessionId,
+        `Files this session changed in helm's live checkout (${helmDir}) ` +
+          `were moved to a new worktree, ${moved.path}, on branch ` +
+          `${moved.branch}: ${moved.files.join(", ")}.` +
+          (moved.keptStash
+            ? ` Its tracked changes are kept in git stash ${moved.keptStash}.`
+            : "") +
+          " Work there from now on: no session changes helm's checkout.",
+      );
+    }
+    if (result.leftBranch) {
+      for (const session of report.sessions) {
+        this.note(
+          session.id,
+          `helm's checkout was on ${result.leftBranch}, which has commits of ` +
+            `its own; it is back on ${report.home}, and ` +
+            `${result.leftBranch} is left as it was.`,
+        );
+      }
+    }
+    return {
+      groups: result.groups.map(({ branch, path, files }) => ({
+        branch,
+        path,
+        files,
+      })),
+      leftBranch: result.leftBranch,
+      restored: result.restored,
+      problems: result.problems,
+    };
+  }
+
   #notify(notification: HostNotification): void {
     for (const listener of this.#listeners) {
       try {
@@ -1076,7 +1382,8 @@ export class AgentHost implements HostApi {
   // Commands
 
   async execute(command: Command): Promise<Receipt> {
-    const sessionId = isClaimsCommand(command)
+    const sessionId = isClaimsCommand(command) ||
+        command.kind === "rescue-checkout"
       ? null
       : command.kind === "start"
       ? this.#newId()
@@ -1124,7 +1431,15 @@ export class AgentHost implements HostApi {
     // and an answer to a held act are for the turn that is running now, so
     // they do not wait behind it.
     let outcome: Promise<Record<string, unknown>>;
-    if (isClaimsCommand(command) || sessionId === null) {
+    if (command.kind === "rescue-checkout") {
+      // Belongs to no session, and changes nothing any session holds.
+      outcome = (async () => {
+        if (this.#stopped) {
+          throw new CommandError("stopped", "helm is stopping.");
+        }
+        return await Promise.resolve(this.#rescueCheckout());
+      })();
+    } else if (isClaimsCommand(command) || sessionId === null) {
       // A decision about claims belongs to no session and waits for none.
       outcome = (async () => await this.#runClaims(command as ClaimsCommand))();
     } else {
@@ -1259,7 +1574,7 @@ export class AgentHost implements HostApi {
   }
 
   #run(
-    command: Exclude<Command, ClaimsCommand>,
+    command: Exclude<Command, ClaimsCommand | RescueCheckoutCommand>,
     sessionId: string,
   ): Promise<Record<string, unknown>> {
     if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
@@ -1851,7 +2166,19 @@ export class AgentHost implements HostApi {
   ): Promise<Record<string, unknown>> {
     const prompt = command.prompt.trim();
     if (!prompt) throw new CommandError("empty-prompt", "Write a prompt.");
-    const real = this.#directory(command.cwd);
+    const named = this.#directory(command.cwd);
+    const branch = command.worktree?.trim();
+    if (branch !== undefined && !validBranchName(branch)) {
+      throw new CommandError(
+        "bad-branch",
+        `"${branch}" is not a branch name helm will make.`,
+      );
+    }
+    // Refused before anything is made: only the orchestrator works in
+    // helm's own checkout, and only a new worktree takes another there.
+    if (branch === undefined && role !== "orchestrator") {
+      this.#refuseHelm(named, spawn !== undefined);
+    }
     const provider = command.provider ?? "claude";
     const driver = this.#driverFor(provider);
     const profile = command.profile ?? this.#defaultProfile(provider);
@@ -1864,7 +2191,7 @@ export class AgentHost implements HostApi {
     const model = command.model
       ? (await this.#requireModel(provider, profile, command.model)).id
       : null;
-    const repo = this.#resolveRepo(real);
+    let repo = this.#resolveRepo(named);
     // The agents ask in a terminal before they first work in a directory,
     // because the directory's own instructions, settings and hooks load
     // without asking. Their programmatic interfaces do not, so helm asks in
@@ -1888,6 +2215,16 @@ export class AgentHost implements HostApi {
     // above may be of another provider, so the child takes its own
     // provider's mode that is no wider than the narrowest of them.
     spawn?.still();
+    let real = named;
+    if (branch !== undefined) {
+      try {
+        real = addWorktree(repo.repoRoot, branch, this.#worktreesRoot());
+      } catch (error) {
+        if (!(error instanceof GitError)) throw error;
+        throw new CommandError("worktree-failed", error.message);
+      }
+      repo = this.#resolveRepo(real);
+    }
     const above = spawn ? this.#bus?.lineage(spawn.parent.id) ?? [] : [];
     const narrowest = spawn
       ? this.#modeWithin(
@@ -2096,6 +2433,7 @@ export class AgentHost implements HostApi {
           sandbox: parent.sandbox,
           model,
           title: request.title,
+          ...(request.worktree ? { worktree: request.worktree } : {}),
         },
         sessionId,
         null,
@@ -2516,6 +2854,7 @@ export class AgentHost implements HostApi {
         "The orchestrator always works in helm's own checkout.",
       );
     }
+    if (relocated) this.#refuseHelm(cwd, false);
     // As for a start: a provider loads a directory's own settings and hooks
     // without asking, so its first time in one needs a yes.
     if (
@@ -2801,6 +3140,8 @@ export class AgentHost implements HostApi {
       command.sessionId,
       command.subagentId,
     );
+    // Its own session would work where it did: not in helm's checkout.
+    this.#refuseHelm(session.cwd, false);
     const driver = this.#driverFor(session.provider);
     const threadId = target.address.threadId;
     const carry: PromotedEvent["carry"] = threadId ? "thread" : "record";

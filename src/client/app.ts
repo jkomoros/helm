@@ -7,6 +7,8 @@ import { html, LitElement, nothing, svg, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { PROVIDER_IDS } from "../host/types.ts";
 import type {
+  CheckoutReport,
+  DirectoryInfo,
   HeldAct,
   HostDescription,
   ModelDescription,
@@ -28,6 +30,7 @@ import {
   filesIn,
 } from "./attachments.ts";
 import { ClaimsPane } from "./claims-view.ts";
+import { branchName } from "../branch-name.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
 import {
@@ -229,6 +232,12 @@ export class HelmApp extends LitElement {
   #error: string | null = null;
   #errorTimer: ReturnType<typeof setTimeout> | undefined;
   #update: UpdateStatus | null = null;
+  /** What is out of place in helm's own checkout, if anything. */
+  #checkout: CheckoutReport | null = null;
+  /** The directory the new-session form last asked about, and the answer. */
+  #directoryAsked = "";
+  #directory: DirectoryInfo | null = null;
+  #directoryTimer: ReturnType<typeof setTimeout> | undefined;
   #drafts = new Drafts(tabStorage());
   #attachments = new Attachments(tabStorage(), () => this.requestUpdate());
   #outbox = new Outbox(this.#attachments.tab);
@@ -433,6 +442,8 @@ export class HelmApp extends LitElement {
         }
         this.#limits = message.limits;
         this.#update = message.update;
+        this.#checkout = message.description.checkout ?? null;
+        this.#directoryAsked = "";
         this.#claims = message.claims;
         // What it held may be from before the connection dropped.
         this.#claimsPane.snapshot = null;
@@ -452,6 +463,14 @@ export class HelmApp extends LitElement {
         break;
       case "update":
         this.#update = message.update;
+        break;
+      case "checkout":
+        this.#checkout = message.checkout;
+        break;
+      case "directory":
+        if (message.cwd === this.#directoryAsked) {
+          this.#directory = message.info;
+        }
         break;
       case "session": {
         const before = this.#sessions.get(message.session.id)?.status;
@@ -803,9 +822,86 @@ export class HelmApp extends LitElement {
     attempt();
   }
 
+  /**
+   * helm's checkout has changes outside a worktree: what they are, who made
+   * them as far as helm can tell, and the one thing to do about it.
+   */
+  #checkoutBanner(): TemplateResult | typeof nothing {
+    const checkout = this.#checkout;
+    if (!checkout) return nothing;
+    const titles = new Map(checkout.sessions.map((s) => [s.id, s.title]));
+    const offBranch = checkout.branch !== checkout.home;
+    const files = checkout.files.map((file) =>
+      `${file.status.trim() || file.status} ${file.path}${
+        file.sessionId ? ` (${titles.get(file.sessionId) ?? ""})` : ""
+      }`
+    );
+    const waiting = this.#update?.dirty === true;
+    return html`
+      <div class="update checkout-alert" role="alert">
+        <div class="checkout-text">
+          <strong>helm's checkout has changes outside a worktree</strong>
+          <span class="hint">
+            ${offBranch
+              ? `On ${
+                checkout.branch ?? "a detached HEAD"
+              }, not ${checkout.home}. `
+              : ""}${checkout.sessions.length > 0
+              ? `From ${
+                checkout.sessions.map((s) => `“${s.title}”`).join(", ")
+              }. `
+              : ""}${waiting ? "An update waits until they are moved." : ""}
+          </span>
+          ${files.length > 0
+            ? html`
+              <details>
+                <summary>${files.length} ${files.length === 1
+                  ? "file"
+                  : "files"}</summary>
+                <ul>${files.map((line) => html`<li>${line}</li>`)}</ul>
+              </details>
+            `
+            : nothing}
+        </div>
+        <button
+          class="primary"
+          title="Moves each session's changes into a new worktree of their own and puts the checkout back on ${checkout
+            .home}. Nothing is discarded."
+          ?disabled="${this.#busy.has("rescue-checkout")}"
+          @click="${this.#rescueCheckout}"
+        >${this.#busy.has("rescue-checkout")
+          ? "Moving…"
+          : "Move to a worktree"}</button>
+      </div>
+    `;
+  }
+
+  async #rescueCheckout(): Promise<void> {
+    const receipt = await this.#command(
+      { kind: "rescue-checkout" },
+      "rescue-checkout",
+    );
+    if (receipt.status !== "succeeded") return;
+    const result = receipt.result as {
+      groups?: { branch: string; path: string }[];
+      problems?: string[];
+    } | undefined;
+    if (result?.problems?.length) {
+      this.#fail(result.problems.join("\n"));
+      return;
+    }
+    const moved = result?.groups ?? [];
+    this.#note(
+      moved.length > 0
+        ? `Moved to ${moved.map((group) => group.path).join(", ")}.`
+        : "helm's checkout is back as it should be.",
+    );
+  }
+
   #updateBanner(): TemplateResult | typeof nothing {
     const update = this.#update;
-    if (!update) return nothing;
+    // The checkout's own banner says why, with what to do about it.
+    if (!update || (update.dirty && this.#checkout)) return nothing;
     const approve = (approved: boolean, now = false) => () =>
       this.#connection.send({
         type: "approve-update",
@@ -816,7 +912,9 @@ export class HelmApp extends LitElement {
     // Only the orchestrator's sub-agents, which are landing code, are waited
     // for. Every other session is resumed after the restart.
     const waiting = update.waitingFor;
-    const label = update.problem !== null
+    const label = update.dirty
+      ? "An update waits: helm's checkout has changes outside a worktree"
+      : update.problem !== null
       ? "An update failed its checks, so helm stays on this version"
       : !update.canRestart
       ? "Update ready. Restart helm by hand to use it"
@@ -908,6 +1006,13 @@ export class HelmApp extends LitElement {
       model: String(data.get("model") ?? "") || undefined,
       sandbox: data.get("sandbox") === "on",
     };
+    const info = this.#directoryFor(command.cwd);
+    if (
+      info?.repoRoot && (info.helm || data.get("worktree") === "on")
+    ) {
+      command.worktree = String(data.get("branch") ?? "").trim() ||
+        branchName(command.prompt);
+    }
     let receipt = await this.#command(command, "start", ASKED_FIRST);
     for (;;) {
       const code = receipt.error?.code;
@@ -1480,7 +1585,7 @@ export class HelmApp extends LitElement {
             }}"
           ><span aria-hidden="true">+</span> New</button>
         </header>
-        ${this.#updateBanner()}
+        ${this.#checkoutBanner()} ${this.#updateBanner()}
         <div class="groups">
           ${orchestrators.length > 0
             ? html`<section class="pinned">${
@@ -2287,6 +2392,10 @@ export class HelmApp extends LitElement {
       ? this.#newProfile
       : provider.defaultProfile;
     const newReserve = `new:${provider.id}`;
+    const cwd = String(
+      this.#drafts.get("new:cwd") ?? description.recentDirectories[0] ?? "",
+    );
+    this.#askDirectory(cwd);
     return html`
       <main class="pane">
         <form class="new-session" @submit="${this.#start}">
@@ -2312,8 +2421,11 @@ export class HelmApp extends LitElement {
               spellcheck="false"
               placeholder="~/Code/project"
               list="recent-directories"
-              .value="${this.#drafts.get("new:cwd") ??
-                description.recentDirectories[0] ?? ""}"
+              .value="${cwd}"
+              @input="${(event: Event) =>
+                this.#askDirectory(
+                  (event.currentTarget as HTMLInputElement).value,
+                )}"
             >
             <datalist id="recent-directories">
               ${description.recentDirectories.map((dir) =>
@@ -2321,6 +2433,7 @@ export class HelmApp extends LitElement {
               )}
             </datalist>
           </label>
+          ${this.#worktreeOption(cwd)}
           ${description.providers.length > 1
             ? html`
               <label>
@@ -2435,6 +2548,10 @@ export class HelmApp extends LitElement {
               data-draft="new:prompt"
               required
               rows="5"
+              @input="${() => {
+                // The branch it proposes follows the prompt until edited.
+                if (!this.#drafts.get("new:branch")) this.requestUpdate();
+              }}"
               @keydown="${(event: KeyboardEvent) => {
                 // Cmd- or Ctrl-Return starts the session.
                 if (
@@ -2453,6 +2570,78 @@ export class HelmApp extends LitElement {
           </button>
         </form>
       </main>
+    `;
+  }
+
+  /** What helm said of `cwd`, if that is what it was asked last. */
+  #directoryFor(cwd: string): DirectoryInfo | null {
+    return cwd.trim() === this.#directoryAsked ? this.#directory : null;
+  }
+
+  /** Asks helm about the directory typed in, after a pause in typing. */
+  #askDirectory(cwd: string): void {
+    const wanted = cwd.trim();
+    clearTimeout(this.#directoryTimer);
+    if (wanted === this.#directoryAsked) return;
+    this.#directoryTimer = setTimeout(() => {
+      this.#directoryAsked = wanted;
+      this.#directory = null;
+      if (wanted) this.#connection.send({ type: "directory", cwd: wanted });
+      this.requestUpdate();
+    }, 250);
+  }
+
+  /**
+   * Whether the session starts in a new linked worktree, and on what
+   * branch. On by default in a repository's primary checkout, and always in
+   * helm's own.
+   */
+  #worktreeOption(cwd: string): TemplateResult | typeof nothing {
+    const info = this.#directoryFor(cwd);
+    if (!info?.repoRoot) return nothing;
+    const key = `new:worktree:${info.dir}`;
+    const saved = this.#drafts.get(key);
+    const on = info.helm || (typeof saved === "boolean" ? saved : info.primary);
+    const proposed = branchName(String(this.#drafts.get("new:prompt") ?? ""));
+    const typed = this.#drafts.get("new:branch");
+    return html`
+      <div class="worktree-option">
+        <label class="check">
+          <input
+            type="checkbox"
+            name="worktree"
+            data-draft="${key}"
+            .checked="${on}"
+            ?disabled="${info.helm}"
+            @change="${() => this.requestUpdate()}"
+          >
+          New worktree
+        </label>
+        ${on
+          ? html`
+            <label class="branch">
+              Branch
+              <input
+                name="branch"
+                data-draft="new:branch"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                placeholder="${proposed}"
+                .value="${typeof typed === "string" ? typed : proposed}"
+              >
+            </label>
+          `
+          : nothing}
+        <p class="hint">${info.helm
+          ? "helm runs from this checkout, so a session never works in it: " +
+            "it gets a worktree of its own. "
+          : ""}${on
+          ? `A linked worktree of ${info.repoRoot} on a new branch from what it has checked out${
+            info.worktreePlace ? `, in ${info.worktreePlace}` : ""
+          }.`
+          : `The session works in ${info.dir} itself.`}</p>
+      </div>
     `;
   }
 
@@ -2983,7 +3172,7 @@ export class HelmApp extends LitElement {
             >Details</button>
           </div>
         </div>
-        ${this.#updateBanner()}
+        ${this.#checkoutBanner()} ${this.#updateBanner()}
         ${session.statusDetail
           ? html`
             <div class="banner ${session.status === "error" ? "error" : ""}">

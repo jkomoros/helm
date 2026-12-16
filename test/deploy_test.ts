@@ -1,12 +1,25 @@
 import { assert, assertEquals } from "@std/assert";
-import { commitSubjects, Deployer, watchHead } from "../src/deploy.ts";
+import {
+  commitSubjects,
+  Deployer,
+  describeCheckout,
+  watchHead,
+} from "../src/deploy.ts";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import { headCommit } from "../src/version.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
+import { tempRepo } from "./git-repo.ts";
 
-const cwd = Deno.makeTempDirSync({ prefix: "helm-test-" });
-globalThis.addEventListener("unload", () => Deno.removeSync(cwd));
+// helm's own checkout, where only the orchestrator works, and somewhere else
+// for other sessions.
+const repo = tempRepo("helm");
+const cwd = repo.dir;
+const elsewhere = Deno.makeTempDirSync({ prefix: "helm-test-" });
+globalThis.addEventListener("unload", () => {
+  repo.remove();
+  Deno.removeSync(elsewhere);
+});
 
 const OLD = "aaaaaaaaaaaa";
 const NEW = "bbbbbbbbbbbb";
@@ -26,6 +39,7 @@ async function rig(
       defaultSandbox: false,
       idleReleaseMinutes: 0,
       helmDir: cwd,
+      worktreesRoot: repo.worktreesRoot,
     },
     resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: null }),
   });
@@ -54,6 +68,11 @@ async function rig(
       return ["Bigger buttons"];
     },
     head: () => state.head,
+    // As main.ts has it.
+    dirty: () => {
+      const checkout = host.inspectCheckout();
+      return checkout && describeCheckout(checkout);
+    },
     preflight: () => {
       state.preflights++;
       return state.preflight();
@@ -128,8 +147,9 @@ Deno.test("a deploy does not wait for other sessions' work", async () => {
       id: prompt,
       kind: "start",
       issuedBy: "local",
-      cwd,
+      cwd: elsewhere,
       prompt,
+      trustDirectory: true,
     })).sessionId!;
   await start("other work");
   const listening = await start("listening");
@@ -156,8 +176,9 @@ Deno.test("a deploy does not wait for another session's sub-agent", async () => 
     id: "s1",
     kind: "start",
     issuedBy: "local",
-    cwd,
+    cwd: elsewhere,
     prompt: "other work",
+    trustDirectory: true,
   })).sessionId!;
   driver.emit(
     other,
@@ -338,8 +359,9 @@ Deno.test("an agreed update waits for a session the orchestrator started over th
   const spawned = await driver.tool(id, "spawn_session", {
     prompt: "land it",
     name: "Land three",
+    worktree: "land-three",
   });
-  assertEquals(spawned.isError, false);
+  assertEquals(spawned.isError, false, spawned.text);
   const child = host.listSessions().find((session) => session.parentId === id)!;
   state.head = NEW;
   await endTurn();
@@ -357,7 +379,11 @@ Deno.test("an agreed update waits for a session two generations below the orches
   const { host, driver, id, deployer, state, endTurn, stop } = await rig({
     automatic: false,
   });
-  await driver.tool(id, "spawn_session", { prompt: "lead", name: "Lead" });
+  await driver.tool(id, "spawn_session", {
+    prompt: "lead",
+    name: "Lead",
+    worktree: "lead",
+  });
   const child = host.listSessions().find((session) => session.parentId === id)!;
   const deeper = await driver.tool(child.id, "spawn_session", {
     prompt: "land it",
@@ -515,5 +541,28 @@ Deno.test("without a page lane every update restarts", async () => {
   state.head = NEW;
   await endTurn();
   assertEquals([state.swaps, state.restarts], [0, 1]);
+  await stop();
+});
+
+Deno.test("a checkout with changes outside a worktree is not tried, and is once they are moved", async () => {
+  const { host, deployer, state, endTurn, notes, stop } = await rig();
+  Deno.writeTextFileSync(`${cwd}/stray.ts`, "x\n");
+  state.head = NEW;
+  await endTurn();
+  assertEquals([state.preflights, state.restarts], [0, 0]);
+  const status = deployer.status()!;
+  assertEquals(status.dirty, true);
+  assert(status.problem!.startsWith("helm's checkout has changes outside"));
+  assert(status.problem!.includes("?? stray.ts"));
+  assert(notes().some((note) => note.includes("was not tried")));
+  // Moving them clears it, and the update is tried at once.
+  const receipt = await host.execute({
+    id: "rescue",
+    kind: "rescue-checkout",
+    issuedBy: "local",
+  });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  await settle();
+  assertEquals([state.preflights, state.restarts], [1, 1]);
   await stop();
 });

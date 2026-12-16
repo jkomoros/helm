@@ -1,0 +1,374 @@
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { existsSync } from "node:fs";
+import { inspectCheckout, worktreePlace } from "../src/host/checkout.ts";
+import { AgentHost } from "../src/host/host.ts";
+import { Store } from "../src/host/store.ts";
+import type {
+  Command,
+  HostNotification,
+  StartCommand,
+} from "../src/host/types.ts";
+import { claudeEvents, FakeDriver } from "./fake-driver.ts";
+import { git, tempRepo } from "./git-repo.ts";
+
+type NewCommand = Command extends infer C
+  ? C extends Command ? Omit<C, "id" | "issuedBy"> : never
+  : never;
+
+/** A host whose own checkout is a temporary repository named helm. */
+async function rig() {
+  const helm = tempRepo("helm");
+  const other = tempRepo("app");
+  const store = new Store(":memory:");
+  const driver = new FakeDriver();
+  let next = 0;
+  const host = new AgentHost({
+    store,
+    drivers: [driver],
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: false,
+      idleReleaseMinutes: 0,
+      nameSessions: false,
+      helmDir: helm.dir,
+      worktreesRoot: helm.worktreesRoot,
+    },
+    newId: () => `id-${++next}`,
+  });
+  await host.start();
+  const notifications: HostNotification[] = [];
+  host.subscribe((notification) => notifications.push(notification));
+  let commands = 0;
+  const execute = (command: NewCommand) =>
+    host.execute({
+      id: `c${++commands}`,
+      issuedBy: "local",
+      ...command,
+    } as Command);
+  const start = (cwd: string, extra: Partial<StartCommand> = {}) =>
+    execute({
+      kind: "start",
+      cwd,
+      prompt: "do the thing",
+      trustDirectory: true,
+      ...extra,
+    });
+  return {
+    helm,
+    other,
+    host,
+    driver,
+    store,
+    notifications,
+    execute,
+    start,
+    notes: (id: string) =>
+      host.eventsAfter(id, 0).filter((e) => e.kind === "helm.note")
+        .map((e) => e.text ?? ""),
+    async stop() {
+      await host.stop();
+      store.close();
+      helm.remove();
+      other.remove();
+    },
+  };
+}
+
+Deno.test("a session asked to start in a new worktree starts there", async () => {
+  const { helm, other, host, driver, start, stop } = await rig();
+  const receipt = await start(other.dir, { worktree: "fix-login" });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  const path = `${helm.worktreesRoot}/app/fix-login`;
+  const session = host.listSessions()[0];
+  assertEquals(session.cwd, path);
+  // Grouped under its repository, as any worktree is.
+  assertEquals(session.repoRoot, other.dir);
+  const call = driver.calls.find((c) => c.method === "startSession")!;
+  assert(call.method === "startSession");
+  assertEquals(call.input.cwd, path);
+  // On a new branch, from what the primary checkout has checked out.
+  assertEquals(git(path, "branch", "--show-current"), "fix-login");
+  assertEquals(
+    git(path, "rev-parse", "HEAD"),
+    git(other.dir, "rev-parse", "HEAD"),
+  );
+  assertEquals(git(other.dir, "branch", "--show-current"), "main");
+  // The branch is taken now.
+  const again = await start(other.dir, { worktree: "fix-login" });
+  assertEquals(again.error?.code, "worktree-failed");
+  const bad = await start(other.dir, { worktree: "-x" });
+  assertEquals(bad.error?.code, "bad-branch");
+  await stop();
+});
+
+Deno.test("a new worktree goes beside the repository's others", async () => {
+  const { other, host, start, stop } = await rig();
+  const beside = `${other.dir}/../trees`;
+  git(other.dir, "worktree", "add", "-b", "old", `${beside}/old`);
+  const real = Deno.realPathSync(beside);
+  assertEquals(worktreePlace(other.dir, "next", "/nowhere"), `${real}/next`);
+  const receipt = await start(other.dir, { worktree: "next" });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  assertEquals(host.listSessions()[0].cwd, `${real}/next`);
+  await stop();
+});
+
+Deno.test("no session but the orchestrator starts or moves into helm's checkout", async () => {
+  const { helm, other, host, start, execute, stop } = await rig();
+  for (const dir of [helm.dir, `${helm.dir}/src`]) {
+    const refused = await start(dir);
+    assertEquals(refused.error?.code, "helm-checkout", dir);
+    assertStringIncludes(refused.error!.message, "New worktree");
+  }
+  assertEquals(host.listSessions(), []);
+  // A worktree of it is fine.
+  const inTree = await start(helm.dir, { worktree: "feature" });
+  assertEquals(inTree.status, "succeeded", JSON.stringify(inTree));
+  assertEquals(
+    host.listSessions()[0].cwd,
+    `${helm.worktreesRoot}/helm/feature`,
+  );
+  // Moving one there is refused too.
+  const elsewhere = (await start(other.dir)).sessionId!;
+  const moved = await execute({
+    kind: "move",
+    sessionId: elsewhere,
+    cwd: helm.dir,
+    trustDirectory: true,
+  });
+  assertEquals(moved.error?.code, "helm-checkout");
+  // The orchestrator keeps its place there.
+  const feedback = await execute({ kind: "feedback", text: "bigger" });
+  assertEquals(feedback.status, "succeeded", JSON.stringify(feedback));
+  const orchestrator = host.listSessions().find((s) =>
+    s.role === "orchestrator"
+  )!;
+  assertEquals(orchestrator.cwd, helm.dir);
+  await stop();
+});
+
+Deno.test("the form is told whether a directory is a primary checkout, and whether it is helm's", async () => {
+  const { helm, other, host, start, stop } = await rig();
+  assertEquals(host.directoryInfo(other.dir)?.primary, true);
+  assertEquals(host.directoryInfo(other.dir)?.helm, false);
+  assertEquals(host.directoryInfo(other.dir)?.repoRoot, other.dir);
+  assertEquals(host.directoryInfo(helm.dir)?.helm, true);
+  const sub = host.directoryInfo(`${other.dir}/src`)!;
+  assertEquals([sub.primary, sub.repoRoot], [false, other.dir]);
+  await start(other.dir, { worktree: "wt" });
+  const tree = host.directoryInfo(`${helm.worktreesRoot}/app/wt`)!;
+  assertEquals([tree.primary, tree.repoRoot], [false, other.dir]);
+  const plain = Deno.realPathSync(Deno.makeTempDirSync());
+  assertEquals(host.directoryInfo(plain)?.repoRoot, null);
+  assertEquals(host.directoryInfo("/no/such/place"), undefined);
+  Deno.removeSync(plain);
+  await stop();
+});
+
+Deno.test("what is out of place in a checkout is found, and what is ignored is not", () => {
+  const repo = tempRepo("helm");
+  try {
+    assertEquals(inspectCheckout(repo.dir), null);
+    Deno.mkdirSync(`${repo.dir}/data`);
+    Deno.writeTextFileSync(`${repo.dir}/data/helm.db`, "ignored");
+    assertEquals(inspectCheckout(repo.dir), null);
+    Deno.writeTextFileSync(`${repo.dir}/README.md`, "changed\n");
+    Deno.mkdirSync(`${repo.dir}/spike/browser`, { recursive: true });
+    Deno.writeTextFileSync(`${repo.dir}/spike/browser/probe.ts`, "new\n");
+    const dirt = inspectCheckout(repo.dir)!;
+    assertEquals(dirt.branch, "main");
+    assertEquals(dirt.files, [
+      { path: "README.md", status: " M" },
+      { path: "spike/browser/probe.ts", status: "??" },
+    ]);
+    git(repo.dir, "checkout", "--quiet", "-b", "spike");
+    assertEquals(inspectCheckout(repo.dir)!.branch, "spike");
+    git(repo.dir, "stash", "--include-untracked", "--quiet");
+    // Clean, but on the wrong branch.
+    assertEquals(inspectCheckout(repo.dir)!.files, []);
+  } finally {
+    repo.remove();
+  }
+});
+
+/** Two sessions that wrote into helm's checkout, as their logs show. */
+async function dirtied() {
+  const r = await rig();
+  const { helm, start, driver } = r;
+  const spike = (await start(helm.dir, { worktree: "spike-base" }))
+    .sessionId!;
+  const questions = (await start(helm.dir, { worktree: "questions-base" }))
+    .sessionId!;
+  r.host.execute({
+    id: "r1",
+    issuedBy: "local",
+    kind: "rename",
+    sessionId: spike,
+    title: "Browser use design",
+  });
+  r.host.execute({
+    id: "r2",
+    issuedBy: "local",
+    kind: "rename",
+    sessionId: questions,
+    title: "Interactive agent questions",
+  });
+  // The spike wrote new files; the other edited one and staged another.
+  Deno.mkdirSync(`${helm.dir}/spike/browser`, { recursive: true });
+  Deno.writeTextFileSync(`${helm.dir}/spike/browser/probe.ts`, "probe\n");
+  driver.emit(
+    spike,
+    claudeEvents.toolUse("Write", "w1", {
+      file_path: `${helm.dir}/spike/browser/probe.ts`,
+      content: "probe\n",
+    }),
+  );
+  Deno.writeTextFileSync(`${helm.dir}/README.md`, "# proj\nquestions\n");
+  Deno.writeTextFileSync(`${helm.dir}/src/app.ts`, "export const x = 2;\n");
+  git(helm.dir, "add", "src/app.ts");
+  driver.emit(
+    questions,
+    claudeEvents.toolUse("Edit", "e1", {
+      file_path: `${helm.dir}/README.md`,
+      old_string: "# proj",
+      new_string: "# proj\nquestions",
+    }),
+  );
+  driver.emit(
+    questions,
+    claudeEvents.toolUse("Bash", "b1", {
+      command:
+        `cd ${helm.dir} && sed -i '' s/1/2/ src/app.ts && git add src/app.ts`,
+    }),
+  );
+  // And nobody's.
+  Deno.writeTextFileSync(`${helm.dir}/stray.txt`, "who?\n");
+  return { ...r, spike, questions };
+}
+
+Deno.test("each file in helm's checkout is put down to the session whose log last named it", async () => {
+  const { host, notifications, spike, questions, stop } = await dirtied();
+  const report = host.inspectCheckout()!;
+  assertEquals(report.branch, "main");
+  const by = Object.fromEntries(
+    report.files.map((file) => [file.path, file.sessionId]),
+  );
+  assertEquals(by, {
+    "README.md": questions,
+    "src/app.ts": questions,
+    "spike/browser/probe.ts": spike,
+    "stray.txt": null,
+  });
+  assertEquals(
+    report.sessions.map((s) => s.title).sort(),
+    ["Browser use design", "Interactive agent questions"],
+  );
+  // The pages hear of it once, and in `describe` from then on.
+  assertEquals(host.describe().checkout, report);
+  host.inspectCheckout();
+  assertEquals(
+    notifications.filter((n) => n.type === "checkout").length,
+    1,
+  );
+  await stop();
+});
+
+Deno.test("moving to a worktree loses nothing and leaves the checkout clean on main", async () => {
+  const { helm, host, execute, notifications, spike, questions, notes, stop } =
+    await dirtied();
+  host.inspectCheckout();
+  const receipt = await execute({ kind: "rescue-checkout" });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  const result = receipt.result as {
+    groups: { branch: string; path: string; files: string[] }[];
+    problems: string[];
+    restored: boolean;
+  };
+  assertEquals(result.problems, []);
+  assert(result.restored);
+  assertEquals(inspectCheckout(helm.dir), null);
+  assertEquals(
+    notifications.filter((n) => n.type === "checkout").at(-1),
+    { type: "checkout", checkout: null },
+  );
+  const branches = result.groups.map((group) => group.branch).sort();
+  assertEquals(branches.length, 3);
+  assert(branches.includes("helm-wip-browser-use-design"));
+  assert(branches.includes("helm-wip-interactive-agent-questions"));
+  const at = (branch: string) =>
+    result.groups.find((group) => group.branch === branch)!.path;
+  const spikeTree = at("helm-wip-browser-use-design");
+  const questionsTree = at("helm-wip-interactive-agent-questions");
+  assertEquals(
+    spikeTree,
+    `${helm.worktreesRoot}/helm/helm-wip-browser-use-design`,
+  );
+  // Every byte is where it went, staged and unstaged as it was.
+  assertEquals(
+    Deno.readTextFileSync(`${spikeTree}/spike/browser/probe.ts`),
+    "probe\n",
+  );
+  assertEquals(
+    Deno.readTextFileSync(`${questionsTree}/README.md`),
+    "# proj\nquestions\n",
+  );
+  assertEquals(
+    Deno.readTextFileSync(`${questionsTree}/src/app.ts`),
+    "export const x = 2;\n",
+  );
+  assertEquals(git(questionsTree, "diff", "--name-only"), "README.md");
+  assertEquals(
+    git(questionsTree, "diff", "--cached", "--name-only"),
+    "src/app.ts",
+  );
+  const stray = result.groups.find((group) =>
+    group.files.includes("stray.txt")
+  )!;
+  assertEquals(Deno.readTextFileSync(`${stray.path}/stray.txt`), "who?\n");
+  // Nothing left behind in the checkout, and no stash left over.
+  assert(!existsSync(`${helm.dir}/spike`));
+  assertEquals(git(helm.dir, "stash", "list"), "");
+  // Each session is told where its files went.
+  assertStringIncludes(notes(spike).join("\n"), spikeTree);
+  assertStringIncludes(notes(questions).join("\n"), questionsTree);
+  await stop();
+});
+
+Deno.test("a checkout left on a branch at main's commit is put back on main", async () => {
+  const { helm, host, execute, stop } = await rig();
+  git(helm.dir, "checkout", "--quiet", "-b", "browser-spike");
+  Deno.writeTextFileSync(`${helm.dir}/new.ts`, "x\n");
+  assertEquals(host.inspectCheckout()!.branch, "browser-spike");
+  const receipt = await execute({ kind: "rescue-checkout" });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  assertEquals(receipt.result!.leftBranch, null);
+  assertEquals(git(helm.dir, "branch", "--show-current"), "main");
+  assertEquals(host.checkout, null);
+  await stop();
+});
+
+Deno.test("a branch with commits of its own is left for the user, and the checkout goes back to main", async () => {
+  const { helm, execute, stop } = await rig();
+  git(helm.dir, "checkout", "--quiet", "-b", "spike");
+  Deno.writeTextFileSync(`${helm.dir}/committed.ts`, "c\n");
+  git(helm.dir, "add", "committed.ts");
+  git(helm.dir, "commit", "--quiet", "-m", "spike work");
+  const head = git(helm.dir, "rev-parse", "HEAD");
+  Deno.writeTextFileSync(`${helm.dir}/README.md`, "edited on the spike\n");
+  const receipt = await execute({ kind: "rescue-checkout" });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  assertEquals(receipt.result!.leftBranch, "spike");
+  assertEquals(git(helm.dir, "branch", "--show-current"), "main");
+  assertEquals(git(helm.dir, "rev-parse", "spike"), head);
+  assertEquals(inspectCheckout(helm.dir), null);
+  // The uncommitted edit went to a worktree that starts from the spike.
+  const [group] = receipt.result!.groups as { path: string }[];
+  assertEquals(
+    Deno.readTextFileSync(`${group.path}/README.md`),
+    "edited on the spike\n",
+  );
+  assert(existsSync(`${group.path}/committed.ts`));
+  await stop();
+});

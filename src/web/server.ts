@@ -201,6 +201,13 @@ export function createHandler(options: WebServerOptions) {
       case "approve-update":
         updates?.approve(message.commit, message.approved, message.now);
         return;
+      case "directory":
+        send(connection, {
+          type: "directory",
+          cwd: message.cwd,
+          info: host.directoryInfo(message.cwd) ?? null,
+        });
+        return;
       case "claims":
         send(connection, {
           type: "claims-snapshot",

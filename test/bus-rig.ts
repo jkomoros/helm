@@ -35,6 +35,8 @@ export interface Options {
   /** The worktrees the repository lists, read afresh at each asking. */
   linkedWorktrees?: () => string[];
   helmDir?: string;
+  /** Where worktrees helm makes go, when the repository has none yet. */
+  worktreesRoot?: string;
   /** Providers offered beside Claude, each with a driver of its own. */
   providers?: ProviderId[];
 }
@@ -60,6 +62,9 @@ export async function rig(options: Options = {}) {
       resumeInterrupted: options.resume ?? false,
       bus: { ...DEFAULT_BUS_CONFIG, ...options.bus },
       ...(options.helmDir ? { helmDir: options.helmDir } : {}),
+      ...(options.worktreesRoot
+        ? { worktreesRoot: options.worktreesRoot }
+        : {}),
     },
     newId: () => `id-${++next}`,
     resolveRepo: (dir) =>

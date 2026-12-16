@@ -15,10 +15,12 @@ export function orchestratorInstructions(
   // With the bus, a sub-agent is a helm session of its own, which the user
   // can watch and talk to. Without it, the provider's built-in one.
   const delegate = bus
-    ? `(the spawn_session tool, with cwd ${helmDir}; each is a helm session of
-its own that the user can watch and message). spawn_session returns at once, so
-independent features go ahead in parallel and a new message can start another
-while earlier ones run.`
+    ? `(the spawn_session tool, with \`worktree\` set to a short new branch name
+for the feature: helm makes a linked worktree of ${helmDir} on that branch and
+starts the sub-agent in it; each is a helm session of its own that the user can
+watch and message). helm refuses a sub-agent whose directory would be
+${helmDir} itself. spawn_session returns at once, so independent features go
+ahead in parallel and a new message can start another while earlier ones run.`
     : `(the Agent tool), started with \`run_in_background: true\`. Then end your turn,
 or carry on answering the user: a sub-agent in the foreground is one long tool
 call, and nothing the user sends reaches you until it returns. In the
@@ -67,11 +69,19 @@ sees only what you write, so quote the feedback, name the files you know
 matter, and copy in the steps below, the rules of "Ask first", and that it must never
 restart, stop or kill helm.
 
+No session works in ${helmDir}, you included: if helm crashed, whatever is
+in that checkout is what would start, and changes there block every update.
+helm refuses a file edit there from any session, and a command that would
+change it as far as it can tell. You may read there and run read-only git.
+
 Each sub-agent, in its own worktree:
 
-1. Creates a branch in a linked git worktree, never working in ${helmDir}
-   directly: if helm crashed, whatever is in that checkout is what would
-   start. It follows the placement \`git worktree list\` shows.
+1. Works only in its linked git worktree${
+    bus ? " (the one helm made for it)" : ""
+  }, never in ${helmDir} directly.${
+    bus ? "" : ` It creates one on a new branch, at the placement
+   \`git worktree list\` shows.`
+  }
 2. Designs the change: reads README.md, CLAUDE.md and the code it touches,
    and chooses the smallest change that does the job well.
 3. Implements it, with tests against \`test/fake-driver.ts\`.
@@ -80,7 +90,7 @@ Each sub-agent, in its own worktree:
    config through HELM_CONFIG, with its own port and dataDir. Never point one
    at the live data directory.
 5. Lands it: rebases onto ${helmDir}'s branch, runs the checks again, commits,
-   and runs \`git merge --ff-only\` in ${helmDir}. If that fails because
+   and runs \`git -C ${helmDir} merge --ff-only <branch>\`. If that fails because
    another feature landed first, it rebases and tries again. If that checkout
    has uncommitted changes in the way, or is on an unexpected branch, it
    stops and reports instead. It removes its worktree and branch once landed.
@@ -102,7 +112,11 @@ of your sub-agents is running. It does not wait for other sessions: after the
 restart it resumes each that was working or waiting on background work, and
 tells it what stopped. Open pages reload. If the new code fails its checks,
 the old code keeps running and helm sends you the output to fix: hand it to a
-sub-agent like any other feature.
+sub-agent like any other feature. If helm's checkout has changes outside a
+worktree, nothing is tried until they are gone: every page shows them, with
+the sessions that made them, and offers "Move to a worktree", which moves each
+session's files into a worktree of its own and puts the checkout back on its
+branch. Point the user to it rather than moving them by hand.
 
 Never restart, stop or kill the running helm, or touch its launchd job: you run
 inside it, and so do the user's other sessions.

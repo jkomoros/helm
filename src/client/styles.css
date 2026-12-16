@@ -2766,3 +2766,41 @@ button.plain.needs:hover {
     flex-basis: 100%;
   }
 }
+
+/* helm's own checkout has changes outside a worktree. */
+.update.checkout-alert {
+  flex-direction: column;
+  align-items: stretch;
+  border-color: var(--waiting);
+  background: color-mix(in srgb, var(--waiting) 12%, var(--raised));
+}
+
+.checkout-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+
+.checkout-alert button {
+  align-self: flex-start;
+}
+
+.checkout-text ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.worktree-option {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.worktree-option .hint {
+  margin: 0;
+}

@@ -105,6 +105,11 @@ export interface SpawnRequest {
   cwd: string;
   /** Another provider than the parent's, already checked as offered. */
   provider?: ProviderId;
+  /**
+   * A new branch: the child starts in a new linked worktree on it, of the
+   * repository `cwd` is in, made by helm from the checked-out commit.
+   */
+  worktree?: string;
   model?: string;
   title?: string;
   /** The user's words the brief carries, already checked. */
@@ -657,6 +662,15 @@ export class Bus {
               "started this work.",
             optional: true,
           },
+          worktree: {
+            type: "string",
+            description: "A new branch name. helm makes a linked worktree " +
+              "of the repository `cwd` is in, on that branch from the " +
+              "commit its primary checkout has checked out, and starts the " +
+              "child there. Needed to work on helm itself, whose own " +
+              "checkout no session works in.",
+            optional: true,
+          },
           ...(this.#port.providers().length > 1
             ? {
               provider: {
@@ -829,6 +843,15 @@ export class Bus {
     }
     const provider = this.#childProvider(parent, args.provider);
     const cwd = this.#childDirectory(parent, args.cwd);
+    const worktree = typeof args.worktree === "string" && args.worktree.trim()
+      ? args.worktree.trim()
+      : undefined;
+    if (worktree && parent.sandbox) {
+      throw new BusError(
+        `this session is sandboxed to ${parent.cwd}, so a child must work ` +
+          `in that directory, not in a new worktree.`,
+      );
+    }
     const relay = this.#relay(parent, args);
     this.#requireBudget(parent, sessions);
     this.#countSend(parent.id);
@@ -855,6 +878,7 @@ export class Bus {
         messageId: this.#port.newId(),
         prompt,
         cwd,
+        ...(worktree ? { worktree } : {}),
         ...(provider ? { provider } : {}),
         ...(typeof args.model === "string" && args.model.trim()
           ? { model: args.model.trim() }

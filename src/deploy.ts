@@ -19,7 +19,12 @@
 import { join } from "node:path";
 import { configPath } from "./config.ts";
 import { lines } from "./lines.ts";
-import type { Command, HostApi, SessionRecord } from "./host/types.ts";
+import type {
+  CheckoutReport,
+  Command,
+  HostApi,
+  SessionRecord,
+} from "./host/types.ts";
 import type { UpdateStatus } from "./web/protocol.ts";
 
 /** The label `scripts/launchd.sh` installs helm under. */
@@ -28,6 +33,33 @@ const BOOT_TIMEOUT_MS = 60_000;
 const OUTPUT_KEPT = 4000;
 const HEAD_SETTLE_MS = 3000;
 const SUBJECTS_SHOWN = 20;
+const CHECKOUT_FILES_SHOWN = 20;
+
+/** What is out of place in helm's checkout, in a few plain lines. */
+export function describeCheckout(checkout: CheckoutReport): string {
+  const lines = [
+    "helm's checkout has changes outside a worktree, so this update was " +
+    "not tried: what would start is not what was landed.",
+  ];
+  if (checkout.branch !== checkout.home) {
+    lines.push(
+      `It is on ${checkout.branch ?? "a detached HEAD"}, not ${checkout.home}.`,
+    );
+  }
+  const titles = new Map(checkout.sessions.map((s) => [s.id, s.title]));
+  for (const file of checkout.files.slice(0, CHECKOUT_FILES_SHOWN)) {
+    const by = file.sessionId ? titles.get(file.sessionId) : null;
+    lines.push(`${file.status} ${file.path}${by ? ` (${by})` : ""}`);
+  }
+  if (checkout.files.length > CHECKOUT_FILES_SHOWN) {
+    lines.push(`and ${checkout.files.length - CHECKOUT_FILES_SHOWN} more`);
+  }
+  lines.push(
+    "“Move to a worktree” moves them into worktrees of their own and puts " +
+      "the checkout back; the update is tried then.",
+  );
+  return lines.join("\n");
+}
 
 /** Whether exiting means being started again, rather than staying down. */
 export function isSupervised(): boolean {
@@ -51,6 +83,12 @@ export interface DeployerOptions {
   changes?: (from: string, to: string) => string[];
   /** Tries the checkout's code. Resolves with what went wrong, or null. */
   preflight: () => Promise<string | null>;
+  /**
+   * What is out of place in the checkout (changes outside a worktree, or
+   * another branch), said plainly, or null. A checkout that has any is not
+   * tried: what would start is not what was landed.
+   */
+  dirty?: () => string | null;
   restart: () => void;
   /** The lane that reloads the page alone. Without it, every update restarts. */
   page?: PageLane;
@@ -88,7 +126,7 @@ export class Deployer {
   /** The commit that passed its preflight, with what it changes. */
   #ready: { commit: string; changes: string[] } | null = null;
   /** The commit that failed its preflight, with how. */
-  #refused: { commit: string; problem: string } | null = null;
+  #refused: { commit: string; problem: string; dirty?: boolean } | null = null;
   /** A human has agreed to the update, or none needs to. */
   #approved: boolean;
   /** Restart without waiting even for the orchestrator's sub-agents. */
@@ -101,6 +139,14 @@ export class Deployer {
     this.#running = options.running;
     this.#approved = options.automatic ?? false;
     this.#unsubscribe = options.host.subscribe((notification) => {
+      // Refused for a checkout that is clean again: try it now.
+      if (notification.type === "checkout") {
+        if (notification.checkout === null && this.#refused?.dirty) {
+          this.#refused = null;
+          this.consider();
+        }
+        return;
+      }
       if (notification.type !== "session") return;
       // The orchestrator ending a turn may have landed something, and an
       // update that is ready waits for its sub-agents alone.
@@ -131,8 +177,10 @@ export class Deployer {
       };
     }
     if (!this.#refused) return null;
+    const { dirty, ...refused } = this.#refused;
     return {
-      ...this.#refused,
+      ...refused,
+      ...(dirty ? { dirty } : {}),
       changes: [],
       approved: false,
       waitingFor: [],
@@ -266,6 +314,17 @@ export class Deployer {
     const name = commit.slice(0, 7);
     this.#ready = null;
     this.#refused = null;
+    const dirt = this.#options.dirty?.() ?? null;
+    if (dirt !== null) {
+      this.#refused = { commit, problem: dirt, dirty: true };
+      this.#approved = automatic ?? false;
+      this.#now = false;
+      this.#note(
+        `${name} was not tried: helm's checkout has changes outside a ` +
+          "worktree. The page offers to move them to one.",
+      );
+      return true;
+    }
     if (page && await page.only(running, commit).catch(() => false)) {
       return this.#tryPage(page, commit);
     }

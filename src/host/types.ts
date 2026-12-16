@@ -580,6 +580,12 @@ export interface StartCommand extends CommandBase {
    * `reserveProfiles` in the config). Only the human's own command can.
    */
   useReserve?: boolean;
+  /**
+   * A new branch name: helm makes a linked worktree of the directory's
+   * repository on it, from the commit the primary checkout has checked out,
+   * and the session starts there.
+   */
+  worktree?: string;
 }
 
 export interface PromptCommand extends CommandBase {
@@ -900,8 +906,18 @@ export const CLAIMS_COMMAND_KINDS: readonly ClaimsCommand["kind"][] = [
 ];
 
 /** Something the human asked for. */
+/**
+ * Moves the changes found in helm's own checkout into worktrees of their
+ * own, one per session that made them, and puts the checkout back on its
+ * branch. Nothing is discarded.
+ */
+export interface RescueCheckoutCommand extends CommandBase {
+  kind: "rescue-checkout";
+}
+
 export type Command =
   | StartCommand
+  | RescueCheckoutCommand
   | PromptCommand
   | FeedbackCommand
   | InterruptCommand
@@ -1036,6 +1052,47 @@ export interface HostDescription {
    * them; left out, the page's own defaults.
    */
   topTierModels?: string[];
+  /** What is out of place in helm's own checkout; left out when nothing. */
+  checkout?: CheckoutReport;
+}
+
+/** A file out of place in helm's checkout, and who seems to have put it there. */
+export interface CheckoutReportFile {
+  /** Relative to the checkout. */
+  path: string;
+  /** git's two-letter status. */
+  status: string;
+  /** The session whose tool calls last named it, as far as the log shows. */
+  sessionId: string | null;
+}
+
+/**
+ * helm's own checkout is not clean on its branch: something worked in it
+ * rather than in a linked worktree.
+ */
+export interface CheckoutReport {
+  dir: string;
+  /** The branch checked out, or null when detached. */
+  branch: string | null;
+  /** The branch it should be on. */
+  home: string;
+  files: CheckoutReportFile[];
+  /** The sessions files are put down to, with their titles. */
+  sessions: { id: string; title: string }[];
+}
+
+/** What the new-session form needs to know about a directory. */
+export interface DirectoryInfo {
+  /** The real path. */
+  dir: string;
+  /** The repository's primary checkout, when it is in one. */
+  repoRoot: string | null;
+  /** Whether it is the top of a repository's primary checkout. */
+  primary: boolean;
+  /** Whether it is helm's own checkout, or inside it. */
+  helm: boolean;
+  /** Linked worktrees there would go beside these. */
+  worktreePlace: string | null;
 }
 
 export type HostNotification =
@@ -1046,7 +1103,8 @@ export type HostNotification =
   | { type: "models"; profile: string; models: ModelDescription[] }
   | { type: "machines"; machines: MachineDescription[] }
   | { type: "account"; profile: string; account: ProfileAccount }
-  | { type: "claims"; summary: ClaimsSummary };
+  | { type: "claims"; summary: ClaimsSummary }
+  | { type: "checkout"; checkout: CheckoutReport | null };
 
 export interface EventPage {
   events: EventRecord[];
@@ -1089,6 +1147,11 @@ export interface HostApi {
    * that claim's whole record as well.
    */
   claims(claimId?: string): ClaimsSnapshot;
+  /**
+   * What the new-session form shows for a directory typed in. Undefined
+   * when it is not a directory.
+   */
+  directoryInfo(dir: string): DirectoryInfo | undefined;
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }

@@ -833,7 +833,8 @@ Deno.test("files sent with feedback are kept, and the agent is told where", asyn
 });
 
 Deno.test("an ordinary session has no role and none of the orchestrator's instructions", async () => {
-  const { host, driver, start } = await rig(undefined, cwd);
+  const helm = Deno.makeTempDirSync({ prefix: "helm-checkout-" });
+  const { host, driver, start } = await rig(undefined, helm);
   await start();
   const call = driver.calls[0];
   assert(call.method === "startSession");
@@ -842,6 +843,7 @@ Deno.test("an ordinary session has no role and none of the orchestrator's instru
   assert(call.input.instructions!.startsWith("# Working with other agents"));
   assertEquals(host.listSessions()[0].role, null);
   await host.stop();
+  Deno.removeSync(helm);
 });
 
 /** Runs `use` against a database file that outlives each helm in it. */

@@ -238,7 +238,7 @@ Deno.test("a session moves to another provider, once that provider is trusted th
 
 Deno.test("a move that cannot be made changes nothing", async () => {
   const { host, claude, session, kinds, idle, move, execute } = await rig({
-    helmDir: cwd,
+    helmDir: dataDir,
   });
   const id = await idle();
   claude.calls = [];

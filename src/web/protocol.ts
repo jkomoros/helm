@@ -16,7 +16,9 @@ import {
 } from "../host/claims/types.ts";
 import {
   type AttachedFile,
+  type CheckoutReport,
   type Command,
+  type DirectoryInfo,
   type EventRecord,
   type HeldAct,
   type HostDescription,
@@ -49,6 +51,11 @@ export interface UpdateStatus {
   waitingFor: string[];
   /** False when nothing would start helm again, so a human has to. */
   canRestart: boolean;
+  /**
+   * It was not tried because helm's checkout has changes outside a
+   * worktree; `problem` lists them. Moving them clears it.
+   */
+  dirty?: boolean;
 }
 
 export type ServerMessage =
@@ -79,6 +86,10 @@ export type ServerMessage =
   | { type: "models"; profile: string; models: ModelDescription[] }
   | { type: "machines"; machines: MachineDescription[] }
   | { type: "account"; profile: string; account: ProfileAccount }
+  /** helm's checkout has things out of place, or (null) no longer has. */
+  | { type: "checkout"; checkout: CheckoutReport | null }
+  /** The answer to `directory`; `info` is null for no directory. */
+  | { type: "directory"; cwd: string; info: DirectoryInfo | null }
   /** One live event of the session this socket has open. */
   | { type: "event"; event: EventRecord }
   /**
@@ -130,6 +141,8 @@ export type ClientMessage =
   }
   /** Asks for the claims; with `claimId`, for that claim's whole record too. */
   | { type: "claims"; claimId?: string }
+  /** Asks what the new-session form should know about a directory. */
+  | { type: "directory"; cwd: string }
   | { type: "command"; command: ClientCommand };
 
 /** Events sent when a session is opened cold, and per older page. */
@@ -273,8 +286,11 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         title: optionalText(raw.title, "title", 200),
         trustDirectory: raw.trustDirectory === true,
         useReserve: raw.useReserve === true,
+        worktree: optionalText(raw.worktree, "worktree", 100),
       };
     }
+    case "rescue-checkout":
+      return { ...base, kind: "rescue-checkout" };
     case "prompt":
       return {
         ...base,
@@ -582,6 +598,8 @@ export function parseClientMessage(
         type: "claims",
         claimId: optionalText(raw.claimId, "claimId", 200),
       };
+    case "directory":
+      return { type: "directory", cwd: text(raw.cwd, "cwd", 4096) };
     case "command":
       return { type: "command", command: parseCommand(raw.command, issuedBy) };
     default:

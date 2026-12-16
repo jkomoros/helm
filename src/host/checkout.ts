@@ -1,0 +1,349 @@
+/**
+ * Linked worktrees, and helm's live checkout when something was done in it
+ * anyway. Everything here is git run on this Mac, in directories the host
+ * names: making a worktree for a new session, seeing whether the checkout
+ * helm runs from has changes or is off its branch, and moving such changes
+ * into worktrees of their own without losing any.
+ */
+
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+} from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { validBranchName } from "../branch-name.ts";
+
+/** The branch helm's checkout is meant to be on. */
+export const HOME_BRANCH = "main";
+
+export class GitError extends Error {}
+
+function git(dir: string, args: string[], allowFail = false): string {
+  const { success, stdout, stderr } = new Deno.Command("git", {
+    args: ["-C", dir, ...args],
+    stdout: "piped",
+    stderr: "piped",
+    env: { GIT_TERMINAL_PROMPT: "0", GIT_OPTIONAL_LOCKS: "0" },
+  }).outputSync();
+  const out = new TextDecoder().decode(stdout);
+  if (!success && !allowFail) {
+    throw new GitError(
+      `git ${args[0]} failed: ${new TextDecoder().decode(stderr).trim()}`,
+    );
+  }
+  return success ? out : "";
+}
+
+/** Whether `dir` is the top of a repository's primary checkout. */
+export function isPrimaryCheckout(dir: string): boolean {
+  const out = git(dir, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+    "--show-toplevel",
+  ], true).trim().split("\n");
+  if (out.length < 2) return false;
+  const [common, top] = out;
+  try {
+    return realpathSync(top) === realpathSync(dir) &&
+      realpathSync(common) === realpathSync(join(top, ".git"));
+  } catch {
+    return false;
+  }
+}
+
+/** The linked worktrees git lists for a repository, without the primary. */
+export function listWorktrees(repoRoot: string): string[] {
+  const out = git(repoRoot, ["worktree", "list", "--porcelain"], true);
+  const paths = out.split("\n").filter((line) => line.startsWith("worktree "))
+    .map((line) => line.slice("worktree ".length));
+  return paths.slice(1);
+}
+
+/**
+ * Where a new worktree for `branch` goes: beside the repository's other
+ * linked worktrees when they share a directory, else
+ * `<fallbackRoot>/<repository>/<branch>`.
+ */
+export function worktreePlace(
+  repoRoot: string,
+  branch: string,
+  fallbackRoot: string,
+): string {
+  const leaf = branch.replaceAll("/", "-");
+  const counts = new Map<string, number>();
+  for (const path of listWorktrees(repoRoot)) {
+    const parent = dirname(path);
+    counts.set(parent, (counts.get(parent) ?? 0) + 1);
+  }
+  const [parent] = [...counts].sort((a, b) => b[1] - a[1])[0] ?? [];
+  return join(parent ?? join(fallbackRoot, basename(repoRoot)), leaf);
+}
+
+export function branchExists(repoRoot: string, branch: string): boolean {
+  return new Deno.Command("git", {
+    args: [
+      "-C",
+      repoRoot,
+      "show-ref",
+      "--verify",
+      "--quiet",
+      `refs/heads/${branch}`,
+    ],
+    stdout: "null",
+    stderr: "null",
+  }).outputSync().success;
+}
+
+/**
+ * Makes a linked worktree of `repoRoot` on a new branch, from the commit the
+ * primary checkout has checked out (or `base`), and returns its real path.
+ */
+export function addWorktree(
+  repoRoot: string,
+  branch: string,
+  fallbackRoot: string,
+  base?: string,
+): string {
+  if (!validBranchName(branch)) {
+    throw new GitError(`"${branch}" is not a branch name helm will make.`);
+  }
+  if (branchExists(repoRoot, branch)) {
+    throw new GitError(
+      `A branch named ${branch} already exists in ${repoRoot}. Choose another name.`,
+    );
+  }
+  const path = worktreePlace(repoRoot, branch, fallbackRoot);
+  if (existsSync(path)) {
+    throw new GitError(`${path} already exists. Choose another branch name.`);
+  }
+  const from = base ?? git(repoRoot, ["rev-parse", "HEAD"]).trim();
+  mkdirSync(dirname(path), { recursive: true });
+  git(repoRoot, ["worktree", "add", "-b", branch, path, from]);
+  return realpathSync(path);
+}
+
+/** One path `git status` lists. */
+export interface CheckoutFile {
+  /** Relative to the checkout. */
+  path: string;
+  /** git's two-letter status: ` M`, `A `, `??` and so on. */
+  status: string;
+  /** For a rename or copy, where it came from. */
+  from?: string;
+}
+
+/** How helm's checkout differs from being clean and on its branch. */
+export interface CheckoutDirt {
+  /** The branch checked out, or null when HEAD is detached. */
+  branch: string | null;
+  head: string;
+  /** Tracked changes and untracked files that are not ignored. */
+  files: CheckoutFile[];
+}
+
+/**
+ * What is out of place in a checkout: changes to tracked files, untracked
+ * files that are not ignored, or another branch than `home` checked out.
+ * Null when there is none of these.
+ */
+export function inspectCheckout(
+  dir: string,
+  home = HOME_BRANCH,
+): CheckoutDirt | null {
+  const head = git(dir, ["rev-parse", "HEAD"], true).trim();
+  if (!head) return null;
+  const branch = git(dir, ["symbolic-ref", "--quiet", "--short", "HEAD"], true)
+    .trim() || null;
+  const raw = git(dir, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+    "--no-renames",
+  ]);
+  const parts = raw.split("\0");
+  const files: CheckoutFile[] = [];
+  for (let index = 0; index < parts.length; index++) {
+    const entry = parts[index];
+    if (entry.length < 4) continue;
+    const status = entry.slice(0, 2);
+    const path = entry.slice(3);
+    if (status[0] === "R" || status[0] === "C") {
+      files.push({ path, status, from: parts[++index] });
+    } else {
+      files.push({ path, status });
+    }
+  }
+  if (files.length === 0 && branch === home) return null;
+  return { branch, head, files };
+}
+
+/** Files that go together into one worktree. */
+export interface RescueGroup {
+  /** What names the branch: `<repo>-wip-<short>`. */
+  short: string;
+  /** Paths relative to the checkout, as `inspectCheckout` gave them. */
+  files: string[];
+}
+
+export interface RescuedGroup {
+  short: string;
+  branch: string;
+  path: string;
+  files: string[];
+  /** A stash git still holds, when its changes could not be applied. */
+  keptStash?: string;
+}
+
+export interface RescueResult {
+  groups: RescuedGroup[];
+  /** The branch the checkout was on, which has commits of its own. */
+  leftBranch: string | null;
+  /** Whether the checkout is now on `home`. */
+  restored: boolean;
+  problems: string[];
+}
+
+function uniqueBranch(repoRoot: string, wanted: string): string {
+  let name = wanted;
+  for (let n = 2; branchExists(repoRoot, name); n++) name = `${wanted}-${n}`;
+  return name;
+}
+
+function move(from: string, to: string): string {
+  let target = to;
+  // Never over a file that is there already.
+  for (let n = 1; existsSync(target); n++) {
+    target = `${to}.from-checkout${n > 1 ? `-${n}` : ""}`;
+  }
+  mkdirSync(dirname(target), { recursive: true });
+  renameSync(from, target);
+  return target;
+}
+
+/** Removes directories left empty under `root`, from `dir` upwards. */
+function pruneEmpty(dir: string, root: string): void {
+  let current = dir;
+  while (current !== root && current.startsWith(`${root}/`)) {
+    try {
+      if (readdirSync(current).length > 0) return;
+      rmdirSync(current);
+    } catch {
+      return;
+    }
+    current = dirname(current);
+  }
+}
+
+/**
+ * Moves what is out of place in `dir` into new worktrees, one per group,
+ * and puts the checkout back on `home`. Tracked changes go by stash, staged
+ * and unstaged as they were; untracked files are moved, never over another
+ * file. Each worktree starts from the commit the checkout had, so the
+ * changes apply as they were made. A branch the checkout was on that has
+ * commits of its own is left as it is. Nothing is deleted.
+ */
+export function rescueCheckout(
+  dir: string,
+  groups: RescueGroup[],
+  options: { fallbackRoot: string; home?: string },
+): RescueResult {
+  const home = options.home ?? HOME_BRANCH;
+  const dirt = inspectCheckout(dir, home);
+  const result: RescueResult = {
+    groups: [],
+    leftBranch: null,
+    restored: dirt === null,
+    problems: [],
+  };
+  if (!dirt) return result;
+  const repo = basename(realpathSync(dir));
+  const byPath = new Map(dirt.files.map((file) => [file.path, file]));
+  for (const group of groups) {
+    const files = group.files.map((path) => byPath.get(path))
+      .filter((file): file is CheckoutFile => file !== undefined);
+    if (files.length === 0) continue;
+    const branch = uniqueBranch(dir, `${repo}-wip-${group.short}`);
+    const path = addWorktree(dir, branch, options.fallbackRoot, dirt.head);
+    const moved: RescuedGroup = { short: group.short, branch, path, files: [] };
+    result.groups.push(moved);
+    const tracked = files.filter((file) => file.status !== "??");
+    if (tracked.length > 0) {
+      const paths = tracked.flatMap((file) =>
+        file.from ? [file.path, file.from] : [file.path]
+      );
+      git(dir, [
+        // A stash is a commit; one made where git has no name for the user.
+        "-c",
+        "user.name=helm",
+        "-c",
+        "user.email=helm@localhost",
+        "--literal-pathspecs",
+        "stash",
+        "push",
+        "--message",
+        `helm: moved to ${branch}`,
+        "--",
+        ...paths,
+      ]);
+      const stash = git(dir, ["rev-parse", "stash@{0}"]).trim();
+      const applied = new Deno.Command("git", {
+        args: ["-C", path, "stash", "apply", "--index", stash],
+        stdout: "null",
+        stderr: "piped",
+      }).outputSync();
+      if (applied.success) {
+        const list = git(dir, ["stash", "list", "--format=%H"]).trim()
+          .split("\n");
+        const at = list.indexOf(stash);
+        if (at >= 0) git(dir, ["stash", "drop", `stash@{${at}}`]);
+      } else {
+        moved.keptStash = stash;
+        result.problems.push(
+          `The tracked changes for ${branch} did not apply there; git keeps ` +
+            `them in stash ${stash.slice(0, 12)} ("helm: moved to ${branch}").`,
+        );
+      }
+      moved.files.push(...paths);
+    }
+    for (const file of files.filter((file) => file.status === "??")) {
+      const from = join(dir, file.path);
+      move(from, join(path, file.path));
+      pruneEmpty(dirname(from), dir);
+      moved.files.push(file.path);
+    }
+  }
+  const left = inspectCheckout(dir, home);
+  if (left && left.files.length > 0) {
+    result.problems.push(
+      `These are still in the checkout: ${
+        left.files.map((file) => file.path).join(", ")
+      }.`,
+    );
+  }
+  if (dirt.branch !== home && (!left || left.files.length === 0)) {
+    const ahead = dirt.branch
+      ? Number(
+        git(dir, ["rev-list", "--count", `${home}..${dirt.branch}`], true)
+          .trim() || "0",
+      )
+      : 0;
+    try {
+      git(dir, ["checkout", "--quiet", home]);
+      result.restored = true;
+      if (ahead > 0 || dirt.branch === null) {
+        result.leftBranch = dirt.branch ?? dirt.head;
+      }
+    } catch (error) {
+      result.problems.push((error as Error).message);
+    }
+  } else {
+    result.restored = inspectCheckout(dir, home) === null;
+  }
+  return result;
+}

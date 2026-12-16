@@ -14,6 +14,7 @@ import {
   checkCheckout,
   commitSubjects,
   Deployer,
+  describeCheckout,
   isSupervised,
   preflightCheckout,
   watchHead,
@@ -34,6 +35,7 @@ import {
 import { serve } from "./src/web/server.ts";
 
 const projectDir = import.meta.dirname!;
+const CHECKOUT_INTERVAL_MS = 15_000;
 const config = loadConfig(projectDir);
 const version = resolveVersion(projectDir);
 // Read before anything slow, so a commit that lands during startup is noticed.
@@ -49,6 +51,8 @@ const host = new AgentHost({
     new ClaudeDriver({
       executable: config.claudeExecutable,
       allowBypassPermissions: config.allowBypassPermissions,
+      // No session edits the checkout helm runs from.
+      guardDir: projectDir,
     }),
     // Codex is offered only where its CLI is installed.
     ...(config.codexExecutable
@@ -83,6 +87,13 @@ const host = new AgentHost({
   },
 });
 await host.start();
+// What is out of place in this checkout is looked for now and then, and
+// whenever its commit moves; the pages are told when that changes.
+host.inspectCheckout();
+const checkoutTimer = setInterval(
+  () => host.inspectCheckout(),
+  CHECKOUT_INTERVAL_MS,
+);
 
 const assets = new PageAssets(await buildPage(projectDir), version);
 const deployer = new Deployer({
@@ -92,6 +103,10 @@ const deployer = new Deployer({
   automatic: config.updateAutomatically,
   head: () => headCommit(projectDir),
   changes: (from, to) => commitSubjects(projectDir, from, to),
+  dirty: () => {
+    const checkout = host.inspectCheckout();
+    return checkout && describeCheckout(checkout);
+  },
   preflight: () =>
     preflightCheckout({
       projectDir,
@@ -114,9 +129,10 @@ const deployer = new Deployer({
   },
 });
 // A trial start of a newer version has no business looking for one itself.
-const unwatch = config.port === 0
-  ? () => {}
-  : watchHead(projectDir, () => deployer.consider());
+const unwatch = config.port === 0 ? () => {} : watchHead(projectDir, () => {
+  host.inspectCheckout();
+  deployer.consider();
+});
 
 const server = serve({
   host,
@@ -151,6 +167,7 @@ async function stop() {
   stopping = true;
   unwatch();
   unwatchPage();
+  clearInterval(checkoutTimer);
   deployer.stop();
   machines.close();
   await server.stop();

@@ -59,7 +59,17 @@ helm-app {
 .app {
   display: grid;
   grid-template-columns: 300px minmax(0, 1fr);
+  /*
+   * One row, the whole height. Anything else put in the grid gets a row of
+   * its own after it, sized to its content, and never takes height from it.
+   */
+  grid-template-rows: minmax(0, 1fr);
   height: 100%;
+}
+
+/* The menu's element holds only a fixed-position menu: no place in the grid. */
+helm-context-menu {
+  display: contents;
 }
 
 button,

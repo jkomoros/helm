@@ -13,7 +13,7 @@
  */
 
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
-import { isActive, statusOf } from "./policy.ts";
+import { isActive, REPLY_AGENT, statusOf } from "./policy.ts";
 import type {
   AppliedChange,
   Claim,
@@ -33,6 +33,7 @@ import type {
   QuestionSide,
   QueuedSteer,
   Reply,
+  ReplyOutcome,
   Resolution,
   Scope,
   Source,
@@ -140,6 +141,15 @@ function addColumns(db: DatabaseSync): void {
       "ALTER TABLE claim_sources ADD COLUMN told INTEGER NOT NULL DEFAULT 0",
     );
   }
+  if (missing("claim_replies", "outcome")) {
+    db.exec("ALTER TABLE claim_replies ADD COLUMN outcome TEXT");
+  }
+  // A resolution drafted in answer to a note was stored as the gardener's
+  // before replies had an author of their own. The gardener never drafts
+  // one about a note, so `about` says which those are.
+  db.prepare(
+    "UPDATE claim_resolutions SET by = ? WHERE by = 'gardener' AND about IS NOT NULL",
+  ).run(REPLY_AGENT);
 }
 
 const SCHEMA = `
@@ -301,7 +311,8 @@ CREATE TABLE IF NOT EXISTS claim_replies (
   text TEXT,
   resolution_id INTEGER,
   attempts INTEGER NOT NULL DEFAULT 0,
-  ts TEXT NOT NULL
+  ts TEXT NOT NULL,
+  outcome TEXT
 );
 -- Held claims the gardener would affirm next, and why. Raises a card's
 -- rank and nothing else.
@@ -589,6 +600,7 @@ function replyFromRow(row: Row): Reply {
     state: row.state as Reply["state"],
     text: row.text as string | null,
     resolutionId: row.resolution_id as number | null,
+    outcome: row.outcome ? JSON.parse(row.outcome as string) : null,
     ts: row.ts as string,
   };
 }
@@ -1510,13 +1522,15 @@ export class ClaimsStore implements ClaimLedger {
     state: "answered" | "failed",
     text: string | null,
     resolutionId: number | null,
+    outcome: ReplyOutcome | null = null,
   ): void {
     this.#run(
-      `UPDATE claim_replies SET state = ?, text = ?, resolution_id = ?, ts = ?
-       WHERE id = ?`,
+      `UPDATE claim_replies SET state = ?, text = ?, resolution_id = ?,
+         outcome = ?, ts = ? WHERE id = ?`,
       state,
       text,
       resolutionId,
+      outcome ? JSON.stringify(outcome) : null,
       this.#timestamp(),
       id,
     );

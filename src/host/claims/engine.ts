@@ -55,8 +55,10 @@ import {
   looksOutward,
   MAX_KIND,
   MAX_TEXT,
+  mayBearOutward,
   normalizeScope,
   parseScope,
+  REPLY_AGENT,
   resolutionBasis,
   sameScope,
   scopeText,
@@ -94,6 +96,7 @@ import {
   type Proposal,
   type QuestionAnswer,
   type QueuedSteer,
+  type ReplyOutcome,
   type Resolution,
   type Scope,
 } from "./types.ts";
@@ -400,8 +403,46 @@ export class ClaimsEngine {
     this.#store.recoverRuns();
     this.#store.recoverSteers(MAX_ATTEMPTS);
     this.#guard("starting claims", () => {
+      this.#reflag();
       this.#refreshDocument();
       this.#schedule();
+    });
+  }
+
+  /**
+   * Once per database, after `looksOutward` was narrowed: works out again
+   * the `flagged` mark of each claim the human has not yet said the kind
+   * of. A mark the old wide list explains (it matched the claim's words,
+   * its condition or a quote) stands only if the narrow list matches the
+   * words or the condition; a mark the old list does not explain came from
+   * the seed or the extractor's own reading, and stays. A claim they have
+   * decided, and one that has gone, is left as it is. The mark only
+   * pre-selects an answer on the card, so this changes nothing agents are
+   * told.
+   */
+  #reflag(): void {
+    if (this.#store.meta("flagged") === "2") return;
+    this.#store.transaction(() => {
+      for (const claim of this.#store.claims()) {
+        if (claim.outward !== null || isGone(claim)) continue;
+        const words = [claim.text, claim.scope.when ?? ""];
+        const narrow = words.some(looksOutward);
+        const explained = [
+          ...words,
+          ...claim.sources.map((source) => source.quote),
+        ].some(mayBearOutward);
+        const flagged = narrow || (claim.flagged && !explained);
+        if (flagged !== claim.flagged) {
+          this.#store.amend(
+            claim.id,
+            { flagged },
+            HELM,
+            "reflag",
+            "The list of words that read as an outward act was narrowed.",
+          );
+        }
+      }
+      this.#store.setMeta("flagged", "2");
     });
   }
 
@@ -2534,22 +2575,41 @@ export class ClaimsEngine {
     return this.#run("say", call, {
       started: () => this.#store.tryReply(waiting.id),
       succeeded: (answer) => {
-        const read = readSay(answer, batch, claims.map((claim) => claim.text));
-        const drafted = this.#store.transaction(() => {
+        const read = readSay(
+          answer,
+          batch,
+          claims.map((claim) => claim.text),
+          focus.length === 1 ? focus[0].id : null,
+        );
+        const left = read.dropped ? [read.dropped] : [];
+        const { drafted, outcome } = this.#store.transaction(() => {
           const drafted = read.resolution
-            ? this.#draft(read.resolution, GARDENER, note.target)
+            ? this.#draft(read.resolution, REPLY_AGENT, note.target)
             : undefined;
+          let outcome: ReplyOutcome | null = read.withdrawOnly
+            ? { kind: "no-drop" }
+            : null;
+          if (read.class) {
+            outcome = this.#classFromReply(read.class, note);
+            if (!outcome) left.push("a class for a claim you sorted yourself");
+          }
           this.#store.settleReply(
             waiting.id,
             "answered",
             read.reply,
             drafted?.id ?? null,
+            outcome,
           );
-          return drafted;
+          return { drafted, outcome };
         });
         return "Answered a note" +
           (drafted ? ", and drafted a resolution" : "") +
-          (read.dropped ? `. Left out: ${read.dropped}` : "");
+          (outcome?.kind === "aside"
+            ? ", and set the proposal aside as not a claim"
+            : outcome?.kind === "suggested"
+            ? ", and suggested setting the claim aside"
+            : "") +
+          (left.length > 0 ? `. Left out: ${left.join("; ")}` : "");
       },
       failed: () => {
         if (waiting.attempts + 1 >= MAX_SAY_ATTEMPTS) {
@@ -2557,6 +2617,47 @@ export class ClaimsEngine {
         }
       },
     });
+  }
+
+  /**
+   * What the reply agent's class for the claim a note is about comes to,
+   * under the one rule the gardener's class goes by (`#mayClass`). A
+   * proposal nobody affirmed and no agent is told is set aside at once,
+   * which changes nothing agents are told and which one press undoes. For
+   * any other claim it is a suggestion card, and only the human's yes sets
+   * it aside. Nothing at all for a claim they sorted themself, or one that
+   * has gone or been set aside while the agent was reading.
+   */
+  #classFromReply(
+    read: { id: string; class: Exclude<ClaimClass, "nudge"> },
+    note: ContextNote,
+  ): ReplyOutcome | null {
+    const claim = this.#store.claim(read.id);
+    if (!claim || isGone(claim) || isAside(claim) || classedByHuman(claim)) {
+      return null;
+    }
+    const why = `Read from your note: “${note.text.slice(0, 300)}”`;
+    if (this.#mayClass(claim)) {
+      this.#setAside(claim, read.class, REPLY_AGENT, why);
+      return { kind: "aside", claimId: claim.id, class: read.class };
+    }
+    const waiting = this.#store.proposals().some((proposal) =>
+      proposal.state === "open" && proposal.kind === "aside" &&
+      proposal.claimId === claim.id
+    );
+    const added = waiting || this.#store.addProposal({
+      kind: "aside",
+      claimId: claim.id,
+      class: read.class,
+      into: null,
+      scope: null,
+      load: null,
+      why,
+      by: REPLY_AGENT,
+    });
+    return added
+      ? { kind: "suggested", claimId: claim.id, class: read.class }
+      : null;
   }
 
   // Runs

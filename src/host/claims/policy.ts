@@ -13,18 +13,61 @@ export const MAX_KIND = 80;
 const MAX_NAMES = 12;
 
 /**
- * Words that suggest a statement touches an outward act or a permission.
- * This decides nothing: every new or reworded claim is held whatever its
- * words, until the human says which kind it is. The match only pre-selects
- * "outward" where the human makes that choice, and keeps a seed claim that
- * nobody has looked at out of the instructions.
+ * Words that name an outward act: pushing, merging or landing, deploying,
+ * publishing, posting or sending to someone, deleting, opening or closing a
+ * pull request. This decides nothing: every new or reworded claim is held
+ * whatever its words, until the human says which kind it is. The match only
+ * pre-selects "just record it" where the human makes that choice, so it is
+ * narrow on purpose: a miss costs them one more press on the card, while a
+ * false match makes the less likely answer the primary button. A common
+ * verb or noun alone ("run", "messages", "without asking", "remove") is
+ * not a match; the act has to be named.
  */
-const OUTWARD =
-  /\b(push(es|ed|ing)?|force|merg(e|es|ed|ing)|land(s|ed|ing)?|deploy\w*|publish\w*|releas(e|es|ed|ing)|ship(s|ped|ping)?|post(s|ed|ing)?|comment(s|ed|ing)?|send(s|ing)?|sent|email(s|ed|ing)?|messag(e|es|ed|ing)|delet(e|es|ed|ing)|remov(e|es|ed|ing)|drop(s|ped|ping)?|rm|overwrit\w*|reset|rebas\w*|restart\w*|kill\w*|install\w*|spend\w*|pay\w*|buy\w*|permission\w*|authori[sz]\w*|pre-?authori[sz]\w*|approv\w*|allow\w*|bypass\w*|freely|go ahead|without (asking|my|a|waiting) ?\w*|don'?t (ask|wait)|no need to ask|unasked|on (your|its|their) own|credential\w*|token\w*|secret\w*|password\w*|key|sudo|prod(uction)?)\b/i;
+const SOMEONE =
+  "(?:him|her|them|anyone|someone|everyone|people|the (?:team|channel|customers?|users?|client|reviewers?|maintainers?))";
+const OUTWARD = new RegExp(
+  "\\b(?:" + [
+    // "push back" is arguing, not pushing.
+    "push(?:es|ed|ing)?(?!\\s+back)",
+    // A merge conflict is a thing to resolve, not an act on the world.
+    "merg(?:e|es|ed|ing)(?!\\s+conflicts?)",
+    // To land work is to merge it. A landing page is not.
+    "land(?:s|ed|ing)?\\s+(?:it|them|this|that|the|a|your|changes?|prs?|work|via|through|on|proactively)",
+    "deploy\\w*",
+    "publish\\w*",
+    "(?:cut|tag|make|create)s?\\s+(?:a |the |new )*releases?",
+    "gh\\s+(?:pr|release|issue)",
+    // "post-mortem", "post-commit" and a blog post are not posting.
+    "(?<!blog )post(?:s|ed|ing)?(?!-)",
+    // Sending something to the human themself reaches nobody else.
+    "(?:send(?:s|ing)?|sent)(?!\\s+(?:me|it to me|them to me|back to me))",
+    "(?:e-?mail|messag|notif|ping|dm)(?:e|es|ed|ing|y|ies|s)?\\s+" + SOMEONE,
+    "comment(?:s|ed|ing)?\\s+on\\s+(?:a |an |the |any |every |each )?(?:prs?|pull requests?|issues?|tickets?|threads?)",
+    "delet(?:e|es|ed|ing)",
+    "rm\\s+-\\w+",
+    "(?:open|creat|clos|fil|rais|submit|reopen)(?:e|es|ed|ing|s)?\\s+(?:a |an |the |any |your |every |each |new |draft |stale |old )*(?:prs?|pull requests?|issues?)",
+  ].join("|") + ")\\b",
+  "i",
+);
 
-/** Whether a statement reads as touching pushing, merging, posting and the like. */
+/** Whether a statement names an outward act: pushing, merging, posting and the like. */
 export function looksOutward(text: string): boolean {
   return OUTWARD.test(text);
+}
+
+/**
+ * The wide list `looksOutward` was until it was narrowed: any word that
+ * could bear on an outward act or a permission, common ones included. It is
+ * kept for the two places where matching too much is the safe side: a line
+ * a writer drafts is dropped when it matches, and a claim that matches is
+ * not given to a writer to reword. It pre-selects nothing on the page.
+ */
+const OUTWARD_WIDE =
+  /\b(push(es|ed|ing)?|force|merg(e|es|ed|ing)|land(s|ed|ing)?|deploy\w*|publish\w*|releas(e|es|ed|ing)|ship(s|ped|ping)?|post(s|ed|ing)?|comment(s|ed|ing)?|send(s|ing)?|sent|email(s|ed|ing)?|messag(e|es|ed|ing)|delet(e|es|ed|ing)|remov(e|es|ed|ing)|drop(s|ped|ping)?|rm|overwrit\w*|reset|rebas\w*|restart\w*|kill\w*|install\w*|spend\w*|pay\w*|buy\w*|permission\w*|authori[sz]\w*|pre-?authori[sz]\w*|approv\w*|allow\w*|bypass\w*|freely|go ahead|without (asking|my|a|waiting) ?\w*|don'?t (ask|wait)|no need to ask|unasked|on (your|its|their) own|credential\w*|token\w*|secret\w*|password\w*|key|sudo|prod(uction)?)\b/i;
+
+/** Whether any word of a statement could bear on an outward act or a permission. */
+export function mayBearOutward(text: string): boolean {
+  return OUTWARD_WIDE.test(text);
 }
 
 const RANK: Integrity[] = ["unscreened", "trusted", "owner"];
@@ -56,8 +99,19 @@ export function isAside(claim: Pick<Claim, "class">): boolean {
   return claim.class !== "nudge";
 }
 
+/**
+ * The agent that answers a note the human typed about a claim. What it
+ * drafts or sets aside is stored as by it, apart from the gardener, which
+ * the human never asked anything.
+ */
+export const REPLY_AGENT = "reply";
+
 /** Who may class an item besides the human. */
-export const CLASS_AGENTS: readonly string[] = ["extractor", "gardener"];
+export const CLASS_AGENTS: readonly string[] = [
+  "extractor",
+  "gardener",
+  REPLY_AGENT,
+];
 
 /** Whether the human, and not an agent, said which class an item is. */
 export function classedByHuman(claim: Pick<Claim, "classBy">): boolean {

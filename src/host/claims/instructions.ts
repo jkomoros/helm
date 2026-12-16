@@ -16,7 +16,7 @@
 import {
   claimDigest,
   digest,
-  looksOutward,
+  mayBearOutward,
   plainLine,
   scopeApplies,
 } from "./policy.ts";
@@ -187,7 +187,7 @@ export function writerBatch(active: Claim[], wordings: Wording[]): Claim[] {
   );
   return active.filter((claim) =>
     claim.integrity === "owner" && claim.outward !== true &&
-    !looksOutward(claim.text) &&
+    !mayBearOutward(claim.text) &&
     !drafted.has(`${claim.id} ${claimDigest(claim)}`)
   ).slice(0, MAX_WRITER_CLAIMS);
 }
@@ -236,7 +236,7 @@ export function readWordings(
     }
     const line = plainLine(value, MAX_LINE);
     if (!line || line === plainLine(claim.text, MAX_LINE)) continue;
-    if (looksOutward(line)) {
+    if (mayBearOutward(line)) {
       dropped.push(`a line for ${id} that reads as an outward act`);
       continue;
     }

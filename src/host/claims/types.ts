@@ -346,9 +346,10 @@ export interface Wording {
 export interface Proposal {
   id: number;
   /**
-   * `aside`: a claim the human has affirmed reads to the gardener as a
-   * feature request or a wish for a mechanism, and it suggests setting it
-   * aside. Only their yes does that.
+   * `aside`: a claim the human has affirmed reads to an agent (the
+   * gardener, or the one replying to their note) as a feature request or a
+   * wish for a mechanism, and it suggests setting it aside. Only their yes
+   * does that.
    */
   kind: "merge" | "scope" | "load" | "aside";
   claimId: string;
@@ -410,7 +411,7 @@ export interface Resolution {
   /** One sentence on what pulls apart. An agent's words. */
   why: string;
   alternatives: ResolutionAlternative[];
-  /** Who drafted it: `gardener`. */
+  /** Who drafted it: `gardener`, or `reply` in answer to the human's note. */
   by: string;
   /** What it was drafted in answer to, when the human asked in a thread. */
   about: ContextNote["target"] | null;
@@ -439,8 +440,26 @@ export interface Reply {
   text: string | null;
   /** The resolution it drafted, when it drafted one. */
   resolutionId: number | null;
+  /**
+   * What helm did with the rest of the answer, for the page to say in its
+   * own words; the reply's text is only the agent's. `aside`: the agent
+   * took the claim for a feature request or a wish for a mechanism, and it
+   * was set aside at once, being a proposal nobody affirmed and no agent is
+   * told. `suggested`: the same reading of a claim the human affirmed, so
+   * it is only a suggestion card. `no-drop`: it drafted a withdrawal of
+   * such a proposal, which was not kept: that is the human's No.
+   */
+  outcome: ReplyOutcome | null;
   ts: string;
 }
+
+export type ReplyOutcome =
+  | {
+    kind: "aside" | "suggested";
+    claimId: string;
+    class: Exclude<ClaimClass, "nudge">;
+  }
+  | { kind: "no-drop" };
 
 /**
  * One thing put before the human to decide, in the order worth their time.

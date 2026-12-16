@@ -22,6 +22,7 @@ import type {
   OptionEffect,
   Proposal,
   Question,
+  Reply,
   Resolution,
   Scope,
   Score,
@@ -32,6 +33,7 @@ import {
   classedByHuman,
   isAside,
   looksOutward,
+  REPLY_AGENT,
   SENT_TAG,
 } from "../host/claims/policy.ts";
 import { repeatsAfterTold, saidOf, saidText } from "../host/claims/score.ts";
@@ -68,6 +70,10 @@ const CLASS_WORDS = {
   feature: "a feature request",
   mechanism: "something to enforce mechanically",
 } as const;
+/** Which agent did something, in words for the human. */
+function agentWords(by: string): string {
+  return by === REPLY_AGENT ? "a model, from your note" : `the ${by}, a model`;
+}
 const FEATURE_WHY =
   "It asks for a product to change (helm, say), not for agents to work " +
   "differently. It is set aside, told to no agent and not proposed again; " +
@@ -305,6 +311,8 @@ export class ClaimsPane {
   #round: string[] = [];
   /** The key of the card shown. */
   #at: string | null = null;
+  /** Cards an agent's reply set aside that the person has carried on past. */
+  #passed = new Set<string>();
   /** The alternative shown on each resolution's card. */
   #alternative = new Map<number, number>();
   #graph = true;
@@ -533,6 +541,7 @@ export class ClaimsPane {
                     `
                     : nothing}
                 </p>
+                ${this.#outcome(reply)}
               `}
           `;
         })}
@@ -562,6 +571,60 @@ export class ClaimsPane {
           </button>
         </form>
       </div>
+    `;
+  }
+
+  /**
+   * What helm did with an agent's answer beyond showing it, in helm's own
+   * words: the agent's reply cannot be trusted to say what happened. Where
+   * it set a proposal aside, the press that takes that back is here.
+   */
+  #outcome(reply: Reply): TemplateResult | typeof nothing {
+    const outcome = reply.outcome;
+    if (!outcome) return nothing;
+    if (outcome.kind === "no-drop") {
+      return html`
+        <p class="claim-note reply outcome">
+          <span class="chip">helm</span> Nothing was drafted or changed. No
+          agent is told this proposal: to drop it, press “No” on its card.
+        </p>
+      `;
+    }
+    const what = CLASS_WORDS[outcome.class];
+    if (outcome.kind === "suggested") {
+      return html`
+        <p class="claim-note reply outcome">
+          <span class="chip">helm</span> Nothing has changed: this claim is
+          yours, or agents are told it. A suggestion to set it aside as ${what}
+          is waiting for your yes or no.
+        </p>
+      `;
+    }
+    const claim = this.#claimOf(outcome.claimId);
+    const stands = claim !== undefined && isAside(claim) &&
+      claim.classBy === REPLY_AGENT;
+    return html`
+      <p class="claim-note reply outcome">
+        <span class="chip">helm</span>
+        ${stands
+          ? html`
+            Set aside as <b>${what}</b>: not a claim. No agent was ever told
+            it, so nothing they are told changed. It is kept under Set aside.
+            <button
+              ?disabled="${this.#options.busy.has(outcome.claimId)}"
+              title="It is about how agents work after all. It comes back as a proposal for you to affirm, and no agent sets it aside again."
+              @click="${() =>
+                this.#run({
+                  kind: "claim-update",
+                  claimId: outcome.claimId,
+                  action: "reclaim",
+                }, outcome.claimId)}"
+            >Undo: it is a claim after all</button>
+          `
+          : claim && !isAside(claim) && classedByHuman(claim)
+          ? `It was set aside as ${what}. You said it is a claim after all, so no agent sets it aside again.`
+          : `It was set aside as ${what}.`}
+      </p>
     `;
   }
 
@@ -1019,7 +1082,7 @@ export class ClaimsPane {
                     claim,
                   )
                   ? "set aside by you"
-                  : `set aside by the ${claim.classBy}, a model`}</span>
+                  : `set aside by ${agentWords(claim.classBy ?? "")}`}</span>
                 ${claim.sentAt
                   ? html`
                     <span class="chip" title="Sent to helm's orchestrator as your feedback">sent
@@ -1653,7 +1716,7 @@ export class ClaimsPane {
     return html`
       <article class="claim">
         <p class="claim-note">
-          <span class="chip">suggested by ${proposal.by}</span>
+          <span class="chip">suggested by ${agentWords(proposal.by)}</span>
           ${proposal.kind === "aside"
             ? html`
               This reads as <b>${CLASS_WORDS[proposal.class ?? "feature"]}</b>,
@@ -2215,9 +2278,7 @@ export class ClaimsPane {
             : "A drafted change to this claim"}
         </p>
         <p class="claim-note">
-          <span class="chip">${resolution.about
-            ? "drafted by a model, from your note"
-            : `drafted by the ${resolution.by}, a model`}</span>
+          <span class="chip">drafted by ${agentWords(resolution.by)}</span>
           ${resolution.why}
         </p>
         ${this.#notes(thread, "Say what should be different", resolution.id)}
@@ -2324,7 +2385,7 @@ export class ClaimsPane {
           `
         )} ${resolution.about ? nothing : html`
           <p class="claim-note">
-            <span class="chip">drafted by the ${resolution.by}, a model</span>
+            <span class="chip">drafted by ${agentWords(resolution.by)}</span>
             ${resolution.why}
           </p>
         `} ${this.#notes(thread, "Say what should be different", resolution.id)}
@@ -2633,6 +2694,20 @@ export class ClaimsPane {
         : kind === "r"
         ? "resolution"
         : null;
+      // A drop card whose one proposal a reply set aside: the claim's own
+      // card, which says so, takes its place.
+      const dropped = kind === "r"
+        ? snapshot.resolutions.find((resolution) =>
+          String(resolution.id) === id && resolution.claimIds.length === 1
+        )?.claimIds[0]
+        : undefined;
+      if (
+        dropped && this.#lingers(`a:${dropped}`) &&
+        !this.#round.includes(`a:${dropped}`)
+      ) {
+        if (this.#at === key) this.#at = `a:${dropped}`;
+        return `a:${dropped}`;
+      }
       const drafted = target &&
         snapshot.resolutions.find((resolution) =>
           resolution.state === "open" && resolution.about?.kind === target &&
@@ -2647,8 +2722,60 @@ export class ClaimsPane {
     return live;
   }
 
+  /**
+   * Whether a card that has left the queue is still shown in its place:
+   * the proposal on it was set aside by the agent that answered the
+   * person's note. They did not press anything, so the card stays, saying
+   * what happened and offering the undo, until they carry on.
+   */
+  #lingers(key: string): boolean {
+    if (!key.startsWith("a:") || this.#passed.has(key)) return false;
+    const claim = this.#claimOf(key.slice(2));
+    return claim !== undefined && isAside(claim) &&
+      claim.classBy === REPLY_AGENT;
+  }
+
+  /** The card for a proposal an agent's reply set aside. */
+  #asideCard(claim: Claim): TemplateResult {
+    const snapshot = this.snapshot;
+    // The thread the note was typed on: the claim's own, or a drop card's.
+    const reply = (snapshot?.replies ?? []).findLast((reply) =>
+      reply.outcome?.kind === "aside" && reply.outcome.claimId === claim.id
+    );
+    const target =
+      snapshot?.context.find((note) => note.id === reply?.noteId)?.target ??
+        { kind: "claim" as const, id: claim.id };
+    return html`
+      <article class="claim next-card">
+        <p class="next-kind">Set aside from what you said: not a claim</p>
+        <p class="claim-statement">${claim.text}</p>
+        <div class="claim-facts">
+          <span class="chip held-chip">${CLASS_WORDS[
+            claim.class as keyof typeof CLASS_WORDS
+          ]}</span>
+          <span class="chip">set aside by ${agentWords(
+            claim.classBy ?? "",
+          )}</span>
+        </div>
+        ${this.#notes(target, "Say more about this")}
+        <div class="claim-actions">
+          <button
+            class="primary"
+            @click="${() => {
+              this.#passed.add(`a:${claim.id}`);
+              this.#redraw();
+            }}"
+          >Carry on →</button>
+        </div>
+      </article>
+    `;
+  }
+
   #next(snapshot: ClaimsSnapshot): TemplateResult {
-    if (snapshot.next.length === 0) {
+    if (this.#round.length === 0) this.#nextRound(snapshot);
+    const live = this.#roundItems(snapshot);
+    const shown = (key: string) => live.has(key) || this.#lingers(key);
+    if (snapshot.next.length === 0 && !this.#round.some(shown)) {
       this.#round = [];
       this.#at = null;
       return html`
@@ -2659,10 +2786,9 @@ export class ClaimsPane {
         </p>
       `;
     }
-    if (this.#round.length === 0) this.#nextRound(snapshot);
-    const live = this.#roundItems(snapshot);
-    const waiting = this.#round.filter((key) => live.has(key));
-    const after = snapshot.next.length - waiting.length;
+    const waiting = this.#round.filter(shown);
+    const after = snapshot.next.length -
+      waiting.filter((key) => live.has(key)).length;
     if (waiting.length === 0) {
       return html`
         <div class="next-done">
@@ -2684,12 +2810,12 @@ export class ClaimsPane {
     }
     // The card shown: the one picked, or the next one still waiting after
     // it, going round.
-    if (!this.#at || !live.has(this.#at)) {
+    if (!this.#at || !shown(this.#at)) {
       const from = this.#at ? this.#round.indexOf(this.#at) : -1;
       this.#at = [
         ...this.#round.slice(from + 1),
         ...this.#round.slice(0, from + 1),
-      ].find((key) => live.has(key)) ?? waiting[0];
+      ].find(shown) ?? waiting[0];
     }
     const at = this.#at;
     const step = (by: number) => () => {
@@ -2704,11 +2830,7 @@ export class ClaimsPane {
           ${this.#round.map((key) =>
             html`
               <span
-                class="dot ${key === at
-                  ? "current"
-                  : live.has(key)
-                  ? ""
-                  : "done"}"
+                class="dot ${key === at ? "current" : shown(key) ? "" : "done"}"
               ></span>
             `
           )}
@@ -2732,7 +2854,9 @@ export class ClaimsPane {
           `
           : nothing}
       </div>
-      ${this.#nextCard(live.get(at)!, snapshot)}
+      ${live.has(at)
+        ? this.#nextCard(live.get(at)!, snapshot)
+        : this.#asideCard(this.#claimOf(at.slice(2))!)}
     `;
   }
 

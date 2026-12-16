@@ -184,13 +184,24 @@ No server, protocol or stored-data change; no rule changes.
    shrinks to one line, shown only with boxes.
 5. The agent-turn whitespace fix.
 
-**Phase 2: with the claims owner (server).**
+**Phase 2: with the claims owner (server). Done.** The user decided question 1
+below: yes, the agent sets the proposal aside on its own, with Undo.
 
 1. The reply agent may class the claim it is about. Under `#mayClass` that sets
    the claim aside at once. It no longer drafts withdraw-only resolutions for
    untold proposals.
 2. Replies get their own author.
 3. `looksOutward` stops flagging on common verbs alone.
+
+What was built, where it differs from the lines above: a reply's class takes
+effect for the one claim the note is about, and the card stays on Next as "Set
+aside from what you said", with helm's own sentence and **Undo** under his note,
+until he carries on. A withdraw-only draft that comes anyway is dropped, and
+helm says "No" on the card drops it. Replies are stored as by `reply`. The word
+list was narrowed, each claim not yet decided had its mark worked out again
+once, and the extractor's own "outward" was narrowed to match. The wide list is
+kept only to guard what the writer may draft. See `docs/claims.md`, "Saying
+more".
 
 **Phase 3: vocabulary and layout (page).**
 

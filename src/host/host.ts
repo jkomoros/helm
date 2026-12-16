@@ -3452,6 +3452,7 @@ export class AgentHost implements HostApi {
         label: mark.label,
         version: mark.version,
         author: mark.author,
+        origin: mark.origin,
         text: mark.text,
         decision: mark.decision?.verdict ?? null,
       })),

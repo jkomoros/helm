@@ -1,6 +1,6 @@
 # The overview of a session
 
-Status: built (v1). Reviews, assumptions and agent-made marks are not.
+Status: built (v1), with agent-made marks. Reviews and assumptions are not.
 
 ## Why
 
@@ -15,8 +15,11 @@ not the scroll: the latest pitch, where the work below stands, and what waits on
 them, with the chat a click away.
 
 The overview is a **view** over a session. It reads what the log and the
-family's logs already record and adds two small records of the user's own (marks
-and decisions). It changes nothing about how a session or the bus runs.
+family's logs already record and adds two small records: marks, which the agent
+makes of its own pitches with a bus tool and the user may override, and the
+user's decisions. Marking is the agent's job, not the user's: the agent knows
+when it is putting a pitch to the user. Apart from that tool, it changes nothing
+about how a session or the bus runs.
 
 Revisit this design if sessions start writing structured progress of their own
 (then the overview should read that, not infer it), or if families grow past a
@@ -38,15 +41,16 @@ From the top:
    while it rests and a session below works, which one and on what; then how the
    family below stands ("below: 2 working, 3 done, 1 failed"). Deterministic, no
    model (`statusLine`, `activityOf`).
-2. **Pitch.** The newest version of the `pitch` mark: "PITCH v3 · 2 turns ago",
-   whose words they are and who marked them, the text as helm copied it, and
-   "what changed since v2 ▸", which opens a paragraph redline in place of the
-   text. Approve, and Push back…, which focuses the composer: the next message
-   sent records a `revise` decision with its words as the note, then goes to the
-   agent as usual. When nothing is marked `pitch`, the slot shows the newest
-   final message labelled "latest reply · not marked", with a "Mark as…" menu.
-   Other labels (`plan`, `done-when`, the user's own) follow as cards of their
-   own.
+2. **Pitch.** The newest version of the `pitch` mark: "PITCH v3 · marked by the
+   agent · 2 turns ago" (or "marked by you" for the user's override, with "your
+   words" on a prompt of theirs), the text as helm copied it, and "what changed
+   since v2 ▸", which opens a paragraph redline in place of the text. Approve,
+   and Push back…, which focuses the composer: the next message sent records a
+   `revise` decision with its words as the note, then goes to the agent as
+   usual. When nothing is marked `pitch`, the slot shows the newest reply,
+   labelled "latest reply" (or "replying" while it streams); the overview has no
+   control to mark it. Other labels (`plan`, `report`, `done-when`, the user's
+   own) follow as cards of their own.
 3. **Reviews** and **Assumptions**: slots reserved for v2, not drawn.
 4. **Work.** Every session below over the bus, parents before children, indented
    by generation: its state or current activity, its newest report to its parent
@@ -75,11 +79,11 @@ decided on its card; only a descendant's is listed in Needs you.
 
 ## Records
 
-Two event kinds, in the session's own log, append-only like every other:
+Four event kinds, in the session's own log, append-only like every other:
 
 - `helm.mark {label, op: "mark" | "unmark", text, source: {from, to,
-  turnEnd?}, author: "agent" | "user", origin: {kind: "human", issuedBy},
-  supersedes}`.
+  turnEnd?}, author: "agent" | "user", origin: {kind: "human", issuedBy} |
+  {kind: "agent"}, supersedes, request?}`.
   `text` is helm's copy of the message when it was marked: what `spokenText`
   reads from an agent's whole message (Claude's turn result, or an assistant
   message), or what the user typed in a `helm.prompt` (`native.typed` where helm
@@ -91,8 +95,27 @@ Two event kinds, in the session's own log, append-only like every other:
   next version. `supersedes` is the seq of the mark it replaces.
 - `helm.decided {mark, verdict: "approve" | "revise", note?, issuedBy}`, on the
   current mark of its label only.
+- `helm.mark.requested {label, toolUseId?}`: an agent called `mark_message`.
+- `helm.mark.refused {request, label, reason}`: a request its turn could not
+  settle into a mark.
 
-The `origin` field has room for `{kind: "agent"}`, which nothing writes yet.
+**How an agent's mark settles.** `mark_message(label)` (in `bus.ts`) only
+records the request: the turn's final message is not said yet. The request is
+settled by the first of the session's own turn ends or cuts after it (a
+`result`, a `helm.error`, a stop, a restart's `helm.note`, or a `helm.moved`),
+read from the log alone: a successful `result` gives a `helm.mark` with
+`origin {kind: "agent"}`, author "agent", `request` the request's seq, and as
+text what the result carries, else the last whole message the agent said in that
+turn; an error, a cut or a turn that said nothing gives `helm.mark.refused`.
+Settling runs at each turn end, when the session stops working, and at start
+(`recover`), and is one synchronous step that skips a request already named by a
+mark or refusal: so a turn end logged while helm was down is settled at the next
+start, once, and whenever it runs it settles the same way. Several requests in
+one turn each settle. The bus system prompt tells every Claude session to call
+it in the turn whose final message is a pitch, plan or report for the user's
+decision, before writing that message, and not on routine replies; the
+orchestrator's instructions say so too. Codex and Antigravity sessions have no
+bus tools and make no marks; their overview shows the latest reply.
 
 ## What each part reads
 
@@ -145,12 +168,17 @@ record.
 
 ## Authority
 
-- A mark and a decision are the user's. Both come only from a command of the web
-  half (`mark-message`, `decide`), whose `issuedBy` the server fills in from the
+- A user's mark and a decision come only from a command of the web half
+  (`mark-message`, `decide`), whose `issuedBy` the server fills in from the
   authenticated login, and the host refuses either from helm itself or from a
-  session (`fromHuman` in `bus.ts`). No bus tool writes either.
+  session (`fromHuman` in `bus.ts`). No bus tool writes a decision.
+- An agent marks only through `mark_message`, which takes nothing but a label:
+  helm writes the origin (`{kind: "agent"}`), the session (the caller) and the
+  text (its own turn's final message). It cannot write a mark of the user's,
+  mark another session's message, or approve its own pitch.
 - `done-when` marks only a `helm.prompt` the user typed (`humanTyped`): never an
-  agent's message, helm's own prompt or a bus message.
+  agent's message, helm's own prompt or a bus message. `mark_message` refuses
+  it.
 - Only a session's own messages are marked, never a provider sub-agent's.
 - A decision is on the current mark of its label, in the same session; one on a
   version since replaced is refused.
@@ -171,7 +199,19 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 - The overview is the default view for every session, the orchestrator and a
   `claims` session included.
 - A user's prompt may carry any label; `done-when` only a user's prompt. An
-  agent's message may carry any label but `done-when`.
+  agent's message may carry any label but `done-when`, whoever marks it.
+- An agent's mark is of its turn's final message, however many it asked for in
+  that turn; several requests of one label in one turn make as many versions.
+- A turn that was stopped, cut by a restart, moved, or ended in error refuses
+  the marks asked for in it, rather than marking what the next turn says.
+- If the user or the bus sends a message into a turn after the agent asked for a
+  mark, the turn's last words answer that message, not the request: the mark
+  takes the last message the agent said between the request and that message,
+  and is refused if there was none.
+- A label that reads as `done-when` ("done when", "done_when", other dashes,
+  full width) is refused from an agent as `done-when` itself.
+- The agent's mark of a label replaces the user's, and the user's the agent's:
+  the newest wins, as between two of the user's.
 - Labels are kept in lower case, so "Pitch" and "pitch" are one label.
 - Unmarking does not restart the version count.
 - Approve does not message the agent.
@@ -191,8 +231,9 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 - Landing is looked up for every session of the family that is not archived, on
   each ask, one git lookup per distinct directory, and `gh` per session.
 - Pull request badges show two per row at most.
-- The "Mark as…" menu on a transcript message shows on hover, and always on
-  touch.
+- The user's override is a "⋯" menu on a transcript message, shown on hover, and
+  faintly on touch. It offers pitch, plan, report and a typed label, and
+  `done-when` on the user's own messages. The overview has no marking control.
 
 ## Not done
 
@@ -200,11 +241,7 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   `spawn_session` to say a child is one, so its report lands there.
 - **Assumptions.** `note_assumption` for an agent to record one, and lock and
   reject for the user, shown under the pitch.
-- **Agent-made marks.** A bus tool `mark_message(label)` that marks the caller's
-  final message of the turn it is called in, settled at turn end like
-  `helm.bus.turn` so a restart loses nothing, with the system prompt asking an
-  agent to mark its pitches. The record already has room for an agent origin.
-  Dropped from v1 to keep the overview a view that changes nothing in the bus.
+- **Agent marks for Codex and Antigravity**, which have no bus tools.
 - **Done-when progress**: reading the work against what done was said to be.
 - **Who is driving.** A child the user typed to would show "you're driving";
   nothing records that yet.

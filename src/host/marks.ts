@@ -5,8 +5,10 @@
  * without the transcript, and a later edit of the log (deltas are deleted
  * when their message lands) cannot change what was marked.
  *
- * Marks are the user's alone: they come from a command of the web half, never
- * from an agent. So is a decision on one. `docs/overview.md` has the design.
+ * A mark comes from the user, through a command of the web half, or from the
+ * agent, through the bus tool `mark_message`, which marks the final message
+ * of the turn it is called in once that turn ends. `done-when` is the user's
+ * alone, and so is every decision. `docs/overview.md` has the design.
  */
 
 import { spokenText } from "./dialect.ts";
@@ -16,6 +18,10 @@ import type { EventRecord } from "./types.ts";
 
 export const MARK_KIND = "helm.mark";
 export const DECIDED_KIND = "helm.decided";
+/** An agent asked for its turn's final message to be marked. */
+export const MARK_REQUESTED_KIND = "helm.mark.requested";
+/** An agent's request that its turn could not settle into a mark. */
+export const MARK_REFUSED_KIND = "helm.mark.refused";
 
 /** Labels the page knows how to draw; any other is shown as written. */
 export const KNOWN_LABELS = ["pitch", "plan", "done-when"] as const;
@@ -41,6 +47,22 @@ export interface MarkEvent {
   origin: MarkOrigin;
   /** The seq of the mark of this label it replaces, if any. */
   supersedes: number | null;
+  /** An agent's mark: the seq of the `helm.mark.requested` it settles. */
+  request?: number;
+}
+
+/** `native` of a `helm.mark.requested` event. */
+export interface MarkRequested {
+  label: string;
+  toolUseId?: string;
+}
+
+/** `native` of a `helm.mark.refused` event. */
+export interface MarkRefused {
+  /** The seq of the `helm.mark.requested` it settles. */
+  request: number;
+  label: string;
+  reason: string;
 }
 
 /** `native` of a `helm.decided` event. */
@@ -73,6 +95,45 @@ export function markLabel(raw: string): string {
     );
   }
   return label;
+}
+
+/**
+ * A label an agent asks for: any the user could give, but `done-when`,
+ * which only the user's own words carry.
+ */
+export function agentLabel(raw: string): string {
+  const label = markLabel(raw.normalize("NFKC"));
+  // Nor one that reads as it: "done when", "done_when", "done‐when".
+  if (label.replace(/[\s\p{Pd}_.]/gu, "") === "donewhen") {
+    throw new MarkError(
+      "done-when-is-yours",
+      "What done means is the user's to mark, on words they typed.",
+    );
+  }
+  return label;
+}
+
+/**
+ * The agent's mark that settles `request`, of the message `text` the turn
+ * ending at `turnEnd` closed on. The origin is the agent's, always: nothing
+ * an agent passes chooses it.
+ */
+export function agentMarkOf(
+  request: EventRecord & { native: MarkRequested },
+  message: { seq: number; text: string },
+  turnEnd: number,
+  current: EventRecord | undefined,
+): MarkEvent {
+  return {
+    label: request.native.label,
+    op: "mark",
+    text: message.text,
+    source: { from: message.seq, to: message.seq, turnEnd },
+    author: "agent",
+    origin: { kind: "agent" },
+    supersedes: current?.seq ?? null,
+    request: request.seq,
+  };
 }
 
 /** Only the user's own tap marks or decides: never an agent, never helm. */
@@ -214,9 +275,11 @@ export function markEvent(native: MarkEvent): NewEvent {
     source: "helm",
     kind: MARK_KIND,
     role: "system",
-    text: native.op === "mark"
-      ? `Marked as ${native.label}`
-      : `Unmarked ${native.label}`,
+    text: native.op === "unmark"
+      ? `Unmarked ${native.label}`
+      : native.origin.kind === "agent"
+      ? `The agent marked its reply as ${native.label}`
+      : `Marked as ${native.label}`,
     toolName: null,
     toolUseId: null,
     parentToolUseId: null,
@@ -230,6 +293,32 @@ export function decidedEvent(native: DecidedEvent): NewEvent {
     kind: DECIDED_KIND,
     role: "system",
     text: native.verdict === "approve" ? "Approved" : "Pushed back",
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native,
+  };
+}
+
+export function markRequestedEvent(native: MarkRequested): NewEvent {
+  return {
+    source: "helm",
+    kind: MARK_REQUESTED_KIND,
+    role: "system",
+    text: null,
+    toolName: null,
+    toolUseId: native.toolUseId ?? null,
+    parentToolUseId: null,
+    native,
+  };
+}
+
+export function markRefusedEvent(native: MarkRefused): NewEvent {
+  return {
+    source: "helm",
+    kind: MARK_REFUSED_KIND,
+    role: "system",
+    text: `Not marked as ${native.label}: ${native.reason}`,
     toolName: null,
     toolUseId: null,
     parentToolUseId: null,

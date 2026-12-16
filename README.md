@@ -398,18 +398,21 @@ otherwise.
 
 **The overview.** A session opens on its overview, not its chat: a status line
 (what it is doing now, from its newest open tool call, and which session below
-it is working), the pitch it made (or its latest reply, not marked), the work
-below it with each sub-agent's state, report and landing in git, what needs the
-user anywhere in the family (held acts answered in place), and the newest reply
-while one streams, above the composer. `Overview | Chat` in the header opens the
+it is working), the pitch it made (or its latest reply), the work below it with
+each sub-agent's state, report and landing in git, what needs the user anywhere
+in the family (held acts answered in place), and the newest reply while one
+streams, above the composer. `Overview | Chat` in the header opens the
 transcript: a drawer on a wide window, the whole pane on a phone, kept per
-session in the tab. The user marks a message (the pitch, the plan, what done
-means) from its menu in the transcript or the overview; a mark is a `helm.mark`
-event holding helm's copy of the message, and Approve and Push back record a
-`helm.decided`. Both are the user's alone. The host folds each session's share
-from its log (`src/host/overview.ts`) and looks landing up in git on demand
-(`src/host/landing.ts`). `docs/overview.md` has the design and what is not
-built: reviews, assumptions and marks an agent makes.
+session in the tab. The agent marks its own pitch, plan or report with the bus
+tool `mark_message`, which marks its turn's final message when the turn ends;
+the user can override from a message's quiet "⋯" menu in the transcript, and
+alone marks what done means. A mark is a `helm.mark` event holding helm's copy
+of the message and who marked it, and Approve and Push back record a
+`helm.decided`, the user's alone. Codex and Antigravity sessions have no bus
+tools, so make no marks: their overview shows the latest reply. The host folds
+each session's share from its log (`src/host/overview.ts`) and looks landing up
+in git on demand (`src/host/landing.ts`). `docs/overview.md` has the design and
+what is not built: reviews and assumptions.
 
 ### Claims
 

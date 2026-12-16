@@ -9,7 +9,40 @@ import { guard } from "lit/directives/guard.js";
 import { repeat } from "lit/directives/repeat.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { renderMarkdown } from "./markdown.ts";
-import { MARK_CHOICES, markMenu } from "./overview-view.ts";
+
+/** Labels the menu offers; any other can be typed. */
+const MARK_CHOICES = ["pitch", "plan", "report"] as const;
+
+/**
+ * A small "⋯" menu to mark a message with a label: one the page knows, or
+ * one typed.
+ */
+function markMenu(
+  choose: (label: string) => void,
+  labels: readonly string[] = MARK_CHOICES,
+): TemplateResult {
+  return html`
+    <select
+      class="mark-menu"
+      title="Mark this message as…"
+      aria-label="Mark this message as"
+      @click="${(event: Event) => event.stopPropagation()}"
+      @change="${(event: Event) => {
+        const select = event.currentTarget as HTMLSelectElement;
+        let label = select.value;
+        select.value = "";
+        if (label === "other") label = prompt("Mark it as:")?.trim() ?? "";
+        if (label) choose(label);
+      }}"
+    >
+      <option value="" selected>⋯</option>
+      ${labels.map((label) =>
+        html`<option value="${label}">mark as ${label}</option>`
+      )}
+      <option value="other">mark as…</option>
+    </select>
+  `;
+}
 import { copyable, splitCommand } from "./copy.ts";
 import {
   busGist,
@@ -111,6 +144,8 @@ export class TranscriptView extends LitElement {
   /**
    * The menu that marks a message (the pitch, the plan, what done means),
    * on the session's own messages only: a sub-agent's are not the session's.
+   * The agent marks its own pitches; this is the user's quiet override, a
+   * "⋯" shown on hover, and faintly on touch.
    */
   #markMenu(seq: number, labels?: readonly string[]) {
     if (this.scope !== "") return nothing;

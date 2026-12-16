@@ -3570,10 +3570,6 @@ helm-info[open] .info-bubble {
   font-size: 12.5px;
 }
 
-.ov-card > header .mark-menu {
-  margin-left: auto;
-}
-
 .ov-card.latest {
   border-style: dashed;
 }
@@ -3786,14 +3782,20 @@ helm-info[open] .info-bubble {
 
 .mark-menu {
   font-size: 11.5px;
-  padding: 1px 4px;
+  padding: 0 4px;
   color: var(--muted);
   background: none;
-  border: 1px solid var(--line);
+  border: none;
   border-radius: 6px;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
 }
 
-/* In the transcript a message's mark menu shows on hover; on touch, always. */
+/*
+ * The agent marks its own pitches. In the transcript the user's override is
+ * a "⋯" that shows on hover; on touch, faintly.
+ */
 .item.markable,
 .item.user {
   position: relative;
@@ -3820,8 +3822,8 @@ helm-info[open] .info-bubble {
 @media (hover: none), (pointer: coarse) {
   .transcript .mark-menu {
     position: static;
-    opacity: 0.8;
     float: right;
+    opacity: 0.35;
   }
 }
 

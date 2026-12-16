@@ -31,9 +31,6 @@ import {
 } from "./overview-model.ts";
 import { placeHash } from "./subagents.ts";
 
-/** Labels the page draws as its own; any other is shown as written. */
-export const MARK_CHOICES = ["pitch", "plan"] as const;
-
 export interface OverviewContext {
   session: SessionRecord;
   overview: SessionOverview | null;
@@ -49,7 +46,6 @@ export interface OverviewContext {
   /** Parts the user opened, by key. */
   open: Set<string>;
   toggle: (key: string) => void;
-  mark: (seq: number, label: string) => void;
   approve: (mark: OverviewMark) => void;
   pushBack: (mark: OverviewMark) => void;
   refreshLanding: () => void;
@@ -57,34 +53,8 @@ export interface OverviewContext {
   busy: (key: string) => boolean;
 }
 
-/**
- * A small menu to mark a message with a label: one the page knows, or one
- * typed. Used here and on the transcript's messages.
- */
-export function markMenu(
-  choose: (label: string) => void,
-  labels: readonly string[] = MARK_CHOICES,
-): TemplateResult {
-  return html`
-    <select
-      class="mark-menu"
-      title="Mark this message"
-      aria-label="Mark this message as"
-      @click="${(event: Event) => event.stopPropagation()}"
-      @change="${(event: Event) => {
-        const select = event.currentTarget as HTMLSelectElement;
-        let label = select.value;
-        select.value = "";
-        if (label === "other") label = prompt("Mark it as:")?.trim() ?? "";
-        if (label) choose(label);
-      }}"
-    >
-      <option value="" selected>Mark as…</option>
-      ${labels.map((label) => html`<option value="${label}">${label}</option>`)}
-      <option value="other">other…</option>
-    </select>
-  `;
-}
+/** Labels drawn as their own kind of card; any other label is open text. */
+const KNOWN_CARDS = new Set(["pitch", "plan", "report", "done-when"]);
 
 function markdown(text: string): TemplateResult {
   return html`<div class="md">${unsafeHTML(renderMarkdown(text))}</div>`;
@@ -100,13 +70,17 @@ function markCard(
   const pitch = mark.label === "pitch";
   const decision = mark.decision;
   return html`
-    <article class="ov-card mark ${mark.label} by-${mark.origin} said-by-${mark
+    <article class="ov-card mark ${KNOWN_CARDS.has(mark.label)
+      ? mark.label
+      : "custom"} by-${mark.origin} said-by-${mark
       .author ?? "none"}">
       <header>
-        <span class="mark-label">${mark.label}</span>
-        <span class="muted">v${mark.version} · ${turnsAgo(mark.turnsAgo)} ·
-          ${mark.author === "user" ? "your words" : "the agent's words"},
-          marked by ${mark.origin === "human" ? "you" : "the agent"}</span>
+        <span class="mark-label">${mark.label} v${mark.version}</span>
+        <span class="muted">marked by ${mark.origin === "human"
+          ? "you"
+          : "the agent"} · ${turnsAgo(mark.turnsAgo)}${mark.author === "user"
+          ? " · your words"
+          : ""}</span>
         ${mark.previous
           ? html`
             <button
@@ -156,7 +130,7 @@ function markCard(
   `;
 }
 
-/** The pitch slot: the marked pitch, else the newest reply, not marked. */
+/** The pitch slot: the marked pitch, else the newest reply. */
 function pitchSlot(
   overview: SessionOverview,
   context: OverviewContext,
@@ -191,7 +165,6 @@ function pitchSlot(
             <header>
               <span class="mark-label unmarked">latest reply</span>
               <span class="muted">${turnsAgo(latest.turnsAgo)}</span>
-              ${markMenu((label) => context.mark(latest.seq, label))}
             </header>
             ${markdown(latest.text)}
           </article>

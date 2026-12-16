@@ -22,22 +22,23 @@ too tight for real swarms.
 
 ## Primitives
 
-Eleven tools, offered to every Claude session by an in-process MCP server named
+Twelve tools, offered to every Claude session by an in-process MCP server named
 `helm` (`mcp__helm__<name>` to Claude):
 
-| Tool                     | What it does                                                                                   |
-| ------------------------ | ---------------------------------------------------------------------------------------------- |
-| `spawn_session`          | Starts a child: `prompt`, optional `cwd`, `provider`, `model`, `name`, `relay`, `quote`.       |
-| `send_message`           | Sends text to the parent (`to: "parent"`), a child or any other session, with `relay`/`quote`. |
-| `owner_messages`         | Lists what the user typed to the caller, or had relayed to it, each with its reference.        |
-| `list_sessions`          | The caller, its parent and its children; with `scope: "all"`, every other session too.         |
-| `read_session`           | Any session's status and recent transcript, without what the user typed there.                 |
-| `find_archived_sessions` | Searches the sessions the user archived, which no listing shows.                               |
-| `revive_session`         | Brings an archived session back, for a `reason` the user is shown.                             |
-| `wait_for_session`       | Blocks until a child's turn ends; returns its final message.                                   |
-| `stop_session`           | Interrupts a child's turn, unless the user started that turn.                                  |
-| `request_archive`        | Asks for the caller to be archived, with a one-line `reason`. See below.                       |
-| `archive_child`          | Archives a child that is done and clean, for the user. See below.                              |
+| Tool                     | What it does                                                                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `spawn_session`          | Starts a child: `prompt`, optional `cwd`, `provider`, `model`, `name`, `relay`, `quote`.                                                               |
+| `send_message`           | Sends text to the parent (`to: "parent"`), a child or any other session, with `relay`/`quote`.                                                         |
+| `owner_messages`         | Lists what the user typed to the caller, or had relayed to it, each with its reference.                                                                |
+| `list_sessions`          | The caller, its parent and its children; with `scope: "all"`, every other session too.                                                                 |
+| `read_session`           | Any session's status and recent transcript, without what the user typed there.                                                                         |
+| `find_archived_sessions` | Searches the sessions the user archived, which no listing shows.                                                                                       |
+| `revive_session`         | Brings an archived session back, for a `reason` the user is shown.                                                                                     |
+| `wait_for_session`       | Blocks until a child's turn ends; returns its final message.                                                                                           |
+| `stop_session`           | Interrupts a child's turn, unless the user started that turn.                                                                                          |
+| `request_archive`        | Asks for the caller to be archived, with a one-line `reason`. See below.                                                                               |
+| `archive_child`          | Archives a child that is done and clean, for the user. See below.                                                                                      |
+| `mark_message`           | Marks the caller's final message of this turn, once it ends, with a `label` (`pitch`, `plan`, `report`, …; never `done-when`). See `docs/overview.md`. |
 
 Sessions are named by helm session ids. To any session, every other is one of
 three things: its **parent**, its **child**, or a **peer** (a sibling, a session

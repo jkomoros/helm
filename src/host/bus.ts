@@ -22,6 +22,20 @@ import { lines as linesOf, newlines, oneLine } from "../lines.ts";
 export { oneLine };
 import { spokenText, turnSucceeded } from "./dialect.ts";
 import type { SessionTool, ToolOutcome } from "./driver.ts";
+import {
+  agentLabel,
+  agentMarkOf,
+  MARK_KIND,
+  MARK_REFUSED_KIND,
+  MARK_REQUESTED_KIND,
+  MarkError,
+  type MarkEvent,
+  markEvent,
+  type MarkRefused,
+  markRefusedEvent,
+  type MarkRequested,
+  markRequestedEvent,
+} from "./marks.ts";
 import { providerNamed, PROVIDERS } from "./providers.ts";
 import type { RepoInfo } from "./host.ts";
 import type { NewEvent, Store } from "./store.ts";
@@ -42,6 +56,7 @@ import {
   type EventRecord,
   HELM_ISSUER,
   type InputOrigin,
+  MOVED_KIND,
   PROMOTED_KIND,
   type PromotedEvent,
   type ProviderId,
@@ -235,6 +250,11 @@ function cutBy(event: EventRecord): string | null {
     ? "helm restarted"
     : null;
 }
+/** What cuts a turn off for an agent's mark: those, and a move. */
+const MARK_CUT_KINDS = [...CUT_KINDS, MOVED_KIND];
+function markCutBy(event: EventRecord): string | null {
+  return event.kind === MOVED_KIND ? "the session was moved" : cutBy(event);
+}
 /** How long a wait holds on for a turn end the status change ran ahead of. */
 const TURN_END_GRACE_MS = 2000;
 /**
@@ -386,6 +406,16 @@ sessions at once. ${choice}
 - The user can type to a child, stop it, or take it over as a session of
   their own. helm tells you when they take one over: from then it is not
   your child, and its work is the user's to follow.
+
+## Marking what the user decides on
+
+The user reads a session from its overview, which shows the newest pitch,
+plan and report. Those are yours to mark: when a turn of yours ends on a
+pitch, a plan or a final report that you put to the user for their decision,
+call mark_message with "pitch", "plan" or "report" in that same turn, before
+you write that final message, and say nothing after it. A pitch is the
+problem, why the design is elegant and well layered, and why it will not be
+regretted in six months. Do not mark routine replies.
 
 ## Sessions that are neither your parent nor your child
 
@@ -1089,6 +1119,22 @@ export class Bus {
           },
         },
         (args) => this.#requestArchive(sessionId, args),
+      ),
+      tool(
+        "mark_message",
+        "Marks the final message of this turn for the user, once the turn " +
+          'ends: "pitch", "plan" or "report", or a label of your own. The ' +
+          "overview shows the newest message of each label, as marked by " +
+          "you. Call it in the turn whose final message it is, before " +
+          "writing that message, and say nothing after it.",
+        {
+          label: {
+            type: "string",
+            description: 'What the message is: "pitch", "plan", "report", ' +
+              "or another short label.",
+          },
+        },
+        (args) => this.#markMessage(sessionId, args),
       ),
       tool(
         "archive_child",
@@ -2121,6 +2167,170 @@ export class Bus {
       messageId: this.#port.newId(),
     });
     return `Asked ${label(child)} to stop its turn.`;
+  }
+
+  /**
+   * An agent asks that its turn's final message be marked. Only asked here:
+   * the turn's final message is not said yet, so the mark is written when
+   * the turn ends (`#settleMarks`), from the log, wherever that is read.
+   */
+  #markMessage(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    let label: string;
+    try {
+      label = agentLabel(this.#text(args.label, "label"));
+    } catch (error) {
+      if (error instanceof MarkError) throw new BusError(error.message);
+      throw error;
+    }
+    this.#port.append([[
+      caller.id,
+      markRequestedEvent({ label } satisfies MarkRequested),
+    ]]);
+    return `Noted. When this turn ends, its final message is marked ` +
+      `"${label}" for the user. Make that message the ${label} itself, ` +
+      `whole, and say nothing after it.`;
+  }
+
+  /**
+   * Settles each `mark_message` call of a session whose turn has ended: the
+   * mark, of the turn's final message, or a refusal saying why not. What a
+   * request settles into is read from the log alone (the first turn end or
+   * cut after it), so settling it at the turn end, at a status change or at
+   * the next start gives the same; and it is settled in one synchronous
+   * step, so once.
+   */
+  #settleMarks(sessionId: string): void {
+    const { store } = this.#port;
+    // Requests settle in the order they were made (a later one's turn ends
+    // no sooner), so those settled are the ones up to the newest named by a
+    // mark or a refusal, and only those after it are read.
+    if (!store.lastEventOfKind(sessionId, MARK_REQUESTED_KIND)) return;
+    let after = 0;
+    for (
+      const event of this.#ownNewest(sessionId, [MARK_KIND, MARK_REFUSED_KIND])
+    ) {
+      const request = (event.native as Partial<MarkEvent & MarkRefused>)
+        .request;
+      if (typeof request === "number") {
+        after = request;
+        break;
+      }
+    }
+    const requests = store.eventsOfKinds(
+      sessionId,
+      [MARK_REQUESTED_KIND],
+      after,
+    );
+    for (const request of requests) {
+      const native = request.native as MarkRequested;
+      const end = store.eventsOfKinds(
+        sessionId,
+        [...TURN_END_KINDS, ...MARK_CUT_KINDS],
+        request.seq,
+      ).find((event) =>
+        !event.parentToolUseId &&
+        (TURN_END_KINDS.includes(event.kind) || markCutBy(event) !== null)
+      );
+      // Its turn goes on, and so do those of the requests after it.
+      if (!end) return;
+      const refuse = (reason: string) =>
+        this.#port.append([[
+          sessionId,
+          markRefusedEvent({
+            request: request.seq,
+            label: native.label,
+            reason,
+          }),
+        ]]);
+      const cut = markCutBy(end);
+      if (cut) {
+        refuse(`its turn was cut off: ${cut}`);
+        continue;
+      }
+      if (end.kind !== "result" || !turnSucceeded(end.native)) {
+        refuse("its turn ended in error");
+        continue;
+      }
+      const message = this.#closingMessage(sessionId, request.seq, end);
+      if (!message) {
+        refuse(
+          "its turn ended with no final message, or went on to answer a " +
+            "message that came in before one",
+        );
+        continue;
+      }
+      let current: EventRecord | undefined;
+      for (const event of this.#ownNewest(sessionId, [MARK_KIND])) {
+        if ((event.native as MarkEvent).label !== native.label) continue;
+        current = event;
+        break;
+      }
+      this.#port.append([[
+        sessionId,
+        markEvent(
+          agentMarkOf(
+            request as EventRecord & { native: MarkRequested },
+            message,
+            end.seq,
+            current,
+          ),
+        ),
+      ]]);
+    }
+  }
+
+  /**
+   * The final message of the turn that `end` closes, for the request made
+   * at `requested` in it: what the turn end carries, else the last whole
+   * message the agent itself said since the turn began. If a message from
+   * the user or the bus came in mid-turn after the request, what the turn
+   * ended on answers that, not the request: the last message the agent
+   * said between the request and it, or none.
+   */
+  #closingMessage(
+    sessionId: string,
+    requested: number,
+    end: EventRecord,
+  ): { seq: number; text: string } | null {
+    const interjection = this.#port.store.eventsOfKinds(
+      sessionId,
+      ["helm.prompt", BUS_DELIVERED],
+      requested,
+      end.seq,
+    ).find((event) =>
+      event.kind === "helm.prompt" ||
+      (event.native as BusDelivered).via !== "wait"
+    );
+    if (interjection) {
+      for (
+        const event of this.#ownNewest(
+          sessionId,
+          ["assistant"],
+          interjection.seq,
+          requested,
+        )
+      ) {
+        const text = spokenText(event.native)?.trim();
+        if (text) return { seq: event.seq, text };
+      }
+      return null;
+    }
+    const carried = spokenText(end.native)?.trim();
+    if (carried) return { seq: end.seq, text: carried };
+    for (
+      const event of this.#ownNewest(
+        sessionId,
+        ["assistant", ...TURN_END_KINDS, ...MARK_CUT_KINDS],
+        end.seq,
+      )
+    ) {
+      if (TURN_END_KINDS.includes(event.kind) || markCutBy(event)) return null;
+      if (event.kind !== "assistant") continue;
+      const text = spokenText(event.native)?.trim();
+      if (text) return { seq: event.seq, text };
+    }
+    return null;
   }
 
   #requestArchive(callerId: string, args: Record<string, unknown>): string {
@@ -3345,6 +3555,7 @@ export class Bus {
       return;
     }
     if (live(status) || !live(previous)) return;
+    this.#settleMarks(session.id);
     // A request it was told of, in the turn that just ended, and left: the
     // user decides it now.
     for (const child of this.#port.store.listSessions()) {
@@ -3394,6 +3605,7 @@ export class Bus {
 
   /** A turn end was logged; the status may have changed before it. */
   turnEnded(sessionId: string): void {
+    this.#settleMarks(sessionId);
     const session = this.#port.store.session(sessionId);
     if (!session?.parentId || !this.#turnEnd(session)) return;
     const waiting = [...this.#waiters].filter((waiter) =>
@@ -3454,6 +3666,7 @@ export class Bus {
    */
   recover(): void {
     for (const session of this.#port.store.listSessions()) {
+      this.#settleMarks(session.id);
       if (session.parentId && this.#turnEnd(session)) {
         this.#deliverReport(session.id);
       }

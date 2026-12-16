@@ -4051,7 +4051,6 @@ export class HelmApp extends LitElement {
         if (!this.#overviewOpen.delete(key)) this.#overviewOpen.add(key);
         this.requestUpdate();
       },
-      mark: (seq, label) => this.#markMessage(id, seq, label),
       approve: (mark) =>
         this.#command({
           kind: "decide",

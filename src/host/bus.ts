@@ -571,15 +571,6 @@ export function busEnvelope(
   return `${lines.join("\n")}\n\n${agentWritten(message.text)}`;
 }
 
-/** Reports earlier processes' waits took, as `Bus.#waitTaken` found them. */
-interface WaitTaken {
-  read: Set<string>;
-  unread: EventRecord[];
-}
-
-/** How far back a session's log is read for reports a wait took. */
-const WAIT_LOOKBACK = 400;
-
 interface Waiter {
   parentId: string;
   childId: string;
@@ -602,11 +593,11 @@ export class Bus {
   /**
    * Reports a wait took in this process: their result is read in this
    * process's turns. One taken by a process that stopped may never have
-   * been read, which `#waitTaken` sorts out.
+   * been read, which `#unread` sorts out.
    */
   #takenHere = new Set<string>();
-  /** Per session, what `#waitTaken` found the first time it was asked. */
-  #waitTakenFound = new Map<string, WaitTaken>();
+  /** Wait calls this process has tied a take to. */
+  #calls = new Set<string>();
   /**
    * When each session lately sent something, for the rate limit. The one
    * limit kept in memory: a restart forgets at most a minute of it. Every
@@ -1378,8 +1369,9 @@ export class Bus {
     // Taken here, the reports are this call's result and are not also sent
     // as messages: any still owed from earlier turns, oldest first, then
     // the turn that just ended.
-    const taken = this.#take(caller, child);
-    const fresh = this.#report(child, "wait");
+    const call = this.#waitCall(caller, child);
+    const taken = this.#take(caller, child, call);
+    const fresh = this.#report(child, "wait", call);
     const reports = [...taken, ...(fresh ? [fresh.text] : [])];
     if (reports.length > 0) {
       return `${label(child)} ended its turn (${child.status}). ` +
@@ -1460,12 +1452,53 @@ export class Bus {
    * the wait's, so it is spent once and never also given as a message.
    * Called once none of them is on its way as a message.
    */
-  #take(parent: StoredSession, child: StoredSession): string[] {
+  #take(
+    parent: StoredSession,
+    child: StoredSession,
+    call: string | undefined,
+  ): string[] {
     return this.#owedReports(parent, child).map((event) => {
       const message = event.native as BusReceived;
-      this.delivered(parent.id, message.messageId, { received: event.seq });
+      this.delivered(parent.id, message.messageId, {
+        received: event.seq,
+        call,
+      });
       return message.text;
     });
+  }
+
+  /**
+   * The tool-use id of the wait call running now, read from the caller's
+   * log: Claude logs the call before the tool runs. The newest call of
+   * wait_for_session on this child that has no result yet and that no
+   * other wait in this process has claimed. Undefined if none is logged.
+   */
+  #waitCall(caller: StoredSession, child: StoredSession): string | undefined {
+    const { store } = this.#port;
+    const events = store.eventsTail(caller.id, 200).events;
+    const answered = new Set(
+      events.filter((event) => event.kind === "tool_result")
+        .flatMap((event) => toolResultIds(event.native)),
+    );
+    for (const event of events.reverse()) {
+      if (
+        event.kind !== "assistant" || event.source !== "provider" ||
+        event.parentToolUseId || !isRecord(event.native)
+      ) continue;
+      for (const block of contentBlocks(event.native.message)) {
+        if (
+          block.type === "tool_use" && typeof block.id === "string" &&
+          typeof block.name === "string" &&
+          block.name.endsWith("wait_for_session") &&
+          isRecord(block.input) && block.input.sessionId === child.id &&
+          !answered.has(block.id) && !this.#calls.has(block.id)
+        ) {
+          this.#calls.add(block.id);
+          return block.id;
+        }
+      }
+    }
+    return undefined;
   }
 
   async #stop(callerId: string, args: Record<string, unknown>) {
@@ -1926,70 +1959,75 @@ export class Bus {
   delivered(
     sessionId: string,
     messageId: string,
-    taken?: { received: number },
+    taken?: { received: number; call: string | undefined },
   ): void {
     if (this.#acked(sessionId, messageId)) return;
     if (taken) this.#takenHere.add(messageId);
     const native: BusDelivered = taken
-      ? { messageId, via: "wait", received: taken.received }
+      ? {
+        messageId,
+        via: "wait",
+        received: taken.received,
+        ...(taken.call ? { call: taken.call } : {}),
+      }
       : { messageId };
     this.#port.append([[sessionId, ledgerEvent(BUS_DELIVERED, null, native)]]);
   }
 
   /**
-   * Reports a wait took in an earlier helm process, read from the end of
-   * the session's log: `read` if the agent went on past the wait (the
-   * provider logged the wait's own tool result, or anything the agent said
-   * after it), else `unread`, as the rows it took, to give again as
-   * messages: if helm stopped before the agent had the wait's result, it
-   * would otherwise never have them. Worked out once per session per
-   * process; takes made in this process are never among them.
+   * Reports a wait took or made in an earlier helm process that the agent
+   * may never have read, as the rows to give again, once, as messages. One
+   * counts as read only if the provider logged the result of the wait call
+   * that took it, matched by its tool-use id; anything else may have been
+   * cut off by helm stopping, and a duplicate is better than a loss. Read
+   * from the whole log each time it is asked. Takes made in this process
+   * are never among them: their result is read in this process's turns.
    */
-  #waitTaken(sessionId: string): WaitTaken {
-    const known = this.#waitTakenFound.get(sessionId);
-    if (known) return known;
+  #unread(sessionId: string): { rows: EventRecord[]; taken: Set<string> } {
     const { store } = this.#port;
-    const events = store.eventsTail(sessionId, WAIT_LOOKBACK).events;
-    const read = new Set<string>();
-    // Each report taken, with the wait call that took it, if it was logged.
-    const pending = new Map<string, { call: string | null; seq?: number }>();
-    let call: string | null = null;
-    for (const event of events) {
-      const top = event.source === "provider" && !event.parentToolUseId;
-      if (event.kind === BUS_DELIVERED) {
-        const native = event.native as BusDelivered;
-        if (native.via === "wait" && !this.#takenHere.has(native.messageId)) {
-          pending.set(native.messageId, { call, seq: native.received });
-        }
-      } else if (top && event.kind === "assistant") {
-        // The agent went on: it had every tool's result before this.
-        for (const id of pending.keys()) read.add(id);
-        pending.clear();
-        if (event.toolName?.endsWith("wait_for_session")) {
-          call = event.toolUseId;
-        }
-      } else if (top && event.kind === "tool_result") {
-        for (const [id, taken] of pending) {
-          if (!taken.call || taken.call === event.toolUseId) {
-            read.add(id);
-            pending.delete(id);
-          }
-        }
+    const all = (kinds: string[], after: number) => {
+      const found: EventRecord[] = [];
+      for (;;) {
+        const page = store.eventsOfKinds(sessionId, kinds, after);
+        found.push(...page);
+        if (page.length < 1000) return found;
+        after = page.at(-1)!.seq;
       }
+    };
+    const delivered = all([BUS_DELIVERED], 0);
+    const taken = new Map<string, EventRecord>();
+    const again = new Set<string>();
+    for (const event of delivered) {
+      const native = event.native as BusDelivered;
+      if (native.via === "wait") taken.set(native.messageId, event);
+      // A plain row after a take: it was given again as a message.
+      else if (taken.has(native.messageId)) again.add(native.messageId);
     }
-    const unread: EventRecord[] = [];
-    for (const [messageId, taken] of pending) {
-      const row = events.find((event) =>
-        event.kind === BUS_RECEIVED &&
-        (event.native as BusReceived).messageId === messageId
-      ) ?? (taken.seq !== undefined
-        ? store.event(sessionId, taken.seq)
-        : undefined);
-      if (row) unread.push(row);
+    const pending = [...taken.values()].filter((event) => {
+      const native = event.native as BusDelivered;
+      return !this.#takenHere.has(native.messageId) &&
+        !again.has(native.messageId);
+    });
+    if (pending.length === 0) return { rows: [], taken: new Set(taken.keys()) };
+    const answered = new Set(
+      all(["tool_result"], Math.min(...pending.map((event) => event.seq)))
+        .filter((event) =>
+          event.source === "provider" && !event.parentToolUseId
+        )
+        .flatMap((event) => toolResultIds(event.native)),
+    );
+    const rows: EventRecord[] = [];
+    for (const event of pending) {
+      const native = event.native as BusDelivered;
+      if (native.call && answered.has(native.call)) continue;
+      // A report the wait made was recorded with its take, just before it.
+      const row = store.event(sessionId, native.received ?? event.seq - 1);
+      if (
+        row?.kind === BUS_RECEIVED &&
+        (row.native as BusReceived).messageId === native.messageId
+      ) rows.push(row);
     }
-    const found = { read, unread };
-    this.#waitTakenFound.set(sessionId, found);
-    return found;
+    return { rows, taken: new Set(taken.keys()) };
   }
 
   /** The rows to give a session: what it is owed, and any to give again. */
@@ -1997,17 +2035,17 @@ export class Bus {
     const { store } = this.#port;
     const owed = store.undeliveredBus(sessionId);
     const session = store.session(sessionId);
-    // A report a wait took and the agent read is not input to give again
-    // after a restart; one it may not have read is, whatever its age.
-    const { read, unread } = this.#waitTaken(sessionId);
-    const rows = [...again, ...unread].filter((event, i, all) =>
-      all.findIndex((one) => one.seq === event.seq) === i
-    );
-    return [
-      ...rows.filter((event) =>
-        !owed.some((one) => one.seq === event.seq) &&
-        !read.has((event.native as BusReceived).messageId)
+    // A report a wait took is given again only if the agent may not have
+    // read it, whatever its age; never as an ordinary repeat.
+    const unread = this.#unread(sessionId);
+    const rows = [
+      ...again.filter((event) =>
+        !unread.taken.has((event.native as BusReceived).messageId)
       ),
+      ...unread.rows,
+    ];
+    return [
+      ...rows.filter((event) => !owed.some((one) => one.seq === event.seq)),
       ...owed,
     ].filter((event) => {
       // What a session's parent sent it and it had not had when the user
@@ -2126,18 +2164,23 @@ export class Bus {
     const id = (event: EventRecord) => (event.native as BusReceived).messageId;
     // What it had before this began is given again on purpose; anything
     // else a wait may take while an earlier one is being given.
+    const unread = new Set(this.#unread(sessionId).rows.map((e) => e.seq));
     const had = new Set(
-      [...again, ...this.#waitTaken(sessionId).unread]
-        .filter((event) => this.#acked(sessionId, id(event)))
+      again.filter((event) => this.#acked(sessionId, id(event)))
         .map((event) => event.seq),
     );
     for (const event of this.#owed(sessionId, again)) {
-      if (!had.has(event.seq) && this.#acked(sessionId, id(event))) continue;
+      if (
+        !had.has(event.seq) && !unread.has(event.seq) &&
+        this.#acked(sessionId, id(event))
+      ) continue;
       if (!(await this.#give(sessionId, event))) return;
-      // Given again, it is read in this process's turns.
-      const found = this.#waitTakenFound.get(sessionId);
-      if (found) {
-        found.unread = found.unread.filter((one) => one.seq !== event.seq);
+      // A take given again says so, so it is given again once.
+      if (unread.has(event.seq)) {
+        this.#port.append([[
+          sessionId,
+          ledgerEvent(BUS_DELIVERED, null, { messageId: id(event) }),
+        ]]);
       }
     }
   }
@@ -2158,7 +2201,10 @@ export class Bus {
 
   /** Flushes a session in its own queue, from outside it. */
   #flushLater(sessionId: string): void {
-    if (this.#port.store.undeliveredBus(sessionId).length === 0) return;
+    if (
+      this.#port.store.undeliveredBus(sessionId).length === 0 &&
+      this.#unread(sessionId).rows.length === 0
+    ) return;
     this.#port.enqueue(sessionId, () => this.give(sessionId)).catch((
       error,
     ) => console.error("helm: giving a bus message failed", sessionId, error));
@@ -2295,6 +2341,7 @@ export class Bus {
   #report(
     child: StoredSession,
     via: "wait" | "prompt",
+    call?: string,
   ): { text: string } | null {
     const fresh = this.#port.store.session(child.id);
     const turn = fresh && this.#turnEnd(fresh);
@@ -2332,7 +2379,11 @@ export class Bus {
             ledgerEvent(
               BUS_DELIVERED,
               null,
-              { messageId, via: "wait" } satisfies BusDelivered,
+              {
+                messageId,
+                via: "wait",
+                ...(call ? { call } : {}),
+              } satisfies BusDelivered,
             ),
           ] as [string, NewEvent],
         ]
@@ -2477,6 +2528,22 @@ export class Bus {
     this.#graceTimers.clear();
     for (const waiter of [...this.#waiters]) waiter.finish("cancelled");
   }
+}
+
+/** The content blocks of a provider message. */
+function contentBlocks(message: unknown): Record<string, unknown>[] {
+  if (!isRecord(message) || !Array.isArray(message.content)) return [];
+  return message.content.filter(isRecord);
+}
+
+/** The tool-use ids every tool_result block of a provider message answers. */
+function toolResultIds(native: unknown): string[] {
+  if (!isRecord(native)) return [];
+  return contentBlocks(native.message).flatMap((block) =>
+    block.type === "tool_result" && typeof block.tool_use_id === "string"
+      ? [block.tool_use_id]
+      : []
+  );
 }
 
 /** An event of the bus's own bookkeeping, which no agent is shown. */

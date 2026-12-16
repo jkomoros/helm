@@ -276,6 +276,8 @@ export interface BusDelivered {
   via?: "wait";
   /** With `via`: the seq of the `helm.bus.received` it took. */
   received?: number;
+  /** With `via`: the tool-use id of the wait call, where it was logged. */
+  call?: string;
 }
 
 /**

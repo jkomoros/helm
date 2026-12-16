@@ -1263,3 +1263,26 @@ Deno.test("a report a wait takes in a turn the user drove does not make that tur
   );
   await host.stop();
 });
+
+Deno.test("with resume off, a report a wait took and the agent never read is given at the next start", async () => {
+  const store = new Store(":memory:");
+  const before = await rig({ store, bus: { unattendedTurns: 1 } });
+  const parent = await before.start();
+  const child = await before.spawn(parent);
+  before.finish(child, "UNREAD-REPORT");
+  await settle();
+  const wait = await before.driver.tool(parent, "wait_for_session", {
+    sessionId: child,
+  });
+  assertStringIncludes(wait.text, "UNREAD-REPORT");
+  await before.host.stop();
+  const after = await rig({ store, resume: false });
+  await settle();
+  assertEquals(
+    after.driver.calls.filter((c) =>
+      c.id === parent && JSON.stringify(c).includes("UNREAD-REPORT")
+    ).length,
+    1,
+  );
+  await after.host.stop();
+});

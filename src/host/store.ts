@@ -64,7 +64,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   parent_id TEXT,
   -- The group a human chose to list the session under in place of
   -- repo_root. Null for its own.
-  group_root TEXT
+  group_root TEXT,
+  -- Usage credits: 'held' (stopped for spending them, unapproved),
+  -- 'allowed' (the human let it), or null.
+  overage TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -228,6 +231,7 @@ function sessionFromRow(row: Row): StoredSession {
     cwd: row.cwd as string,
     repoRoot: row.repo_root as string,
     groupRoot: row.group_root as string | null,
+    overage: (row.overage ?? null) as StoredSession["overage"],
     profile: row.profile as string,
     mode: row.mode as string,
     model: row.model as string | null,
@@ -290,6 +294,9 @@ export class Store {
     }
     if (!columns.has("group_root")) {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN group_root TEXT");
+    }
+    if (!columns.has("overage")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN overage TEXT");
     }
   }
 
@@ -439,6 +446,7 @@ export class Store {
         | "repoRoot"
         | "groupRoot"
         | "parentId"
+        | "overage"
       > & {
         providerStarted: boolean;
         providerSessionId: string | null;
@@ -482,6 +490,9 @@ export class Store {
     }
     if (changes.parentId !== undefined) {
       columns.push(["parent_id", changes.parentId]);
+    }
+    if (changes.overage !== undefined) {
+      columns.push(["overage", changes.overage]);
     }
     if (changes.sandboxWritePaths !== undefined) {
       columns.push([

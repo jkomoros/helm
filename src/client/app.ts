@@ -104,6 +104,21 @@ interface OpenSubagent {
 }
 
 const VIEW_STORE = "helm.view";
+/** Refusals the page answers with a question of its own, then sends again. */
+const ASKED_FIRST = new Set(["untrusted-directory", "reserve-profile"]);
+
+/**
+ * The question before a reserve profile is used. The host refuses one
+ * until the command says the human agreed.
+ */
+function reserveAgreed(profile: string | undefined): boolean {
+  return confirm(
+    `${
+      profile ? shortProfile(profile) : "This profile"
+    } is a reserve account, used only with your permission. Use it for ` +
+      "this session?",
+  );
+}
 /** A reload waits until nothing has been typed for this long. */
 const TYPING_PAUSE_MS = 1500;
 /** And at most this long for commands already sent to be answered. */
@@ -885,22 +900,28 @@ export class HelmApp extends LitElement {
       model: String(data.get("model") ?? "") || undefined,
       sandbox: data.get("sandbox") === "on",
     };
-    let receipt = await this.#command(command, "start", "untrusted-directory");
-    if (receipt.error?.code === "untrusted-directory") {
-      // The question the agents ask in a terminal before they
-      // first work in a directory.
-      const trusted = confirm(
-        `${receipt.error.message}\n\n${
-          provider?.agent ?? "The agent"
-        } will load that directory's own instructions, settings, hooks and ` +
-          "MCP servers. They can run commands on this Mac without asking. " +
-          "Start only in a directory you trust.",
-      );
-      if (!trusted) return;
-      receipt = await this.#command(
-        { ...command, trustDirectory: true },
-        "start",
-      );
+    let receipt = await this.#command(command, "start", ASKED_FIRST);
+    for (;;) {
+      const code = receipt.error?.code;
+      if (code === "untrusted-directory" && !command.trustDirectory) {
+        // The question the agents ask in a terminal before they
+        // first work in a directory.
+        const trusted = confirm(
+          `${receipt.error!.message}\n\n${
+            provider?.agent ?? "The agent"
+          } will load that directory's own instructions, settings, hooks ` +
+            "and MCP servers. They can run commands on this Mac without " +
+            "asking. Start only in a directory you trust.",
+        );
+        if (!trusted) return;
+        command.trustDirectory = true;
+      } else if (code === "reserve-profile" && !command.useReserve) {
+        if (!reserveAgreed(command.profile ?? provider?.defaultProfile)) {
+          return;
+        }
+        command.useReserve = true;
+      } else break;
+      receipt = await this.#command(command, "start", ASKED_FIRST);
     }
     // A session that failed to start still exists, with the error in it.
     if (receipt.sessionId && this.#sessions.has(receipt.sessionId)) {
@@ -1272,7 +1293,9 @@ export class HelmApp extends LitElement {
       if (session.role === "claims") continue;
       if (session.role === "orchestrator" && !session.archived) {
         orchestrators.push(session);
-      } else if (this.#heldCount(session) > 0) needsYou.push(session);
+      } else if (
+        this.#heldCount(session) > 0 || session.overage === "held"
+      ) needsYou.push(session);
       else if (nested(session)) {
         children.set(session.parentId!, [
           ...(children.get(session.parentId!) ?? []),
@@ -2049,7 +2072,16 @@ export class HelmApp extends LitElement {
         ? provider.label
         : ""}"
       >${row.provider ? providerGlyph(row.provider) : "·"}</span>
-      <span class="usage-name">${shortProfile(row.profile)}</span>
+      <span class="usage-name">${shortProfile(row.profile)}${this.#isReserve(
+          row.profile,
+        )
+        ? html`
+          <span
+            class="usage-reserve"
+            title="A reserve account, used only with your permission"
+          >reserve</span>
+        `
+        : nothing}</span>
     `;
   }
 
@@ -2216,8 +2248,10 @@ export class HelmApp extends LitElement {
     const description = this.#description;
     const provider = this.#providerOf(this.#newProvider);
     if (!description || !provider) return html`<main class="pane"></main>`;
+    // A reserve profile is chosen only by hand, never kept as the choice.
     const profile = this.#newProfile &&
-        provider.profiles.includes(this.#newProfile)
+        provider.profiles.includes(this.#newProfile) &&
+        !this.#isReserve(this.#newProfile)
       ? this.#newProfile
       : provider.defaultProfile;
     return html`
@@ -2301,9 +2335,11 @@ export class HelmApp extends LitElement {
                         <option
                           value="${each}"
                           ?selected="${each === profile}"
-                        >${this.#accountLabel(each)
-                          ? `${each} · ${this.#accountLabel(each)}`
-                          : each}</option>
+                        >${[
+                          each,
+                          this.#accountLabel(each),
+                          this.#isReserve(each) && "reserve",
+                        ].filter(Boolean).join(" · ")}</option>
                       `
                     )}
                   </select>
@@ -2377,12 +2413,57 @@ export class HelmApp extends LitElement {
 
   /** What a session waits on the human for, in a few words, if anything. */
   #needs(session: SessionRecord) {
+    if (session.overage === "held") {
+      return { text: "allow usage credits?", more: 0 };
+    }
     const acts = this.#held.get(session.id) ?? [];
     if (acts.length > 0) return sessionNeeds(acts);
     // Counted by the host, not yet sent to this page.
     return session.heldCount > 0
       ? { text: "answer a request", more: session.heldCount - 1 }
       : null;
+  }
+
+  /**
+   * A session stopped for spending usage credits: the human lets it, for
+   * this session, or leaves it stopped.
+   */
+  #overageCard(session: SessionRecord): TemplateResult {
+    const busy = `overage:${session.id}`;
+    const answer = (decision: "allow" | "deny") =>
+      this.#command(
+        { kind: "answer-overage", sessionId: session.id, decision },
+        busy,
+      );
+    return html`
+      <div class="held-list">
+        <section class="held overage" tabindex="0" aria-label="Usage credits">
+          <div class="held-head">
+            <strong>This session started using usage credits (extra usage).
+              Allow it for this session?</strong>
+          </div>
+          <div class="held-reason">
+            helm stopped it as soon as ${shortProfile(session.profile)} said
+            so; anything spent before then is spent. Allowed, it may use them
+            on this account from now on, and carries on. Not allowed, it stays
+            stopped.
+          </div>
+          <div class="held-actions">
+            <span class="spacer"></span>
+            <button
+              class="held-deny"
+              ?disabled="${this.#busy.has(busy)}"
+              @click="${() => answer("deny")}"
+            >Keep it stopped</button>
+            <button
+              class="primary held-allow"
+              ?disabled="${this.#busy.has(busy)}"
+              @click="${() => answer("allow")}"
+            >Allow for this session</button>
+          </div>
+        </section>
+      </div>
+    `;
   }
 
   #heldCard(act: HeldAct): TemplateResult {
@@ -2493,9 +2574,17 @@ export class HelmApp extends LitElement {
     return [
       profile,
       this.#accountLabel(profile),
+      this.#isReserve(profile) && "reserve",
       hottest && percentOf(hottest) !== null &&
       `${WINDOW_LABEL[hottest.window]} ${percentOf(hottest)}%`,
     ].filter(Boolean).join(" · ");
+  }
+
+  /** Whether a profile is kept in reserve, used only with the human's yes. */
+  #isReserve(profile: string): boolean {
+    return this.#description?.providers.some((provider) =>
+      provider.reserveProfiles?.includes(profile)
+    ) ?? false;
   }
 
   /**
@@ -2593,18 +2682,25 @@ export class HelmApp extends LitElement {
       profile,
     };
     const busy = `move:${session.id}`;
-    let receipt = await this.#command(command, busy, "untrusted-directory");
-    if (receipt.error?.code === "untrusted-directory") {
-      // The question a provider asks in a terminal before it first works in
-      // a directory.
-      const trusted = confirm(
-        `${receipt.error.message}\n\n${provider.label} will load that ` +
-          "directory's own instructions, settings, hooks and MCP servers. " +
-          "They can run commands on this Mac without asking. Move only a " +
-          "session whose directory you trust.",
-      );
-      if (!trusted) return false;
-      receipt = await this.#command({ ...command, trustDirectory: true }, busy);
+    let receipt = await this.#command(command, busy, ASKED_FIRST);
+    for (;;) {
+      const code = receipt.error?.code;
+      if (code === "untrusted-directory" && !command.trustDirectory) {
+        // The question a provider asks in a terminal before it first works
+        // in a directory.
+        const trusted = confirm(
+          `${receipt.error!.message}\n\n${provider.label} will load that ` +
+            "directory's own instructions, settings, hooks and MCP servers. " +
+            "They can run commands on this Mac without asking. Move only a " +
+            "session whose directory you trust.",
+        );
+        if (!trusted) return false;
+        command.trustDirectory = true;
+      } else if (code === "reserve-profile" && !command.useReserve) {
+        if (!reserveAgreed(profile)) return false;
+        command.useReserve = true;
+      } else break;
+      receipt = await this.#command(command, busy, ASKED_FIRST);
     }
     return receipt.status === "succeeded";
   }
@@ -2696,6 +2792,14 @@ export class HelmApp extends LitElement {
               session.cwd,
             )}</span>
             ${this.#accountSelect(session)}
+            ${this.#isReserve(session.profile)
+              ? html`
+                <span
+                  class="badge reserve"
+                  title="A reserve account, used only with your permission"
+                >reserve</span>
+              `
+              : nothing}
             ${provider?.sandbox === false
               ? nothing
               : html`<span>${
@@ -2761,6 +2865,7 @@ export class HelmApp extends LitElement {
           class="transcript"
           .working="${session.status === "working"}"
         ></helm-transcript>
+        ${session.overage === "held" ? this.#overageCard(session) : nothing}
         ${held.length > 0
           ? html`<div class="held-list">${
             held.map((act) => this.#heldCard(act))
@@ -2961,6 +3066,9 @@ export class HelmApp extends LitElement {
               ${provider?.label ?? session.provider} · ${this.#accountLabel(
                 session.profile,
               ) ?? session.profile}
+              ${this.#isReserve(session.profile)
+                ? html`<span class="badge reserve">reserve</span>`
+                : nothing}
             </dd>
             <dt>Model</dt>
             <dd>${this.#modelName(session)}</dd>

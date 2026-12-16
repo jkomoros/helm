@@ -5,6 +5,7 @@
   "defaultProfile": "~/.claude",
   "defaultMode": "auto",
   "defaultCodexProfile": "~/.codex",
+  "reserveProfiles": ["~/.claude-fallback"],
   "defaultSandbox": false,
   "allowBypassPermissions": false,
   "nameSessions": true,

@@ -171,6 +171,30 @@ export interface StoredSession {
   role: SessionRole | null;
   /** The session that spawned this one over the bus. Null: the human did. */
   parentId: string | null;
+  /**
+   * Usage credits (Claude's extra usage, Codex's credits). `held`: the
+   * provider said the session was spending them, unapproved, so helm stopped
+   * it and asks the human. `allowed`: the human let it, for this session on
+   * this profile. Null: neither, and the first sign stops it.
+   */
+  overage: OverageState;
+}
+
+export type OverageState = "held" | "allowed" | null;
+
+/** The kind of the event that records each step of an overage hold. */
+export const OVERAGE_KIND = "helm.overage";
+
+/** The `native` of a `helm.overage` event. */
+export interface OverageEvent {
+  /** `held`: helm stopped the turn. `allowed`, `denied`: the human's answer. */
+  action: "held" | "allowed" | "denied";
+  provider: ProviderId;
+  profile: string;
+  /** For `held`: what the provider reported, as it reported it. */
+  signal?: unknown;
+  /** For an answer: who gave it. */
+  issuedBy?: string;
 }
 
 /**
@@ -551,6 +575,11 @@ export interface StartCommand extends CommandBase {
    * hooks and MCP servers will load.
    */
   trustDirectory?: boolean;
+  /**
+   * The human has agreed to run it on a reserve profile (see
+   * `reserveProfiles` in the config). Only the human's own command can.
+   */
+  useReserve?: boolean;
 }
 
 export interface PromptCommand extends CommandBase {
@@ -691,6 +720,19 @@ export interface MoveCommand extends CommandBase {
    * before work there.
    */
   trustDirectory?: boolean;
+  /** As for `start`: the human agreed to move it to a reserve profile. */
+  useReserve?: boolean;
+}
+
+/**
+ * The human's answer to a session stopped for spending usage credits:
+ * `allow` lets it spend them from now on and carries on the turn; `deny`
+ * leaves it stopped.
+ */
+export interface AnswerOverageCommand extends CommandBase {
+  kind: "answer-overage";
+  sessionId: string;
+  decision: "allow" | "deny";
 }
 
 /**
@@ -877,6 +919,7 @@ export type Command =
   | StopSubagentCommand
   | PromoteSubagentCommand
   | AnswerHeldActCommand
+  | AnswerOverageCommand
   | ClaimsCommand;
 
 /**
@@ -954,6 +997,11 @@ export interface ProviderDescription {
   /** Its configuration directories, each its own login. */
   profiles: string[];
   defaultProfile: string;
+  /**
+   * Those of `profiles` kept in reserve: never chosen for the human, and
+   * used only once the human has agreed.
+   */
+  reserveProfiles: string[];
   modes: ModeDescription[];
   defaultMode: string;
   /** Whether helm's per-session sandbox switch applies. */

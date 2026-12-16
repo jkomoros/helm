@@ -73,6 +73,7 @@ import { machineTools } from "./machine-tools.ts";
 import type { Machines } from "../machines/machines.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
+import { claudeSpendsCredits, codexSpendsCredits } from "./overage.ts";
 import { PullFinder, sessionPullLinks } from "./pulls.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
@@ -85,6 +86,7 @@ import {
 } from "./tasks.ts";
 import {
   type AnswerHeldActCommand,
+  type AnswerOverageCommand,
   type BusReceived,
   CARRY_FAILED_KIND,
   CLAIMS_COMMAND_KINDS,
@@ -105,6 +107,8 @@ import {
   type MoveCommand,
   MOVED_KIND,
   type MovedEvent,
+  OVERAGE_KIND,
+  type OverageEvent,
   type ProfileAccount,
   type ProfileLimit,
   PROMOTED_KIND,
@@ -137,6 +141,11 @@ export interface HostConfig {
   /** Codex's profiles. Left out, `~/.codex` alone. */
   codexProfiles?: string[];
   defaultCodexProfile?: string;
+  /**
+   * Profiles, of any provider, used only with the human's say-so: never a
+   * default, never chosen by helm or an agent. Left out, none.
+   */
+  reserveProfiles?: string[];
   defaultSandbox: boolean;
   idleReleaseMinutes: number;
   /**
@@ -190,6 +199,15 @@ const TEXT_PREVIEW = 400;
 const TITLE_LENGTH = 60;
 const RECENT_DIRECTORIES = 12;
 const ORCHESTRATOR_TITLE = "helm orchestrator";
+/** A session stopped for spending usage credits, as its status says. */
+const OVERAGE_DETAIL =
+  "This session started using usage credits (extra usage). Allow it for " +
+  "this session?";
+/**
+ * How long helm's own calls (naming, claims) keep off a profile seen
+ * spending usage credits, when the provider did not say when that ends.
+ */
+const CREDITS_PAUSE_MS = 60 * 60_000;
 /** Events looked back over to see how an interrupted turn stood. */
 const RESUME_LOOKBACK = 200;
 /** Events looked back over for the agent's turn a typed message answers. */
@@ -540,6 +558,12 @@ export class AgentHost implements HostApi {
   #claimless = new Set<string>();
   /** Calls to an agent for claims that have not answered yet, by session. */
   #agentCalls = new Map<string, AgentCallWaiter>();
+  /**
+   * Profiles a provider said were spending usage credits, until when helm's
+   * own calls keep off them.
+   */
+  #creditsSeen = new Map<string, number>();
+  #now: () => number;
 
   constructor(options: HostOptions) {
     this.#store = options.store;
@@ -555,6 +579,7 @@ export class AgentHost implements HostApi {
       this.#notify({ type: "machines", machines: this.#machines!.list() })
     );
     this.#newId = options.newId ?? (() => crypto.randomUUID());
+    this.#now = options.now ?? Date.now;
     this.#resolveRepo = options.resolveRepo ?? resolveRepoWithGit;
     const bus = options.config.bus ?? DEFAULT_BUS_CONFIG;
     this.#bus = bus.enabled
@@ -637,6 +662,9 @@ export class AgentHost implements HostApi {
           ),
         );
       }
+      // Stopped for spending usage credits, it waits for the human's answer
+      // across a restart, and is not carried on.
+      if (session.overage === "held") continue;
       if (session.status === "working" || session.status === "waiting") {
         // A call made for claims is not picked up again: what it was reading
         // goes back in the queue and a later call reads it.
@@ -851,6 +879,9 @@ export class AgentHost implements HostApi {
       version: this.#providerVersions.get(provider) ?? null,
       profiles: this.#profiles(provider),
       defaultProfile: this.#defaultProfile(provider),
+      reserveProfiles: this.#profiles(provider).filter((profile) =>
+        this.#isReserve(profile)
+      ),
       modes: modes.map((id) => {
         const { label, description } = facts.modes[id] ??
           { label: id, description: "" };
@@ -869,8 +900,35 @@ export class AgentHost implements HostApi {
     return this.#logins(provider).profiles ?? [PROVIDERS[provider].configDir];
   }
 
+  /**
+   * The profile a session runs on when none is named, and the one helm's own
+   * calls run on: never a reserve profile while there is another.
+   */
   #defaultProfile(provider: ProviderId): string {
-    return this.#logins(provider).defaultProfile ?? this.#profiles(provider)[0];
+    const profiles = this.#profiles(provider);
+    const named = this.#logins(provider).defaultProfile ?? profiles[0];
+    if (!this.#isReserve(named)) return named;
+    return profiles.find((profile) => !this.#isReserve(profile)) ?? named;
+  }
+
+  #isReserve(profile: string): boolean {
+    return this.#config.reserveProfiles?.includes(profile) ?? false;
+  }
+
+  /**
+   * A reserve profile is used only when the human's own command says they
+   * agreed to it; never at an agent's or helm's word.
+   */
+  #requireReserveAgreed(
+    profile: string,
+    command: { useReserve?: boolean; issuedBy: string },
+  ): void {
+    if (!this.#isReserve(profile)) return;
+    if (command.useReserve === true && fromHuman(command.issuedBy)) return;
+    throw new CommandError(
+      "reserve-profile",
+      `${profile} is a reserve account, used only with your permission.`,
+    );
   }
 
   /** What the config says of a provider's profiles. */
@@ -1294,6 +1352,8 @@ export class AgentHost implements HostApi {
         return this.#promoteSubagent(command);
       case "answer-held-act":
         return this.#answerHeldAct(command);
+      case "answer-overage":
+        return this.#answerOverage(command, sessionId);
     }
   }
 
@@ -1641,6 +1701,11 @@ export class AgentHost implements HostApi {
   #callAgent(
     call: AgentCall,
   ): { sessionId: string; result: Promise<AgentAnswer> } {
+    const profile = this.#defaultProfile("claude");
+    // Never on usage credits: no one is there to allow them.
+    if (this.#spendsCredits(profile)) {
+      throw new Error(`${profile} is spending usage credits; not calling.`);
+    }
     const sessionId = this.#newId();
     const cwd = join(this.#config.dataDir ?? tmpdir(), "claims", "work");
     mkdirSync(cwd, { recursive: true });
@@ -1653,7 +1718,7 @@ export class AgentHost implements HostApi {
       title: call.title,
       cwd,
       repoRoot: cwd,
-      profile: this.#defaultProfile("claude"),
+      profile,
       mode: modes.includes("default") ? "default" : modes[0],
       model: call.model,
       sandbox: false,
@@ -1793,6 +1858,7 @@ export class AgentHost implements HostApi {
     if (!this.#profiles(provider).includes(profile)) {
       throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
     }
+    this.#requireReserveAgreed(profile, command);
     const mode = command.mode ?? this.#defaultMode(provider);
     this.#requireMode(provider, mode);
     const model = command.model
@@ -1906,6 +1972,12 @@ export class AgentHost implements HostApi {
         this.#configDir("claude", this.#defaultProfile("claude")),
       ];
     if (!driver?.nameSession) return;
+    // A name is not worth usage credits.
+    if (
+      this.#spendsCredits(
+        own.nameSession ? session.profile : this.#defaultProfile("claude"),
+      )
+    ) return;
     let name: string | null;
     try {
       name = await driver.nameSession(prompt, configDir);
@@ -1979,9 +2051,10 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * Starts a child session for the bus. It takes its parent's profile,
-   * permission mode and sandbox setting as they stand: nothing an agent
-   * passes can make a child wider than the session that asked for it. The
+   * Starts a child session for the bus. It takes its parent's profile
+   * (the default in place of a reserve one), permission mode and sandbox
+   * setting as they stand: nothing an agent passes can make a child wider
+   * than the session that asked for it. The
    * directory was checked by the bus, and is still refused here if no
    * session has run in its repository.
    */
@@ -2011,8 +2084,12 @@ export class AgentHost implements HostApi {
           cwd: request.cwd,
           prompt: request.prompt,
           provider,
-          // Another provider's logins are its own: its default one.
-          profile: across ? this.#defaultProfile(provider) : parent.profile,
+          // Another provider's logins are its own: its default one. The
+          // human let the parent use a reserve profile, not its children:
+          // one runs on the provider's default instead.
+          profile: across || this.#isReserve(parent.profile)
+            ? this.#defaultProfile(provider)
+            : parent.profile,
           mode: across
             ? this.#modeWithin(provider, modeWidth(parent.mode))
             : parent.mode,
@@ -2063,6 +2140,7 @@ export class AgentHost implements HostApi {
         "This is a call helm made for its claims. It takes no messages.",
       );
     }
+    this.#requireNotHeldForCredits(session);
     const origin = promptOrigin(issuedBy);
     this.#recordPrompt(session, text, issuedBy, origin, typed);
     if (session.archived) {
@@ -2110,6 +2188,9 @@ export class AgentHost implements HostApi {
     text: string,
     origin?: InputOrigin,
   ): Promise<CommandExecutionResult> {
+    // Nothing reaches an agent stopped for spending usage credits until the
+    // human has answered.
+    this.#requireNotHeldForCredits(this.#store.session(session.id) ?? session);
     const driver = this.#driverFor(session.provider);
     const context = this.#context(session);
     const known = driver.isLive(session.id) ||
@@ -2414,6 +2495,7 @@ export class AgentHost implements HostApi {
       ? this.#resolveRepo(cwd)
       : { repoRoot: session.repoRoot, externalGitDir: null };
     const reprofiled = across || profile !== session.profile;
+    if (reprofiled) this.#requireReserveAgreed(profile, command);
     if (!reprofiled && !relocated) {
       throw new CommandError(
         "already-there",
@@ -2477,8 +2559,11 @@ export class AgentHost implements HostApi {
         : null;
     }
 
-    const interrupted = session.status === "working" ||
-      session.status === "waiting";
+    // One stopped for spending usage credits stays stopped where it spends
+    // them; on another account it starts afresh, with nothing yet allowed.
+    const stillHeld = session.overage === "held" && !reprofiled;
+    const interrupted = !stillHeld &&
+      (session.status === "working" || session.status === "waiting");
     // Ends the turn, open permission requests and background work with it.
     await this.#drivers.get(session.provider)?.release(sessionId);
 
@@ -2512,6 +2597,8 @@ export class AgentHost implements HostApi {
       // A provider without helm's sandbox switch confines by its mode.
       sandbox: driver.source.capabilities.sandbox &&
         (hadSwitch ? session.sandbox : this.#config.defaultSandbox),
+      // What the human allowed was for the account it ran on.
+      ...(reprofiled ? { overage: null } : {}),
       ...(resumes ? {} : {
         providerStarted: false,
         // The agent here is a new session to its provider. helm's own id
@@ -2985,6 +3072,140 @@ export class AgentHost implements HostApi {
 
   // Held acts
 
+  /** Refuses input to a session stopped for spending usage credits. */
+  #requireNotHeldForCredits(session: StoredSession): void {
+    if (session.overage !== "held") return;
+    throw new CommandError(
+      "overage-held",
+      "This session stopped when it started using usage credits (extra " +
+        "usage). Allow that, or deny it, before sending it anything.",
+    );
+  }
+
+  /**
+   * The provider said a session is spending usage credits. Unless the human
+   * allowed that for it, its turn is stopped at once and it waits on the
+   * human. Whatever the provider spent before it said so is spent.
+   */
+  #spendingCredits(sessionId: string, signal: unknown): void {
+    const session = this.#store.session(sessionId);
+    if (!session || this.#stopped) return;
+    // helm's own calls keep off the profile for a while.
+    const resets = isRecord(signal) && typeof signal.resetsAt === "number"
+      ? signal.resetsAt * 1000
+      : 0;
+    this.#creditsSeen.set(
+      session.profile,
+      Math.max(resets, this.#now() + CREDITS_PAUSE_MS),
+    );
+    if (session.overage !== null) return;
+    const driver = this.#driverFor(session.provider);
+    const native: OverageEvent = {
+      action: "held",
+      provider: session.provider,
+      profile: session.profile,
+      signal,
+    };
+    if (session.role === "claims") {
+      // No one is there to ask: the call fails, as one that took too long.
+      const message = "Stopped: it started using usage credits (extra usage).";
+      this.#append(
+        sessionId,
+        helmEvent(OVERAGE_KIND, "system", message, { ...native }),
+      );
+      this.#agentCalls.get(sessionId)?.reject(new Error(message));
+      driver.cancel(sessionId).catch(() => {});
+      this.#fail(sessionId, message);
+      return;
+    }
+    this.#store.updateSession(sessionId, { overage: "held" }, {
+      touch: false,
+    });
+    this.#append(
+      sessionId,
+      helmEvent(
+        OVERAGE_KIND,
+        "system",
+        `Stopped: ${session.profile} started using usage credits (extra ` +
+          "usage), which this session has not been allowed.",
+        { ...native },
+      ),
+    );
+    this.#machines?.stopSession(sessionId);
+    this.#setStatus(sessionId, "waiting");
+    driver.cancel(sessionId).catch((error) =>
+      console.error("helm: stopping a session spending credits failed", error)
+    );
+  }
+
+  /** Whether helm's own calls should keep off a profile now. */
+  #spendsCredits(profile: string): boolean {
+    const until = this.#creditsSeen.get(profile);
+    if (until === undefined) return false;
+    if (until > this.#now()) return true;
+    this.#creditsSeen.delete(profile);
+    return false;
+  }
+
+  /**
+   * The human's answer to a session stopped for spending usage credits.
+   * Allowed, it may spend them from now on, on this profile, and carries on;
+   * denied, it stays stopped until the human sends it something.
+   */
+  async #answerOverage(
+    command: AnswerOverageCommand,
+    sessionId: string,
+  ): Promise<Record<string, unknown>> {
+    const session = this.#requireSession(sessionId);
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-the-user",
+        "Only the user lets a session spend usage credits.",
+      );
+    }
+    if (session.overage !== "held") {
+      throw new CommandError(
+        "not-held",
+        "This session is not waiting on usage credits.",
+      );
+    }
+    const allowed = command.decision === "allow";
+    const native: OverageEvent = {
+      action: allowed ? "allowed" : "denied",
+      provider: session.provider,
+      profile: session.profile,
+      issuedBy: command.issuedBy,
+    };
+    this.#updateSession(
+      sessionId,
+      { overage: allowed ? "allowed" : null },
+      false,
+    );
+    this.#append(
+      sessionId,
+      helmEvent(
+        OVERAGE_KIND,
+        "system",
+        allowed
+          ? `Usage credits allowed for this session on ${session.profile}`
+          : "Usage credits not allowed; the session stays stopped",
+        { ...native },
+      ),
+    );
+    if (!allowed) {
+      this.#setStatus(sessionId, "idle");
+      return { continued: false };
+    }
+    const allowedNow = this.#store.session(sessionId)!;
+    const origin: InputOrigin = { kind: "system", reason: "overage" };
+    const note = "The user allowed this session to use usage credits " +
+      "(extra usage). Carry on where you left off.";
+    this.#recordPrompt(allowedNow, note, HELM_ISSUER, origin);
+    this.#setStatus(sessionId, "working");
+    await this.#give(this.#store.session(sessionId)!, note, origin);
+    return { continued: true };
+  }
+
   #answerHeldAct(
     command: AnswerHeldActCommand,
   ): Promise<Record<string, unknown>> {
@@ -3224,7 +3445,12 @@ export class AgentHost implements HostApi {
     ) {
       this.#updateSession(sessionId, { mode: event.permissionMode }, false);
     }
-    if (view.kind === "rate_limit") this.#recordLimits(session, event);
+    if (view.kind === "rate_limit") {
+      this.#recordLimits(session, event);
+      if (claudeSpendsCredits(event.rate_limit_info)) {
+        this.#spendingCredits(sessionId, event.rate_limit_info);
+      }
+    }
     if (view.kind === "result") this.#settleAgentCall(sessionId, event);
   }
 
@@ -3295,6 +3521,9 @@ export class AgentHost implements HostApi {
     }
     if (view.kind === "rate_limit" && isRecord(params.rateLimits)) {
       this.#recordCodexLimits(session, params.rateLimits);
+      if (codexSpendsCredits(params.rateLimits)) {
+        this.#spendingCredits(session.id, params.rateLimits);
+      }
     }
   }
 
@@ -3559,6 +3788,12 @@ export class AgentHost implements HostApi {
     if (this.#stopped) return;
     const session = this.#store.session(sessionId);
     if (!session) return;
+    // Stopped for spending usage credits, it waits on the human whatever
+    // its provider does meanwhile.
+    if (session.overage === "held") {
+      status = "waiting";
+      detail = OVERAGE_DETAIL;
+    }
     // Something it started still runs and will wake it: listening, not idle.
     const tasks = this.#activityOf(session).running();
     if (status === "idle" && detail === null && tasks.length > 0) {

@@ -40,6 +40,15 @@ export interface HelmConfig {
   codexProfiles: string[];
   defaultCodexProfile: string;
   /**
+   * Profiles of any provider kept in reserve: a fallback login used only
+   * with the human's say-so. helm never picks one by itself (as a default, for
+   * a sub-agent, for a call of its own), and starting a session on one or
+   * moving one there is refused unless the page asked the human first. Claude
+   * profiles with a positive priority in Claude Account Handoff's
+   * `desktop/config.json` (`profilePriorities`) are added to this list.
+   */
+  reserveProfiles: string[];
+  /**
    * Whether a new session starts with Claude Code's own sandbox on. Off,
    * because with it on two ordinary things failed on first try in the live
    * check of 2026-12-15 (Claude Code 2.1.348): a `git commit` whose
@@ -272,10 +281,45 @@ export function claimsConfig(raw: unknown): ClaimsConfig {
   return config;
 }
 
+/**
+ * Where Claude Account Handoff (`claude-desktop-switch`) keeps its settings.
+ * Only its `profilePriorities` are read: configuration, not credentials.
+ */
+export const HANDOFF_CONFIG = join(
+  homedir(),
+  "Library/Application Support/Claude Account Handoff/desktop/config.json",
+);
+
+/**
+ * The Claude profiles Claude Account Handoff keeps in reserve: those it gives
+ * a positive priority, by their directory's name (`claude-other` is
+ * `~/.claude-other`). None when the file is missing or unreadable.
+ */
+export function handoffReserves(path: string = HANDOFF_CONFIG): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Deno.readTextFileSync(path));
+  } catch {
+    return [];
+  }
+  const priorities = typeof parsed === "object" && parsed !== null &&
+      !Array.isArray(parsed)
+    ? (parsed as Record<string, unknown>).profilePriorities
+    : undefined;
+  if (typeof priorities !== "object" || priorities === null) return [];
+  return Object.entries(priorities)
+    .filter(([name, priority]) =>
+      typeof priority === "number" && priority > 0 && /^[\w.-]+$/.test(name)
+    )
+    .map(([name]) => `~/.${name}`);
+}
+
 /** Applies defaults to a parsed config file. `baseDir` anchors `dataDir`. */
 export function resolveConfig(
   raw: Record<string, unknown>,
   baseDir: string,
+  /** Claude Account Handoff's settings, read for its reserve profiles. */
+  handoffConfig: string = HANDOFF_CONFIG,
 ): HelmConfig {
   const profiles = (stringList(raw.profiles, "profiles") ??
     discoverProfiles("claude", ["projects", "settings.json"])).map(
@@ -322,6 +366,16 @@ export function resolveConfig(
     defaultMode: typeof raw.defaultMode === "string" ? raw.defaultMode : "auto",
     codexProfiles,
     defaultCodexProfile,
+    reserveProfiles: [
+      ...new Set([
+        ...(stringList(raw.reserveProfiles, "reserveProfiles") ?? []).map(
+          (profile) => contractHome(expandHome(profile)),
+        ),
+        ...handoffReserves(handoffConfig).filter((profile) =>
+          profiles.includes(profile)
+        ),
+      ]),
+    ],
     defaultSandbox: raw.defaultSandbox === true,
     allowBypassPermissions: raw.allowBypassPermissions === true,
     nameSessions: raw.nameSessions !== false,

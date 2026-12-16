@@ -128,19 +128,20 @@ helm itself makes: see "The user's words, relayed" below.
   parent's model has no such name the choice stands. A session's model is kept
   as the provider reports it, so helm finds the offered id that stands for it.
   The user can still change a child's model.
-- **A child is never wider than its parent.** It takes the parent's profile,
-  permission mode and sandbox setting as they are at the spawn; the tool has no
-  parameter for any of them. A session loads the settings, hooks and MCP servers
-  of the directory it starts in, so a child starts only where a session of the
-  repository already may: the parent's own directory, the repository's root, or
-  the root of a linked worktree that the repository listed when the user started
-  the family. helm records that list in the root session's log
-  (`helm.bus.family`) at its start and reads the record, not the repository, at
-  each spawn: a worktree an agent made since, with whatever settings and hooks
-  it wrote there, is refused, and a family with no record starts in no worktree.
-  A directory beneath one of these is refused. This is not caution for its own
-  sake: checked live, a session started in `repo/sub` ran the hook in
-  `repo/sub/.claude/settings.json` and not the one in
+- **A child is never wider than its parent.** It takes the parent's profile (or,
+  for a parent on a reserve profile, the provider's default: the user allowed
+  the reserve for the parent alone), permission mode and sandbox setting as they
+  are at the spawn; the tool has no parameter for any of them. A session loads
+  the settings, hooks and MCP servers of the directory it starts in, so a child
+  starts only where a session of the repository already may: the parent's own
+  directory, the repository's root, or the root of a linked worktree that the
+  repository listed when the user started the family. helm records that list in
+  the root session's log (`helm.bus.family`) at its start and reads the record,
+  not the repository, at each spawn: a worktree an agent made since, with
+  whatever settings and hooks it wrote there, is refused, and a family with no
+  record starts in no worktree. A directory beneath one of these is refused.
+  This is not caution for its own sake: checked live, a session started in
+  `repo/sub` ran the hook in `repo/sub/.claude/settings.json` and not the one in
   `repo/.claude/settings.json`, so any subdirectory an agent can write is a
   settings root of its own. With the sandbox on, only the parent's own
   directory. A spawn never trusts a new directory. What this still leans on: the

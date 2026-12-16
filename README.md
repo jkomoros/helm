@@ -524,6 +524,19 @@ Do not use the Agent SDK's `sessionStore` to carry a transcript: its resume
 copies the profile's credentials file into a temporary configuration directory
 (0.3.347), which helm must never cause.
 
+**A reserve account is never chosen for you.** A profile in `reserveProfiles` in
+the config, or a Claude profile that Claude Account Handoff gives a positive
+priority (`profilePriorities` in its `desktop/config.json`), is a fallback used
+only with the user's say-so. It is marked "reserve" in every picker, in the
+usage panel, the session header and the details rail, and it is never the
+default profile, the starting choice in a picker, a sub-agent's profile (a child
+of a session on one runs on the provider's default instead) or the profile
+helm's own calls (naming, claims) run on. Starting a session on one, or moving
+one there, is refused unless the command says the user agreed (`useReserve`),
+which the page sends only after asking "… is a reserve account, used only with
+your permission. Use it for this session?". A session already there needs no new
+question for each message.
+
 Where this should grow:
 
 - Choosing the account. The picker shows each profile's fullest usage window;
@@ -580,6 +593,30 @@ What v0 enforces in its own code, and what it leaves to the provider.
   config, and only the session's own provider's. A move obeys the same list, and
   asks before a provider first works in the session's repository, or in the
   repository of the directory it is moved to.
+- Reserve profiles: a session starts on one, or moves to one, only on a command
+  of the user's own that says they agreed (`useReserve`); an agent's command or
+  helm's own is refused even with it. helm never chooses one: not as a default,
+  not for a sub-agent, not for its own calls. See
+  [Moving a session to another account](#moving-a-session-to-another-account).
+- Usage credits (pay-as-you-go use past a plan's limits: Claude's "extra usage",
+  Codex's credits). When a provider reports that a session is spending them and
+  the user has not allowed that for the session, helm interrupts the turn at
+  once, logs a `helm.overage` event with the provider's report, and holds the
+  session as "Needs you" with a card: "This session started using usage credits
+  (extra usage). Allow it for this session?" Nothing reaches it (the user's
+  messages, bus messages, a resume after a restart) until it is answered.
+  Allowing is remembered for that session on that profile and carries the turn
+  on with a short note; denying leaves it stopped. A move to another profile
+  starts afresh, with nothing allowed. helm's own calls (claims, naming) keep
+  off a profile seen spending credits for an hour, or until the window it
+  reported resets. What is read:
+  - Claude: `rate_limit_event`'s `isUsingOverage` or `overageInUse` true, the
+    `overage` window reported as allowing, or a window of the plan refusing
+    while `overageStatus` allows (the next request would be on credits).
+  - Codex: `account/rateLimits/updated` with a window at 100% (or
+    `rateLimitReachedType` `rate_limit_reached`) while `credits` says the
+    account has credits to draw on. Codex has no "using credits" flag, so this
+    is helm's reading of its report.
 - Held acts: every permission request the provider makes is stored before it is
   shown, and stays pending until a human answers or the provider withdraws it.
   An answer names the digest of the act the page displayed; a mismatch releases
@@ -601,16 +638,16 @@ What v0 enforces in its own code, and what it leaves to the provider.
   more than one way to allow, it is asking a question, not permission; helm has
   no card for that, answers `cancelled`, and the agent asks in words instead.
 - What one agent may do to another. A session reaches only its parent and its
-  own children over the bus. A child takes its parent's profile, permission mode
-  and sandbox setting, and works only in its parent's repository; no bus tool
-  answers a held act, changes a mode or trusts a directory, so a child's
-  permission requests are held for a human like any other. A bus message is
-  logged under its own event kinds with a `bus` origin, never as a
-  `helm.prompt`, which only the human and helm itself produce. The user's words
-  reach another session as the user's only when helm copies them from its log at
-  an agent's reference (a `relay` origin); relayed, they answer no held act and
-  carry no permission with them. Depth, live children, live sessions and send
-  rate are capped.
+  own children over the bus. A child takes its parent's profile (the provider's
+  default in place of a reserve one), permission mode and sandbox setting, and
+  works only in its parent's repository; no bus tool answers a held act, changes
+  a mode or trusts a directory, so a child's permission requests are held for a
+  human like any other. A bus message is logged under its own event kinds with a
+  `bus` origin, never as a `helm.prompt`, which only the human and helm itself
+  produce. The user's words reach another session as the user's only when helm
+  copies them from its log at an agent's reference (a `relay` origin); relayed,
+  they answer no held act and carry no permission with them. Depth, live
+  children, live sessions and send rate are capped.
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
   every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,
@@ -649,6 +686,11 @@ What v0 enforces in its own code, and what it leaves to the provider.
   that and helm cannot tell: it does not read the file.
 - An MCP server's form request to the user, allowed, is answered with an empty
   form: helm has no form of its own to fill in yet.
+- Whether usage credits are spent at all. Neither Claude Code (its settings, its
+  Agent SDK options, `claude --help`, as of 2.1.348 and SDK 0.3.347) nor Codex
+  (its app-server protocol, 0.163.0) offers a way to forbid them up front, so
+  helm cannot pass one. Turning extra usage off for the account, where the plan
+  allows it, is the only sure stop; helm's is a backstop.
 - What the model does with what another agent tells it. A bus message reaches it
   marked as a peer's, in words and in the SDK's own `origin` field, but whether
   it is persuaded is the model's affair.
@@ -681,6 +723,19 @@ What v0 enforces in its own code, and what it leaves to the provider.
 - **A linked Mac is within the same reach.** An agent that gets to helm as above
   can let itself use a linked machine, and then run anything there. Link only
   Macs you would let this one's agents use.
+- **Stopping on usage credits comes after the fact.** helm acts on the first
+  report that a session is spending them, and the provider reports with a
+  response, so the request that started it, and anything the turn ran on credits
+  before the report, are already spent: a small amount, but not nothing. Each
+  session is stopped on its own report, so other sessions on the same account
+  may each spend a little more before theirs arrives. Antigravity reports no
+  credits at all (`agy usage` gives only its quota windows), so a session there
+  is not covered; nor is the small call that names a new session, which helm
+  cannot interrupt (it is skipped on a profile known to be spending credits).
+  Codex's coverage is only as good as the inference above.
+- A reserve profile is recognised by its path. Two profiles signed in to the
+  same account are two profiles to helm, so a reserve account reached through a
+  second, unmarked profile is not reserve.
 - A repository trusted once stays trusted. Settings, hooks and MCP servers it
   gains later load without a new question, and its permission rules can still
   let acts through without a held act.

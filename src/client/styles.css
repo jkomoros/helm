@@ -810,6 +810,18 @@ button.usage-line:hover {
   white-space: nowrap;
 }
 
+/* A reserve account: used only with the human's yes. */
+.usage-reserve {
+  margin-left: 5px;
+  font-size: var(--rail-small);
+  color: var(--waiting);
+}
+
+.badge.reserve {
+  color: var(--waiting);
+  border-color: color-mix(in srgb, var(--waiting) 45%, transparent);
+}
+
 .usage-pct {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -1407,6 +1419,10 @@ button.usage-line:hover {
 
 .held-actions button {
   flex: none;
+}
+
+.held-actions .spacer {
+  flex: 1;
 }
 
 .question {

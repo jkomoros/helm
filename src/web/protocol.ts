@@ -272,6 +272,7 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sandbox: raw.sandbox,
         title: optionalText(raw.title, "title", 200),
         trustDirectory: raw.trustDirectory === true,
+        useReserve: raw.useReserve === true,
       };
     }
     case "prompt":
@@ -336,6 +337,7 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         cwd: optionalText(raw.cwd, "cwd", 4096),
         model: optionalText(raw.model, "model", 200),
         trustDirectory: raw.trustDirectory === true,
+        useReserve: raw.useReserve === true,
       };
     case "set-group":
       return {
@@ -385,6 +387,16 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         machine: text(raw.machine, "machine", 100),
         allowed: raw.allowed,
+      };
+    case "answer-overage":
+      if (raw.decision !== "allow" && raw.decision !== "deny") {
+        throw new Error("decision must be allow or deny");
+      }
+      return {
+        ...base,
+        kind: "answer-overage",
+        sessionId: sessionId(),
+        decision: raw.decision,
       };
     case "answer-held-act": {
       if (raw.decision !== "allow" && raw.decision !== "deny") {

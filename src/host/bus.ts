@@ -1449,14 +1449,24 @@ export class Bus {
    * may since have archived something above the session, widened it,
    * narrowed the sender, put something above them in plan mode, or be
    * driving the turn a parent's message would cut into; and the family
-   * may have spent its turns.
+   * may have spent its turns; or the session may be stopped for spending
+   * usage credits.
    */
   #held(
     session: StoredSession,
     message: BusReceived,
     sessions: StoredSession[],
     counted = false,
-  ): "archived" | "user-driving" | "wider" | "plan" | "parked" | null {
+  ):
+    | "archived"
+    | "overage"
+    | "user-driving"
+    | "wider"
+    | "plan"
+    | "parked"
+    | null {
+    // Stopped for spending usage credits, it waits on the human's answer.
+    if (session.overage === "held") return "overage";
     const above = this.#lineage(session, sessions);
     if (above.some((one) => one.archived)) return "archived";
     if (message.from === session.parentId) {

@@ -25,6 +25,7 @@ const claude: ProviderDescription = {
   version: null,
   profiles: ["~/.claude", "~/.claude-work"],
   defaultProfile: "~/.claude",
+  reserveProfiles: [],
   modes: [
     { id: "auto", label: "Auto", description: "" },
     { id: "plan", label: "Plan", description: "" },
@@ -66,6 +67,7 @@ function session(changes: Partial<SessionRecord> = {}): SessionRecord {
     heldCount: 0,
     role: null,
     parentId: null,
+    overage: null,
     running: [],
     subagents: [],
     context: null,

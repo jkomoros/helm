@@ -866,6 +866,12 @@ export class Transcript {
       case "helm.moved":
         note(event.text ?? "Moved to another account");
         return;
+      case "helm.overage":
+        note(
+          event.text ?? "Usage credits",
+          isRecord(native) && native.action === "held" ? "error" : undefined,
+        );
+        return;
       case "helm.error":
         note(event.text ?? "Error", "error");
         return;

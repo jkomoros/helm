@@ -157,6 +157,12 @@ export interface PromptInput {
    * answers `unsupported`.
    */
   quiet?: boolean;
+  /**
+   * Images the human attached, by their saved paths. `text` already names
+   * every attached file; a driver whose provider takes an image as input
+   * of its own (Codex) gives these that way too, and another ignores them.
+   */
+  images?: string[];
 }
 
 /**

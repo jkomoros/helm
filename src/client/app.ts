@@ -292,6 +292,8 @@ export class HelmApp extends LitElement {
   #drafts = new Drafts(tabStorage());
   #attachments = new Attachments(tabStorage(), () => this.requestUpdate());
   #outbox = new Outbox(this.#attachments.tab);
+  /** Each session's composer's files, made as the session is first shown. */
+  #chatFiles = new Map<string, Attachments>();
   /** The view before a reload, until it has been put back. */
   #restoring: SavedView | null = null;
   #reloading = false;
@@ -1257,14 +1259,39 @@ export class HelmApp extends LitElement {
     }
   }
 
+  /** The files attached in a session's composer and not yet sent. */
+  #chatAttachments(sessionId: string): Attachments {
+    let files = this.#chatFiles.get(sessionId);
+    if (!files) {
+      files = new Attachments(
+        tabStorage(),
+        () => this.requestUpdate(),
+        `message:${sessionId}`,
+      );
+      this.#chatFiles.set(sessionId, files);
+    }
+    return files;
+  }
+
   async #send(): Promise<void> {
     const box = this.querySelector<HTMLTextAreaElement>(".composer textarea");
     const text = box?.value ?? "";
     const sessionId = this.#currentId;
-    if (!box || !text.trim() || !sessionId) return;
+    if (!box || !sessionId) return;
+    const attachments = this.#chatAttachments(sessionId);
+    if (!text.trim() && attachments.files.length === 0) {
+      // Files may still be being read.
+      await attachments.ready();
+      if (attachments.files.length === 0) return;
+    }
     const draft = `message:${sessionId}`;
+    // Emptied before anything is awaited, so a second Return sends nothing.
     box.value = "";
     this.#autosize(box);
+    // Taken off the composer now, and stored until helm has them.
+    const files = await attachments.take();
+    // A second Return while the first was waiting took them already.
+    if (!text.trim() && files.length === 0) return;
     this.#views()[0]?.scrollToEnd();
     // Sent as a push-back, the decision is recorded first, with the words.
     const pushBack = this.#pushBack?.sessionId === sessionId
@@ -1272,7 +1299,15 @@ export class HelmApp extends LitElement {
       : null;
     if (pushBack) this.#pushBack = null;
     // Its draft stays until helm has the message, unless more is typed.
-    const receipt = await this.#command({ kind: "prompt", sessionId, text });
+    const receipt = await this.#command({
+      kind: "prompt",
+      sessionId,
+      text,
+      ...(files.length > 0 ? { files: sentFiles(files) } : {}),
+    });
+    if (receipt.status === "succeeded") attachments.sent();
+    // Nothing attached is lost to a failed send either.
+    else if (files.length > 0) await attachments.restore(files);
     if (pushBack) {
       // Recorded once the agent has the words; a failed send pushes back
       // nothing, and the next try still does.
@@ -1384,12 +1419,7 @@ export class HelmApp extends LitElement {
       kind: "feedback",
       text,
       page,
-      files: files.length > 0
-        ? files.map(({ name, url }) => ({
-          name: name.slice(-200),
-          data: base64Of(url),
-        }))
-        : undefined,
+      files: files.length > 0 ? sentFiles(files) : undefined,
     }, id);
     this.#sending.delete(id);
     if (receipt.status === "succeeded") {
@@ -1425,13 +1455,19 @@ export class HelmApp extends LitElement {
     this.#openFeedback();
   }
 
-  async #attach(files: File[]): Promise<void> {
+  async #attach(
+    files: File[],
+    into: Attachments = this.#attachments,
+  ): Promise<void> {
     if (files.length === 0) return;
-    const refused = await this.#attachments.add(files);
+    const refused = await into.add(files);
     if (refused) this.#fail(refused);
   }
 
-  #attachment(file: Attachment): TemplateResult {
+  #attachment(
+    file: Attachment,
+    from: Attachments = this.#attachments,
+  ): TemplateResult {
     return html`
       <li>
         ${file.url.startsWith("data:image/")
@@ -1442,7 +1478,7 @@ export class HelmApp extends LitElement {
           type="button"
           class="plain"
           aria-label="Remove ${file.name}"
-          @click="${() => this.#attachments.remove(file)}"
+          @click="${() => from.remove(file)}"
         >✕</button>
       </li>
     `;
@@ -3673,6 +3709,7 @@ export class HelmApp extends LitElement {
     const held = this.#held.get(session.id) ?? [];
     const needs = this.#needs(session);
     const active = session.status === "working" || session.status === "waiting";
+    const attachments = this.#chatAttachments(session.id);
     const command = (command: NewCommand) => () => this.#command(command);
     const view = this.#viewChoice.of(session.id);
     const pushBack = this.#pushBack?.sessionId === session.id
@@ -3899,7 +3936,60 @@ export class HelmApp extends LitElement {
             </div>
           `
           : html`
-            <div class="composer">
+            <div
+              class="composer"
+              @dragover="${(event: DragEvent) => {
+                // Without this the browser would open the file in helm's place.
+                if (event.dataTransfer?.types.includes("Files")) {
+                  event.preventDefault();
+                }
+              }}"
+              @drop="${(event: DragEvent) => {
+                if (!event.dataTransfer?.types.includes("Files")) return;
+                event.preventDefault();
+                this.#attach([...event.dataTransfer.files], attachments);
+              }}"
+            >
+              ${attachments.files.length > 0
+                ? html`
+                  <ul class="attachments">
+                    ${attachments.files.map((file) =>
+                      this.#attachment(file, attachments)
+                    )}
+                  </ul>
+                `
+                : nothing}
+              <input
+                type="file"
+                multiple
+                hidden
+                @change="${(event: Event) => {
+                  const input = event.currentTarget as HTMLInputElement;
+                  this.#attach([...input.files ?? []], attachments);
+                  // So that the same file can be chosen again.
+                  input.value = "";
+                }}"
+              >
+              <button
+                type="button"
+                class="attach plain"
+                title="Attach files, or paste or drop them here"
+                aria-label="Attach files"
+                @click="${(event: Event) =>
+                  (event.currentTarget as HTMLElement).parentElement
+                    ?.querySelector<HTMLInputElement>("input[type=file]")
+                    ?.click()}"
+              >
+                <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
+                  <path
+                    d="M10.5 4.5 5.4 9.6a1.5 1.5 0 0 0 2.1 2.1l5.3-5.3a3 3 0 0 0-4.2-4.2L3.3 7.5a4.5 4.5 0 0 0 6.4 6.4l4.1-4.1"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.3"
+                    stroke-linecap="round"
+                  />
+                </svg>
+              </button>
               <textarea
                 rows="1"
                 data-draft="message:${session.id}"
@@ -3909,6 +3999,12 @@ export class HelmApp extends LitElement {
                 @input="${(event: Event) =>
                   this.#autosize(event.currentTarget as HTMLTextAreaElement)}"
                 @keydown="${this.#composerKey}"
+                @paste="${(event: ClipboardEvent) => {
+                  const files = filesIn(event.clipboardData);
+                  if (files.length === 0) return;
+                  event.preventDefault();
+                  this.#attach(files, attachments);
+                }}"
               ></textarea>
               ${active
                 ? html`
@@ -4524,3 +4620,11 @@ export class HelmApp extends LitElement {
 }
 
 customElements.define("helm-app", HelmApp);
+
+/** Attached files as a command carries them. */
+function sentFiles(files: Attachment[]): { name: string; data: string }[] {
+  return files.map(({ name, url }) => ({
+    name: name.slice(-200),
+    data: base64Of(url),
+  }));
+}

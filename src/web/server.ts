@@ -10,6 +10,7 @@ import {
   PANEL_ACT,
 } from "../host/types.ts";
 import { PANEL_CSP, panelPage } from "./panel-page.ts";
+import { ATTACHED_IMAGES } from "../host/images.ts";
 import type { PageAssets } from "./assets.ts";
 import {
   authorize,
@@ -402,6 +403,32 @@ export function createHandler(options: WebServerOptions) {
     });
   };
 
+  /**
+   * An image attached to a message, for the transcript to show. Like a
+   * panel, only helm's own page may load it: its address is unguessable,
+   * and a request from another site is refused all the same.
+   */
+  const attached = (request: Request, url: URL): Response => {
+    if (request.headers.get("sec-fetch-site") !== "same-origin") {
+      return new Response("Attachments load only in helm's page", {
+        status: 403,
+      });
+    }
+    const ref = decodeURIComponent(url.pathname.slice(ATTACHED_IMAGES.length));
+    const image = host.attachedImage(ref);
+    if (!image) return new Response("Not found", { status: 404 });
+    return new Response(image.data, {
+      headers: {
+        "content-type": image.type,
+        // Never changed once written.
+        "cache-control": "private, max-age=31536000, immutable",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; sandbox",
+        "referrer-policy": "no-referrer",
+      },
+    });
+  };
+
   const handler = (request: Request): Response | Promise<Response> => {
     const auth = authorize(request.headers, options.allowedLogins);
     if (!auth.ok) return new Response(auth.reason, { status: 403 });
@@ -475,6 +502,7 @@ export function createHandler(options: WebServerOptions) {
         return machine(request, options.machines, needsKey);
     }
     if (url.pathname.startsWith("/panel/")) return panel(request, url);
+    if (url.pathname.startsWith(ATTACHED_IMAGES)) return attached(request, url);
     return new Response("Not found", { status: 404 });
   };
 

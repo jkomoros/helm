@@ -862,6 +862,8 @@ export interface PromptCommand extends CommandBase {
   kind: "prompt";
   sessionId: string;
   text: string;
+  /** Screenshots and the like. With any, `text` may be empty. */
+  files?: AttachedFile[];
 }
 
 /**
@@ -1533,6 +1535,13 @@ export interface HostApi {
    * when it is not a directory.
    */
   directoryInfo(dir: string): DirectoryInfo | undefined;
+  /**
+   * An image attached to a message, by the `ref` its prompt event gives, for
+   * the page to show. Undefined for anything else.
+   */
+  attachedImage(
+    ref: string,
+  ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined;
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }

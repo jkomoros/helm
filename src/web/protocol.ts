@@ -354,6 +354,7 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         kind: "prompt",
         sessionId: sessionId(),
         text: text(raw.text, "text", MAX_TEXT),
+        files: attachedFiles(raw.files),
       };
     case "feedback":
       return {

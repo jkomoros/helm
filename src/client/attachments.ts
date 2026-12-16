@@ -1,7 +1,9 @@
 /**
- * The files attached to feedback that has not been sent yet. Like a draft
- * (`drafts.ts`) they outlive a reload of the page, but in IndexedDB: session
- * storage is too small for a screenshot.
+ * The files attached to feedback, or to a session's message, that has not
+ * been sent yet. Like a draft (`drafts.ts`) they outlive a reload of the
+ * page, but in IndexedDB: session storage is too small for a screenshot.
+ * Each composer has its own, as each has its own draft: the feedback panel's
+ * is the tab's, and each session's is the tab's under the session's draft key.
  */
 
 import { MAX_ATTACHED_BYTES, MAX_ATTACHED_FILES } from "../web/protocol.ts";
@@ -39,6 +41,11 @@ export function refusal(
     } MB.`;
   }
   return null;
+}
+
+/** Where a tab keeps the files of one composer: `scope` is its draft key. */
+export function storeKey(tab: string, scope?: string): string {
+  return scope ? `${tab}:${scope}` : tab;
 }
 
 /** The files of `current`, then those of `restored` not among them. */
@@ -104,10 +111,13 @@ export class Attachments {
   files: Attachment[] = [];
   /** This tab's own key, which outlives a reload of its page. */
   readonly tab: string;
+  /** What they are stored under. */
+  readonly #key: string;
   #changed: () => void;
   #work: Promise<unknown>;
 
-  constructor(storage: Storage | null, changed: () => void) {
+  /** `scope` names the composer, as its draft does; none is feedback's. */
+  constructor(storage: Storage | null, changed: () => void, scope?: string) {
     this.#changed = changed;
     this.tab = storage?.getItem(TAB_KEY) ?? crypto.randomUUID();
     try {
@@ -115,6 +125,7 @@ export class Attachments {
     } catch {
       // Without it the files last as long as the page does.
     }
+    this.#key = storeKey(this.tab, scope);
     this.#work = this.#restore();
   }
 
@@ -153,6 +164,25 @@ export class Attachments {
     this.#set(withRestoredFiles(this.files, files));
   }
 
+  /**
+   * Takes the files to be sent. They leave the composer at once, but stay
+   * stored until `sent`, so a page reloaded before helm answers still has
+   * them, as a draft keeps its text until then.
+   */
+  async take(): Promise<Attachment[]> {
+    await this.#work;
+    const files = this.files;
+    if (files.length === 0) return files;
+    this.files = [];
+    this.#changed();
+    return files;
+  }
+
+  /** The files taken went: what is stored is what is attached now. */
+  sent(): void {
+    this.#save(this.files).catch(() => {});
+  }
+
   remove(file: Attachment): void {
     this.#set(this.files.filter((other) => other !== file));
   }
@@ -172,8 +202,8 @@ export class Attachments {
   async #save(files: Attachment[]): Promise<void> {
     const store = await openStore("readwrite");
     const saved: Saved = { files, savedAt: Date.now() };
-    if (files.length > 0) await settled(store.put(saved, this.tab));
-    else await settled(store.delete(this.tab));
+    if (files.length > 0) await settled(store.put(saved, this.#key));
+    else await settled(store.delete(this.#key));
   }
 
   async #restore(): Promise<void> {
@@ -187,7 +217,7 @@ export class Attachments {
           const cursor = cursors.result;
           if (!cursor) return resolve(mine);
           const value = cursor.value as Saved;
-          if (cursor.key === this.tab) mine = value;
+          if (cursor.key === this.#key) mine = value;
           else if (Date.now() - value.savedAt > KEEP_MS) cursor.delete();
           cursor.continue();
         };

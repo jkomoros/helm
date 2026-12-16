@@ -1445,6 +1445,7 @@ option.reserve {
 
 .user {
   display: flex;
+  align-items: flex-start;
   justify-content: flex-end;
 }
 
@@ -3853,4 +3854,50 @@ helm-info[open] .info-bubble {
 
 .md > .mark-menu + * {
   margin-top: 0;
+}
+
+/* Attaching files to a message */
+
+.composer {
+  flex-wrap: wrap;
+}
+
+.composer .attachments {
+  flex: 1 0 100%;
+  max-height: 20vh;
+}
+
+.composer .attach {
+  align-self: center;
+  padding: 6px;
+}
+
+.sent-files {
+  display: flex;
+  align-items: flex-start;
+  white-space: normal;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.sent-files:only-child {
+  margin-bottom: 0;
+}
+
+.sent-files img {
+  display: block;
+  max-width: 160px;
+  max-height: 120px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+
+.sent-file {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--raised);
+  font-size: 13px;
 }

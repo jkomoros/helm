@@ -273,9 +273,16 @@ way, so it can be opened, talked to and interrupted; archive it to retire it,
 and the next feedback starts a fresh one. `src/host/orchestrator.ts` holds its
 standing instructions.
 
-Feedback can carry files, pasted, dropped or chosen: up to 10, 20 MB in all.
-They are written to `attachments/` in the data directory, which the backup
-includes, and the orchestrator is given their paths. Nothing deletes them.
+Feedback, and any message to a session, can carry files, pasted, dropped or
+chosen (on a phone, from the camera or photo library too): up to 10, 20 MB in
+all. They are written to `attachments/` in the data directory, which the backup
+includes, and the agent is given their paths: Claude opens them with its Read
+tool, which scales an image down to what the model takes, and Antigravity with
+its own. Codex is given each image as an image as well (`localImage`, which
+Codex reads and scales itself). The log keeps each file's name and place, not
+its bytes, and the transcript shows the images, which helm serves only to its
+own page. Nothing deletes them. Each composer's files outlive a reload, kept per
+session like its draft (`src/client/attachments.ts`).
 
 It coordinates rather than writing changes itself: each feature goes to a
 sub-agent of its own (a session spawned over the bus, listed under the

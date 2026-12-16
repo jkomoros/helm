@@ -17,7 +17,13 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { branchName, validBranchName } from "../branch-name.ts";
 import { expandHome } from "../config.ts";
-import { saveAttachments } from "./attachments.ts";
+import {
+  attachedNote,
+  readAttachedImage,
+  saveAttachments,
+  type SavedAttachment,
+} from "./attachments.ts";
+import { imageType } from "./images.ts";
 import {
   Bus,
   BUS_PARKED,
@@ -189,6 +195,7 @@ import {
   PROMOTED_KIND,
   type PromotedEvent,
   type PromoteSubagentCommand,
+  type PromptCommand,
   type ProviderDescription,
   type ProviderId,
   type Receipt,
@@ -1060,6 +1067,13 @@ export class AgentHost implements HostApi {
         : {}),
       ...(this.#checkout ? { checkout: this.#checkout } : {}),
     };
+  }
+
+  attachedImage(
+    ref: string,
+  ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined {
+    const { dataDir } = this.#config;
+    return dataDir ? readAttachedImage(dataDir, ref) : undefined;
   }
 
   directoryInfo(named: string): DirectoryInfo | undefined {
@@ -1934,7 +1948,7 @@ export class AgentHost implements HostApi {
       case "start":
         return this.#startSession(command, sessionId);
       case "prompt":
-        return this.#prompt(sessionId, command.text, command.issuedBy);
+        return this.#message(command, sessionId);
       case "feedback":
         return this.#feedback(command, sessionId);
       case "interrupt":
@@ -2628,6 +2642,7 @@ export class AgentHost implements HostApi {
     issuedBy: string,
     origin: InputOrigin,
     typed?: string,
+    attached: SavedAttachment[] = [],
   ): void {
     const human = origin.kind === "human";
     // Found before the prompt is appended: the agent's turn it answers.
@@ -2639,6 +2654,11 @@ export class AgentHost implements HostApi {
         issuedBy,
         origin,
         ...(human && typed !== undefined ? { typed } : {}),
+        ...(attached.length > 0
+          ? {
+            attachments: attached.map(({ name, ref }) => ({ name, ref })),
+          }
+          : {}),
       }),
     );
     if (!human || session.role === "claims") return;
@@ -2815,10 +2835,20 @@ export class AgentHost implements HostApi {
     const attached = dataDir && files.length > 0
       ? saveAttachments(dataDir, files)
       : [];
-    const prompt = feedbackPrompt(command.text.trim(), command.page, attached);
+    const prompt = feedbackPrompt(
+      command.text.trim(),
+      command.page,
+      attached.map((file) => file.path),
+    );
     const typed = command.text.trim();
     if (this.#store.session(sessionId)) {
-      return await this.#prompt(sessionId, prompt, command.issuedBy, typed);
+      return await this.#prompt(
+        sessionId,
+        prompt,
+        command.issuedBy,
+        typed,
+        attached,
+      );
     }
     return await this.#startSession(
       {
@@ -2838,6 +2868,7 @@ export class AgentHost implements HostApi {
       "orchestrator",
       undefined,
       typed,
+      attached,
     );
   }
 
@@ -2848,6 +2879,8 @@ export class AgentHost implements HostApi {
     spawn?: SpawnRequest,
     /** What the person typed, when the prompt is that in words of helm's. */
     typed?: string,
+    /** Files the person attached, which `command.prompt` names. */
+    attached: SavedAttachment[] = [],
   ): Promise<Record<string, unknown>> {
     const prompt = command.prompt.trim();
     if (!prompt) throw new CommandError("empty-prompt", "Write a prompt.");
@@ -2974,7 +3007,14 @@ export class AgentHost implements HostApi {
     if (brief) {
       this.#appendAll(brief);
     } else {
-      this.#recordPrompt(session, prompt, command.issuedBy, origin, typed);
+      this.#recordPrompt(
+        session,
+        prompt,
+        command.issuedBy,
+        origin,
+        typed,
+        attached,
+      );
       this.#bus?.rootStarted(session);
     }
     if (spawn && this.#bus) {
@@ -2991,6 +3031,7 @@ export class AgentHost implements HostApi {
       const result = await driver.startSession(sessionId, {
         ...context,
         ...this.#input(prompt, origin),
+        ...imagesOf(attached),
       });
       this.#keepProviderSessionId(sessionId, result);
       if (result.status === "succeeded") {
@@ -3187,6 +3228,8 @@ export class AgentHost implements HostApi {
     issuedBy: string,
     /** What the person typed, when `text` is that in words of helm's. */
     typed?: string,
+    /** Files the person attached, which `text` names. */
+    attached: SavedAttachment[] = [],
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
     if (!text.trim()) throw new CommandError("empty-prompt", "Write a prompt.");
@@ -3201,13 +3244,45 @@ export class AgentHost implements HostApi {
     }
     this.#requireNotHeldForCredits(session);
     const origin = promptOrigin(issuedBy);
-    this.#recordPrompt(session, text, issuedBy, origin, typed);
+    this.#recordPrompt(session, text, issuedBy, origin, typed, attached);
     if (session.archived) this.#archive(sessionId, false, issuedBy);
     // The user is here: the family's allowance is theirs to give back, and
     // what the bus held for this session follows what they typed.
     if (origin.kind === "human") this.#bus?.attended(session, issuedBy);
-    await this.#give(session, text, origin);
+    await this.#give(session, text, origin, attached);
     return {};
+  }
+
+  /**
+   * A message the human sent a session, with any files they attached: those
+   * are saved, and the message tells the agent where.
+   */
+  async #message(
+    command: PromptCommand,
+    sessionId: string,
+  ): Promise<Record<string, unknown>> {
+    const files = command.files ?? [];
+    if (files.length === 0) {
+      return await this.#prompt(sessionId, command.text, command.issuedBy);
+    }
+    const session = this.#requireSession(sessionId);
+    const { dataDir } = this.#config;
+    if (!dataDir) {
+      throw new CommandError("no-attachments", "This helm cannot keep files.");
+    }
+    const attached = saveAttachments(dataDir, files);
+    const typed = command.text.trim();
+    const text = [
+      typed || "See what is attached.",
+      attachedNote(attached, session.provider),
+    ].join("\n\n");
+    return await this.#prompt(
+      sessionId,
+      text,
+      command.issuedBy,
+      typed,
+      attached,
+    );
   }
 
   /**
@@ -3219,12 +3294,13 @@ export class AgentHost implements HostApi {
     session: StoredSession,
     text: string,
     origin: InputOrigin,
+    attached: SavedAttachment[] = [],
   ): Promise<void> {
     const sessionId = session.id;
     if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
     if (session.status !== "waiting") this.#setStatus(sessionId, "working");
     const live = this.#driverFor(session.provider).isLive(sessionId);
-    const result = await this.#deliver(session, text, origin);
+    const result = await this.#deliver(session, text, origin, attached);
     if (result.status !== "succeeded") {
       this.#fail(sessionId, result.error?.message ?? "Could not deliver.");
     }
@@ -3243,6 +3319,7 @@ export class AgentHost implements HostApi {
     session: StoredSession,
     text: string,
     origin?: InputOrigin,
+    attached: SavedAttachment[] = [],
   ): Promise<CommandExecutionResult> {
     // Nothing reaches an agent stopped for spending usage credits until the
     // human has answered.
@@ -3258,7 +3335,10 @@ export class AgentHost implements HostApi {
     else if (this.#startedAsks.get(session.id) !== !!context.sandboxAsks) {
       this.#startedAsks.delete(session.id);
     }
-    const from = origin ? this.#input(text, origin) : { text };
+    const from = {
+      ...(origin ? this.#input(text, origin) : { text }),
+      ...imagesOf(attached),
+    };
     if (known) {
       if (live) await this.#tellChange(session, context);
       const result = await driver.prompt(
@@ -5256,4 +5336,11 @@ export class AgentHost implements HostApi {
     else Deno.unrefTimer(timer);
     this.#idleTimers.set(sessionId, timer);
   }
+}
+
+/** The attached images, for a provider that takes images as input. */
+function imagesOf(attached: SavedAttachment[]): { images?: string[] } {
+  const images = attached.filter((file) => imageType(file.path))
+    .map((file) => file.path);
+  return images.length > 0 ? { images } : {};
 }

@@ -141,8 +141,15 @@ function failed(code: string, error: unknown): CommandExecutionResult {
   };
 }
 
-function textInput(text: string) {
-  return [{ type: "text", text, text_elements: [] }];
+/**
+ * A message as Codex takes it: the text, then each image by its path, which
+ * Codex reads, and scales down to what its model takes, itself.
+ */
+export function textInput(text: string, images: string[] = []) {
+  return [
+    { type: "text", text, text_elements: [] },
+    ...images.map((path) => ({ type: "localImage", path })),
+  ];
 }
 
 /** What helm shows for an approval request, and how it answers one. */
@@ -331,7 +338,7 @@ export class CodexDriver implements AgentDriver {
         failed("already-started", "The session is already running."),
       );
     }
-    return this.#open(id, input, null, input.text);
+    return this.#open(id, input, null, input.text, input.images);
   }
 
   async prompt(
@@ -360,7 +367,7 @@ export class CodexDriver implements AgentDriver {
     }
     if (live && !live.closing) {
       try {
-        await this.#send(live, input.text);
+        await this.#send(live, input.text, input.images);
         return { status: "succeeded" };
       } catch (error) {
         return failed("prompt-failed", error);
@@ -374,16 +381,21 @@ export class CodexDriver implements AgentDriver {
       context,
       context.providerSessionId ?? null,
       input.text,
+      input.images,
     );
   }
 
   /** Adds to the running turn, or starts the next one. */
-  async #send(live: LiveSession, text: string): Promise<void> {
+  async #send(
+    live: LiveSession,
+    text: string,
+    images: string[] = [],
+  ): Promise<void> {
     if (live.turnId) {
       try {
         await live.connection.request("turn/steer", {
           threadId: live.threadId,
-          input: textInput(text),
+          input: textInput(text, images),
           expectedTurnId: live.turnId,
         });
         return;
@@ -396,7 +408,7 @@ export class CodexDriver implements AgentDriver {
     // `turn/completed`; the response may come after both.
     await live.connection.request("turn/start", {
       threadId: live.threadId,
-      input: textInput(text),
+      input: textInput(text, images),
       ...(live.model ? { model: live.model } : {}),
     });
   }
@@ -654,6 +666,7 @@ export class CodexDriver implements AgentDriver {
     context: SessionContext,
     threadId: string | null,
     text: string,
+    images: string[] = [],
   ): Promise<CommandExecutionResult> {
     const callbacks = this.#callbacks;
     if (!callbacks) return failed("not-started", "The driver is not started.");
@@ -711,7 +724,7 @@ export class CodexDriver implements AgentDriver {
         throw new Error("Codex did not say which thread it opened.");
       }
       live.threadId = thread.id;
-      await this.#send(live, text);
+      await this.#send(live, text, images);
       return {
         status: "succeeded",
         providerSessionId: thread.id,

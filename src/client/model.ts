@@ -23,8 +23,31 @@ export interface ToolResult {
   isError: boolean;
 }
 
+/** A file attached to a message, as its prompt event names it. */
+export interface SentFile {
+  name: string;
+  ref: string;
+}
+
+/** The files a prompt event says were attached, if any. */
+export function sentFiles(data: Record<string, unknown>): SentFile[] {
+  if (!Array.isArray(data.attachments)) return [];
+  return data.attachments.filter((file): file is SentFile =>
+    isRecord(file) && typeof file.name === "string" &&
+    typeof file.ref === "string"
+  );
+}
+
 export type Item =
-  | { type: "user"; key: string; seq: number; text: string; by: string | null }
+  | {
+    type: "user";
+    key: string;
+    seq: number;
+    text: string;
+    by: string | null;
+    /** Files the human attached, which the page asks helm for by `ref`. */
+    files?: SentFile[];
+  }
   | {
     /** What another session sent this one over the bus, or was sent by it. */
     type: "bus";
@@ -632,12 +655,20 @@ export class Transcript {
           });
           return;
         }
+        const files = sentFiles(data);
+        // With files, the text names where they were saved, for the agent;
+        // the human is shown what they typed, and the files themselves.
+        const typed = files.length > 0 && typeof data.typed === "string"
+          ? data.typed
+          : null;
         push({
           type: "user",
           key: `${seq}`,
           seq,
-          text: typeof data.text === "string" ? data.text : event.text ?? "",
+          text: typed ??
+            (typeof data.text === "string" ? data.text : event.text ?? ""),
           by: typeof data.issuedBy === "string" ? data.issuedBy : null,
+          ...(files.length > 0 ? { files } : {}),
         });
         return;
       }

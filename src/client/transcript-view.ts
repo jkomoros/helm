@@ -16,9 +16,11 @@ import {
   type DraftBlock,
   isSubagentTool,
   type Item,
+  type SentFile,
   toolSummary,
   type Transcript,
 } from "./model.ts";
+import { ATTACHED_IMAGES, imageType } from "../host/images.ts";
 
 /** Items rendered at first, and added per step back. */
 const WINDOW = 120;
@@ -260,7 +262,9 @@ export class TranscriptView extends LitElement {
             ${item.by?.startsWith("session:") || item.by === "helm"
               ? nothing
               : this.#markMenu(item.seq, ["done-when", ...MARK_CHOICES])}
-            <div class="bubble">${item.text}</div>
+            <div class="bubble">${item.files
+              ? sentFilesView(item.files)
+              : nothing}${item.text}</div>
           </div>
         `;
       case "bus": {
@@ -569,3 +573,23 @@ export class TranscriptView extends LitElement {
 }
 
 customElements.define("helm-transcript", TranscriptView);
+
+/** What was attached to a message: each image small, each other file named. */
+function sentFilesView(files: SentFile[]): TemplateResult {
+  return html`<div class="sent-files">${
+    files.map((file) => {
+      const name = file.name;
+      // The name as saved, which is what helm serves by.
+      if (!imageType(file.ref)) {
+        return html`<span class="sent-file" title="${name}">${name}</span>`;
+      }
+      const href = ATTACHED_IMAGES + file.ref.split("/").map(encodeURIComponent)
+        .join("/");
+      return html`
+        <a href="${href}" target="_blank" rel="noopener" title="${name}">
+          <img src="${href}" alt="${name}" loading="lazy">
+        </a>
+      `;
+    })
+  }</div>`;
+}

@@ -7,6 +7,7 @@
  */
 
 import {
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -94,6 +95,7 @@ import {
   renderRecord,
 } from "./handoff.ts";
 import { acpUpdate } from "./acp.ts";
+import { healCwd, healNote, healText, lostAction } from "./heal.ts";
 import {
   addWorktree,
   type CheckoutDirt,
@@ -235,6 +237,7 @@ import {
   type EventRecord,
   type FamilyLanding,
   type FeedbackCommand,
+  HEALED_KIND,
   type HeldAct,
   HELM_ISSUER,
   type HostApi,
@@ -293,6 +296,8 @@ import {
   type TemplateSuggestions,
   TO_SUBAGENT_KIND,
   type ToSubagentEvent,
+  WAITING_ON_USER_KIND,
+  type WaitingOnUserEvent,
 } from "./types.ts";
 
 export interface HostConfig {
@@ -735,6 +740,8 @@ function isTemplateCommand(command: Command): command is TemplateCommand {
 
 /** How often a profile found signed out is looked at again. */
 const LOGIN_RECHECK_MS = 10 * 60_000;
+/** How often helm looks for sessions whose directory is gone. */
+const HEAL_SWEEP_MS = 5 * 60_000;
 
 /** The bus events that change a root's burn flag. */
 const BURN_KINDS = new Set([BUS_BURN, BUS_BURN_OK, BUS_PARKED, BUS_REFILLED]);
@@ -829,6 +836,7 @@ export class AgentHost implements HostApi {
   #loginTimer: ReturnType<typeof setInterval> | undefined;
   /** The bus's burn watch, about once a minute. */
   #burnTimer: ReturnType<typeof setInterval> | undefined;
+  #healTimer: ReturnType<typeof setInterval> | undefined;
   #pulls: PullFinder;
   #git: Runner;
   #lifecycle: LifecycleChecker;
@@ -1134,6 +1142,10 @@ export class AgentHost implements HostApi {
     }
     this.#claims.start();
     this.#redCi.start();
+    // Sessions that failed because their directory went away are healed
+    // now; any other whose directory is gone is healed when next spoken to.
+    this.#healCwds();
+    this.#healTimer = setInterval(() => this.#healCwds(), HEAL_SWEEP_MS);
     if (!this.#config.resumeInterrupted) {
       this.#cutOff.clear();
       // What the bus owes is owed whether or not cut-off turns are resumed.
@@ -1310,6 +1322,7 @@ export class AgentHost implements HostApi {
     this.#stopped = true;
     clearInterval(this.#loginTimer);
     clearInterval(this.#burnTimer);
+    clearInterval(this.#healTimer);
     this.#bus?.stop();
     this.#claims.stop();
     this.#redCi.stop();
@@ -4486,8 +4499,24 @@ export class AgentHost implements HostApi {
     // human has answered.
     this.#requireNotHeldForCredits(this.#store.session(session.id) ?? session);
     const driver = this.#driverFor(session.provider);
-    const context = this.#context(session);
     const live = driver.isLive(session.id);
+    // A provider cannot start in a directory that is gone: most often a
+    // worktree removed once its work landed. Made again, the agent is told.
+    if (!live) {
+      const healed = this.#healCwd(session);
+      if (healed === null) {
+        return {
+          status: "failed",
+          error: {
+            code: "cwd-gone",
+            message: `Its directory, ${session.cwd}, is gone.`,
+            retryable: false,
+          },
+        };
+      }
+      if (healed) text = text.trim() ? `${healed}\n\n${text}` : healed;
+    }
+    const context = this.#context(session);
     const known = live ||
       this.#store.sessionResumeState(session.id)?.providerStarted;
     if (!live) this.#startedAsks.set(session.id, !!context.sandboxAsks);
@@ -6733,6 +6762,77 @@ export class AgentHost implements HostApi {
     const session = this.#store.updateSession(sessionId, changes, { touch });
     if (session) {
       this.#notify({ type: "session", session: this.#report(session) });
+    }
+  }
+
+  /**
+   * Makes a session's directory again if it is gone (`heal.ts`), and notes
+   * what was done in its log. Returns what to tell its agent ("" when the
+   * directory was there), or null when it cannot be made: then the session
+   * waits on the human, under Needs you, to move it.
+   */
+  #healCwd(session: StoredSession): string | null {
+    const heal = healCwd(session.cwd, session.repoRoot);
+    if (heal.kind === "present") return "";
+    const text = healText(session.cwd, heal);
+    if (heal.kind === "remade") {
+      this.#append(
+        session.id,
+        helmEvent(HEALED_KIND, "system", text, { ...heal }),
+      );
+      return healNote(session.cwd, heal);
+    }
+    const action = lostAction(session.cwd);
+    const waiting = this.#store.lastEventOfKind(
+      session.id,
+      WAITING_ON_USER_KIND,
+    );
+    if (
+      (waiting?.native as WaitingOnUserEvent | undefined)?.action !== action
+    ) {
+      this.#append(
+        session.id,
+        helmEvent(HEALED_KIND, "system", text, { ...heal }),
+      );
+      this.#append(
+        session.id,
+        helmEvent(
+          WAITING_ON_USER_KIND,
+          "system",
+          `Waiting on you: ${action}`,
+          {
+            action,
+          } satisfies WaitingOnUserEvent,
+        ),
+      );
+    }
+    return null;
+  }
+
+  /**
+   * The periodic look for sessions whose directory is gone. One that failed
+   * (its last delivery met the missing directory) is healed now and set
+   * idle, so the human's next message just works. One that is merely idle
+   * is left to be healed when it is next spoken to: remaking every removed
+   * worktree of a landed session at once would undo the clean-up.
+   */
+  #healCwds(): void {
+    for (const session of this.#store.listSessions()) {
+      if (
+        session.archived || session.status !== "error" ||
+        session.role === "orchestrator" || existsSync(session.cwd) ||
+        this.#drivers.get(session.provider)?.isLive(session.id)
+      ) continue;
+      this.#enqueue(session.id, () => {
+        const now = this.#store.session(session.id);
+        if (now?.status !== "error" || this.#healCwd(now) === null) {
+          return Promise.resolve();
+        }
+        this.#setStatus(session.id, "idle");
+        return Promise.resolve();
+      }).catch((error) =>
+        console.error("helm: healing a directory failed", session.id, error)
+      );
     }
   }
 

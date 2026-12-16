@@ -42,8 +42,10 @@ debt section.
      and the merge is refused, rebase, re-run the checks, force-push, retry.
   5. `git -C <helm> fetch origin && git -C <helm> merge --ff-only origin/main`
      (or `git -C <helm> pull --ff-only origin main`).
-  6. `git switch --detach && git branch -D <branch>`, then
-     `git -C <helm> worktree remove <worktree>`.
+  6. As the session's very last act, after its final report is written:
+     `git switch --detach && git branch -D <branch>`, then
+     `git -C <helm> worktree remove <worktree>`. If the session is spoken to
+     again, helm makes the worktree again (README, "A directory that is gone").
 
   If `git -C <helm> log origin/main..main` shows commits origin lacks, rebase
   onto `<helm>`'s main instead of origin/main, so the PR carries them, and merge

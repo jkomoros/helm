@@ -250,6 +250,12 @@ export interface ArchivedEvent {
  */
 export const WAITING_ON_USER_KIND = "helm.waiting-on-user";
 
+/**
+ * The kind of the event that records helm finding a session's directory gone,
+ * and making it again or not (`heal.ts`).
+ */
+export const HEALED_KIND = "helm.healed";
+
 /** The `native` of a `helm.waiting-on-user` event. */
 export interface WaitingOnUserEvent {
   /** One line: what the user is to do, as the agent put it. */

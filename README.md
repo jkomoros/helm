@@ -821,6 +821,28 @@ conversation so far are in the old directory.
 - The orchestrator always works in helm's checkout, so it cannot be moved to
   another directory; it can be listed under another group.
 
+### A directory that is gone
+
+A session's directory is most often a linked worktree, and landing ends by
+removing it, so a landed session that is spoken to again would have nowhere to
+start. Before helm starts or resumes an agent it checks the directory
+(`src/host/heal.ts`). If it is gone and was a linked worktree of a repository
+that is still there, helm makes it again at the same path: on its branch if that
+branch still exists, else detached at what the primary checkout has checked out.
+The same path keeps Claude's transcript where Claude looks for it, so the
+conversation goes on with nothing moved. The log says so (`helm.healed`), and
+the agent is told that uncommitted work from before is gone. Anything else that
+is gone (a folder inside a repository, a repository moved or deleted) is not
+made up: the session waits under Needs you for the human to Move it to a
+directory.
+
+Every five minutes, and at start, helm also looks for sessions in error whose
+directory is gone (they failed on it), heals them the same way and sets them
+idle. An idle session is healed only when next spoken to, so the worktrees of
+landed sessions are not all brought back. Removing a worktree a session still
+works in is not refused: the landing steps do exactly that, and the heal makes
+it harmless.
+
 ### Session templates
 
 A template is a saved start for a session: directory, agent, profile, model,

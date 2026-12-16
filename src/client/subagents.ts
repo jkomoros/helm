@@ -281,6 +281,8 @@ export function rowMark(
  */
 export type DotTone =
   | "waiting"
+  /** A session with words the human has not seen. */
+  | "unread"
   | "working"
   | "error"
   | "failed"
@@ -337,6 +339,7 @@ const DOT_RANK: Record<DotTone, number> = {
   working: 1,
   error: 2,
   failed: 2,
+  unread: 2,
   listening: 3,
   idle: 3,
   stopped: 3,
@@ -345,8 +348,8 @@ const DOT_RANK: Record<DotTone, number> = {
 
 /**
  * The dots a folded row shows of what is directly under it, given in the
- * order made: what waits on you first, then what works, then what failed,
- * then the rest as made. Past `cap`, `more` counts what is left out.
+ * order made: what waits on you first, then what works, then what failed
+ * or is unread, then the rest as made. Past `cap`, `more` counts what is left out.
  */
 export function underDots(
   sources: DotSource[],

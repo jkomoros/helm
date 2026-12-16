@@ -113,6 +113,7 @@ import {
   type SubagentTarget,
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
+import { attentionOf } from "./attention.ts";
 import {
   type AnswerHeldActCommand,
   type AnswerOverageCommand,
@@ -160,6 +161,7 @@ import {
   type SessionStatus,
   type SetGroupCommand,
   type SetMachineCommand,
+  type SetReadCommand,
   type StartCommand,
   type StopSubagentCommand,
   type StoredSession,
@@ -1198,6 +1200,7 @@ export class AgentHost implements HostApi {
       ),
       context: this.#contextOf(session).summary(),
       group: session.groupRoot ?? session.repoRoot,
+      ...attentionOf(session, this.#store.attention(session.id)),
     };
   }
 
@@ -1525,7 +1528,7 @@ export class AgentHost implements HostApi {
         command.kind === "set-machine" ||
         command.kind === "answer-held-act" || command.kind === "start" ||
         // The sidebar's own bookkeeping, which a turn need not finish first.
-        command.kind === "clear-subagents";
+        command.kind === "clear-subagents" || command.kind === "set-read";
       // The feedback that starts the orchestrator creates its session before
       // anything else can run, so a second one finds it; and it heads the
       // session's queue, so the second waits until the agent has the first.
@@ -1752,6 +1755,8 @@ export class AgentHost implements HostApi {
         return this.#move(command, sessionId);
       case "set-group":
         return Promise.resolve(this.#setGroup(command, sessionId));
+      case "set-read":
+        return Promise.resolve(this.#setRead(command, sessionId));
       case "clear-subagents":
         return Promise.resolve(this.#clearSubagents(command, sessionId));
       case "message-subagent":
@@ -3403,6 +3408,33 @@ export class AgentHost implements HostApi {
     if (group === session.repoRoot) group = null;
     this.#updateSession(sessionId, { groupRoot: group }, false);
     return { group: group ?? session.repoRoot };
+  }
+
+  /**
+   * Records what the human has seen of a session: all of it, or with
+   * `unread` its newest words again, or with `done` its question too.
+   */
+  #setRead(
+    command: SetReadCommand,
+    sessionId: string,
+  ): Record<string, unknown> {
+    const session = this.#requireSession(sessionId);
+    const state = this.#store.attention(sessionId)!;
+    if (command.state === "unread") {
+      const before = (state.lastWords?.seq ?? 1) - 1;
+      this.#store.setSeen(sessionId, {
+        seenSeq: Math.min(state.seenSeq, before),
+        doneSeq: Math.min(state.doneSeq, before),
+      });
+    } else {
+      this.#store.setSeen(sessionId, {
+        seenSeq: session.lastSeq,
+        ...(command.state === "done" ? { doneSeq: session.lastSeq } : {}),
+      });
+    }
+    const now = this.#store.session(sessionId);
+    if (now) this.#notify({ type: "session", session: this.#report(now) });
+    return {};
   }
 
   /** One of a session's sub-agents, as its log tells of it. */

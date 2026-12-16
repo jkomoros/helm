@@ -62,11 +62,18 @@ export interface SessionActions {
   clearSubagents(ids: string[]): void;
   /** Shows or hides the cleared sub-agents under the row. */
   showCleared(show: boolean): void;
+  /** Marks it read, unread, or its question done. */
+  setRead(state: "read" | "unread" | "done"): void;
 }
 
 export interface SessionMenuContext {
   /** It is the session open beside the sidebar. */
   current: boolean;
+  /**
+   * Its row shows it as unread. Left out, as the host says, unless it is
+   * the session open, which is read as it is shown.
+   */
+  unread?: boolean;
   providers: ProviderDescription[];
   /** The models offered for its profile, once known. */
   models: ModelDescription[];
@@ -103,6 +110,37 @@ function tidy(items: MenuItem[]): MenuItem[] {
   }
   while (out.at(-1)?.kind === "separator") out.pop();
   return out;
+}
+
+/**
+ * Mark as read or unread, as its row shows it now; and for a question it
+ * asked, done, which clears it without an answer.
+ */
+function readItems(
+  session: SessionRecord,
+  unread: boolean,
+  actions: SessionActions,
+  action: (
+    label: string,
+    run: () => void,
+    extra?: Partial<Extract<MenuItem, { kind: "action" }>>,
+  ) => MenuItem,
+): MenuItem[] {
+  if (session.role === "claims" || session.archived) return [];
+  return [
+    unread
+      ? action("Mark as read", () => actions.setRead("read"))
+      : action("Mark as unread", () => actions.setRead("unread"), {
+        title: "Show it as new until it is opened again.",
+      }),
+    ...(session.asks
+      ? [
+        action("Mark as done", () => actions.setRead("done"), {
+          title: "Clear its question without answering it.",
+        }),
+      ]
+      : []),
+  ];
 }
 
 /** Everything helm can do with a session, as its sidebar row offers it. */
@@ -266,6 +304,13 @@ export function sessionMenu(
   return tidy([
     ...(context.current ? [] : [action("Open", actions.open)]),
     action("Open in new tab", actions.openInTab),
+    separator,
+    ...readItems(
+      session,
+      context.unread ?? (session.unread && !context.current),
+      actions,
+      action,
+    ),
     separator,
     action("Rename", actions.rename),
     ...(active

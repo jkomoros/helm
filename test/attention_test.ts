@@ -1,0 +1,157 @@
+import { assertEquals } from "@std/assert";
+import { DatabaseSync } from "node:sqlite";
+import { asksUser, attentionOf } from "../src/host/attention.ts";
+import { Store } from "../src/host/store.ts";
+import type { NewEvent } from "../src/host/store.ts";
+import { rowTone } from "../src/client/attention.ts";
+
+function words(text: string, parentToolUseId: string | null = null): NewEvent {
+  return {
+    source: "provider",
+    kind: "assistant",
+    role: "assistant",
+    text,
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId,
+    native: { text },
+  };
+}
+
+const prompt: NewEvent = {
+  source: "helm",
+  kind: "helm.prompt",
+  role: "user",
+  text: "go on",
+  toolName: null,
+  toolUseId: null,
+  parentToolUseId: null,
+  native: { text: "go on" },
+};
+
+function storeWith(id = "s", path = ":memory:"): Store {
+  const store = new Store(path);
+  store.createSession({
+    id,
+    provider: "claude",
+    title: id,
+    cwd: "/tmp",
+    repoRoot: "/tmp",
+    profile: "~/.claude",
+    mode: "auto",
+    sandbox: true,
+    sandboxWritePaths: [],
+  });
+  return store;
+}
+
+const idle = {
+  status: "idle",
+  archived: false,
+  role: null,
+  parentId: null,
+} as const;
+
+Deno.test("a question is the last paragraph asking something", () => {
+  assertEquals(asksUser("Done. Want me to push it?"), true);
+  assertEquals(asksUser("Pushed.\n\nShall I land it?\n"), true);
+  assertEquals(asksUser("Should I **land it?**"), true);
+  assertEquals(asksUser("Should I land it? I can also wait."), true);
+  assertEquals(asksUser("Which one?\n\n- the red\n- the blue"), true);
+  assertEquals(asksUser("Did it work? Yes.\n\nAll done."), false);
+  assertEquals(asksUser("Fixed the `isReady?` check."), false);
+  assertEquals(asksUser("Done.\n\n```js\nconst a = b ? c : d;\n```"), false);
+  assertEquals(asksUser("See https://x.test/?q=1 for it."), false);
+  assertEquals(asksUser(""), false);
+});
+
+Deno.test("a session is unread when its turn ended with words not yet seen", () => {
+  const store = storeWith();
+  assertEquals(attentionOf(idle, store.attention("s")), {
+    unread: false,
+    asks: false,
+  });
+  store.appendEvent("s", prompt);
+  store.appendEvent("s", words("Done."));
+  assertEquals(attentionOf(idle, store.attention("s")).unread, true);
+  // Not while it works, nor archived.
+  assertEquals(
+    attentionOf({ ...idle, status: "working" }, store.attention("s")).unread,
+    false,
+  );
+  assertEquals(
+    attentionOf({ ...idle, archived: true }, store.attention("s")).unread,
+    false,
+  );
+  // A sub-agent's words are not the session's.
+  store.setSeen("s", { seenSeq: store.session("s")!.lastSeq });
+  store.appendEvent("s", words("sub-agent says", "tool-1"));
+  assertEquals(attentionOf(idle, store.attention("s")).unread, false);
+});
+
+Deno.test("a question waits until something is said to the session, or it is done", () => {
+  const store = storeWith();
+  store.appendEvent("s", words("Want me to push?"));
+  const seen = store.session("s")!.lastSeq;
+  store.setSeen("s", { seenSeq: seen });
+  // Seen, and still asked.
+  assertEquals(attentionOf(idle, store.attention("s")), {
+    unread: false,
+    asks: true,
+  });
+  // Another session's child asks that one, not the human.
+  assertEquals(
+    attentionOf({ ...idle, parentId: "p" }, store.attention("s")).asks,
+    false,
+  );
+  store.setSeen("s", { doneSeq: seen });
+  assertEquals(attentionOf(idle, store.attention("s")).asks, false);
+  store.appendEvent("s", words("Or shall I wait?"));
+  assertEquals(attentionOf(idle, store.attention("s")).asks, true);
+  store.appendEvent("s", prompt);
+  assertEquals(attentionOf(idle, store.attention("s")).asks, false);
+});
+
+Deno.test("sessions from before read state start read and unasked", () => {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-test-" });
+  const path = `${dir}/helm.db`;
+  try {
+    const before = storeWith("s", path);
+    before.appendEvent("s", words("Want me to push?"));
+    before.close();
+    const db = new DatabaseSync(path);
+    db.exec("ALTER TABLE sessions DROP COLUMN seen_seq");
+    db.exec("ALTER TABLE sessions DROP COLUMN done_seq");
+    db.close();
+    const after = new Store(path);
+    assertEquals(attentionOf(idle, after.attention("s")), {
+      unread: false,
+      asks: false,
+    });
+    after.close();
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
+
+Deno.test("a row's dot: what waits on you, then errors, then unread, then status", () => {
+  const plain = { status: "idle", unread: false, asks: false } as const;
+  assertEquals(rowTone(plain, false), "idle");
+  assertEquals(rowTone({ ...plain, unread: true }, false), "unread");
+  // Open on a page that can be seen, it is being read.
+  assertEquals(rowTone({ ...plain, unread: true }, false, true), "idle");
+  assertEquals(rowTone({ ...plain, unread: true, asks: true }, false), "asks");
+  // A question stays while it is open: answering it is the task.
+  assertEquals(rowTone({ ...plain, asks: true }, false, true), "asks");
+  assertEquals(rowTone({ ...plain, asks: true }, true), "waiting");
+  assertEquals(rowTone({ ...plain, status: "waiting" }, false), "waiting");
+  assertEquals(
+    rowTone({ ...plain, status: "error", unread: true }, false),
+    "error",
+  );
+  assertEquals(
+    rowTone({ ...plain, status: "listening", unread: true }, false),
+    "unread",
+  );
+  assertEquals(rowTone({ ...plain, status: "working" }, false), "working");
+});

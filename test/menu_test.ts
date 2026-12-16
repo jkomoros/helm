@@ -54,6 +54,8 @@ function session(changes: Partial<SessionRecord> = {}): SessionRecord {
     repoRoot: "/code/app",
     groupRoot: null,
     group: "/code/app",
+    unread: false,
+    asks: false,
     profile: "~/.claude",
     mode: "auto",
     model: "large",
@@ -177,11 +179,41 @@ const agent = (
   ...(cleared ? { cleared } : {}),
 });
 
+Deno.test("a session's menu marks it read, unread or done", () => {
+  const labels = (record: Partial<SessionRecord>, more = {}) => {
+    const { actions } = recorder();
+    return sessionMenu(session(record), context(actions, more))
+      .flatMap((item) => "label" in item ? [item.label] : [])
+      .filter((label) => label.startsWith("Mark as"));
+  };
+  assertEquals(labels({}), ["Mark as unread"]);
+  assertEquals(labels({ unread: true }), ["Mark as read"]);
+  // The open session is read as it is shown...
+  assertEquals(labels({ unread: true }, { current: true }), [
+    "Mark as unread",
+  ]);
+  // ...unless the user marked it unread there.
+  assertEquals(labels({ unread: true }, { current: true, unread: true }), [
+    "Mark as read",
+  ]);
+  assertEquals(labels({ asks: true }), ["Mark as unread", "Mark as done"]);
+  assertEquals(labels({ unread: true, archived: true }), []);
+  assertEquals(labels({ role: "claims" }), []);
+
+  const { calls, actions } = recorder();
+  const items = sessionMenu(session({ asks: true }), context(actions));
+  choose(items, "Mark as unread");
+  choose(items, "Mark as done");
+  assertEquals(calls, [["setRead", "unread"], ["setRead", "done"]]);
+});
+
 Deno.test("an idle session's menu offers what helm can do with it", () => {
   const { actions } = recorder();
   assertEquals(outline(sessionMenu(session(), context(actions))), [
     "Open",
     "Open in new tab",
+    "--",
+    "Mark as unread",
     "--",
     "Rename",
     "Permission mode >",
@@ -606,6 +638,14 @@ Deno.test("set-group and a move to a directory are checked like any command", ()
   assertEquals(moved.command.cwd, "/y");
   assertEquals(moved.command.profile, undefined);
   assertThrows(() => parse({ kind: "move", sessionId: "s1", cwd: 5 }));
+
+  const read = parse({ kind: "set-read", sessionId: "s1", state: "done" });
+  assert(read.type === "command" && read.command.kind === "set-read");
+  assertEquals(read.command.state, "done");
+  assertThrows(() => parse({ kind: "set-read", sessionId: "s1" }));
+  assertThrows(() =>
+    parse({ kind: "set-read", sessionId: "s1", state: "seen" })
+  );
 });
 
 Deno.test("a session's menu gives it a linked machine and takes it back", () => {

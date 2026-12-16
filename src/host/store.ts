@@ -71,7 +71,12 @@ CREATE TABLE IF NOT EXISTS sessions (
   overage TEXT,
   -- The session's open request to be archived, as JSON, or null. The
   -- requests themselves are in the log (helm.archive.request).
-  archive_request TEXT
+  archive_request TEXT,
+  -- What the human has seen of it: its log up to seen_seq (the blue dot),
+  -- and any question it asked up to done_seq (the amber one). See
+  -- attention.ts.
+  seen_seq INTEGER NOT NULL DEFAULT 0,
+  done_seq INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -162,6 +167,16 @@ export interface NewSession {
   sandboxWritePaths: string[];
   role?: SessionRole | null;
   parentId?: string | null;
+}
+
+/** See `Store.attention`. */
+export interface AttentionState {
+  seenSeq: number;
+  doneSeq: number;
+  /** The newest text the session's own agent wrote, not a sub-agent's. */
+  lastWords: { seq: number; text: string } | null;
+  /** The newest input it was given, by anyone; 0 for none. */
+  lastPromptSeq: number;
 }
 
 export type NewEvent = Omit<EventRecord, "seq" | "ts" | "sessionId">;
@@ -308,6 +323,21 @@ export class Store {
     if (!columns.has("archive_request")) {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN archive_request TEXT");
     }
+    // Every session from before counts as seen, and nothing in it as asked:
+    // the sidebar does not light up all at once.
+    if (!columns.has("seen_seq")) {
+      this.#transaction(() => {
+        this.#db.exec(
+          "ALTER TABLE sessions ADD COLUMN seen_seq INTEGER NOT NULL DEFAULT 0",
+        );
+        this.#db.exec(
+          "ALTER TABLE sessions ADD COLUMN done_seq INTEGER NOT NULL DEFAULT 0",
+        );
+        this.#db.exec(
+          "UPDATE sessions SET seen_seq = last_seq, done_seq = last_seq",
+        );
+      });
+    }
   }
 
   /**
@@ -414,6 +444,57 @@ export class Store {
     return this.#all(
       `SELECT ${SESSION_COLUMNS} FROM sessions s ORDER BY s.updated_at DESC`,
     ).map(sessionFromRow);
+  }
+
+  /**
+   * What the sidebar's unread and question dots are worked out from: how far
+   * the human has seen the session and dealt with its questions, the newest
+   * thing its own agent said, and the newest input it was given.
+   */
+  attention(id: string): AttentionState | undefined {
+    const row = this.#get(
+      "SELECT seen_seq, done_seq FROM sessions WHERE id = ?",
+      id,
+    );
+    if (!row) return undefined;
+    const words = this.#get(
+      `SELECT seq, text FROM events
+       WHERE session_id = ? AND kind = 'assistant' AND source = 'provider'
+         AND parent_tool_use_id IS NULL AND text IS NOT NULL AND text <> ''
+       ORDER BY seq DESC LIMIT 1`,
+      id,
+    );
+    const prompt = this.#get(
+      `SELECT seq FROM events WHERE session_id = ? AND kind = 'helm.prompt'
+       ORDER BY seq DESC LIMIT 1`,
+      id,
+    );
+    return {
+      seenSeq: row.seen_seq as number,
+      doneSeq: row.done_seq as number,
+      lastWords: words
+        ? { seq: words.seq as number, text: words.text as string }
+        : null,
+      lastPromptSeq: (prompt?.seq as number | undefined) ?? 0,
+    };
+  }
+
+  /** Records how far the human has seen a session and dealt with it. */
+  setSeen(id: string, seen: { seenSeq?: number; doneSeq?: number }): void {
+    if (seen.seenSeq !== undefined) {
+      this.#run(
+        "UPDATE sessions SET seen_seq = ? WHERE id = ?",
+        seen.seenSeq,
+        id,
+      );
+    }
+    if (seen.doneSeq !== undefined) {
+      this.#run(
+        "UPDATE sessions SET done_seq = ? WHERE id = ?",
+        seen.doneSeq,
+        id,
+      );
+    }
   }
 
   /** What the driver needs to resume a session that `StoredSession` omits. */

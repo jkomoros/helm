@@ -120,6 +120,7 @@ import {
   underLine,
 } from "./subagents.ts";
 import { inAppWindow, openInBrowser } from "./app-window.ts";
+import { rowTone, TONE_LABEL } from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 
@@ -286,6 +287,10 @@ export class HelmApp extends LitElement {
   #showCleared = new Set<string>();
   /** The dot under a folded row whose bubble a tap pinned open, if any. */
   #peekDot: string | null = null;
+  /** The open session the user marked unread, which opening it leaves so. */
+  #keptUnread: string | null = null;
+  /** The last "seen" sent, as session and seq, so it is sent once. */
+  #seenSent = "";
   /** The session feedback is about, when it was asked for from its menu. */
   #feedbackAbout: string | null = null;
   /**
@@ -345,6 +350,8 @@ export class HelmApp extends LitElement {
     document.addEventListener("visibilitychange", () => {
       // A phone may drop a hidden page without another word.
       if (document.visibilityState === "hidden") this.#saveView();
+      // Seen again: the open session is read, and its row says so.
+      else this.requestUpdate();
     });
     addEventListener("hashchange", () => this.#route());
     // A press anywhere but the dots closes the bubble a tap opened.
@@ -646,6 +653,10 @@ export class HelmApp extends LitElement {
   #showTab(): void {
     let held = 0;
     for (const acts of this.#held.values()) held += acts.length;
+    // A question a session's turn ended on waits on the human too.
+    for (const each of this.#sessions.values()) {
+      if (each.asks && !each.archived) held++;
+    }
     const session = this.#currentId
       ? this.#sessions.get(this.#currentId)
       : undefined;
@@ -690,6 +701,7 @@ export class HelmApp extends LitElement {
     }
     if (id !== this.#currentId) {
       this.#currentId = id;
+      this.#keptUnread = null;
       this.#transcript = null;
       this.#renaming = false;
       if (id) {
@@ -1460,7 +1472,8 @@ export class HelmApp extends LitElement {
       ) {
         orchestrators.push(session);
       } else if (
-        this.#heldCount(session) > 0 || session.overage === "held"
+        this.#heldCount(session) > 0 || session.overage === "held" ||
+        (session.asks && !session.archived)
       ) needsYou.push(session);
       else if (nested(session)) {
         children.set(session.parentId!, [
@@ -1486,8 +1499,10 @@ export class HelmApp extends LitElement {
         ),
         ...(where ? [where] : []),
       ];
+      const tone = this.#toneOf(session);
+      const toneLabel = TONE_LABEL[tone];
       const meta = [
-        needs ? needsText(needs) : STATUS_LABEL[session.status],
+        needs ? needsText(needs) : toneLabel ?? STATUS_LABEL[session.status],
         ...details,
       ].join(" · ");
       const detailsView = [this.#modelName(session), ...(where ? [where] : [])]
@@ -1501,7 +1516,7 @@ export class HelmApp extends LitElement {
         // Bounded, in case stored links ever formed a loop.
         : [];
       const liveOf = (each: SessionRecord) =>
-        this.#needs(each) || each.status === "waiting"
+        this.#needs(each) || each.status === "waiting" || each.asks
           ? "needs-you"
           : each.status === "working"
           ? "working"
@@ -1535,8 +1550,15 @@ export class HelmApp extends LitElement {
               id: child.id,
               kind: "session",
               title: child.title,
-              tone: live === "needs-you" ? "waiting" : child.status,
-              status: needs ? needsText(needs) : STATUS_LABEL[child.status],
+              tone: live === "needs-you"
+                ? "waiting"
+                : this.#toneOf(child) === "unread"
+                ? "unread"
+                : child.status,
+              status: needs
+                ? needsText(needs)
+                : TONE_LABEL[this.#toneOf(child)] ??
+                  STATUS_LABEL[child.status],
               model: serviceAndModel(
                 child,
                 this.#description?.models[child.profile] ?? [],
@@ -1574,7 +1596,7 @@ export class HelmApp extends LitElement {
             ${this.#railRenaming === session.id
               ? html`
                 <div class="session-row renaming">
-                  <span class="dot ${session.status}"></span>
+                  <span class="dot ${tone}"></span>
                   <input
                     class="rail-rename"
                     data-draft="rail-rename:${session.id}"
@@ -1615,16 +1637,21 @@ export class HelmApp extends LitElement {
                   @click="${(event: Event) => this.#longPress.swallow(event)}"
                 >
                   <span
-                    class="dot ${session.status}"
-                    title="${session.status === "listening" &&
-                        session.statusDetail
-                      ? session.statusDetail
-                      : STATUS_LABEL[session.status]}"
+                    class="dot ${tone}"
+                    title="${toneLabel ??
+                      (session.status === "listening" &&
+                          session.statusDetail
+                        ? session.statusDetail
+                        : STATUS_LABEL[session.status])}"
                   ></span>
-                  <span class="session-title">
+                  <span class="session-title ${tone === "unread"
+                    ? "unread"
+                    : ""}">
                     ${session.title}
                     <span class="session-meta" title="${meta}">${needs
                       ? html`<span class="needs">${needsView(needs)}</span>`
+                      : tone === "asks"
+                      ? html`<span class="needs">${toneLabel}</span>`
                       : STATUS_LABEL[session.status]}${detailsView}</span>
                   </span>
                   ${gauge && gauge.level !== "ok"
@@ -2025,6 +2052,7 @@ export class HelmApp extends LitElement {
     const { nodes, hidden, showing } = this.#railOf(session);
     const items = sessionMenu(session, {
       current: session.id === this.#currentId,
+      unread: session.unread && !this.#looking(session),
       providers: this.#description?.providers ?? [],
       models: this.#description?.models[session.profile] ?? [],
       topTierModels: this.#description?.topTierModels,
@@ -2072,6 +2100,7 @@ export class HelmApp extends LitElement {
           this.#command({ kind: "archive", sessionId: session.id, archived }),
         clearSubagents: (ids) => this.#clearSubagents(session.id, ids, true),
         showCleared: (show) => this.#setShowCleared(session.id, show),
+        setRead: (state) => this.#setRead(session, state),
       },
     });
     this.#showMenu(
@@ -2904,6 +2933,56 @@ export class HelmApp extends LitElement {
           : nothing}
       </div>
     `;
+  }
+
+  /** The colour of a session's dot in the sidebar: see `attention.ts`. */
+  #toneOf(session: SessionRecord) {
+    return rowTone(
+      session,
+      this.#needs(session) !== null,
+      this.#looking(session),
+    );
+  }
+
+  /** The session is open on this page, and the page can be seen. */
+  #looking(session: SessionRecord): boolean {
+    return session.id === this.#currentId &&
+      document.visibilityState === "visible" &&
+      this.#keptUnread !== session.id;
+  }
+
+  /**
+   * Tells helm the open session has been seen, once it has something unseen
+   * and the page can be seen: both of the user's pages then stop showing it
+   * as unread.
+   */
+  #markSeen(): void {
+    const session = this.#currentId
+      ? this.#sessions.get(this.#currentId)
+      : undefined;
+    if (!session?.unread || !this.#looking(session)) return;
+    const key = `${session.id}:${session.lastSeq}`;
+    if (this.#seenSent === key) return;
+    this.#seenSent = key;
+    this.#command(
+      { kind: "set-read", sessionId: session.id, state: "read" },
+      undefined,
+      "no-session",
+    );
+  }
+
+  /** Marks a session read, unread or done, from its menu. */
+  #setRead(
+    session: SessionRecord,
+    state: "read" | "unread" | "done",
+  ): void {
+    // Marked unread while open, it stays so until the user leaves it.
+    this.#keptUnread = state === "unread" && session.id === this.#currentId
+      ? session.id
+      : this.#keptUnread === session.id
+      ? null
+      : this.#keptUnread;
+    this.#command({ kind: "set-read", sessionId: session.id, state });
   }
 
   /** How many of a session's acts wait on an answer. */
@@ -4067,6 +4146,7 @@ export class HelmApp extends LitElement {
 
   protected override updated(): void {
     this.#showTab();
+    this.#markSeen();
     for (
       const field of this.querySelectorAll<HTMLElement>("[data-draft]")
     ) {

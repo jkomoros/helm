@@ -142,6 +142,53 @@ Deno.test("provider events are logged verbatim, in order, and move status", asyn
   await host.stop();
 });
 
+Deno.test("a turn's words are unread until seen; a question waits for a reply", async () => {
+  const { host, driver, start, notifications } = await rig();
+  const id = await start();
+  const record = () => host.listSessions().find((each) => each.id === id)!;
+  const setRead = async (state: "read" | "unread" | "done", n: number) => {
+    const receipt = await host.execute({
+      id: `read-${n}`,
+      kind: "set-read",
+      issuedBy: "local",
+      sessionId: id,
+      state,
+    });
+    assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  };
+  driver.emit(id, claudeEvents.init());
+  driver.emit(id, claudeEvents.assistant("Working on it."));
+  // Not while it works.
+  assertEquals([record().unread, record().asks], [false, false]);
+  driver.emit(id, claudeEvents.assistant("Done. Want me to push?"));
+  driver.emit(id, claudeEvents.result("Done. Want me to push?"));
+  assertEquals(record().status, "idle");
+  assertEquals([record().unread, record().asks], [true, true]);
+  // Every page hears it is read, from whichever page read it.
+  notifications.length = 0;
+  await setRead("read", 1);
+  const told = notifications.flatMap((n) =>
+    n.type === "session" && n.session.id === id ? [n.session] : []
+  );
+  assertEquals(told.at(-1)?.unread, false);
+  assertEquals([record().unread, record().asks], [false, true]);
+  await setRead("unread", 2);
+  assertEquals([record().unread, record().asks], [true, true]);
+  await setRead("done", 3);
+  assertEquals([record().unread, record().asks], [false, false]);
+  await setRead("unread", 4);
+  assertEquals(record().asks, true);
+  await host.execute({
+    id: "reply",
+    kind: "prompt",
+    issuedBy: "local",
+    sessionId: id,
+    text: "yes",
+  });
+  assertEquals(record().asks, false);
+  await host.stop();
+});
+
 Deno.test("a session with a background task still running is listening, not idle", async () => {
   const { host, driver, start } = await rig();
   const id = await start();

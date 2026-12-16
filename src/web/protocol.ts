@@ -392,6 +392,18 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         group: raw.group === null ? null : text(raw.group, "group", 4096),
       };
+    case "set-read":
+      if (
+        raw.state !== "read" && raw.state !== "unread" && raw.state !== "done"
+      ) {
+        throw new Error("state must be read, unread or done");
+      }
+      return {
+        ...base,
+        kind: "set-read",
+        sessionId: sessionId(),
+        state: raw.state,
+      };
     case "clear-subagents": {
       if (!Array.isArray(raw.ids) || raw.ids.length > MAX_CLEARED) {
         throw new Error(`ids must be a list of at most ${MAX_CLEARED}`);

@@ -374,6 +374,13 @@ export interface SessionRecord extends StoredSession {
   context: ContextUsage | null;
   /** The group it is listed under: `groupRoot`, else `repoRoot`. */
   group: string;
+  /**
+   * It has said something since the human last had it open (the blue dot).
+   * See `attention.ts`.
+   */
+  unread: boolean;
+  /** Its turn ended on a question to the human, not yet answered. */
+  asks: boolean;
   /** The linked machines the human lets it use; left out when none. */
   machines?: string[];
 }
@@ -798,6 +805,17 @@ export interface MoveCommand extends CommandBase {
  * `allow` lets it spend them from now on and carries on the turn; `deny`
  * leaves it stopped.
  */
+/**
+ * What the human has seen of a session. `read`: all of it, as opening it
+ * does. `unread`: its newest words again, and any question they ask. `done`:
+ * read, and its question dealt with without an answer.
+ */
+export interface SetReadCommand extends CommandBase {
+  kind: "set-read";
+  sessionId: string;
+  state: "read" | "unread" | "done";
+}
+
 /** The user turns down a session's request to be archived. */
 export interface DismissArchiveRequestCommand extends CommandBase {
   kind: "dismiss-archive-request";
@@ -1022,6 +1040,7 @@ export type Command =
   | RefillBusBudgetCommand
   | MoveCommand
   | SetGroupCommand
+  | SetReadCommand
   | SetMachineCommand
   | ClearSubagentsCommand
   | MessageSubagentCommand

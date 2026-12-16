@@ -42,8 +42,12 @@ const BRIDGE = `<script>
       }
     }
   });
-  const size = () =>
-    post({ helm: "size", height: document.documentElement.scrollHeight });
+  // The document's own height: scrollHeight is never less than the frame's,
+  // so a panel could grow but never shrink.
+  const size = () => post({
+    helm: "size",
+    height: Math.ceil(document.documentElement.getBoundingClientRect().height),
+  });
   addEventListener("load", size);
   new ResizeObserver(size).observe(document.documentElement);
   post({ helm: "ready" });

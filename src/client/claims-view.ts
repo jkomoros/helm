@@ -1707,6 +1707,11 @@ export class ClaimsPane {
                   Version ${instructions.version}, ${when(instructions.ts)}.
                   Also written to <code>claims/instructions.md</code> in the
                   data directory.
+                  ${snapshot.wordings.some((wording) =>
+                      wording.state === "proposed"
+                    )
+                    ? "Shorter wordings of some lines are waiting for your yes or no on the Gardener tab."
+                    : nothing}
                 </p>
                 <pre class="instructions">${instructions.content}</pre>
               `

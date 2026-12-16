@@ -732,6 +732,17 @@ export class AgentHost implements HostApi {
         // A call made for claims is not picked up again: what it was reading
         // goes back in the queue and a later call reads it.
         if (session.role !== "claims") interrupted.set(session.id, "working");
+        // The turn ends here with no turn end of the provider's: the mark
+        // keeps what it said from being read as a later turn's answer.
+        this.#append(
+          session.id,
+          helmEvent(
+            "helm.note",
+            "system",
+            "helm restarted while this session was working",
+            { turnCutOff: "restart" },
+          ),
+        );
         this.#store.updateSession(session.id, {
           status: "idle",
           statusDetail: "helm restarted while this session was working. " +

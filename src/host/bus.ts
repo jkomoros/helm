@@ -173,6 +173,20 @@ const OWNER_MESSAGES = 20;
 const ANSWERING_LENGTH = 1500;
 /** Kinds that end a turn: the provider's result, or helm's record of a failure. */
 const TURN_END_KINDS = ["result", "helm.error"];
+/**
+ * What cuts a turn off where the provider may log no turn end: a stop, and
+ * a restart of helm, resumed or not.
+ */
+const CUT_KINDS = ["helm.interrupt", "helm.resumed", "helm.note"];
+/** Why an event cut a turn off, or null if it is not such a cut. */
+function cutBy(event: EventRecord): string | null {
+  if (event.kind === "helm.interrupt") return "it was stopped";
+  if (event.kind === "helm.resumed") return "helm restarted";
+  return event.kind === "helm.note" && isRecord(event.native) &&
+      event.native.turnCutOff === "restart"
+    ? "helm restarted"
+    : null;
+}
 /** How long a wait holds on for a turn end the status change ran ahead of. */
 const TURN_END_GRACE_MS = 2000;
 /**
@@ -1735,19 +1749,19 @@ export class Bus {
     before = Number.MAX_SAFE_INTEGER,
     after = 0,
   ): Generator<EventRecord> {
-    const PAGE = 100;
-    for (let below = before;;) {
+    // Most reads want the newest one; a page grows only as a read goes on.
+    for (let below = before, size = 4;; size = Math.min(size * 4, 256)) {
       const page = this.#port.store.newestOfKinds(
         sessionId,
         kinds,
         below,
-        PAGE,
+        size,
       );
       for (const event of page) {
         if (event.seq <= after) return;
         if (!event.parentToolUseId) yield event;
       }
-      if (page.length < PAGE) return;
+      if (page.length < size) return;
       below = page.at(-1)!.seq;
     }
   }
@@ -1951,32 +1965,46 @@ export class Bus {
     if (failure && failure.seq > (result?.seq ?? 0) && !error) {
       return `The session stopped with an error: ${failure.text ?? "?"}`;
     }
-    // Claude's result carries the final text; the others' do not, so it is
-    // the last message the agent said in the turn.
-    let text = (result && spokenText(result.native)) ?? "";
+    // The turn being told of: from the turn end before it to its own, or to
+    // now if it has none (still going, or its process ended in error).
+    const ended = live(session.status) ? 0 : this.#ownTurnEnd(session.id);
+    const began = this.#ownTurnEnd(session.id, ended || undefined);
+    const before = ended ? ended + 1 : Number.MAX_SAFE_INTEGER;
+    // Claude's result carries the final text; the others' do not. Only the
+    // result that ends this turn is this turn's.
+    const end = result && result.seq === ended ? result : undefined;
+    let text = (end && spokenText(end.native)) ?? "";
     if (!text) {
       // The last thing the agent itself said in this turn, in whichever
       // protocol the event is: Claude's, Codex's or ACP's, mixed in a moved
       // session. Never what it said in a turn before: a turn that said
-      // nothing reports that it said nothing.
-      const ended = live(session.status) ? 0 : this.#ownTurnEnd(session.id);
-      const began = this.#ownTurnEnd(session.id, ended || undefined);
-      const before = ended ? ended + 1 : Number.MAX_SAFE_INTEGER;
+      // nothing reports that it said nothing. A turn cut off with no turn
+      // end of its own (stopped, or by a restart) runs into the next; what
+      // it said is told as said before the cut, not as this turn's answer.
+      let cut: string | null = null;
       for (
         const event of this.#ownNewest(
           session.id,
-          ["assistant"],
+          ["assistant", ...CUT_KINDS],
           before,
           began,
         )
       ) {
+        const why = cutBy(event);
+        if (why) {
+          cut ??= why;
+          continue;
+        }
         text = spokenText(event.native) ?? "";
+        if (text && cut) {
+          text = `(nothing said since ${cut}; before that it said:)\n\n${text}`;
+        }
         if (text) break;
       }
     }
     if (!text) {
-      text = result?.text
-        ? `(no final message; the turn ended: ${result.text})`
+      text = end?.text
+        ? `(no final message; the turn ended: ${end.text})`
         : "(no final message)";
     }
     return error +

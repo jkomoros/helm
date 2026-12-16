@@ -470,10 +470,13 @@ kind every dialect maps to, whether it ran to its end by the dialect's own word
 `end_turn`), and its final text by `spokenText`: Claude's result, Codex's last
 `agentMessage`, or ACP's last whole text message, never a thought, a fragment or
 an image. The text is looked for only in the turn being reported, back to the
-turn end before it, so a turn that said nothing is reported as saying nothing.
-Events a provider's own sub-agent logs into the session (a Codex thread the
-child started, marked with `parentToolUseId`) are not the session's: their words
-and turn ends are skipped.
+turn end before it, so a turn that said nothing is reported as saying nothing. A
+turn cut off with no turn end of its own (stopped and prompted again at once, or
+cut off by a restart of helm, which logs a note saying so) runs into the next
+one; what it said is reported labelled as said before the stop or restart, not
+as the later turn's answer. Events a provider's own sub-agent logs into the
+session (a Codex thread the child started, marked with `parentToolUseId`) are
+not the session's: their words and turn ends are skipped.
 
 **Not yet.** A Codex or Antigravity session has no bus tools, so it cannot lead.
 The plan for that: the same tools through a small stdio MCP server that helm

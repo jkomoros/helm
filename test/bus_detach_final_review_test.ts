@@ -12,7 +12,7 @@ import {
   codexEvents,
   FakeDriver,
 } from "./fake-driver.ts";
-import { cwd, settle } from "./bus-rig.ts";
+import { cwd, rig, settle } from "./bus-rig.ts";
 
 /** A bus rig whose host also offers Antigravity and Codex. */
 async function mixed() {
@@ -219,4 +219,126 @@ Deno.test({
     assertEquals(texts[1], "here is the chart");
     await host.stop();
   },
+});
+
+// Second review, of the reworked branch (4a12f9e).
+
+/** The texts of the reports a parent has been given, in the bus rig. */
+function reportTexts(store: Store, parent: string): string[] {
+  return store.eventsAfter(parent, 0).filter((e) =>
+    e.kind === "helm.bus.received" &&
+    (e.native as { type?: string }).type === "report"
+  ).map((e) => (e.native as { text: string }).text);
+}
+
+// Finding 4: a turn whose process ends in error reports the turn before's
+// answer under the error. With the session in error, `#finalText` skips its
+// early return for a newer `helm.error`, and reads the newest own `result`,
+// which is the earlier turn's, without checking it is in this turn.
+Deno.test({
+  name:
+    "review(final 2): a turn that crashes saying nothing is not reported with the turn before's answer",
+  fn: async () => {
+    const { host, store, driver, start, spawn, finish } = await rig();
+    const parent = await start();
+    const child = await spawn(parent);
+    finish(child, "first part");
+    finish(parent, "waiting");
+    await settle();
+    const sent = await driver.tool(parent, "send_message", {
+      to: child,
+      text: "second part",
+    });
+    assertEquals(sent.isError, false, sent.text);
+    await settle();
+    driver.close(child, "the process exited");
+    await settle();
+    const texts = reportTexts(store, parent);
+    assertEquals(texts.length, 2, JSON.stringify(texts));
+    assertEquals(texts[1].includes("first part"), false, texts[1]);
+    await host.stop();
+  },
+});
+
+// Finding 5: a turn cut off by a restart leaves no turn end, so the next turn
+// reads back across it: a turn after the restart that says nothing was
+// reported with what the cut-off turn had said, as its own final message.
+// Fixed by labelling those words as said before the restart.
+Deno.test({
+  name:
+    "review(final 2): a turn after a restart that says nothing reports the cut-off turn's words as said before the restart",
+  fn: async () => {
+    const store = new Store(":memory:");
+    const before = await rig({ store });
+    const parent = await before.start();
+    const child = await before.spawn(parent);
+    before.finish(child, "first part");
+    before.finish(parent, "waiting");
+    await settle();
+    const sent = await before.driver.tool(parent, "send_message", {
+      to: child,
+      text: "second part",
+    });
+    assertEquals(sent.isError, false, sent.text);
+    await settle();
+    before.driver.emit(child, claudeEvents.assistant("half way through"));
+    await settle();
+    await before.host.stop();
+
+    const after = await rig({ store });
+    await settle();
+    // The user wakes the parent, which hands the child more.
+    await after.execute({ kind: "prompt", sessionId: parent, text: "go on" });
+    await settle();
+    const again = await after.driver.tool(parent, "send_message", {
+      to: child,
+      text: "third part",
+    });
+    assertEquals(again.isError, false, again.text);
+    await settle();
+    after.driver.emit(child, {
+      type: "result",
+      subtype: "error_during_execution",
+    });
+    await settle();
+    const texts = reportTexts(store, parent);
+    assertEquals(texts.length, 2, JSON.stringify(texts));
+    // Told, but as what the cut-off turn said, not as this turn's answer.
+    assertEquals(
+      texts[1],
+      "(nothing said since helm restarted; before that it said:)\n\n" +
+        "half way through",
+    );
+    await after.host.stop();
+  },
+});
+
+// Suspicion of the same class: an Antigravity turn the user stops, then
+// prompts again at once. The ACP driver drops the stopped turn's response
+// (another turn has begun), so no turn end parts the two.
+Deno.test("review(final 2): an Antigravity turn stopped and prompted again at once is not reported with the stopped turn's words", async () => {
+  const { host, store, agy, family, send } = await mixed();
+  const { parent, child } = await family("antigravity");
+  await send(parent, child, "second part");
+  agy.emit(child, said("half way through"));
+  await settle();
+  const stopped = await host.execute(
+    {
+      id: "stop-1",
+      issuedBy: "alice",
+      kind: "interrupt",
+      sessionId: child,
+    } as never,
+  );
+  assertEquals(stopped.status, "succeeded", JSON.stringify(stopped));
+  await send(parent, child, "third part");
+  agy.emit(child, acpEvents.ended());
+  await settle();
+  const { texts } = reports(store, parent, child);
+  assertEquals(
+    texts.at(-1),
+    "(nothing said since it was stopped; before that it said:)\n\n" +
+      "half way through",
+  );
+  await host.stop();
 });

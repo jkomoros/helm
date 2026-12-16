@@ -209,9 +209,22 @@ export interface RescueResult {
   problems: string[];
 }
 
-function uniqueBranch(repoRoot: string, wanted: string): string {
+/**
+ * `wanted`, or `wanted-2`, `wanted-3` and so on: the first that is neither a
+ * branch of `repoRoot` already nor, given `fallbackRoot`, a directory where
+ * its worktree would go.
+ */
+export function uniqueBranch(
+  repoRoot: string,
+  wanted: string,
+  fallbackRoot?: string,
+): string {
+  const taken = (name: string) =>
+    branchExists(repoRoot, name) ||
+    (fallbackRoot !== undefined &&
+      existsSync(worktreePlace(repoRoot, name, fallbackRoot)));
   let name = wanted;
-  for (let n = 2; branchExists(repoRoot, name); n++) name = `${wanted}-${n}`;
+  for (let n = 2; taken(name); n++) name = `${wanted}-${n}`;
   return name;
 }
 
@@ -268,7 +281,11 @@ export function rescueCheckout(
     const files = group.files.map((path) => byPath.get(path))
       .filter((file): file is CheckoutFile => file !== undefined);
     if (files.length === 0) continue;
-    const branch = uniqueBranch(dir, `${repo}-wip-${group.short}`);
+    const branch = uniqueBranch(
+      dir,
+      `${repo}-wip-${group.short}`,
+      options.fallbackRoot,
+    );
     const path = addWorktree(dir, branch, options.fallbackRoot, dirt.head);
     const moved: RescuedGroup = { short: group.short, branch, path, files: [] };
     result.groups.push(moved);

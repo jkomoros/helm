@@ -103,6 +103,44 @@ Deno.test("a session asked to start in a new worktree starts there", async () =>
   await stop();
 });
 
+Deno.test("a blank branch is named from the prompt, and made unique", async () => {
+  const { helm, other, host, start, stop } = await rig();
+  const cwdOf = (id?: string | null) =>
+    host.listSessions().find((session) => session.id === id)?.cwd;
+  const prompt = "Please fix the login redirect loop";
+  const first = await start(other.dir, { worktree: "", prompt });
+  assertEquals(first.status, "succeeded", JSON.stringify(first));
+  const root = `${helm.worktreesRoot}/app`;
+  assertEquals(cwdOf(first.sessionId), `${root}/fix-login-redirect-loop`);
+  assertEquals(
+    git(`${root}/fix-login-redirect-loop`, "branch", "--show-current"),
+    "fix-login-redirect-loop",
+  );
+  // Taken now, so the next gets -2.
+  const second = await start(other.dir, { worktree: "  ", prompt });
+  assertEquals(second.status, "succeeded", JSON.stringify(second));
+  assertEquals(cwdOf(second.sessionId), `${root}/fix-login-redirect-loop-2`);
+  // A directory in the way counts as taken, as a branch does.
+  Deno.mkdirSync(`${root}/tidy-logs`, { recursive: true });
+  const third = await start(other.dir, { worktree: "", prompt: "tidy logs" });
+  assertEquals(cwdOf(third.sessionId), `${root}/tidy-logs-2`);
+  // A prompt with no words takes the session's id.
+  const fourth = await start(other.dir, { worktree: "", prompt: "🙂" });
+  assertEquals(fourth.status, "succeeded", JSON.stringify(fourth));
+  assertEquals(
+    cwdOf(fourth.sessionId),
+    `${root}/session-${fourth.sessionId!.slice(0, 8)}`,
+  );
+  // A blank branch is a worktree all the same, so helm's checkout takes it.
+  const inHelm = await start(helm.dir, { worktree: "", prompt: "wider rail" });
+  assertEquals(inHelm.status, "succeeded", JSON.stringify(inHelm));
+  assertEquals(
+    cwdOf(inHelm.sessionId),
+    `${helm.worktreesRoot}/helm/wider-rail`,
+  );
+  await stop();
+});
+
 Deno.test("a new worktree goes beside the repository's others", async () => {
   const { other, host, start, stop } = await rig();
   const beside = `${other.dir}/../trees`;

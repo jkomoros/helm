@@ -72,6 +72,7 @@ import {
   isPrimaryCheckout,
   rescueCheckout,
   type RescueGroup,
+  uniqueBranch,
   worktreePlace,
 } from "./checkout.ts";
 import { CheckoutGuard } from "./guard.ts";
@@ -2217,8 +2218,10 @@ export class AgentHost implements HostApi {
     const prompt = command.prompt.trim();
     if (!prompt) throw new CommandError("empty-prompt", "Write a prompt.");
     const named = this.#directory(command.cwd);
+    // Blank asks helm to name the branch, from the prompt, once it is known
+    // to be wanted.
     const branch = command.worktree?.trim();
-    if (branch !== undefined && !validBranchName(branch)) {
+    if (branch && !validBranchName(branch)) {
       throw new CommandError(
         "bad-branch",
         `"${branch}" is not a branch name helm will make.`,
@@ -2268,7 +2271,16 @@ export class AgentHost implements HostApi {
     let real = named;
     if (branch !== undefined) {
       try {
-        real = addWorktree(repo.repoRoot, branch, this.#worktreesRoot());
+        const root = this.#worktreesRoot();
+        const name = branch || uniqueBranch(
+          repo.repoRoot,
+          branchName(
+            oneLine(command.title ?? "") || prompt,
+            `session-${sessionId.slice(0, 8)}`,
+          ),
+          root,
+        );
+        real = addWorktree(repo.repoRoot, name, root);
       } catch (error) {
         if (!(error instanceof GitError)) throw error;
         throw new CommandError("worktree-failed", error.message);

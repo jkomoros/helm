@@ -3201,11 +3201,15 @@ helm-info[open] .info-bubble {
 }
 
 .worktree-option {
+  /* The ⓘ bubble opens under the whole option, as wide as it. */
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 6px;
 }
 
-.worktree-option .hint {
-  margin: 0;
+.worktree-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }

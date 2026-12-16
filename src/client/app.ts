@@ -30,7 +30,6 @@ import {
   filesIn,
 } from "./attachments.ts";
 import { ClaimsPane } from "./claims-view.ts";
-import { branchName } from "../branch-name.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
 import {
@@ -1023,8 +1022,8 @@ export class HelmApp extends LitElement {
     if (
       info?.repoRoot && (info.helm || data.get("worktree") === "on")
     ) {
-      command.worktree = String(data.get("branch") ?? "").trim() ||
-        branchName(command.prompt);
+      // Left blank, the host names it from the prompt.
+      command.worktree = String(data.get("branch") ?? "").trim();
     }
     let receipt = await this.#command(command, "start", ASKED_FIRST);
     for (;;) {
@@ -2673,21 +2672,42 @@ export class HelmApp extends LitElement {
     const key = `new:worktree:${info.dir}`;
     const saved = this.#drafts.get(key);
     const on = info.helm || (typeof saved === "boolean" ? saved : info.primary);
-    const proposed = branchName(String(this.#drafts.get("new:prompt") ?? ""));
     const typed = this.#drafts.get("new:branch");
+    const about = html`
+      ${info.helm
+        ? html`<p>helm runs from this checkout, so a session never works in
+          it: it gets a worktree of its own.</p>`
+        : nothing}
+      ${on
+        ? html`
+          <p>A linked worktree of ${info.repoRoot}, on a new branch from
+                      what it has checked out${info.worktreePlace
+                        ? html`, in ${info.worktreePlace}`
+                        : nothing}.</p>
+          <p>Leave Branch blank and helm names it from a few words of your
+                      first message, adding -2, -3 and so on if that name is taken.</p>
+        `
+        : html`<p>The session works in ${info.dir} itself.</p>`}
+    `;
     return html`
       <div class="worktree-option">
-        <label class="check">
-          <input
-            type="checkbox"
-            name="worktree"
-            data-draft="${key}"
-            .checked="${on}"
-            ?disabled="${info.helm}"
-            @change="${() => this.requestUpdate()}"
-          >
-          New worktree
-        </label>
+        <div class="worktree-line">
+          <label class="check">
+            <input
+              type="checkbox"
+              name="worktree"
+              data-draft="${key}"
+              .checked="${on}"
+              ?disabled="${info.helm}"
+              @change="${() => this.requestUpdate()}"
+            >
+            New worktree
+          </label>
+          <helm-info
+            .label="${"About the new worktree"}"
+            .content="${about}"
+          ></helm-info>
+        </div>
         ${on
           ? html`
             <label class="branch">
@@ -2698,20 +2718,12 @@ export class HelmApp extends LitElement {
                 autocomplete="off"
                 autocapitalize="off"
                 spellcheck="false"
-                placeholder="${proposed}"
-                .value="${typeof typed === "string" ? typed : proposed}"
+                placeholder="named from your first message"
+                .value="${typeof typed === "string" ? typed : ""}"
               >
             </label>
           `
           : nothing}
-        <p class="hint">${info.helm
-          ? "helm runs from this checkout, so a session never works in it: " +
-            "it gets a worktree of its own. "
-          : ""}${on
-          ? `A linked worktree of ${info.repoRoot} on a new branch from what it has checked out${
-            info.worktreePlace ? `, in ${info.worktreePlace}` : ""
-          }.`
-          : `The session works in ${info.dir} itself.`}</p>
       </div>
     `;
   }

@@ -589,7 +589,9 @@ export interface StartCommand extends CommandBase {
   /**
    * A new branch name: helm makes a linked worktree of the directory's
    * repository on it, from the commit the primary checkout has checked out,
-   * and the session starts there.
+   * and the session starts there. Blank, helm names the branch itself from
+   * a few words of the title or prompt (see `branchName`), with `-2`, `-3`
+   * and so on when that branch or its directory is taken.
    */
   worktree?: string;
 }

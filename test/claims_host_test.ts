@@ -331,3 +331,33 @@ Deno.test("a claims call that fails says so, and its session is not left working
   assertEquals(summary.queued, 1);
   await host.stop();
 });
+
+Deno.test("what the human types to a sub-agent is queued for claims like a prompt", async () => {
+  const { host, driver, run, start } = await rig(false);
+  const id = await start("Start on the parser.");
+  driver.emit(
+    id,
+    claudeEvents.toolUse("Agent", "call-1", {
+      description: "Write the parser",
+      prompt: "Write a parser.",
+      run_in_background: true,
+    }),
+  );
+  driver.emit(
+    id,
+    claudeEvents.taskStarted("agent-7", "call-1", "Write the parser", {
+      background: true,
+      agent: true,
+    }),
+  );
+  const before = host.claims().summary.queued;
+  const receipt = await run({
+    kind: "message-subagent",
+    sessionId: id,
+    subagentId: "call-1",
+    text: "Never hand-roll a lexer here.",
+  });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  assertEquals(host.claims().summary.queued, before + 1);
+  await host.stop();
+});

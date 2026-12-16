@@ -218,12 +218,12 @@ export function readFindings(
   return { findings, dropped };
 }
 
-const WORTH_READING = /[a-z]{3,}\s+[a-z]{2,}\s+[a-z]{2,}/i;
+const WORD = /[a-z]{2,}/gi;
 
 /**
  * Whether a typed message could hold a steer at all. "yes", "continue", "2"
  * and the like cannot, and are not worth an agent's time.
  */
 export function worthReading(text: string): boolean {
-  return text.trim().length >= 16 && WORTH_READING.test(text);
+  return text.trim().length >= 16 && (text.match(WORD) ?? []).length >= 3;
 }

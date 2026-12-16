@@ -92,14 +92,19 @@ the system's window management treats it as any other app.
 
 - **Mac:** `scripts/mac-app.sh install` builds `apps/macos` (one Swift file,
   needs Xcode's command line tools) into `~/Applications/helm.app`. It only
-  shows the helm already running, finding it as `deno task open` does, and waits
-  for helm when helm is restarting. File › Copy Link and Open in Browser give
-  the address of what is open. Safari's File › Add to Dock does nearly as well
-  without building anything.
+  shows the helm already running, finding it as `deno task open` does. While
+  helm is restarting (no answer, or `tailscale serve`'s 502) it shows "helm is
+  restarting…" and reloads what was open once helm answers. File › Copy Link and
+  Open in Browser give the address of what is open. Safari's File › Add to Dock
+  does nearly as well without building anything.
 - **iPhone and iPad:** open helm's tailnet address in Safari, then Share › Add
   to Home Screen. It opens full screen, with no browser around it.
 
 In any of these the sidebar's ⋯ menu has **Copy link**, and **Open in browser**.
+
+A browser gets the same on a reload during a restart from a small service worker
+(`src/web/service-worker.ts`): it caches nothing, and only stands in for a page
+load that helm cannot answer.
 
 ### Phone
 

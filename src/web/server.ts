@@ -6,6 +6,7 @@
 
 import { type HostApi, type HostNotification } from "../host/types.ts";
 import { PANEL_CSP, panelPage } from "./panel-page.ts";
+import { SERVICE_WORKER } from "./service-worker.ts";
 import { ATTACHED_IMAGES } from "../host/images.ts";
 import type { PageAssets } from "./assets.ts";
 import {
@@ -463,6 +464,11 @@ export function createHandler(options: WebServerOptions) {
       case "/manifest.webmanifest":
         return new Response(JSON.stringify(MANIFEST), {
           headers: headers("application/manifest+json", hostHeader),
+        });
+      case "/sw.js":
+        // Covers a reload while helm is restarting (service-worker.ts).
+        return new Response(SERVICE_WORKER, {
+          headers: headers("text/javascript; charset=utf-8", hostHeader),
         });
       case "/version":
         return Response.json({ version }, {

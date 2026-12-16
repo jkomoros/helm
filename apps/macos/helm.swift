@@ -65,11 +65,30 @@ func escape(_ text: String) -> String {
     .replacingOccurrences(of: "<", with: "&lt;")
 }
 
-func notice(_ message: String) -> String {
+/**
+ * A page of the app's own, in helm's colours, for while there is no helm to
+ * show: never a blank white window.
+ */
+func notice(_ message: String, detail: String = "") -> String {
   """
   <!doctype html><meta name="color-scheme" content="light dark">
-  <body style="font: 14px -apple-system; padding: 2em; color: GrayText">
-  \(escape(message))</body>
+  <style>
+  :root { --bg: #fbfaf8; --text: #1d1c1a; --muted: #6d6a64; --accent: #2f5fd0; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #17181a; --text: #e8e6e1; --muted: #9a968f; --accent: #6f95f0; }
+  }
+  html, body { height: 100%; margin: 0; background: var(--bg); }
+  body { display: grid; place-content: center; text-align: center;
+    font: 14px -apple-system, system-ui, sans-serif; color: var(--text); }
+  p { margin: 0.4em 2em; }
+  .detail { color: var(--muted); font-size: 12px; max-width: 36em; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+    background: var(--accent); margin-right: 0.6em; vertical-align: middle;
+    animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.25; } }
+  </style>
+  <p><span class="dot"></span>\(escape(message))</p>
+  <p class="detail">\(escape(detail))</p>
   """
 }
 
@@ -91,6 +110,8 @@ final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
   let app: AppDelegate
   private var titleObservation: NSKeyValueObservation?
   private var retry: Timer?
+  /** How many times in a row helm has not answered: the wait grows with it. */
+  private var misses = 0
   /** Where this window was sent, to go back to when helm answers again. */
   private var target: URL?
 
@@ -131,11 +152,21 @@ final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
 
   func load(_ url: URL) {
     target = url
+    retry?.invalidate()
     webView.load(URLRequest(url: url))
   }
 
-  func show(_ message: String) {
-    webView.loadHTMLString(notice(message), baseURL: nil)
+  func show(_ message: String, detail: String = "") {
+    webView.loadHTMLString(notice(message, detail: detail), baseURL: nil)
+  }
+
+  /** Loads again what this window shows, or showed before helm went away. */
+  func reload() {
+    if webView.url?.scheme?.hasPrefix("http") == true {
+      webView.reload()
+    } else if let place = target ?? app.address {
+      load(place)
+    }
   }
 
   /** The address of what is open, as the page itself would copy it. */
@@ -179,31 +210,93 @@ final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
     return nil
   }
 
+  /**
+   * helm's page answered 502 to 504, a proxy's word that helm is not there
+   * (a 500 is helm's own, and is shown): while helm restarts, `tailscale serve`
+   * answers 502 with an empty body, which would otherwise be a blank white
+   * window that nothing ever reloads.
+   */
+  func webView(
+    _ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
+    decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void
+  ) {
+    guard response.isForMainFrame,
+      let http = response.response as? HTTPURLResponse,
+      (502...504).contains(http.statusCode)
+    else { return decisionHandler(.allow) }
+    decisionHandler(.cancel)
+    if let url = http.url { target = url }
+    waitForHelm("it answered \(http.statusCode)")
+  }
+
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    if webView.url?.scheme?.hasPrefix("http") == true { misses = 0 }
+  }
+
   func webView(
     _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
     withError error: Error
   ) {
-    waitForHelm(error)
+    failed(error)
   }
 
   func webView(
     _ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error
   ) {
-    if (error as NSError).code == NSURLErrorCancelled { return }
-    waitForHelm(error)
+    failed(error)
   }
 
-  /** helm is restarting, or not running: try again until it answers. */
-  private func waitForHelm(_ error: Error) {
-    if (error as NSError).code == NSURLErrorCancelled { return }
-    let place = target.map { withoutKey($0).absoluteString } ?? "helm"
-    show("helm is not answering at \(place) (\(error.localizedDescription)). Trying again…")
-    retry?.invalidate()
-    retry = Timer.scheduledTimer(withTimeInterval: 2, repeats: false) {
-      [weak self] _ in
-      guard let self, let target = self.target else { return }
-      self.load(target)
+  private func failed(_ error: Error) {
+    let error = error as NSError
+    if error.code == NSURLErrorCancelled { return }
+    // The load cancelled above, for its 502, is already handled.
+    if error.domain == "WebKitErrorDomain" && error.code == 102 { return }
+    if let url = error.userInfo[NSURLErrorFailingURLErrorKey] as? URL,
+      url.scheme?.hasPrefix("http") == true
+    {
+      target = url
     }
+    waitForHelm(error.localizedDescription)
+  }
+
+  /**
+   * helm is restarting, or not running: say so, ask quietly with a growing
+   * wait until it answers, then load again what was open.
+   */
+  private func waitForHelm(_ why: String) {
+    let place = target.map { withoutKey($0).absoluteString } ?? "helm"
+    show(
+      "helm is restarting…",
+      detail: "\(place) is not answering yet (\(why)). This window reloads once it does.")
+    schedule()
+  }
+
+  private func schedule() {
+    retry?.invalidate()
+    let waits: [TimeInterval] = [0.5, 1, 1, 2, 2, 3, 5]
+    let wait = waits[min(misses, waits.count - 1)]
+    misses += 1
+    retry = Timer.scheduledTimer(withTimeInterval: wait, repeats: false) {
+      [weak self] _ in self?.probe()
+    }
+  }
+
+  /** Asks helm without touching the window, so the notice does not flicker. */
+  private func probe() {
+    guard let target else { return }
+    var request = URLRequest(url: withoutKey(target), timeoutInterval: 5)
+    request.cachePolicy = .reloadIgnoringLocalCacheData
+    URLSession.shared.dataTask(with: request) { [weak self] _, response, _ in
+      let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+      DispatchQueue.main.async {
+        guard let self, self.target == target else { return }
+        if status > 0 && !(502...504).contains(status) {
+          self.load(target)
+        } else {
+          self.schedule()
+        }
+      }
+    }.resume()
   }
 
   // What a browser would otherwise do for the page.
@@ -333,12 +426,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 
   @objc func reload(_ sender: Any?) {
-    guard let window = current else { return }
-    if window.webView.url?.scheme?.hasPrefix("http") == true {
-      window.webView.reload()
-    } else if let address {
-      window.load(address)
-    }
+    current?.reload()
   }
 
   @objc func zoomIn(_ sender: Any?) { current?.webView.pageZoom += 0.1 }

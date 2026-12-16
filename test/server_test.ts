@@ -154,6 +154,20 @@ Deno.test("pages are served to this machine and refused to strangers", async () 
       403,
     );
   }
+  // The worker that covers a reload while helm restarts, behind the same
+  // door as the page.
+  const worker = await fetch(`http://${base}/sw.js`);
+  assertEquals(
+    worker.headers.get("content-type"),
+    "text/javascript; charset=utf-8",
+  );
+  const workerText = await worker.text();
+  assert(workerText.includes("helm is restarting"));
+  new Function(workerText); // it parses
+  assertEquals(
+    (await get("/sw.js", { "x-forwarded-for": "1.2.3.4" })).status,
+    403,
+  );
   const post = await fetch(`http://${base}/`, { method: "POST" });
   await post.body?.cancel();
   assertEquals(post.status, 405);

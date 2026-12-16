@@ -647,6 +647,19 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         state: raw.state,
       };
+    case "wait":
+      if (
+        raw.action !== "check" && raw.action !== "wake" &&
+        raw.action !== "stop"
+      ) {
+        throw new Error("action must be check, wake or stop");
+      }
+      return {
+        ...base,
+        kind: "wait",
+        sessionId: sessionId(),
+        action: raw.action,
+      };
     case "set-parked":
       if (typeof raw.parked !== "boolean") {
         throw new Error("parked must be true or false");

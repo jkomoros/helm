@@ -1,0 +1,220 @@
+# Self-park: a session waits on something, and helm wakes it
+
+Status: designed 2026-12-16, the user's open questions decided; built in four
+phases (below). The code is `src/host/waits.ts`.
+
+The user's words: "There should be a general system where a session can park
+itself and say what should be true to unpark it, and then there's some like cron
+thing that checks every so often, either mechanistically where possible, so it
+triggers immediately, or worst case like every 6 hours or whatever have a little
+agent look at the wake up criteria and decide whether it triggered."
+
+Today an agent blocked on something that will happen later (a PR to merge, CI to
+go green, a teammate's Topic reply, a time of day) has three bad choices: poll
+in a loop and burn quota, end its turn and hope someone wakes it, or ask the
+user to remember. helm already watches GitHub, knows when sessions end turns,
+and can start a turn. So the agent says what it waits on, and helm watches.
+
+## The short version
+
+- **One tool**, `park_until({conditions, summary, deadline?})`. Any one
+  condition wakes the session. A second call replaces the first;
+  `conditions: []` cancels.
+- **The reply is honest** about how each condition will be checked: "by a timer,
+  on the minute", "`gh pr view` every 10 minutes", "a judge reads every 6h; it
+  can read the PRs you named and commits on main, not Slack".
+- **Checked mechanically where possible**: time, another session's turn or
+  archive, the user, CI, a PR, a commit landing, a shell command the user
+  approved. Only free text goes to a judge model, every 6 hours by default.
+- **The wake is a turn**, a system prompt: "Woken: <condition> — <evidence>. You
+  parked for: <summary>". It is never lost silently.
+- **The user's word ends it**: any message from the user ends the wait. Bus
+  messages do not.
+- **A deadline** (7 days by default, 14 at most) ends it without waking the
+  agent: the user gets a Needs-you card, with **Wake now** and **Stop waiting**.
+- **Quiet while it waits**: the row stays in its group, dimmed, with ⏸ and
+  "waiting: <summary> · next check 6p". It is not in Needs you, the tab count or
+  the chime, unless it waits on the user.
+
+## 1. Names
+
+The user's own "park" (`b`, `helm.parked`, docs/parking.md) and the burn watch's
+throttle (`helm.bus.parked`) already use the word, so inside helm this is a
+**wait**. The tool keeps the user's word, `park_until`, because that is what an
+agent should reach for. A session can be parked by the user and waiting on its
+own at once; the two are independent.
+
+## 2. The tool
+
+```
+park_until({
+  conditions: [1..5 conditions],   // any one wakes the session; [] cancels
+  summary: "PR #812 merged",        // ≤ 80 chars, shown on the row
+  deadline?: "3d" | ISO time        // default 7d, at most 14d
+})
+```
+
+The standing instructions, beside `waiting_on_user`, say: "When you end a turn
+blocked on something outside you that will happen later, call park_until with
+what would let you continue, then end your turn. Do not poll. Do not use it to
+avoid finishing."
+
+`waiting_on_user(action)` stays, and becomes shorthand for
+`park_until({conditions: [{kind: "user", action}], summary: action})`.
+
+A condition whose kind needs a shell command (`command`) is given only through
+`park_until_command`, the same tool with permission asked (section 4).
+
+### Condition kinds
+
+| Kind       | Arguments                                         | Checked by                                    | When                |
+| ---------- | ------------------------------------------------- | --------------------------------------------- | ------------------- |
+| `time`     | `at`: ISO time or `30m`, `2h`, `1d`               | helm's clock                                  | within 15 s         |
+| `session`  | `sessionId`, `on`: `turn-ends` \| `archived`      | helm's own status changes and archiving       | at once             |
+| `user`     | `action`                                          | the user: Needs you shows it; a reply wakes   | at once             |
+| `ci-green` | `repo?`, `branch?` (default: the default branch)  | `gh run list`, as the red-CI watch reads it   | every 5 min         |
+| `pr`       | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                     | every 10 min        |
+| `landed`   | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`       | every 10 min        |
+| `command`  | `cmd`                                             | runs in the session's directory; exit 0 = met | every 10 min        |
+| `text`     | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence              | every `every` hours |
+
+`repo` is `owner/name`; left out, it is the session's own repository's origin. A
+`session` condition remembers the target's newest event at park time, so a turn
+that ended before the park does not count.
+
+## 3. The log
+
+Everything is in the append-only event log of the waiting session:
+
+- `helm.wait` {id, conditions, summary, deadline, parkedAt}: a wait begins.
+- `helm.wait-check` {id, condition, verdict, quote?, reason, at}: one look that
+  said something worth keeping (a judge's verdict, a failed check). A mechanical
+  check that found "not yet" writes nothing, so a wait does not fill the log.
+- `helm.wait-end` {id, why, condition?, evidence?, issuedBy?}: it ends. `why` is
+  `fired`, `user` (the user spoke, or pressed Wake now), `deadline`, `replaced`
+  (a second `park_until`), `cleared` (`conditions: []`, or Stop waiting), or
+  `archived`.
+
+A wait is open when its session's newest `helm.wait` is newer than its newest
+`helm.wait-end`. At start helm reads that for each session, re-arms what is
+open, and on its first tick fires whatever fell due while it was down.
+
+A wake that has fired is owed until a wake prompt (a `helm.prompt` whose origin
+reason is `wake`) follows the `fired` end in the log. So an owed wake survives a
+restart too.
+
+## 4. A shell command, with permission
+
+The user chose to include `command` in v1. Running a command on a timer is
+something the session's permissions must allow, so a `command` condition is
+accepted only by `park_until_command`, which is `park_until` with
+`asksPermission`: the provider asks as it does for the agent's own commands, the
+way `run_on_machine` does. The card shows the exact command. helm runs it only
+as approved: the approved condition is stored in the `helm.wait`, and a new
+command needs a new call, and a new approval. It runs with a 60 s timeout, no
+input, and the session's stripped environment.
+
+## 5. The judge, for `text`
+
+A tool-less call through `#callAgent`, the seam claims and the resource
+coordinator use: on `#defaultProfile` (never a reserve profile, never usage
+credits), Sonnet by default (`selfPark.judgeModel`), at most
+`selfPark.judgeCallsPerDay` (50) a day across helm.
+
+helm gathers the evidence, about 8 KB at most:
+
+- the criteria, the session's parking message, and when it parked;
+- `gh pr view` / `gh issue view` of each ref and GitHub URL;
+- `git log origin/<default> --since=<parkedAt>` in its repository;
+- bus messages it has received since it parked;
+- its previous verdict;
+- for a `top/NNN` ref, a read-only `deno task cf` read of that Topic, run from
+  `~/Code/lib`. Read commands only; helm never prints or looks at the identity
+  key. Without `cf` or the key the card says so.
+
+It answers JSON
+`{verdict: met | not-yet | cant-tell | needs-user, condition,
+quote, reason}`.
+helm acts on `met` only when `quote` appears word for word in the evidence;
+otherwise it is not-yet. Three `cant-tell`s in a row put a line on the card:
+"helm can't see enough: Wake now or add a link". `needs-user` puts the session
+in Needs you with its reason.
+
+No judge call is made while the session's family is throttled, or while every
+non-reserve Claude account is above 90% of its 5-hour window; the check waits
+for the next tick.
+
+## 6. Waking
+
+The wake goes the way the coordinator's "carry on" does: the session's command
+queue, a recorded system prompt (reason `wake`), then the driver. It says:
+
+> Woken: PR #812 is merged — "state": "MERGED". You parked for: PR #812 merged
+
+- **Held while throttled**: if the family is throttled, or parked for spending
+  its unattended turns, the wake is owed, and given on the first tick after that
+  is lifted. The row says "woke, held".
+- **Held while working**: a session in a turn (a bus message woke it) gets its
+  wake when that turn ends.
+- **Never lost silently**: a directory that is gone is made again by the heal
+  (`heal.ts`). If the agent still cannot be started, the session shows its
+  error, and Needs you says "helm could not wake it: <why>".
+- A wake is a turn like any other for the burn watch and the coordinator, which
+  meter what it spends. It does not count against the unattended-turn allowance,
+  which counts bus messages; a wait wakes at most once.
+
+## 7. The user
+
+- **Any message from the user ends the wait** (`why: user`), and the agent is
+  told so in the same prompt: "(This ends your wait for: <summary>. Call
+  park_until again if still blocked.)". Mark as done ends a wait that waits on
+  the user, as it ends `waiting_on_user`.
+- **Bus messages do not.** A report from a child, say, starts a turn; the wait
+  stays open, and the agent may park again or carry on.
+- **Needs you only when it waits on the user**: a `user` condition, a judge's
+  `needs-user`, a wake that failed, or a deadline. A turn that ended in
+  `park_until` does not count as a question, whatever its last words.
+- **The deadline**: helm does not wake the agent. Needs you says "Nothing it
+  waited on happened in 7d: <summary>", with **Wake now** (a wake prompt saying
+  the deadline passed) and **Stop waiting** (done).
+
+## 8. What the user sees
+
+- **The row**, in its group, dimmed, with ⏸ before the title and "waiting:
+  <summary> · next check 6p" (or "· watching" for what is checked at once). It
+  is not counted in the tab title, does not chime, and is not in Needs you.
+- **The overview**, a card "Waiting for": one row per condition, its icon, its
+  words, how it is checked and the last result; **Check now**, **Wake now** and
+  **Stop waiting**.
+- **The transcript**, quiet lines: "Parked until: …", "Checked: …", "Woke: …".
+
+## 9. Phases
+
+1. **Core**: the tool, the events, re-arm, the honest reply; `time`, `session`,
+   `user`; the deadline card; the row line and the Needs-you rules; no question
+   for a turn that ended in `park_until`; the user's message ends it; waking,
+   held while throttled or working, and failure made visible.
+2. **Watched**: `ci-green`, `pr`, `landed` and `command` (with permission), on
+   one shared wait-watch tick every 10 minutes (CI every 5), deduplicated by
+   kind, repository and target. gh missing is said once, on the card.
+3. **The judge**: `text`, Sonnet, the Tickets probe, and the overview card's
+   buttons.
+4. **Worktrees on archive**: when the user archives a session, helm removes its
+   linked worktree if it is clean, nothing is uncommitted, and its branch is
+   merged or pushed. This replaces agents removing their own worktree as the
+   last landing step.
+
+## 10. Decided
+
+- `command` is in v1, behind a permission prompt.
+- The judge is Sonnet, not Haiku, every 6 hours.
+- The judge may read Tickets, read-only.
+- At the deadline the user is asked; the agent is not woken.
+- `wait_for_green` (asked for on the red-CI watch) is the `ci-green` condition;
+  no tool of that name was built before this, so there is no alias to keep.
+
+## 11. Not built
+
+- Waking on a webhook. Everything GitHub is polled.
+- Waits for Codex and Antigravity sessions: they have no bus tools.
+- A judge that reads the web, Slack or email.

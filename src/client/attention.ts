@@ -43,6 +43,9 @@ export function asksLabel(
       return "Pitch to approve";
     case "plan":
       return "Plan to approve";
+    case "deadline":
+      return `Nothing it waited on happened in ${session.awaits.days}d: ` +
+        session.awaits.summary;
     default:
       return session.question
         ? `Asks you: “${clip(session.question)}”`
@@ -61,11 +64,23 @@ export const TONE_LABEL: Partial<Record<RowTone, string>> = {
 };
 
 /**
+ * Whether a session is quiet: parked by the user ("not now", see
+ * docs/parking.md), or waiting on something of its own that is not the
+ * user (docs/self-park.md). It stays in its group, dimmed, out of Needs
+ * you, the tab's count and the chime.
+ */
+export function quiet(
+  session: { parked?: boolean; wait?: { user: boolean } },
+): boolean {
+  return !!session.parked || (!!session.wait && !session.wait.user);
+}
+
+/**
  * Whether a session waits on the human: a held act, usage credits, a
  * message held for their yes, or a question its turn ended on. An archived
  * one does not, whatever it still holds: it is out of "Needs you" and the
  * tab's count, and what it holds shows again if it is unarchived. Nor does
- * a parked one: the user said "not now" (see docs/parking.md).
+ * a quiet one: parked, or waiting on something else.
  */
 export function waitsOnYou(
   session:
@@ -73,11 +88,11 @@ export function waitsOnYou(
       SessionRecord,
       "archived" | "asks" | "overage" | "busVets" | "burn" | "lifecycle"
     >
-    & { parked?: boolean },
+    & { parked?: boolean; wait?: { user: boolean } },
   /** How many of its acts are held. */
   held: number,
 ): boolean {
-  if (session.archived || session.parked) return false;
+  if (session.archived || quiet(session)) return false;
   return held > 0 || session.overage === "held" || session.asks ||
     (session.busVets ?? 0) > 0 || session.burn !== undefined ||
     session.lifecycle !== undefined;
@@ -91,14 +106,18 @@ export function waitsOnYou(
 export function waitingCount(
   sessions: Iterable<
     & Pick<SessionRecord, "id" | "archived" | "asks" | "busVets">
-    & { parked?: boolean; lifecycle?: { failed: boolean } }
+    & {
+      parked?: boolean;
+      wait?: { user: boolean };
+      lifecycle?: { failed: boolean };
+    }
   >,
   /** How many of a session's acts are held. */
   heldOf: (id: string) => number,
 ): number {
   let count = 0;
   for (const session of sessions) {
-    if (session.archived || session.parked) continue;
+    if (session.archived || quiet(session)) continue;
     // A change that shipped is good news, not a count; a CI failure is one.
     count += heldOf(session.id) + (session.asks ? 1 : 0) +
       (session.busVets ?? 0) + (session.lifecycle?.failed ? 1 : 0);
@@ -108,7 +127,7 @@ export function waitingCount(
 
 /**
  * A group's rows with the parked ones moved to the bottom, each part in the
- * order it had.
+ * order it had. A session waiting on its own stays where it is.
  */
 export function parkedLast<T extends { parked?: boolean }>(
   rows: readonly T[],
@@ -117,4 +136,31 @@ export function parkedLast<T extends { parked?: boolean }>(
     ...rows.filter((row) => !row.parked),
     ...rows.filter((row) => row.parked),
   ];
+}
+
+/**
+ * A waiting session's line on its row: "waiting: PR #812 merged · next
+ * check 6p", or "· watching" when everything it waits on is seen at once.
+ */
+export function waitLine(
+  wait: { summary: string; next: string | null; owed?: string },
+  now = Date.now(),
+): string {
+  if (wait.owed) return `waiting: ${wait.summary} · woke, held`;
+  if (!wait.next) return `waiting: ${wait.summary} · watching`;
+  return `waiting: ${wait.summary} · next check ${clockShort(wait.next, now)}`;
+}
+
+/** "6p", "6:30a", or "Thu 6p" beyond today. */
+export function clockShort(iso: string, now = Date.now()): string {
+  const date = new Date(iso);
+  const hours = date.getHours();
+  const minutes = date.getMinutes();
+  const time = `${hours % 12 === 0 ? 12 : hours % 12}${
+    minutes ? `:${String(minutes).padStart(2, "0")}` : ""
+  }${hours < 12 ? "a" : "p"}`;
+  const today = new Date(now);
+  if (date.toDateString() === today.toDateString()) return time;
+  const day = date.toLocaleDateString("en-US", { weekday: "short" });
+  return `${day} ${time}`;
 }

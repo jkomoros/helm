@@ -58,6 +58,7 @@ import {
 import type { RepoInfo } from "./host.ts";
 import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
+import { MAX_SUMMARY, WaitError } from "./waits.ts";
 import {
   assessBurn,
   type BurnThresholds,
@@ -93,8 +94,6 @@ import {
   type RelayedWords,
   type SessionStatus,
   type StoredSession,
-  WAITING_ON_USER_KIND,
-  type WaitingOnUserEvent,
 } from "./types.ts";
 
 export interface BusConfig extends BurnThresholds {
@@ -281,6 +280,15 @@ export interface BusPort {
    * (the red CI watch); what to tell its agent. Throws `BusError`.
    */
   waitForGreen(sessionId: string, repo?: string): Promise<string>;
+  /**
+   * The agent's `park_until`: begins, replaces or ends its own wait, and
+   * returns the reply. Throws `WaitError` for a refusal.
+   */
+  park(
+    caller: StoredSession,
+    args: Record<string, unknown>,
+    options?: { approvedCommand?: boolean },
+  ): string;
 }
 
 /**
@@ -489,6 +497,10 @@ sessions at once. ${choice}
   helm then lists you under Needs you until they reply or press Done.
 - When you cannot land because main is red on CI, call wait_for_green and
   end your turn, rather than polling: helm wakes you when it is green.
+- When you end a turn blocked on something outside you that will happen
+  later (another session finishing, a time), call park_until with what would let you continue, then end your
+  turn. helm wakes you when it happens. Do not poll. Do not use it to avoid
+  finishing.
 - archive_child archives a child of yours whose work is over: one that
   asked, or one that cannot ask (another provider's). helm archives it only
   if it is not working, waiting or running anything, and nothing is left
@@ -1334,6 +1346,43 @@ export class Bus {
             sessionId,
             typeof args.repo === "string" ? args.repo : undefined,
           ),
+      ),
+      tool(
+        "park_until",
+        "Parks this session until something outside it happens, and helm " +
+          "wakes it then with a prompt saying which: a time, another " +
+          "session's turn ending or its archiving, or the user doing " +
+          "something. Any one condition wakes you. Call it before you end a " +
+          "turn that is blocked on something that will happen later, then " +
+          "end your turn; do not poll. A second call replaces the wait; " +
+          "conditions [] stops waiting. The reply says how helm checks " +
+          "each condition. A message from the user ends the wait; messages " +
+          "from other sessions do not.",
+        {
+          conditions: {
+            type: "objects",
+            description: "1 to 5 conditions, any one of which wakes you; [] " +
+              'stops waiting. Each is one of: {"kind": "time", "at": ISO ' +
+              'time or a span such as "30m", "2h", "1d"}; {"kind": ' +
+              '"session", "sessionId": id, "on": "turn-ends" | "archived"}; ' +
+              '{"kind": "user", "action": what the user is to do, in one ' +
+              "line}.",
+          },
+          summary: {
+            type: "string",
+            description: "What you wait for, in at most 80 characters, for " +
+              'the user\'s sidebar, e.g. "PR #812 merged".',
+          },
+          deadline: {
+            type: "string",
+            description:
+              'When to stop waiting: an ISO time or a span ("3d"). ' +
+              "Left out, 7 days; at most 14. If nothing has happened by " +
+              "then, the user is asked; you are not woken.",
+            optional: true,
+          },
+        },
+        (args) => this.#parkUntil(sessionId, args),
       ),
       tool(
         "mark_message",
@@ -2907,20 +2956,29 @@ export class Bus {
       `the request.${dirt}`;
   }
 
+  #parkUntil(
+    callerId: string,
+    args: Record<string, unknown>,
+    options: { approvedCommand?: boolean } = {},
+  ): string {
+    const caller = this.#caller(callerId);
+    try {
+      return this.#port.park(caller, args, options);
+    } catch (error) {
+      if (error instanceof WaitError) throw new BusError(error.message);
+      throw error;
+    }
+  }
+
+  /** Shorthand for a wait on the user alone. */
   #waitingOnUser(callerId: string, args: Record<string, unknown>): string {
     const caller = this.#caller(callerId);
     const action = oneLine(this.#text(args.action, "action"))
       .slice(0, MAX_WAITING_ACTION);
-    this.#port.append([[caller.id, {
-      source: "helm",
-      kind: WAITING_ON_USER_KIND,
-      role: "system",
-      text: `Waiting on you: ${action}`,
-      toolName: null,
-      toolUseId: null,
-      parentToolUseId: null,
-      native: { action } satisfies WaitingOnUserEvent,
-    }]]);
+    this.#parkUntil(caller.id, {
+      conditions: [{ kind: "user", action }],
+      summary: action.slice(0, MAX_SUMMARY),
+    });
     return "Noted. When this turn ends, helm lists this session under Needs " +
       "you with that action, until the user replies or presses Done. Say " +
       "what you are waiting on in your final message too, and end your turn.";

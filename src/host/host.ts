@@ -222,7 +222,8 @@ import {
   type SubagentTarget,
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
-import { attentionOf } from "./attention.ts";
+import { type Attention, attentionOf } from "./attention.ts";
+import { WaitWatch } from "./waits.ts";
 import {
   type AcceptSuggestionCommand,
   type AnswerHeldActCommand,
@@ -306,8 +307,11 @@ import {
   type TemplateSuggestions,
   TO_SUBAGENT_KIND,
   type ToSubagentEvent,
+  type WaitCommand,
   WAITING_ON_USER_KIND,
   type WaitingOnUserEvent,
+  type WaitView,
+  WAKE_REASON,
 } from "./types.ts";
 
 export interface HostConfig {
@@ -900,6 +904,7 @@ export class AgentHost implements HostApi {
   #coordinator: Coordinator | null = null;
   #claims: ClaimsEngine;
   #redCi: RedCiWatch;
+  #waits: WaitWatch;
   /** Sessions already told they run without claims. */
   #claimless = new Set<string>();
   /**
@@ -1002,6 +1007,8 @@ export class AgentHost implements HostApi {
           retitle: (sessionId, title) =>
             this.#updateSession(sessionId, { title }, false),
           released: (rootId, how) => this.#coordinator?.released(rootId, how),
+          park: (caller, args, options) =>
+            this.#waits.park(caller, args, options),
         },
         bus,
         options.now,
@@ -1121,6 +1128,67 @@ export class AgentHost implements HostApi {
         );
       },
     });
+    this.#waits = new WaitWatch({
+      store: this.#store,
+      now: this.#now,
+      newId: this.#newId,
+      append: (sessionId, event) => this.#append(sessionId, event),
+      throttled: (sessionId) => this.#bus?.parked(sessionId) ?? false,
+      wake: (sessionId, text) => this.#wake(sessionId, text),
+      changed: (sessionId) => {
+        const session = this.#store.session(sessionId);
+        if (session) {
+          this.#notify({ type: "session", session: this.#report(session) });
+        }
+      },
+    });
+  }
+
+  /** The watch of sessions' own waits, for tests. Pages go through `HostApi`. */
+  get waitWatch(): WaitWatch {
+    return this.#waits;
+  }
+
+  /**
+   * Wakes a waiting session: helm's prompt, recorded and given in its
+   * queue, as the coordinator's "carry on" is. Rejects if its agent could
+   * not be given it; the session then shows its error.
+   */
+  #wake(sessionId: string, text: string): Promise<void> {
+    return this.#enqueue(sessionId, async () => {
+      const session = this.#store.session(sessionId);
+      if (!session || session.archived) return;
+      const origin: InputOrigin = { kind: "system", reason: WAKE_REASON };
+      this.#recordPrompt(session, text, HELM_ISSUER, origin);
+      await this.#give(this.#store.session(sessionId)!, text, origin);
+    });
+  }
+
+  /**
+   * What a session has for the human, with its own wait taken into
+   * account: a session waiting on something other than the user asks
+   * nothing, whatever its last words; one whose wait reached its deadline
+   * asks what to do.
+   */
+  #attentionOf(
+    session: StoredSession,
+    status: SessionStatus = session.status,
+  ): Attention {
+    const state = this.#store.attention(session.id);
+    const base = attentionOf({ ...session, status }, state);
+    if (session.archived || status === "working" || !state) return base;
+    if (
+      this.#waits.openOf(session.id) && !this.#waits.waitsOnUser(session.id)
+    ) return { unread: base.unread, asks: false };
+    if (base.awaits?.kind === "action") return base;
+    const deadline = this.#waits.deadlineOf(session.id, state);
+    return deadline
+      ? {
+        unread: base.unread,
+        asks: true,
+        awaits: { kind: "deadline", ...deadline },
+      }
+      : base;
   }
 
   /** The red CI watch, for tests. Pages go through `HostApi`. */
@@ -1215,6 +1283,7 @@ export class AgentHost implements HostApi {
     }
     this.#claims.start();
     this.#redCi.start();
+    this.#waits.start();
     // Sessions that failed because their directory went away are healed
     // now; any other whose directory is gone is healed when next spoken to.
     this.#healCwds();
@@ -1403,6 +1472,7 @@ export class AgentHost implements HostApi {
     this.#bus?.stop();
     this.#claims.stop();
     this.#redCi.stop();
+    this.#waits.stop();
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
     this.#idleTimers.clear();
     await Promise.all(
@@ -1669,7 +1739,8 @@ export class AgentHost implements HostApi {
       ),
       context: this.#contextOf(session).summary(),
       group: session.groupRoot ?? session.repoRoot,
-      ...attentionOf(session, this.#store.attention(session.id)),
+      ...this.#attentionOf(session),
+      ...this.#waitOf(session),
       ...this.#busVets(session),
       ...this.#burnOf(session),
       ...this.#phaseOf(session),
@@ -1776,6 +1847,13 @@ export class AgentHost implements HostApi {
     }).catch((error) =>
       console.error("helm: carrying on a session failed", sessionId, error)
     );
+  }
+
+  /** A session's own open wait, for its row and overview. */
+  #waitOf(session: StoredSession): { wait?: WaitView } {
+    if (session.archived) return {};
+    const wait = this.#waits.view(session);
+    return wait ? { wait } : {};
   }
 
   /** What the bus holds for the human's yes, for a session's row. */
@@ -2678,6 +2756,8 @@ export class AgentHost implements HostApi {
         // The sidebar's own bookkeeping, which a turn need not finish first.
         command.kind === "clear-subagents" || command.kind === "set-read" ||
         command.kind === "set-parked" ||
+        // Its wake goes into the session's queue itself.
+        command.kind === "wait" ||
         // A record of the user's about the log, which no turn need finish.
         command.kind === "mark-message" || command.kind === "decide" ||
         command.kind === "settle-assumption" ||
@@ -3182,6 +3262,8 @@ export class AgentHost implements HostApi {
         return Promise.resolve(this.#setRead(command, sessionId));
       case "set-parked":
         return Promise.resolve(this.#setParked(command, sessionId));
+      case "wait":
+        return this.#waitCommand(command, sessionId);
       case "clear-subagents":
         return Promise.resolve(this.#clearSubagents(command, sessionId));
       case "message-subagent":
@@ -3250,6 +3332,7 @@ export class AgentHost implements HostApi {
       );
     }
     if (archived) this.#machines?.stopSession(sessionId);
+    if (archived) this.#waits.archived(sessionId);
     // An archived session's family goes quiet with it: nothing it
     // started keeps working, or sending, where the user no longer looks.
     if (archived) this.#stopFamily(sessionId, true);
@@ -4640,6 +4723,15 @@ export class AgentHost implements HostApi {
     }
     this.#requireNotHeldForCredits(session);
     const origin = promptOrigin(issuedBy);
+    // The user's word ends the session's own wait, and the agent is told.
+    const waited = origin.kind === "human"
+      ? this.#waits.userSpoke(sessionId, issuedBy)
+      : null;
+    if (waited !== null) {
+      typed ??= text;
+      text = `${text}\n\n(This ends your wait for: ${waited}. Call ` +
+        `park_until again if still blocked.)`;
+    }
     this.#recordPrompt(
       session,
       text,
@@ -5705,6 +5797,9 @@ export class AgentHost implements HostApi {
     sessionId: string,
   ): Record<string, unknown> {
     const session = this.#requireSession(sessionId);
+    if (command.state === "done") {
+      this.#waits.userDone(sessionId, command.issuedBy);
+    }
     const state = this.#store.attention(sessionId)!;
     if (command.state === "unread") {
       const before = (state.lastWords?.seq ?? 1) - 1;
@@ -5720,6 +5815,27 @@ export class AgentHost implements HostApi {
     }
     const now = this.#store.session(sessionId);
     if (now) this.#notify({ type: "session", session: this.#report(now) });
+    return {};
+  }
+
+  /**
+   * The user's buttons on a session's wait: look now, wake it now, or stop
+   * waiting. Stop on a wait that already reached its deadline is done.
+   */
+  async #waitCommand(
+    command: WaitCommand,
+    sessionId: string,
+  ): Promise<Record<string, unknown>> {
+    const session = this.#requireSession(sessionId);
+    if (command.action === "stop" && !this.#waits.openOf(sessionId)) {
+      this.#store.setSeen(sessionId, {
+        seenSeq: session.lastSeq,
+        doneSeq: session.lastSeq,
+      });
+      this.#notify({ type: "session", session: this.#report(session) });
+      return {};
+    }
+    await this.#waits.command(sessionId, command.action, command.issuedBy);
     return {};
   }
 
@@ -7046,13 +7162,11 @@ export class AgentHost implements HostApi {
       ) continue;
       const session = this.#store.session(record.sessionId);
       if (!session) continue;
-      const attention = attentionOf(
-        session,
-        this.#store.attention(session.id),
-      );
+      const attention = this.#attentionOf(session);
       if (
-        attention.awaits?.kind !== "action" &&
-        attention.awaits?.mark === record.seq
+        (attention.awaits?.kind === "pitch" ||
+          attention.awaits?.kind === "plan") &&
+        attention.awaits.mark === record.seq
       ) {
         this.#unparkFor(session.id, "new");
       }
@@ -7219,8 +7333,7 @@ export class AgentHost implements HostApi {
     // unparked first, so the page chimes for it as for any other.
     if (
       session.parked && session.status === "working" &&
-      attentionOf({ ...session, status }, this.#store.attention(sessionId))
-        .asks
+      this.#attentionOf(session, status).asks
     ) {
       this.#unparkFor(sessionId, "new");
     }
@@ -7230,6 +7343,7 @@ export class AgentHost implements HostApi {
       session.status,
       status,
     );
+    this.#waits.statusChanged({ ...session, status, statusDetail: detail });
   }
 
   /**

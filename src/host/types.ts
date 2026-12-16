@@ -264,12 +264,129 @@ export interface WaitingOnUserEvent {
 
 /**
  * What a session's turn ended waiting on the human for, besides a question:
- * something to do outside helm (`waiting_on_user`), or a pitch or plan it
- * marked for their decision.
+ * something to do outside helm (`waiting_on_user`), a pitch or plan it
+ * marked for their decision, or a wait of its own that reached its deadline
+ * with nothing it waited on having happened (docs/self-park.md).
  */
 export type Awaits =
   | { kind: "action"; action: string }
-  | { kind: "pitch" | "plan"; mark: number };
+  | { kind: "pitch" | "plan"; mark: number }
+  | { kind: "deadline"; summary: string; days: number };
+
+/** The kinds of the events of a session's own wait (docs/self-park.md). */
+export const WAIT_KIND = "helm.wait";
+export const WAIT_CHECK_KIND = "helm.wait-check";
+export const WAIT_END_KIND = "helm.wait-end";
+/** The origin reason of the prompt that wakes a waiting session. */
+export const WAKE_REASON = "wake";
+
+/**
+ * One thing a waiting session waits on: any one of a wait's conditions
+ * wakes it. A `session` condition keeps the target's newest event at park
+ * time, so a turn that ended before does not count.
+ */
+export type WaitCondition =
+  | { kind: "time"; at: string }
+  | {
+    kind: "session";
+    sessionId: string;
+    on: "turn-ends" | "archived";
+    sinceSeq: number;
+  }
+  | { kind: "user"; action: string }
+  | { kind: "ci-green"; repo: string; branch: string }
+  | {
+    kind: "pr";
+    repo: string;
+    number: number;
+    state: "merged" | "closed" | "any";
+  }
+  | { kind: "landed"; repo: string; ref: string; branch: string }
+  | { kind: "command"; cmd: string }
+  | { kind: "text"; criteria: string; refs: string[]; everyHours: number };
+
+/** The `native` of a `helm.wait` event: a wait begins. */
+export interface WaitEvent {
+  id: string;
+  conditions: WaitCondition[];
+  summary: string;
+  /** ISO. */
+  deadline: string;
+  parkedAt: string;
+  /** The repository's root its checks run in, and its directory. */
+  cwd: string;
+}
+
+export type WaitVerdict =
+  | "met"
+  | "not-yet"
+  | "cant-tell"
+  | "needs-user"
+  | "error";
+
+/** The `native` of a `helm.wait-check` event: one look worth keeping. */
+export interface WaitCheckEvent {
+  id: string;
+  /** The condition's index in the wait. */
+  condition: number;
+  verdict: WaitVerdict;
+  quote?: string;
+  reason: string;
+  at: string;
+}
+
+export type WaitEndWhy =
+  | "fired"
+  | "user"
+  | "deadline"
+  | "replaced"
+  | "cleared"
+  | "archived";
+
+/** The `native` of a `helm.wait-end` event: a wait ends. */
+export interface WaitEndEvent {
+  id: string;
+  why: WaitEndWhy;
+  /** For `fired`: the condition's index. */
+  condition?: number;
+  /** For `fired`: what showed it, in a line. */
+  evidence?: string;
+  /** Who ended it, for `user` and `cleared`. */
+  issuedBy?: string;
+}
+
+/** A session's open wait, as its row and overview show it. */
+export interface WaitView {
+  id: string;
+  summary: string;
+  parkedAt: string;
+  deadline: string;
+  /** It waits on the user: it is in Needs you, not quiet. */
+  user: boolean;
+  conditions: {
+    kind: WaitCondition["kind"];
+    /** What it waits on, in words. */
+    text: string;
+    /** How helm checks it, in words. */
+    how: string;
+    /** The newest look worth keeping. */
+    last?: { verdict: WaitVerdict; reason: string; at: string };
+  }[];
+  /** When helm next looks, ISO; null when everything is seen at once. */
+  next: string | null;
+  /** A wake fired and is held: the family is throttled, or it is busy. */
+  owed?: string;
+  /** Something helm cannot do for it, said once: gh missing, say. */
+  problem?: string;
+}
+
+/** The commands on a session's wait: from its card, and its deadline. */
+export interface WaitCommand extends CommandBase {
+  kind: "wait";
+  sessionId: string;
+  /** `check`: look now. `wake`: wake it now. `stop`: stop waiting. */
+  action: "check" | "wake" | "stop";
+}
 
 /** The newest `helm.lifecycle.changed` of a session, as a notice. */
 export interface LifecycleNotice {
@@ -623,6 +740,8 @@ export interface SessionRecord extends StoredSession {
    * applies, and for an archived session.
    */
   phase?: SessionPhase;
+  /** Its own open wait (`park_until`), if it has one. */
+  wait?: WaitView;
 }
 
 /**
@@ -1849,6 +1968,7 @@ export type Command =
   | SetGroupCommand
   | SetReadCommand
   | SetParkedCommand
+  | WaitCommand
   | SetMachineCommand
   | ClearSubagentsCommand
   | MessageSubagentCommand

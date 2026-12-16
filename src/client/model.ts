@@ -1056,6 +1056,16 @@ export class Transcript {
       case "helm.healed":
         note(event.text ?? "Its directory was made again");
         return;
+      // Its own wait: parked until, a look worth keeping, woke or ended.
+      case "helm.wait":
+        note(event.text ?? "Parked");
+        return;
+      case "helm.wait-check":
+        note(event.text ?? "Checked");
+        return;
+      case "helm.wait-end":
+        note(event.text ?? "Stopped waiting");
+        return;
       case "helm.carry_failed":
         note(event.text ?? "Its transcript could not be carried over");
         return;

@@ -1,0 +1,348 @@
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { Store } from "../src/host/store.ts";
+import type { InputOrigin, WaitEndEvent } from "../src/host/types.ts";
+import { waitingCount, waitsOnYou } from "../src/client/attention.ts";
+import { rig, settle } from "./bus-rig.ts";
+
+type Rig = Awaited<ReturnType<typeof rig>>;
+
+const record = (r: Rig, id: string) =>
+  r.host.listSessions().find((s) => s.id === id)!;
+
+/** What the session's agent was given after the start, in order. */
+const given = (r: Rig, id: string) =>
+  r.driver.calls.flatMap((call) =>
+    call.method === "prompt" && call.id === id
+      ? [{ text: call.input.text, origin: call.input.origin as InputOrigin }]
+      : []
+  );
+
+const ends = (r: Rig, id: string) =>
+  r.host.eventsAfter(id, 0).filter((e) => e.kind === "helm.wait-end")
+    .map((e) => e.native as WaitEndEvent);
+
+Deno.test("park_until a time: quiet while it waits, woken when it comes", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const call = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "2h" }],
+    summary: "the nightly build",
+  });
+  assertEquals(call.isError, false, call.text);
+  assertStringIncludes(call.text, "Parked until: the nightly build.");
+  assertStringIncludes(call.text, "by helm's clock");
+  assertStringIncludes(call.text, "you are not woken");
+  // Its last words ask, but a session waiting on its own asks nothing.
+  r.finish(id, "Parked until the build. Shall I go on then?");
+  await settle();
+  const waiting = record(r, id);
+  assertEquals(waiting.asks, false);
+  assertEquals(waiting.wait?.summary, "the nightly build");
+  assertEquals(waiting.wait?.user, false);
+  assertEquals(waiting.wait?.next, "2026-01-01T02:00:00.000Z");
+  assertEquals(waitsOnYou(waiting, 0), false);
+  assertEquals(waitingCount([waiting], () => 0), 0);
+
+  // Not before its time.
+  r.clock.now += 3600_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(given(r, id).length, 0);
+  r.clock.now += 3600_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  const woke = given(r, id);
+  assertEquals(woke.length, 1);
+  assertStringIncludes(woke[0].text, "Woken: it is ");
+  assertStringIncludes(woke[0].text, "You parked for: the nightly build");
+  assertEquals(woke[0].origin, { kind: "system", reason: "wake" });
+  assertEquals(ends(r, id).map((e) => e.why), ["fired"]);
+  assertEquals(record(r, id).wait, undefined);
+  assertEquals(record(r, id).status, "working");
+  // Once.
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(given(r, id).length, 1);
+  await r.host.stop();
+});
+
+Deno.test("the user's message ends the wait, and the agent is told so", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "1d" }],
+    summary: "PR #812 merged",
+  });
+  r.finish(id, "Waiting.");
+  await settle();
+  await r.execute({ kind: "prompt", sessionId: id, text: "go on anyway" });
+  const [prompt] = given(r, id);
+  assertStringIncludes(prompt.text, "go on anyway");
+  assertStringIncludes(
+    prompt.text,
+    "(This ends your wait for: PR #812 merged. Call park_until again if " +
+      "still blocked.)",
+  );
+  assertEquals(ends(r, id).map((e) => [e.why, e.issuedBy]), [
+    ["user", "alice"],
+  ]);
+  // The transcript shows what the user typed as theirs.
+  const typed = r.host.eventsAfter(id, 0).findLast((e) =>
+    e.kind === "helm.prompt"
+  )!;
+  assertEquals((typed.native as { typed?: string }).typed, "go on anyway");
+  // The time passing now wakes nothing.
+  r.clock.now += 2 * 86_400_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(given(r, id).length, 1);
+  await r.host.stop();
+});
+
+Deno.test("a bus message does not end the wait", async () => {
+  const r = await rig();
+  const parent = await r.start();
+  const child = await r.spawn(parent);
+  await r.driver.tool(parent, "park_until", {
+    conditions: [{ kind: "time", at: "1d" }],
+    summary: "tomorrow",
+  });
+  r.finish(parent, "Parked.");
+  await settle();
+  await r.driver.tool(child, "send_message", { to: "parent", text: "fyi" });
+  await settle();
+  assertEquals(ends(r, parent), []);
+  assert(record(r, parent).wait);
+  await r.host.stop();
+});
+
+Deno.test("waiting on another session's turn wakes when it ends", async () => {
+  const r = await rig();
+  const first = await r.start();
+  const second = await r.start("another");
+  r.finish(second, "Done before the park, which does not count.");
+  await settle();
+  const call = await r.driver.tool(first, "park_until", {
+    conditions: [{ kind: "session", sessionId: second, on: "turn-ends" }],
+    summary: "the other one",
+  });
+  assertEquals(call.isError, false, call.text);
+  r.finish(first, "Parked.");
+  await settle();
+  await r.host.waitWatch.tick();
+  assertEquals(given(r, first).length, 0);
+  await r.execute({ kind: "prompt", sessionId: second, text: "more" });
+  r.finish(second, "All green now.");
+  await settle();
+  const [wake] = given(r, first);
+  assertStringIncludes(wake.text, "ended a turn, saying: “All green now.”");
+  await r.host.stop();
+});
+
+Deno.test("a wake that fires mid-turn waits for the turn to end", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "1m" }],
+    summary: "soon",
+  });
+  // A bus message or the like keeps it working past the time.
+  r.clock.now += 120_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(ends(r, id).map((e) => e.why), ["fired"]);
+  assertEquals(given(r, id).length, 0);
+  assertEquals(record(r, id).wait?.owed, "it wakes when its turn ends");
+  r.finish(id, "Parked.");
+  await settle();
+  assertEquals(given(r, id).length, 1);
+  assertEquals(record(r, id).wait, undefined);
+  await r.host.stop();
+});
+
+Deno.test("a throttled family's wake is held until the throttle is lifted", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "1m" }],
+    summary: "soon",
+  });
+  r.finish(id, "Parked.");
+  await settle();
+  await r.execute({ kind: "answer-burn", sessionId: id, throttle: true });
+  r.clock.now += 120_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(given(r, id).length, 0);
+  await r.execute({ kind: "refill-bus-budget", sessionId: id });
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(given(r, id).length, 1);
+  await r.host.stop();
+});
+
+Deno.test("a second park replaces the first; [] stops waiting", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "1d" }],
+    summary: "one",
+  });
+  const second = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "2d" }],
+    summary: "two",
+  });
+  assertStringIncludes(second.text, "Replaced your wait.");
+  const cleared = await r.driver.tool(id, "park_until", { conditions: [] });
+  assertStringIncludes(cleared.text, "Stopped waiting for: two.");
+  assertEquals(ends(r, id).map((e) => e.why), ["replaced", "cleared"]);
+  const refused = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "weather", at: "1d" }],
+    summary: "x",
+  });
+  assertEquals(refused.isError, true);
+  assertStringIncludes(refused.text, 'does not check kind "weather"');
+  const far = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "1d" }],
+    summary: "x",
+    deadline: "30d",
+  });
+  assertEquals(far.isError, true);
+  await r.host.stop();
+});
+
+Deno.test("the deadline asks the user, and does not wake the agent", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "10d" }],
+    summary: "the release",
+    deadline: "3d",
+  });
+  r.finish(id, "Parked.");
+  await settle();
+  r.clock.now += 3 * 86_400_000 + 1000;
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(given(r, id).length, 0);
+  const asked = record(r, id);
+  assertEquals(asked.asks, true);
+  assertEquals(asked.awaits, {
+    kind: "deadline",
+    summary: "the release",
+    days: 3,
+  });
+  assertEquals(waitsOnYou(asked, 0), true);
+  // Stop waiting is done.
+  await r.execute({ kind: "wait", sessionId: id, action: "stop" });
+  assertEquals(record(r, id).asks, false);
+  await r.host.stop();
+});
+
+Deno.test("Wake now on a deadline wakes it, saying so", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "10d" }],
+    summary: "the release",
+    deadline: "1d",
+  });
+  r.finish(id, "Parked.");
+  await settle();
+  r.clock.now += 86_400_000 + 1000;
+  await r.host.waitWatch.tick();
+  const receipt = await r.execute({
+    kind: "wait",
+    sessionId: id,
+    action: "wake",
+  });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  await settle();
+  const [wake] = given(r, id);
+  assertStringIncludes(wake.text, "reached its deadline");
+  assertEquals(record(r, id).asks, false);
+  await r.host.stop();
+});
+
+Deno.test("waiting_on_user is a wait on the user: in Needs you, not quiet", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "waiting_on_user", { action: "Sign in to npm" });
+  r.finish(id, "Blocked on npm.");
+  await settle();
+  const after = record(r, id);
+  assertEquals(after.asks, true);
+  assertEquals(after.awaits, { kind: "action", action: "Sign in to npm" });
+  assertEquals(after.wait?.user, true);
+  // Mark as done ends the wait on the user.
+  await r.execute({ kind: "set-read", sessionId: id, state: "done" });
+  assertEquals(record(r, id).wait, undefined);
+  assertEquals(ends(r, id).map((e) => e.why), ["cleared"]);
+  await r.host.stop();
+});
+
+Deno.test("archiving ends its wait, and fires waits on it", async () => {
+  const r = await rig();
+  const first = await r.start();
+  const second = await r.start("another");
+  await r.driver.tool(first, "park_until", {
+    conditions: [{ kind: "session", sessionId: second, on: "archived" }],
+    summary: "the other archived",
+  });
+  r.finish(first, "Parked.");
+  await r.driver.tool(second, "park_until", {
+    conditions: [{ kind: "time", at: "1d" }],
+    summary: "x",
+  });
+  r.finish(second, "Parked too.");
+  await settle();
+  await r.execute({ kind: "archive", sessionId: second, archived: true });
+  await settle();
+  assertEquals(ends(r, second).map((e) => e.why), ["archived"]);
+  assertStringIncludes(given(r, first)[0].text, "is archived");
+  await r.host.stop();
+});
+
+Deno.test("an open wait is re-armed at start, and what fell due fires", async () => {
+  const store = new Store(":memory:");
+  const first = await rig({ store });
+  const id = await first.start();
+  await first.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "1h" }],
+    summary: "later",
+  });
+  first.finish(id, "Parked.");
+  await settle();
+  await first.host.stop();
+  const second = await rig({ store });
+  assertEquals(second.host.waitWatch.openOf(id)?.summary, "later");
+  second.clock.now += 2 * 3600_000;
+  await second.host.waitWatch.tick();
+  await settle();
+  assertStringIncludes(given(second, id)[0].text, "You parked for: later");
+  await second.host.stop();
+});
+
+Deno.test("a wake that cannot be given is said, under Needs you", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "time", at: "1m" }],
+    summary: "soon",
+  });
+  r.finish(id, "Parked.");
+  await settle();
+  r.driver.failNext = "the provider is down";
+  r.clock.now += 120_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  const after = record(r, id);
+  assertEquals(after.status, "error");
+  assertEquals(after.asks, true);
+  assertEquals(after.awaits?.kind, "action");
+  assertStringIncludes(
+    (after.awaits as { action: string }).action,
+    "helm could not wake it",
+  );
+  await r.host.stop();
+});

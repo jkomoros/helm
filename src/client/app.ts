@@ -190,9 +190,11 @@ import { phaseChip } from "./phase.ts";
 import {
   asksLabel,
   parkedLast,
+  quiet,
   rowTone,
   TONE_LABEL,
   waitingCount,
+  waitLine,
   waitsOnYou,
 } from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
@@ -709,8 +711,9 @@ export class HelmApp extends LitElement {
         const known = this.#sessions.get(message.session.id);
         const before = known?.status;
         // Live, unlike the statuses `hello` hands over: these may chime.
-        // A parked one does not: what is new enough unparks it first.
-        if (!message.session.parked) {
+        // A parked one does not: what is new enough unparks it first. Nor
+        // one waiting on something of its own.
+        if (!quiet(message.session)) {
           this.#sounds.observe(
             message.session.id,
             before,
@@ -1272,7 +1275,7 @@ export class HelmApp extends LitElement {
   #unreadIds(): string[] {
     return this.#rowIds(".sidebar a.session-row:not(.child)").filter((id) => {
       const session = this.#sessions.get(id)!;
-      return session.unread && !session.archived && !session.parked;
+      return session.unread && !session.archived && !quiet(session);
     });
   }
 
@@ -3057,7 +3060,7 @@ export class HelmApp extends LitElement {
                 <a
                   class="session-row ${mark} ${depth > 0
                     ? "child"
-                    : ""} ${session.parked ? "parked" : ""}"
+                    : ""} ${quiet(session) ? "parked" : ""}"
                   aria-current="${mark === "current" ? "page" : "false"}"
                   title="${mark === "holds-current"
                     ? "Back to the session from its sub-agent"
@@ -3076,7 +3079,7 @@ export class HelmApp extends LitElement {
                   @click="${(event: Event) => this.#longPress.swallow(event)}"
                 >
                   <span
-                    class="dot ${tone} ${session.parked ? "ring" : ""}"
+                    class="dot ${tone} ${quiet(session) ? "ring" : ""}"
                     title="${toneLabel ??
                       (session.status === "listening" &&
                           session.statusDetail
@@ -3088,6 +3091,13 @@ export class HelmApp extends LitElement {
                     : ""}">
                     ${session.parked
                       ? html`<span class="parked-mark" title="Parked">⏸</span>`
+                      : session.wait && !session.wait.user
+                      ? html`
+                        <span
+                          class="parked-mark"
+                          title="Waiting: ${session.wait.summary}"
+                        >⏸</span>
+                      `
                       : nothing}${session.title}
                     <span class="session-meta" title="${chip
                       ? `${chip.title} · ${meta}`
@@ -3105,6 +3115,9 @@ export class HelmApp extends LitElement {
                       ? html`<span class="needs">${needsView(needs)}</span>`
                       : tone === "asks"
                       ? html`<span class="needs">${toneLabel}</span>`
+                      : session.wait && !session.wait.user &&
+                          session.status === "idle"
+                      ? waitLine(session.wait)
                       : statusLabel}${detailsView}</span>
                   </span>
                   ${gauge && gauge.level !== "ok"
@@ -5489,6 +5502,36 @@ export class HelmApp extends LitElement {
   }
 
   /**
+   * A wait of the session's own that reached its deadline with nothing it
+   * waited on having happened: Wake now, or Stop waiting.
+   */
+  #deadlineBar(session: SessionRecord): TemplateResult | typeof nothing {
+    if (!session.asks || session.awaits?.kind !== "deadline") return nothing;
+    const busy = `wait:${session.id}`;
+    const send = (action: "wake" | "stop") =>
+      this.#command({ kind: "wait", sessionId: session.id, action }, busy);
+    return html`
+      <section class="waiting-bar" aria-label="Its wait ran out">
+        <span class="waiting-text">
+          <strong>Nothing it waited on happened in ${session.awaits
+            .days}d:</strong> ${session.awaits.summary}
+        </span>
+        <button
+          ?disabled="${this.#busy.has(busy)}"
+          title="Leave it be: it waits on nothing now"
+          @click="${() => send("stop")}"
+        >Stop waiting</button>
+        <button
+          class="primary"
+          ?disabled="${this.#busy.has(busy)}"
+          title="Wake it, saying its wait ran out"
+          @click="${() => send("wake")}"
+        >Wake now</button>
+      </section>
+    `;
+  }
+
+  /**
    * The question a session's last words ended on, when that is why it waits
    * on the user: a bar quoting it under its last message, so they see what
    * it wants, with "Not a question" to mark it done when helm read wrong.
@@ -6193,6 +6236,7 @@ export class HelmApp extends LitElement {
         ${session.overage === "held" ? this.#overageCard(session) : nothing}
         ${this.#archiveAskBar(session)}
         ${this.#waitingBar(session)}
+        ${this.#deadlineBar(session)}
         ${this.#questionBar(session)}
         ${(held.length > 0 || panels.length > 0) && view === "chat"
           ? html`<div class="held-list">${

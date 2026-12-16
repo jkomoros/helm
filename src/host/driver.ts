@@ -53,8 +53,8 @@ export interface SourceDescriptor {
 }
 
 export interface ToolParameter {
-  /** `numbers` is a list of numbers. */
-  type: "string" | "number" | "boolean" | "numbers";
+  /** `numbers` is a list of numbers; `objects` a list of JSON objects. */
+  type: "string" | "number" | "boolean" | "numbers" | "objects";
   description: string;
   optional?: boolean;
 }

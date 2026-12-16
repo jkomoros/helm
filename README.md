@@ -262,6 +262,13 @@ Two halves with a narrow boundary between them, in one process for now.
   second throttles the family and stops its running turns. `docs/coordinator.md`
   has the design.
 
+- `waits.ts`: self-park. An agent blocked on something that will happen later
+  calls `park_until` with what would let it continue (a time, another session's
+  turn, the user), and ends its turn; helm watches, and wakes it with a prompt
+  saying which. Its row is quiet meanwhile, the user's message ends the wait,
+  and a deadline asks the user rather than waking the agent. `waiting_on_user`
+  is a wait on the user. `docs/self-park.md` has the design.
+
 - `handoff.ts`: what a session's agent is given to go on after the session is
   moved to another account or directory. See
   [Moving a session](#moving-a-session-to-another-account).

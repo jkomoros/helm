@@ -1,4 +1,6 @@
 import { assert, assertEquals, assertThrows } from "@std/assert";
+import { checksText } from "../src/host/checks.ts";
+import { summarizeChecks } from "../src/host/pulls.ts";
 import { resolveConfig } from "../src/config.ts";
 import {
   changeStages,
@@ -472,4 +474,43 @@ Deno.test("helm's own repository has deployed built in, and nothing runs before 
   ]);
   assertEquals(runs, []);
   await landed.host.stop();
+});
+
+Deno.test("CI reads as progress while it runs, and names what failed", () => {
+  const base = { passed: 0, failed: 0, pending: 0, failing: [] as string[] };
+  assertEquals(checksText({ ...base, checks: "none" }), "");
+  assertEquals(
+    checksText({ ...base, checks: "pending", passed: 3, pending: 27 }),
+    "checks 3/30",
+  );
+  assertEquals(
+    checksText({ ...base, checks: "passing", passed: 30 }),
+    "30 passed",
+  );
+  assertEquals(
+    checksText({
+      ...base,
+      checks: "failing",
+      passed: 20,
+      failed: 5,
+      pending: 5,
+      failing: ["lint", "e2e", "unit", "types", "docs"],
+    }),
+    "5 failing: lint, e2e, unit +2 · 25/30",
+  );
+  assertEquals(
+    checksText({ ...base, checks: "failing", failed: 1, failing: ["lint"] }),
+    "1 failing: lint",
+  );
+});
+
+Deno.test("a failed check is named from its run's name or its status's context", () => {
+  const summary = summarizeChecks([
+    { status: "COMPLETED", conclusion: "FAILURE", name: "lint" },
+    { state: "ERROR", context: "ci/deploy" },
+    { status: "IN_PROGRESS", name: "e2e" },
+    { status: "COMPLETED", conclusion: "SUCCESS", name: "unit" },
+  ]);
+  assertEquals(summary.failing, ["lint", "ci/deploy"]);
+  assertEquals([summary.passed, summary.failed, summary.pending], [1, 2, 1]);
 });

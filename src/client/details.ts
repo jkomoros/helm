@@ -3,6 +3,7 @@
  * words what it shows.
  */
 
+import { checksText } from "../host/checks.ts";
 import type { PullSummary, SessionDetails } from "../host/types.ts";
 
 const STORE = "helm.details";
@@ -78,9 +79,9 @@ export function pullBadges(pull: PullSummary): PullBadge[] {
       pull.passed > 0 && `${pull.passed} passing`,
     ].filter(Boolean).join(", ");
     if (pull.checks === "failing") {
-      badges.push({ label: "checks failing", tone: "bad", title: counts });
+      badges.push({ label: checksText(pull), tone: "bad", title: counts });
     } else if (pull.checks === "pending") {
-      badges.push({ label: "checks running", tone: "pending", title: counts });
+      badges.push({ label: checksText(pull), tone: "pending", title: counts });
     } else if (pull.checks === "passing") {
       badges.push({
         label: "checks pass",

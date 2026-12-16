@@ -610,6 +610,8 @@ export interface PullSummary {
   passed: number;
   failed: number;
   pending: number;
+  /** The names of the checks that failed, as GitHub gives them. */
+  failing?: string[];
   updatedAt: string | null;
   /** The commit its merge made on the base branch, once merged. */
   mergeCommit?: string | null;

@@ -103,7 +103,7 @@ Deno.test("checks come to one word: any failure, else any pending, else passing"
   assertEquals(summarizeChecks(undefined).checks, "none");
   assertEquals(
     summarizeChecks([run("COMPLETED", "SUCCESS"), run("COMPLETED", "SKIPPED")]),
-    { checks: "passing", passed: 2, failed: 0, pending: 0 },
+    { checks: "passing", passed: 2, failed: 0, pending: 0, failing: [] },
   );
   assertEquals(
     summarizeChecks([
@@ -111,7 +111,7 @@ Deno.test("checks come to one word: any failure, else any pending, else passing"
       run("IN_PROGRESS", null),
       { __typename: "StatusContext", state: "PENDING" },
     ]),
-    { checks: "pending", passed: 1, failed: 0, pending: 2 },
+    { checks: "pending", passed: 1, failed: 0, pending: 2, failing: [] },
   );
   assertEquals(
     summarizeChecks([
@@ -141,6 +141,7 @@ Deno.test("a pull request from gh is made small", () => {
       checks: "none",
       passed: 0,
       failed: 0,
+      failing: [],
       pending: 0,
       updatedAt: "2026-12-15T10:00:00Z",
       mergeCommit: null,
@@ -478,14 +479,14 @@ Deno.test("the rail marks an open pull request's checks, review and conflicts", 
     }),
     [
       "open:good",
-      "checks failing:bad",
+      "1 failing:bad",
       "needs review:pending",
       "conflicts:bad",
     ],
   );
   assertEquals(labels({ state: "draft", checks: "pending", pending: 1 }), [
     "draft:quiet",
-    "checks running:pending",
+    "checks 0/1:pending",
   ]);
   // Once merged, how its checks went no longer matters.
   assertEquals(labels({ state: "merged", checks: "failing", failed: 1 }), [

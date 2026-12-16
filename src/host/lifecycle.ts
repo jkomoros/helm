@@ -18,6 +18,7 @@
  * most once per (repository, commit) every `CHECK_REUSE_MS`. Nothing polls.
  */
 
+import { checksText } from "./checks.ts";
 import { isAbsolute, resolve } from "node:path";
 import { childEnv } from "./child-env.ts";
 import type { Runner } from "./pulls.ts";
@@ -216,11 +217,7 @@ export function changeStages(
           : pull.checks === "failing"
           ? "failed"
           : "pending",
-        detail: pull.checks === "passing"
-          ? `${pull.passed} passed`
-          : pull.checks === "failing"
-          ? `${pull.failed} failing`
-          : `${pull.pending} pending`,
+        detail: checksText(pull),
         url: pull.url,
       });
     }

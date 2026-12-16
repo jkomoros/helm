@@ -191,16 +191,27 @@ const FAILED = new Set([
 /** The one word for a pull request's checks, and the counts behind it. */
 export function summarizeChecks(
   rollup: unknown,
-): { checks: ChecksState; passed: number; failed: number; pending: number } {
+): {
+  checks: ChecksState;
+  passed: number;
+  failed: number;
+  pending: number;
+  failing: string[];
+} {
   let passed = 0, failed = 0, pending = 0;
+  const failing: string[] = [];
   for (const item of Array.isArray(rollup) ? rollup : []) {
     if (!isRecord(item)) continue;
     // A check run has a status and, once completed, a conclusion; a commit
     // status has a state.
     const status = String(item.status ?? "COMPLETED");
     const outcome = String(item.conclusion ?? item.state ?? "");
-    if (FAILED.has(outcome)) failed++;
-    else if (
+    if (FAILED.has(outcome)) {
+      failed++;
+      // A check run has a name; a commit status, a context.
+      const name = item.name ?? item.context;
+      if (typeof name === "string" && name) failing.push(name);
+    } else if (
       status !== "COMPLETED" || outcome === "PENDING" ||
       outcome === "EXPECTED" || outcome === ""
     ) pending++;
@@ -213,7 +224,7 @@ export function summarizeChecks(
     : passed > 0
     ? "passing"
     : "none";
-  return { checks, passed, failed, pending };
+  return { checks, passed, failed, pending, failing };
 }
 
 /** A pull request as `gh --json` describes it, made small. */

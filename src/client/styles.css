@@ -889,6 +889,16 @@ pre code {
 }
 
 /* Of those words, the lines the sending agent pointed to, and the rest. */
+.bus-body:has(> .bus-chosen, > .bus-unchosen) {
+  /* One block a line: the breaks between them in the markup are not text. */
+  white-space: normal;
+}
+
+.bus-chosen,
+.bus-unchosen {
+  white-space: pre-wrap;
+}
+
 .bus-chosen {
   font-weight: 600;
 }

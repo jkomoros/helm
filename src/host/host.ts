@@ -1913,12 +1913,24 @@ export class AgentHost implements HostApi {
    * The model a child runs on: its parent's, or one the parent named that
    * costs no more. An agent spends the user's quota, and may not choose to
    * spend it faster than the user chose for it; the user can still change
-   * the child's model themselves. Where the names say nothing of either
-   * model's cost, the choice stands.
+   * the child's model themselves. Where the parent's model has no name that
+   * tells its cost, the choice stands; where it is not one helm offers by
+   * any id, a child that names none gets the provider's default.
    */
-  #childModel(parent: StoredSession, asked?: string): string | undefined {
-    if (!asked || asked === parent.model) return parent.model ?? undefined;
+  async #childModel(
+    parent: StoredSession,
+    asked?: string,
+  ): Promise<string | undefined> {
+    if (!this.#models.has(parent.profile)) {
+      await this.#refreshModels(parent.provider, parent.profile);
+    }
     const offered = this.#models.get(parent.profile) ?? [];
+    // A session's model is kept as the provider reports it, which is the
+    // full id and not always the one it is chosen by.
+    const own = offered.find((model) =>
+      model.id === parent.model || model.resolved === parent.model
+    )?.id;
+    if (!asked || asked === parent.model || asked === own) return own;
     const cost = (id: string | null) => {
       const model = offered.find((model) =>
         id === null ? model.default : model.id === id
@@ -1927,8 +1939,8 @@ export class AgentHost implements HostApi {
         [id, model?.resolved, model?.label].filter(Boolean).join(" "),
       );
     };
-    const [wanted, own] = [cost(asked), cost(parent.model)];
-    if (own !== null && (wanted === null || wanted > own)) {
+    const [wanted, has] = [cost(asked), cost(parent.model)];
+    if (has !== null && (wanted === null || wanted > has)) {
       throw new BusError(
         `"${asked}" ${
           wanted === null ? "may cost" : "costs"
@@ -1951,7 +1963,7 @@ export class AgentHost implements HostApi {
   async #spawn(request: SpawnRequest): Promise<string> {
     if (this.#stopped) throw new BusError("helm is stopping.");
     const { parent } = request;
-    const model = this.#childModel(parent, request.model);
+    const model = await this.#childModel(parent, request.model);
     const sessionId = this.#newId();
     try {
       await this.#startSession(

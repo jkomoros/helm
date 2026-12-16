@@ -189,7 +189,7 @@ Deno.test("a bus child listening on work of its own takes a place, and the user'
 });
 
 Deno.test("a child runs on its parent's model, and may name a cheaper one but not a costlier", async () => {
-  const { host, driver, start, execute } = await rig();
+  const { host, driver, store, start, execute } = await rig();
   driver.models = ["haiku", "sonnet", "opus"].map((id, i) => ({
     id,
     resolved: `claude-${id}-5`,
@@ -226,5 +226,21 @@ Deno.test("a child runs on its parent's model, and may name a cheaper one but no
   assertEquals(costlier.isError, true);
   assertStringIncludes(costlier.text, "only the user");
   assertEquals(modelOf("costlier"), undefined);
+
+  // The provider reports the full id, which is not the one a model is
+  // chosen by.
+  store.updateSession(parent, { model: "claude-sonnet-5" });
+  const reported = await driver.tool(parent, "spawn_session", {
+    prompt: "x",
+    name: "reported",
+  });
+  assertEquals(reported.isError, false, reported.text);
+  assertEquals(modelOf("reported"), "sonnet");
+  const still = await driver.tool(parent, "spawn_session", {
+    prompt: "x",
+    name: "still costlier",
+    model: "opus",
+  });
+  assertEquals(still.isError, true);
   await host.stop();
 });

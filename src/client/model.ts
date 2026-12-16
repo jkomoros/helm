@@ -692,7 +692,11 @@ export class Transcript {
           ? data.said
           : (files.length > 0 || typeof data.rejects === "string") &&
               typeof data.typed === "string"
-          ? data.typed
+          ? data.typed ||
+            // A bare reject: nothing typed, so what the user did.
+            (typeof data.rejects === "string" && files.length === 0
+              ? `(Rejected ${data.rejects}, saying nothing more.)`
+              : "")
           : null;
         push({
           type: "user",

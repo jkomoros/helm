@@ -300,15 +300,15 @@ Nine event kinds, in the session's own log, append-only like every other:
   issuedBy, origin: {kind: "human", issuedBy}}`:
   the user's, on an open one only; the first settles it. A lock comes from
   `settle-assumption`. A reject comes from a `prompt` with `rejects: "aN"`: helm
-  checks the assumption is open and the message not empty before sending
-  anything, sends the agent
-  `[helm: the user rejects your assumption aN: “…”. What they typed about it
+  checks the assumption is open before sending anything, sends the agent
+  `[helm: the user rejects your assumption aN: “…”. What they want instead
   follows.]`
-  and their words, and records the reject only once that has gone, with only
-  what they typed as `note`. The `helm.prompt` keeps the framed text for the
-  agent, `typed` (what claims read, and what the transcript shows) and
-  `rejects`. `settle-assumption` takes `reject` too, for a client that has
-  already sent its message.
+  and their words (or, with nothing typed, the frame alone, saying they said
+  nothing more and that it should ask if it needs to know), and records the
+  reject only once that has gone, with only what they typed as `note`. The
+  `helm.prompt` keeps the framed text for the agent, `typed` (what claims read,
+  and what the transcript shows) and `rejects`. `settle-assumption` takes
+  `reject` too, for a client that has already sent its message.
 - `helm.assumption.told {settled}`: the seqs of the locks helm told the agent
   of, on its own channel.
 - `helm.goal {text, origin, supersedes, typed?, issuedBy?}`: the session's goal,
@@ -385,6 +385,12 @@ is not running is told in helm's framing ahead of the input that next starts it
 prompt stays as the user typed it. What was told is logged, so a restart tells
 the rest and nothing twice. A reject tells the agent nothing of its own: the
 user's message is what it is told.
+
+On the overview an open one offers **🔒 Lock it** and **No, instead…**. The
+second opens a box under it ("What should it be instead?"): Reject and send (⌘↩)
+sends at once a `prompt` with `rejects`, whatever was typed, even nothing;
+Cancel (Esc) closes it. A settled one says what was done: "locked · the agent
+holds to it", or "rejected · you told the agent:" with the words.
 
 A review is no event of its own: the spawn's `helm.bus.sent` (type `spawn`, in
 the parent's log) carries `reviews {label, version, mark?}`, the label of the

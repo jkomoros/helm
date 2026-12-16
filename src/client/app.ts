@@ -97,7 +97,6 @@ import {
   forHelm,
   lastSaid,
   newestReply,
-  type PendingReject,
   type SessionView,
   ViewChoice,
 } from "./overview-model.ts";
@@ -344,8 +343,6 @@ export class HelmApp extends LitElement {
   #overviewOpen = new Set<string>();
   /** The pitch the next message sends back, if the user pushed back on one. */
   #pushBack: { sessionId: string; mark: OverviewMark } | null = null;
-  /** An assumption the user's next message rejects. */
-  #rejecting: PendingReject | null = null;
   #showNew = false;
   /** The provider chosen in the new-session form, whose choices it offers. */
   #newProvider: ProviderId | null = null;
@@ -1061,26 +1058,6 @@ export class HelmApp extends LitElement {
 
   #pushBackOn(sessionId: string, mark: OverviewMark): void {
     this.#pushBack = { sessionId, mark };
-    // One message answers one thing.
-    if (this.#rejecting?.sessionId === sessionId) this.#rejecting = null;
-    this.requestUpdate();
-    this.updateComplete.then(() =>
-      this.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus()
-    );
-  }
-
-  /**
-   * The user rejects an assumption: their next message says why. The
-   * agent's words are shown beside the composer, never put in it, so what
-   * is sent as typed is theirs alone; helm frames the quote itself.
-   */
-  #rejectOn(sessionId: string, assumption: OverviewAssumption): void {
-    this.#rejecting = {
-      sessionId,
-      assumption: assumption.id,
-      text: assumption.text,
-    };
-    if (this.#pushBack?.sessionId === sessionId) this.#pushBack = null;
     this.requestUpdate();
     this.updateComplete.then(() =>
       this.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus()
@@ -2264,19 +2241,12 @@ export class HelmApp extends LitElement {
       ? this.#pushBack
       : null;
     if (pushBack) this.#pushBack = null;
-    const rejecting = this.#rejecting?.sessionId === sessionId
-      ? this.#rejecting
-      : null;
-    if (rejecting) this.#rejecting = null;
     // Its draft stays until helm has the message, unless more is typed.
-    // A reject is recorded by helm once the message has gone, with only
-    // these words as its note.
     const receipt = await this.#command({
       kind: "prompt",
       sessionId,
       text,
       ...(files.length > 0 ? { files: sentFiles(files) } : {}),
-      ...(rejecting ? { rejects: rejecting.assumption } : {}),
       ...(comments.length > 0 ? { comments: forHelm(comments) } : {}),
     });
     if (comments.length > 0) {
@@ -2301,10 +2271,6 @@ export class HelmApp extends LitElement {
           note: text,
         });
       } else if (!this.#pushBack) this.#pushBack = pushBack;
-    }
-    // A failed send rejects nothing, and the next try still does.
-    if (rejecting && receipt.status !== "succeeded" && !this.#rejecting) {
-      this.#rejecting = rejecting;
     }
     const showing = box.isConnected && box.dataset.draft === draft;
     if (receipt.status === "succeeded") {
@@ -6265,9 +6231,6 @@ export class HelmApp extends LitElement {
     const pushBack = this.#pushBack?.sessionId === session.id
       ? this.#pushBack
       : null;
-    const rejecting = this.#rejecting?.sessionId === session.id
-      ? this.#rejecting
-      : null;
     const rename = (event: Event) => {
       // Taking the field off the page blurs it too, after Escape gave up.
       if (!this.#renaming) return;
@@ -6512,23 +6475,6 @@ export class HelmApp extends LitElement {
             </div>
           `
           : nothing}
-        ${rejecting
-          ? html`
-            <div class="push-back reject">
-              <span>Your next message rejects ${rejecting.assumption}, saying
-                why. The agent's words:
-                <q>${rejecting.text}</q></span>
-              <button
-                class="plain"
-                aria-label="Do not reject it"
-                @click="${() => {
-                  this.#rejecting = null;
-                  this.requestUpdate();
-                }}"
-              >✕</button>
-            </div>
-          `
-          : nothing}
         ${session.role === "claims"
           ? html`
             <div class="composer">
@@ -6707,7 +6653,13 @@ export class HelmApp extends LitElement {
           assumption: assumption.id,
           verdict: "lock",
         }, `assume:${assumption.id}`),
-      reject: (assumption) => this.#rejectOn(id, assumption),
+      reject: async (assumption, words) =>
+        (await this.#command({
+          kind: "prompt",
+          sessionId: id,
+          text: words,
+          rejects: assumption.id,
+        }, `assume:${assumption.id}`)).status === "succeeded",
       claim: (assumption) => this.#claimFrom(assumption),
       setGoal: async (text) =>
         (await this.#command(

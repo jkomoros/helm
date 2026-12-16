@@ -273,14 +273,6 @@ export function marked(overview: SessionOverview, seq: number): boolean {
   );
 }
 
-/** An assumption the user's next message rejects. */
-export interface PendingReject {
-  sessionId: string;
-  assumption: string;
-  /** The agent's words, shown beside the composer, never put in it. */
-  text: string;
-}
-
 /**
  * A passage the user points the agent at, not yet sent: a chip above the
  * composer. `quote` is the words as selected, the agent's or anyone's; only

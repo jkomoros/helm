@@ -591,3 +591,28 @@ Deno.test("a folded bus message shows its first sentence, plainly", () => {
   assertEquals(long.length, 40);
   assert(long.endsWith("…"));
 });
+
+Deno.test("a reject shows what the user typed, or that they said nothing", () => {
+  const transcript = new Transcript();
+  const framed = "[helm: the user rejects your assumption a1: “x”.]";
+  transcript.add([
+    {
+      ...prompt(framed),
+      seq: 1,
+      native: {
+        text: framed,
+        issuedBy: "local",
+        typed: "Use y.",
+        rejects: "a1",
+      },
+    },
+    {
+      ...prompt(framed),
+      seq: 2,
+      native: { text: framed, issuedBy: "local", typed: "", rejects: "a2" },
+    },
+  ]);
+  const said = transcript.items(MAIN_SCOPE)
+    .flatMap((item) => item.type === "user" ? [item.text] : []);
+  assertEquals(said, ["Use y.", "(Rejected a2, saying nothing more.)"]);
+});

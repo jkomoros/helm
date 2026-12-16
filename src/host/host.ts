@@ -4975,7 +4975,7 @@ export class AgentHost implements HostApi {
       attached = saveAttachments(dataDir, files);
     }
     const text = [
-      ...(rejected ? [rejectFrame(rejected.id, rejected.text)] : []),
+      ...(rejected ? [rejectFrame(rejected.id, rejected.text, !!typed)] : []),
       ...(passages.length > 0 ? [quotesFrame(passages)] : []),
       ...(passages.length > 0
         ? (said
@@ -4983,7 +4983,12 @@ export class AgentHost implements HostApi {
           : typed
           ? []
           : ["They wrote nothing besides: look at these."])
-        : [typed || "See what is attached."]),
+        : typed
+        ? [typed]
+        // A bare reject is whole in its frame.
+        : rejected && attached.length === 0
+        ? []
+        : ["See what is attached."]),
       ...(attached.length > 0
         ? [attachedNote(attached, session.provider)]
         : []),
@@ -5031,12 +5036,6 @@ export class AgentHost implements HostApi {
         throw new CommandError(error.code, error.message);
       }
       throw error;
-    }
-    if (!typed) {
-      throw new CommandError(
-        "empty-prompt",
-        "Say why you reject it: the agent is told your words.",
-      );
     }
     return { id, text: fold.text(id) ?? "" };
   }

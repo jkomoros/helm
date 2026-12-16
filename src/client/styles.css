@@ -4473,8 +4473,8 @@ helm-info[open] .info-bubble {
 }
 
 .assumption-actions button {
-  min-width: 36px;
   min-height: 32px;
+  white-space: nowrap;
 }
 
 .assumption-claim,
@@ -4492,13 +4492,42 @@ helm-info[open] .info-bubble {
   color: var(--muted);
 }
 
-.push-back.reject q {
-  overflow-wrap: anywhere;
+/* The user's own words, under the agent's: what it should be instead. */
+.assumption-instead {
+  flex: 1 0 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.assumption-instead textarea {
+  width: 100%;
+  box-sizing: border-box;
+  font: inherit;
+  resize: vertical;
+}
+
+.assumption-instead-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 10px;
+  font-size: 12.5px;
+}
+
+@media (pointer: coarse) {
+  .assumption-instead .keys-hint {
+    display: none;
+  }
+
+  .assumption-instead-actions button {
+    min-height: 44px;
+  }
 }
 
 @media (pointer: coarse) {
   .assumption-actions button {
-    min-width: 44px;
     min-height: 44px;
   }
 

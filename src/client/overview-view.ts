@@ -67,8 +67,11 @@ export interface OverviewContext {
   dismiss: (mark: OverviewMark) => void;
   /** The user locks an open assumption. */
   lock: (assumption: OverviewAssumption) => void;
-  /** The user rejects one: the composer takes their reason first. */
-  reject: (assumption: OverviewAssumption) => void;
+  /**
+   * The user rejects one, with what they want instead (or nothing), sent to
+   * the agent at once; resolves true once it has gone.
+   */
+  reject: (assumption: OverviewAssumption, words: string) => Promise<boolean>;
   /** Opens claims' add box beside a locked assumption's words. */
   claim: (assumption: OverviewAssumption) => void;
   /** The user writes the session's goal; resolves true once it is kept. */
@@ -537,29 +540,48 @@ function assumptionRow(
 ): TemplateResult {
   const busy = context.busy(`assume:${assumption.id}`);
   const settled = assumption.settled;
+  const insteadKey = `assume:instead:${context.session.id}:${assumption.id}`;
+  const correcting = assumption.state === "open" &&
+    context.open.has(insteadKey);
+  const send = async (event: Event) => {
+    event.preventDefault();
+    const form = event.currentTarget as HTMLFormElement;
+    const words = String(new FormData(form).get("instead") ?? "").trim();
+    if (await context.reject(assumption, words)) {
+      if (context.open.has(insteadKey)) context.toggle(insteadKey);
+    }
+  };
   return html`
     <li class="assumption ${assumption.state}">
       <span class="assumption-id">${assumption.id}</span>
       <span class="assumption-text">${assumption.text}</span>
-      ${assumption.state === "open"
+      ${assumption.state === "open" && !correcting
         ? html`
           <span class="assumption-actions">
             <button
-              title="Lock it: the agent holds to it"
+              title="Lock it: the agent is told to hold to it, and cannot replace it"
               aria-label="Lock ${assumption.id}"
               ?disabled="${busy}"
               @click="${() => context.lock(assumption)}"
-            >✓</button>
+            >🔒 Lock it</button>
             <button
-              title="Reject it, saying why in your next message"
-              aria-label="Reject ${assumption.id}"
+              title="Reject it and say what you want instead: the agent is told at once"
+              aria-label="Reject ${assumption.id} and say what instead"
               ?disabled="${busy}"
-              @click="${() => context.reject(assumption)}"
-            >✗</button>
+              @click="${() => {
+                context.toggle(insteadKey);
+                // Drawn on the next update; then the words go there.
+                setTimeout(() => document.getElementById(insteadKey)?.focus());
+              }}"
+            >No, instead…</button>
           </span>
         `
+        : assumption.state === "open"
+        ? nothing
         : assumption.state === "locked"
         ? html`
+          <span class="muted assumption-state">🔒 locked · the agent holds
+            to it</span>
           <button class="plain assumption-claim"
             @click="${() =>
               context.claim(assumption)}">Make it a claim…</button>
@@ -570,10 +592,46 @@ function assumptionRow(
             ? `replaced by ${assumption.supersededBy}${
               settled?.verdict === "reject" ? " after you rejected it" : ""
             }`
-            : "you rejected it"}</span>
+            : settled?.note
+            ? "rejected · you told the agent:"
+            : "rejected · the agent was told"}</span>
         `}
       ${settled?.verdict === "reject" && settled.note
         ? html`<q class="assumption-note">${settled.note}</q>`
+        : nothing}
+      ${correcting
+        ? html`
+          <form class="assumption-instead" @submit="${send}">
+            <textarea
+              id="${insteadKey}"
+              name="instead"
+              rows="2"
+              aria-label="What ${assumption.id} should be instead"
+              placeholder="What should it be instead?"
+              ?disabled="${busy}"
+              @keydown="${(event: KeyboardEvent) => {
+                if (event.key === "Escape") {
+                  event.stopPropagation();
+                  context.toggle(insteadKey);
+                } else if (
+                  event.key === "Enter" && (event.metaKey || event.ctrlKey)
+                ) {
+                  event.preventDefault();
+                  (event.currentTarget as HTMLTextAreaElement).form
+                    ?.requestSubmit();
+                }
+              }}"
+            ></textarea>
+            <span class="assumption-instead-actions">
+              <button type="submit" ?disabled="${busy}">Reject and send</button>
+              <button type="button" class="plain" @click="${() =>
+                context.toggle(insteadKey)}">Cancel</button>
+              <span class="muted">The agent is told you rejected
+                ${assumption.id}, with your words. Left empty, only that.
+                <span class="keys-hint">⌘↩ sends · Esc cancels</span></span>
+            </span>
+          </form>
+        `
         : nothing}
     </li>
   `;

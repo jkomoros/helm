@@ -200,15 +200,8 @@ Deno.test("a reject is recorded only after the user's message saying why has gon
   assertEquals(failed.status, "failed");
   assertEquals(of(r, id, "helm.assumption.settled"), []);
   assertEquals(states(r, id), ["a1:open"]);
-  // Nor does one with nothing said, or of one not open: nothing is sent.
+  // Nor does one of one not open: nothing is sent.
   const calls = r.driver.calls.length;
-  const empty = await r.execute({
-    kind: "prompt",
-    sessionId: id,
-    text: "  ",
-    rejects: "a1",
-  });
-  assertEquals(empty.status, "failed");
   const unknown = await r.execute({
     kind: "prompt",
     sessionId: id,
@@ -250,6 +243,31 @@ Deno.test("a reject is recorded only after the user's message saying why has gon
   });
   assertEquals(next.isError, false, next.text);
   assertEquals(states(r, id), ["a1:superseded", "a2:open"]);
+  await r.host.stop();
+});
+
+Deno.test("a reject with nothing said is sent bare, and the agent told so", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "note_assumption", { text: "Use SQLite." });
+  const sent = await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "  ",
+    rejects: "a1",
+  });
+  assertEquals(sent.status, "succeeded", JSON.stringify(sent));
+  await settle();
+  const input =
+    (r.driver.calls.findLast((call) => call.method === "prompt") as {
+      input: { text: string };
+    }).input.text;
+  assertStringIncludes(input, "rejects your assumption a1: “Use SQLite.”");
+  assertStringIncludes(input, "They said nothing more");
+  assertEquals(input.includes("See what is attached"), false);
+  const [a1] = r.host.sessionOverview(id)!.assumptions;
+  assertEquals(a1.state, "rejected");
+  assertEquals(a1.settled?.note, undefined);
   await r.host.stop();
 });
 

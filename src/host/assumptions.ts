@@ -286,11 +286,15 @@ export function foldAssumptions(events: EventRecord[]): AssumptionFold {
 
 /**
  * helm's framing of a message that rejects an assumption: the agent's own
- * words, named as such, before what the user typed.
+ * words, named as such, before what the user typed. With nothing typed,
+ * the reject is the whole message.
  */
-export function rejectFrame(id: string, text: string): string {
+export function rejectFrame(id: string, text: string, said = true): string {
   return `[helm: the user rejects your assumption ${id}: “${text}”. ` +
-    "What they typed about it follows.]";
+    (said
+      ? "What they want instead follows.]"
+      : "They said nothing more: do not act on it, and ask them if you " +
+        "need to know what instead.]");
 }
 
 /** What helm tells the agent, on its own channel, of a lock. */

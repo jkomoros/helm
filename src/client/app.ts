@@ -62,7 +62,9 @@ import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { Sounds } from "./sounds.ts";
 import {
+  current as currentLimit,
   leastUsedProfile,
+  nextReset,
   percentOf,
   profileLoad,
   type ProfileUsage,
@@ -294,6 +296,8 @@ export class HelmApp extends LitElement {
   #dirDialogError: string | null = null;
   #notice: string | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Fires when the next usage window resets. */
+  #resetTimer: ReturnType<typeof setTimeout> | undefined;
   #sounds = new Sounds(() => this.#currentId, () => this.requestUpdate());
 
   constructor() {
@@ -504,6 +508,7 @@ export class HelmApp extends LitElement {
           ]);
         }
         this.#limits = message.limits;
+        this.#watchResets();
         this.#update = message.update;
         this.#checkout = message.description.checkout ?? null;
         this.#directoryAsked = "";
@@ -562,6 +567,7 @@ export class HelmApp extends LitElement {
         break;
       case "limits":
         this.#limits = message.limits;
+        this.#watchResets();
         break;
       case "models":
         if (this.#description) {
@@ -2347,6 +2353,22 @@ export class HelmApp extends LitElement {
   }
 
   /**
+   * Draws again when the next usage window resets, so a spent window's old
+   * figure is not left showing, then waits for the one after.
+   */
+  #watchResets(): void {
+    clearTimeout(this.#resetTimer);
+    const next = nextReset(this.#limits);
+    if (next === null) return;
+    // setTimeout overflows past ~24.8 days; wake by then and look again.
+    const wait = Math.min(Math.max(next - Date.now(), 0) + 1000, 2 ** 31 - 1);
+    this.#resetTimer = setTimeout(() => {
+      this.requestUpdate();
+      this.#watchResets();
+    }, wait);
+  }
+
+  /**
    * Usage at the foot of the rail. Collapsed, a line per profile with the
    * window that binds it first; expanded, every window with when it resets.
    */
@@ -3154,7 +3176,8 @@ export class HelmApp extends LitElement {
   /** A profile as a choice: its name, who it is signed in as, how used. */
   #profileLabel(profile: string): string {
     const hottest = tightest(
-      this.#limits.filter((limit) => limit.profile === profile),
+      this.#limits.filter((limit) => limit.profile === profile)
+        .map((limit) => currentLimit(limit)),
     );
     return [
       profile,

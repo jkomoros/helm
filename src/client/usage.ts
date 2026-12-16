@@ -54,30 +54,52 @@ export function tightest(
   return best;
 }
 
+/** Whether a window's reset has passed, so the figures it gave are spent. */
+export function isExpired(limit: ProfileLimit, now = Date.now()): boolean {
+  return limit.resetsAt !== null && limit.resetsAt * 1000 <= now;
+}
+
+/**
+ * A window as it stands now: once its reset has passed, fresh, at 0% with
+ * no reset to wait for, whatever it said before; otherwise as it was.
+ */
+export function current(limit: ProfileLimit, now = Date.now()): ProfileLimit {
+  return isExpired(limit, now)
+    ? { ...limit, status: "allowed", utilization: 0, resetsAt: null }
+    : limit;
+}
+
+/** The earliest reset still to come, in ms, for a page to look again then. */
+export function nextReset(
+  limits: readonly ProfileLimit[],
+  now = Date.now(),
+): number | null {
+  let next: number | null = null;
+  for (const limit of shownLimits(limits)) {
+    if (limit.resetsAt === null || isExpired(limit, now)) continue;
+    const at = limit.resetsAt * 1000;
+    if (next === null || at < next) next = at;
+  }
+  return next;
+}
+
 /**
  * How used a profile is, for choosing one to start on: its tightest window
- * among those still running, 0 to 1 or more. A window whose reset has passed
- * is spent and counts for nothing; when every window heard of has reset,
- * the profile is known to be fresh, 0. Null when helm has heard nothing of
- * how used it is.
+ * as it stands now, 0 to 1 or more. A window whose reset has passed is fresh
+ * (see `current`), so when every window heard of has reset the profile is
+ * known to be fresh, 0. Null when helm has heard nothing of how used it is.
  */
 export function profileLoad(
   limits: readonly ProfileLimit[],
   now = Date.now(),
 ): number | null {
-  const shown = shownLimits(limits);
   let load: number | null = null;
-  let fresh = false;
-  for (const limit of shown) {
-    if (limit.resetsAt !== null && limit.resetsAt * 1000 <= now) {
-      fresh = true;
-      continue;
-    }
-    const used = usedOf(limit);
+  for (const limit of shownLimits(limits)) {
+    const used = usedOf(current(limit, now));
     if (used === null) continue;
     load = Math.max(load ?? 0, used);
   }
-  return load ?? (fresh ? 0 : null);
+  return load;
 }
 
 /**
@@ -173,7 +195,10 @@ export function providerGlyph(provider: string): string {
 export interface ProfileUsage {
   profile: string;
   provider: string | null;
-  /** The windows shown, in a fixed order: 5-hour before weekly. */
+  /**
+   * The windows shown, in a fixed order: 5-hour before weekly. One whose
+   * reset has passed is shown fresh, at 0% (see `current`).
+   */
   limits: ProfileLimit[];
   tightest: ProfileLimit | null;
 }
@@ -188,6 +213,7 @@ const WINDOW_ORDER = Object.keys(WINDOW_LABEL);
 export function profileUsage(
   providers: readonly { id: string; profiles: readonly string[] }[],
   limits: readonly ProfileLimit[],
+  now = Date.now(),
 ): ProfileUsage[] {
   const owner = new Map<string, string>();
   for (const provider of providers) {
@@ -200,6 +226,7 @@ export function profileUsage(
   ];
   return names.map((profile) => {
     const own = shownLimits(limits.filter((limit) => limit.profile === profile))
+      .map((limit) => current(limit, now))
       .sort((a, b) =>
         WINDOW_ORDER.indexOf(a.window) - WINDOW_ORDER.indexOf(b.window)
       );

@@ -2,7 +2,10 @@ import { assertEquals } from "@std/assert";
 import type { ProfileLimit } from "../src/host/types.ts";
 import { TOP_TIER_MARK } from "../src/client/top-tier.ts";
 import {
+  current,
+  isExpired,
   leastUsedProfile,
+  nextReset,
   profileLoad,
   profileUsage,
   PROVIDER_MARK,
@@ -266,4 +269,84 @@ Deno.test("ties, and no figures at all, go to the configured default", () => {
   const reserve = (profile: string) => profile === "b";
   assertEquals(leastUsedProfile(["a", "b"], [], reserve, "b", NOW), "a");
   assertEquals(leastUsedProfile(["a", "b"], [], none, "z", NOW), "a");
+});
+
+Deno.test("a window past its reset stands fresh, without a reset", () => {
+  const spent = on("a", "five_hour", 0.97, { resetsAt: EARLIER });
+  assertEquals(isExpired(spent, NOW), true);
+  assertEquals(isExpired(on("a", "five_hour", 0.97), NOW), false);
+  assertEquals(
+    isExpired(on("a", "five_hour", 0.97, { resetsAt: null }), NOW),
+    false,
+  );
+  const fresh = current(spent, NOW);
+  assertEquals([fresh.utilization, fresh.resetsAt, fresh.status], [
+    0,
+    null,
+    "allowed",
+  ]);
+  // A refusing window is let go once its reset passes too.
+  const refused = current(
+    on("a", "five_hour", 1, { resetsAt: EARLIER, status: "rejected" }),
+    NOW,
+  );
+  assertEquals([refused.utilization, refused.status], [0, "allowed"]);
+  // Before its reset, as it was.
+  const running = on("a", "five_hour", 0.97);
+  assertEquals(current(running, NOW), running);
+});
+
+Deno.test("the panel shows a reset window at 0%, collapsed and expanded", () => {
+  const rows = profileUsage(
+    [{ id: "claude", profiles: ["a"] }],
+    [
+      on("a", "five_hour", 0.97, { resetsAt: EARLIER }),
+      on("a", "seven_day", 0.4),
+    ],
+    NOW,
+  );
+  // Expanded: every window, the spent one fresh.
+  assertEquals(
+    rows[0].limits.map((
+      each,
+    ) => [each.window, each.utilization, each.resetsAt]),
+    [["five_hour", 0, null], ["seven_day", 0.4, LATER]],
+  );
+  // Collapsed: the tightest is the one still running.
+  assertEquals(rows[0].tightest?.window, "seven_day");
+  assertEquals(usageLevel(rows[0].tightest), "ok");
+  // Before the reset, the 5-hour window binds.
+  const before = profileUsage(
+    [{ id: "claude", profiles: ["a"] }],
+    [
+      on("a", "five_hour", 0.97, { resetsAt: EARLIER }),
+      on("a", "seven_day", 0.4),
+    ],
+    EARLIER * 1000 - 1,
+  );
+  assertEquals(before[0].tightest?.window, "five_hour");
+  assertEquals(usageLevel(before[0].tightest), "full");
+});
+
+Deno.test("the panel and the new-session pick agree on a reset window", () => {
+  const limits = [on("a", "five_hour", 0.97, { resetsAt: EARLIER })];
+  const [row] = profileUsage([{ id: "claude", profiles: ["a"] }], limits, NOW);
+  assertEquals(row.tightest?.utilization, profileLoad(limits, NOW));
+});
+
+Deno.test("the next reset is the earliest still to come", () => {
+  assertEquals(nextReset([], NOW), null);
+  assertEquals(
+    nextReset([
+      on("a", "five_hour", 0.5, { resetsAt: EARLIER }),
+      on("a", "seven_day", 0.5, { resetsAt: LATER + 60 }),
+      on("b", "five_hour", 0.5),
+      on("b", "overage", 0.5, { resetsAt: LATER - 60 }),
+    ], NOW),
+    LATER * 1000,
+  );
+  assertEquals(
+    nextReset([on("a", "five_hour", 0.5, { resetsAt: EARLIER })], NOW),
+    null,
+  );
 });

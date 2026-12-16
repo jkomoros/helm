@@ -27,15 +27,18 @@ import {
   busEvents,
   busInstructions,
   childInstructions,
+  confined,
   DEFAULT_BUS_CONFIG,
   FAMILY_STOPPED,
+  fitMode,
   fromHuman,
   humanTyped,
   modelCost,
   modeWidth,
-  narrowestMode,
+  narrowestOf,
   oneLine,
   type SpawnRequest,
+  wider,
 } from "./bus.ts";
 import {
   type AgentAnswer,
@@ -2245,12 +2248,24 @@ export class AgentHost implements HostApi {
       repo = this.#resolveRepo(real);
     }
     const above = spawn ? this.#bus?.lineage(spawn.parent.id) ?? [] : [];
-    const narrowest = spawn
-      ? this.#modeWithin(
-        provider,
-        Math.min(...[mode, ...above.map((s) => s.mode)].map(modeWidth)),
-      )
-      : mode;
+    // A provider without helm's sandbox switch confines by its mode.
+    const sandbox = driver.source.capabilities.sandbox &&
+      (above.some(confined) ||
+        (command.sandbox ?? this.#config.defaultSandbox));
+    const narrowest = fitMode(
+      provider,
+      driver.source.capabilities.modes,
+      mode,
+      sandbox,
+      above,
+    );
+    if (narrowest === null) {
+      throw new CommandError(
+        "too-wide",
+        `No ${PROVIDERS[provider].label} mode is as narrow as the sessions ` +
+          `above this one.`,
+      );
+    }
     const session = this.#store.createSession({
       id: sessionId,
       provider,
@@ -2260,10 +2275,7 @@ export class AgentHost implements HostApi {
       profile,
       mode: narrowest,
       model,
-      // A provider without helm's sandbox switch confines by its mode.
-      sandbox: driver.source.capabilities.sandbox &&
-        (above.some((session) => session.sandbox) ||
-          (command.sandbox ?? this.#config.defaultSandbox)),
+      sandbox,
       // A worktree's commits land in the primary checkout's `.git`, outside
       // the session's directory, so the sandbox has to be told to allow it.
       sandboxWritePaths: repo.externalGitDir ? [repo.externalGitDir] : [],
@@ -2447,7 +2459,7 @@ export class AgentHost implements HostApi {
             ? this.#defaultProfile(provider)
             : parent.profile,
           mode: across
-            ? this.#modeWithin(provider, modeWidth(parent.mode))
+            ? this.#modeWithin(provider, this.#bus?.lineage(parent.id) ?? [])
             : parent.mode,
           sandbox: parent.sandbox,
           model,
@@ -2759,14 +2771,24 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * The widest of a provider's modes that lets a session do no more than
-   * `width` unasked: what a child of that provider gets under a parent of
-   * another. Refused where every mode it offers is wider.
+   * The widest of a provider's modes that leaves a session there no wider
+   * than any of `above`: what a child of that provider gets under a parent
+   * of another. Refused where every mode it offers is wider.
    */
-  #modeWithin(provider: ProviderId, width: number): string {
-    const offered = this.#driverFor(provider).source.capabilities.modes
-      .filter((mode) => modeWidth(mode) <= width);
-    if (offered.length === 0) {
+  #modeWithin(provider: ProviderId, above: StoredSession[]): string {
+    const { modes, sandbox: hasSwitch } =
+      this.#driverFor(provider).source.capabilities;
+    const widest = modes.reduce((wide, mode) =>
+      modeWidth(provider, mode) > modeWidth(provider, wide) ? mode : wide
+    );
+    const mode = fitMode(
+      provider,
+      modes,
+      widest,
+      hasSwitch && above.some(confined),
+      above,
+    );
+    if (mode === null) {
       throw new CommandError(
         "mode-too-wide",
         `Every mode ${
@@ -2774,9 +2796,7 @@ export class AgentHost implements HostApi {
         } offers lets a session do more than yours does.`,
       );
     }
-    return offered.reduce((wide, mode) =>
-      modeWidth(mode) > modeWidth(wide) ? mode : wide
-    );
+    return mode;
   }
 
   /**
@@ -2888,17 +2908,32 @@ export class AgentHost implements HostApi {
       );
     }
     let mode = across ? this.#modeAcross(session, provider) : session.mode;
-    // A session another started stays no wider than anything above it,
-    // whatever the new provider's usual mode is.
     const above = this.#bus?.lineage(sessionId).slice(1) ?? [];
+    // The provider being left may no longer be offered here at all.
+    const hadSwitch = this.#drivers.get(session.provider)?.source.capabilities
+      .sandbox === true;
+    // A provider without helm's sandbox switch confines by its mode. One
+    // with it keeps the session's setting, or where the session comes from
+    // a provider without one, takes the default; and is sandboxed whenever
+    // a session above it is confined, as a spawn is.
+    const sandbox = driver.source.capabilities.sandbox &&
+      ((hadSwitch ? session.sandbox : this.#config.defaultSandbox) ||
+        above.some(confined));
+    // A session another started stays no wider than anything above it,
+    // whatever the new provider's usual mode is. Where the provider has no
+    // sandbox switch and a session above is confined, that means a mode that
+    // asks before commands (`docs/agent-bus.md`, "Authority").
     if (across && above.length > 0) {
-      const cap = Math.min(...above.map((one) => modeWidth(one.mode)));
-      const { modes } = this.#driverFor(provider).source.capabilities;
-      if (modeWidth(mode) > cap) {
-        mode = modes.filter((one) => modeWidth(one) <= cap)
-          .sort((a, b) => modeWidth(b) - modeWidth(a))[0] ??
-          narrowestMode(modes);
+      const { modes } = driver.source.capabilities;
+      const fit = fitMode(provider, modes, mode, sandbox, above);
+      if (fit === null) {
+        throw new CommandError(
+          "too-wide",
+          `No ${PROVIDERS[provider].label} mode is as narrow as the ` +
+            `sessions above this one.`,
+        );
       }
+      mode = fit;
     }
     this.#requireMode(provider, mode);
     let model: string | null;
@@ -2944,17 +2979,12 @@ export class AgentHost implements HostApi {
         console.error("helm: carrying a transcript failed", sessionId, error);
       }
     }
-    // The provider being left may no longer be offered here at all.
-    const hadSwitch = this.#drivers.get(session.provider)?.source.capabilities
-      .sandbox === true;
     const moved = this.#store.updateSession(sessionId, {
       provider,
       profile,
       mode,
       model,
-      // A provider without helm's sandbox switch confines by its mode.
-      sandbox: driver.source.capabilities.sandbox &&
-        (hadSwitch ? session.sandbox : this.#config.defaultSandbox),
+      sandbox,
       // What the human allowed was for the account it ran on.
       ...(reprofiled ? { overage: null } : {}),
       ...(resumes ? {} : {
@@ -2990,6 +3020,8 @@ export class AgentHost implements HostApi {
     );
     this.#notify({ type: "session", session: this.#report(moved) });
     if (reprofiled) this.#refreshModels(provider, profile);
+    // Moved, it may reach less than before: what it started follows.
+    if (across) await this.#narrowFamily(sessionId);
     if (!interrupted) {
       this.#setStatus(sessionId, "idle");
       return { continued: false, carry: event.carry };
@@ -3371,42 +3403,78 @@ export class AgentHost implements HostApi {
         issuedBy,
       }),
     );
-    // A child took its mode from this session. Narrowed here, no session
-    // this one started is left asking the user for less than it does.
-    // A child of another provider takes the widest of its own modes that
-    // is no wider: the parent's mode may have no namesake there.
-    for (const below of this.#bus?.descendants(sessionId) ?? []) {
-      if (modeWidth(below.mode) <= modeWidth(mode)) continue;
-      const narrowed = this.#modeWithin(below.provider, modeWidth(mode));
-      let stopped = false;
-      try {
-        this.#requireSucceeded(
-          await this.#driverFor(below.provider).setMode(below.id, narrowed),
-        );
-      } catch (error) {
-        // Its agent could not be narrowed as it runs, so it does not run:
-        // its process is closed, and starts in the narrow mode next time.
-        console.error("helm: narrowing a child's mode failed", below.id, error);
-        await this.#interrupt(below.id, HELM_ISSUER, {
+    await this.#narrowFamily(sessionId);
+    return {};
+  }
+
+  /**
+   * Narrows every session the one given started, at any remove, that is now
+   * wider than a session above it. One whose provider has helm's sandbox
+   * switch is sandboxed if anything above it is confined; then each takes
+   * the widest mode its own provider offers that is no wider than anything
+   * above it, or where none is, its narrowest. A descendant whose sandbox
+   * was turned on, whose agent cannot be narrowed as it runs, or for which
+   * no mode is narrow enough, is stopped and its process closed, so its next
+   * turn starts as it is now recorded.
+   */
+  async #narrowFamily(sessionId: string): Promise<void> {
+    const below = this.#bus?.descendants(sessionId) ?? [];
+    // Those nearer first, so each is measured against the narrowed above.
+    const depth = (id: string) => this.#bus?.lineage(id).length ?? 0;
+    for (const { id } of below.sort((a, b) => depth(a.id) - depth(b.id))) {
+      const session = this.#store.session(id);
+      if (!session) continue;
+      const above = this.#bus?.lineage(id).slice(1) ?? [];
+      if (!above.some((one) => wider(session, one))) continue;
+      const driver = this.#driverFor(session.provider);
+      const { modes, sandbox: hasSwitch } = driver.source.capabilities;
+      const sandbox = session.sandbox ||
+        (hasSwitch && above.some(confined));
+      const fit = fitMode(
+        session.provider,
+        modes,
+        session.mode,
+        sandbox,
+        above,
+      );
+      const mode = fit ?? narrowestOf(session.provider, modes);
+      let stopped = fit === null || sandbox !== session.sandbox;
+      if (!stopped && mode !== session.mode) {
+        try {
+          this.#requireSucceeded(await driver.setMode(id, mode));
+        } catch (error) {
+          // Its agent could not be narrowed as it runs, so it does not
+          // run: its process is closed, and starts narrow next time.
+          console.error("helm: narrowing a child's mode failed", id, error);
+          stopped = true;
+        }
+      }
+      if (stopped) {
+        await this.#interrupt(id, HELM_ISSUER, {
           kind: "system",
           reason: FAMILY_STOPPED,
         }).catch(() => {});
-        await this.#driverFor(below.provider).release(below.id).catch(() => {});
-        stopped = true;
+        await driver.release(id).catch(() => {});
       }
-      this.#updateSession(below.id, { mode: narrowed }, false);
+      this.#updateSession(id, { mode, sandbox }, false);
+      const what = [
+        `Permission mode: ${mode}`,
+        ...(sandbox !== session.sandbox ? ["sandbox on"] : []),
+      ].join(", ");
+      const why = fit === null
+        ? `no ${PROVIDERS[session.provider].label} mode is as narrow as ` +
+          `the sessions above it`
+        : "narrowed with the session that started it";
       this.#append(
-        below.id,
+        id,
         helmEvent(
           "helm.mode",
           "system",
-          `Permission mode: ${narrowed} (narrowed with the session that ` +
-            `started it${stopped ? "; its turn was stopped to do so" : ""})`,
-          { mode: narrowed, issuedBy: HELM_ISSUER, following: sessionId },
+          `${what} (${why}${stopped ? "; its turn was stopped to do so" : ""})`,
+          { mode, sandbox, issuedBy: HELM_ISSUER, following: sessionId },
         ),
       );
     }
-    return {};
   }
 
   async #setModel(

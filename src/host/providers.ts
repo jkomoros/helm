@@ -14,6 +14,11 @@ interface ProviderMode extends Omit<ModeDescription, "id"> {
    * nothing. The scale is the agent bus's (`docs/agent-bus.md`, "Authority").
    */
   width: 0 | 1 | 2 | 3 | 4;
+  /**
+   * Whether the provider itself runs the mode's commands in a sandbox, as
+   * helm's sandbox switch does for a provider that has one.
+   */
+  confined?: true;
 }
 
 export interface ProviderFacts {
@@ -102,12 +107,14 @@ export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
         description:
           "Reads files; asks before any edit, and before a command leaves the read-only sandbox.",
         width: 0,
+        confined: true,
       },
       auto: {
         label: "Auto",
         description:
           "Edits and runs commands inside the workspace sandbox; asks before going outside it.",
         width: 3,
+        confined: true,
       },
       "full-access": {
         label: "Full access",
@@ -167,18 +174,4 @@ export function providerNamed(name: string): ProviderId | null {
       known.toLowerCase() === wanted
     )
   ) ?? null;
-}
-
-/**
- * How much a mode lets a session do unasked, on the scale every provider's
- * modes share. A mode's name means the same width wherever two providers
- * use it ("auto", "default", "plan"), so the name alone says. Null for a
- * mode no provider has.
- */
-export function widthOfMode(mode: string): number | null {
-  for (const facts of Object.values(PROVIDERS)) {
-    const known = facts.modes[mode];
-    if (known) return known.width;
-  }
-  return null;
 }

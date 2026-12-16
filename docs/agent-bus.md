@@ -181,21 +181,52 @@ helm itself makes: see "The user's words, relayed" below.
   worktree) are ones an agent could rewrite before it spawns, and it is Claude
   Code's own guard on its settings files, not helm, that stands in the way of
   that.
+- **How wide a session is.** Each provider's modes carry a width on one scale
+  (`PROVIDERS` in `providers.ts`): 0 reads only, 1 asks before edits and
+  commands, 2 edits unasked, 3 runs what is judged or confined to be routine
+  unasked, 4 asks for nothing. `modeWidth(provider, mode)` in `bus.ts` is the
+  one reading of it; a mode it does not know counts as the widest, and helm logs
+  it once. A session is _confined_ when helm's sandbox switch is on for it, or
+  its provider runs the mode's commands in a sandbox of its own (Codex's
+  `read-only` and `auto`). One session is wider than another when its mode is
+  wider, or when it is unconfined above width 0 while the other is confined
+  (`wider` in `bus.ts`). Every mode above 0 runs some commands unasked: the
+  user's allow rules do, Claude's `acceptEdits` approves common file commands
+  (`mkdir`, `mv`, `cp`, `rm`, `sed`) of its own, and Antigravity's
+  `accept-edits` and `default` run commands the user saved approvals for.
+  Unconfined, those run outside the sandbox the other session has.
+- **Sandbox across providers.** A session under a confined one is sandboxed
+  wherever its provider has helm's switch: at a spawn, at a move, and when a
+  session above it becomes confined (a root moved back to Claude with the
+  default sandbox, or moved to Codex's `auto`). A session whose sandbox is
+  turned on that way is stopped and its process closed, since a sandbox is set
+  as the process starts; it keeps its mode. Where the provider has no switch,
+  helm cannot keep the sandbox and cannot see whether the provider's own
+  settings confine it, so the session is held to a mode that is confined or that
+  only reads: a child of a sandboxed parent moved to Antigravity lands in
+  `plan`, while one moved to Codex keeps `auto`. Refusing the move was the other
+  choice; it would leave the user no way to try another provider on a sandboxed
+  family, and narrowing gets the same guarantee. Past this, the provider's own
+  permission system is the enforcement, as for every session: helm only chooses
+  the mode and the switch. The user can widen the child afterwards, as any
+  session; then its parent may no longer direct it.
 - **And never directed by a narrower one.** `send_message` to a child is refused
-  while the child's mode is wider than the sender's, or the sender is sandboxed
-  and the child is not. When the user narrows a session's mode, helm narrows
-  every wider descendant to it at once, and the log says it followed. A
-  descendant whose agent cannot be narrowed as it runs is stopped and its
-  process closed, so its next turn starts in the narrow mode. A spawn that was
-  in flight during the narrowing takes the narrowest mode above it when the
-  session is made. A message held for a child is checked for width again when it
-  is given, at a restart too, and stays held while the child is wider than its
-  sender or anything above the sender is in `plan` mode. A child the user moves
-  to another provider is held to the widest mode offered there that is no wider
-  than the narrowest above it. While a session, or anything above it, is in
-  `plan` mode it spawns nothing and sends its children nothing; it can still
-  report to its parent and stop a child. Messages upward are not checked for
-  width: a child reporting to a narrower parent is ordinary.
+  while the child is wider than the sender. When the user narrows a session's
+  mode, or moves it to another provider, helm narrows every descendant now wider
+  than something above it, each to the widest mode its own provider offers that
+  is not, and the log says it followed. A descendant whose agent cannot be
+  narrowed as it runs, or whose provider offers no mode narrow enough, is
+  stopped and its process closed, so its next turn starts in the narrow mode. A
+  spawn that was in flight during the narrowing takes the narrowest mode above
+  it when the session is made. A message held for a child is checked for width
+  again when it is given, at a restart too, and stays held while the child is
+  wider than its sender or anything above the sender is in `plan` mode. A child
+  the user moves to another provider is held to the widest mode offered there
+  that is no wider than anything above it, by the rule above. While a session,
+  or anything above it, is in `plan` mode it spawns nothing and sends its
+  children nothing; it can still report to its parent and stop a child. Messages
+  upward are not checked for width: a child reporting to a narrower parent is
+  ordinary.
 - **A family stops with its head.** When the user stops a session's turn, or
   archives it, or a parent calls `stop_session`, helm stops the turns of
   everything that session started, also a descendant only listening on a
@@ -460,18 +491,18 @@ instructions about it are left out.
 **How such a child is held.** Every rule above applies, with these for the gap
 between providers:
 
-- **Width.** Every provider's modes sit on one scale (`width` in
-  `providers.ts`): 0 reads only, 1 asks before edits and commands, 2 edits
-  unasked, 3 what is judged or confined to be routine, 4 asks for nothing. A
-  mode's name means the same width under every provider that has it, so
-  `modeWidth` reads it from the name. The child takes the widest of its
-  provider's modes that is no wider than the narrowest above it (`#modeWithin`);
-  a Claude parent in Accept edits gets a Codex child in Read only, since Codex
-  has nothing between. Where every mode is wider the spawn is refused.
-  `send_message`'s width check compares on the same scale.
-- **Sandbox.** helm's sandbox switch is Claude's. A parent with a sandboxed
-  session at or above it starts no child of another provider, since nothing
-  would confine it the same way.
+- **Width.** Every provider's modes sit on one scale, read by
+  `modeWidth(provider, mode)` (see "How wide a session is" under Authority). The
+  child takes the widest of its provider's modes that leaves it no wider than
+  anything above it (`#modeWithin`, by `fitMode`); a Claude parent in Accept
+  edits gets a Codex child in Read only, since Codex has nothing between. Where
+  every mode is wider the spawn is refused. `send_message`'s width check
+  compares on the same scale.
+- **Sandbox.** helm's sandbox switch is Claude's. A parent with a confined
+  session at or above it starts no child of another provider. A Codex child in
+  `auto` would be confined by Codex's own sandbox, but how far that reaches is
+  Codex's config, not helm's (see Known gaps), so the spawn stays refused; a
+  move, which is the user's act, is held to the width rule instead.
 - **Cost.** No provider says what its models cost against another's, so a child
   of another provider runs on its provider's default model, and a `model` named
   for one is refused. The user can change it.
@@ -554,6 +585,20 @@ note, with a link, where a child of its was taken over.
   restart of helm is lost with the process, so nothing needs it after one.
 - A message held because the user widened the child past its sender stays held
   until the widths agree again. The sender is not told.
+- helm cannot see whether Antigravity's own settings turn its sandbox on, so an
+  Antigravity session always counts as unconfined: under a confined session it
+  is held to `plan`, even where it is confined.
+- Antigravity's `plan` counts as width 0 on its own description ("research and
+  plan without making changes"). Whether its agent ever goes on to act after
+  leaving plan mode without asking the client has not been checked live.
+- Codex's `auto` counts as confined, but how far its sandbox reaches is Codex's
+  own `config.toml` (`[sandbox_workspace_write]`: `network_access`,
+  `writable_roots`), which helm does not read or pin. A user who widens it there
+  widens every Codex session in `auto`.
+- A narrowing cut short (helm stopped partway through a family) leaves the later
+  descendants as they were. helm does not narrow again at its next start: it
+  cannot tell such a child from one the user widened on purpose. A message from
+  the narrower parent is still held by the width check.
 - The user moving a child to another directory (main's move) is the user's act
   and is not checked against the rule for where a spawn may start.
 - The limits on forging a relay at the level of the model: see "What remains

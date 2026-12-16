@@ -22,7 +22,7 @@ import { lines as linesOf, newlines, oneLine } from "../lines.ts";
 export { oneLine };
 import { spokenText, turnSucceeded } from "./dialect.ts";
 import type { SessionTool, ToolOutcome } from "./driver.ts";
-import { providerNamed, PROVIDERS, widthOfMode } from "./providers.ts";
+import { providerNamed, PROVIDERS } from "./providers.ts";
 import type { RepoInfo } from "./host.ts";
 import type { NewEvent, Store } from "./store.ts";
 import {
@@ -190,27 +190,83 @@ function cutBy(event: EventRecord): string | null {
 /** How long a wait holds on for a turn end the status change ran ahead of. */
 const TURN_END_GRACE_MS = 2000;
 /**
- * How much a mode lets a session do unasked, on the scale every provider's
- * modes share (`providers.ts`). Every comparison of two modes, here and in
- * the host, goes through this, also between sessions of two providers. A
- * session may not direct one that asks the human for less than it does
- * itself. A mode no provider has counts as the widest.
+ * How much a mode lets a session do unasked, by its provider's own table
+ * (`PROVIDERS` in `providers.ts`). The one table of it: every comparison of
+ * two modes, here and in the host, goes through this. A mode the table does
+ * not know counts as the widest.
  */
-export function modeWidth(mode: string): number {
-  return widthOfMode(mode) ?? 99;
+export function modeWidth(provider: ProviderId, mode: string): number {
+  const width = PROVIDERS[provider]?.modes[mode]?.width;
+  if (width !== undefined) return width;
+  const key = `${provider}/${mode}`;
+  if (!unknownModes.has(key)) {
+    unknownModes.add(key);
+    console.warn(
+      `helm: mode ${mode} of ${provider} is not in PROVIDERS; it counts ` +
+        `as the widest`,
+    );
+  }
+  return 99;
 }
 
-/** The narrowest of some modes; the first of them, among equals. */
-export function narrowestMode(modes: string[]): string {
+/** Modes already warned of, so each is warned of once. */
+const unknownModes = new Set<string>();
+
+/** The narrowest of a provider's modes; the first of them, among equals. */
+export function narrowestOf(
+  provider: ProviderId,
+  modes: readonly string[],
+): string {
   return modes.reduce((narrow, mode) =>
-    modeWidth(mode) < modeWidth(narrow) ? mode : narrow
+    modeWidth(provider, mode) < modeWidth(provider, narrow) ? mode : narrow
   );
 }
 
-/** Whether `target` may do more without asking than `caller` may. */
-function wider(target: StoredSession, caller: StoredSession): boolean {
-  return modeWidth(target.mode) > modeWidth(caller.mode) ||
-    (caller.sandbox && !target.sandbox);
+/** What decides how far a session reaches. */
+export type Reach = Pick<StoredSession, "provider" | "mode" | "sandbox">;
+
+/**
+ * Whether a session's commands run confined: by helm's sandbox switch, or
+ * by its provider's own sandbox in the mode it is in.
+ */
+export function confined(session: Reach): boolean {
+  return session.sandbox ||
+    PROVIDERS[session.provider]?.modes[session.mode]?.confined === true;
+}
+
+/**
+ * Whether `target` may do more without asking than `caller` may: a wider
+ * mode, or, past reading, unconfined where the caller is confined. Every
+ * mode above 0 runs some commands unasked: the user's allow rules do, and
+ * Claude's `acceptEdits` approves common file commands of its own.
+ */
+export function wider(target: Reach, caller: Reach): boolean {
+  const width = modeWidth(target.provider, target.mode);
+  return width > modeWidth(caller.provider, caller.mode) ||
+    (width > 0 && confined(caller) && !confined(target));
+}
+
+/**
+ * The mode a session on `provider`, sandboxed or not, takes so that it is no
+ * wider than any session `above` it: `wanted` if that is narrow enough, else
+ * the widest of `modes` that is, else null.
+ */
+export function fitMode(
+  provider: ProviderId,
+  modes: readonly string[],
+  wanted: string,
+  sandbox: boolean,
+  above: readonly Reach[],
+): string | null {
+  const fits = (mode: string) =>
+    !above.some((one) => wider({ provider, mode, sandbox }, one));
+  if (fits(wanted)) return wanted;
+  return modes
+    .filter((mode) =>
+      modeWidth(provider, mode) <= modeWidth(provider, wanted) && fits(mode)
+    )
+    .sort((a, b) => modeWidth(provider, b) - modeWidth(provider, a))[0] ??
+    null;
 }
 
 /** With helm's tools, as the provider shows it beside them. */
@@ -823,9 +879,9 @@ export class Bus {
       );
     }
     if (named === parent.provider) return;
-    // Anything above sandboxed counts: a session moved between providers
+    // Anything above confined counts: a session moved between providers
     // may have lost the switch its own parent still has.
-    if (this.lineage(parent.id).some((session) => session.sandbox)) {
+    if (this.lineage(parent.id).some(confined)) {
       throw new BusError(
         `you or a session above you is sandboxed, and helm's sandbox does not confine a ` +
           `${PROVIDERS[named].label} session, so you may start one only of ` +

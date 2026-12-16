@@ -3208,6 +3208,16 @@ button.plain.needs:hover {
   overflow-wrap: anywhere;
 }
 
+.claim-note.said b {
+  color: var(--text);
+}
+
+/* The quiet second row of an affirm card: it is not a claim at all. */
+.claim-actions.not-a-claim {
+  margin-top: 2px;
+  font-size: 13px;
+}
+
 .claim {
   margin: 10px 0;
   padding: 10px 12px;

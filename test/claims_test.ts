@@ -742,11 +742,16 @@ Deno.test("what the extractor finds is proposed, never active", async () => {
   assertEquals(engine.summary().queued, 1);
   const run = engine.extract();
   assertEquals(calls[0].kind, "extract");
-  // Only claims agents are already held to are shown to another agent.
+  // Every claim in play is shown, the ones agents are told first, so a
+  // repeat lands under it. One the human withdrew is not.
   const sent = JSON.parse(calls[0].prompt);
-  assertEquals(sent.claims.map((claim: { id: string }) => claim.id), [
-    small.id,
-  ]);
+  assertEquals(
+    sent.claims.map((claim: { id: string; state: string }) => [
+      claim.id,
+      claim.state,
+    ]),
+    [[small.id, "told"], [held.id, "waiting"]],
+  );
   assertEquals(sent.messages[0].agent_said, "I merged main into the branch.");
   assertThrows(() => engine.extract(), ClaimsError, "already going");
   answer(JSON.stringify({
@@ -787,7 +792,7 @@ Deno.test("what the extractor finds is proposed, never active", async () => {
   assertEquals(proposed.sources[0].messageRef, "4");
   // The agent's turn is kept beside the quote, to judge it by.
   assertEquals(proposed.sources[0].context, "I merged main into the branch.");
-  // Nothing went under the held claim.
+  // A third item for one message is left out, whatever it points at.
   assertEquals(store.claim(held.id)!.sources.length, 1);
   // Words against an active claim leave it as it is and ask.
   assertEquals(store.claim(small.id)!.active, true);

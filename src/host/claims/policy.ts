@@ -41,11 +41,35 @@ export function atLeast(integrity: Integrity, floor: Integrity): boolean {
  * hold those acts for them whatever the session's mode (see `docs/claims.md`).
  */
 export function isActive(
-  claim: Pick<Claim, "status" | "held" | "integrity" | "outward">,
+  claim: Pick<Claim, "status" | "held" | "integrity" | "outward" | "class">,
 ): boolean {
-  return claim.status === "standing" && !claim.held &&
+  return claim.status === "standing" && !claim.held && !isAside(claim) &&
     claim.outward !== true && atLeast(claim.integrity, "trusted");
 }
+
+/**
+ * Whether an item is set aside: a feature request or a wish for a
+ * mechanism, and so not a claim. It is kept on record and is in no queue,
+ * about no question, shown to no gardener and told to no agent.
+ */
+export function isAside(claim: Pick<Claim, "class">): boolean {
+  return claim.class !== "nudge";
+}
+
+/** Who may class an item besides the human. */
+export const CLASS_AGENTS: readonly string[] = ["extractor", "gardener"];
+
+/** Whether the human, and not an agent, said which class an item is. */
+export function classedByHuman(claim: Pick<Claim, "classBy">): boolean {
+  return claim.classBy !== null && !CLASS_AGENTS.includes(claim.classBy);
+}
+
+/**
+ * How feedback made from a set-aside item begins. A typed message that
+ * begins so is the human passing the item on to be built, and is not read
+ * for steers again.
+ */
+export const SENT_TAG = "From helm's claims";
 
 /** A claim's status, from its marks. The one place that says what each means. */
 export function statusOf(
@@ -190,14 +214,18 @@ export function claimDigest(claim: Pick<Claim, "text" | "scope">): string {
  * What a drafted resolution is about, per claim: its words, where it
  * applies, and whether it is still in play. A resolution is applied only
  * while each claim it names still has the digest it was drafted with.
- * Whether the claim is held is left out: affirming a claim does not change
+ * A claim set aside as not a claim counts as out of play. Whether the claim
+ * is held is left out: affirming a claim does not change
  * what a draft about it says.
  */
 export function resolutionBasis(
-  claim: Pick<Claim, "text" | "scope" | "status">,
+  claim: Pick<Claim, "text" | "scope" | "status" | "class">,
 ): string {
+  // Set aside is out of play too. A nudge's digest is what it always was.
   return digest(
-    `${claim.text}\n${scopeText(claim.scope)}\n${isGone(claim) ? "gone" : ""}`,
+    `${claim.text}\n${scopeText(claim.scope)}\n${isGone(claim) ? "gone" : ""}${
+      isAside(claim) ? "aside" : ""
+    }`,
   );
 }
 

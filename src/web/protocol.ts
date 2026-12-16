@@ -5,7 +5,9 @@
  */
 
 import {
+  CLAIM_CLASSES,
   type ClaimAction,
+  type ClaimClass,
   type ClaimLoad,
   type ClaimsSnapshot,
   type ClaimsSummary,
@@ -208,6 +210,9 @@ const CLAIM_ACTIONS: ClaimAction[] = [
   "supersede",
   "release-hold",
   "hold",
+  "set-aside",
+  "reclaim",
+  "sent",
 ];
 const CLAIM_LOADS: ClaimLoad[] = ["low", "medium", "high"];
 const EFFECTS: Effect[] = ["keep", "withdraw", "narrow", "replace"];
@@ -229,6 +234,12 @@ function reach(value: unknown): "inward" | "outward" | undefined {
     throw new Error("reach must be inward or outward");
   }
   return value;
+}
+
+function claimClass(value: unknown): ClaimClass {
+  const found = CLAIM_CLASSES.find((kind) => kind === value);
+  if (!found) throw new Error("unknown class");
+  return found;
 }
 
 function decisions(value: unknown): Decision[] | undefined {
@@ -714,6 +725,9 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         supersededBy: optionalText(raw.supersededBy, "supersededBy", 200),
         note: optionalText(raw.note, "note", MAX_CLAIM),
         reach: reach(raw.reach),
+        class: raw.class === undefined || raw.class === null
+          ? undefined
+          : claimClass(raw.class),
       };
     }
     case "claim-answer":

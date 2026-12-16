@@ -7,6 +7,7 @@
 
 import type {
   ClaimAction,
+  ClaimClass,
   ClaimLoad,
   ClaimsSnapshot,
   ClaimsSummary,
@@ -1482,6 +1483,8 @@ export interface ClaimUpdateCommand extends CommandBase {
   note?: string;
   /** The human's word on whether the claim touches an outward act. */
   reach?: "inward" | "outward";
+  /** For `set-aside`: a feature request, or a wish for a mechanism. */
+  class?: ClaimClass;
 }
 
 /**

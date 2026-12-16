@@ -36,6 +36,24 @@ export type ClaimStatus =
 export type ClaimLoad = "low" | "medium" | "high";
 
 /**
+ * What a mined item is. `nudge`: a claim, something about how agents should
+ * work that an agent can follow by being told. `feature`: a request to change
+ * one product's behaviour ("helm should show X"); it is built, not told.
+ * `mechanism`: a wish for something to be enforced by a mechanism (a hook, a
+ * guard, a config flag, a CI check) and not left to an agent remembering.
+ * Only a nudge is a claim: the other two are set aside, kept on record with
+ * the human's quote, and never offered, asked about or told to an agent. An
+ * item nobody has classed reads as a nudge.
+ */
+export type ClaimClass = "nudge" | "feature" | "mechanism";
+
+export const CLAIM_CLASSES: readonly ClaimClass[] = [
+  "nudge",
+  "feature",
+  "mechanism",
+];
+
+/**
  * Where a claim applies, as conditions that must all hold (ACE's scope is
  * the same shape over facets, apps and a period). `{}` applies always.
  * `when` is a condition in words that code cannot check: the claim is given
@@ -72,6 +90,12 @@ export interface Source {
   /** The message within it: a helm event seq, or the seed's message id. */
   messageRef: string | null;
   repo: string | null;
+  /**
+   * Whether the session the words were typed in had been told this claim
+   * when they were typed: the human had to say it again to an agent that
+   * already had it. Worked out by code from the session's own record.
+   */
+  told: boolean;
   /** When the words were typed. */
   statedAt: string | null;
   /** Who put the quote under this claim: a login, `seed` or `extractor`. */
@@ -127,6 +151,19 @@ export interface Claim {
   text: string;
   /** A word or two for what it is about. */
   kind: string;
+  /**
+   * What it is. Anything but `nudge` is set aside: on record, in no queue,
+   * about no question, told to no agent.
+   */
+  class: ClaimClass;
+  /**
+   * Who said which class it is: a login for the human, `extractor` or
+   * `gardener`. Null: nobody has, and it reads as a nudge. The human's word
+   * outranks an agent's: once they have said, no agent's class is taken.
+   */
+  classBy: string | null;
+  /** When a set-aside item was sent to helm's orchestrator to be built. */
+  sentAt: string | null;
   scope: Scope;
   /** Derived from the marks below; see `ClaimStatus`. */
   status: ClaimStatus;
@@ -308,8 +345,15 @@ export interface Wording {
 /** A change the gardener suggests. It does nothing until the human accepts. */
 export interface Proposal {
   id: number;
-  kind: "merge" | "scope" | "load";
+  /**
+   * `aside`: a claim the human has affirmed reads to the gardener as a
+   * feature request or a wish for a mechanism, and it suggests setting it
+   * aside. Only their yes does that.
+   */
+  kind: "merge" | "scope" | "load" | "aside";
   claimId: string;
+  /** `aside`: which of the two it reads as. */
+  class?: Exclude<ClaimClass, "nudge"> | null;
   /** `merge`: the claim that says the same and should stand for both. */
   into: string | null;
   scope: Scope | null;
@@ -412,6 +456,14 @@ export type NextItem =
       recommended: string | null;
       /** Claims it is said to conflict with, the human's own first. */
       conflicts: string[];
+      /** How often and where the human said it, in words. Null: never. */
+      said: string | null;
+      /**
+       * Where it should apply, going by where it was said, when that is not
+       * where it applies now. Code's suggestion: a pre-selection on the
+       * card, which the human can change.
+       */
+      scope: Scope | null;
     }
     | { kind: "resolution"; resolutionId: number }
     | { kind: "question"; questionId: string }
@@ -469,6 +521,12 @@ export interface ClaimsSummary {
   held: number;
   /** Said both ways, and not yet settled. */
   unsettled: number;
+  /** Set aside: a feature request or a wish for a mechanism, not a claim. */
+  aside: number;
+  /** Distinct sessions a model's wording must be said in to be offered. */
+  offerAfterSessions: number;
+  /** Whether a set-aside item can be sent to helm's orchestrator. */
+  canSend: boolean;
   openQuestions: number;
   /** Suggestions of the gardener's, and reworded lines, waiting. */
   suggestions: number;
@@ -562,4 +620,13 @@ export type ClaimAction =
   | "supersede"
   /** The human's explicit word that this one outward claim may reach agents. */
   | "release-hold"
-  | "hold";
+  | "hold"
+  /**
+   * Not a claim: a feature request or a wish for a mechanism. Takes `class`.
+   * It is set aside, told to no agent and not proposed again.
+   */
+  | "set-aside"
+  /** A claim after all: a set-aside item comes back as a proposal, held. */
+  | "reclaim"
+  /** Notes that a set-aside item was sent to the orchestrator to be built. */
+  | "sent";

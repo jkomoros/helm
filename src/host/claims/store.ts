@@ -18,6 +18,7 @@ import type {
   AppliedChange,
   Claim,
   ClaimChange,
+  ClaimClass,
   ClaimLink,
   ClaimLoad,
   ClaimsRun,
@@ -113,6 +114,34 @@ function migrateStatus(db: DatabaseSync): void {
   db.exec("ALTER TABLE claims DROP COLUMN status");
 }
 
+/**
+ * Columns added since a database was made, each with a default that leaves
+ * every row what it was: a claim nobody has classed reads as a nudge, and a
+ * quote from before repeats were counted was typed to a session not known
+ * to have been told its claim.
+ */
+function addColumns(db: DatabaseSync): void {
+  const missing = (table: string, column: string) =>
+    !(db.prepare(`PRAGMA table_info(${table})`).all() as Row[])
+      .some((row) => row.name === column);
+  if (missing("claims", "class")) {
+    db.exec(
+      "ALTER TABLE claims ADD COLUMN class TEXT NOT NULL DEFAULT 'nudge'",
+    );
+  }
+  if (missing("claims", "class_by")) {
+    db.exec("ALTER TABLE claims ADD COLUMN class_by TEXT");
+  }
+  if (missing("claims", "sent_at")) {
+    db.exec("ALTER TABLE claims ADD COLUMN sent_at TEXT");
+  }
+  if (missing("claim_sources", "told")) {
+    db.exec(
+      "ALTER TABLE claim_sources ADD COLUMN told INTEGER NOT NULL DEFAULT 0",
+    );
+  }
+}
+
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS claims (
   id TEXT PRIMARY KEY,
@@ -132,7 +161,10 @@ CREATE TABLE IF NOT EXISTS claims (
   retracted INTEGER NOT NULL DEFAULT 0,
   beside TEXT,
   stated_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  class TEXT NOT NULL DEFAULT 'nudge',
+  class_by TEXT,
+  sent_at TEXT
 );
 CREATE TABLE IF NOT EXISTS claim_sources (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -146,7 +178,8 @@ CREATE TABLE IF NOT EXISTS claim_sources (
   repo TEXT,
   stated_at TEXT,
   attached_by TEXT NOT NULL,
-  created_at TEXT NOT NULL
+  created_at TEXT NOT NULL,
+  told INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS claim_sources_by_claim ON claim_sources (claim_id);
 CREATE TABLE IF NOT EXISTS claim_links (
@@ -309,9 +342,13 @@ export interface NewClaim {
   replaces?: string | null;
   supersededBy?: string | null;
   beside?: string | null;
+  class?: ClaimClass;
+  classBy?: string | null;
 }
 
-export type NewSource = Omit<Source, "id" | "createdAt">;
+export type NewSource =
+  & Omit<Source, "id" | "createdAt" | "told">
+  & { told?: boolean };
 
 export type NewQuestion = Omit<
   Question,
@@ -335,6 +372,9 @@ export type ClaimFields = Partial<
     | "supersededBy"
     | "retracted"
     | "beside"
+    | "class"
+    | "classBy"
+    | "sentAt"
   >
 >;
 
@@ -353,6 +393,9 @@ const COLUMN: Record<keyof ClaimFields, string> = {
   supersededBy: "superseded_by",
   retracted: "retracted",
   beside: "beside",
+  class: "class",
+  classBy: "class_by",
+  sentAt: "sent_at",
 };
 
 /**
@@ -399,6 +442,7 @@ function sourceFromRow(row: Row): Source {
     sessionId: row.session_id as string | null,
     messageRef: row.message_ref as string | null,
     repo: row.repo as string | null,
+    told: row.told === 1,
     statedAt: row.stated_at as string | null,
     attachedBy: row.attached_by as string,
     createdAt: row.created_at as string,
@@ -410,6 +454,9 @@ function claimFromRow(row: Row, sources: Source[]): Claim {
     id: row.id as string,
     text: row.text as string,
     kind: row.kind as string,
+    class: (row.class ?? "nudge") as ClaimClass,
+    classBy: (row.class_by ?? null) as string | null,
+    sentAt: (row.sent_at ?? null) as string | null,
     scope: JSON.parse(row.scope as string) as Scope,
     load: row.load as ClaimLoad,
     integrity: row.integrity as Integrity,
@@ -507,6 +554,7 @@ function proposalFromRow(row: Row): Proposal {
     id: row.id as number,
     kind: row.kind as Proposal["kind"],
     claimId: row.claim_id as string,
+    class: body.class ?? null,
     into: body.into ?? null,
     scope: body.scope ?? null,
     load: body.load ?? null,
@@ -556,7 +604,7 @@ function instructionsFromRow(row: Row): InstructionsVersion {
 
 // `isActive` in policy.ts, as SQL: standing by its marks, and let go.
 const ACTIVE =
-  "superseded_by IS NULL AND retracted = 0 AND beside IS NULL AND held = 0 AND integrity != 'unscreened' AND outward IS NOT 1";
+  "superseded_by IS NULL AND retracted = 0 AND beside IS NULL AND held = 0 AND integrity != 'unscreened' AND outward IS NOT 1 AND class = 'nudge'";
 
 export class ClaimsStore implements ClaimLedger {
   #db: DatabaseSync;
@@ -567,7 +615,10 @@ export class ClaimsStore implements ClaimLedger {
     this.#db = db;
     this.#now = now;
     this.#db.exec(SCHEMA);
-    this.transaction(() => migrateStatus(this.#db));
+    this.transaction(() => {
+      migrateStatus(this.#db);
+      addColumns(this.#db);
+    });
   }
 
   #timestamp(): string {
@@ -673,8 +724,8 @@ export class ClaimsStore implements ClaimLedger {
       this.#run(
         `INSERT INTO claims (id, text, kind, scope, load, integrity,
            author, held, outward, flagged, confirmed_at, notes, replaces,
-           superseded_by, beside, stated_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           superseded_by, beside, stated_at, updated_at, class, class_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         claim.id,
         claim.text,
         claim.kind,
@@ -692,6 +743,8 @@ export class ClaimsStore implements ClaimLedger {
         claim.beside ?? null,
         now,
         now,
+        claim.class ?? "nudge",
+        claim.classBy ?? null,
       );
       const { id: _id, ...fields } = claim;
       this.#history(claim.id, actor, "write", null, fields, note);
@@ -785,8 +838,11 @@ export class ClaimsStore implements ClaimLedger {
     proposed: number;
     held: number;
     unsettled: number;
+    aside: number;
   } {
-    const gone = "superseded_by IS NULL AND retracted = 0";
+    const here = "superseded_by IS NULL AND retracted = 0";
+    // Set aside is in none of the other counts.
+    const gone = `${here} AND class = 'nudge'`;
     return {
       active: this.#count(`SELECT count(*) AS n FROM claims WHERE ${ACTIVE}`),
       proposed: this.#count(
@@ -801,6 +857,9 @@ export class ClaimsStore implements ClaimLedger {
       unsettled: this.#count(
         `SELECT count(*) AS n FROM claims WHERE beside IS NOT NULL
            AND integrity != 'unscreened' AND ${gone}`,
+      ),
+      aside: this.#count(
+        `SELECT count(*) AS n FROM claims WHERE class != 'nudge' AND ${here}`,
       ),
     };
   }
@@ -818,8 +877,9 @@ export class ClaimsStore implements ClaimLedger {
       if (existing) return false;
       this.#run(
         `INSERT INTO claim_sources (claim_id, quote, stance, context, kind,
-           session_id, message_ref, repo, stated_at, attached_by, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           session_id, message_ref, repo, stated_at, attached_by, created_at,
+           told)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         source.claimId,
         source.quote,
         source.stance,
@@ -831,6 +891,7 @@ export class ClaimsStore implements ClaimLedger {
         source.statedAt,
         source.attachedBy,
         this.#timestamp(),
+        source.told ? 1 : 0,
       );
       this.#history(source.claimId, source.attachedBy, "source", null, {
         quote: source.quote,
@@ -1299,10 +1360,11 @@ export class ClaimsStore implements ClaimLedger {
   addProposal(
     proposal: Pick<
       Proposal,
-      "kind" | "claimId" | "into" | "scope" | "load" | "why" | "by"
+      "kind" | "claimId" | "into" | "scope" | "load" | "why" | "by" | "class"
     >,
   ): boolean {
     const body = JSON.stringify({
+      ...(proposal.class ? { class: proposal.class } : {}),
       into: proposal.into,
       scope: proposal.scope,
       load: proposal.load,

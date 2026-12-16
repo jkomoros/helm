@@ -232,17 +232,16 @@ Deno.test("the queue puts the likeliest plain yes first, with agents off", () =>
   const { engine, calls } = rig({ agents: false });
   const snapshot = engine.snapshot();
   // Much rides on it and three sessions say it; then the outward one, which
-  // needs a look; the clash between the PR claims sinks; a claim with no
-  // quote of the human's comes last.
+  // needs a look; the clash between the PR claims sinks. A model's wording
+  // with no quote of the human's is not offered at all: it waits in Proposed.
   assertEquals(order(snapshot), [
     "worktree-first",
     "push-unasked",
     "number-options",
     "terse-prs",
     "why-prs",
-    "tabs",
   ]);
-  assertEquals(snapshot.summary.next, 6);
+  assertEquals(snapshot.summary.next, 5);
   const first = affirmCard(snapshot, "worktree-first");
   assert(
     first.reasons.some((reason) => reason.includes("you said it 3 times")),
@@ -251,10 +250,10 @@ Deno.test("the queue puts the likeliest plain yes first, with agents off", () =>
     first.reasons.some((reason) => reason.includes("3 different sessions")),
   );
   assertEquals(affirmCard(snapshot, "terse-prs").conflicts, ["why-prs"]);
-  assert(
-    affirmCard(snapshot, "tabs").reasons.some((reason) =>
-      reason.includes("no quote of yours")
-    ),
+  assertEquals(affirmCard(snapshot, "tabs"), undefined);
+  assertEquals(
+    affirmCard(snapshot, "worktree-first").said,
+    "3 times, in 3 sessions",
   );
 
   // Affirming a claim takes it off the queue and tells agents.
@@ -270,7 +269,6 @@ Deno.test("the queue puts the likeliest plain yes first, with agents off", () =>
     "why-prs",
     "push-unasked",
     "number-options",
-    "tabs",
   ]);
   assert(
     affirmCard(after, "why-prs").reasons.some((reason) =>

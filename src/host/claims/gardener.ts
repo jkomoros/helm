@@ -15,7 +15,10 @@
  * never reaches.
  */
 
+import { CLASS_RULES, shownExample } from "./extract.ts";
 import {
+  classedByHuman,
+  isAside,
   isGone,
   MAX_SCOPE_WORDS,
   MAX_TEXT,
@@ -25,9 +28,10 @@ import {
   scopeText,
   squash,
 } from "./policy.ts";
-import { awaitsYes } from "./score.ts";
+import { awaitsYes, repeatsAfterTold, saidOf } from "./score.ts";
 import {
   type Claim,
+  type ClaimClass,
   type ClaimLink,
   type ClaimLoad,
   type ContextNote,
@@ -61,15 +65,17 @@ export const GARDENER_SYSTEM =
   `You tend a record of claims: things one person has said, over many sessions, about how they want coding agents to work. You are shown the claims most in doubt, the claims each is most likely to touch, what is known about how they bear on each other, and anything the person has typed about them. Find what is wrong with the record and say what you would do. You only propose; the person decides everything, mostly by pressing yes on a card, so make each thing you propose complete enough to say yes to.
 
 You are given, as JSON:
-- "claims": each with an id, its text, where it applies ("scope"), a status, how much rides on it ("load"), whether it is active (given to agents now), whether it is "waiting" (held until the person affirms it), and "quotes": words the person typed that back it or go against it.
+- "claims": each with an id, its text, where it applies ("scope"), a status, how much rides on it ("load"), whether it is active (given to agents now), whether it is "waiting" (held until the person affirms it), "said" (how often, and in how many sessions, the person typed it), "said_again_after_told" (how often they had to type it again to an agent that had already been told it, when they did), and "quotes": words the person typed that back it or go against it.
 - "pairs": claims worth reading together: a new or held claim beside the claim it most resembles, or two claims already said to conflict. Look at these first.
 - "links": how claims are already said to bear on each other, and whether the person confirmed it.
 - "notes": what the person typed about a claim, a link or a question. Weigh these above everything else.
 - "asked": questions already put to the person, whose answers are words only. For these, say what each answer would do to each of the question's claims.
+- "set_aside": things the person sorted themself lately, with the class they gave each. They show where this person draws the line between a claim and something else; follow them over your own reading.
 
 Answer with one JSON object and nothing else. Every list may be empty, and an empty answer is correct when the record is in order:
 
-{"resolutions": [${RESOLUTION_FORMAT}],
+{"classes": [{"id": "<id>", "class": "feature|mechanism", "why": "<one sentence>"}],
+ "resolutions": [${RESOLUTION_FORMAT}],
  "affirm": [{"id": "<id>", "why": "<one sentence>"}],
  "links": [{"from": "<id>", "type": "restsOn|refines|conflictsWith|related", "to": "<id>", "why": "<one sentence>"}],
  "merges": [{"drop": "<id>", "keep": "<id>", "why": "<one sentence>"}],
@@ -78,7 +84,10 @@ Answer with one JSON object and nothing else. Every list may be empty, and an em
  "questions": [{"claims": ["<id>"], "question": "<what to ask>", "options": [{"text": "<an answer>", "effects": [{"claim": "<id>", "effect": "keep|withdraw|narrow|replace", "by": "<id, for replace>", "text": "<for narrow: the narrower words>", "scope": "<for narrow: the narrower scope>"}]}], "why": "<one sentence>"}],
  "answers": [{"question": "<id from asked>", "option": <n>, "effects": [{"claim": "<id>", "effect": "keep|withdraw|narrow|replace", "by": "<id, for replace>", "text": "<for narrow: the narrower words>", "scope": "<for narrow: the narrower scope>"}]}]}
 
-- "resolutions": where two or more claims cannot all be followed as written, or the person's words go against a claim, draft how to settle it.
+- "classes": the record was first gathered before anything said what a claim is, so some entries are not claims at all. A claim is a nudge. Name each entry that is one of the other two, and leave every nudge out of this list:
+${CLASS_RULES}
+- What you name here is set aside: it is not a claim, so do not also draft a resolution or a question about it, suggest a link, merge, scope or load for it, or say to affirm it. When a nudge would be held better by a guard as well, leave it a nudge and say so in an "affirm" sentence if you give one.
+- "resolutions": where two or more claims cannot all be followed as written, or the person's words go against a claim, draft how to settle it. A claim with "said_again_after_told" is one the person affirmed and still has to repeat: its line is not working. Read its quotes for what the agents keep missing, and draft a "revise" with clearer or more specific words, or a wider scope when the repeats came from somewhere the claim does not reach.
 ${RESOLUTION_RULES}
 - "affirm": waiting claims the person should say yes to next, at most ten: ones much rides on, that their quotes plainly support, and that conflict with nothing. "why" is shown on the card.
 - "restsOn": the first claim only makes sense if the second holds. "refines": the first is a narrower case of, or an exception to, the second. "conflictsWith": both cannot be followed at once. "related": about the same thing, no more.
@@ -106,6 +115,7 @@ const MAX_CHANGES = 6;
 const MAX_ADDS = 2;
 const MAX_RESOLUTION_CLAIMS = 4;
 const MAX_AFFIRM = 10;
+const MAX_CLASSES = 12;
 const MAX_PAIRS = 30;
 /** How alike two claims must be to be read together. */
 const NEAR = 1.2;
@@ -181,7 +191,9 @@ export function neighbours(
   links: ClaimLink[],
   count: number,
 ): Claim[] {
-  return claims.filter((other) => other.id !== claim.id && !isGone(other))
+  return claims.filter((other) =>
+    other.id !== claim.id && !isGone(other) && !isAside(other)
+  )
     .map((other) => ({ other, near: affinity(claim, other, links) }))
     .filter((entry) => entry.near >= NEAR)
     .sort((a, b) => b.near - a.near || a.other.id.localeCompare(b.other.id))
@@ -271,6 +283,10 @@ export function shownClaim(claim: Claim) {
     load: claim.load,
     active: claim.active,
     waiting: awaitsYes(claim),
+    said: (({ times, sessions }) => ({ times, sessions }))(saidOf(claim)),
+    ...(repeatsAfterTold(claim) > 0
+      ? { said_again_after_told: repeatsAfterTold(claim) }
+      : {}),
     // Only the human's typed words, never an agent's turn beside them.
     quotes: claim.sources.slice(-MAX_QUOTES).map((source) => ({
       stance: source.stance,
@@ -284,6 +300,8 @@ export function gardenerPrompt(
   links: ClaimLink[],
   notes: ContextNote[],
   questions: Question[] = [],
+  /** What the human sorted themself, as examples of where they draw the line. */
+  examples: Claim[] = [],
 ): string {
   const shown = new Set(batch.map((claim) => claim.id));
   const linkIds = new Set<string>();
@@ -323,6 +341,7 @@ export function gardenerPrompt(
             text: option.text.slice(0, MAX_OPTION),
           })),
       })),
+      set_aside: examples.map(shownExample),
     },
     null,
     1,
@@ -337,6 +356,8 @@ export interface DraftedResolution {
 }
 
 export interface Suggestions {
+  /** Entries it takes for a feature request or a wish for a mechanism. */
+  classes: { id: string; class: Exclude<ClaimClass, "nudge">; why: string }[];
   resolutions: DraftedResolution[];
   /** Waiting claims it would affirm next. */
   affirm: { id: string; why: string }[];
@@ -528,7 +549,40 @@ export function readSuggestions(
   onRecord: string[] = batch.map((claim) => claim.text),
 ): Suggestions {
   const parsed = answerObject(answer);
-  const shown = new Map(batch.map((claim) => [claim.id, claim]));
+  const everyShown = new Map(batch.map((claim) => [claim.id, claim]));
+  const classes: Suggestions["classes"] = [];
+  const dropped: string[] = [];
+  for (const item of items(parsed.classes)) {
+    const claim = typeof item.id === "string"
+      ? everyShown.get(item.id)
+      : undefined;
+    const kind = item.class;
+    if (
+      !claim || isGone(claim) || isAside(claim) ||
+      (kind !== "feature" && kind !== "mechanism")
+    ) {
+      dropped.push("a class for a claim it was not shown, or no known class");
+      continue;
+    }
+    // What the human said is a claim is one, whatever an agent makes of it.
+    if (classedByHuman(claim)) {
+      dropped.push("a class for a claim you sorted yourself");
+      continue;
+    }
+    if (classes.some((entry) => entry.id === claim.id)) continue;
+    if (classes.length >= MAX_CLASSES) {
+      dropped.push(`more than ${MAX_CLASSES} classes`);
+      break;
+    }
+    classes.push({ id: claim.id, class: kind, why: words(item.why, MAX_WHY) });
+  }
+  // What it took for something other than a claim is, for the rest of its
+  // answer, a claim it was not shown: no resolution, question, link or
+  // suggestion about it is read.
+  const shown = new Map(
+    batch.filter((claim) => !classes.some((entry) => entry.id === claim.id))
+      .map((claim) => [claim.id, claim]),
+  );
   const known = (value: unknown): value is string =>
     typeof value === "string" && shown.has(value);
   const there = new Set(
@@ -540,6 +594,7 @@ export function readSuggestions(
     ]),
   );
   const result: Suggestions = {
+    classes,
     resolutions: [],
     affirm: [],
     links: [],
@@ -548,7 +603,7 @@ export function readSuggestions(
     loads: [],
     questions: [],
     answers: [],
-    dropped: [],
+    dropped,
   };
   const drop = (why: string) => result.dropped.push(why);
 

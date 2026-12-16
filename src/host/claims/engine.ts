@@ -22,6 +22,7 @@ import {
   extractorPrompt,
   readFindings,
   shownClaims,
+  sortedByHuman,
   worthReading,
 } from "./extract.ts";
 import {
@@ -48,6 +49,8 @@ import {
 import {
   claimDigest,
   claimId,
+  classedByHuman,
+  isAside,
   isGone,
   looksOutward,
   MAX_KIND,
@@ -57,6 +60,7 @@ import {
   resolutionBasis,
   sameScope,
   scopeText,
+  SENT_TAG,
 } from "./policy.ts";
 import { alreadySaid, handWrittenFiles, prepare } from "./handwritten.ts";
 import {
@@ -73,6 +77,7 @@ import {
   type AppliedChange,
   type Claim,
   type ClaimAction,
+  type ClaimClass,
   type ClaimLink,
   type ClaimLoad,
   type ClaimsRun,
@@ -133,6 +138,12 @@ export interface ClaimsConfig {
   gardenerBatchClaims: number;
   /** Open questions, at most. No agent adds one beyond this. */
   maxOpenQuestions: number;
+  /**
+   * Distinct sessions a nudge worded by a model must have been said in
+   * before it is offered on the Next tab. Said in fewer, it waits in
+   * Proposed. One offers everything at once, as before repeats counted.
+   */
+  offerAfterSessions: number;
   /** Minutes a run may take before it is given up. */
   runTimeoutMinutes: number;
 }
@@ -155,6 +166,7 @@ export const DEFAULT_CLAIMS_CONFIG: ClaimsConfig = {
   gardenerSweepHours: 24,
   gardenerBatchClaims: 30,
   maxOpenQuestions: 50,
+  offerAfterSessions: 2,
   runTimeoutMinutes: 10,
 };
 
@@ -179,6 +191,7 @@ export const CLAIMS_CONFIG_BOUNDS: Record<
   gardenerSweepHours: [1, 24 * 30],
   gardenerBatchClaims: [2, 60],
   maxOpenQuestions: [1, 200],
+  offerAfterSessions: [1, 10],
   runTimeoutMinutes: [1, 60],
 };
 
@@ -236,6 +249,14 @@ export interface ClaimsEngineOptions {
   dataDir?: string;
   /** The permission mode new sessions start in, to show beside a release. */
   sessionMode?: () => string | null;
+  /**
+   * Whether a session's agent holds a claim's line now, going by the
+   * session's own record of what it was given. Left out, nobody is known to
+   * have been told anything, and no repeat is counted as one.
+   */
+  wasTold?: (sessionId: string, claimId: string) => boolean;
+  /** Whether this helm has an orchestrator a set-aside item can be sent to. */
+  canSend?: () => boolean;
   onChange?: (summary: ClaimsSummary) => void;
   now?: () => Date;
 }
@@ -335,6 +356,8 @@ export class ClaimsEngine {
   #callAgent: CallAgent;
   #dataDir: string | undefined;
   #sessionMode: () => string | null;
+  #wasTold: (sessionId: string, claimId: string) => boolean;
+  #canSend: () => boolean;
   #onChange: (summary: ClaimsSummary) => void;
   #now: () => Date;
   #timers: Record<
@@ -365,6 +388,8 @@ export class ClaimsEngine {
     this.#callAgent = options.callAgent;
     this.#dataDir = options.dataDir;
     this.#sessionMode = options.sessionMode ?? (() => null);
+    this.#wasTold = options.wasTold ?? (() => false);
+    this.#canSend = options.canSend ?? (() => false);
     this.#onChange = options.onChange ?? (() => {});
     this.#now = options.now ?? (() => new Date());
     this.#startedAt = this.#now().getTime();
@@ -458,6 +483,7 @@ export class ClaimsEngine {
           digests.get(item.claimId) === item.digest
         ).map((item) => [item.claimId, item.why]),
       ),
+      offerAfter: this.#config.offerAfterSessions,
       now: this.#now(),
     });
     this.#queued = { revision, items };
@@ -470,6 +496,8 @@ export class ClaimsEngine {
     return {
       revision: this.#store.revision(),
       ...this.#store.counts(),
+      offerAfterSessions: this.#config.offerAfterSessions,
+      canSend: this.#canSend(),
       openQuestions: this.#store.openQuestions(),
       suggestions: this.#store.openProposals() + this.#store.waitingWordings(),
       queued: this.#store.queuedCount(),
@@ -830,6 +858,8 @@ export class ClaimsEngine {
       supersededBy?: string;
       note?: string;
       reach?: Reach;
+      /** For `set-aside`: which of the two it is. */
+      class?: ClaimClass;
     },
     by: string,
   ): Claim {
@@ -849,10 +879,68 @@ export class ClaimsEngine {
     const { id } = claim;
     const note = fields.note?.trim().slice(0, MAX_NOTE) || null;
     switch (action) {
-      case "confirm":
+      case "confirm": {
+        if (isAside(claim)) {
+          throw new ClaimsError(
+            "set-aside",
+            "This was set aside as not a claim. Say it is a claim after all first.",
+          );
+        }
+        // The card may carry where it should apply, pre-selected from where
+        // it was said: the human's yes is to the words in that place.
+        const scope = fields.scope === undefined || !fields.scope.trim()
+          ? undefined
+          : parseScope(fields.scope);
+        const moved = scope !== undefined && !sameScope(scope, claim.scope);
         return this.#store.amend(
           id,
-          this.#confirmed(claim, fields.reach),
+          {
+            ...this.#confirmed(claim, fields.reach),
+            ...(moved
+              ? {
+                scope: normalizeScope(scope),
+                flagged: claim.flagged || looksOutward(scope.when ?? ""),
+              }
+              : {}),
+          },
+          by,
+          action,
+          note,
+        );
+      }
+      case "set-aside": {
+        if (fields.class !== "feature" && fields.class !== "mechanism") {
+          throw new ClaimsError(
+            "no-class",
+            "Say which it is: a feature request, or something to enforce mechanically.",
+          );
+        }
+        if (isGone(claim)) {
+          throw new ClaimsError("gone", "This claim is no longer in play.");
+        }
+        return this.#setAside(claim, fields.class, by, note);
+      }
+      case "reclaim":
+        if (!isAside(claim)) {
+          throw new ClaimsError("not-aside", "This is a claim already.");
+        }
+        // Back as a proposal: held, its kind not yet said, its wording no
+        // more confirmed than it was. Their word on the class stays, so no
+        // agent sets it aside again.
+        return this.#store.amend(
+          id,
+          { class: "nudge", classBy: by, held: true, outward: null },
+          by,
+          action,
+          note,
+        );
+      case "sent":
+        if (!isAside(claim)) {
+          throw new ClaimsError("not-aside", "Only what is set aside is sent.");
+        }
+        return this.#store.amend(
+          id,
+          { sentAt: this.#now().toISOString() },
           by,
           action,
           note,
@@ -875,6 +963,12 @@ export class ClaimsEngine {
       case "hold":
         return this.#store.amend(id, { held: true }, by, action, note);
       case "release-hold":
+        if (isAside(claim)) {
+          throw new ClaimsError(
+            "set-aside",
+            "This was set aside as not a claim, and is told to no agent.",
+          );
+        }
         // Only words the human has said yes to can be let go by name.
         if (claim.integrity !== "owner" || claim.status !== "standing") {
           throw new ClaimsError(
@@ -993,6 +1087,53 @@ export class ClaimsEngine {
         );
       }
     }
+  }
+
+  /**
+   * Sets an item aside as not a claim: a feature request or a wish for a
+   * mechanism. A demotion only: it is held, in no queue and told to no
+   * agent, and a question left about nothing but set-aside items is closed.
+   * `by` is the human, or an agent where `#mayClass` allowed it.
+   */
+  #setAside(
+    claim: Claim,
+    kind: Exclude<ClaimClass, "nudge">,
+    by: string,
+    note: string | null,
+  ): Claim | undefined {
+    const amended = this.#store.amend(
+      claim.id,
+      { class: kind, classBy: by, held: true },
+      by,
+      "set-aside",
+      note,
+    );
+    const claims = new Map(
+      this.#store.claims({ sources: false }).map((claim) => [claim.id, claim]),
+    );
+    for (const question of this.#store.questions()) {
+      if (question.state !== "open") continue;
+      if (!question.claimIds.includes(claim.id)) continue;
+      const left = question.claimIds.some((id) => {
+        const other = claims.get(id);
+        return other && !isGone(other) && !isAside(other);
+      });
+      if (!left) {
+        this.#store.settleQuestion(question.id, "dismissed", null, HELM);
+      }
+    }
+    return amended;
+  }
+
+  /**
+   * Whether an agent's class may set a claim aside on its own: only one the
+   * human has never affirmed or sorted, and that no agent is told. Setting
+   * aside can then change nothing about what agents are told. For any other
+   * claim an agent may only suggest it, on a card.
+   */
+  #mayClass(claim: Claim): boolean {
+    return !isGone(claim) && !isAside(claim) && !claim.active &&
+      claim.integrity !== "owner" && !classedByHuman(claim);
   }
 
   /**
@@ -1565,6 +1706,19 @@ export class ClaimsEngine {
     }
     this.#store.transaction(() => {
       if (accept) this.#accept(proposal, by);
+      else if (proposal.kind === "aside") {
+        // Their no is their word that it is a claim: no agent asks again.
+        const claim = this.#store.claim(proposal.claimId);
+        if (claim && !isAside(claim)) {
+          this.#store.amend(
+            claim.id,
+            { classBy: by },
+            by,
+            "reclaim",
+            `Suggested by ${proposal.by} to set aside; you said it is a claim.`,
+          );
+        }
+      }
       this.#store.settleProposal(id, accept ? "accepted" : "rejected", by);
     });
     this.#changed();
@@ -1576,7 +1730,11 @@ export class ClaimsEngine {
     if (isGone(claim)) {
       throw new ClaimsError("stale", "That claim is no longer in play.");
     }
-    if (proposal.kind === "merge") {
+    if (proposal.kind === "aside") {
+      if (!isAside(claim)) {
+        this.#setAside(claim, proposal.class ?? "feature", by, note);
+      }
+    } else if (proposal.kind === "merge") {
       this.#update(claim, "supersede", {
         supersededBy: proposal.into ?? "",
         note,
@@ -1646,6 +1804,8 @@ export class ClaimsEngine {
     repo: string | null;
   }): void {
     if (!worthReading(message.typed)) return;
+    // A set-aside item the human passed on to be built: read once already.
+    if (message.typed.trimStart().startsWith(SENT_TAG)) return;
     this.#store.queueSteer({
       sessionId: message.sessionId,
       seq: message.seq,
@@ -1834,13 +1994,15 @@ export class ClaimsEngine {
       throw new ClaimsError("nothing-queued", "No typed messages are waiting.");
     }
     const claims = this.#store.claims({ sources: false });
-    // Only the claims agents are already held to are shown to an agent.
+    // Every nudge in play, told or waiting, so a repeat lands under it; and
+    // what the human sorted themself, as examples of where they draw the line.
     const shown = shownClaims(claims);
+    const examples = sortedByHuman(claims);
     const ids = batch.map((steer) => steer.id);
     return this.#run("extract", {
       model: this.#config.extractModel,
       system: EXTRACTOR_SYSTEM,
-      prompt: extractorPrompt(shown, batch),
+      prompt: extractorPrompt(shown, batch, examples),
       title: `Claims: reading ${batch.length} typed messages`,
     }, {
       started: (runId) => this.#store.markSteers(ids, "running", runId),
@@ -1850,6 +2012,7 @@ export class ClaimsEngine {
           batch,
           shown,
           claims.map((claim) => claim.text),
+          examples,
         );
         const outcome = this.#store.transaction(() => {
           const counts = this.#record(findings);
@@ -1859,6 +2022,12 @@ export class ClaimsEngine {
         if (outcome.proposed + outcome.sources > 0) this.#markDirty();
         return `Read ${batch.length} messages: ${outcome.proposed} proposed, ` +
           `${outcome.sources} quotes added, ${outcome.questions} questions` +
+          (outcome.aside > 0
+            ? `, ${outcome.aside} set aside as not a claim`
+            : "") +
+          (outcome.again > 0
+            ? `, ${outcome.again} said again to an agent that had been told`
+            : "") +
           (dropped.length > 0 ? `. Left out: ${dropped.join("; ")}` : "");
       },
       failed: () => {
@@ -1877,7 +2046,13 @@ export class ClaimsEngine {
 
   /** Writes down what the extractor found. Nothing here activates a claim. */
   #record(findings: ReturnType<typeof readFindings>["findings"]) {
-    const counts = { proposed: 0, sources: 0, questions: 0 };
+    const counts = {
+      proposed: 0,
+      sources: 0,
+      questions: 0,
+      aside: 0,
+      again: 0,
+    };
     for (const finding of findings) {
       const { steer } = finding;
       const source = {
@@ -1892,19 +2067,32 @@ export class ClaimsEngine {
       };
       if (finding.type === "evidence") {
         const claim = this.#store.claim(finding.claimId);
-        // It was shown because it was active. If the human has since held or
-        // withdrawn it, an agent's reading adds nothing under it.
-        if (!claim?.active) continue;
+        // It was shown because it was in play, or because the human set it
+        // aside themself. If it has since been withdrawn, or an agent set it
+        // aside, a reading adds nothing under it.
+        if (
+          !claim || isGone(claim) || (isAside(claim) && !classedByHuman(claim))
+        ) continue;
+        // Said again to an agent that already had it: the line is not
+        // working. Counted only for a claim agents are told, typed after
+        // the human affirmed it, in a session whose record says it was given.
+        const told = finding.stance === "for" && claim.active &&
+          (claim.confirmedAt ?? "") < steer.ts &&
+          this.#wasTold(steer.sessionId, claim.id);
         const added = this.#store.addSource({
           ...source,
           claimId: claim.id,
-          stance: finding.stance,
+          // Nothing is argued with what is not a claim.
+          stance: isAside(claim) ? "for" : finding.stance,
+          told,
         });
         if (!added) continue;
         counts.sources++;
+        if (told) counts.again++;
         // Words against a claim agents are held to do not change it. They
-        // become a question, and the human's answer changes it.
-        if (finding.stance !== "against") continue;
+        // become a question, and the human's answer changes it. Against a
+        // claim still waiting they only sink its card.
+        if (finding.stance !== "against" || !claim.active) continue;
         const open = this.#store.questions().some((question) =>
           question.state === "open" && question.claimIds.includes(claim.id)
         );
@@ -1954,9 +2142,14 @@ export class ClaimsEngine {
         notes: finding.everywhere && steer.repo
           ? "The words may mean this to hold everywhere, not only here."
           : null,
+        // Not a nudge: on record with the quote, and set aside from the
+        // start. It is never offered, asked about or shown to the gardener.
+        class: finding.class,
+        classBy: finding.class === "nudge" ? null : EXTRACTOR,
       }, EXTRACTOR);
       this.#store.addSource({ ...source, claimId: claim.id, stance: "for" });
-      counts.proposed++;
+      if (finding.class === "nudge") counts.proposed++;
+      else counts.aside++;
     }
     return counts;
   }
@@ -2032,6 +2225,7 @@ export class ClaimsEngine {
         links,
         this.#store.context(),
         this.#store.questions(),
+        sortedByHuman(claims),
       ),
       // One name for every pass: the session in the sidebar is the gardener.
       title: GARDENER_TITLE,
@@ -2061,6 +2255,9 @@ export class ClaimsEngine {
           `${counts.links} links, ` +
           `${counts.changes} changes and ${counts.questions} questions ` +
           "suggested" +
+          (counts.aside > 0
+            ? `, ${counts.aside} set aside as not a claim`
+            : "") +
           (counts.answers > 0
             ? `, ${counts.answers} answers to open questions read`
             : "") +
@@ -2086,7 +2283,23 @@ export class ClaimsEngine {
       answers: 0,
       resolutions: 0,
       affirm: 0,
+      aside: 0,
     };
+    // What it takes for a feature request or a wish for a mechanism. A
+    // claim nobody has affirmed, told to no agent, is set aside on its
+    // word: that changes nothing agents are told, and one press brings it
+    // back. For a claim the human affirmed it is only a suggestion, below.
+    const suggestAside: typeof found.classes = [];
+    for (const item of found.classes) {
+      const claim = this.#store.claim(item.id);
+      if (!claim || isGone(claim) || isAside(claim) || classedByHuman(claim)) {
+        continue;
+      }
+      if (this.#mayClass(claim)) {
+        this.#setAside(claim, item.class, GARDENER, item.why || null);
+        counts.aside++;
+      } else suggestAside.push(item);
+    }
     let waitingResolutions =
       this.#store.resolutions().filter((resolution) =>
         resolution.state === "open"
@@ -2173,6 +2386,14 @@ export class ClaimsEngine {
         waitingChanges++;
       }
     };
+    for (const item of suggestAside) {
+      propose({
+        kind: "aside",
+        claimId: item.id,
+        class: item.class,
+        why: item.why,
+      });
+    }
     for (const merge of found.merges) {
       propose({
         kind: "merge",

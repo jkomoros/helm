@@ -18,6 +18,8 @@ export interface Outgoing {
   page: string;
   files: Attachment[];
   savedAt: number;
+  /** The set-aside claim this passes on to be built, when it is for one. */
+  claimId?: string;
 }
 
 /**

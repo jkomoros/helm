@@ -933,6 +933,13 @@ export class AgentHost implements HostApi {
       callAgent: (call) => this.#callAgent(call),
       sessionMode: () =>
         this.#drivers.has("claude") ? this.#defaultMode("claude") : null,
+      // The session's own record of what its agent was last given.
+      wasTold: (sessionId, claimId) =>
+        ((this.#store.lastEventOfKind(sessionId, TOLD_KIND)?.native as
+          | ToldEvent
+          | undefined)?.claimIds ?? []).includes(claimId),
+      // A set-aside item is sent as feedback, which needs the orchestrator.
+      canSend: () => Boolean(options.config.helmDir),
       onChange: (summary) => this.#notify({ type: "claims", summary }),
     });
   }

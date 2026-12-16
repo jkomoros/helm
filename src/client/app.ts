@@ -37,6 +37,7 @@ import {
   filesIn,
 } from "./attachments.ts";
 import { ClaimsPane } from "./claims-view.ts";
+import { SENT_TAG } from "../host/claims/policy.ts";
 import { sendOnChord } from "./keys.ts";
 import { keycap, MAC, tip } from "./keycaps.ts";
 import {
@@ -383,6 +384,8 @@ export class HelmApp extends LitElement {
   #seenSent = "";
   /** The session feedback is about, when it was asked for from its menu. */
   #feedbackAbout: string | null = null;
+  /** The set-aside claim the feedback box was filled from, if it was. */
+  #feedbackClaim: string | null = null;
   /**
    * The open directory dialog: to move a session's agent to work in another
    * directory, or to list the session under another one.
@@ -438,6 +441,7 @@ export class HelmApp extends LitElement {
           });
         }
       },
+      send: (text, claimId) => this.#feedbackFrom(text, claimId),
       update: () => this.requestUpdate(),
       drafts: this.#drafts,
       busy: this.#busy,
@@ -2242,6 +2246,24 @@ export class HelmApp extends LitElement {
     );
   }
 
+  /**
+   * Opens the Feedback panel holding a set-aside claim's words, after
+   * whatever is there. Nothing is sent: the human reads it, changes it and
+   * sends it, so what reaches the orchestrator is their own message.
+   */
+  #feedbackFrom(text: string, claimId: string): void {
+    const current = String(this.#drafts.get("feedback") ?? "");
+    const filled = withRestoredText(current, text);
+    this.#drafts.set("feedback", filled);
+    this.#feedbackClaim = claimId;
+    this.#feedbackError = null;
+    this.#openFeedback();
+    this.updateComplete.then(() => {
+      const box = this.querySelector<HTMLTextAreaElement>(".feedback textarea");
+      if (box) box.value = filled;
+    });
+  }
+
   /** What the page is showing, for whoever reads the feedback. */
   #pageDescription(): string {
     const about = this.#feedbackAbout
@@ -2275,7 +2297,12 @@ export class HelmApp extends LitElement {
       page: this.#pageDescription(),
       files,
       savedAt: Date.now(),
+      // Still the request it was filled with, however much was changed.
+      ...(this.#feedbackClaim && text.includes(SENT_TAG)
+        ? { claimId: this.#feedbackClaim }
+        : {}),
     };
+    this.#feedbackClaim = null;
     this.#drafts.clear("feedback");
     this.#attachments.clear();
     const box = this.querySelector<HTMLTextAreaElement>(".feedback textarea");
@@ -2321,6 +2348,14 @@ export class HelmApp extends LitElement {
     }, id);
     this.#sending.delete(id);
     if (receipt.status === "succeeded") {
+      if (outgoing.claimId) {
+        // So the press is not offered twice for the same item.
+        this.#connection.command({
+          kind: "claim-update",
+          claimId: outgoing.claimId,
+          action: "sent",
+        }).catch(() => {});
+      }
       this.#sentTo = receipt.sessionId;
       clearTimeout(this.#sentTimer);
       this.#sentTimer = setTimeout(() => {

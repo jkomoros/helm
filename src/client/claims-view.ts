@@ -28,7 +28,13 @@ import type {
   Source,
   Wording,
 } from "../host/claims/types.ts";
-import { looksOutward } from "../host/claims/policy.ts";
+import {
+  classedByHuman,
+  isAside,
+  looksOutward,
+  SENT_TAG,
+} from "../host/claims/policy.ts";
+import { repeatsAfterTold, saidOf, saidText } from "../host/claims/score.ts";
 import type { Receipt } from "../host/types.ts";
 import { byPriority, clusterOf, layoutGraph } from "./claims-graph.ts";
 import type { NewCommand } from "./connection.ts";
@@ -42,6 +48,7 @@ type Tab =
   | "held"
   | "active"
   | "unsettled"
+  | "aside"
   | "gone"
   | "suggestions"
   | "instructions";
@@ -55,6 +62,45 @@ const TEACH_WHY =
 const RECORD_WHY =
   "It would let agents act on their own (push, post, delete…), so helm " +
   "records it as yours but doesn't tell agents.";
+
+/** What each kind of set-aside item is, in words for the human. */
+const CLASS_WORDS = {
+  feature: "a feature request",
+  mechanism: "something to enforce mechanically",
+} as const;
+const FEATURE_WHY =
+  "It asks for a product to change (helm, say), not for agents to work " +
+  "differently. It is set aside, told to no agent and not proposed again; " +
+  "you can send it to be built from the Set aside tab.";
+const MECHANISM_WHY =
+  "It should be enforced by a mechanism (a hook, a guard, a check), not " +
+  "left to an agent remembering. It is set aside, told to no agent and not " +
+  "proposed again; you can send it to be built from the Set aside tab.";
+
+/**
+ * What a set-aside item becomes when sent to be built: the human's own
+ * quotes under a tag, for them to read and change in the feedback box
+ * before it goes to the orchestrator as their message.
+ */
+export function buildRequest(claim: Claim): string {
+  const quotes = claim.sources.filter((source) => source.stance === "for")
+    .slice(-4).map((source) =>
+      source.quote.split("\n").map((line) => `> ${line}`).join("\n")
+    );
+  return [
+    `${SENT_TAG}: ${
+      claim.class === "mechanism"
+        ? "a rule to enforce mechanically (a hook, a guard or a check), not to leave to agents remembering"
+        : "a feature request"
+    }.`,
+    ...(quotes.length > 0 ? ["What I typed:", ...quotes] : []),
+    `${
+      claim.integrity === "owner"
+        ? "As I put it in Claims"
+        : "As helm summed it up (a model's wording)"
+    }: “${claim.text}” [claim ${claim.id}, #/claims]`,
+  ].join("\n\n");
+}
 
 /** The ⓘ beside "Yes, just record it", for screens that show no title. */
 const recordInfo = () =>
@@ -87,7 +133,9 @@ const TABS: { tab: Tab; label: string; about: string }[] = [
     label: "Proposed",
     about: "Worded by a model from messages you typed, or prepared from " +
       "earlier transcripts and not found settled there. None reaches an " +
-      "agent until you say yes and say which kind it is.",
+      "agent until you say yes and say which kind it is. One you have said " +
+      "only once waits here quietly, and comes to Next once you have said " +
+      "it again in another session.",
   },
   {
     tab: "held",
@@ -104,6 +152,15 @@ const TABS: { tab: Tab; label: string; about: string }[] = [
     tab: "unsettled",
     label: "Unsettled",
     about: "On record, and not clear or consistent enough to tell agents.",
+  },
+  {
+    tab: "aside",
+    label: "Set aside",
+    about: "Not claims: things you typed that read as a request to change a " +
+      "product, or as something a mechanism should enforce. Kept here with " +
+      "your words so nothing is lost. None is offered on Next, asked about " +
+      "or told to an agent. Say one is a claim after all, or send it to be " +
+      "built.",
   },
   {
     tab: "gone",
@@ -147,6 +204,11 @@ export interface ClaimsPaneOptions {
   command(command: NewCommand, busyKey?: string): Promise<Receipt>;
   /** Asks helm for the claims again, with one claim's whole record if named. */
   ask(claimId?: string): void;
+  /**
+   * Opens the feedback box holding `text`, for the human to read, change
+   * and send to the orchestrator. `claimId` is the set-aside item it is for.
+   */
+  send(text: string, claimId: string): void;
   update(): void;
   drafts: Drafts;
   busy: Set<string>;
@@ -156,6 +218,7 @@ function tabOf(claim: Claim): Tab {
   if (claim.status === "superseded" || claim.status === "retracted") {
     return "gone";
   }
+  if (isAside(claim)) return "aside";
   if (claim.integrity === "unscreened") return "proposed";
   if (claim.active) return "active";
   if (claim.status === "standing") return "held";
@@ -814,6 +877,35 @@ export class ClaimsPane {
       >Edit</button>
     `;
     const no = act("reject", tab === "proposed" ? "No" : "Withdraw");
+    if (tab === "aside") {
+      const canSend = this.snapshot?.summary.canSend === true;
+      return html`
+        <button
+          ?disabled="${busy}"
+          title="It is about how agents work after all. It comes back as a proposal, held, for you to affirm."
+          @click="${() =>
+            this.#run({
+              kind: "claim-update",
+              claimId: claim.id,
+              action: "reclaim",
+            }, claim.id)}"
+        >It is a claim after all</button>
+        ${canSend && !claim.sentAt
+          ? html`
+            <button
+              ?disabled="${busy}"
+              title="Opens the feedback box with your quoted words, for you to read and send to helm's orchestrator"
+              @click="${() =>
+                this.#options.send(buildRequest(claim), claim.id)}"
+            >Send it to be built…</button>
+          `
+          : nothing} ${act(
+            "reject",
+            "Drop it",
+            "Moves it to Gone. It is kept there so it is not proposed again.",
+          )}
+      `;
+    }
     if (tab === "gone") {
       return act(
         "restore",
@@ -852,6 +944,34 @@ export class ClaimsPane {
     `;
   }
 
+  /** How often it was said, and what that means for where the claim is. */
+  #said(claim: Claim, tab: Tab): TemplateResult | typeof nothing {
+    const said = saidOf(claim);
+    const text = saidText(said);
+    const again = repeatsAfterTold(claim);
+    const needed = this.snapshot?.summary.offerAfterSessions ?? 1;
+    const offered = this.snapshot?.next.some((item) =>
+      item.kind === "affirm" && item.claimId === claim.id
+    );
+    if (tab === "gone" || (!text && again === 0)) return nothing;
+    return html`
+      <p class="claim-note">
+        ${text ? `You said it ${text}.` : nothing} ${tab === "proposed" &&
+            !offered && said.sessions < needed
+          ? `It comes to Next once you have said it in ${needed} different sessions.`
+          : nothing} ${again > 0
+          ? html`
+            <b>You have had to say it again ${again === 1
+              ? "once"
+              : `${again} times`} to an agent that had already been told
+              it:</b>
+            the line may not be clear enough, or may not reach far enough.
+          `
+          : nothing}
+      </p>
+    `;
+  }
+
   #claim(claim: Claim): TemplateResult {
     const tab = tabOf(claim);
     const busy = this.#options.busy.has(claim.id);
@@ -884,13 +1004,31 @@ export class ClaimsPane {
                   title="Its wording was prepared from your earlier transcripts, where it was found said consistently. No agent is told it until you affirm it."
                 >from earlier transcripts, not yet affirmed</span>
               `
-              : nothing} ${claim.held && tab !== "gone"
+              : nothing} ${isAside(claim)
+              ? html`
+                <span class="chip held-chip">${CLASS_WORDS[
+                  claim.class as keyof typeof CLASS_WORDS
+                ]}</span>
+                <span class="chip" title="Who said it is not a claim">${classedByHuman(
+                    claim,
+                  )
+                  ? "set aside by you"
+                  : `set aside by the ${claim.classBy}, a model`}</span>
+                ${claim.sentAt
+                  ? html`
+                    <span class="chip" title="Sent to helm's orchestrator as your feedback">sent
+                      to be built ${day(claim.sentAt)}</span>
+                  `
+                  : nothing}
+              `
+              : nothing} ${claim.held && tab !== "gone" && tab !== "aside"
               ? html`
                 <span class="chip held-chip">${claim.outward
                   ? "held: just recorded"
                   : "held"}</span>
               `
-              : nothing} ${claim.flagged && claim.outward === null
+              : nothing} ${claim.flagged && claim.outward === null &&
+                tab !== "aside"
               ? html`
                 <span class="chip"
                   title="Its words read as letting agents act on their own (push, post, delete…). You decide whether to teach it or just record it.">
@@ -898,12 +1036,17 @@ export class ClaimsPane {
                 </span>
               `
               : nothing}
-            <span class="chip">${claim.status}</span>
+            ${tab === "aside" ? nothing : html`
+              <span class="chip">${claim.status}</span>
+            `}
             <code title="The id its line in the instructions ends with">${claim
               .id}</code>
           </div>
         </header>
-        ${this.#score(this.snapshot?.scores[claim.id], open)} ${claim
+        ${this.#score(this.snapshot?.scores[claim.id], open)} ${this.#said(
+          claim,
+          tab,
+        )} ${claim
                 .outward === true && tab !== "gone"
           ? html`
             <p class="claim-note">
@@ -1505,7 +1648,14 @@ export class ClaimsPane {
       <article class="claim">
         <p class="claim-note">
           <span class="chip">suggested by ${proposal.by}</span>
-          ${proposal.kind === "merge"
+          ${proposal.kind === "aside"
+            ? html`
+              This reads as <b>${CLASS_WORDS[proposal.class ?? "feature"]}</b>,
+              not as a claim about how agents work. Accepting sets it aside:
+              agents are no longer told it, and it is kept on the Set aside
+              tab. No keeps it a claim, and it is not asked again.
+            `
+            : proposal.kind === "merge"
             ? "These two say the same thing: keep the second, and mark the first as replaced by it."
             : proposal.kind === "scope"
             ? html`
@@ -1839,12 +1989,30 @@ export class ClaimsPane {
     const busy = this.#options.busy.has(claim.id);
     const open = this.#open.has(claim.id);
     const likely = this.#likelyReach(claim);
+    // Where it should apply, pre-selected from where it was said. Sent only
+    // when it is not where the claim applies already.
+    const scopeKey = `claims:affirm:${claim.id}:scope`;
+    const current = scopeLine(claim.scope);
+    const suggested = item.scope ? scopeLine(item.scope) : null;
+    const scope = () => suggested ? this.#field(scopeKey, suggested) : current;
     const affirm = (reach: Reach) => () =>
+      this.#run(
+        {
+          kind: "claim-update",
+          claimId: claim.id,
+          action: "confirm",
+          reach,
+          ...(scope() !== current ? { scope: scope() } : {}),
+        },
+        claim.id,
+        scopeKey,
+      );
+    const notAClaim = (kind: "feature" | "mechanism") => () =>
       this.#run({
         kind: "claim-update",
         claimId: claim.id,
-        action: "confirm",
-        reach,
+        action: "set-aside",
+        class: kind,
       }, claim.id);
     return html`
       <article class="claim next-card">
@@ -1889,6 +2057,10 @@ export class ClaimsPane {
               ${item.recommended}
             </p>
           `
+          : nothing} ${item.said
+          ? html`
+            <p class="claim-note said">You said it <b>${item.said}</b>.</p>
+          `
           : nothing} ${item.conflicts.map((id) => {
             const other = this.#claimOf(id);
             return html`
@@ -1915,6 +2087,29 @@ export class ClaimsPane {
           : nothing} ${this.#editing === claim.id
           ? this.#editForm(claim, likely)
           : html`
+            ${suggested
+              ? html`
+                <div class="claim-actions">
+                  <label
+                    title="Suggested from the repositories you said it in. A yes below applies it there.">
+                    Applies
+                    <select data-draft="${scopeKey}">
+                      ${[
+                        [suggested, `${suggested} (where you said it)`],
+                        [current, `${current} (as proposed)`],
+                      ].map(([value, label]) =>
+                        html`
+                          <option
+                            value="${value}"
+                            ?selected="${value === scope()}"
+                          >${label}</option>
+                        `
+                      )}
+                    </select>
+                  </label>
+                </div>
+              `
+              : nothing}
             <div class="claim-actions">
               <button
                 class="${likely === "inward" ? "primary" : ""}"
@@ -1946,6 +2141,21 @@ export class ClaimsPane {
                     action: "reject",
                   }, claim.id)}"
               >No</button>
+            </div>
+            <div class="claim-actions not-a-claim">
+              <span class="muted">Not a claim:</span>
+              <button
+                class="plain"
+                ?disabled="${busy}"
+                title="${FEATURE_WHY}"
+                @click="${notAClaim("feature")}"
+              >it is a feature request</button>
+              <button
+                class="plain"
+                ?disabled="${busy}"
+                title="${MECHANISM_WHY}"
+                @click="${notAClaim("mechanism")}"
+              >enforce it mechanically</button>
             </div>
           `} ${this.#notes(
             { kind: "claim", id: claim.id },
@@ -2387,7 +2597,9 @@ export class ClaimsPane {
             ${summary.active} told to agents · ${summary.held} held${summary
                 .unsettled > 0
               ? ` · ${summary.unsettled} unsettled`
-              : ""} · ${summary.proposed} proposed
+              : ""} · ${summary.proposed} proposed${summary.aside > 0
+              ? ` · ${summary.aside} set aside`
+              : ""}
           </span>
         </header>
         <div class="claims-body">

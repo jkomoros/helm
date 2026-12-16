@@ -13,6 +13,7 @@ import type {
   HeldAct,
   HostDescription,
   ModelDescription,
+  OverviewAssumption,
   OverviewMark,
   ProfileLimit,
   ProviderDescription,
@@ -66,6 +67,9 @@ import { heldCard, needsView, panelDraft } from "./held-view.ts";
 import {
   lastSaid,
   newestReply,
+  type PendingReject,
+  rejectAfterSend,
+  rejectDraft,
   type SessionView,
   ViewChoice,
 } from "./overview-model.ts";
@@ -263,6 +267,8 @@ export class HelmApp extends LitElement {
   #overviewOpen = new Set<string>();
   /** The pitch the next message sends back, if the user pushed back on one. */
   #pushBack: { sessionId: string; mark: OverviewMark } | null = null;
+  /** An assumption the user's next message rejects. */
+  #rejecting: PendingReject | null = null;
   #showNew = false;
   /** The provider chosen in the new-session form, whose choices it offers. */
   #newProvider: ProviderId | null = null;
@@ -917,10 +923,45 @@ export class HelmApp extends LitElement {
 
   #pushBackOn(sessionId: string, mark: OverviewMark): void {
     this.#pushBack = { sessionId, mark };
+    // One message answers one thing.
+    if (this.#rejecting?.sessionId === sessionId) this.#rejecting = null;
     this.requestUpdate();
     this.updateComplete.then(() =>
       this.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus()
     );
+  }
+
+  /**
+   * The user rejects an assumption: the composer takes the agent's words,
+   * quoted, and the reject is recorded once their message has gone.
+   */
+  #rejectOn(sessionId: string, assumption: OverviewAssumption): void {
+    this.#rejecting = { sessionId, assumption: assumption.id };
+    if (this.#pushBack?.sessionId === sessionId) this.#pushBack = null;
+    const key = `message:${sessionId}`;
+    const before = this.#drafts.get(key);
+    const draft = rejectDraft(
+      assumption.text,
+      typeof before === "string" ? before : "",
+    );
+    this.#drafts.set(key, draft);
+    this.requestUpdate();
+    this.updateComplete.then(() => {
+      const box = this.querySelector<HTMLTextAreaElement>(
+        ".composer textarea",
+      );
+      if (!box || box.dataset.draft !== key) return;
+      box.value = draft;
+      this.#autosize(box);
+      box.focus();
+      box.setSelectionRange(draft.length, draft.length);
+    });
+  }
+
+  /** Opens claims' add box with a locked assumption's words beside it. */
+  #claimFrom(assumption: OverviewAssumption): void {
+    this.#claimsPane.startFrom(assumption.text);
+    location.hash = "#/claims";
   }
 
   #toggleDetails = (): void => {
@@ -1340,6 +1381,10 @@ export class HelmApp extends LitElement {
       ? this.#pushBack
       : null;
     if (pushBack) this.#pushBack = null;
+    const rejecting = this.#rejecting?.sessionId === sessionId
+      ? this.#rejecting
+      : null;
+    if (rejecting) this.#rejecting = null;
     // Its draft stays until helm has the message, unless more is typed.
     const receipt = await this.#command({
       kind: "prompt",
@@ -1362,6 +1407,18 @@ export class HelmApp extends LitElement {
           note: text,
         });
       } else if (!this.#pushBack) this.#pushBack = pushBack;
+    }
+    if (rejecting) {
+      // Recorded once the agent has the words; a failed send rejects
+      // nothing, and the next try still does.
+      const settle = rejectAfterSend(
+        rejecting,
+        sessionId,
+        text,
+        receipt.status === "succeeded",
+      );
+      if (settle) await this.#command(settle);
+      else if (!this.#rejecting) this.#rejecting = rejecting;
     }
     const showing = box.isConnected && box.dataset.draft === draft;
     if (receipt.status === "succeeded") {
@@ -4084,6 +4141,9 @@ export class HelmApp extends LitElement {
     const pushBack = this.#pushBack?.sessionId === session.id
       ? this.#pushBack
       : null;
+    const rejecting = this.#rejecting?.sessionId === session.id
+      ? this.#rejecting
+      : null;
     const rename = (event: Event) => {
       // Taking the field off the page blurs it too, after Escape gave up.
       if (!this.#renaming) return;
@@ -4282,6 +4342,21 @@ export class HelmApp extends LitElement {
             </div>
           `
           : nothing}
+        ${rejecting
+          ? html`
+            <div class="push-back">
+              Your next message rejects assumption ${rejecting.assumption}.
+              <button
+                class="plain"
+                aria-label="Do not reject it"
+                @click="${() => {
+                  this.#rejecting = null;
+                  this.requestUpdate();
+                }}"
+              >✕</button>
+            </div>
+          `
+          : nothing}
         ${session.role === "claims"
           ? html`
             <div class="composer">
@@ -4428,6 +4503,15 @@ export class HelmApp extends LitElement {
           verdict: "approve",
         }, `decide:${mark.seq}`),
       pushBack: (mark) => this.#pushBackOn(id, mark),
+      lock: (assumption) =>
+        this.#command({
+          kind: "settle-assumption",
+          sessionId: id,
+          assumption: assumption.id,
+          verdict: "lock",
+        }, `assume:${assumption.id}`),
+      reject: (assumption) => this.#rejectOn(id, assumption),
+      claim: (assumption) => this.#claimFrom(assumption),
       refreshLanding: () => this.#askLanding(true),
       refill: (sessionId) =>
         this.#command(

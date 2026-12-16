@@ -229,3 +229,47 @@ export function marked(overview: SessionOverview, seq: number): boolean {
     seq <= (mark.source.turnEnd ?? mark.source.to)
   );
 }
+
+/**
+ * What the composer starts from when the user rejects an assumption: the
+ * agent's words quoted, so the reply reads as about them, and room for why.
+ */
+export function rejectDraft(text: string, draft = ""): string {
+  const quote = text.split("\n").map((line) => `> ${line}`).join("\n");
+  const start = `${quote}\n\nNo: `;
+  // What they had typed already stays, after the quote.
+  return draft.trim() ? `${start}${draft}` : start;
+}
+
+/** A reject waiting for the message that says why. */
+export interface PendingReject {
+  sessionId: string;
+  assumption: string;
+}
+
+/**
+ * The record a sent message settles, once helm has it: a reject is the
+ * user's own words, so it is recorded only after they went, and never for
+ * a send that failed or a message to another session.
+ */
+export function rejectAfterSend(
+  pending: PendingReject | null,
+  sessionId: string,
+  text: string,
+  sent: boolean,
+): {
+  kind: "settle-assumption";
+  sessionId: string;
+  assumption: string;
+  verdict: "reject";
+  note: string;
+} | null {
+  if (!pending || pending.sessionId !== sessionId || !sent) return null;
+  return {
+    kind: "settle-assumption",
+    sessionId,
+    assumption: pending.assumption,
+    verdict: "reject",
+    note: text,
+  };
+}

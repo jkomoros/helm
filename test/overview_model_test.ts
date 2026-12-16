@@ -5,6 +5,8 @@ import {
   marked,
   newestReply,
   redline,
+  rejectAfterSend,
+  rejectDraft,
   statusLine,
   turnsAgo,
   ViewChoice,
@@ -49,6 +51,7 @@ const overview = (
   latest: null,
   members: [],
   needs: [],
+  assumptions: [],
 });
 
 Deno.test("the status line says what runs, and which session below runs it", () => {
@@ -167,4 +170,26 @@ Deno.test("a reply a mark already shows is known as marked", () => {
   assertEquals(marked(overview, 13), true);
   assertEquals(marked(overview, 9), false);
   assertEquals(marked(overview, 14), false);
+});
+
+Deno.test("a reject is recorded only once the message saying why has gone", () => {
+  const pending = { sessionId: "s", assumption: "a2" };
+  // A failed send records nothing; the reject waits for the next try.
+  assertEquals(rejectAfterSend(pending, "s", "No: Postgres.", false), null);
+  // Nor does a message to another session, or one with nothing pending.
+  assertEquals(rejectAfterSend(pending, "t", "No.", true), null);
+  assertEquals(rejectAfterSend(null, "s", "No.", true), null);
+  assertEquals(rejectAfterSend(pending, "s", "No: Postgres.", true), {
+    kind: "settle-assumption",
+    sessionId: "s",
+    assumption: "a2",
+    verdict: "reject",
+    note: "No: Postgres.",
+  });
+});
+
+Deno.test("the composer starts a reject from the agent's words, quoted", () => {
+  assertEquals(rejectDraft("Use SQLite."), "> Use SQLite.\n\nNo: ");
+  // What was typed already is kept.
+  assertEquals(rejectDraft("Use SQLite.", "hm"), "> Use SQLite.\n\nNo: hm");
 });

@@ -417,10 +417,14 @@ and Antigravity sessions have no bus tools, so make no marks: their overview
 shows the latest reply. A child the agent starts with `spawn_session`'s
 `reviews: "pitch"` reviews that mark's current version, and the mark's card says
 who reviewed it, how each stands and what each reported, or that only an earlier
-version was reviewed. The host folds each session's share from its log
-(`src/host/overview.ts`) and looks landing up in git on demand
-(`src/host/landing.ts`). `docs/overview.md` has the design and what is not
-built, assumptions among it.
+version was reviewed. Under the pitch, **Assumptions** lists the judgement calls
+the agent noted with the bus tool `note_assumption`, one sentence each: the user
+locks one (✓, a record, and a note to the agent on helm's channel) or rejects
+one (✗, with a message of their own saying why), and an agent can neither settle
+one nor replace one the user locked (`src/host/assumptions.ts`). The host folds
+each session's share from its log (`src/host/overview.ts`) and looks landing up
+in git on demand (`src/host/landing.ts`). `docs/overview.md` has the design and
+what is not built.
 
 ### Claims
 

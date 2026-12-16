@@ -467,6 +467,19 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         note: optionalText(raw.note, "note", 20_000),
       };
     }
+    case "settle-assumption": {
+      if (raw.verdict !== "lock" && raw.verdict !== "reject") {
+        throw new Error("verdict must be lock or reject");
+      }
+      return {
+        ...base,
+        kind: "settle-assumption",
+        sessionId: sessionId(),
+        assumption: text(raw.assumption, "assumption", 20),
+        verdict: raw.verdict,
+        note: optionalText(raw.note, "note", 20_000),
+      };
+    }
     case "refill-bus-budget":
       return { ...base, kind: "refill-bus-budget", sessionId: sessionId() };
     case "vet-bus-message":

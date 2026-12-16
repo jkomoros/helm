@@ -229,9 +229,19 @@ export class ClaimsPane {
   /** The alternative shown on each resolution's card. */
   #alternative = new Map<number, number>();
   #graph = true;
+  /**
+   * An agent's words the user may turn into a claim, shown beside the add
+   * box and never put in it: a claim counts only words the user typed.
+   */
+  #beside: string | null = null;
 
   constructor(options: ClaimsPaneOptions) {
     this.#options = options;
+  }
+
+  /** Shows the add box with `text`, the agent's words, beside it. */
+  startFrom(text: string): void {
+    this.#beside = text;
   }
 
   /** Shows the queue of things to decide. */
@@ -2304,6 +2314,7 @@ export class ClaimsPane {
     ).then((receipt) => {
       if (receipt.status !== "succeeded") return;
       if (box) box.value = "";
+      this.#beside = null;
       this.#tab = (receipt.result as { held?: boolean })?.held
         ? "held"
         : "active";
@@ -2381,6 +2392,22 @@ export class ClaimsPane {
               </div>
             `
             : nothing}
+          ${this.#beside === null ? nothing : html`
+            <div class="claim-beside">
+              <span class="muted">A locked assumption, in the agent's words.
+                Say it as you want agents to hold it, in your own words
+                below:</span>
+              <q>${this.#beside}</q>
+              <button
+                class="plain"
+                aria-label="Put it away"
+                @click="${() => {
+                  this.#beside = null;
+                  this.#redraw();
+                }}"
+              >✕</button>
+            </div>
+          `}
           <form class="claim-new" @submit="${(event: Event) =>
             this.#add(event)}">
             <textarea

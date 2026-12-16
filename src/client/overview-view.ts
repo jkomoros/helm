@@ -11,6 +11,7 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type {
   FamilyLanding,
   HeldAct,
+  OverviewAssumption,
   OverviewMark,
   OverviewMember,
   SessionOverview,
@@ -49,6 +50,12 @@ export interface OverviewContext {
   toggle: (key: string) => void;
   approve: (mark: OverviewMark) => void;
   pushBack: (mark: OverviewMark) => void;
+  /** The user locks an open assumption. */
+  lock: (assumption: OverviewAssumption) => void;
+  /** The user rejects one: the composer takes their reason first. */
+  reject: (assumption: OverviewAssumption) => void;
+  /** Opens claims' add box beside a locked assumption's words. */
+  claim: (assumption: OverviewAssumption) => void;
   refreshLanding: () => void;
   refill: (sessionId: string) => void;
   busy: (key: string) => boolean;
@@ -252,6 +259,113 @@ function pitchSlot(
       : nothing}
     ${first ? markCard(first, context) : nothing}
     ${others.map((mark) => markCard(mark, context))}
+  `;
+}
+
+/** One assumption: the agent's words, and where it stands. */
+function assumptionRow(
+  assumption: OverviewAssumption,
+  context: OverviewContext,
+): TemplateResult {
+  const busy = context.busy(`assume:${assumption.id}`);
+  const settled = assumption.settled;
+  return html`
+    <li class="assumption ${assumption.state}">
+      <span class="assumption-id">${assumption.id}</span>
+      <span class="assumption-text">${assumption.text}</span>
+      ${assumption.state === "open"
+        ? html`
+          <span class="assumption-actions">
+            <button
+              title="Lock it: the agent holds to it"
+              aria-label="Lock ${assumption.id}"
+              ?disabled="${busy}"
+              @click="${() => context.lock(assumption)}"
+            >✓</button>
+            <button
+              title="Reject it, saying why in your next message"
+              aria-label="Reject ${assumption.id}"
+              ?disabled="${busy}"
+              @click="${() => context.reject(assumption)}"
+            >✗</button>
+          </span>
+        `
+        : assumption.state === "locked"
+        ? html`
+          <button class="plain assumption-claim"
+            @click="${() =>
+              context.claim(assumption)}">Make it a claim…</button>
+        `
+        : html`
+          <span class="muted assumption-state">${assumption.state ===
+              "superseded"
+            ? `replaced by ${assumption.supersededBy}${
+              settled?.verdict === "reject" ? " after you rejected it" : ""
+            }`
+            : "you rejected it"}</span>
+        `}
+      ${settled?.verdict === "reject" && settled.note
+        ? html`<q class="assumption-note">${settled.note}</q>`
+        : nothing}
+    </li>
+  `;
+}
+
+/**
+ * The judgement calls the agent noted: the open ones to settle, the locked
+ * and the rest a tap away. Only when the session has any.
+ */
+function assumptionsSection(
+  overview: SessionOverview,
+  context: OverviewContext,
+): TemplateResult | typeof nothing {
+  const all = overview.assumptions ?? [];
+  if (all.length === 0) return nothing;
+  const open = all.filter((each) => each.state === "open");
+  const locked = all.filter((each) => each.state === "locked");
+  const rest = all.filter((each) =>
+    each.state === "rejected" || each.state === "superseded"
+  );
+  const lockedKey = `assumptions:locked:${overview.sessionId}`;
+  const restKey = `assumptions:rest:${overview.sessionId}`;
+  const counts = [
+    locked.length > 0 ? `🔒 ${locked.length} locked` : "",
+    open.length > 0 ? `${open.length} open` : "",
+    rest.length > 0 ? `${rest.length} set aside` : "",
+  ].filter(Boolean).join(" · ");
+  const fold = (
+    key: string,
+    label: string,
+    list: OverviewAssumption[],
+  ) =>
+    list.length === 0 ? nothing : html`
+      <button
+        class="plain assumption-fold"
+        aria-expanded="${context.open.has(key)}"
+        @click="${() => context.toggle(key)}"
+      >${label} (${list.length}) ${context.open.has(key) ? "▾" : "▸"}</button>
+      ${context.open.has(key)
+        ? html`<ul class="assumptions">${
+          list.map((each) => assumptionRow(each, context))
+        }</ul>`
+        : nothing}
+    `;
+  return html`
+    <section class="ov-assumptions">
+      <header>
+        <h2>Assumptions</h2>
+        <span class="muted">${counts}</span>
+      </header>
+      <p class="muted assumption-whose">The agent's judgement calls, in its
+        words.</p>
+      ${open.length > 0
+        ? html`<ul class="assumptions">${
+          open.map((each) => assumptionRow(each, context))
+        }</ul>`
+        : nothing}
+      ${fold(lockedKey, "Locked", locked)}
+      ${fold(restKey, "Rejected or replaced", rest)}
+    </section>
   `;
 }
 
@@ -585,6 +699,7 @@ export function overviewView(context: OverviewContext): TemplateResult {
         ? saidBlock(said!, false, context)
         : nothing}
       <div class="ov-pitch">${pitchSlot(overview, context)}</div>
+      ${assumptionsSection(overview, context)}
       ${workSection(overview, context)} ${needsSection(overview, context)}
       ${place?.at === "before-strip"
         ? saidBlock(said!, false, context)

@@ -1,6 +1,6 @@
 # The overview of a session
 
-Status: built (v1), with agent-made marks and reviews. Assumptions are not.
+Status: built (v1), with agent-made marks, reviews and assumptions.
 
 ## Why
 
@@ -56,25 +56,33 @@ From the top:
    one's state and its report folded to one line, linked to its session. When
    this version has none and an earlier one had, "v2 was reviewed by 3; v3 not
    yet reviewed", in the waiting colour. Nothing when no version ever was.
-   **Assumptions**: a slot reserved for v2, not drawn.
-4. **Work.** Every session below over the bus, parents before children, indented
+4. **Assumptions**, only when the session has noted any: the judgement calls the
+   agent made, each one sentence in its own words, drawn in the agent's frame
+   (never as a permission card or in the user's accent). The header counts them
+   ("🔒 2 locked · 3 open"). Each open one has ✓ (lock) and ✗ (reject). Lock is
+   one tap. Reject puts the agent's words, quoted, in the composer with "No: "
+   after them, and the next message sent records the reject with its words as
+   the note, then goes to the agent as usual. Locked ones fold into a list one
+   tap away, each with "Make it a claim…"; rejected and replaced ones into
+   another.
+5. **Work.** Every session below over the bus, parents before children, indented
    by generation: its state or current activity, its newest report to its parent
    folded to one line (opens in place; a failed one is open with its error), how
    many of the provider's own sub-agents it has, and its landing. Then the
    session's own provider sub-agents. A summary line counts sessions and
    landings, and Refresh looks landing up again. Each row links to its session;
    a child's "sub-agent of …" link takes the user back to the parent's overview.
-5. **Needs you**, only when there is something: every held act in the family
+6. **Needs you**, only when there is something: every held act in the family
    (permission requests, questions, `wait: true` panels), drawn with the real
    held card so it is answered in place, with "in <session> ↗" for one that is
    not this session's; a descendant whose turn ended on a question; a parked
    family, with the button that lets it go on; a failed descendant; a
    descendant's pitch the user has not decided on. Items are helm's words about
    where to look, never drawn like a permission card.
-6. **Latest reply.** The newest thing the agent said, while a turn streams it,
+7. **Latest reply.** The newest thing the agent said, while a turn streams it,
    or when it is newer than what the pitch slot shows. The same text is never on
    the screen twice.
-7. **The composer**, the page's own, unchanged.
+8. **The composer**, the page's own, unchanged.
 
 **One place each.** A held act is drawn in Needs you in the overview and above
 the composer in the chat, never both on one screen (the drawer's overview leaves
@@ -84,7 +92,7 @@ decided on its card; only a descendant's is listed in Needs you.
 
 ## Records
 
-Four event kinds, in the session's own log, append-only like every other:
+Seven event kinds, in the session's own log, append-only like every other:
 
 - `helm.mark {label, op: "mark" | "unmark", text, source: {from, to,
   turnEnd?}, author: "agent" | "user", origin: {kind: "human", issuedBy} |
@@ -103,6 +111,27 @@ Four event kinds, in the session's own log, append-only like every other:
 - `helm.mark.requested {label, toolUseId?}`: an agent called `mark_message`.
 - `helm.mark.refused {request, label, reason}`: a request its turn could not
   settle into a mark.
+- `helm.assumption {id, text, replaces?, origin: {kind: "agent"}}`: an agent's
+  `note_assumption`. helm gives the id (`a1`, `a2`, … in the order noted),
+  collapses the text to one line, and writes the origin. `replaces` names an
+  earlier one the agent drops: that one reads as superseded from then on and
+  stays in the log.
+- `helm.assumption.settled {assumption, verdict: "lock" | "reject", note?,
+  issuedBy, origin: {kind: "human", issuedBy}}`:
+  the user's `settle-assumption`, on an open one only. The first settles it.
+- `helm.assumption.told {settled}`: the seqs of the locks helm told the agent
+  of, on its own channel.
+
+**Assumptions.** Each is open, locked, rejected or superseded (replaced by a
+later one; a rejected one the agent replaced reads as superseded, with its
+reject kept). An agent may replace an open or rejected one, never a locked or
+already replaced one. A lock tells the agent, in a quiet note on helm's channel
+(`origin {kind: "system", reason: "assumption-locked"}`, never the user's input,
+starting no turn): "The user locked your assumption a2: “…” Hold to it. If one
+must change, ask the user." Only a running process takes a quiet note: one that
+is not running is told right after its next input starts it. What was told is
+logged, so a restart tells the rest and nothing twice. A reject tells the agent
+nothing of its own: the user's message is what it is told.
 
 A review is no event of its own: the spawn's `helm.bus.sent` (type `spawn`, in
 the parent's log) carries `reviews {label, mark, version}`, the parent's mark
@@ -151,6 +180,10 @@ end.
   name; each reviewer's state from its record and its report from its own fold,
   as a Work row has them. `sessionOverview` looks each reviewer up by id,
   wherever it is now.
+- **Assumptions**: the three `helm.assumption` kinds, in an `AssumptionFold`
+  inside the session's fold (`src/host/assumptions.ts`). Only the session's own:
+  a descendant's are on its own overview, and an archived one's nowhere but its
+  own page.
 - **N turns ago**: the session's own turn ends (`result`, `helm.error`, not a
   sub-agent's) after the one that closed the marked message's turn. One exchange
   with the user is one turn; a prompt is not counted apart from the turn it
@@ -223,6 +256,17 @@ record.
   counts the note as the user speaking there. `read_session` does not show the
   note's text, since it may hold the user's words. Push back is a record and the
   message the user sends with it.
+- An agent notes assumptions only through `note_assumption`, which takes text
+  and `replaces`: helm writes the id, the origin and the session (the caller).
+  No bus tool settles one; `settle-assumption` comes only from the web half and
+  is refused from helm or a session (`fromHuman`). `replaces` of a locked one is
+  refused, telling the agent to ask the user.
+- A lock's note to the agent is helm's (`system` origin), not the user's: no
+  steer is read from it, and claims never count it. Rejecting sends the user's
+  own message, which is theirs as any message is.
+- "Make it a claim…" never puts the agent's words in claims' add box: a claim
+  added from the page is held as typed by the user (`owner`), so the words go
+  beside an empty box and the user writes the claim (claims rule 1).
 - As everywhere in helm, a process that can read the local key can send these
   commands as the user (see the README's Permissions debt).
 
@@ -283,6 +327,17 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 - "v2 was reviewed" names the newest earlier version with a reviewer left.
 - A review is linked only by `spawn_session`; a child cannot be made a reviewer
   after it starts, nor the user mark one.
+- An assumption is at most 300 characters, and at most 20 may be open per
+  session; beyond either the tool refuses, saying why. Replacing an open one
+  keeps the count.
+- Ids are `a1`, `a2`, … per session, so the agent and the user can name one.
+- A lock is not undone from the page; an agent that needs one changed asks the
+  user, who says so in a message.
+- A reject's note is the whole message sent, the quote included.
+- Rejecting and pushing back are one at a time: starting either clears the
+  other, so one message answers one thing.
+- A descendant's open assumptions are not listed in Needs you; they are on its
+  own overview.
 - The user's override is a "⋯" menu on a transcript message, shown on hover, and
   faintly on touch. It offers pitch, plan, report and a typed label, and
   `done-when` on the user's own messages. The overview has no marking control.
@@ -291,6 +346,9 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 
 - **Assumptions.** `note_assumption` for an agent to record one, and lock and
   reject for the user, shown under the pitch.
+- **Reviews.** A slot for adversarial reviews of the pitch, and `reviews:` on
+  `spawn_session` to say a child is one, so its report lands there.
+- **Assumptions for Codex and Antigravity**, which have no bus tools.
 - **Agent marks for Codex and Antigravity**, which have no bus tools.
 - **Done-when progress**: reading the work against what done was said to be.
 - **Who is driving.** A child the user typed to would show "you're driving";

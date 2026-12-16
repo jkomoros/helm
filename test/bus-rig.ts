@@ -1,3 +1,4 @@
+import type { CheckRunner } from "../src/host/lifecycle.ts";
 import { assertEquals } from "@std/assert";
 import { type BusConfig, DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
 import { AgentHost } from "../src/host/host.ts";
@@ -54,6 +55,8 @@ export interface Options {
   lifecycle?: LifecycleConfig;
   checker?: LifecycleChecker;
   liveCommit?: () => string | null;
+  /** Runs the commands waits were approved with. */
+  waitCheck?: CheckRunner;
   /** The resource coordinator. Left out, off. */
   coordinator?: CoordinatorConfig;
   /** The lifecycle watch's bounds. Left out, the default. */
@@ -109,6 +112,7 @@ export async function rig(options: Options = {}) {
       : {}),
     ...(options.checker ? { lifecycle: options.checker } : {}),
     ...(options.liveCommit ? { liveCommit: options.liveCommit } : {}),
+    ...(options.waitCheck ? { waitCheck: options.waitCheck } : {}),
   });
   await host.start();
   // Unlike across rigs on one store: a receipt answers a repeated command id.

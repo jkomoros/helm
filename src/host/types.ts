@@ -294,15 +294,18 @@ export type WaitCondition =
     sinceSeq: number;
   }
   | { kind: "user"; action: string }
-  | { kind: "ci-green"; repo: string; branch: string }
+  /** `root`: a directory CI is read from. Its main: the default branch. */
+  | { kind: "ci-green"; repo: string; root: string }
   | {
     kind: "pr";
     repo: string;
     number: number;
     state: "merged" | "closed" | "any";
   }
+  /** `branch`: the default branch it lands on, read at park time. */
   | { kind: "landed"; repo: string; ref: string; branch: string }
-  | { kind: "command"; cmd: string }
+  /** Approved as it stands; run in `cwd`. */
+  | { kind: "command"; cmd: string; cwd: string }
   | { kind: "text"; criteria: string; refs: string[]; everyHours: number };
 
 /** The `native` of a `helm.wait` event: a wait begins. */
@@ -722,11 +725,6 @@ export interface SessionRecord extends StoredSession {
    * its agent is given them; left out when none.
    */
   busVets?: number;
-  /**
-   * The `owner/name` whose main it waits on to go green (`wait_for_green`).
-   * Not Needs you: helm wakes it. Left out when none.
-   */
-  waitsForGreen?: string;
   /**
    * On a family's root: helm's burn watch flagged it, or throttled it for
    * burning fast, and the user has not answered. Left out otherwise.

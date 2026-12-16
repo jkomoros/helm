@@ -276,11 +276,6 @@ export interface BusPort {
    */
   released?(rootId: string, how: string): void;
   /**
-   * Registers a session to be woken when a repository's main goes green
-   * (the red CI watch); what to tell its agent. Throws `BusError`.
-   */
-  waitForGreen(sessionId: string, repo?: string): Promise<string>;
-  /**
    * The agent's `park_until`: begins, replaces or ends its own wait, and
    * returns the reply. Throws `WaitError` for a refusal.
    */
@@ -288,7 +283,7 @@ export interface BusPort {
     caller: StoredSession,
     args: Record<string, unknown>,
     options?: { approvedCommand?: boolean },
-  ): string;
+  ): Promise<string>;
 }
 
 /**
@@ -495,10 +490,9 @@ sessions at once. ${choice}
   (sign in, run a command on their machine, change a setting), call
   waiting_on_user with that one action first, not only say so in prose:
   helm then lists you under Needs you until they reply or press Done.
-- When you cannot land because main is red on CI, call wait_for_green and
-  end your turn, rather than polling: helm wakes you when it is green.
 - When you end a turn blocked on something outside you that will happen
-  later (another session finishing, a time), call park_until with what would let you continue, then end your
+  later (a pull request merging, CI going green, a commit landing, another
+  session finishing, a time), call park_until with what would let you continue, then end your
   turn. helm wakes you when it happens. Do not poll. Do not use it to avoid
   finishing.
 - archive_child archives a child of yours whose work is over: one that
@@ -1328,11 +1322,10 @@ export class Bus {
       ),
       tool(
         "wait_for_green",
-        "Asks helm to wake this session with a message when a " +
-          "repository's main goes green again on CI. Use it when you " +
-          "cannot land because main is red, then end your turn: do not " +
-          "poll. Returns at once if main is green already. The wait fires " +
-          "once, survives a restart of helm, and lapses after 24 hours.",
+        "Shorthand for park_until with one ci-green condition: helm wakes " +
+          "this session when a repository's main goes green again on CI. " +
+          "Use it when you cannot land because main is red, then end your " +
+          "turn: do not poll. Says at once if main is green already.",
         {
           repo: {
             type: "string",
@@ -1341,18 +1334,23 @@ export class Bus {
             optional: true,
           },
         },
-        (args) =>
-          this.#port.waitForGreen(
-            sessionId,
-            typeof args.repo === "string" ? args.repo : undefined,
-          ),
+        (args) => {
+          const repo = typeof args.repo === "string" && args.repo.trim()
+            ? args.repo.trim()
+            : undefined;
+          return this.#parkUntil(sessionId, {
+            conditions: [{ kind: "ci-green", ...(repo ? { repo } : {}) }],
+            summary: `main${repo ? ` of ${repo}` : ""} green on CI`,
+          });
+        },
       ),
       tool(
         "park_until",
         "Parks this session until something outside it happens, and helm " +
           "wakes it then with a prompt saying which: a time, another " +
-          "session's turn ending or its archiving, or the user doing " +
-          "something. Any one condition wakes you. Call it before you end a " +
+          "session's turn ending or its archiving, the user doing " +
+          "something, CI going green, a pull request merging or a commit " +
+          "landing. Any one condition wakes you. Call it before you end a " +
           "turn that is blocked on something that will happen later, then " +
           "end your turn; do not poll. A second call replaces the wait; " +
           "conditions [] stops waiting. The reply says how helm checks " +
@@ -1366,7 +1364,12 @@ export class Bus {
               'time or a span such as "30m", "2h", "1d"}; {"kind": ' +
               '"session", "sessionId": id, "on": "turn-ends" | "archived"}; ' +
               '{"kind": "user", "action": what the user is to do, in one ' +
-              "line}.",
+              'line}; {"kind": "ci-green", "repo"?: owner/name} (its main); ' +
+              '{"kind": "pr", "repo"?: owner/name, "number": n, "state": ' +
+              '"merged" | "closed" (without merging) | "any"}; {"kind": ' +
+              '"landed", "ref": a commit or branch} (on its main, in this ' +
+              "repository). repo left out is this session's own. A shell " +
+              "command needs park_until_command.",
           },
           summary: {
             type: "string",
@@ -1384,6 +1387,35 @@ export class Bus {
         },
         (args) => this.#parkUntil(sessionId, args),
       ),
+      {
+        ...tool(
+          "park_until_command",
+          "park_until, for a wait with a shell command among its " +
+            "conditions: asks permission, as your own commands do, showing " +
+            "the exact command. helm runs it in this session's directory " +
+            "every 10 minutes, for at most 60 seconds; exit 0 wakes you. A " +
+            "changed command needs a new call and a new approval. Prefer " +
+            "park_until's own kinds where one fits.",
+          {
+            conditions: {
+              type: "objects",
+              description: 'As park_until\'s, and also {"kind": "command", ' +
+                '"cmd": a shell command that exits 0 once you can go on}.',
+            },
+            summary: {
+              type: "string",
+              description: "What you wait for, in at most 80 characters.",
+            },
+            deadline: {
+              type: "string",
+              description: "As park_until's.",
+              optional: true,
+            },
+          },
+          (args) => this.#parkUntil(sessionId, args, { approvedCommand: true }),
+        ),
+        asksPermission: true,
+      },
       tool(
         "mark_message",
         "Marks the final message of this turn for the user, once the turn " +
@@ -2956,14 +2988,14 @@ export class Bus {
       `the request.${dirt}`;
   }
 
-  #parkUntil(
+  async #parkUntil(
     callerId: string,
     args: Record<string, unknown>,
     options: { approvedCommand?: boolean } = {},
-  ): string {
+  ): Promise<string> {
     const caller = this.#caller(callerId);
     try {
-      return this.#port.park(caller, args, options);
+      return await this.#port.park(caller, args, options);
     } catch (error) {
       if (error instanceof WaitError) throw new BusError(error.message);
       throw error;
@@ -2971,11 +3003,14 @@ export class Bus {
   }
 
   /** Shorthand for a wait on the user alone. */
-  #waitingOnUser(callerId: string, args: Record<string, unknown>): string {
+  async #waitingOnUser(
+    callerId: string,
+    args: Record<string, unknown>,
+  ): Promise<string> {
     const caller = this.#caller(callerId);
     const action = oneLine(this.#text(args.action, "action"))
       .slice(0, MAX_WAITING_ACTION);
-    this.#parkUntil(caller.id, {
+    await this.#parkUntil(caller.id, {
       conditions: [{ kind: "user", action }],
       summary: action.slice(0, MAX_SUMMARY),
     });

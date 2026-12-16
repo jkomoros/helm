@@ -2,6 +2,7 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { Store } from "../src/host/store.ts";
 import type { InputOrigin, WaitEndEvent } from "../src/host/types.ts";
 import { waitingCount, waitsOnYou } from "../src/client/attention.ts";
+import type { Runner } from "../src/host/pulls.ts";
 import { rig, settle } from "./bus-rig.ts";
 
 type Rig = Awaited<ReturnType<typeof rig>>;
@@ -344,5 +345,116 @@ Deno.test("a wake that cannot be given is said, under Needs you", async () => {
     (after.awaits as { action: string }).action,
     "helm could not wake it",
   );
+  await r.host.stop();
+});
+
+/** gh and git as a repository acme/app with PR #7 in `state` would answer. */
+function github(prState: { value: string }, landed: { value: boolean }) {
+  const calls: string[] = [];
+  const run: Runner = (program, args) => {
+    calls.push(`${program} ${args.join(" ")}`);
+    const ok = (stdout: string) =>
+      Promise.resolve({ ok: true, stdout, stderr: "" });
+    if (program === "git" && args[0] === "remote") {
+      return ok("git@github.com:acme/app.git\n");
+    }
+    if (program === "git" && args[0] === "rev-parse") {
+      return ok("origin/main\n");
+    }
+    if (program === "git" && args[0] === "fetch") return ok("");
+    if (program === "git" && args[0] === "merge-base") {
+      return Promise.resolve({ ok: landed.value, stdout: "", stderr: "" });
+    }
+    if (program === "gh" && args[0] === "pr") {
+      return ok(JSON.stringify({ state: prState.value, title: "Fix it" }));
+    }
+    return Promise.resolve({ ok: false, stdout: "", stderr: "no" });
+  };
+  return { run, calls };
+}
+
+Deno.test("pr and landed are looked at once per watch tick, deduplicated, and wake", async () => {
+  const pr = { value: "OPEN" };
+  const landed = { value: false };
+  const gh = github(pr, landed);
+  const r = await rig({ run: gh.run });
+  const first = await r.start();
+  const second = await r.start("another");
+  for (const id of [first, second]) {
+    const call = await r.driver.tool(id, "park_until", {
+      conditions: [{ kind: "pr", number: 7 }, { kind: "landed", ref: "abc" }],
+      summary: "#7 merged",
+    });
+    assertEquals(call.isError, false, call.text);
+    assertStringIncludes(call.text, "gh pr view, every 10 minutes");
+    r.finish(id, "Parked.");
+  }
+  await settle();
+  assert(record(r, first).wait?.next);
+  const looks = () =>
+    gh.calls.filter((c) => c.startsWith("gh pr view 7")).length;
+  const before = looks();
+  r.clock.now += 11 * 60_000;
+  await r.host.waitWatch.tick();
+  // One look serves both waits.
+  assertEquals(looks(), before + 1);
+  assertEquals(given(r, first).length, 0);
+  pr.value = "MERGED";
+  r.clock.now += 11 * 60_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  for (const id of [first, second]) {
+    assertStringIncludes(given(r, id)[0].text, 'acme/app#7 "Fix it" is merged');
+  }
+  await r.host.stop();
+});
+
+Deno.test("a condition already true is not parked on", async () => {
+  const gh = github({ value: "MERGED" }, { value: false });
+  const r = await rig({ run: gh.run });
+  const id = await r.start();
+  const call = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "pr", number: 7 }],
+    summary: "#7 merged",
+  });
+  assertStringIncludes(call.text, "Not parked");
+  assertEquals(r.host.waitWatch.openOf(id), null);
+  await r.host.stop();
+});
+
+Deno.test("a command runs only through park_until_command, which asks", async () => {
+  let code = 1;
+  const ran: string[][] = [];
+  const r = await rig({
+    run: github({ value: "OPEN" }, { value: false }).run,
+    waitCheck: (command) => {
+      ran.push(command);
+      return Promise.resolve({ code, stdout: "ready\n", timedOut: false });
+    },
+  });
+  const id = await r.start();
+  const refused = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "command", cmd: "test -f done" }],
+    summary: "done file",
+  });
+  assertEquals(refused.isError, true);
+  assertStringIncludes(refused.text, "park_until_command");
+  const asking = r.driver.tools.get(id)!.find((tool) =>
+    tool.name === "park_until_command"
+  )!;
+  assertEquals(asking.asksPermission, true);
+  const call = await r.driver.tool(id, "park_until_command", {
+    conditions: [{ kind: "command", cmd: "test -f done" }],
+    summary: "done file",
+  });
+  assertEquals(call.isError, false, call.text);
+  assertEquals(ran.at(-1), ["/bin/sh", "-c", "test -f done"]);
+  r.finish(id, "Parked.");
+  await settle();
+  code = 0;
+  r.clock.now += 11 * 60_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  assertStringIncludes(given(r, id)[0].text, "`test -f done` exited 0: ready");
   await r.host.stop();
 });

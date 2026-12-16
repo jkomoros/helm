@@ -173,11 +173,14 @@ import {
 } from "./lifecycle-watch.ts";
 import {
   changeStages,
+  type CheckRunner,
   checksFor,
   helmDeployed,
   LifecycleChecker,
   type LifecycleConfig,
+  runCheck,
 } from "./lifecycle.ts";
+import { childEnv } from "./child-env.ts";
 import {
   approvalNote,
   APPROVED_REASON,
@@ -223,7 +226,7 @@ import {
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
 import { type Attention, attentionOf } from "./attention.ts";
-import { WaitWatch } from "./waits.ts";
+import { WaitError, WaitWatch } from "./waits.ts";
 import {
   type AcceptSuggestionCommand,
   type AnswerHeldActCommand,
@@ -419,6 +422,8 @@ export interface HostOptions {
    * "deployed" stage. Left out, that stage stays pending.
    */
   liveCommit?: () => string | null;
+  /** Runs the commands waits were approved with. Left out, for real. */
+  waitCheck?: CheckRunner;
 }
 
 const TEXT_PREVIEW = 400;
@@ -994,16 +999,6 @@ export class AgentHost implements HostApi {
           worktreeChanges: options.worktreeChanges ?? worktreeChanges,
           assumptions: (sessionId) => this.#overviewOf(sessionId).assumptions,
           overview: (sessionId) => this.#overviewOf(sessionId),
-          waitForGreen: async (sessionId, repo) => {
-            try {
-              return await this.#redCi.waitForGreen(sessionId, repo);
-            } catch (error) {
-              if (error instanceof RedCiError) {
-                throw new BusError(error.message);
-              }
-              throw error;
-            }
-          },
           retitle: (sessionId, title) =>
             this.#updateSession(sessionId, { title }, false),
           released: (rootId, how) => this.#coordinator?.released(rootId, how),
@@ -1107,27 +1102,11 @@ export class AgentHost implements HostApi {
         return sessionPullLinks(events, calls).length > 0;
       },
       changed: (redCi) => this.#notify({ type: "red-ci", redCi }),
-      sessionChanged: (sessionId) => {
-        const session = this.#store.session(sessionId);
-        if (session) {
-          this.#notify({ type: "session", session: this.#report(session) });
-        }
-      },
-      wake: (sessionId, repo) => {
-        this.#enqueue(sessionId, async () => {
-          const session = this.#store.session(sessionId);
-          if (!session || session.archived || this.#stopped) return;
-          const origin: InputOrigin = { kind: "system", reason: "green" };
-          const note = `main is green again in ${repo}. You asked to be ` +
-            "woken for this (wait_for_green): rebase onto it and land.";
-          this.#recordPrompt(session, note, HELM_ISSUER, origin);
-          this.#setStatus(sessionId, "working");
-          await this.#give(this.#store.session(sessionId)!, note, origin);
-        }).catch((error) =>
-          console.error("helm: waking a session for green failed", error)
-        );
-      },
+      waited: () => this.#waits.ciWaited(),
+      green: (repo) => this.#waits.ciGreen(repo),
     });
+    const redCi = this.#redCi;
+    const ciOn = options.config.redCi?.enabled ?? false;
     this.#waits = new WaitWatch({
       store: this.#store,
       now: this.#now,
@@ -1141,6 +1120,26 @@ export class AgentHost implements HostApi {
           this.#notify({ type: "session", session: this.#report(session) });
         }
       },
+      run: this.#git,
+      check: options.waitCheck ?? runCheck,
+      env: () => childEnv(Deno.env.toObject()),
+      ...(ciOn
+        ? {
+          ci: {
+            of: async (session, repo) => {
+              try {
+                return await redCi.ciOf(session, repo);
+              } catch (error) {
+                if (error instanceof RedCiError) {
+                  throw new WaitError(error.message);
+                }
+                throw error;
+              }
+            },
+            poke: () => void redCi.tick(),
+          },
+        }
+        : {}),
     });
   }
 
@@ -1176,7 +1175,9 @@ export class AgentHost implements HostApi {
   ): Attention {
     const state = this.#store.attention(session.id);
     const base = attentionOf({ ...session, status }, state);
-    if (session.archived || status === "working" || !state) return base;
+    if (
+      session.archived || status === "working" || !state || !this.#waits
+    ) return base;
     if (
       this.#waits.openOf(session.id) && !this.#waits.waitsOnUser(session.id)
     ) return { unread: base.unread, asks: false };
@@ -1284,6 +1285,17 @@ export class AgentHost implements HostApi {
     this.#claims.start();
     this.#redCi.start();
     this.#waits.start();
+    // Waits wait_for_green kept in its own table, before it was a wait.
+    for (const { sessionId, repo } of this.#redCi.takeLegacyWaits()) {
+      const session = this.#store.session(sessionId);
+      if (!session || session.archived) continue;
+      this.#waits.park(session, {
+        conditions: [{ kind: "ci-green", repo }],
+        summary: `main of ${repo} green on CI`,
+      }).catch((error) =>
+        console.error("helm: carrying over a green wait failed", error)
+      );
+    }
     // Sessions that failed because their directory went away are healed
     // now; any other whose directory is gone is healed when next spoken to.
     this.#healCwds();
@@ -1744,7 +1756,6 @@ export class AgentHost implements HostApi {
       ...this.#busVets(session),
       ...this.#burnOf(session),
       ...this.#phaseOf(session),
-      ...this.#greenWait(session),
     };
   }
 
@@ -1791,13 +1802,6 @@ export class AgentHost implements HostApi {
       // Run after the change, the store may have closed since: the chip
       // waits for the next push.
     }
-  }
-
-  /** The repository whose main a session waits on to go green. */
-  #greenWait(session: StoredSession): { waitsForGreen?: string } {
-    // Made after the bus, which reports sessions while it starts.
-    const repo = this.#redCi?.waitingFor(session.id);
-    return repo && !session.archived ? { waitsForGreen: repo } : {};
   }
 
   /** A family's burn flag, for the overview of any session in it. */
@@ -1851,7 +1855,8 @@ export class AgentHost implements HostApi {
 
   /** A session's own open wait, for its row and overview. */
   #waitOf(session: StoredSession): { wait?: WaitView } {
-    if (session.archived) return {};
+    // Made after the bus, which reports sessions while it starts.
+    if (session.archived || !this.#waits) return {};
     const wait = this.#waits.view(session);
     return wait ? { wait } : {};
   }

@@ -29,6 +29,9 @@ import {
 } from "./types.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { oneLine } from "../lines.ts";
+import { existsSync } from "node:fs";
+import type { Runner, RunResult } from "./pulls.ts";
+import { type CheckRunner, githubName } from "./lifecycle.ts";
 
 /** A refusal, worded for the agent that asked. */
 export class WaitError extends Error {}
@@ -39,10 +42,34 @@ export const DEFAULT_DEADLINE_MS = 7 * 24 * 3600_000;
 export const MAX_DEADLINE_MS = 14 * 24 * 3600_000;
 /** How often time, deadlines and held wakes are looked at. */
 export const TICK_MS = 15_000;
+/** How often pull requests, landings and commands are looked at. */
+export const WATCH_MS = 10 * 60_000;
+/** How long a waited-on command may run. */
+export const COMMAND_TIMEOUT_MS = 60_000;
 const MAX_ACTION = 300;
+const MAX_COMMAND = 500;
 
 /** The kinds this helm checks; the others are refused, saying so. */
-const KINDS = new Set<WaitCondition["kind"]>(["time", "session", "user"]);
+const KINDS = new Set<WaitCondition["kind"]>([
+  "time",
+  "session",
+  "user",
+  "ci-green",
+  "pr",
+  "landed",
+  "command",
+]);
+
+/** The kinds the shared watch looks at every `WATCH_MS`. */
+type Watched = Extract<WaitCondition, { kind: "pr" | "landed" | "command" }>;
+
+/** One look at a condition the watch checks. */
+interface Look {
+  verdict: "met" | "not-yet" | "error";
+  /** What showed it, or why not, in a line. */
+  reason: string;
+  at: string;
+}
 
 export interface WaitPort {
   store: Store;
@@ -59,6 +86,27 @@ export interface WaitPort {
   wake(sessionId: string, text: string): Promise<void>;
   /** A session's row changed where no status did. */
   changed(sessionId: string): void;
+  /** Runs gh and git. */
+  run: Runner;
+  /** Runs a command a wait was approved with. */
+  check: CheckRunner;
+  /** The environment a session's commands get. */
+  env(): Record<string, string>;
+  /**
+   * The red CI watch, which reads CI for `ci-green` waits on its own tick.
+   * Left out, `ci-green` is refused.
+   */
+  ci?: {
+    /** The repository named, its directory, and how its main stands. */
+    of(
+      session: StoredSession,
+      repo?: string,
+    ): Promise<
+      { repo: string; root: string; state: "green" | "red" | "pending" | null }
+    >;
+    /** Looks at CI now. */
+    poke(): void;
+  };
 }
 
 interface Open {
@@ -141,7 +189,7 @@ export function conditionText(
     case "user":
       return `you: ${condition.action}`;
     case "ci-green":
-      return `CI on ${condition.repo} ${condition.branch} is green`;
+      return `CI on ${condition.repo}'s main is green`;
     case "pr":
       return condition.state === "any"
         ? `${condition.repo}#${condition.number} is merged or closed`
@@ -165,13 +213,15 @@ export function conditionHow(condition: WaitCondition): string {
     case "user":
       return "Needs you shows the action; the user's reply wakes it";
     case "ci-green":
-      return "gh run list, every 5 minutes";
+      return "gh run list, on the red CI watch's tick (every 5 minutes)";
     case "pr":
       return "gh pr view, every 10 minutes";
     case "landed":
-      return "git fetch and merge-base, every 10 minutes";
+      return "git fetch, then merge-base --is-ancestor, every 10 minutes " +
+        "(a squash merge is not an ancestor: wait on its pr instead)";
     case "command":
-      return "run in its directory every 10 minutes; exit 0 wakes it";
+      return `run in ${condition.cwd} every 10 minutes, for at most ` +
+        `${COMMAND_TIMEOUT_MS / 1000}s; exit 0 wakes it`;
     case "text":
       return `a judge reads the evidence every ${condition.everyHours}h`;
   }
@@ -188,6 +238,15 @@ export class WaitWatch {
   #timer: ReturnType<typeof setInterval> | undefined;
   #ticking: Promise<void> | null = null;
   #again: Promise<void> | null = null;
+  /** When the shared watch last looked; 0 for never. */
+  #watchedAt = 0;
+  /** The newest look at each watched condition, by wait id and index. */
+  readonly #looks = new Map<string, Look>();
+  /** Each condition's error as last written to the log. */
+  readonly #logged = new Map<string, string>();
+  /** gh cannot be used: missing, or logged out. Said once, on the card. */
+  #problem: string | null = null;
+  #names = new Map<string, string | null>();
 
   constructor(port: WaitPort) {
     this.#port = port;
@@ -289,7 +348,11 @@ export class WaitWatch {
       deadline: wait.deadline,
       user: !owed && wait.conditions.some((each) => each.kind === "user"),
       conditions: wait.conditions.map((condition, index) => {
-        const last = checks.findLast((check) => check.condition === index);
+        const logged = checks.findLast((check) => check.condition === index);
+        const looked = this.#looks.get(`${wait.id}:${index}`);
+        const last = looked && (!logged || looked.at >= logged.at)
+          ? looked
+          : logged;
         return {
           kind: condition.kind,
           text: conditionText(condition, titleOf),
@@ -301,8 +364,19 @@ export class WaitWatch {
             : {}),
         };
       }),
-      next: times[0] ?? null,
+      next: times[0] ??
+        (wait.conditions.some((each) => isWatched(each))
+          ? new Date(
+            Math.max(this.#watchedAt, Date.parse(wait.parkedAt)) + WATCH_MS,
+          ).toISOString()
+          : null),
       ...(owed ? { owed } : {}),
+      ...(this.#problem &&
+          wait.conditions.some((each) =>
+            each.kind === "pr" || each.kind === "ci-green"
+          )
+        ? { problem: this.#problem }
+        : {}),
     };
   }
 
@@ -310,11 +384,11 @@ export class WaitWatch {
    * The agent's `park_until`: begins a wait, replacing any open one, or
    * with no conditions ends the open one. Returns the honest reply.
    */
-  park(
+  async park(
     caller: StoredSession,
     args: Record<string, unknown>,
     options: { approvedCommand?: boolean } = {},
-  ): string {
+  ): Promise<string> {
     const raw = args.conditions;
     if (!Array.isArray(raw)) {
       throw new WaitError(
@@ -332,9 +406,12 @@ export class WaitWatch {
     if (raw.length > MAX_CONDITIONS) {
       throw new WaitError(`At most ${MAX_CONDITIONS} conditions.`);
     }
-    const conditions = raw.map((each, index) =>
-      this.#condition(caller, each, index, now, options)
-    );
+    const conditions: WaitCondition[] = [];
+    for (const [index, each] of raw.entries()) {
+      conditions.push(
+        await this.#condition(caller, each, index, now, options),
+      );
+    }
     const summary = oneLine(String(args.summary ?? "")).trim();
     if (!summary) {
       throw new WaitError(
@@ -357,6 +434,18 @@ export class WaitWatch {
       deadline = at;
     }
     const replaced = this.#open.get(caller.id);
+    // One already true: nothing to wait for.
+    for (const condition of conditions) {
+      const look = await this.#lookAt(caller, condition);
+      if (look?.verdict !== "met") continue;
+      if (replaced) this.end(caller.id, "replaced");
+      const titleOf = (id: string) => this.#port.store.session(id)?.title ?? id;
+      return `Not parked: ${
+        conditionText(condition, titleOf)
+      } already (${look.reason}). Go ahead.${
+        replaced ? " Your earlier wait is ended." : ""
+      }`;
+    }
     if (replaced) this.end(caller.id, "replaced");
     const wait: WaitEvent = {
       id: this.#port.newId(),
@@ -384,6 +473,9 @@ export class WaitWatch {
     this.#port.changed(caller.id);
     // A condition already true fires on the next look, not inside the call.
     queueMicrotask(() => this.tick());
+    if (conditions.some((each) => each.kind === "ci-green")) {
+      this.#port.ci?.poke();
+    }
     const titleOf = (id: string) => this.#port.store.session(id)?.title ?? id;
     return [
       `${replaced ? "Replaced your wait. " : ""}Parked until: ${wait.summary}.`,
@@ -398,13 +490,13 @@ export class WaitWatch {
     ].join("\n");
   }
 
-  #condition(
+  async #condition(
     caller: StoredSession,
     raw: unknown,
     index: number,
     now: number,
-    _options: { approvedCommand?: boolean },
-  ): WaitCondition {
+    options: { approvedCommand?: boolean },
+  ): Promise<WaitCondition> {
     const where = `conditions[${index}]`;
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
       throw new WaitError(`${where} must be an object with a kind.`);
@@ -451,9 +543,114 @@ export class WaitWatch {
         }
         return { kind, action };
       }
+      case "ci-green": {
+        if (!this.#port.ci) {
+          throw new WaitError(
+            `${where}: the red CI watch is off in this helm, so nothing ` +
+              "would see CI go green.",
+          );
+        }
+        if (fields.branch !== undefined && fields.branch !== null) {
+          throw new WaitError(
+            `${where}: ci-green watches the default branch only; for a ` +
+              "pull request's checks, wait on the pr.",
+          );
+        }
+        const repo = typeof fields.repo === "string" ? fields.repo : undefined;
+        const ci = await this.#port.ci.of(caller, repo);
+        return { kind, repo: ci.repo, root: ci.root };
+      }
+      case "pr": {
+        const number = Number(fields.number);
+        if (!Number.isInteger(number) || number <= 0) {
+          throw new WaitError(`${where}: number must be a pull request's.`);
+        }
+        const state = fields.state ?? "merged";
+        if (state !== "merged" && state !== "closed" && state !== "any") {
+          throw new WaitError(
+            `${where}: state must be merged, closed (without merging) or ` +
+              "any.",
+          );
+        }
+        const repo = await this.#repo(caller, fields.repo, where);
+        return { kind, repo, number, state };
+      }
+      case "landed": {
+        const ref = String(fields.ref ?? "").trim();
+        if (!ref || ref.startsWith("-") || /\s/.test(ref)) {
+          throw new WaitError(`${where}: ref must be a commit or a branch.`);
+        }
+        const own = await this.#name(caller.repoRoot);
+        const repo = await this.#repo(caller, fields.repo, where);
+        if (repo !== own) {
+          throw new WaitError(
+            `${where}: landed is read in this session's own repository ` +
+              `(${own ?? "which has no GitHub origin"}); for another, wait ` +
+              "on its pr.",
+          );
+        }
+        const head = await this.#port.run(
+          "git",
+          ["rev-parse", "--abbrev-ref", "origin/HEAD"],
+          caller.repoRoot,
+        );
+        const branch = head.ok
+          ? head.stdout.trim().replace(/^origin\//, "") || "main"
+          : "main";
+        return { kind, repo, ref, branch };
+      }
+      case "command": {
+        if (!options.approvedCommand) {
+          throw new WaitError(
+            `${where}: a command runs only as the user approved it: use ` +
+              "park_until_command, which asks permission, for a wait with " +
+              "a command.",
+          );
+        }
+        const cmd = String(fields.cmd ?? "").trim();
+        if (!cmd || cmd.length > MAX_COMMAND) {
+          throw new WaitError(
+            `${where}: cmd must be a command of at most ${MAX_COMMAND} ` +
+              "characters.",
+          );
+        }
+        return { kind, cmd, cwd: caller.cwd };
+      }
       default:
         throw new WaitError(`${where}: helm does not check kind "${kind}".`);
     }
+  }
+
+  /** The repository a condition names, or the session's own. */
+  async #repo(
+    caller: StoredSession,
+    raw: unknown,
+    where: string,
+  ): Promise<string> {
+    const named = typeof raw === "string" && raw.trim()
+      ? raw.trim()
+      : await this.#name(caller.repoRoot);
+    if (!named || !/^[\w.-]+\/[\w.-]+$/.test(named)) {
+      throw new WaitError(
+        typeof raw === "string" && raw.trim()
+          ? `${where}: "${raw}" is not a GitHub owner/name.`
+          : `${where}: this session's repository has no GitHub origin; ` +
+            "name one as repo: owner/name.",
+      );
+    }
+    return named;
+  }
+
+  async #name(root: string): Promise<string | null> {
+    if (this.#names.has(root)) return this.#names.get(root)!;
+    const origin = await this.#port.run(
+      "git",
+      ["remote", "get-url", "origin"],
+      root,
+    );
+    const name = origin.ok ? githubName(origin.stdout) : null;
+    this.#names.set(root, name);
+    return name;
   }
 
   /** Ends a session's open wait, if it has one. Returns whether it did. */
@@ -515,6 +712,10 @@ export class WaitWatch {
     const ended = this.#ended.get(sessionId);
     switch (action) {
       case "check":
+        this.#watchedAt = 0;
+        if (
+          open?.wait.conditions.some((each) => each.kind === "ci-green")
+        ) this.#port.ci?.poke();
         await this.tick();
         return;
       case "stop":
@@ -553,7 +754,6 @@ export class WaitWatch {
     return this.#ticking;
   }
 
-  // deno-lint-ignore require-await
   async #tick(): Promise<void> {
     const now = this.#port.now();
     for (const [sessionId, { wait }] of [...this.#open]) {
@@ -570,7 +770,225 @@ export class WaitWatch {
         this.end(sessionId, "deadline");
       }
     }
+    if (now - this.#watchedAt >= WATCH_MS) {
+      this.#watchedAt = now;
+      await this.#watch();
+    }
     for (const sessionId of this.#ended.keys()) this.#giveOwed(sessionId);
+  }
+
+  /**
+   * One look at every pull request, landing and command open waits name,
+   * each once however many wait on it; what is met fires.
+   */
+  async #watch(): Promise<void> {
+    const groups = new Map<
+      string,
+      { condition: Watched; waiters: [sessionId: string, index: number][] }
+    >();
+    for (const [sessionId, { wait }] of this.#open) {
+      for (const [index, condition] of wait.conditions.entries()) {
+        if (!isWatched(condition)) continue;
+        const key = watchKey(condition);
+        const group = groups.get(key) ?? { condition, waiters: [] };
+        group.waiters.push([sessionId, index]);
+        groups.set(key, group);
+      }
+    }
+    for (const { condition, waiters } of groups.values()) {
+      const session = this.#port.store.session(waiters[0][0]);
+      if (!session) continue;
+      const look = await this.#lookAt(session, condition);
+      if (!look) continue;
+      for (const [sessionId, index] of waiters) {
+        const open = this.#open.get(sessionId);
+        if (!open) continue;
+        const key = `${open.wait.id}:${index}`;
+        this.#looks.set(key, look);
+        if (look.verdict === "met") {
+          this.#fire(sessionId, index, look.reason);
+          continue;
+        }
+        // An error is kept in the log once, not at every look.
+        if (look.verdict === "error" && this.#logged.get(key) !== look.reason) {
+          this.#logged.set(key, look.reason);
+          this.#record(sessionId, open.wait, index, look);
+        }
+        this.#port.changed(sessionId);
+      }
+    }
+  }
+
+  /** Keeps a look in the waiting session's log. */
+  #record(sessionId: string, wait: WaitEvent, index: number, look: Look) {
+    const check: WaitCheckEvent = {
+      id: wait.id,
+      condition: index,
+      verdict: look.verdict,
+      reason: look.reason,
+      at: look.at,
+    };
+    this.#port.append(
+      sessionId,
+      helmEvent(WAIT_CHECK_KIND, `Checked: ${look.reason}`, check),
+    );
+  }
+
+  /**
+   * One look at a condition that is looked at, not seen: ci-green, pr,
+   * landed, command. Null for the others, and when gh cannot be used.
+   */
+  async #lookAt(
+    session: StoredSession,
+    condition: WaitCondition,
+  ): Promise<Look | null> {
+    const at = new Date(this.#port.now()).toISOString();
+    const look = (verdict: Look["verdict"], reason: string): Look => ({
+      verdict,
+      reason: oneLine(reason).slice(0, 300),
+      at,
+    });
+    switch (condition.kind) {
+      case "ci-green": {
+        const ci = await this.#port.ci?.of(session, condition.repo)
+          .catch(() => null);
+        return ci?.state === "green"
+          ? look("met", `main of ${condition.repo} is green on CI`)
+          : null;
+      }
+      case "pr": {
+        const result = await this.#port.run("gh", [
+          "pr",
+          "view",
+          String(condition.number),
+          "-R",
+          condition.repo,
+          "--json",
+          "state,title",
+        ], session.repoRoot);
+        if (this.#unusable(result)) return null;
+        if (!result.ok) {
+          return look("error", `gh pr view failed: ${firstLine(result)}`);
+        }
+        let state = "";
+        let title = "";
+        try {
+          const parsed = JSON.parse(result.stdout);
+          state = String(parsed.state ?? "");
+          title = String(parsed.title ?? "");
+        } catch {
+          return look("error", "gh pr view gave no JSON");
+        }
+        const met = condition.state === "merged"
+          ? state === "MERGED"
+          : condition.state === "closed"
+          ? state === "CLOSED"
+          : state === "MERGED" || state === "CLOSED";
+        const said = `${condition.repo}#${condition.number} "${title}" is ` +
+          state.toLowerCase();
+        return look(met ? "met" : "not-yet", said);
+      }
+      case "landed": {
+        const root = session.repoRoot;
+        const fetched = await this.#port.run(
+          "git",
+          ["fetch", "--quiet", "origin", condition.branch],
+          root,
+        );
+        if (!fetched.ok) {
+          return look("error", `git fetch failed: ${firstLine(fetched)}`);
+        }
+        const ancestor = await this.#port.run("git", [
+          "merge-base",
+          "--is-ancestor",
+          condition.ref,
+          `origin/${condition.branch}`,
+        ], root);
+        if (ancestor.ok) {
+          return look(
+            "met",
+            `${condition.ref} is on origin/${condition.branch}`,
+          );
+        }
+        return ancestor.stderr.trim()
+          ? look("error", `git merge-base: ${firstLine(ancestor)}`)
+          : look(
+            "not-yet",
+            `${condition.ref} is not on origin/` +
+              condition.branch,
+          );
+      }
+      case "command": {
+        const cwd = existsSync(condition.cwd)
+          ? condition.cwd
+          : session.repoRoot;
+        const outcome = await this.#port.check(
+          ["/bin/sh", "-c", condition.cmd],
+          {
+            cwd,
+            env: this.#port.env(),
+            timeoutMs: COMMAND_TIMEOUT_MS,
+          },
+        );
+        const said = outcome.stdout.trim().split("\n")[0] ?? "";
+        if (outcome.code === 0) {
+          return look(
+            "met",
+            `\`${condition.cmd}\` exited 0${said ? `: ${said}` : ""}`,
+          );
+        }
+        if (outcome.timedOut) {
+          return look("error", `\`${condition.cmd}\` timed out`);
+        }
+        if (outcome.error) return look("error", outcome.error);
+        return look(
+          "not-yet",
+          `\`${condition.cmd}\` exited ${outcome.code ?? "on a signal"}${
+            said ? `: ${said}` : ""
+          }`,
+        );
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** gh is missing or logged out: said once, and tried again next time. */
+  #unusable(result: RunResult): boolean {
+    if (result.ok) {
+      this.#problem = null;
+      return false;
+    }
+    const why = /No such file|ENOENT|command not found|Failed to spawn/i
+        .test(result.stderr)
+      ? "the gh CLI is not installed"
+      : /auth login|not logged/i.test(result.stderr)
+      ? "gh is not logged in"
+      : null;
+    if (!why) return false;
+    this.#problem = why;
+    return true;
+  }
+
+  /** The repositories open `ci-green` waits name, for the red CI watch. */
+  ciWaited(): { repo: string; root: string }[] {
+    return [...this.#open.values()].flatMap(({ wait }) =>
+      wait.conditions.flatMap((each) =>
+        each.kind === "ci-green" ? [{ repo: each.repo, root: each.root }] : []
+      )
+    );
+  }
+
+  /** The red CI watch saw `repo`'s main green: its waits fire. */
+  ciGreen(repo: string): void {
+    for (const [sessionId, { wait }] of [...this.#open]) {
+      const index = wait.conditions.findIndex((each) =>
+        each.kind === "ci-green" && each.repo === repo
+      );
+      if (index >= 0) {
+        this.#fire(sessionId, index, `main of ${repo} is green on CI`);
+      }
+    }
   }
 
   /** Waits on a session that moved: archived, or a turn of its ended. */
@@ -688,6 +1106,29 @@ export class WaitWatch {
       })
       .finally(() => this.#waking.delete(sessionId));
   }
+}
+
+/** Whether the shared watch looks at a condition. */
+function isWatched(condition: WaitCondition): condition is Watched {
+  return condition.kind === "pr" || condition.kind === "landed" ||
+    condition.kind === "command";
+}
+
+/** What makes two conditions one look: kind, repository and target. */
+function watchKey(condition: Watched): string {
+  switch (condition.kind) {
+    case "pr":
+      return `pr|${condition.repo}|${condition.number}|${condition.state}`;
+    case "landed":
+      return `landed|${condition.repo}|${condition.ref}|${condition.branch}`;
+    case "command":
+      return `command|${condition.cwd}|${condition.cmd}`;
+  }
+}
+
+function firstLine(result: RunResult): string {
+  return (result.stderr.trim() || result.stdout.trim()).split("\n")[0] ||
+    "no output";
 }
 
 /** The transcript's quiet line for a wait's end. */

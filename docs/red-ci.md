@@ -307,15 +307,20 @@ An agent that cannot land because main is red calls the bus tool
 `wait_for_green` (with `repo` as `owner/name`, or left out for its own) and ends
 its turn, rather than polling. The bus instructions tell it to.
 
-- If main is green already, the tool says so at once.
-- Otherwise the wait is a row in `red_ci_waits`, so it survives a restart. Its
-  repository is read on every tick of the watch, even when no session lands
-  there and even when the card is turned off for it.
-- On the first green read, helm sends the session one message, "main is green
-  again in owner/name", which starts a turn. The wait is then dropped. It also
-  lapses after 24 hours, or when the session is archived.
-- While it waits, the session's row reads "Waiting for main to go green". That
+Since self-park (docs/self-park.md) it is shorthand for
+`park_until({conditions: [{kind: "ci-green", repo}]})`:
+
+- If main is green already, the tool says so at once, and nothing is parked.
+- Otherwise it is a wait like any other, in the session's log, so it survives a
+  restart. The red CI watch asks the wait watch which repositories are waited
+  on, and reads each on every tick, even when no session lands there and even
+  when the card is turned off for it.
+- On the first green read, the wait fires and helm wakes the session: "Woken: CI
+  on owner/name's main is green". The wait's deadline (7 days) asks the user,
+  and archiving the session ends it.
+- While it waits, the session's row is quiet: "waiting: main green on CI". That
   is not Needs you: helm wakes it.
+- Waits kept in the old `red_ci_waits` table are made waits once, at start.
 
 ## Not done
 

@@ -210,8 +210,14 @@ queue, a recorded system prompt (reason `wake`), then the driver. It says:
 - The judge is Sonnet, not Haiku, every 6 hours.
 - The judge may read Tickets, read-only.
 - At the deadline the user is asked; the agent is not woken.
-- `wait_for_green` (asked for on the red-CI watch) is the `ci-green` condition;
-  no tool of that name was built before this, so there is no alias to keep.
+- `wait_for_green` (#43, built alongside) is now shorthand for one `ci-green`
+  condition, read on the red CI watch's tick; its old table's waits are made
+  waits at start.
+- `ci-green` watches the default branch only; a pull request's checks are what
+  `pr` is for. `pr`'s `closed` means closed without merging; `any` is either.
+- `landed` is read in the session's own repository (its primary checkout).
+- A condition read mechanically that is true already is not parked on: the reply
+  says "Not parked: … already" and the agent goes on.
 
 ## 11. Not built
 

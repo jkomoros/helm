@@ -3,7 +3,7 @@
  * read them without a page.
  */
 
-import type { RedCiCard, RedCiStatus, SessionRecord } from "../host/types.ts";
+import type { RedCiCard, RedCiStatus } from "../host/types.ts";
 
 /** "14:02" today, else "Dec 15 14:02". */
 export function sinceLabel(since: string, now = new Date()): string {
@@ -54,18 +54,4 @@ export function offFor(
   repoRoot: string,
 ): string | null {
   return status.off.find((entry) => entry.root === repoRoot)?.repo ?? null;
-}
-
-/**
- * What a row says in place of "Idle" for a session waiting on main to go
- * green (`wait_for_green`); null for any other. Not Needs you: helm wakes it.
- */
-export function greenWaitLabel(
-  session: Pick<SessionRecord, "status" | "waitsForGreen">,
-): string | null {
-  if (!session.waitsForGreen) return null;
-  if (session.status === "working" || session.status === "waiting") {
-    return null;
-  }
-  return "Waiting for main to go green";
 }

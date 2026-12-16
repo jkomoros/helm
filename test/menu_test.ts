@@ -1,5 +1,6 @@
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import {
+  headerMenu,
   type MenuItem,
   placeMenu,
   placeSubmenu,
@@ -559,4 +560,33 @@ Deno.test("a session's menu gives it a linked machine and takes it back", () => 
   assertEquals(items(session({ sandbox: true }))![0].disabled, true);
   // A provider whose sessions cannot use one is offered none.
   assertEquals(items(session(), claude), null);
+});
+
+Deno.test("the header menu leads to Claims, with its count, and to sounds", () => {
+  const done: string[] = [];
+  const items = headerMenu({
+    claimsWaiting: 3,
+    sounds: true,
+    openClaims: () => done.push("claims"),
+    toggleSounds: () => done.push("sounds"),
+  });
+  const actions = items.flatMap((item) => item.kind === "action" ? [item] : []);
+  assertEquals(actions.map((item) => item.label), [
+    "Claims (3 waiting)",
+    "Sounds",
+  ]);
+  assertEquals(actions[1].checked, true);
+  actions.forEach((item) => item.run());
+  assertEquals(done, ["claims", "sounds"]);
+
+  const quiet = headerMenu({
+    claimsWaiting: 0,
+    sounds: false,
+    openClaims: () => {},
+    toggleSounds: () => {},
+  });
+  const labels = quiet.flatMap((item) =>
+    item.kind === "action" ? [[item.label, item.checked]] : []
+  );
+  assertEquals(labels, [["Claims", undefined], ["Sounds", false]]);
 });

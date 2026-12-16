@@ -450,3 +450,39 @@ export function placeUnder(
     y: along(button.bottom + 2, button.top - 2, size.height, window.height),
   };
 }
+
+/** What the sidebar header's "⋯" menu does, and the state it shows. */
+export interface HeaderMenuContext {
+  /** Questions and proposals in Claims waiting for the user. */
+  claimsWaiting: number;
+  /** Whether a chime plays when a session finishes or needs the user. */
+  sounds: boolean;
+  openClaims(): void;
+  toggleSounds(): void;
+}
+
+/**
+ * The sidebar header's overflow menu: what is used now and then, so the
+ * header keeps to one row however much is added here.
+ */
+export function headerMenu(context: HeaderMenuContext): MenuItem[] {
+  const waiting = context.claimsWaiting;
+  return [
+    {
+      kind: "action",
+      label: waiting > 0 ? `Claims (${waiting} waiting)` : "Claims",
+      title: "What helm takes you to have said about how agents should work",
+      run: context.openClaims,
+    },
+    separator,
+    {
+      kind: "action",
+      label: "Sounds",
+      checked: context.sounds,
+      title: context.sounds
+        ? "A chime when a session finishes or needs you, unless you are watching it"
+        : "No chime when a session finishes or needs you",
+      run: context.toggleSounds,
+    },
+  ];
+}

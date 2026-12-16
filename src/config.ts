@@ -83,6 +83,13 @@ export interface HelmConfig {
    * Claude login, which spends a little quota per session. On unless false.
    */
   nameSessions: boolean;
+  /**
+   * Has an agent look, after every few sessions started, for patterns in
+   * how they were set up and suggest templates for them, on the Claude
+   * login: one small call per look, at most every few hours. On unless
+   * false.
+   */
+  suggestTemplates: boolean;
   /** The installed Claude Code binary the Agent SDK runs. */
   claudeExecutable: string;
   /**
@@ -525,6 +532,7 @@ export function resolveConfig(
     defaultSandbox: raw.defaultSandbox === true,
     allowBypassPermissions: raw.allowBypassPermissions === true,
     nameSessions: raw.nameSessions !== false,
+    suggestTemplates: raw.suggestTemplates !== false,
     claudeExecutable: typeof raw.claudeExecutable === "string"
       ? expandHome(raw.claudeExecutable)
       : discoverClaudeExecutable(),

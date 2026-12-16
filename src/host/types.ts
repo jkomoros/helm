@@ -994,6 +994,49 @@ export interface DeleteTemplateCommand extends CommandBase {
   templateId: string;
 }
 
+/**
+ * A template an agent proposed from how the human starts sessions. Nothing
+ * is saved until the human accepts it.
+ */
+export interface TemplateSuggestion {
+  id: string;
+  template: TemplateFields;
+  /** The pattern the agent saw, in its words. */
+  reason: string;
+  status: "pending" | "accepted" | "dismissed";
+  createdAt: string;
+}
+
+/** What the page shows of suggested templates. */
+export interface TemplateSuggestions {
+  /** Those waiting for the human, newest first. */
+  pending: TemplateSuggestion[];
+  /** Whether an agent is looking for patterns now. */
+  looking: boolean;
+  /** When the last look ended, and how, if it failed. */
+  lastLook: { at: string; error: string | null } | null;
+}
+
+/**
+ * Saves a suggestion as a template: as proposed, or as the human edited it
+ * (`template`).
+ */
+export interface AcceptSuggestionCommand extends CommandBase {
+  kind: "accept-suggestion";
+  suggestionId: string;
+  template?: TemplateFields;
+}
+
+export interface DismissSuggestionCommand extends CommandBase {
+  kind: "dismiss-suggestion";
+  suggestionId: string;
+}
+
+/** Has an agent look for patterns now, not when it next comes due. */
+export interface SuggestTemplatesCommand extends CommandBase {
+  kind: "suggest-templates";
+}
+
 export interface PromptCommand extends CommandBase {
   kind: "prompt";
   sessionId: string;
@@ -1485,6 +1528,9 @@ export type Command =
   | RescueCheckoutCommand
   | SaveTemplateCommand
   | DeleteTemplateCommand
+  | AcceptSuggestionCommand
+  | DismissSuggestionCommand
+  | SuggestTemplatesCommand
   | PromptCommand
   | FeedbackCommand
   | InterruptCommand
@@ -1637,6 +1683,7 @@ export interface HostDescription {
   checkout?: CheckoutReport;
   /** Saved starts for a new session, by name. */
   templates: SessionTemplate[];
+  suggestions: TemplateSuggestions;
 }
 
 /** A file out of place in helm's checkout, and who seems to have put it there. */
@@ -1697,7 +1744,8 @@ export type HostNotification =
   | { type: "checkout"; checkout: CheckoutReport | null }
   /** The overviews of these sessions changed: each named, and those above. */
   | { type: "overview"; sessionIds: string[] }
-  | { type: "templates"; templates: SessionTemplate[] };
+  | { type: "templates"; templates: SessionTemplate[] }
+  | { type: "template-suggestions"; suggestions: TemplateSuggestions };
 
 export interface EventPage {
   events: EventRecord[];

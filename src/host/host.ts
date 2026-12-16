@@ -116,6 +116,17 @@ import {
   panelTools,
 } from "./panel-tools.ts";
 import {
+  MAX_SUGGESTIONS,
+  parseSuggestions,
+  PROMPT_EXCERPT,
+  SUGGEST_LOOKBACK,
+  SUGGEST_MODEL,
+  SUGGEST_SYSTEM,
+  SUGGEST_TIMEOUT_MS,
+  suggestDue,
+  suggestPrompt,
+} from "./template-suggest.ts";
+import {
   type TemplateChoices,
   TemplateError,
   templateFields,
@@ -174,6 +185,7 @@ import {
 } from "./tasks.ts";
 import { attentionOf } from "./attention.ts";
 import {
+  type AcceptSuggestionCommand,
   type AnswerHeldActCommand,
   type AnswerOverageCommand,
   ARCHIVE_REQUEST_KIND,
@@ -189,6 +201,7 @@ import {
   type Command,
   type DeleteTemplateCommand,
   type DirectoryInfo,
+  type DismissSuggestionCommand,
   type EventPage,
   type EventRecord,
   type FamilyLanding,
@@ -239,7 +252,9 @@ import {
   type StoredSession,
   SUBAGENT_PROMOTED_KIND,
   type SubagentPromotedEvent,
+  type SuggestTemplatesCommand,
   type TemplateFields,
+  type TemplateSuggestions,
   TO_SUBAGENT_KIND,
   type ToSubagentEvent,
 } from "./types.ts";
@@ -291,6 +306,12 @@ export interface HostConfig {
   topTierModels?: string[] | null;
   /** Profiles pinned to a colour on the page. Left out, by their names. */
   profileColors?: Record<string, number> | null;
+  /**
+   * Whether an agent looks at the sessions the human starts, now and then,
+   * and suggests templates. Left out, it does not; asked from the page, it
+   * still does.
+   */
+  suggestTemplates?: boolean;
 }
 
 export interface RepoInfo {
@@ -631,11 +652,19 @@ function isClaimsCommand(command: Command): command is ClaimsCommand {
   return (CLAIMS_COMMAND_KINDS as readonly string[]).includes(command.kind);
 }
 
-function isTemplateCommand(
-  command: Command,
-): command is SaveTemplateCommand | DeleteTemplateCommand {
+type TemplateCommand =
+  | SaveTemplateCommand
+  | DeleteTemplateCommand
+  | AcceptSuggestionCommand
+  | DismissSuggestionCommand
+  | SuggestTemplatesCommand;
+
+function isTemplateCommand(command: Command): command is TemplateCommand {
   return command.kind === "save-template" ||
-    command.kind === "delete-template";
+    command.kind === "delete-template" ||
+    command.kind === "accept-suggestion" ||
+    command.kind === "dismiss-suggestion" ||
+    command.kind === "suggest-templates";
 }
 
 /** A call helm made to an agent for claims, waiting for its answer. */
@@ -753,6 +782,8 @@ export class AgentHost implements HostApi {
   #toldBy = new WeakMap<SessionContext, Told>();
   /** Calls to an agent for claims that have not answered yet, by session. */
   #agentCalls = new Map<string, AgentCallWaiter>();
+  /** Whether an agent is looking for templates to suggest. */
+  #looking = false;
   /**
    * Profiles a provider said were spending usage credits, until when helm's
    * own calls keep off them.
@@ -1109,6 +1140,7 @@ export class AgentHost implements HostApi {
         : {}),
       ...(this.#checkout ? { checkout: this.#checkout } : {}),
       templates: this.#store.templates(),
+      suggestions: this.#suggestions(),
     };
   }
 
@@ -2034,10 +2066,51 @@ export class AgentHost implements HostApi {
     }
   }
 
-  #runTemplates(
-    command: SaveTemplateCommand | DeleteTemplateCommand,
-  ): Record<string, unknown> {
+  #runTemplates(command: TemplateCommand): Record<string, unknown> {
     if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (command.kind === "suggest-templates") {
+      if (this.#looking) return { looking: true };
+      this.#lookForTemplates();
+      return { looking: true };
+    }
+    if (command.kind === "dismiss-suggestion") {
+      if (
+        !this.#store.decideSuggestion(
+          command.suggestionId,
+          "dismissed",
+          command.issuedBy,
+        )
+      ) {
+        throw new CommandError("no-suggestion", "That suggestion is settled.");
+      }
+      this.#notifySuggestions();
+      return {};
+    }
+    if (command.kind === "accept-suggestion") {
+      const suggestion = this.#store.suggestion(command.suggestionId);
+      if (suggestion?.status !== "pending") {
+        throw new CommandError("no-suggestion", "That suggestion is settled.");
+      }
+      let fields: TemplateFields;
+      try {
+        fields = templateFields(
+          command.template ?? suggestion.template,
+          this.#templateChoices(),
+        );
+      } catch (error) {
+        if (!(error instanceof TemplateError)) throw error;
+        throw new CommandError("bad-template", error.message);
+      }
+      const saved = this.#saveTemplate(fields, undefined, command.issuedBy);
+      this.#store.decideSuggestion(
+        suggestion.id,
+        "accepted",
+        command.issuedBy,
+        saved.id,
+      );
+      this.#notifySuggestions();
+      return { templateId: saved.id };
+    }
     if (command.kind === "delete-template") {
       if (!this.#store.deleteTemplate(command.templateId)) {
         throw new CommandError("no-template", "That template is gone.");
@@ -2070,6 +2143,103 @@ export class AgentHost implements HostApi {
     const saved = this.#store.saveTemplate(id ?? this.#newId(), fields, by);
     this.#notifyTemplates();
     return saved;
+  }
+
+  #suggestions(): TemplateSuggestions {
+    const last = this.#store.lastLook();
+    return {
+      pending: this.#store.suggestions("pending"),
+      looking: this.#looking,
+      lastLook: last?.endedAt ? { at: last.endedAt, error: last.error } : null,
+    };
+  }
+
+  #notifySuggestions(): void {
+    this.#notify({
+      type: "template-suggestions",
+      suggestions: this.#suggestions(),
+    });
+  }
+
+  /**
+   * After the human starts a session: a look for templates, if one is due
+   * and the config lets helm look of itself.
+   */
+  #maybeLookForTemplates(): void {
+    if (!this.#config.suggestTemplates || this.#looking) return;
+    const last = this.#store.lastLook()?.startedAt ?? null;
+    const fresh = this.#store.humanStarts(SUGGEST_LOOKBACK, last ?? undefined);
+    if (suggestDue(fresh.length, last, new Date())) this.#lookForTemplates();
+  }
+
+  /**
+   * Has an agent read the sessions the human started lately and propose
+   * templates for patterns in them. One look at a time; it runs in the
+   * background, and the page is told when it starts and ends.
+   */
+  #lookForTemplates(): void {
+    const lookId = this.#newId();
+    this.#looking = true;
+    this.#store.startLook(lookId);
+    this.#notifySuggestions();
+    let sessionId: string | null = null;
+    const end = (error: string | null) => {
+      this.#looking = false;
+      this.#store.endLook(lookId, error, sessionId);
+      this.#notifySuggestions();
+    };
+    try {
+      const choices = this.#templateChoices();
+      const sessions = this.#store.humanStarts(SUGGEST_LOOKBACK).map((
+        session,
+      ) => ({
+        createdAt: session.createdAt,
+        cwd: session.cwd,
+        repoRoot: session.repoRoot,
+        provider: session.provider,
+        profile: session.profile,
+        model: session.model,
+        mode: session.mode,
+        sandbox: session.sandbox,
+        instructions: session.instructions,
+        prompt: (this.#store.firstPrompt(session.id) ?? "").slice(
+          0,
+          PROMPT_EXCERPT,
+        ),
+      }));
+      const call = this.#callAgent({
+        kind: "templates",
+        model: SUGGEST_MODEL,
+        system: SUGGEST_SYSTEM,
+        prompt: suggestPrompt({
+          sessions,
+          templates: this.#store.templates(),
+          earlier: this.#store.suggestions().filter((each) =>
+            each.status !== "accepted"
+          ).slice(0, 30),
+          choices,
+        }),
+        title: "Template suggestions",
+        timeoutMs: SUGGEST_TIMEOUT_MS,
+      });
+      sessionId = call.sessionId;
+      call.result.then((answer) => {
+        if (this.#stopped) return;
+        const proposals = parseSuggestions(answer.text, this.#templateChoices())
+          .slice(0, MAX_SUGGESTIONS);
+        for (const { template, reason } of proposals) {
+          this.#store.addSuggestion(this.#newId(), template, reason);
+        }
+        end(null);
+      }, (error) => {
+        if (this.#stopped) return;
+        console.error("helm: looking for templates failed", error);
+        end(error instanceof Error ? error.message : String(error));
+      });
+    } catch (error) {
+      console.error("helm: looking for templates failed", error);
+      end(error instanceof Error ? error.message : String(error));
+    }
   }
 
   #notifyTemplates(): void {
@@ -2108,8 +2278,7 @@ export class AgentHost implements HostApi {
       Command,
       | ClaimsCommand
       | RescueCheckoutCommand
-      | SaveTemplateCommand
-      | DeleteTemplateCommand
+      | TemplateCommand
     >,
     sessionId: string,
   ): Promise<Record<string, unknown>> {
@@ -3102,7 +3271,7 @@ export class AgentHost implements HostApi {
     if (!inView) this.#updateSession(sessionId, { archived: true }, false);
     this.#recordPrompt(session, call.prompt, HELM_ISSUER, {
       kind: "system",
-      reason: "claims",
+      reason: call.kind === "templates" ? "templates" : "claims",
     });
     this.#setStatus(sessionId, "working");
     const result = new Promise<AgentAnswer>((resolve, reject) => {
@@ -3408,6 +3577,9 @@ export class AgentHost implements HostApi {
       this.#refreshModels(provider, profile);
     }
     if (!command.title?.trim()) this.#name(session, prompt);
+    if (!spawn && role === null && !command.makesTemplates) {
+      this.#maybeLookForTemplates();
+    }
     return { sessionId };
   }
 

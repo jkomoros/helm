@@ -9,6 +9,7 @@
   "defaultSandbox": false,
   "allowBypassPermissions": false,
   "nameSessions": true,
+  "suggestTemplates": true,
   "idleReleaseMinutes": 30,
   "backupRemote": "git@github.com:you/helm-data.git",
   "backupIntervalMinutes": 5,

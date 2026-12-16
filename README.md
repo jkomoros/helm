@@ -721,6 +721,20 @@ a suggestion until the human picks it and presses Start; the permission mode it
 names is still checked at the start, so `bypassPermissions` still needs
 `allowBypassPermissions`.
 
+Templates are also suggested. After the human has started five sessions of their
+own since the last look (not spawned, not helm's, not ones made to make
+templates), and at least six hours after it, helm makes one call to a small
+model (`src/host/template-suggest.ts`), the way claims calls an agent: no tools,
+no settings, on the default Claude profile, never on usage credits, and archived
+out of the sidebar. It is shown the last 40 such sessions' settings and the
+start of each first prompt, the saved templates, and what it suggested before,
+and answers with at most three templates, each checked as any other. They wait
+at the bottom of the new-session form: **Add template** saves one as it is,
+**Edit first** puts it in the form so that Save as template saves it as changed,
+and **Dismiss** puts it away, and the next look is told so. **Look for patterns
+now** asks for a look at once. `suggestTemplates: false` in the config stops the
+looks helm takes of itself; a trial start never takes one.
+
 ## Permissions debt
 
 What v0 enforces in its own code, and what it leaves to the provider.

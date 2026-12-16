@@ -38,6 +38,7 @@ import {
   type SessionTemplate,
   type StoredSession,
   type TemplateFields,
+  type TemplateSuggestion,
 } from "./types.ts";
 
 const SCHEMA = `
@@ -191,6 +192,29 @@ CREATE TABLE IF NOT EXISTS templates (
   updated_at TEXT NOT NULL,
   updated_by TEXT NOT NULL
 );
+-- Templates an agent proposed from how the human starts sessions.
+CREATE TABLE IF NOT EXISTS template_suggestions (
+  id TEXT PRIMARY KEY,
+  -- TemplateFields, as JSON.
+  template TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  -- 'pending', 'accepted' or 'dismissed'.
+  status TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  decided_at TEXT,
+  decided_by TEXT,
+  -- The template accepting it saved.
+  template_id TEXT
+);
+-- Each look an agent took for patterns, ended or not.
+CREATE TABLE IF NOT EXISTS template_looks (
+  id TEXT PRIMARY KEY,
+  started_at TEXT NOT NULL,
+  ended_at TEXT,
+  error TEXT,
+  -- The session the call ran as, if one was started.
+  session_id TEXT
+);
 `;
 
 type Row = Record<string, unknown>;
@@ -331,6 +355,16 @@ function sessionFromRow(row: Row): StoredSession {
 
 function flag(value: unknown): boolean | null {
   return value === null || value === undefined ? null : value === 1;
+}
+
+function suggestionFromRow(row: Row): TemplateSuggestion {
+  return {
+    id: row.id as string,
+    template: JSON.parse(row.template as string),
+    reason: row.reason as string,
+    status: row.status as TemplateSuggestion["status"],
+    createdAt: row.created_at as string,
+  };
 }
 
 function templateFromRow(row: Row): SessionTemplate {
@@ -514,6 +548,127 @@ export class Store {
       session.makesTemplates ? 1 : 0,
     );
     return this.session(session.id)!;
+  }
+
+  // Template suggestions
+
+  /** Suggestions, newest first; with `status`, only those. */
+  suggestions(status?: TemplateSuggestion["status"]): TemplateSuggestion[] {
+    return (status
+      ? this.#all(
+        `SELECT * FROM template_suggestions WHERE status = ?
+         ORDER BY created_at DESC, rowid DESC`,
+        status,
+      )
+      : this.#all(
+        "SELECT * FROM template_suggestions ORDER BY created_at DESC, rowid DESC",
+      )).map(suggestionFromRow);
+  }
+
+  suggestion(id: string): TemplateSuggestion | undefined {
+    const row = this.#get(
+      "SELECT * FROM template_suggestions WHERE id = ?",
+      id,
+    );
+    return row && suggestionFromRow(row);
+  }
+
+  addSuggestion(
+    id: string,
+    template: TemplateFields,
+    reason: string,
+  ): TemplateSuggestion {
+    this.#run(
+      `INSERT INTO template_suggestions (id, template, reason, status,
+         created_at) VALUES (?, ?, ?, 'pending', ?)`,
+      id,
+      JSON.stringify(template),
+      reason,
+      this.#timestamp(),
+    );
+    return this.suggestion(id)!;
+  }
+
+  /** Settles a pending suggestion; false if it was not pending. */
+  decideSuggestion(
+    id: string,
+    status: "accepted" | "dismissed",
+    by: string,
+    templateId: string | null = null,
+  ): boolean {
+    const row = this.#get(
+      "SELECT status FROM template_suggestions WHERE id = ?",
+      id,
+    );
+    if (row?.status !== "pending") return false;
+    this.#run(
+      `UPDATE template_suggestions SET status = ?, decided_at = ?,
+         decided_by = ?, template_id = ? WHERE id = ?`,
+      status,
+      this.#timestamp(),
+      by,
+      templateId,
+      id,
+    );
+    return true;
+  }
+
+  startLook(id: string): void {
+    this.#run(
+      "INSERT INTO template_looks (id, started_at) VALUES (?, ?)",
+      id,
+      this.#timestamp(),
+    );
+  }
+
+  endLook(id: string, error: string | null, sessionId: string | null): void {
+    this.#run(
+      `UPDATE template_looks SET ended_at = ?, error = ?, session_id = ?
+       WHERE id = ?`,
+      this.#timestamp(),
+      error,
+      sessionId,
+      id,
+    );
+  }
+
+  /** The newest look, ended or not. */
+  lastLook():
+    | { startedAt: string; endedAt: string | null; error: string | null }
+    | undefined {
+    const row = this.#get(
+      "SELECT * FROM template_looks ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    );
+    return row && {
+      startedAt: row.started_at as string,
+      endedAt: row.ended_at as string | null,
+      error: row.error as string | null,
+    };
+  }
+
+  /**
+   * Sessions the human started themselves (not helm's own, not spawned, not
+   * made to make templates), newest first; with `since`, only those after.
+   */
+  humanStarts(limit: number, since?: string): StoredSession[] {
+    return this.#all(
+      `SELECT ${SESSION_COLUMNS} FROM sessions s
+       WHERE s.role IS NULL AND s.parent_id IS NULL
+         AND s.makes_templates = 0 AND s.created_at > ?
+       ORDER BY s.created_at DESC LIMIT ?`,
+      since ?? "",
+      limit,
+    ).map(sessionFromRow);
+  }
+
+  /** The text of a session's first prompt, if it has one. */
+  firstPrompt(sessionId: string): string | null {
+    const row = this.#get(
+      `SELECT text FROM events WHERE session_id = ? AND kind = 'helm.prompt'
+       ORDER BY seq LIMIT 1`,
+      sessionId,
+    );
+    return (row?.text as string | null | undefined) ?? null;
   }
 
   // Templates

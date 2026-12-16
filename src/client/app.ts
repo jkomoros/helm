@@ -26,6 +26,7 @@ import type {
   SessionRecord,
   SessionTemplate,
   SubagentSummary,
+  TemplateSuggestion,
 } from "../host/types.ts";
 import type { ClaimsSummary } from "../host/claims/types.ts";
 import type { ServerMessage, UpdateStatus } from "../web/protocol.ts";
@@ -694,6 +695,11 @@ export class HelmApp extends LitElement {
       case "templates":
         if (this.#description) {
           this.#description.templates = message.templates;
+        }
+        break;
+      case "template-suggestions":
+        if (this.#description) {
+          this.#description.suggestions = message.suggestions;
         }
         break;
       case "account":
@@ -3182,6 +3188,7 @@ export class HelmApp extends LitElement {
               <button class="primary" ?disabled="${this.#busy.has("start")}">
                 ${this.#busy.has("start") ? "Starting…" : "Start"}
               </button>
+              ${this.#suggestionsView()}
             </form>
           `,
         )}
@@ -3266,8 +3273,14 @@ export class HelmApp extends LitElement {
 
   /** Puts a saved template in the new-session form, or (`""`) none. */
   #pickTemplate(id: string): void {
-    const template =
-      this.#description?.templates.find((each) => each.id === id) ?? null;
+    this.#drafts.clear("new:suggestion");
+    this.#putInForm(
+      this.#description?.templates.find((each) => each.id === id) ?? null,
+    );
+  }
+
+  /** Fills the new-session form from a template, or clears what one put. */
+  #putInForm(template: SessionTemplate | null): void {
     const provider = this.#providerOf(template?.provider ?? this.#newProvider);
     if (!provider) return;
     const saved = this.#drafts.get(`new:profile:${provider.id}`);
@@ -3308,7 +3321,11 @@ export class HelmApp extends LitElement {
     const form = this.querySelector<HTMLFormElement>("form.new-session");
     if (!form) return;
     const picked = this.#pickedTemplate();
-    const name = prompt("Save this form as a template named:", picked?.name);
+    const suggestion = picked ? null : this.#editedSuggestion();
+    const name = prompt(
+      "Save this form as a template named:",
+      picked?.name ?? suggestion?.template.name,
+    );
     if (!name?.trim()) return;
     const templates = this.#description?.templates ?? [];
     const same = (each: SessionTemplate) =>
@@ -3339,19 +3356,183 @@ export class HelmApp extends LitElement {
       },
       over,
     );
+    // A suggestion being edited is accepted as edited, unless the human
+    // chose to save over a template of the same name.
     const receipt = await this.#command(
-      {
-        kind: "save-template",
-        ...(over ? { templateId: over.id } : {}),
-        template: fields,
-      },
+      suggestion && !over
+        ? {
+          kind: "accept-suggestion",
+          suggestionId: suggestion.id,
+          template: fields,
+        }
+        : {
+          kind: "save-template",
+          ...(over ? { templateId: over.id } : {}),
+          template: fields,
+        },
       "template",
     );
     const id = receipt.result?.templateId;
     if (receipt.status === "succeeded" && typeof id === "string") {
+      this.#drafts.clear("new:suggestion");
       this.#drafts.set("new:template", id);
       this.#note(`Saved template “${fields.name}”.`);
     }
+  }
+
+  /** The suggestion put in the form to edit, while it is still pending. */
+  #editedSuggestion(): TemplateSuggestion | null {
+    const id = this.#drafts.get("new:suggestion");
+    return this.#description?.suggestions.pending.find((each) =>
+      each.id === id
+    ) ?? null;
+  }
+
+  /**
+   * Templates an agent suggested from how sessions were started, each to
+   * add as it is, put in the form to edit first, or dismiss.
+   */
+  #suggestionsView(): TemplateResult | typeof nothing {
+    const suggestions = this.#description?.suggestions;
+    if (!suggestions) return nothing;
+    const { pending, looking, lastLook } = suggestions;
+    const edited = this.#editedSuggestion();
+    const settings = (each: TemplateSuggestion) => {
+      const t = each.template;
+      const provider = t.provider
+        ? this.#providerOf(t.provider)?.label ?? t.provider
+        : null;
+      const mode = t.mode
+        ? this.#providerOf(t.provider ?? this.#newProvider)?.modes.find((m) =>
+          m.id === t.mode
+        )?.label ?? t.mode
+        : null;
+      return [
+        t.cwd,
+        provider,
+        t.profile,
+        t.model,
+        mode,
+        t.sandbox === null ? null : t.sandbox ? "sandboxed" : "no sandbox",
+        t.worktree === null ? null : t.worktree ? "new worktree" : "in place",
+      ].filter(Boolean).join(" · ");
+    };
+    return html`
+      <section class="template-suggestions" aria-label="Suggested templates">
+        <div class="suggestions-head">
+          <h2>Suggested templates</h2>
+          <button
+            type="button"
+            class="plain"
+            ?disabled="${looking || this.#busy.has("suggest")}"
+            title="Have an agent read the sessions you started lately and suggest templates for what repeats"
+            @click="${() =>
+              this.#command({ kind: "suggest-templates" }, "suggest")}"
+          >${looking
+            ? "Looking for patterns…"
+            : "Look for patterns now"}</button>
+        </div>
+        ${pending.length === 0
+          ? html`<p class="hint">${
+            looking
+              ? "An agent is reading the sessions you started lately."
+              : lastLook?.error
+              ? `The last look failed: ${lastLook.error}`
+              : lastLook
+              ? "Nothing repeats enough to suggest a template yet."
+              : "After every few sessions you start, an agent looks for " +
+                "patterns in how you set them up and suggests templates here."
+          }</p>`
+          : pending.map((each) =>
+            html`
+              <div
+                class="suggestion ${each.id === edited?.id ? "editing" : ""}"
+              >
+                <div class="suggestion-name">
+                  <strong>${each.template.name}</strong>
+                  ${each.template.description
+                    ? html`<span>${each.template.description}</span>`
+                    : nothing}
+                </div>
+                ${each.reason
+                  ? html`<p class="hint">${each.reason}</p>`
+                  : nothing}
+                ${settings(each)
+                  ? html`<p class="suggestion-settings">${settings(each)}</p>`
+                  : nothing}
+                ${each.template.instructions
+                  ? html`
+                    <details>
+                      <summary>System prompt</summary>
+                      <p class="suggestion-prompt">${each.template
+                        .instructions}</p>
+                    </details>
+                  `
+                  : nothing}
+                <div class="suggestion-actions">
+                  <button
+                    type="button"
+                    ?disabled="${this.#busy.has(`suggestion:${each.id}`)}"
+                    @click="${() => this.#acceptSuggestion(each)}"
+                  >Add template</button>
+                  <button
+                    type="button"
+                    class="plain"
+                    @click="${() => this.#editSuggestion(each)}"
+                  >${each.id === edited?.id
+                    ? "Editing above"
+                    : "Edit first"}</button>
+                  <button
+                    type="button"
+                    class="plain"
+                    ?disabled="${this.#busy.has(`suggestion:${each.id}`)}"
+                    @click="${() =>
+                      this.#command(
+                        { kind: "dismiss-suggestion", suggestionId: each.id },
+                        `suggestion:${each.id}`,
+                      )}"
+                  >Dismiss</button>
+                </div>
+              </div>
+            `
+          )}
+      </section>
+    `;
+  }
+
+  async #acceptSuggestion(suggestion: TemplateSuggestion): Promise<void> {
+    const receipt = await this.#command(
+      { kind: "accept-suggestion", suggestionId: suggestion.id },
+      `suggestion:${suggestion.id}`,
+    );
+    if (receipt.status === "succeeded") {
+      this.#note(`Added template “${suggestion.template.name}”.`);
+    }
+  }
+
+  /**
+   * Puts a suggestion in the form, to change before saving it with Save as
+   * template, which accepts it as changed.
+   */
+  #editSuggestion(suggestion: TemplateSuggestion): void {
+    this.#putInForm({
+      ...suggestion.template,
+      id: "",
+      createdAt: suggestion.createdAt,
+      updatedAt: suggestion.createdAt,
+      updatedBy: "",
+    });
+    // Not a saved template: the picker shows none while it is edited.
+    this.#drafts.clear("new:template");
+    this.#drafts.set("new:suggestion", suggestion.id);
+    this.querySelector(".new-session")?.scrollTo({
+      top: 0,
+      behavior: "smooth",
+    });
+    this.#note(
+      `“${suggestion.template.name}” is in the form. Change it, then ` +
+        "Save as template.",
+    );
   }
 
   async #deleteTemplate(template: SessionTemplate): Promise<void> {

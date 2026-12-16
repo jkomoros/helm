@@ -37,6 +37,7 @@ import {
   type SessionRecord,
   type SessionTemplate,
   type TemplateFields,
+  type TemplateSuggestions,
 } from "../host/types.ts";
 
 /** New code in the checkout that could be running instead. */
@@ -107,6 +108,8 @@ export type ServerMessage =
   | { type: "machines"; machines: MachineDescription[] }
   /** The saved templates changed; here they all are. */
   | { type: "templates"; templates: SessionTemplate[] }
+  /** Suggested templates, or the look for them, changed. */
+  | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "account"; profile: string; account: ProfileAccount }
   /** helm's checkout has things out of place, or (null) no longer has. */
   | { type: "checkout"; checkout: CheckoutReport | null }
@@ -326,6 +329,30 @@ function provider(value: unknown): ProviderId | undefined {
   return value as ProviderId;
 }
 
+/**
+ * A template's fields as sent, each only picked out: the host checks them
+ * against the choices it offers.
+ */
+function templateFields(raw: unknown): TemplateFields {
+  if (!isRecord(raw)) throw new Error("template must be an object");
+  const fields: (keyof TemplateFields)[] = [
+    "name",
+    "description",
+    "cwd",
+    "provider",
+    "profile",
+    "model",
+    "mode",
+    "sandbox",
+    "worktree",
+    "instructions",
+    "prompt",
+  ];
+  return Object.fromEntries(
+    fields.map((field) => [field, raw[field]]),
+  ) as unknown as TemplateFields;
+}
+
 function parseCommand(raw: unknown, issuedBy: string): Command {
   if (!isRecord(raw)) throw new Error("command must be an object");
   const id = text(raw.id, "command.id", 100);
@@ -355,34 +382,30 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         makesTemplates: raw.makesTemplates === true,
       };
     }
-    case "save-template": {
-      if (!isRecord(raw.template)) {
-        throw new Error("template must be an object");
-      }
-      // Checked field by field by the host, which knows the choices.
-      const fields: (keyof TemplateFields)[] = [
-        "name",
-        "description",
-        "cwd",
-        "provider",
-        "profile",
-        "model",
-        "mode",
-        "sandbox",
-        "worktree",
-        "instructions",
-        "prompt",
-      ];
-      const template = raw.template;
+    case "save-template":
       return {
         ...base,
         kind: "save-template",
         templateId: optionalText(raw.templateId, "templateId", 100),
-        template: Object.fromEntries(
-          fields.map((field) => [field, template[field]]),
-        ) as unknown as TemplateFields,
+        template: templateFields(raw.template),
       };
-    }
+    case "accept-suggestion":
+      return {
+        ...base,
+        kind: "accept-suggestion",
+        suggestionId: text(raw.suggestionId, "suggestionId", 100),
+        ...(raw.template === undefined
+          ? {}
+          : { template: templateFields(raw.template) }),
+      };
+    case "dismiss-suggestion":
+      return {
+        ...base,
+        kind: "dismiss-suggestion",
+        suggestionId: text(raw.suggestionId, "suggestionId", 100),
+      };
+    case "suggest-templates":
+      return { ...base, kind: "suggest-templates" };
     case "delete-template":
       return {
         ...base,

@@ -329,6 +329,28 @@ cleared from the sidebar (one by one, or all of a session's at once): helm keeps
 which in its own table, so it holds on every device, and nothing leaves the log
 or the transcript. "Show cleared" brings them back into view.
 
+A row is folded by default: under it, one dot for each session or sub-agent
+directly below and a line of counts, "4 sub-agents · 1 failed · 2 running", a
+failure in red, so it is seen without opening the row. Bus children and native
+sub-agents count alike. Opening a row is kept in the tab.
+
+**The phase chip.** Each session's row starts its second line with one small
+chip naming where its work stands, its whole reason in its tooltip. Highest
+first: something needs the user ("approve pitch v2" for a pitch it stopped on,
+"3 assumptions open"), "CI failing", plan progress ("plan 3/7"), CI running ("CI
+12/30"), how far its change got ("landed", "deployed", "active"), and a pitch
+not decided while it works on ("pitch v2"); else no chip. A need the row already
+says (a held act, a question, a pitch it awaits, a held message) is not
+repeated. The host folds this with each session's record (`phase`, from
+`phaseFacts` in `src/host/overview.ts`), and pushes the record again when a
+mark, progress, decision or assumption changes it; the page picks the chip
+(`phaseChip` in `src/client/phase.ts`) and fetches no overview for it. CI and
+lifecycle are read only from the newest landing the host already looked up for
+an overview, never looked up for a row, so they are as fresh as the last time an
+overview showed that session's family; the tooltip says as of when. CI seen more
+than ten minutes ago, or on a closed pull request, is not shown, and lifecycle
+chips are gone after helm restarts until an overview looks again.
+
 **Row menus.** Right-clicking a row in the sidebar, a long press on a phone, or
 its "⋯" button opens a menu of what helm can do with that session or sub-agent
 (`src/client/menu.ts` lists it, `src/client/context-menu.ts` shows it): open it

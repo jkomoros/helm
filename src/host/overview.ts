@@ -13,6 +13,7 @@
 
 import { basename } from "node:path";
 import { ASSUMPTION_KINDS, AssumptionFold } from "./assumptions.ts";
+import { checksProgress } from "./checks.ts";
 import {
   DECIDED_KIND,
   type DecidedEvent,
@@ -28,6 +29,7 @@ import type {
   BurnFlag,
   BusSent,
   EventRecord,
+  MemberLanding,
   OverviewMark,
   OverviewMember,
   OverviewNeed,
@@ -35,6 +37,7 @@ import type {
   OverviewReply,
   OverviewReview,
   SessionOverview,
+  SessionPhase,
   SessionStatus,
   StoredSession,
 } from "./types.ts";
@@ -654,4 +657,69 @@ export function composeOverview(
     needs,
     assumptions: root.fold.assumptions.view(),
   };
+}
+
+const REACHED = ["active", "deployed", "landed"] as const;
+
+/** How long a CI state looked up for an overview is shown on a row. */
+export const PHASE_CI_MS = 10 * 60_000;
+
+function ciFresh(checkedAt: string | null, now: number): boolean {
+  const at = checkedAt ? Date.parse(checkedAt) : NaN;
+  return Number.isFinite(at) && now - at < PHASE_CI_MS;
+}
+
+/**
+ * What a session's sidebar row says of where it stands, from its own fold
+ * and, for CI and lifecycle, its member of the newest family landing the
+ * host already looked up (null: none cached). Null when nothing applies.
+ */
+export function phaseFacts(
+  fold: OverviewFold,
+  landing: MemberLanding | null,
+  checkedAt: string | null = null,
+  now = Date.now(),
+): SessionPhase | null {
+  const phase: SessionPhase = {};
+  const marks = fold.view();
+  const pitch = marks.find((mark) => mark.label === "pitch");
+  if (pitch) {
+    phase.pitch = { version: pitch.version, decided: pitch.decision !== null };
+  }
+  const open = fold.assumptions.view()
+    .filter((each) => each.state === "open").length;
+  if (open > 0) phase.assumptions = open;
+  const plan = marks.find((mark) => mark.label === "plan");
+  const items = plan?.progress?.items.length ?? 0;
+  if (plan?.progress && plan.progress.done < items) {
+    phase.plan = {
+      version: plan.version,
+      done: plan.progress.done,
+      total: items,
+    };
+  }
+  const stages = landing?.lifecycle ?? [];
+  const ci = stages.find((stage) => stage.name === "CI");
+  const pull = landing?.branch
+    ? landing.pulls.find((each) => each.branch === landing.branch)
+    : undefined;
+  // A closed pull request's checks no longer matter; CI moves fast, so
+  // what was seen long ago is not shown as if it were now.
+  const fresh = ciFresh(checkedAt, now);
+  if (
+    ci && ci.state !== "done" && pull && fresh &&
+    (pull.state === "open" || pull.state === "draft")
+  ) {
+    phase.ci = {
+      state: ci.state === "failed" ? "failing" : "pending",
+      progress: checksProgress(pull),
+      text: ci.detail ?? "",
+    };
+  }
+  const reached = REACHED.find((name) =>
+    stages.some((stage) => stage.name === name && stage.state === "done")
+  );
+  if (reached) phase.reached = reached;
+  if ((phase.ci || phase.reached) && checkedAt) phase.checkedAt = checkedAt;
+  return Object.keys(phase).length > 0 ? phase : null;
 }

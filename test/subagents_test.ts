@@ -3,6 +3,7 @@ import {
   ancestors,
   DOT_CAP,
   type DotSource,
+  failedIn,
   foldSettled,
   parsePlace,
   placeHash,
@@ -139,8 +140,32 @@ Deno.test("what is below a session is tallied at every depth, once", () => {
   };
   assertEquals(
     tallyBelow("root", (id) => tree[id] ?? [], (each) => each.state),
-    { working: 2, needsYou: 2 },
+    { working: 2, needsYou: 2, failed: 0 },
   );
+});
+
+Deno.test("the tally below a row counts failed sessions too", () => {
+  const tree: Record<
+    string,
+    { id: string; state: "working" | "needs-you" | "failed" | null }[]
+  > = {
+    root: [{ id: "a", state: "failed" }, { id: "b", state: "working" }],
+    a: [{ id: "c", state: "failed" }],
+  };
+  assertEquals(
+    tallyBelow("root", (id) => tree[id] ?? [], (each) => each.state),
+    { working: 1, needsYou: 0, failed: 2 },
+  );
+});
+
+Deno.test("failed sub-agents are counted at any depth", () => {
+  const nodes = subagentTree([
+    agent("a", null, "failed"),
+    agent("b", null),
+    agent("c", "b", "failed"),
+    agent("d", "b", "running"),
+  ]);
+  assertEquals(failedIn(nodes), 2);
 });
 
 Deno.test("a folded row says what is under it, all idle or not", () => {
@@ -152,15 +177,20 @@ Deno.test("a folded row says what is under it, all idle or not", () => {
   assertEquals(underLine({ total: 1, working: 0, needsYou: 0 }), "1 sub-agent");
   assertEquals(
     underLine({ total: 12, working: 2, needsYou: 1 }),
-    "12 sub-agents · 1 needs you · 2 working",
+    "12 sub-agents · 1 needs you · 2 running",
   );
   assertEquals(
     underLine({ total: 1, working: 1, needsYou: 0 }),
-    "1 sub-agent · 1 working",
+    "1 sub-agent · 1 running",
   );
   assertEquals(
     underLine({ total: 3, working: 0, needsYou: 2 }),
     "3 sub-agents · 2 need you",
+  );
+  // Failures stay in the summary, before what runs.
+  assertEquals(
+    underLine({ total: 4, working: 2, needsYou: 0, failed: 1 }),
+    "4 sub-agents · 1 failed · 2 running",
   );
 });
 

@@ -40,6 +40,18 @@ export function runningIn<
   );
 }
 
+/** How many in a tree failed, at any depth. */
+export function failedIn<
+  T extends { agent: SubagentSummary; children: T[] },
+>(nodes: T[]): number {
+  return nodes.reduce(
+    (count, node) =>
+      count + (node.agent.state === "failed" ? 1 : 0) +
+      failedIn(node.children),
+    0,
+  );
+}
+
 /** A sub-agent as the sidebar shows it. */
 export interface RailNode {
   agent: SubagentSummary;
@@ -192,6 +204,8 @@ export interface Under {
   total: number;
   working: number;
   needsYou: number;
+  /** Sessions stopped with an error, and sub-agents that failed. */
+  failed?: number;
 }
 
 /**
@@ -201,9 +215,9 @@ export interface Under {
 export function tallyBelow<T extends { id: string }>(
   id: string,
   childrenOf: (id: string) => T[],
-  stateOf: (session: T) => "working" | "needs-you" | null,
-): { working: number; needsYou: number } {
-  const tally = { working: 0, needsYou: 0 };
+  stateOf: (session: T) => "working" | "needs-you" | "failed" | null,
+): { working: number; needsYou: number; failed: number } {
+  const tally = { working: 0, needsYou: 0, failed: 0 };
   const seen = new Set([id]);
   const walk = (at: string) => {
     for (const child of childrenOf(at)) {
@@ -212,6 +226,7 @@ export function tallyBelow<T extends { id: string }>(
       const state = stateOf(child);
       if (state === "working") tally.working++;
       else if (state === "needs-you") tally.needsYou++;
+      else if (state === "failed") tally.failed++;
       walk(child.id);
     }
   };
@@ -225,12 +240,14 @@ export function tallyBelow<T extends { id: string }>(
  */
 export function underLine(under: Under): string {
   if (under.total === 0) return "";
+  const failed = under.failed ?? 0;
   return [
     `${under.total} sub-agent${under.total === 1 ? "" : "s"}`,
     ...(under.needsYou > 0
       ? [`${under.needsYou} need${under.needsYou === 1 ? "s" : ""} you`]
       : []),
-    ...(under.working > 0 ? [`${under.working} working`] : []),
+    ...(failed > 0 ? [`${failed} failed`] : []),
+    ...(under.working > 0 ? [`${under.working} running`] : []),
   ].join(" · ");
 }
 

@@ -158,6 +158,7 @@ import {
   ancestors,
   type DotSource,
   everyNode,
+  failedIn,
   foldSettled,
   parsePlace,
   type Place,
@@ -177,6 +178,7 @@ import {
   underLine,
 } from "./subagents.ts";
 import { inAppWindow, openInBrowser } from "./app-window.ts";
+import { phaseChip } from "./phase.ts";
 import {
   asksLabel,
   parkedLast,
@@ -2890,6 +2892,12 @@ export class HelmApp extends LitElement {
       ].join(" · ");
       const detailsView = [this.#modelName(session), ...(where ? [where] : [])]
         .flatMap((part) => [" · ", part]);
+      // Where its work stands; a need the row already says is not repeated.
+      const chip = phaseChip(session.phase, {
+        status: session.status,
+        needsShown: needs !== null || tone === "asks" ||
+          session.status === "waiting" || held > 0,
+      });
       const { nodes, hidden, showing } = this.#railOf(session);
       const open = this.#rail.isOpen(session.id);
       const kids = depth < 8
@@ -2906,6 +2914,8 @@ export class HelmApp extends LitElement {
           ? "needs-you"
           : each.status === "working"
           ? "working"
+          : each.status === "error"
+          ? "failed"
           : null;
       const below = tallyBelow(
         session.id,
@@ -2916,6 +2926,7 @@ export class HelmApp extends LitElement {
         total: nodes.length + kids.length,
         working: below.working + runningIn(nodes),
         needsYou: below.needsYou,
+        failed: below.failed + failedIn(nodes),
       };
       const folded = open ? "" : underLine(under);
       // One dot for each session or sub-agent directly under the row,
@@ -3040,7 +3051,19 @@ export class HelmApp extends LitElement {
                     ${session.parked
                       ? html`<span class="parked-mark" title="Parked">⏸</span>`
                       : nothing}${session.title}
-                    <span class="session-meta" title="${meta}">${needs
+                    <span class="session-meta" title="${chip
+                      ? `${chip.title} · ${meta}`
+                      : meta}">${chip
+                      ? html`
+                        <span
+                          class="phase-chip ${chip.tone}"
+                          title="${chip.title}"
+                        ><span class="visually-hidden">${chip
+                          .title}. </span><span
+                                                  aria-hidden="true"
+                                                >${chip.text}</span></span>
+                      `
+                      : nothing}${needs
                       ? html`<span class="needs">${needsView(needs)}</span>`
                       : tone === "asks"
                       ? html`<span class="needs">${toneLabel}</span>`
@@ -3253,6 +3276,7 @@ export class HelmApp extends LitElement {
     const label = [
       `${under.total} sub-agent${under.total === 1 ? "" : "s"}`,
       ...(under.needsYou > 0 ? [`${under.needsYou} waiting on you`] : []),
+      ...((under.failed ?? 0) > 0 ? [`${under.failed} failed`] : []),
       ...(running > 0 ? [`${running} running`] : []),
     ].join(", ");
     return html`
@@ -3338,6 +3362,12 @@ export class HelmApp extends LitElement {
             >+${more}</button>
           `
           : nothing}
+        <span class="under-summary" aria-hidden="true">${summary.split(" · ")
+          .map((part, index) =>
+            html`${index > 0 ? " · " : ""}<span class="${
+              part.endsWith(" failed") ? "failed" : ""
+            }">${part}</span>`
+          )}</span>
       </div>
     `;
   }

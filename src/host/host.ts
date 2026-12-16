@@ -197,6 +197,7 @@ import {
   foldOverview,
   OVERVIEW_KINDS,
   type OverviewFold,
+  phaseFacts,
   TOOL_KINDS,
 } from "./overview.ts";
 import { ownTurnEnd, turnSpoken } from "./turns.ts";
@@ -273,6 +274,7 @@ import {
   type SaveTemplateCommand,
   type SessionDetails,
   type SessionOverview,
+  type SessionPhase,
   type SessionPlace,
   type SessionRecord,
   type SessionRole,
@@ -843,6 +845,8 @@ export class AgentHost implements HostApi {
   #tellingLocks = new Set<string>();
   /** Sessions whose overviews changed since the last notification. */
   #overviewDirty = new Set<string>();
+  /** Each session's phase as last pushed with its record, as JSON. */
+  #phaseSent = new Map<string, string>();
   /** The newest final message of each session, by the turn end it ends. */
   #latest = new Map<string, { ended: number; reply: OverviewReply | null }>();
   /** Families' landing, looked up on demand and reused for a while. */
@@ -1572,7 +1576,53 @@ export class AgentHost implements HostApi {
       ...attentionOf(session, this.#store.attention(session.id)),
       ...this.#busVets(session),
       ...this.#burnOf(session),
+      ...this.#phaseOf(session),
     };
+  }
+
+  /**
+   * Where a session stands, for its row's chip: its own overview fold, and
+   * its newest member among the family landings already cached. Nothing is
+   * looked up here: lifecycle is only as fresh as the last overview that
+   * asked for it.
+   */
+  #phaseOf(session: StoredSession): { phase?: SessionPhase } {
+    if (session.archived) return {};
+    let newest: { member: MemberLanding; checkedAt: string } | null = null;
+    for (const { landing } of this.#landing.values()) {
+      const member = landing.members.find((each) =>
+        each.sessionId === session.id && each.state !== "shared"
+      );
+      if (member && (!newest || landing.checkedAt > newest.checkedAt)) {
+        newest = { member, checkedAt: landing.checkedAt };
+      }
+    }
+    const phase = phaseFacts(
+      this.#overviewOf(session.id),
+      newest?.member ?? null,
+      newest?.checkedAt ?? null,
+      this.#now(),
+    );
+    return phase ? { phase } : {};
+  }
+
+  /**
+   * Pushes a session's record again when its chip's facts changed without
+   * its record changing: a mark, progress, a decision, an assumption, a
+   * lifecycle looked up. Compared with what was last pushed, so it settles.
+   */
+  #phaseChanged(sessionId: string): void {
+    if (this.#stopped) return;
+    try {
+      const session = this.#store.session(sessionId);
+      if (!session) return;
+      const phase = JSON.stringify(this.#phaseOf(session).phase ?? null);
+      if (this.#phaseSent.get(sessionId) === phase) return;
+      this.#notify({ type: "session", session: this.#report(session) });
+    } catch {
+      // Run after the change, the store may have closed since: the chip
+      // waits for the next push.
+    }
   }
 
   /** A family's burn flag, for the overview of any session in it. */
@@ -1849,6 +1899,7 @@ export class AgentHost implements HostApi {
         const ids = [...this.#overviewDirty];
         this.#overviewDirty.clear();
         if (ids.length > 0) this.#notify({ type: "overview", sessionIds: ids });
+        for (const id of ids) this.#phaseChanged(id);
       });
     }
     // Read now, while the store is surely open.
@@ -1903,6 +1954,9 @@ export class AgentHost implements HostApi {
       checkedAt: new Date(this.#now()).toISOString(),
     };
     this.#landing.set(sessionId, { at: this.#now(), landing });
+    if (this.#listeners.size > 0) {
+      for (const member of members) this.#phaseChanged(member.sessionId);
+    }
     return landing;
   }
 
@@ -1960,6 +2014,9 @@ export class AgentHost implements HostApi {
   }
 
   subscribe(listener: (notification: HostNotification) => void): () => void {
+    // A new page lists sessions afresh: what was pushed before is no
+    // guide to what it holds, so the next change is pushed whatever it is.
+    this.#phaseSent.clear();
     this.#listeners.add(listener);
     return () => this.#listeners.delete(listener);
   }
@@ -2153,6 +2210,10 @@ export class AgentHost implements HostApi {
 
   #notify(notification: HostNotification): void {
     if (notification.type === "session") {
+      this.#phaseSent.set(
+        notification.session.id,
+        JSON.stringify(notification.session.phase ?? null),
+      );
       this.#overviewChanged(notification.session.id);
     } else if (notification.type === "held") {
       this.#overviewChanged(notification.sessionId);

@@ -381,6 +381,21 @@ notification naming the session and every session above it, coalesced per tick;
 the server sends the new overview to each page whose open session is among them,
 and with every `open`. Git and GitHub stay behind the `landing` request.
 
+**The sidebar's phase chip** reads the same fold, so the sidebar fetches no
+overview. Each session's record carries `phase` (`phaseFacts`): its current
+pitch's version and whether it is decided, its open assumptions, its current
+plan's progress while items are left, and, from the newest family landing
+already cached (never looked up for this), its pull request's CI and the
+furthest of landed, deployed and active, with when that was looked up. The host
+pushes the record again whenever the fold's change alters it (compared with what
+it last pushed), and when a landing is looked up. `phaseChip`
+(`src/client/phase.ts`) picks one chip by precedence: a need of the user's
+(unless the row already shows one), CI failing, plan, CI running, lifecycle, a
+pitch not decided. Stale while no overview of its family has been opened: CI and
+lifecycle then show what was last seen (CI for ten minutes at most, and only on
+an open pull request), or nothing after a restart. A page that subscribes resets
+what was last pushed, so it is sent the next change.
+
 A moved session's record (`handoff.ts`) opens with its current marks, each
 labelled with whose words they are and the user's decision, before the session
 record.

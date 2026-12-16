@@ -586,6 +586,36 @@ export interface SessionRecord extends StoredSession {
   burn?: BurnFlag;
   /** The linked machines the human lets it use; left out when none. */
   machines?: string[];
+  /**
+   * Where its work stands, for the sidebar's phase chip: what its overview
+   * fold and the newest cached lifecycle say. Left out when none of it
+   * applies, and for an archived session.
+   */
+  phase?: SessionPhase;
+}
+
+/**
+ * What a session's row needs to say where it stands, folded on the host so
+ * the sidebar fetches no overview: see `phaseFacts` in `overview.ts` and
+ * `phaseChip` in `src/client/phase.ts`. Each part is left out when it does
+ * not apply.
+ */
+export interface SessionPhase {
+  /** Its current pitch, unless the user dismissed it. */
+  pitch?: { version: number; decided: boolean };
+  /** Assumptions the user has not locked or rejected. */
+  assumptions?: number;
+  /** Its current plan's progress, while items are left to do. */
+  plan?: { version: number; done: number; total: number };
+  /**
+   * Its pull request's CI, from the newest lifecycle the host looked up for
+   * an overview; never looked up for the row. `text` is the strip's detail.
+   */
+  ci?: { state: "failing" | "pending"; progress: string; text: string };
+  /** The furthest of landed, deployed, active it has reached, likewise. */
+  reached?: "landed" | "deployed" | "active";
+  /** When the lifecycle parts were looked up (ISO). */
+  checkedAt?: string;
 }
 
 /** Another Mac linked to this helm. See `docs/machines.md`. */

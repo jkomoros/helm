@@ -540,6 +540,54 @@ pre code {
   text-overflow: ellipsis;
 }
 
+/*
+ * Where a session's work stands, at the head of its meta line: one chip,
+ * its whole reason in its tooltip. Tinted, its text mixed toward the text
+ * colour so it stays readable in either theme.
+ */
+.session-meta .phase-chip {
+  display: inline-block;
+  max-width: 65%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-right: 5px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: var(--rail-small);
+  line-height: 1.45;
+  vertical-align: bottom;
+  white-space: nowrap;
+  --chip: var(--muted);
+  color: color-mix(in srgb, var(--chip) 65%, var(--text));
+  background: color-mix(in srgb, var(--chip) 14%, transparent);
+}
+
+.phase-chip.needs {
+  --chip: var(--waiting);
+}
+
+.phase-chip.failed {
+  --chip: var(--error);
+}
+
+.phase-chip.progress {
+  --chip: var(--listening);
+}
+
+.phase-chip.done {
+  --chip: var(--working);
+}
+
+.visually-hidden {
+  position: absolute;
+  margin: -1px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
 .session-meta .needs code {
   padding: 0 3px;
   font-size: var(--rail-small);
@@ -700,6 +748,22 @@ button.plain.show-done.open .chevron {
 
 .under-dots .dot.failed {
   opacity: 0.8;
+}
+
+/* The fold's counts, after its dots; a failure in red. */
+.under-dots .under-summary {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-left: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--rail-small);
+  color: var(--muted);
+}
+
+.under-summary .failed {
+  color: color-mix(in srgb, var(--error) 80%, var(--text));
 }
 
 .under-dots .dots-more {

@@ -495,7 +495,6 @@ export class ClaimsEngine {
         text: words,
         kind: (fields.kind ?? "").slice(0, MAX_KIND),
         scope: normalizeScope(fields.scope),
-        status: "standing",
         load: fields.load,
         integrity: "owner",
         author: `owner:${by}`,
@@ -547,7 +546,8 @@ export class ClaimsEngine {
   /** The fields a yes from the human sets. */
   #confirmed(claim: Claim, reach: Reach | undefined): ClaimFields {
     return {
-      status: "standing",
+      retracted: false,
+      beside: null,
       integrity: "owner",
       confirmedAt: this.#now().toISOString(),
       supersededBy: null,
@@ -598,7 +598,7 @@ export class ClaimsEngine {
           note,
         );
       case "reject":
-        return this.#store.amend(id, { status: "retracted" }, by, action, note);
+        return this.#store.amend(id, { retracted: true }, by, action, note);
       case "hold":
         return this.#store.amend(id, { held: true }, by, action, note);
       case "release-hold":
@@ -639,7 +639,8 @@ export class ClaimsEngine {
             ...(reworded
               ? {
                 // The human's own wording needs no further yes.
-                status: "standing",
+                retracted: false,
+                beside: null,
                 integrity: "owner",
                 confirmedAt: this.#now().toISOString(),
               }
@@ -695,7 +696,7 @@ export class ClaimsEngine {
         }
         return this.#store.amend(
           id,
-          { status: "superseded", supersededBy: replacement },
+          { supersededBy: replacement },
           by,
           action,
           note,
@@ -764,7 +765,7 @@ export class ClaimsEngine {
             changes = this.#confirmed(claim, decision.reach);
             break;
           case "withdraw":
-            changes = { status: "retracted" };
+            changes = { retracted: true };
             break;
           case "narrow": {
             const narrowed = this.#createTyped(decision.text, {
@@ -776,7 +777,7 @@ export class ClaimsEngine {
               replaces: claim.id,
             }, by);
             record.created.push(narrowed.id);
-            changes = { status: "superseded", supersededBy: narrowed.id };
+            changes = { supersededBy: narrowed.id };
             break;
           }
           case "replace": {
@@ -784,7 +785,7 @@ export class ClaimsEngine {
             if (!other || other.id === claim.id || isGone(other)) {
               throw new ClaimsError("no-claim", "No such claim to replace it.");
             }
-            changes = { status: "superseded", supersededBy: other.id };
+            changes = { supersededBy: other.id };
             break;
           }
           default:
@@ -856,7 +857,7 @@ export class ClaimsEngine {
       for (const id of question.answer?.created ?? []) {
         const claim = this.#store.claim(id);
         if (claim && !isGone(claim)) {
-          this.#store.amend(id, { status: "retracted" }, by, "reopen", note);
+          this.#store.amend(id, { retracted: true }, by, "reopen", note);
         }
       }
       this.#store.reopenQuestion(questionId);
@@ -1349,7 +1350,6 @@ export class ClaimsEngine {
         kind: "",
         // Narrow by default: where it was said. Widening is the human's call.
         scope: steer.repo ? normalizeScope({ repos: [steer.repo] }) : {},
-        status: "uncertain",
         load: finding.load,
         // A model's wording of what the human typed: read by nobody yet.
         integrity: "unscreened",

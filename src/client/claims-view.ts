@@ -706,6 +706,7 @@ export class ClaimsPane {
     const busy = this.#options.busy.has(claim.id);
     const open = this.#open.has(claim.id);
     const replacement = claim.supersededBy && this.#claimOf(claim.supersededBy);
+    const against = claim.beside && this.#claimOf(claim.beside);
     return html`
       <article class="claim">
         <header>
@@ -768,6 +769,10 @@ export class ClaimsPane {
           : nothing} ${replacement
           ? html`
             <p class="claim-note">Replaced by: ${replacement.text}</p>
+          `
+          : nothing} ${against && claim.status === "disputed"
+          ? html`
+            <p class="claim-note">Said both ways. Against: ${against.text}</p>
           `
           : nothing} ${this.#sources(claim)} ${this.#editing === claim.id
           ? this.#editForm(claim)

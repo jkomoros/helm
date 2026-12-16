@@ -101,6 +101,8 @@ export function importSeed(
   const questions = questionsJson as Json | null;
   return store.transaction(() => {
     const added = new Set<string>();
+    const disputed = new Set<string>();
+    const besides = new Map<string, string>();
     for (const seed of claims) {
       const id = text(seed.id);
       const words = text(seed.statement)?.replace(/\s+/g, " ");
@@ -125,7 +127,14 @@ export function importSeed(
         if (claimStatus === "standing") claimStatus = "uncertain";
         notes.push("No quote under this claim was typed by you.");
       }
-      const integrity = again || typed.length === 0 ? "unscreened" : "trusted";
+      // Status is not stored: it follows from the marks. What the seed found
+      // unsettled is `unscreened`; what it found said both ways is marked
+      // `beside` the claim it goes against, below.
+      const integrity = again || typed.length === 0 ||
+          claimStatus === "uncertain"
+        ? "unscreened"
+        : "trusted";
+      if (claimStatus === "disputed") disputed.add(id);
       const held = !(integrity === "trusted" && claimStatus === "standing" &&
         !flagged && words.length <= MAX_TEXT);
       const claim = store.write({
@@ -133,7 +142,6 @@ export function importSeed(
         text: words.slice(0, MAX_TEXT),
         kind: (text(seed.kind) ?? "").slice(0, MAX_KIND),
         scope: parseScope(text(seed.scope) ?? ""),
-        status: claimStatus,
         load: load(seed.load),
         integrity,
         author: SEED_ACTOR,
@@ -177,7 +185,7 @@ export function importSeed(
         const was = store.claim(id)!;
         store.amend(
           id,
-          { supersededBy: by, status: "superseded", held: true },
+          { supersededBy: by, held: true },
           SEED_ACTOR,
           "supersede",
         );
@@ -199,12 +207,37 @@ export function importSeed(
           why: null,
         });
         if (link) result.links++;
+        if (disputed.has(id) && !besides.has(id)) besides.set(id, other);
+      }
+    }
+    const asked = [...list(questions?.questions), ...list(questions?.rest)]
+      .slice(0, MAX_QUESTIONS);
+    // A claim the seed found said both ways stands beside the claim it goes
+    // against: the one the seed names, or else one it is asked about with.
+    for (const seed of asked) {
+      const ids = (Array.isArray(seed.claim_ids) ? seed.claim_ids : [])
+        .filter((id): id is string => typeof id === "string" && store.has(id));
+      for (const id of ids) {
+        const other = ids.find((other) => other !== id);
+        if (other && disputed.has(id) && !besides.has(id)) {
+          besides.set(id, other);
+        }
+      }
+    }
+    for (const id of disputed) {
+      const beside = besides.get(id);
+      const was = store.claim(id)!;
+      if (was.supersededBy !== null) continue;
+      if (beside) store.amend(id, { beside }, SEED_ACTOR, "dispute");
+      else if (was.integrity !== "unscreened") {
+        // Nothing says what it goes against, so it is simply not settled.
+        store.amend(id, { integrity: "unscreened" }, SEED_ACTOR, "dispute");
+        result.held--;
+        result.proposed++;
       }
     }
     const room = (options.maxOpenQuestions ?? MAX_QUESTIONS) -
       store.openQuestions();
-    const asked = [...list(questions?.questions), ...list(questions?.rest)]
-      .slice(0, MAX_QUESTIONS);
     asked.forEach((seed, index) => {
       const id = text(seed.id);
       const question = text(seed.question);

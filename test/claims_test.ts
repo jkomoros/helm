@@ -21,6 +21,7 @@ import {
   plainLine,
   scopeApplies,
   scopeText,
+  statusOf,
 } from "../src/host/claims/policy.ts";
 import { scoreClaims } from "../src/host/claims/score.ts";
 import { importSeed } from "../src/host/claims/seed.ts";
@@ -319,7 +320,7 @@ Deno.test("a seed load can be counted first, without loading anything", async ()
 Deno.test("a later seed load only proposes, and changes nothing that is there", () => {
   const claims = store();
   importSeed(claims, SEED, QUESTIONS);
-  claims.amend("small-commits", { status: "retracted" }, "alice", "reject");
+  claims.amend("small-commits", { retracted: true }, "alice", "reject");
   const history = claims.history(100).length;
   const again = importSeed(claims, {
     claims: [
@@ -1124,4 +1125,63 @@ Deno.test("claims config is off by default and refuses numbers out of bounds", (
   assertThrows(() => claimsConfig({ agents: "yes" }));
   assert(looksOutward("Deploy when green."));
   assert(!looksOutward("Number the options."));
+});
+
+Deno.test("a claim's status follows from its marks, and is stored nowhere", () => {
+  const marks = {
+    supersededBy: null,
+    retracted: false,
+    beside: null,
+    integrity: "trusted" as const,
+  };
+  assertEquals(statusOf(marks), "standing");
+  assertEquals(statusOf({ ...marks, integrity: "unscreened" }), "uncertain");
+  assertEquals(statusOf({ ...marks, beside: "other" }), "disputed");
+  assertEquals(
+    statusOf({ ...marks, beside: "other", retracted: true }),
+    "retracted",
+  );
+  assertEquals(
+    statusOf({ ...marks, retracted: true, supersededBy: "next" }),
+    "superseded",
+  );
+
+  const db = new DatabaseSync(":memory:");
+  const store = new ClaimsStore(db);
+  importSeed(store, {
+    claims: [
+      {
+        id: "alone",
+        statement: "Rebase, never merge.",
+        status: "conflicting",
+        evidence: [{ quote: "rebase", origin: "typed by the user" }],
+      },
+      {
+        id: "paired",
+        statement: "Merge, never rebase.",
+        status: "conflicting",
+        conflicts_with: ["alone"],
+        evidence: [{ quote: "merge", origin: "typed by the user" }],
+      },
+      {
+        id: "unsure",
+        statement: "Squash before landing.",
+        status: "uncertain",
+        evidence: [{ quote: "squash", origin: "typed by the user" }],
+      },
+    ],
+  }, null);
+  const of = (id: string) => {
+    const claim = store.claim(id)!;
+    return [claim.status, claim.beside, claim.integrity, claim.active];
+  };
+  // Said both ways, against a claim the seed names: beside it.
+  assertEquals(of("paired"), ["disputed", "alone", "trusted", false]);
+  // Said both ways against nothing named, or not settled: not screened.
+  assertEquals(of("alone"), ["uncertain", null, "unscreened", false]);
+  assertEquals(of("unsure"), ["uncertain", null, "unscreened", false]);
+  const columns = db.prepare("PRAGMA table_info(claims)").all().map((row) =>
+    row.name
+  );
+  assert(!columns.includes("status"));
 });

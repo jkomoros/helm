@@ -67,23 +67,23 @@ the point of the design, not an accident of it.
    refuse any permission request. `claims.agents` is **off by default**: helm
    spends no quota on claims until the config says so.
 
-A claim is **active** (told to agents) when it is `standing`, not held, and its
-integrity is `owner` or `trusted`. Everything else is stored and waits. The
-extractor and the writer are shown active claims only, so a held or rejected
-claim's words cannot come back in through them.
+A claim is **active** (told to agents) when it is `standing`, not held, not
+marked outward, and its integrity is `owner` or `trusted`. Everything else is
+stored and waits. The extractor and the writer are shown active claims only, so
+a held or rejected claim's words cannot come back in through them.
 
 ## The model
 
-| Thing    | What it is                                                                                                                                                                   |
-| -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Claim    | `text`, `kind`, `scope {repos, providers, when}`, `status`, `load`, `integrity`, `author`, `held`, `outward`, `flagged`, `replaces`, `supersededBy`, `sources`               |
-| Source   | The user's words verbatim, `stance` for or against, the agent turn they answered (context only), where and when typed                                                            |
-| Link     | A typed edge between two claims: `restsOn`, `refines`, `conflictsWith`, `related`; who stated it, why, and `proposed`, `confirmed` or `rejected`. Only confirmed links count |
-| Context  | Something the user typed about a claim, a link, a question or a whole group. Shown, and handed to the gardener above everything else                                             |
-| Question | Two or more claims that pull apart, or one that is unclear; sides with quotes; options with effects; an answer of per-claim decisions                                        |
-| Wording  | A model's drafted line for one claim, tied to a digest of that claim's text and scope                                                                                        |
-| Proposal | The gardener's suggested merge, scope or load for a claim. Accepting a scope change re-holds the claim; accepting a merge keeps both on record                               |
-| Score    | `priority = load × uncertainty`, with every part named in `reasons`. Worked out in one place, `src/host/claims/score.ts`                                                     |
+| Thing    | What it is                                                                                                                                                                                       |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Claim    | `text`, `kind`, `scope {repos, providers, when}`, `load`, `integrity`, `author`, `held`, `outward`, `flagged`, `replaces`, `supersededBy`, `retracted`, `beside`, `sources`; `status` is derived |
+| Source   | The user's words verbatim, `stance` for or against, the agent turn they answered (context only), where and when typed                                                                                |
+| Link     | A typed edge between two claims: `restsOn`, `refines`, `conflictsWith`, `related`; who stated it, why, and `proposed`, `confirmed` or `rejected`. Only confirmed links count                     |
+| Context  | Something the user typed about a claim, a link, a question or a whole group. Shown, and handed to the gardener above everything else                                                                 |
+| Question | Two or more claims that pull apart, or one that is unclear; sides with quotes; options with effects; an answer of per-claim decisions                                                            |
+| Wording  | A model's drafted line for one claim, tied to a digest of that claim's text and scope                                                                                                            |
+| Proposal | The gardener's suggested merge, scope or load for a claim. Accepting a scope change re-holds the claim; accepting a merge keeps both on record                                                   |
+| Score    | `priority = load × uncertainty`, with every part named in `reasons`. Worked out in one place, `src/host/claims/score.ts`                                                                         |
 
 **Load** is how much rides on a claim: what was first judged, how many claims
 rest on it through confirmed links, how often it was said, whether it touches an
@@ -197,15 +197,19 @@ of SQLite's.
    edit becomes a superseding claim, which changes the engine, not only the
    store.
 2. **Dispute.** ACE stores the lower-integrity claim `beside` the one it
-   disputes. helm keeps the disputing words as an `against` source on the claim
-   and opens a question. To move: each `against` source becomes an `unscreened`
-   claim `beside` its target.
+   disputes. helm has the mark, for two claims the seed found said both ways
+   (`beside` names the other). But words typed against a claim later are kept as
+   an `against` source on that claim, with a question, and are not a claim of
+   their own. To move: each `against` source becomes an `unscreened` claim
+   `beside` its target.
 3. **`held`, `outward`, `flagged`.** ACE has no such fields; whether a claim may
    be acted on is the business of CFC labels and effects there. In helm they are
    plain columns enforced by ordinary code. This is the main CFC debt, below.
-4. **`status`.** ACE derives standing from supersession. helm stores
-   `uncertain`, `disputed` and `retracted` as well, because a proposal nobody
-   has read and a claim the user turned down must both be kept and never told.
+4. **`status`.** Derived in both, never stored (`statusOf` in `policy.ts`):
+   `superseded` from `supersededBy`, `retracted` from the `retracted` mark,
+   `disputed` from `beside`, `uncertain` from `unscreened` integrity, and
+   `standing` otherwise. helm's `retracted` is a boolean set by the user's no, kept
+   so the claim is not proposed again; ACE's carries who and when.
 5. **`load` and links.** `load` is helm's own: ACE has no ranking of claims yet
    ("ranking by a standing shaper" is not built there). The links share type
    names only. A ACE link lives on the claim (at most eight), targets a record

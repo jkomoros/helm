@@ -12,17 +12,19 @@
 /**
  * The rank of whoever stands behind a claim's words, highest first, as in
  * ACE. `owner`: the human typed the words, or read them and said yes.
- * `trusted`: from the seed, resting on quotes the human typed, and the
- * wording not yet confirmed by them. `unscreened`: worded by a model and
- * seen by nobody. Only the human's own act raises a claim's integrity.
+ * `trusted`: from the seed, which found it said consistently in quotes the
+ * human typed; the wording not yet confirmed by them. `unscreened`: worded
+ * by a model, and either seen by nobody or not found settled. Only the human's own act raises a claim's integrity.
  */
 export type Integrity = "owner" | "trusted" | "unscreened";
 
 /**
- * `standing`: said, and not contradicted (ACE: a claim nothing supersedes).
- * `uncertain`: not yet settled, which is where everything an agent proposes
- * starts. `disputed`: said both ways. `superseded`: replaced by a later
- * claim. `retracted`: the human said no; kept so it is not proposed again.
+ * Where a claim stands. Never stored: worked out from the claim's marks, as
+ * ACE does (`statusOf` in `policy.ts`), in this order. `superseded`: it has
+ * a `supersededBy`. `retracted`: the human said no; kept so it is not
+ * proposed again. `disputed`: it stands `beside` a claim it goes against.
+ * `uncertain`: its integrity is `unscreened`, which is where everything an
+ * agent proposes starts. `standing`: none of those.
  */
 export type ClaimStatus =
   | "standing"
@@ -123,6 +125,7 @@ export interface Claim {
   /** A word or two for what it is about. */
   kind: string;
   scope: Scope;
+  /** Derived from the marks below; see `ClaimStatus`. */
   status: ClaimStatus;
   /** How much rides on it, as first judged. The score adds the graph. */
   load: ClaimLoad;
@@ -151,6 +154,13 @@ export interface Claim {
   /** The claim this one took the place of. */
   replaces: string | null;
   supersededBy: string | null;
+  /** The human said no to it. */
+  retracted: boolean;
+  /**
+   * The claim this one goes against, while the two are unsettled (ACE stores
+   * a disputing claim `beside` the one it disputes). The human's yes clears it.
+   */
+  beside: string | null;
   statedAt: string;
   updatedAt: string;
   sources: Source[];

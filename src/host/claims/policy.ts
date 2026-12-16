@@ -4,7 +4,7 @@
  * claim is named, and which words suggest an outward act.
  */
 
-import type { Claim, Integrity, Scope } from "./types.ts";
+import type { Claim, ClaimStatus, Integrity, Scope } from "./types.ts";
 
 /** The most a claim's text may be. ACE allows 2,000; a steer is a sentence or two. */
 export const MAX_TEXT = 600;
@@ -48,6 +48,16 @@ export function isActive(
 }
 
 /** Whether a claim is no longer in play. */
+/** A claim's status, from its marks. The one place that says what each means. */
+export function statusOf(
+  claim: Pick<Claim, "supersededBy" | "retracted" | "beside" | "integrity">,
+): ClaimStatus {
+  if (claim.supersededBy !== null) return "superseded";
+  if (claim.retracted) return "retracted";
+  if (claim.beside !== null) return "disputed";
+  return claim.integrity === "unscreened" ? "uncertain" : "standing";
+}
+
 export function isGone(claim: Pick<Claim, "status">): boolean {
   return claim.status === "superseded" || claim.status === "retracted";
 }

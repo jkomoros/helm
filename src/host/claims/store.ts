@@ -13,14 +13,13 @@
  */
 
 import type { DatabaseSync, SQLInputValue, StatementSync } from "node:sqlite";
-import { isActive } from "./policy.ts";
+import { isActive, statusOf } from "./policy.ts";
 import type {
   Claim,
   ClaimChange,
   ClaimLink,
   ClaimLoad,
   ClaimsRun,
-  ClaimStatus,
   ContextNote,
   InstructionsVersion,
   Integrity,
@@ -42,7 +41,6 @@ CREATE TABLE IF NOT EXISTS claims (
   text TEXT NOT NULL,
   kind TEXT NOT NULL,
   scope TEXT NOT NULL,
-  status TEXT NOT NULL,
   load TEXT NOT NULL,
   integrity TEXT NOT NULL,
   author TEXT NOT NULL,
@@ -53,6 +51,8 @@ CREATE TABLE IF NOT EXISTS claims (
   notes TEXT,
   replaces TEXT,
   superseded_by TEXT,
+  retracted INTEGER NOT NULL DEFAULT 0,
+  beside TEXT,
   stated_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -185,7 +185,6 @@ export interface NewClaim {
   text: string;
   kind: string;
   scope: Scope;
-  status: ClaimStatus;
   load: ClaimLoad;
   integrity: Integrity;
   author: string;
@@ -196,6 +195,7 @@ export interface NewClaim {
   notes?: string | null;
   replaces?: string | null;
   supersededBy?: string | null;
+  beside?: string | null;
 }
 
 export type NewSource = Omit<Source, "id" | "createdAt">;
@@ -211,7 +211,6 @@ export type ClaimFields = Partial<
     | "text"
     | "kind"
     | "scope"
-    | "status"
     | "load"
     | "integrity"
     | "held"
@@ -221,6 +220,8 @@ export type ClaimFields = Partial<
     | "notes"
     | "replaces"
     | "supersededBy"
+    | "retracted"
+    | "beside"
   >
 >;
 
@@ -228,7 +229,6 @@ const COLUMN: Record<keyof ClaimFields, string> = {
   text: "text",
   kind: "kind",
   scope: "scope",
-  status: "status",
   load: "load",
   integrity: "integrity",
   held: "held",
@@ -238,6 +238,8 @@ const COLUMN: Record<keyof ClaimFields, string> = {
   notes: "notes",
   replaces: "replaces",
   supersededBy: "superseded_by",
+  retracted: "retracted",
+  beside: "beside",
 };
 
 /**
@@ -291,12 +293,11 @@ function sourceFromRow(row: Row): Source {
 }
 
 function claimFromRow(row: Row, sources: Source[]): Claim {
-  const claim = {
+  const marks = {
     id: row.id as string,
     text: row.text as string,
     kind: row.kind as string,
     scope: JSON.parse(row.scope as string) as Scope,
-    status: row.status as ClaimStatus,
     load: row.load as ClaimLoad,
     integrity: row.integrity as Integrity,
     author: row.author as string,
@@ -307,10 +308,13 @@ function claimFromRow(row: Row, sources: Source[]): Claim {
     notes: row.notes as string | null,
     replaces: row.replaces as string | null,
     supersededBy: row.superseded_by as string | null,
+    retracted: row.retracted === 1,
+    beside: row.beside as string | null,
     statedAt: row.stated_at as string,
     updatedAt: row.updated_at as string,
     sources,
   };
+  const claim = { ...marks, status: statusOf(marks) };
   return { ...claim, active: isActive(claim) };
 }
 
@@ -409,8 +413,9 @@ function instructionsFromRow(row: Row): InstructionsVersion {
   };
 }
 
+// `isActive` in policy.ts, as SQL: standing by its marks, and let go.
 const ACTIVE =
-  "status = 'standing' AND held = 0 AND integrity != 'unscreened' AND outward IS NOT 1";
+  "superseded_by IS NULL AND retracted = 0 AND beside IS NULL AND held = 0 AND integrity != 'unscreened' AND outward IS NOT 1";
 
 export class ClaimsStore implements ClaimLedger {
   #db: DatabaseSync;
@@ -524,15 +529,14 @@ export class ClaimsStore implements ClaimLedger {
     return this.transaction(() => {
       const now = this.#timestamp();
       this.#run(
-        `INSERT INTO claims (id, text, kind, scope, status, load, integrity,
+        `INSERT INTO claims (id, text, kind, scope, load, integrity,
            author, held, outward, flagged, confirmed_at, notes, replaces,
-           superseded_by, stated_at, updated_at)
+           superseded_by, beside, stated_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         claim.id,
         claim.text,
         claim.kind,
         JSON.stringify(claim.scope),
-        claim.status,
         claim.load,
         claim.integrity,
         claim.author,
@@ -543,6 +547,7 @@ export class ClaimsStore implements ClaimLedger {
         claim.notes ?? null,
         claim.replaces ?? null,
         claim.supersededBy ?? null,
+        claim.beside ?? null,
         now,
         now,
       );
@@ -639,7 +644,7 @@ export class ClaimsStore implements ClaimLedger {
     held: number;
     unconfirmed: number;
   } {
-    const gone = "status NOT IN ('superseded', 'retracted')";
+    const gone = "superseded_by IS NULL AND retracted = 0";
     return {
       active: this.#count(`SELECT count(*) AS n FROM claims WHERE ${ACTIVE}`),
       proposed: this.#count(

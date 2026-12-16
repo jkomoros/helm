@@ -1,0 +1,202 @@
+/**
+ * The decision card: one roomy card for each thing a session waits on the
+ * user for. A question it asked, something to do outside helm, a pitch or
+ * plan to approve, a wait that ran out, a request to be archived all draw
+ * through here, so they look and work alike: a label, what it asks in full,
+ * a little context that opens on "more", big answers (the main one primary
+ * and on `y`, the other on `x`), and a box, always there, to tell it
+ * something else, which Cmd-Enter sends. On the overview it sits under the
+ * goal; in the chat, above the composer. This only draws: the page sends.
+ */
+
+import { html, nothing, type TemplateResult } from "lit";
+import { keyed } from "lit/directives/keyed.js";
+import { unsafeHTML } from "lit/directives/unsafe-html.js";
+import { keycap, MAC } from "./keycaps.ts";
+import { renderMarkdown } from "./markdown.ts";
+
+/** One answer on the card. */
+export interface DecisionAnswer {
+  label: string;
+  title: string;
+  primary?: boolean;
+  /** `y` for the main answer, `x` for the other. */
+  key?: "y" | "x";
+  run: () => void;
+}
+
+export interface Decision {
+  /** Unique to this decision: keys its box and its "more". */
+  key: string;
+  /** Colours the card: what kind of thing waits. */
+  tone: "asks" | "action" | "pitch" | "wait" | "archive";
+  label: string;
+  /** What it asks, drawn. */
+  ask: unknown;
+  /** Long asks (a whole pitch) are clamped until "more". */
+  long?: boolean;
+  /** What came before, in markdown: its last paragraph shows. */
+  context?: string;
+  answers: DecisionAnswer[];
+  /** Adds "Something else…", which focuses the box. */
+  other?: boolean;
+  box: SteerBox;
+  /** Quiet ways out, last. */
+  quiet?: { label: string; title: string; run: () => void }[];
+  busy: boolean;
+}
+
+export interface DecisionUi {
+  open: Set<string>;
+  toggle: (key: string) => void;
+}
+
+export function markdown(text: string): TemplateResult {
+  return html`<div class="md">${unsafeHTML(renderMarkdown(text))}</div>`;
+}
+
+/** A context this long or longer, or of more paragraphs, opens on "more". */
+const SHORT_CONTEXT = 280;
+
+function contextPart(
+  decision: Decision,
+  ui: DecisionUi,
+): TemplateResult | typeof nothing {
+  const context = decision.context?.trim();
+  if (!context) return nothing;
+  const key = `${decision.key}:context`;
+  const open = ui.open.has(key);
+  const paragraphs = context.split(/\n\s*\n/);
+  const last = paragraphs[paragraphs.length - 1];
+  const folds = paragraphs.length > 1 || context.length > SHORT_CONTEXT;
+  return html`
+    <div class="decision-context ${folds && !open ? "folded" : ""}">
+      ${markdown(open || !folds ? context : last)}
+      ${folds
+        ? html`
+          <button class="plain decision-more" aria-expanded="${open}"
+            @click="${() => ui.toggle(key)}">${open ? "less" : "more"}</button>
+        `
+        : nothing}
+    </div>
+  `;
+}
+
+/** The box on a card, for words of the user's own. */
+export interface SteerBox {
+  placeholder: string;
+  /** The box is the answer (an open question): its Send is primary. */
+  main?: boolean;
+  send: string;
+  title: string;
+  /** Sends the words; true once they have gone. */
+  run: (text: string) => Promise<boolean>;
+}
+
+async function send(event: Event, box: SteerBox): Promise<void> {
+  const area = (event.currentTarget as HTMLElement).closest(".decision-reply")
+    ?.querySelector<HTMLTextAreaElement>(".decision-box");
+  const text = area?.value.trim();
+  if (!area || !text) {
+    area?.focus();
+    return;
+  }
+  if (await box.run(text)) area.value = "";
+}
+
+function focusBox(event: Event): void {
+  (event.currentTarget as HTMLElement).closest(".decision-card")
+    ?.querySelector<HTMLTextAreaElement>(".decision-box")?.focus();
+}
+
+/** A box always there to tell it something, which Cmd-Enter sends. */
+export function steerBox(box: SteerBox, busy: boolean): TemplateResult {
+  return html`
+    <div class="decision-reply">
+      <textarea
+        class="decision-box"
+        rows="${box.main ? 3 : 1}"
+        placeholder="${box.placeholder}"
+        aria-label="${box.placeholder}"
+        @keydown="${(event: KeyboardEvent) => {
+          if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault();
+            send(event, box);
+          }
+        }}"
+      ></textarea>
+      <button
+        class="${box.main ? "primary" : ""}"
+        ?disabled="${busy}"
+        title="${box.title} (${MAC ? "⌘" : "Ctrl"}-Enter)"
+        @click="${(event: Event) => send(event, box)}"
+      >${box.send}</button>
+    </div>
+  `;
+}
+
+export function decisionCard(
+  decision: Decision,
+  ui: DecisionUi,
+): unknown {
+  const longKey = `${decision.key}:long`;
+  const clamped = decision.long && !ui.open.has(longKey);
+  const box = decision.box;
+  return keyed(
+    decision.key,
+    html`
+      <section
+        class="decision-card ${decision.tone}"
+        aria-label="${decision.label}"
+      >
+        <header class="decision-label">${decision.label}</header>
+        <div class="decision-ask ${clamped ? "clamped" : ""}">
+          ${decision.ask}
+        </div>
+        ${decision.long
+          ? html`<button class="plain decision-more" @click="${() =>
+            ui.toggle(longKey)}">${clamped ? "Read it all" : "less"}</button>`
+          : nothing}
+        ${contextPart(decision, ui)}
+        ${decision.answers.length > 0 || decision.other
+          ? html`
+            <div class="decision-answers">
+              ${decision.answers.map((answer) =>
+                html`
+                  <button
+                    class="${answer.primary ? "primary" : ""}"
+                    data-key="${answer.key ?? ""}"
+                    ?disabled="${decision.busy}"
+                    title="${answer.title}${answer.key
+                      ? ` (${answer.key})`
+                      : ""}"
+                    @click="${answer.run}"
+                  >${answer.label}${answer.key
+                    ? keycap(answer.key === "y" ? "answer-yes" : "answer-no")
+                    : nothing}</button>
+                `
+              )}
+              ${decision.other
+                ? html`
+                  <button title="Write another answer" @click="${focusBox}"
+                  >Something else…</button>
+                `
+                : nothing}
+            </div>
+          `
+          : nothing}
+        ${steerBox(box, decision.busy)}
+        ${decision.quiet?.length
+          ? html`<div class="decision-quiet">${
+            decision.quiet.map((quiet) =>
+              html`
+                <button class="plain" title="${quiet.title}"
+                  @click="${quiet.run}">${quiet.label}</button>
+              `
+            )
+          }</div>`
+          : nothing}
+      </section>
+    `,
+  );
+}

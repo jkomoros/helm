@@ -55,7 +55,7 @@ Every action the page offers, and where it lives now:
 | Session menu      | Open, Open in new tab, Mark read/unread/done, Rename, Stop, Make it a session of your own, Permission mode ▸, Model ▸, Move to account ▸, Move to directory…, Show under ▸, Machines ▸, Clear finished sub-agents, Show/Hide cleared, Copy session ID, Copy working directory, Feedback about this session…, Archive/Unarchive |
 | Sub-agent menu    | Open transcript, Open its session, Stop, Make it a session, Show in/Clear from sidebar, Copy description, Copy ID                                                                                                                                                                                                              |
 | Session pane head | Sessions (back), Rename, Overview / Chat, Needs (→ shows held card), sub-agent of… (parent), Detach, account, model, mode selects, Archive, Feedback, Details                                                                                                                                                                  |
-| Session body      | Overview sections (expand), pitch/plan Approve / Push back…, "what changed", reviews, pulls refresh; held cards (allow/deny, note, question options, raw input), overage card, archive-ask bar (Keep/Archive), push-back bar ✕                                                                                                 |
+| Session body      | Overview sections (expand), pitch/plan Approve / Push back…, "what changed", reviews, pulls refresh; held cards (allow/deny, note, question options, raw input), overage card, decision cards (answers, box, quiet links)                                                                                                      |
 | Composer          | Attach, textarea, Stop, Send; sub-agent panel with its own composer and Stop                                                                                                                                                                                                                                                   |
 | Banners           | Update / Not yet / Now, checkout alert, ⓘ info bubbles                                                                                                                                                                                                                                                                         |
 | Footer            | Usage (expand, per profile detail)                                                                                                                                                                                                                                                                                             |
@@ -174,23 +174,28 @@ button shows its keycap. A card with no such button (a question with several
 answers) takes no `y`. `⇧Y` (the other kind of yes) and `t` (edit the words) are
 not bound: the second yes is on the quiet row, a press away.
 
-**As built for the bar that asks.** Under the chat, one bar says what a session
-waits on the user for: the question its last words asked, a `waiting_on_user`
-action, a pitch or plan to decide on, or a wait that ran out. It is the one
-thing asked, as Claims' Next card is, so it needs no focusing key: while it
-shows, in the `session` scope,
+**As built for the decision card.** One roomy card says what a session waits on
+the user for (`src/client/decision-view.ts`): the question its last words asked,
+a `waiting_on_user` action, a pitch or plan to decide on, a wait that ran out,
+or a request to be archived. On the overview it sits under the goal (a pitch or
+plan is its own mark card there, headed "Waits on your decision"); in the chat,
+above the composer. It is the one thing asked, as Claims' Next card is, so it
+needs no focusing key: while it shows, in the `session` scope,
 
-| Keys | On the bar that asks                                    |
-| ---- | ------------------------------------------------------- |
-| `y`  | The main answer: Yes, do it / Done / Approve / Wake now |
-| `x`  | The other: No / Push back… / Stop waiting               |
+| Keys | On the decision card                                       |
+| ---- | ---------------------------------------------------------- |
+| `y`  | The main answer: Yes / Done / Approve / Wake now / Archive |
+| `x`  | The other: No / Stop waiting                               |
 
-Each presses the bar's button that carries its `data-key`, as on Claims. When
-the question offers choices ("A or B", or a numbered list) the bar shows those
-instead of Yes and No, and neither key is bound: there is no one main answer. A
-quick answer is sent with the question quoted (the quote-chip framing), and
-Reply… puts that quote in the composer for an answer of the user's own. `x` was
-free in a session, and `y` is Claims' only on its own page, so neither clashes.
+Each presses the card's button that carries its `data-key`, as on Claims. A
+question is read by `readQuestion` (`src/client/answers.ts`): when it offers
+choices ("A or B", "…: A, B, or something else", or a numbered list) the card
+shows those and "Something else…" instead of Yes and No, and neither key is
+bound; an open question ("How should…?", "What…?") gets no quick answer at all,
+only the box, so `y` never answers one. Every card has a box, always shown, to
+tell the agent something else; `⌘↵` sends it. A question's answer goes with the
+question quoted (the quote-chip framing). `x` was free in a session, and `y` is
+Claims' only on its own page, so neither clashes.
 
 ### Typing (in any text box)
 

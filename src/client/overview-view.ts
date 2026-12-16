@@ -43,7 +43,8 @@ import {
   tail,
   turnsAgo,
 } from "./overview-model.ts";
-import { tip } from "./keycaps.ts";
+import { keycap, tip } from "./keycaps.ts";
+import { steerBox } from "./decision-view.ts";
 import { placeHash } from "./subagents.ts";
 
 export interface OverviewContext {
@@ -64,7 +65,12 @@ export interface OverviewContext {
   open: Set<string>;
   toggle: (key: string) => void;
   approve: (mark: OverviewMark) => void;
-  pushBack: (mark: OverviewMark) => void;
+  /** Sends the user's words as a push back on the mark; true once sent. */
+  pushBack: (mark: OverviewMark, text: string) => Promise<boolean>;
+  /** What else waits on the user, as decision cards, under the goal. */
+  decisions: unknown;
+  /** The seq of the pitch or plan the session waits on a decision on. */
+  awaited: number | null;
   /** Takes a mark off the overview; the page offers Undo. */
   dismiss: (mark: OverviewMark) => void;
   /** The user locks an open assumption. */
@@ -407,14 +413,20 @@ function markCard(
 ): TemplateResult {
   const changesKey = `changes:${mark.seq}`;
   const showing = context.open.has(changesKey);
-  const pitch = mark.label === "pitch";
+  const awaited = context.awaited === mark.seq;
+  const pitch = mark.label === "pitch" || awaited;
   const decision = mark.decision;
   return html`
     <article
       class="ov-card mark ${KNOWN_CARDS.has(mark.label)
         ? mark.label
         : "custom"} by-${mark.origin} said-by-${mark
-        .author ?? "none"} ${stale ? "stale" : ""}">
+        .author ?? "none"} ${stale ? "stale" : ""} ${awaited
+        ? "decision-card awaiting"
+        : ""}">
+      ${awaited
+        ? html`<header class="decision-label">Waits on your decision</header>`
+        : nothing}
       <header>
         <span class="mark-label">${mark.label} v${mark.version}</span>
         ${progressBadge(mark.progress)}
@@ -477,12 +489,20 @@ function markCard(
             ${decision?.verdict === "approve" ? nothing : html`
               <button
                 class="primary"
+                data-key="${awaited ? "y" : ""}"
+                title="Approve this ${mark.label}${awaited ? " (y)" : ""}"
                 ?disabled="${context.busy(`decide:${mark.seq}`)}"
                 @click="${() => context.approve(mark)}"
-              >Approve</button>
+              >Approve${awaited ? keycap("answer-yes") : nothing}</button>
             `}
-            <button @click="${() => context.pushBack(mark)}">Push back…</button>
           </footer>
+          ${steerBox({
+            placeholder: "Push back: tell it what to change…",
+            send: "Push back",
+            title:
+              `Send, and record that you pushed back on this ${mark.label}`,
+            run: (text) => context.pushBack(mark, text),
+          }, context.busy(`decide:${mark.seq}`))}
         `
         : nothing}
     </article>
@@ -1301,7 +1321,7 @@ export function overviewView(context: OverviewContext): TemplateResult {
   const bottom = new Set(["said", "reply"]);
   return html`
     <section class="overview">
-      ${goalSection(overview, context)}
+      ${goalSection(overview, context)} ${context.decisions}
       <div class="ov-status" role="status">
         <span class="dot ${overview.status.status}"></span>
         ${line.map((part, index) =>

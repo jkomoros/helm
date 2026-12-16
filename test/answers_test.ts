@@ -1,39 +1,62 @@
 import { assertEquals } from "@std/assert";
-import { choicesOf } from "../src/client/answers.ts";
+import { choicesOf, readQuestion } from "../src/client/answers.ts";
 
 const labels = (question: string, message = "") =>
   choicesOf(question, message)?.map((each) => each.label) ?? null;
 
-Deno.test("a plain yes-or-no question offers no choices", () => {
-  assertEquals(
-    labels(
-      "Should I resume and land the list/delete commands and the settings wording?",
-    ),
-    null,
-  );
-  assertEquals(labels("Want me to merge it?"), null);
-  assertEquals(labels("Should I merge it or not?"), null);
+/** What kind of answer each question takes, and its choices. */
+const TABLE: [string, "yes-no" | "open" | string[], boolean?][] = [
+  // The question the user saw get "Yes, do it": open, with two choices.
+  [
+    "How should agents read email, calendar and other data from Cloud ACE: a particular `app` flag or instance, a different tool, or something else?",
+    ["A particular app flag or instance", "A different tool"],
+    true,
+  ],
+  ["Should I resume and land the list/delete commands?", "yes-no"],
+  ["Want me to merge it?", "yes-no"],
+  ["Should I merge it or not?", "yes-no"],
+  ["If that works, should I merge it?", "yes-no"],
+  ["I'll merge it once CI is green, okay?", "yes-no"],
+  ["Is it a bug or a feature?", ["A bug", "A feature"]],
+  ["Should I land it now or wait for CI?", ["Land it now", "Wait for CI"]],
+  [
+    "Should I land it now or wait for CI, or something else?",
+    ["Land it now", "Wait for CI"],
+    true,
+  ],
+  ["How should I name the flag?", "open"],
+  ["What do you want the default to be?", "open"],
+  ["Which of these should go first?", "open"],
+  ["If not, how should it read the data?", "open"],
+  ["Should I do A, B or C?", "open"],
+  ["Should I do A or B or C?", "open"],
+  ["Merge now or after the release?", "open"],
+  ["Thoughts?", "open"],
+  ["Pick one: red, green, or blue?", ["Red", "Green", "Blue"]],
+];
+
+Deno.test("each question reads as choices, yes-or-no, or open", () => {
+  for (const [question, want, other] of TABLE) {
+    const read = readQuestion(question);
+    const got = read.kind === "choices"
+      ? read.choices.map((each) => each.label)
+      : read.kind;
+    assertEquals(got, want, question);
+    if (read.kind === "choices") {
+      assertEquals(read.other, other ?? false, question);
+    }
+  }
 });
 
-Deno.test("A or B after a lead-in offers both", () => {
-  assertEquals(labels("Should I land it now or wait for CI?"), [
-    "Land it now",
-    "Wait for CI",
-  ]);
-  assertEquals(labels("Do you want me to fix it here, or open an issue?"), [
-    "Fix it here",
-    "Open an issue",
-  ]);
+Deno.test("a choice sends its words, backticks and all", () => {
   assertEquals(
     choicesOf("Should I land it now or wait for CI?")?.[1].text,
     "Wait for CI.",
   );
-});
-
-Deno.test("an or it cannot read plainly is left to Yes and No", () => {
-  assertEquals(labels("Is it a bug or a feature?"), null);
-  assertEquals(labels("Should I do A, B or C?"), null);
-  assertEquals(labels("Should I do A or B or C?"), null);
+  assertEquals(
+    choicesOf("Which: `app --ace` or a new tool?")?.[0].text,
+    "`app --ace`.",
+  );
 });
 
 Deno.test("a numbered list after the question offers its items", () => {
@@ -71,4 +94,5 @@ Deno.test("a list far from the question, or too long, is not read", () => {
   const long = ["Which?", ...[1, 2, 3, 4, 5, 6].map((n) => `${n}. item`)]
     .join("\n");
   assertEquals(labels("Which?", long), null);
+  assertEquals(readQuestion("Which?", long).kind, "open");
 });

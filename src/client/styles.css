@@ -2152,67 +2152,182 @@ details.bus[open] .bus-who {
   line-height: 15px;
 }
 
-.archive-ask-bar {
+/* The decision card: what waits on the user, roomy, with its answers. In
+   the chat it sits above the composer, scrolling if it grows tall; on the
+   overview, under the goal. */
+.decision-list {
   flex: none;
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
-  margin: 0 max(16px, calc((100% - 860px) / 2)) 8px;
-  padding: 6px 10px;
-  border: 1px dashed var(--line);
-  border-radius: var(--radius);
-  font-size: 13px;
-  color: var(--muted);
 }
 
-.archive-ask-text {
+.decision-list.on-chat {
+  max-height: 55dvh;
+  overflow-y: auto;
+  margin: 0 max(16px, calc((100% - 860px) / 2)) 8px;
+}
+
+.decision-list.on-overview {
+  margin: 8px 0 12px;
+}
+
+.decision-card {
+  --tone: var(--waiting);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border: 1px solid var(--tone);
+  border-left-width: 4px;
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--tone) 6%, var(--raised));
+  font-size: 14px;
+}
+
+.decision-card.pitch {
+  --tone: var(--provider-claude, var(--accent));
+}
+
+.decision-card.archive {
+  --tone: var(--muted);
+}
+
+.decision-card.awaiting {
+  border-color: var(--waiting);
+  border-left-width: 4px;
+}
+
+.decision-label {
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 11.5px;
+  color: var(--tone, var(--waiting));
+}
+
+.decision-card.awaiting .decision-label {
+  color: var(--waiting);
+  margin-bottom: 2px;
+}
+
+.decision-ask {
+  font-size: 15.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.decision-ask .md > :first-child,
+.decision-context .md > :first-child {
+  margin-top: 0;
+}
+
+.decision-ask .md > :last-child,
+.decision-context .md > :last-child {
+  margin-bottom: 0;
+}
+
+.decision-ask > p {
+  margin: 0;
+}
+
+.decision-ask.clamped {
+  max-height: 11em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black 70%, transparent);
+}
+
+/* In the chat the pitch is in the transcript above: a glimpse will do. */
+.decision-list.on-chat .decision-ask.clamped {
+  max-height: 5em;
+}
+
+.decision-context {
+  color: var(--muted);
+  font-size: 13.5px;
+  overflow-wrap: anywhere;
+}
+
+.decision-more {
+  align-self: flex-start;
+  padding: 0;
+  font-size: 12.5px;
+  color: var(--accent);
+}
+
+.decision-answers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.decision-answers button {
+  min-height: 36px;
+  padding: 6px 14px;
+  font-size: 14px;
+  text-align: left;
+}
+
+.decision-reply {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.decision-reply textarea {
   flex: 1;
   min-width: 0;
-  overflow-wrap: anywhere;
+  min-height: 36px;
+  resize: vertical;
+  font: inherit;
+  font-size: 14px;
+  padding: 7px 10px;
 }
 
-.archive-ask-text strong {
-  color: var(--text);
+.decision-reply button {
+  min-height: 36px;
+  padding: 6px 14px;
 }
 
-.waiting-bar {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0 max(16px, calc((100% - 860px) / 2)) 8px;
-  padding: 6px 10px;
-  border: 1px solid var(--waiting);
-  border-radius: var(--radius);
-  font-size: 13px;
+.ov-card.awaiting .decision-reply {
+  margin-top: 8px;
 }
 
-.waiting-text {
-  flex: 1 1 280px;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-/* The bar that asks: its answers sit together, wrapping under the words
-   on a narrow screen; the way out is quieter than the answers. */
-.answer-bar {
-  flex-wrap: wrap;
-}
-
-.answer-actions {
-  flex: 0 1 auto;
-  min-width: 0;
+.decision-quiet {
   display: flex;
   flex-wrap: wrap;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
+  gap: 12px;
 }
 
-.answer-quiet {
+.decision-quiet button {
+  padding: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: 12.5px;
+}
+
+@media (max-width: 760px) {
+  .decision-card {
+    padding: 12px;
+  }
+
+  .decision-answers button {
+    flex: 1 1 100%;
+    min-height: 44px;
+  }
+
+  .decision-reply {
+    flex-wrap: wrap;
+  }
+
+  .decision-reply textarea {
+    flex-basis: 100%;
+    min-height: 44px;
+  }
+
+  .decision-reply button {
+    min-height: 44px;
+    margin-left: auto;
+  }
 }
 
 .waiting-copy {

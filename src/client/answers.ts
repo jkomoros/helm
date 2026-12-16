@@ -1,8 +1,9 @@
 /**
- * Quick answers to the question a session's last words asked, for the bar
- * under its chat: Yes and No, or, when the question plainly offers a few
- * choices, those choices. Kept simple on purpose: a question it cannot
- * read gets Yes and No, and Reply… is always there for anything else.
+ * How to answer the question a session's last words asked, for its decision
+ * card: the choices it offers, Yes and No for a plain yes-or-no question,
+ * or, for an open question ("How should…?", "A or B?" it cannot read), no
+ * quick answer at all, only the box to write one. Kept simple on purpose,
+ * and wary: Yes is offered only where the question plainly takes one.
  */
 
 /** One answer button: what it says, and what it sends. */
@@ -12,8 +13,19 @@ export interface QuickAnswer {
   text: string;
 }
 
-export const YES: QuickAnswer = { label: "Yes, do it", text: "Yes, do it." };
+export const YES: QuickAnswer = { label: "Yes", text: "Yes." };
 export const NO: QuickAnswer = { label: "No", text: "No." };
+
+/** What kind of answer a question takes. */
+export type QuestionRead =
+  | {
+    kind: "choices";
+    choices: QuickAnswer[];
+    /** It offered "something else" too, or a choice was not read. */
+    other: boolean;
+  }
+  | { kind: "yes-no" }
+  | { kind: "open" };
 
 /** More than this many choices is not a quick answer. */
 const MAX_CHOICES = 5;
@@ -24,21 +36,59 @@ const NUMBERED = /^\s*(?:\d{1,2}|[A-Za-z])[.)]\s+(.+?)\s*$/;
 /** "Should I", "Do you want me to", "Would you prefer"… before the choice. */
 const LEAD_IN =
   /^(?:(?:so|then|ok|okay),?\s+)?(?:should|shall|do|would|can|could|will)\s+(?:i|we|you)(?:\s+(?:want|like|prefer|rather))?(?:\s+(?:me|us))?(?:\s+to)?\s+(?:either\s+)?/i;
+/** "Is it", "Are these"… before "A or B". */
+const IS_LEAD_IN = /^(?:is|are|was|were)\s+(?:it|this|that|these|those)\s+/i;
+/** "something else", "anything else", "neither": not a choice of its own. */
+const OTHER = /^(?:something|anything)\s+else\b|^(?:neither|other|another)\b/i;
+/** A clause before the question proper: "If not, …", "So, …". */
+const LEADING_CLAUSE =
+  /^(?:(?:if|once|given|since|assuming|otherwise|alternatively|then|so|and|but|ok|okay|also|either\s+way)\b[^,?]*,\s*)+/i;
+/** The words that open an open question. */
+const OPEN_WORD = /^(?:how|what|which|where|when|why|who|whom|whose)\b/i;
+/** The words that open a question answered yes or no. */
+const YES_NO_WORD =
+  /^(?:should|shall|do|does|did|would|will|can|could|may|might|must|is|are|was|were|am|have|has|had|want|ok|okay|ready|happy|good|fine|sound|sounds|any|anything|go|agree|mind|ship|land|merge|proceed)\b/i;
+/** "…, okay?", "…, right?": a tag that asks for a yes. */
+const TAG =
+  /,\s*(?:ok|okay|right|yes|alright|all right|sound good|agreed)\s*$/i;
 
 /**
- * The choices a question offers, or null for a plain yes-or-no one:
- * a numbered or lettered list closing `message` just after the question,
- * else "A or B" in the question itself, after a lead-in such as "Should I".
+ * Reads a question: its choices, a numbered or lettered list closing
+ * `message` around the question, else a list after a colon ("…: A, B, or
+ * something else?"), else "A or B" after a lead-in such as "Should I".
+ * Failing that, a plain yes-or-no question by its first word; anything
+ * else is open.
  */
+export function readQuestion(question: string, message = ""): QuestionRead {
+  const choices = listChoices(question, message) ?? colonChoices(question) ??
+    orChoices(question);
+  if (choices) return { kind: "choices", ...choices };
+  const body = plain(question).replace(LEADING_CLAUSE, "");
+  if (OPEN_WORD.test(body)) return { kind: "open" };
+  // "A or B" it could not read is no yes-or-no question; "or not" is.
+  if (/\bor\b(?!\s+(?:not|no)\b)/i.test(body)) return { kind: "open" };
+  if (YES_NO_WORD.test(body) || TAG.test(body)) return { kind: "yes-no" };
+  return { kind: "open" };
+}
+
+/** The choices a question offers, or null: see `readQuestion`. */
 export function choicesOf(
   question: string,
   message = "",
 ): QuickAnswer[] | null {
-  return listChoices(question, message) ?? orChoices(question);
+  const read = readQuestion(question, message);
+  return read.kind === "choices" ? read.choices : null;
+}
+
+type Choices = { choices: QuickAnswer[]; other: boolean };
+
+/** The question without markdown emphasis or its closing "?". */
+function plain(question: string): string {
+  return question.replace(/\*\*/g, "").trim().replace(/\?+\W*$/, "");
 }
 
 /** A list of two to five items, right after the line that asks. */
-function listChoices(question: string, message: string): QuickAnswer[] | null {
+function listChoices(question: string, message: string): Choices | null {
   const lines = message.replace(/\*\*/g, "").split("\n");
   const asked = question.replace(/\*\*/g, "").trim();
   const at = lines.findLastIndex((line) => asked && line.includes(asked));
@@ -63,32 +113,79 @@ function listChoices(question: string, message: string): QuickAnswer[] | null {
     items.reverse();
   }
   if (items.length < 2 || items.length > MAX_CHOICES) return null;
-  return items.map((item, index) => ({
-    label: short(`${index + 1}. ${item}`),
-    text: `${index + 1}. ${item}`,
-  }));
+  return {
+    choices: items.map((item, index) => ({
+      label: short(`${index + 1}. ${item}`),
+      text: `${index + 1}. ${item}`,
+    })),
+    other: false,
+  };
+}
+
+/**
+ * "How should agents read it: a flag, a different tool, or something
+ * else?": a flag, a different tool, and another answer besides.
+ */
+function colonChoices(question: string): Choices | null {
+  const body = plain(question);
+  const colon = body.lastIndexOf(": ");
+  if (colon < 0) return null;
+  const parts = alternatives(body.slice(colon + 2));
+  return parts && toChoices(parts);
 }
 
 /** "Should I land it now or wait for CI?": land it now, wait for CI. */
-function orChoices(question: string): QuickAnswer[] | null {
-  const body = question.replace(/\*\*/g, "").trim().replace(/\?+\W*$/, "");
-  const lead = LEAD_IN.exec(body);
+function orChoices(question: string): Choices | null {
+  const body = plain(question);
+  const lead = LEAD_IN.exec(body) ?? IS_LEAD_IN.exec(body);
   if (!lead) return null;
-  const rest = body.slice(lead[0].length);
-  const parts = rest.split(/,?\s+or\s+/i);
-  if (parts.length !== 2) return null;
-  const [first, second] = parts.map((part) => part.trim());
-  // "or not", "or something else" leave it a yes-or-no question, and a
-  // list ("A, B or C") is not read.
-  if (
-    !first || !second || first.includes(",") ||
-    /^(?:not|no|something|anything)\b/i.test(second)
-  ) return null;
-  if (first.length > MAX_LABEL || second.length > MAX_LABEL) return null;
-  return [first, second].map((choice) => ({
-    label: capital(choice),
-    text: `${capital(choice)}.`,
-  }));
+  const parts = alternatives(body.slice(lead[0].length));
+  // After a lead-in, a list of three ("do A, B or C") shares words the
+  // buttons would lose: only two are read.
+  if (!parts) return null;
+  const real = parts.filter((part) => !OTHER.test(part));
+  if (real.length !== 2 || real.some((part) => part.includes(","))) {
+    return null;
+  }
+  return toChoices(parts);
+}
+
+/**
+ * The alternatives in "A, B, or C" or "A or B", or null when the words are
+ * not such a list. "or not" leaves it a yes-or-no question.
+ */
+function alternatives(text: string): string[] | null {
+  const trimmed = text.trim();
+  if (trimmed.includes(",")) {
+    const parts = trimmed.split(/\s*,\s*/);
+    const last = parts.length - 1;
+    // A list of choices ends "…, or C"; "A, B, C" is not one.
+    if (!/^or\s+/i.test(parts[last])) return null;
+    parts[last] = parts[last].replace(/^or\s+/i, "");
+    // "A or B, or something else" is A, B and something else.
+    const spread = parts.length === 2 && !OTHER.test(parts[0])
+      ? [...parts[0].split(/\s+or\s+/i), parts[1]]
+      : parts;
+    return spread.every(Boolean) ? spread : null;
+  }
+  const parts = trimmed.split(/\s+or\s+/i);
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  if (/^(?:not|no)\b/i.test(parts[1])) return null;
+  return parts;
+}
+
+function toChoices(parts: string[]): Choices | null {
+  const other = parts.some((part) => OTHER.test(part));
+  const real = parts.filter((part) => !OTHER.test(part));
+  if (real.length < 2 || real.length > MAX_CHOICES) return null;
+  if (real.some((part) => part.length > MAX_LABEL)) return null;
+  return {
+    choices: real.map((choice) => ({
+      label: capital(choice.replace(/`/g, "")),
+      text: `${capital(choice)}.`,
+    })),
+    other,
+  };
 }
 
 function capital(text: string): string {
@@ -97,4 +194,16 @@ function capital(text: string): string {
 
 function short(text: string): string {
   return text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text;
+}
+
+/**
+ * What the agent said before its question, for the card's context: the
+ * message up to the line that asks, or "" when the question is not found.
+ */
+export function contextBefore(question: string, message: string): string {
+  const asked = question.trim();
+  const at = asked ? message.lastIndexOf(asked) : -1;
+  if (at < 0) return "";
+  const start = message.lastIndexOf("\n", at);
+  return message.slice(0, start < 0 ? 0 : start).trim();
 }

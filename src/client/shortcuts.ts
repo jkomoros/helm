@@ -250,19 +250,19 @@ export const SHORTCUTS = [
     group: "This session",
     scope: "session",
   },
-  // The bar under the chat that asks the user something: its buttons
-  // carry these keys, and only while it shows.
+  // The decision card that asks the user something: its buttons carry
+  // these keys, and only while it shows. An open question has neither.
   {
     id: "answer-yes",
     keys: ["y"],
-    label: "Answer what it asks: Yes, Done or Approve",
+    label: "Answer what it asks: Yes, Done, Approve or Archive",
     group: "This session",
     scope: "session",
   },
   {
     id: "answer-no",
     keys: ["x"],
-    label: "Answer what it asks: No, or Push back…",
+    label: "Answer what it asks: No, or Stop waiting",
     group: "This session",
     scope: "session",
   },

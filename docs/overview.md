@@ -59,9 +59,10 @@ From the top:
    of the `pitch` mark: "PITCH v3 · marked by the agent · 2 turns ago" (or
    "marked by you" for the user's override, with "your words" on a prompt of
    theirs), the text as helm copied it, and "what changed since v2 ▸", which
-   opens a paragraph redline in place of the text. Approve, and Push back…,
-   which focuses the composer: the next message sent records a `revise` decision
-   with its words as the note, then goes to the agent as usual. Other labels
+   opens a paragraph redline in place of the text. Approve, and a box to push
+   back in: what is sent there goes to the agent, then records a `revise`
+   decision with its words as the note. The pitch or plan the session waits on
+   is headed "Waits on your decision", and its Approve takes `y`. Other labels
    (`plan`, `report`, `done-when`, the user's own) follow as cards of their own,
    newest first; the overview has no control to mark one. Mark cards are drawn
    whole while they are open: they are the point. A mark the user decided on

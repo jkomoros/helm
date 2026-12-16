@@ -174,6 +174,24 @@ button shows its keycap. A card with no such button (a question with several
 answers) takes no `y`. `⇧Y` (the other kind of yes) and `t` (edit the words) are
 not bound: the second yes is on the quiet row, a press away.
 
+**As built for the bar that asks.** Under the chat, one bar says what a session
+waits on the user for: the question its last words asked, a `waiting_on_user`
+action, a pitch or plan to decide on, or a wait that ran out. It is the one
+thing asked, as Claims' Next card is, so it needs no focusing key: while it
+shows, in the `session` scope,
+
+| Keys | On the bar that asks                                    |
+| ---- | ------------------------------------------------------- |
+| `y`  | The main answer: Yes, do it / Done / Approve / Wake now |
+| `x`  | The other: No / Push back… / Stop waiting               |
+
+Each presses the bar's button that carries its `data-key`, as on Claims. When
+the question offers choices ("A or B", or a numbered list) the bar shows those
+instead of Yes and No, and neither key is bound: there is no one main answer. A
+quick answer is sent with the question quoted (the quote-chip framing), and
+Reply… puts that quote in the composer for an answer of the user's own. `x` was
+free in a session, and `y` is Claims' only on its own page, so neither clashes.
+
 ### Typing (in any text box)
 
 | Keys      | Does                                                                                                                 |

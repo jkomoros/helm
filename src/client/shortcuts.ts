@@ -250,6 +250,22 @@ export const SHORTCUTS = [
     group: "This session",
     scope: "session",
   },
+  // The bar under the chat that asks the user something: its buttons
+  // carry these keys, and only while it shows.
+  {
+    id: "answer-yes",
+    keys: ["y"],
+    label: "Answer what it asks: Yes, Done or Approve",
+    group: "This session",
+    scope: "session",
+  },
+  {
+    id: "answer-no",
+    keys: ["x"],
+    label: "Answer what it asks: No, or Push back…",
+    group: "This session",
+    scope: "session",
+  },
   // Claims, on Next: the card shown is the one they act on.
   {
     id: "claims-yes",

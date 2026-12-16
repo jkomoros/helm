@@ -42,6 +42,7 @@ import { ClaimsPane } from "./claims-view.ts";
 import { SENT_TAG } from "../host/claims/policy.ts";
 import { sendOnChord } from "./keys.ts";
 import { keycap, MAC, tip } from "./keycaps.ts";
+import { choicesOf, NO, type QuickAnswer, YES } from "./answers.ts";
 import {
   afterPark,
   caughtUpNote,
@@ -204,6 +205,18 @@ const STATUS_LABEL: Record<SessionRecord["status"], string> = {
 };
 
 /** The sub-agent the overlay shows. */
+/** One answer on the bar that asks the user something. */
+interface BarAnswer {
+  label: string;
+  title: string;
+  primary?: boolean;
+  /** `y` for the main answer, `x` for the other. */
+  key?: "y" | "x";
+  /** The busy key that disables it while its command runs. */
+  busy?: string;
+  run: () => void;
+}
+
 interface OpenSubagent {
   id: string;
   title: string;
@@ -1361,6 +1374,13 @@ export class HelmApp extends LitElement {
     this.requestUpdate();
   }
 
+  /** The open session's answer bar button that carries a key, if live. */
+  #barButton(key: "y" | "x"): HTMLButtonElement | null {
+    return this.querySelector<HTMLButtonElement>(
+      `.pane.session .answer-bar button[data-key="${key}"]:not([disabled])`,
+    );
+  }
+
   /** What each shortcut does; the type makes one for every shortcut. */
   #bindings: Record<ShortcutId, { run(): void; enabled(): boolean }> = {
     "claims-yes": {
@@ -1437,6 +1457,14 @@ export class HelmApp extends LitElement {
       run: () => {
         location.hash = "#/claims";
       },
+    },
+    "answer-yes": {
+      enabled: () => this.#barButton("y") !== null,
+      run: () => this.#barButton("y")?.click(),
+    },
+    "answer-no": {
+      enabled: () => this.#barButton("x") !== null,
+      run: () => this.#barButton("x")?.click(),
     },
     "go-overview": {
       enabled: () => this.#currentId !== null,
@@ -5450,48 +5478,151 @@ export class HelmApp extends LitElement {
   }
 
   /**
+   * The one bar under the chat that says what a session waits on the user
+   * for: what it is, then the answers. The question, a `waiting_on_user`
+   * action, a pitch or plan to decide on and a wait that ran out all draw
+   * through here, so they look and work alike: the main answer is primary
+   * and takes `y`, the other takes `x`, Reply… puts the words asked in the
+   * composer as a quote, and a quiet way out comes last.
+   */
+  #answerBar(options: {
+    session: SessionRecord;
+    label: string;
+    text: unknown;
+    answers: BarAnswer[];
+    reply?: () => void;
+    quiet?: { label: string; title: string; run: () => void };
+  }): TemplateResult {
+    const { label, text, answers, reply, quiet } = options;
+    return html`
+      <section class="waiting-bar answer-bar" aria-label="${label}">
+        <span class="waiting-text"><strong>${label}:</strong> ${text}</span>
+        <span class="answer-actions">
+          ${answers.map((answer) =>
+            html`
+              <button
+                class="${answer.primary ? "primary" : ""}"
+                data-key="${answer.key ?? ""}"
+                ?disabled="${answer.busy !== undefined &&
+                  this.#busy.has(answer.busy)}"
+                title="${answer.title}${answer.key ? ` (${answer.key})` : ""}"
+                @click="${answer.run}"
+              >${answer.label}${answer.key
+                ? keycap(answer.key === "y" ? "answer-yes" : "answer-no")
+                : nothing}</button>
+            `
+          )}
+          ${reply
+            ? html`
+              <button
+                title="Write your own answer, with this quoted"
+                @click="${reply}"
+              >Reply…</button>
+            `
+            : nothing}
+          ${quiet
+            ? html`
+              <button
+                class="plain answer-quiet"
+                title="${quiet.title}"
+                @click="${quiet.run}"
+              >${quiet.label}</button>
+            `
+            : nothing}
+        </span>
+      </section>
+    `;
+  }
+
+  /**
+   * Sends a quick answer, with the words it answers quoted by helm as the
+   * agent's (the quote-chip mechanism), so the agent knows what was
+   * answered.
+   */
+  #sendAnswer(
+    session: SessionRecord,
+    quoted: { quote: string; seq?: number; mark?: number },
+    text: string,
+    busy: string,
+  ): void {
+    this.#command({
+      kind: "prompt",
+      sessionId: session.id,
+      text,
+      comments: forHelm([{ ...quoted, who: "agent", text: "" }]),
+    }, busy);
+  }
+
+  /** Puts the words asked in the composer as a quote, and focuses it. */
+  #replyWithQuote(
+    session: SessionRecord,
+    quoted: { quote: string; seq?: number; mark?: number },
+  ): void {
+    const chips = this.#comments.list(session.id);
+    const there = chips.some((chip) => chip.quote === quoted.quote.trim());
+    if (!there) {
+      this.#comments.add(session.id, { ...quoted, who: "agent", text: "" });
+    }
+    this.requestUpdate();
+    this.updateComplete.then(() =>
+      this.querySelector<HTMLTextAreaElement>(
+        ".pane.session .composer textarea",
+      )?.focus()
+    );
+  }
+
+  /** The agent's newest words in the open session's chat, if they show. */
+  #newestWords(session: SessionRecord): { text: string; seq?: number } {
+    const reply = this.#currentId === session.id
+      ? newestReply(this.#transcript)
+      : null;
+    return reply && !reply.streaming
+      ? { text: reply.text, seq: reply.seq }
+      : { text: "" };
+  }
+
+  /**
    * What a session waits on the user to do outside helm (`waiting_on_user`):
-   * a bar under its last message, each command in it with a Copy button,
-   * and Done, which tells the agent the user did it.
+   * each command in it with a Copy button, and Done, which tells the agent
+   * the user did it.
    */
   #waitingBar(session: SessionRecord): TemplateResult | typeof nothing {
     if (!session.asks || session.awaits?.kind !== "action") return nothing;
     const action = session.awaits.action;
     const busy = `waiting:${session.id}`;
     const parts = action.split(/`([^`\n]+)`/);
-    return html`
-      <section class="waiting-bar" aria-label="Waiting on you">
-        <span class="waiting-text">
-          <strong>Waiting on you:</strong> ${parts.map((part, index) =>
-            index % 2 === 0 ? part : html`<code>${part}</code><button
+    const words = this.#newestWords(session);
+    const quoted = { quote: action, seq: words.seq };
+    return this.#answerBar({
+      session,
+      label: "Waiting on you",
+      text: parts.map((part, index) =>
+        index % 2 === 0 ? part : html`<code>${part}</code><button
                 class="plain waiting-copy"
                 title="Copy to clipboard"
                 @click="${(event: Event) => {
-              const button = event.currentTarget as HTMLElement;
-              writeClipboard(part).then(
-                () => (button.textContent = "Copied"),
-                () => (button.textContent = "Failed"),
-              );
-            }}"
+          const button = event.currentTarget as HTMLElement;
+          writeClipboard(part).then(
+            () => (button.textContent = "Copied"),
+            () => (button.textContent = "Failed"),
+          );
+        }}"
               >Copy</button>`
-          )}
-        </span>
-        <button
-          class="primary"
-          ?disabled="${this.#busy.has(busy)}"
-          title="Tell it you have done this"
-          @click="${() =>
-            this.#command(
-              {
-                kind: "prompt",
-                sessionId: session.id,
-                text: `Done: ${action}`,
-              },
-              busy,
-            )}"
-        >Done</button>
-      </section>
-    `;
+      ),
+      answers: [{
+        label: "Done",
+        title: "Tell it you have done this",
+        primary: true,
+        key: "y",
+        busy,
+        run: () =>
+          this.#command(
+            { kind: "prompt", sessionId: session.id, text: `Done: ${action}` },
+            busy,
+          ),
+      }],
+      reply: () => this.#replyWithQuote(session, quoted),
+    });
   }
 
   /**
@@ -5503,45 +5634,132 @@ export class HelmApp extends LitElement {
     const busy = `wait:${session.id}`;
     const send = (action: "wake" | "stop") =>
       this.#command({ kind: "wait", sessionId: session.id, action }, busy);
-    return html`
-      <section class="waiting-bar" aria-label="Its wait ran out">
-        <span class="waiting-text">
-          <strong>Nothing it waited on happened in ${session.awaits
-            .days}d:</strong> ${session.awaits.summary}
-        </span>
-        <button
-          ?disabled="${this.#busy.has(busy)}"
-          title="Leave it be: it waits on nothing now"
-          @click="${() => send("stop")}"
-        >Stop waiting</button>
-        <button
-          class="primary"
-          ?disabled="${this.#busy.has(busy)}"
-          title="Wake it, saying its wait ran out"
-          @click="${() => send("wake")}"
-        >Wake now</button>
-      </section>
-    `;
+    return this.#answerBar({
+      session,
+      label: `Nothing it waited on happened in ${session.awaits.days}d`,
+      text: session.awaits.summary,
+      answers: [{
+        label: "Wake now",
+        title: "Wake it, saying its wait ran out",
+        primary: true,
+        key: "y",
+        busy,
+        run: () => send("wake"),
+      }, {
+        label: "Stop waiting",
+        title: "Leave it be: it waits on nothing now",
+        key: "x",
+        busy,
+        run: () => send("stop"),
+      }],
+    });
+  }
+
+  /**
+   * A pitch or plan the agent marked, waiting on the user's decision:
+   * Approve, or Push back… with words of their own, as its card on the
+   * overview offers.
+   */
+  #decisionBar(
+    session: SessionRecord,
+    view: SessionView,
+  ): TemplateResult | typeof nothing {
+    const awaits = session.awaits;
+    if (
+      !session.asks || (awaits?.kind !== "pitch" && awaits?.kind !== "plan")
+    ) {
+      return nothing;
+    }
+    const mark = this.#overviews.get(session.id)?.marks.find((each) =>
+      each.seq === awaits.mark
+    );
+    if (!mark) return nothing;
+    const busy = `decide:${mark.seq}`;
+    const first = mark.text.trim().split("\n")[0].replace(/^#+\s*/, "");
+    return this.#answerBar({
+      session,
+      label: `Its ${mark.label} v${mark.version} waits on you`,
+      text: html`${first}${
+        view === "chat"
+          ? html`
+            <button
+              class="plain waiting-copy"
+              title="Read it whole on the overview"
+              @click="${() => this.#setView(session.id, "overview")}"
+            >Read it</button>
+          `
+          : nothing
+      }`,
+      answers: [{
+        label: "Approve",
+        title: `Approve this ${mark.label}`,
+        primary: true,
+        key: "y",
+        busy,
+        run: () =>
+          this.#command({
+            kind: "decide",
+            sessionId: session.id,
+            mark: mark.seq,
+            verdict: "approve",
+          }, busy),
+      }, {
+        label: "Push back…",
+        title: "Say what to change: your next message pushes back",
+        key: "x",
+        run: () => this.#pushBackOn(session.id, mark),
+      }],
+    });
   }
 
   /**
    * The question a session's last words ended on, when that is why it waits
-   * on the user: a bar quoting it under its last message, so they see what
-   * it wants, with "Not a question" to mark it done when helm read wrong.
+   * on the user: quoted, with quick answers (Yes and No, or the choices it
+   * offers), Reply… for anything else, and a quiet "Not a question" to mark
+   * it done when helm read wrong.
    */
   #questionBar(session: SessionRecord): TemplateResult | typeof nothing {
     if (!session.asks || session.awaits || !session.question) return nothing;
-    return html`
-      <section class="waiting-bar" aria-label="Asks you">
-        <span class="waiting-text">
-          <strong>Asks you:</strong> ${session.question}
-        </span>
-        <button
-          title="It asks nothing: mark it done, as Mark as done does"
-          @click="${() => this.#setRead(session, "done")}"
-        >Not a question</button>
-      </section>
-    `;
+    const question = session.question;
+    const words = this.#newestWords(session);
+    const quoted = { quote: question, seq: words.seq };
+    const busy = `answer:${session.id}`;
+    const choices = choicesOf(question, words.text);
+    const answer = (each: QuickAnswer) => () =>
+      this.#sendAnswer(session, quoted, each.text, busy);
+    const answers: BarAnswer[] = choices
+      ? choices.map((each) => ({
+        label: each.label,
+        title: `Answer: ${each.text}`,
+        busy,
+        run: answer(each),
+      }))
+      : [{
+        label: YES.label,
+        title: "Answer yes, with the question quoted",
+        primary: true,
+        key: "y",
+        busy,
+        run: answer(YES),
+      }, {
+        label: NO.label,
+        title: "Answer no, with the question quoted",
+        key: "x",
+        busy,
+        run: answer(NO),
+      }];
+    return this.#answerBar({
+      session,
+      label: "Asks you",
+      text: question,
+      answers,
+      reply: () => this.#replyWithQuote(session, quoted),
+      quiet: {
+        label: "Not a question",
+        title: "It asks nothing: mark it done, as Mark as done does",
+        run: () => this.#setRead(session, "done"),
+      },
+    });
   }
 
   #heldCard(act: HeldAct): TemplateResult {
@@ -6230,6 +6448,7 @@ export class HelmApp extends LitElement {
         ${this.#archiveAskBar(session)}
         ${this.#waitingBar(session)}
         ${this.#deadlineBar(session)}
+        ${this.#decisionBar(session, view)}
         ${this.#questionBar(session)}
         ${(held.length > 0 || panels.length > 0) && view === "chat"
           ? html`<div class="held-list">${

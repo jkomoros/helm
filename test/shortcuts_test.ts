@@ -51,7 +51,7 @@ Deno.test("single keys run their shortcut", () => {
   assertEquals(match(state(), press("z")), { run: "undo" });
   assertEquals(match(state(), press("?")), { run: "help" });
   assertEquals(match(state(), press("q")), { run: "quote" });
-  assertEquals(match(state(), press("x")), null);
+  assertEquals(match(state(), press("w")), null);
 });
 
 Deno.test("phase 3: the rest of the session's keys", () => {
@@ -390,6 +390,9 @@ Deno.test("on Claims' Next, its keys win over the page's", () => {
   const page = state({ scopes: new Set<Scope>(["page"]) });
   assertEquals(match(page, press("y")), null);
   assertEquals(match(page, press("j")), { run: "next-session" });
+  // In a session, y and x answer the bar that asks.
+  assertEquals(match(state(), press("y")), { run: "answer-yes" });
+  assertEquals(match(state(), press("x")), { run: "answer-no" });
   // Typing in a card's note box, none fires.
   assertEquals(match({ ...claims, typing: true }, press("y")), null);
 });

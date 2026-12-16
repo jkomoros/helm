@@ -2045,9 +2045,31 @@ details.bus[open] .bus-who {
 }
 
 .waiting-text {
-  flex: 1;
+  flex: 1 1 280px;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+/* The bar that asks: its answers sit together, wrapping under the words
+   on a narrow screen; the way out is quieter than the answers. */
+.answer-bar {
+  flex-wrap: wrap;
+}
+
+.answer-actions {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.answer-quiet {
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .waiting-copy {

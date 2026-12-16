@@ -763,3 +763,86 @@ Deno.test("setting a sandboxed child under a confined parent to plan restarts it
   );
   await host.stop();
 });
+
+// ---------------------------------------------------------------------------
+// Confirming pass of the devil's-advocate review, on bus-width 305c490.
+
+// Review finding G: `#deliver` records what a process was started with only
+// when the driver reports nothing live. Claude's driver still reports a
+// closing process as live (`isLive` is `#live.has`), and a prompt that finds
+// it closing opens a new process from the context it is given. An idle
+// release runs outside the session's queue (`#scheduleRelease`), so a prompt
+// can meet it. The new process then runs under the old process's record in
+// `#startedAsks`. If the old one was started with sandboxed commands asking
+// and the new one without, `#asksStale` later reads "asks" and the new
+// process is never restarted when they must ask again.
+Deno.test({
+  name:
+    "review G: a process opened while the last one closed is restarted when sandboxed commands must ask",
+  fn: async () => {
+    const { host, session, execute, start, spawn, move, claude } = await mixed({
+      defaultSandbox: true,
+    });
+    const root = await start({ sandbox: true });
+    const child = await spawn(root);
+    claude.emit(child, claudeEvents.result("done"));
+    claude.emit(root, claudeEvents.result("done"));
+    await settle();
+    // In plan under a sandboxed root its sandboxed commands ask: helm closes
+    // the process started without that, and the next prompt opens one with.
+    await execute({ kind: "set-mode", sessionId: child, mode: "plan" });
+    await execute({ kind: "prompt", sessionId: child, text: "look" });
+    claude.emit(child, claudeEvents.result("done"));
+    await settle();
+    assert(claude.isLive(child));
+    // The root moves where nothing confines it: they need not ask now.
+    await move(root, "antigravity");
+    // As Claude's driver does: a closing process still counts as live, and
+    // a prompt that meets it opens a new process once it has gone.
+    const opened: { sandboxAsks?: boolean }[] = [];
+    let closed!: () => void;
+    const closing = new Promise<void>((resolve) => (closed = resolve));
+    let isClosing = false;
+    const release = claude.release.bind(claude);
+    claude.release = async (id: string) => {
+      if (id !== child) return release(id);
+      claude.calls.push({ method: "release", id });
+      isClosing = true;
+      await closing;
+      isClosing = false;
+      claude.close(id);
+    };
+    const prompt = claude.prompt.bind(claude);
+    claude.prompt = async (id, input, options) => {
+      if (id !== child || !isClosing) return prompt(id, input, options);
+      claude.calls.push({ method: "prompt", id, input, options });
+      await closing;
+      await settle();
+      opened.push({ sandboxAsks: options.resume.sandboxAsks });
+      claude.live.add(id);
+      return { status: "succeeded" };
+    };
+    // helm's idle timer lets the process go; the user types meanwhile.
+    const idle = claude.release(child);
+    const typed = execute({ kind: "prompt", sessionId: child, text: "more" });
+    await settle();
+    closed();
+    await idle;
+    assertEquals((await typed).status, "succeeded");
+    claude.emit(child, claudeEvents.result("done"));
+    await settle();
+    assertEquals(opened.length, 1);
+    assert(!opened[0].sandboxAsks, "the new process lets them through");
+    assert(claude.isLive(child));
+    // The root comes back sandboxed: they must ask again.
+    claude.calls = [];
+    await move(root, "claude");
+    assertEquals(session(root).sandbox, true);
+    await settle();
+    assert(
+      claude.calls.some((c) => c.method === "release" && c.id === child),
+      "the process that lets sandboxed commands through was kept",
+    );
+    await host.stop();
+  },
+});

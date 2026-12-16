@@ -2602,6 +2602,11 @@ export class AgentHost implements HostApi {
     const known = live ||
       this.#store.sessionResumeState(session.id)?.providerStarted;
     if (!live) this.#startedAsks.set(session.id, !!context.sandboxAsks);
+    // A process that is closing still counts as live, and a prompt that
+    // meets it opens a new one from this context: what runs is not known.
+    else if (this.#startedAsks.get(session.id) !== !!context.sandboxAsks) {
+      this.#startedAsks.delete(session.id);
+    }
     const from = origin ? this.#input(text, origin) : { text };
     if (known) {
       const result = await driver.prompt(

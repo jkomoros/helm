@@ -121,6 +121,8 @@ import {
   type ProfileUsage,
   profileUsage,
   providerGlyph,
+  resetFull,
+  resetGlance,
   resetTime,
   shortProfile,
   shortWindowLabel,
@@ -4012,7 +4014,9 @@ export class HelmApp extends LitElement {
               title="${this.#usageTitle(row)}"
               @click="${() => toggle(true)}"
             >
-              ${this.#usageName(row)} ${row.state === "signed-out"
+              ${this.#usageName(row)} ${this.#resetGlance(
+                row.state === "figures" ? row.tightest : null,
+              )} ${row.state === "signed-out"
                 ? html`<span class="usage-signin">Sign in</span>`
                 : row.state === "unused"
                 ? html`<span class="usage-none">no usage yet</span>`
@@ -4051,6 +4055,17 @@ export class HelmApp extends LitElement {
           >reserve</span>
         `
         : nothing}</span>
+    `;
+  }
+
+  /** When the window shown resets, tiny and muted; blank when unknown. */
+  #resetGlance(limit: ProfileLimit | null): TemplateResult {
+    const label = resetGlance(limit?.resetsAt ?? null);
+    return html`
+      <span
+        class="usage-when"
+        title="${label ? `Resets ${resetFull(limit?.resetsAt ?? null)}` : ""}"
+      >${label}</span>
     `;
   }
 

@@ -207,6 +207,41 @@ export function resetTime(
 }
 
 /**
+ * When a window resets, as tightly as can be read at a glance: `3:40p` or
+ * `3p` later today, `Thu 9a` on another day. Empty when unknown or past.
+ */
+export function resetGlance(
+  resetsAt: number | null,
+  now = Date.now(),
+): string {
+  if (!resetsAt || resetsAt * 1000 <= now) return "";
+  const date = new Date(resetsAt * 1000);
+  const hour = date.getHours();
+  const suffix = hour < 12 ? "a" : "p";
+  const twelve = hour % 12 || 12;
+  if (date.toDateString() === new Date(now).toDateString()) {
+    const minutes = date.getMinutes();
+    return minutes === 0
+      ? `${twelve}${suffix}`
+      : `${twelve}:${String(minutes).padStart(2, "0")}${suffix}`;
+  }
+  const day = date.toLocaleDateString("en-US", { weekday: "short" });
+  return `${day} ${twelve}${suffix}`;
+}
+
+/** When a window resets, in full, for a hover. */
+export function resetFull(resetsAt: number | null): string {
+  if (!resetsAt) return "";
+  return new Date(resetsAt * 1000).toLocaleString([], {
+    weekday: "long",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+/**
  * A mark for each provider, beside its profiles. Each differs from the others
  * and from `TOP_TIER_MARK`, which says something else: Gemini's is a disc in
  * two halves, the twins its name is for.

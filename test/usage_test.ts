@@ -12,6 +12,7 @@ import {
   profileUsage,
   PROVIDER_MARK,
   providerGlyph,
+  resetGlance,
   resetTime,
   shortProfile,
   shortWindowLabel,
@@ -116,6 +117,19 @@ Deno.test("a reset is a time today and a day later on", () => {
     /^[A-Z][a-z]{2}/.test(resetTime(now / 1000 + 3 * 86400, now)),
     true,
   );
+});
+
+Deno.test("a reset at a glance: the time today, day and hour later on", () => {
+  const at = (h: number, m = 0, d = 16) =>
+    new Date(2026, 11, d, h, m).getTime() / 1000;
+  const now = new Date(2026, 11, 16, 13, 17).getTime();
+  assertEquals(resetGlance(null, now), "");
+  assertEquals(resetGlance(at(12), now), "");
+  assertEquals(resetGlance(at(15, 40), now), "3:40p");
+  assertEquals(resetGlance(at(18), now), "6p");
+  assertEquals(resetGlance(at(0, 30, 17), now), "Thu 12a");
+  assertEquals(resetGlance(at(9, 0, 17), now), "Thu 9a");
+  assertEquals(resetGlance(at(21, 0, 22), now), "Tue 9p");
 });
 
 Deno.test("expanded or collapsed is remembered", () => {

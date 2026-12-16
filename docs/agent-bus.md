@@ -27,7 +27,7 @@ Twelve tools, offered to every Claude session by an in-process MCP server named
 
 | Tool                     | What it does                                                                                                                                           |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `spawn_session`          | Starts a child: `prompt`, optional `cwd`, `provider`, `model`, `name`, `relay`, `quote`.                                                               |
+| `spawn_session`          | Starts a child: `prompt`, optional `cwd`, `provider`, `model`, `name`, `relay`, `quote`, `reviews` (a mark it reviews).                                |
 | `send_message`           | Sends text to the parent (`to: "parent"`), a child or any other session, with `relay`/`quote`.                                                         |
 | `owner_messages`         | Lists what the user typed to the caller, or had relayed to it, each with its reference.                                                                |
 | `list_sessions`          | The caller, its parent and its children; with `scope: "all"`, every other session too.                                                                 |

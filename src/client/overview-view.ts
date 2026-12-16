@@ -61,6 +61,70 @@ function markdown(text: string): TemplateResult {
   return html`<div class="md">${unsafeHTML(renderMarkdown(text))}</div>`;
 }
 
+/**
+ * Who reviewed a mark: "reviewed by 3 · 2 done · 1 running", each reviewer
+ * opening to its report; or, when this version has none and an earlier one
+ * had, that it is not yet reviewed. Nothing when none ever was.
+ */
+function reviewsLine(
+  mark: OverviewMark,
+  context: OverviewContext,
+): TemplateResult | typeof nothing {
+  const reviews = mark.reviews ?? [];
+  if (reviews.length === 0) {
+    const before = mark.reviewedBefore;
+    if (!before) return nothing;
+    return html`<div class="reviews not-yet">v${before.version} was reviewed by
+      ${before.count}; v${mark.version} not yet reviewed</div>`;
+  }
+  const key = `reviews:${mark.seq}`;
+  const open = context.open.has(key);
+  const counts = (["done", "running", "failed", "idle"] as const)
+    .map((state) =>
+      [
+        state,
+        reviews.filter((each) => each.state === state)
+          .length,
+      ] as const
+    )
+    .filter(([, count]) => count > 0)
+    .map(([state, count]) => `${count} ${state}`);
+  return html`
+    <div class="reviews">
+      <button class="plain" aria-expanded="${open}" @click="${() =>
+        context.toggle(key)}">reviewed by ${reviews.length} · ${counts.join(
+          " · ",
+        )} ${open ? "▾" : "▸"}</button>
+      ${open
+        ? html`<ul>${
+          reviews.map((review) =>
+            html`<li class="review ${review.state}">
+            <span class="dot ${
+              review.state === "running"
+                ? "working"
+                : review.state === "failed"
+                ? "error"
+                : "idle"
+            }"></span>
+            <a href="${placeHash(review.sessionId)}">${review.title}</a>
+            <span class="muted">${review.state}</span>
+            ${
+              review.report
+                ? html`<div class="review-report muted">${
+                  busGist(
+                    review.report.text,
+                  )
+                }</div>`
+                : nothing
+            }
+          </li>`
+          )
+        }</ul>`
+        : nothing}
+    </div>
+  `;
+}
+
 /** One mark: the pitch, the plan, or the user's own label. */
 function markCard(
   mark: OverviewMark,
@@ -94,6 +158,7 @@ function markCard(
           `
           : nothing}
       </header>
+      ${reviewsLine(mark, context)}
       ${showing && mark.previous
         ? html`
           <div class="redline">

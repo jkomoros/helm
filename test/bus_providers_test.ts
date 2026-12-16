@@ -235,3 +235,25 @@ Deno.test("a lead under a sandboxed session starts a child of another provider o
   assertEquals(r.session(gemini).mode, "plan");
   await r.host.stop();
 });
+
+Deno.test("a Codex child can review its Claude parent's pitch", async () => {
+  const r = await crossRig();
+  const codex = r.other("codex");
+  await r.trust("codex");
+  const parent = await r.start();
+  await r.driver.tool(parent, "mark_message", { label: "pitch" });
+  r.finish(parent, "The pitch.");
+  await settle();
+  await r.execute({ kind: "prompt", sessionId: parent, text: "attack it" });
+  const child = await r.spawn(parent, { provider: "codex", reviews: "pitch" });
+  await settle();
+  const thread = `thread-${child}`;
+  codex.emit(child, codexEvents.message(thread, "m1", "It breaks on a move."));
+  codex.emit(child, codexEvents.turnCompleted(thread));
+  await settle();
+  const [review] = r.host.sessionOverview(parent)!.marks[0].reviews;
+  assertEquals(review.sessionId, child);
+  assertEquals(review.state, "done");
+  assertEquals(review.report?.text, "It breaks on a move.");
+  await r.host.stop();
+});

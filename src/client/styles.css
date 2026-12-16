@@ -3934,3 +3934,34 @@ helm-info[open] .info-bubble {
   background: var(--raised);
   font-size: 13px;
 }
+
+/* Who reviewed a mark, under its header. */
+.reviews {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+}
+
+.reviews.not-yet {
+  color: var(--waiting);
+}
+
+.reviews ul {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+}
+
+.review {
+  padding: 3px 0;
+}
+
+.review .dot {
+  display: inline-block;
+}
+
+.review-report {
+  margin-left: 16px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

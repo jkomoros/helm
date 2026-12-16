@@ -409,10 +409,13 @@ the user can override from a message's quiet "⋯" menu in the transcript, and
 alone marks what done means. A mark is a `helm.mark` event holding helm's copy
 of the message and who marked it, and Approve and Push back record a
 `helm.decided`, the user's alone. Codex and Antigravity sessions have no bus
-tools, so make no marks: their overview shows the latest reply. The host folds
+tools, so make no marks: their overview shows the latest reply. A child the
+agent starts with `spawn_session`'s `reviews: "pitch"` reviews that mark's
+current version, and the mark's card says who reviewed it, how each stands and
+what each reported, or that only an earlier version was reviewed. The host folds
 each session's share from its log (`src/host/overview.ts`) and looks landing up
 in git on demand (`src/host/landing.ts`). `docs/overview.md` has the design and
-what is not built: reviews and assumptions.
+what is not built, assumptions among it.
 
 ### Claims
 

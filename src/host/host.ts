@@ -1474,11 +1474,17 @@ export class AgentHost implements HostApi {
     });
     const root = member(session);
     const head = this.#lineage(sessionId).at(-1)!;
+    // Its reviewers, wherever they are now: a detached one still reviewed.
+    const reviewers = [...new Set([...root.fold.reviewers.values()].flat())]
+      .map((id) => this.#store.session(id))
+      .filter((each): each is StoredSession => !!each && !each.archived)
+      .map(member);
     return composeOverview(
       root,
       this.#below(sessionId, true).map(member),
       this.#latestOf(sessionId, root.fold),
       this.#overviewOf(head.id).isParked() ? head.id : null,
+      reviewers,
     );
   }
 
@@ -3120,7 +3126,7 @@ export class AgentHost implements HostApi {
         session,
         prompt,
         "prompt",
-        { relay: spawn.relay },
+        { relay: spawn.relay, reviews: spawn.reviews },
       )
       : null;
     const received = brief?.[1][1].native as BusReceived | undefined;

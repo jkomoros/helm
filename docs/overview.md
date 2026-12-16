@@ -1,6 +1,6 @@
 # The overview of a session
 
-Status: built (v1), with agent-made marks. Reviews and assumptions are not.
+Status: built (v1), with agent-made marks and reviews. Assumptions are not.
 
 ## Why
 
@@ -51,7 +51,12 @@ From the top:
    labelled "latest reply" (or "replying" while it streams); the overview has no
    control to mark it. Other labels (`plan`, `report`, `done-when`, the user's
    own) follow as cards of their own.
-3. **Reviews** and **Assumptions**: slots reserved for v2, not drawn.
+3. **Reviews**, a line under each mark card's header: "reviewed by 3 · 2 done ·
+   1 running ▸" for the children started to review this version, opening to each
+   one's state and its report folded to one line, linked to its session. When
+   this version has none and an earlier one had, "v2 was reviewed by 3; v3 not
+   yet reviewed", in the waiting colour. Nothing when no version ever was.
+   **Assumptions**: a slot reserved for v2, not drawn.
 4. **Work.** Every session below over the bus, parents before children, indented
    by generation: its state or current activity, its newest report to its parent
    folded to one line (opens in place; a failed one is open with its error), how
@@ -99,6 +104,20 @@ Four event kinds, in the session's own log, append-only like every other:
 - `helm.mark.refused {request, label, reason}`: a request its turn could not
   settle into a mark.
 
+A review is no event of its own: the spawn's `helm.bus.sent` (type `spawn`, in
+the parent's log) carries `reviews {label, mark, version}`, the parent's mark
+the child was started to review.
+
+**How a review is linked.** `spawn_session(reviews: label)` resolves the label
+(lower-cased, as marks are) to the caller's current mark of it when the child is
+spawned, and writes that mark's seq and version into the spawn. It is refused
+when the label has no current mark (never marked, or unmarked), and when a
+`mark_message` of that label asked for in the running turn has not settled: the
+child would review the version that mark is about to replace. An agent that
+wants a review of something it has not marked marks it first, then starts the
+reviewers in a later turn. The bus system prompt says so. A reviewer may be of
+any provider: only the parent needs the bus.
+
 **How an agent's mark settles.** `mark_message(label)` (in `bus.ts`) only
 records the request: the turn's final message is not said yet. The request is
 settled by the first of the session's own turn ends or cuts after it (a
@@ -128,6 +147,10 @@ refilled, from the whole log; tool calls and results only since the newest turn
 end.
 
 - **Marks and decisions**: the `helm.mark` and `helm.decided` events.
+- **Reviews**: the session's own spawns with `reviews`, grouped by the mark they
+  name; each reviewer's state from its record and its report from its own fold,
+  as a Work row has them. `sessionOverview` looks each reviewer up by id,
+  wherever it is now.
 - **N turns ago**: the session's own turn ends (`result`, `helm.error`, not a
   sub-agent's) after the one that closed the marked message's turn. One exchange
   with the user is one turn; a prompt is not counted apart from the turn it
@@ -231,14 +254,22 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 - Landing is looked up for every session of the family that is not archived, on
   each ask, one git lookup per distinct directory, and `gh` per session.
 - Pull request badges show two per row at most.
+- A review is of the version current at the spawn, and stays with it: a re-mark
+  starts the new version unreviewed.
+- A reviewer's state: running while it works or waits, failed on an error or a
+  failed report, done once it has reported, else idle. Its report is its newest
+  to its parent, so a reviewer given more work later shows that.
+- A reviewer the user took over (detached) still counts: it did review that
+  version. An archived one does not, on this version or an earlier.
+- "v2 was reviewed" names the newest earlier version with a reviewer left.
+- A review is linked only by `spawn_session`; a child cannot be made a reviewer
+  after it starts, nor the user mark one.
 - The user's override is a "⋯" menu on a transcript message, shown on hover, and
   faintly on touch. It offers pitch, plan, report and a typed label, and
   `done-when` on the user's own messages. The overview has no marking control.
 
 ## Not done
 
-- **Reviews.** A slot for adversarial reviews of the pitch, and `reviews:` on
-  `spawn_session` to say a child is one, so its report lands there.
 - **Assumptions.** `note_assumption` for an agent to record one, and lock and
   reject for the user, shown under the pitch.
 - **Agent marks for Codex and Antigravity**, which have no bus tools.

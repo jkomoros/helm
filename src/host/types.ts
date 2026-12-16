@@ -321,6 +321,19 @@ export interface BusSent {
    * whether a later turn the human alone drove is reported too.
    */
   outcome?: "completed" | "failed";
+  /**
+   * On a spawn: the sender's mark the child was started to review, as it
+   * stood when the child was started.
+   */
+  reviews?: BusReview;
+}
+
+/** A mark of the sender's that a child was started to review. */
+export interface BusReview {
+  label: string;
+  /** The `helm.mark` event: the label's current mark at the spawn. */
+  mark: number;
+  version: number;
 }
 
 /** `native` of a `helm.bus.received` event, in the receiver's log. */
@@ -648,6 +661,21 @@ export interface OverviewMark {
   previous: { version: number; text: string } | null;
   /** The user's newest decision on this version. */
   decision: { verdict: "approve" | "revise"; note?: string; at: string } | null;
+  /** The children started to review this version, not archived. */
+  reviews: OverviewReview[];
+  /** The newest earlier version that has reviews, and how many. */
+  reviewedBefore: { version: number; count: number } | null;
+}
+
+/** A child started to review a mark, as it stands. */
+export interface OverviewReview {
+  sessionId: string;
+  title: string;
+  /** Whether it is still at work, has reported, or failed. */
+  state: "running" | "done" | "failed" | "idle";
+  status: SessionStatus;
+  /** Its newest report to the session it reviews for. */
+  report: { text: string; at: string; outcome?: "completed" | "failed" } | null;
 }
 
 export interface OverviewReply {

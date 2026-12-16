@@ -31,6 +31,7 @@ import {
   MarkError,
   type MarkEvent,
   markEvent,
+  markLabel,
   type MarkRefused,
   markRefusedEvent,
   type MarkRequested,
@@ -47,6 +48,7 @@ import {
   type BusParked,
   type BusReceived,
   type BusRelation,
+  type BusReview,
   type BusRevived,
   type BusSent,
   type BusSpent,
@@ -144,6 +146,8 @@ export interface SpawnRequest {
   title?: string;
   /** The user's words the brief carries, already checked. */
   relay?: RelayedWords;
+  /** The parent's mark the child is started to review, already resolved. */
+  reviews?: BusReview;
   /**
    * Refuses if the parent may no longer start it. Called as the session is
    * made: the user may have stopped, archived or narrowed the parent while
@@ -416,6 +420,10 @@ call mark_message with "pitch", "plan" or "report" in that same turn, before
 you write that final message, and say nothing after it. A pitch is the
 problem, why the design is elegant and well layered, and why it will not be
 regretted in six months. Do not mark routine replies.
+
+When you run adversarial or critical reviews of a pitch or plan, mark it
+first, then start each reviewer with spawn_session's \`reviews\` set to its
+label ("pitch"): the overview shows under it who reviewed which version.
 
 ## Sessions that are neither your parent nor your child
 
@@ -976,6 +984,14 @@ export class Bus {
             description: "A short title for the session, shown to the user.",
             optional: true,
           },
+          reviews: {
+            type: "string",
+            description: 'The label of a mark of yours ("pitch", ' +
+              '"plan") this child reviews: its current version. The ' +
+              "overview shows the review under that mark. Mark first: a " +
+              "label you have not marked yet is refused.",
+            optional: true,
+          },
           ...relay,
         },
         (args) => this.#spawn(sessionId, args),
@@ -1228,6 +1244,7 @@ export class Bus {
       );
     }
     const relay = this.#relay(parent, args);
+    const reviews = this.#reviewed(parent, args.reviews);
     this.#requireBudget(parent, sessions);
     this.#countSend(parent.id);
     const title = typeof args.name === "string" && oneLine(args.name)
@@ -1263,6 +1280,7 @@ export class Bus {
           : {}),
         ...(title ? { title } : {}),
         ...(relay ? { relay } : {}),
+        ...(reviews ? { reviews } : {}),
       });
     } finally {
       const held = (this.#spawning.get(parent.id) ?? 1) - 1;
@@ -1279,6 +1297,64 @@ export class Bus {
     return `Started session ${label(child)} in ${child.cwd}. It is working ` +
       `now. Its final message will be delivered to you when its turn ends; ` +
       `wait_for_session blocks until then.`;
+  }
+
+  /**
+   * The caller's mark a child is started to review: the current mark of the
+   * label asked for, as it stands now. Refused when the label has none, or
+   * when a mark of it asked for in this turn has not settled yet: the child
+   * would review the version that mark is about to replace.
+   */
+  #reviewed(parent: StoredSession, asked: unknown): BusReview | undefined {
+    if (asked === undefined || asked === null || asked === "") return;
+    let label: string;
+    try {
+      label = markLabel(this.#text(asked, "reviews").normalize("NFKC"));
+    } catch (error) {
+      if (error instanceof MarkError) throw new BusError(error.message);
+      throw error;
+    }
+    const { store } = this.#port;
+    const marks = store.eventsOfKinds(
+      parent.id,
+      [MARK_KIND],
+      0,
+      Infinity,
+      100_000,
+    ).filter((event) => (event.native as MarkEvent).label === label);
+    const current = marks.at(-1);
+    const after = current?.seq ?? 0;
+    const settled = new Set(
+      store.eventsOfKinds(parent.id, [MARK_REFUSED_KIND], after).map((event) =>
+        (event.native as MarkRefused).request
+      ),
+    );
+    const pending = store.eventsOfKinds(parent.id, [MARK_REQUESTED_KIND], after)
+      .some((event) =>
+        (event.native as MarkRequested).label === label &&
+        !settled.has(event.seq)
+      );
+    if (pending) {
+      throw new BusError(
+        `your mark of "${label}" settles only when this turn ends, on its ` +
+          `final message. End the turn with the ${label}, then start its ` +
+          `reviewers in the next one.`,
+      );
+    }
+    if (!current || (current.native as MarkEvent).op !== "mark") {
+      throw new BusError(
+        `you have no message marked "${label}" to review. Mark it first ` +
+          `(mark_message, on the turn whose final message it is), then ` +
+          `start its reviewers in a later turn.`,
+      );
+    }
+    return {
+      label,
+      mark: current.seq,
+      version:
+        marks.filter((event) => (event.native as MarkEvent).op === "mark")
+          .length,
+    };
   }
 
   /**
@@ -3734,9 +3810,11 @@ export function busEvents(
     archiveAsk?: string;
     /** What the receiver is to the sender. Left out, as the type has it. */
     relation?: BusRelation;
+    /** On a spawn: the sender's mark the child reviews. */
+    reviews?: BusReview;
   } = {},
 ): [string, NewEvent][] {
-  const { outcome, relay, archiveAsk } = extra;
+  const { outcome, relay, archiveAsk, reviews } = extra;
   // A brief goes to a child, and a report to a parent.
   const relation = extra.relation ?? (type === "report" ? "parent" : "child");
   const sent: BusSent = {
@@ -3748,6 +3826,7 @@ export function busEvents(
     text,
     ...(relay ? { relay } : {}),
     ...(outcome ? { outcome } : {}),
+    ...(reviews ? { reviews } : {}),
   };
   const received: BusReceived = {
     messageId,

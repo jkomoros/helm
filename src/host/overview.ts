@@ -25,6 +25,7 @@ import type {
   OverviewMember,
   OverviewNeed,
   OverviewReply,
+  OverviewReview,
   SessionOverview,
   SessionStatus,
   StoredSession,
@@ -200,6 +201,8 @@ export class OverviewFold {
   /** Its own newest turn end. */
   lastTurnEnd = 0;
   report: Logged<BusSent> | null = null;
+  /** The children it started to review a mark of its own, by mark seq. */
+  reviewers = new Map<number, string[]>();
   parked = 0;
   refilled = 0;
   #open = new Map<string, OpenTool>();
@@ -217,6 +220,12 @@ export class OverviewFold {
         return true;
       case BUS_SENT: {
         const sent = event.native as BusSent;
+        if (sent?.type === "spawn" && typeof sent.reviews?.mark === "number") {
+          const ids = this.reviewers.get(sent.reviews.mark) ?? [];
+          if (!ids.includes(sent.to)) ids.push(sent.to);
+          this.reviewers.set(sent.reviews.mark, ids);
+          return true;
+        }
         if (sent?.type !== "report") return false;
         this.report = logged(event as EventRecord & { native: BusSent });
         return true;
@@ -280,8 +289,17 @@ export class OverviewFold {
     return this.marks.findLast((mark) => mark.native.label === label);
   }
 
-  /** Each label's current mark, newest first, with its version and decision. */
-  view(): OverviewMark[] {
+  /**
+   * Each label's current mark, newest first, with its version, decision and
+   * reviews. `reviewer` reads a child started to review one: null for one
+   * the overview leaves out (archived, or gone).
+   */
+  view(
+    reviewer: (sessionId: string) => OverviewReview | null = () => null,
+  ): OverviewMark[] {
+    const reviewsOf = (seq: number) =>
+      (this.reviewers.get(seq) ?? []).map(reviewer)
+        .filter((each): each is OverviewReview => each !== null);
     const labels = new Map<string, Logged<MarkEvent>[]>();
     for (const mark of this.marks) {
       const versions = labels.get(mark.native.label) ?? [];
@@ -297,6 +315,14 @@ export class OverviewFold {
       const decided = this.decisions.findLast((each) =>
         each.native.mark === last.seq
       );
+      let reviewedBefore: OverviewMark["reviewedBefore"] = null;
+      for (let index = versions.length - 2; index >= 0; index--) {
+        const count = reviewsOf(versions[index].seq).length;
+        if (count > 0) {
+          reviewedBefore = { version: index + 1, count };
+          break;
+        }
+      }
       marks.push({
         seq: last.seq,
         label,
@@ -317,6 +343,8 @@ export class OverviewFold {
             at: decided.ts,
           }
           : null,
+        reviews: reviewsOf(last.seq),
+        reviewedBefore,
       });
     }
     return marks.sort((a, b) => b.seq - a.seq);
@@ -343,6 +371,40 @@ export function foldOverview(
   return fold;
 }
 
+/** How a child started to review a mark stands, for its mark's card. */
+export function reviewOf(
+  reviewers: FamilyMember[],
+): (sessionId: string) => OverviewReview | null {
+  const byId = new Map(reviewers.map((each) => [each.session.id, each]));
+  return (sessionId) => {
+    const member = byId.get(sessionId);
+    if (!member || member.session.archived) return null;
+    const { session, fold } = member;
+    const report = fold.report
+      ? {
+        text: fold.report.native.text,
+        at: fold.report.ts,
+        ...(fold.report.native.outcome
+          ? { outcome: fold.report.native.outcome }
+          : {}),
+      }
+      : null;
+    return {
+      sessionId: session.id,
+      title: session.title,
+      state: busy(session.status)
+        ? "running"
+        : session.status === "error" || report?.outcome === "failed"
+        ? "failed"
+        : report
+        ? "done"
+        : "idle",
+      status: session.status,
+      report,
+    };
+  };
+}
+
 /** What `composeOverview` needs of each session in the family. */
 export interface FamilyMember {
   session: StoredSession;
@@ -365,6 +427,11 @@ export function composeOverview(
   latest: OverviewReply | null,
   /** The head of the whole family, when its bus turns are spent. */
   parked: string | null = null,
+  /**
+   * The children `root` started to review its marks, wherever they are now
+   * (detached ones included); archived ones are left out.
+   */
+  reviewers: FamilyMember[] = [],
 ): SessionOverview {
   const byParent = new Map<string, FamilyMember[]>();
   for (const member of descendants) {
@@ -457,7 +524,7 @@ export function composeOverview(
       working,
       counts,
     },
-    marks: root.fold.view(),
+    marks: root.fold.view(reviewOf(reviewers)),
     latest,
     members,
     needs,

@@ -243,3 +243,35 @@ Deno.test("n walks what needs you and wraps", () => {
   assertEquals(nextNeeding(["a"], "a"), null);
   assertEquals(nextNeeding([], null), null);
 });
+
+Deno.test("a tooltip carries the key from the table", async () => {
+  const { tipText, isMacPlatform } = await import(
+    "../src/client/shortcuts.ts"
+  );
+  assertEquals(tipText("Archive", "archive", true), "Archive (e)");
+  assertEquals(
+    tipText("Go to Claims", "go-claims", false),
+    "Go to Claims (g c)",
+  );
+  assertEquals(tipText("Send", "send", true), "Send (⌘↵)");
+  assertEquals(tipText("Send", "send", false), "Send (Ctrl↵)");
+  assertEquals(isMacPlatform("MacIntel"), true);
+  assertEquals(isMacPlatform("iPad"), true);
+  assertEquals(isMacPlatform("Linux x86_64"), false);
+  assertEquals(isMacPlatform("Win32"), false);
+});
+
+Deno.test("the first-run tip shows a few times, until closed or ? is used", async () => {
+  const { nudge, NUDGE_TIMES } = await import("../src/client/shortcuts.ts");
+  assertEquals(nudge(null), { show: true, store: "1" });
+  assertEquals(nudge("1"), { show: true, store: "2" });
+  assertEquals(nudge(String(NUDGE_TIMES - 1)), {
+    show: true,
+    store: String(NUDGE_TIMES),
+  });
+  assertEquals(nudge(String(NUDGE_TIMES)), { show: false });
+  assertEquals(nudge("done"), { show: false });
+  // Anything else stored is left alone, not shown again.
+  assertEquals(nudge("junk"), { show: false });
+  assertEquals(nudge("-1"), { show: false });
+});

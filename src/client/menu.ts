@@ -16,6 +16,7 @@ import { choiceLabel, isTopTier } from "./top-tier.ts";
 import { modelTier, tierClass } from "./identity-colors.ts";
 import { everyNode, type RailNode } from "./subagents.ts";
 import { reserveHeading, splitReserve } from "./reserve.ts";
+import type { AnyShortcutId } from "./shortcuts.ts";
 
 export type MenuItem =
   | {
@@ -30,6 +31,8 @@ export type MenuItem =
     muted?: boolean;
     /** Classes for its label: a profile's or a model tier's colour. */
     tone?: string;
+    /** The key that does the same, shown as a keycap at the right. */
+    shortcut?: AnyShortcutId;
   }
   | { kind: "submenu"; label: string; items: MenuItem[]; muted?: boolean }
   /** A label over the items that follow, not itself a choice. */
@@ -396,6 +399,8 @@ export function sessionMenu(
     action(
       session.archived ? "Unarchive" : "Archive",
       () => actions.archive(!session.archived),
+      // `e` archives the open session only.
+      context.current ? { shortcut: "archive" } : {},
     ),
   ]);
 }
@@ -576,6 +581,8 @@ export interface HeaderMenuContext {
   copyLink(): void;
   /** Present when the page has a window of its own, without a browser's. */
   openInBrowser?: () => void;
+  /** Opens the list of keyboard shortcuts. */
+  showShortcuts(): void;
 }
 
 /**
@@ -590,6 +597,7 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
       label: waiting > 0 ? `Claims (${waiting} waiting)` : "Claims",
       title: "What helm takes you to have said about how agents should work",
       run: context.openClaims,
+      shortcut: "go-claims",
     },
     separator,
     {
@@ -600,6 +608,12 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
         ? "A chime when a session finishes or needs you, unless you are watching it"
         : "No chime when a session finishes or needs you",
       run: context.toggleSounds,
+    },
+    {
+      kind: "action",
+      label: "Keyboard shortcuts",
+      run: context.showShortcuts,
+      shortcut: "help",
     },
     separator,
     {

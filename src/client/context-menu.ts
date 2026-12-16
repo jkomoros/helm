@@ -7,6 +7,7 @@
  */
 
 import { html, LitElement, nothing, type TemplateResult } from "lit";
+import { keycap } from "./keycaps.ts";
 import {
   type MenuItem,
   placeMenu,
@@ -271,6 +272,9 @@ export class ContextMenu extends LitElement {
         <span class="menu-label ${item.kind === "action"
           ? item.tone ?? ""
           : ""}">${item.label}</span>
+        ${item.kind === "action" && item.shortcut
+          ? keycap(item.shortcut, { class: "menu-key" })
+          : nothing}
         ${submenu
           ? html`<span class="menu-arrow" aria-hidden="true">›</span>`
           : nothing}

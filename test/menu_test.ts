@@ -701,17 +701,27 @@ Deno.test("the header menu leads to Claims, with its count, sounds and the link"
     toggleSounds: () => done.push("sounds"),
     copyLink: () => done.push("copy"),
     openInBrowser: () => done.push("browser"),
+    showShortcuts: () => done.push("shortcuts"),
   });
   const actions = items.flatMap((item) => item.kind === "action" ? [item] : []);
   assertEquals(actions.map((item) => item.label), [
     "Claims (3 waiting)",
     "Sounds",
+    "Keyboard shortcuts",
     "Copy link",
     "Open in browser",
   ]);
   assertEquals(actions[1].checked, true);
+  // Keycaps come from the shortcuts table.
+  assertEquals(actions.map((item) => item.shortcut), [
+    "go-claims",
+    undefined,
+    "help",
+    undefined,
+    undefined,
+  ]);
   actions.forEach((item) => item.run());
-  assertEquals(done, ["claims", "sounds", "copy", "browser"]);
+  assertEquals(done, ["claims", "sounds", "shortcuts", "copy", "browser"]);
 
   // In a browser's own tab there is no browser to open it in.
   const quiet = headerMenu({
@@ -720,6 +730,7 @@ Deno.test("the header menu leads to Claims, with its count, sounds and the link"
     openClaims: () => {},
     toggleSounds: () => {},
     copyLink: () => {},
+    showShortcuts: () => {},
   });
   const labels = quiet.flatMap((item) =>
     item.kind === "action" ? [[item.label, item.checked]] : []
@@ -727,6 +738,7 @@ Deno.test("the header menu leads to Claims, with its count, sounds and the link"
   assertEquals(labels, [
     ["Claims", undefined],
     ["Sounds", false],
+    ["Keyboard shortcuts", undefined],
     ["Copy link", undefined],
   ]);
 });
@@ -739,4 +751,19 @@ Deno.test("a top-tier model is marked in the model menu", () => {
     );
   assertEquals(models({ topTierModels: ["large"] }), ["  * Large ✦", "  Old"]);
   assertEquals(models({}), ["  * Large", "  Old"]);
+});
+
+Deno.test("the session menu shows e on Archive for the open session only", () => {
+  const { actions } = recorder();
+  const archive = (current: boolean, archived = false) =>
+    sessionMenu(session({ archived }), context(actions, { current }))
+      .flatMap((item) =>
+        item.kind === "action" &&
+          (item.label === "Archive" || item.label === "Unarchive")
+          ? [item.shortcut]
+          : []
+      );
+  assertEquals(archive(true), ["archive"]);
+  assertEquals(archive(true, true), ["archive"]);
+  assertEquals(archive(false), [undefined]);
 });

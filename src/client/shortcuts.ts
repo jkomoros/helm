@@ -415,3 +415,45 @@ export function nextNeeding(
   const rest = [...needing.slice(at + 1), ...needing.slice(0, at + 1)];
   return rest.find((id) => id !== current) ?? null;
 }
+
+/** Whether keys are shown as on a Mac: ⌘ rather than Ctrl. */
+export function isMacPlatform(platform: string): boolean {
+  return /Mac|iPhone|iPad|iPod/.test(platform);
+}
+
+/**
+ * A control's tooltip with its key, such as `Archive (e)`. The `title`
+ * attribute cannot be styled, so the key is plain text.
+ */
+export function tipText(label: string, id: AnyShortcutId, mac: boolean) {
+  const keys = keycapText(id, mac);
+  return keys ? `${label} (${keys})` : label;
+}
+
+/** Where the first-run tip ("press ? for shortcuts") keeps its state. */
+export const NUDGE_KEY = "helm.keys.nudge";
+
+/** The tip shows on at most this many loads, unless dismissed sooner. */
+export const NUDGE_TIMES = 3;
+
+/**
+ * Whether the first-run tip shows on this load, from what is stored:
+ * nothing (never shown), how many times it has shown, or `done` (closed
+ * with ✕, or `?` used). With what to store once it shows.
+ */
+export function nudge(
+  stored: string | null,
+): { show: false } | { show: true; store: string } {
+  if (stored === "done") return { show: false };
+  const shown = Number(stored ?? "0");
+  if (!Number.isInteger(shown) || shown < 0 || shown >= NUDGE_TIMES) {
+    return { show: false };
+  }
+  return { show: true, store: String(shown + 1) };
+}
+
+/**
+ * Where `data-keyboard` is remembered: a keyboard has driven this device,
+ * so its keycaps show even on a touch screen.
+ */
+export const KEYBOARD_KEY = "helm.keys.keyboard";

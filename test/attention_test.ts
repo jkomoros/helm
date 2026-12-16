@@ -155,3 +155,44 @@ Deno.test("a row's dot: what waits on you, then errors, then unread, then status
   );
   assertEquals(rowTone({ ...plain, status: "working" }, false), "working");
 });
+
+Deno.test("an archived session waits on no one, and its held acts stay", async (t) => {
+  const { waitsOnYou, waitingCount } = await import(
+    "../src/client/attention.ts"
+  );
+  const base = {
+    id: "a",
+    archived: false,
+    asks: false,
+    overage: null as "held" | null,
+    busVets: 0,
+  };
+  await t.step("a held act, credits, a held message or a question", () => {
+    assertEquals(waitsOnYou(base, 1), true);
+    assertEquals(waitsOnYou({ ...base, overage: "held" }, 0), true);
+    assertEquals(waitsOnYou({ ...base, busVets: 2 }, 0), true);
+    assertEquals(waitsOnYou({ ...base, asks: true }, 0), true);
+    assertEquals(waitsOnYou(base, 0), false);
+  });
+  await t.step("archived, none of them puts it in Needs you", () => {
+    const archived = {
+      ...base,
+      archived: true,
+      asks: true,
+      overage: "held" as const,
+      busVets: 1,
+    };
+    assertEquals(waitsOnYou(archived, 3), false);
+    // Unarchived, what it still holds shows again.
+    assertEquals(waitsOnYou({ ...archived, archived: false }, 3), true);
+  });
+  await t.step("the tab counts only what is not archived", () => {
+    const held: Record<string, number> = { a: 2, b: 5, c: 0 };
+    const sessions = [
+      { ...base, id: "a", asks: true },
+      { ...base, id: "b", archived: true, asks: true, busVets: 1 },
+      { ...base, id: "c", busVets: 1 },
+    ];
+    assertEquals(waitingCount(sessions, (id) => held[id] ?? 0), 4);
+  });
+});

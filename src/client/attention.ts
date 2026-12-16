@@ -32,3 +32,40 @@ export const TONE_LABEL: Partial<Record<RowTone, string>> = {
   asks: "Asks you something",
   unread: "Unread",
 };
+
+/**
+ * Whether a session waits on the human: a held act, usage credits, a
+ * message held for their yes, or a question its turn ended on. An archived
+ * one does not, whatever it still holds: it is out of "Needs you" and the
+ * tab's count, and what it holds shows again if it is unarchived.
+ */
+export function waitsOnYou(
+  session: Pick<SessionRecord, "archived" | "asks" | "overage" | "busVets">,
+  /** How many of its acts are held. */
+  held: number,
+): boolean {
+  if (session.archived) return false;
+  return held > 0 || session.overage === "held" || session.asks ||
+    (session.busVets ?? 0) > 0;
+}
+
+/**
+ * How many things wait on the human, for the tab's title and icon: held
+ * acts, messages held for their yes, and questions. Archived sessions'
+ * are not counted.
+ */
+export function waitingCount(
+  sessions: Iterable<
+    Pick<SessionRecord, "id" | "archived" | "asks" | "busVets">
+  >,
+  /** How many of a session's acts are held. */
+  heldOf: (id: string) => number,
+): number {
+  let count = 0;
+  for (const session of sessions) {
+    if (session.archived) continue;
+    count += heldOf(session.id) + (session.asks ? 1 : 0) +
+      (session.busVets ?? 0);
+  }
+  return count;
+}

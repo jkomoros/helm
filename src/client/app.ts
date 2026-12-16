@@ -38,13 +38,16 @@ import {
 } from "./attachments.ts";
 import { ClaimsPane } from "./claims-view.ts";
 import { sendOnChord } from "./keys.ts";
+import { keycap, MAC, tip } from "./keycaps.ts";
 import {
   escape,
   helpGroups,
   isTyping,
-  keyGlyph,
+  KEYBOARD_KEY,
   match,
   nextNeeding,
+  nudge,
+  NUDGE_KEY,
   SEQUENCE_MS,
   type ShortcutId,
   step,
@@ -158,7 +161,7 @@ import {
   underLine,
 } from "./subagents.ts";
 import { inAppWindow, openInBrowser } from "./app-window.ts";
-import { rowTone, TONE_LABEL } from "./attention.ts";
+import { rowTone, TONE_LABEL, waitingCount, waitsOnYou } from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 
@@ -396,6 +399,8 @@ export class HelmApp extends LitElement {
   #quietOpen = false;
   /** `c` opened the new-session form: its prompt takes the cursor. */
   #focusPrompt = false;
+  /** The first-run tip, "press ? for shortcuts", is showing. */
+  #nudging = false;
 
   constructor() {
     super();
@@ -488,6 +493,11 @@ export class HelmApp extends LitElement {
     this.addEventListener("keydown", sendOnChord);
     // Every other key: the shortcuts, and Esc.
     addEventListener("keydown", (event) => this.#onKey(event));
+    // A device a keyboard has driven shows keycaps even on a touch screen.
+    if (stored(KEYBOARD_KEY) !== null) {
+      document.documentElement.dataset.keyboard = "";
+    }
+    setTimeout(() => this.#startNudge(), NUDGE_DELAY_MS);
   }
 
   protected override createRenderRoot() {
@@ -533,7 +543,7 @@ export class HelmApp extends LitElement {
     return html`
       <button
         class="icon-button claims-next"
-        title="${waiting} waiting for you in Claims"
+        title="${tip(`${waiting} waiting for you in Claims`, "go-claims")}"
         aria-label="Claims: ${waiting} waiting for you"
         @click="${() => {
           this.#claimsPane.showNext();
@@ -569,6 +579,7 @@ export class HelmApp extends LitElement {
               sounds: this.#sounds.enabled,
               openClaims: () => location.hash = "#/claims",
               toggleSounds: () => this.#sounds.toggle(),
+              showShortcuts: () => this.#toggleHelp(true),
               copyLink: () => this.#copy(location.href, "the link"),
               openInBrowser: inAppWindow()
                 ? () => openInBrowser(location.href)
@@ -797,13 +808,10 @@ export class HelmApp extends LitElement {
 
   /** Says in the tab what the page is on, and how much waits on the human. */
   #showTab(): void {
-    let held = 0;
-    for (const acts of this.#held.values()) held += acts.length;
-    // A question a session's turn ended on waits on the human too.
-    for (const each of this.#sessions.values()) {
-      if (each.asks && !each.archived) held++;
-      held += each.busVets ?? 0;
-    }
+    const held = waitingCount(
+      this.#sessions.values(),
+      (id) => this.#held.get(id)?.length ?? 0,
+    );
     const session = this.#currentId
       ? this.#sessions.get(this.#currentId)
       : undefined;
@@ -1040,6 +1048,7 @@ export class HelmApp extends LitElement {
     if (!result) return;
     if ("pending" in result) {
       event.preventDefault();
+      this.#usedKeyboard();
       this.#setPending(result.pending);
       return;
     }
@@ -1050,7 +1059,44 @@ export class HelmApp extends LitElement {
     const binding = this.#bindings[result.run];
     if (!binding.enabled()) return;
     event.preventDefault();
+    this.#usedKeyboard();
     binding.run();
+    this.requestUpdate();
+  }
+
+  /**
+   * A shortcut worked from a keyboard: from now on this device shows
+   * keycaps, even if it has a touch screen (an iPad with a keyboard).
+   */
+  #usedKeyboard(): void {
+    const root = document.documentElement;
+    if (root.dataset.keyboard !== undefined) return;
+    root.dataset.keyboard = "";
+    store(KEYBOARD_KEY, "1");
+  }
+
+  /**
+   * Shows the first-run tip, on a device with a fine pointer (one that has
+   * a keyboard), on the first few loads until it is closed or `?` used.
+   */
+  #startNudge(): void {
+    if (this.#showHelp || !matchMedia("(pointer: fine)").matches) return;
+    const state = nudge(stored(NUDGE_KEY));
+    if (!state.show) return;
+    store(NUDGE_KEY, state.store);
+    this.#nudging = true;
+    this.requestUpdate();
+    setTimeout(() => {
+      this.#nudging = false;
+      this.requestUpdate();
+    }, NUDGE_SHOW_MS);
+  }
+
+  /** The tip has done its job, or was closed: it does not come back. */
+  #endNudge(): void {
+    store(NUDGE_KEY, "done");
+    if (!this.#nudging) return;
+    this.#nudging = false;
     this.requestUpdate();
   }
 
@@ -1285,19 +1331,24 @@ export class HelmApp extends LitElement {
     },
     help: {
       enabled: () => true,
-      run: () => {
-        this.#showHelp = !this.#showHelp;
-      },
+      run: () => this.#toggleHelp(),
     },
   };
 
+  /**
+   * Opens or closes the list of shortcuts. Once used, the first-run tip
+   * has done its job and is not shown again.
+   */
+  #toggleHelp(show = !this.#showHelp): void {
+    this.#showHelp = show;
+    if (show) this.#endNudge();
+    this.requestUpdate();
+  }
+
   /** The `?` list: every shortcut in the table, grouped. */
   #helpPanel(): TemplateResult {
-    const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-    const close = () => {
-      this.#showHelp = false;
-      this.requestUpdate();
-    };
+    const mac = MAC;
+    const close = () => this.#toggleHelp(false);
     return html`
       <div
         class="overlay feedback-overlay"
@@ -1319,20 +1370,7 @@ export class HelmApp extends LitElement {
                   <dl>
                     ${shortcuts.map((entry) =>
                       html`
-                        <dt>
-                          <span class="key-seq">${entry.keys.map((key, at) =>
-                            html`${
-                              at > 0 && entry.keys[0] !== "Mod"
-                                ? html`<span class="then">then</span>`
-                                : nothing
-                            }<kbd class="key">${
-                              keyGlyph(
-                                key,
-                                mac,
-                              )
-                            }</kbd>`
-                          )}</span>
-                        </dt>
+                        <dt>${keycap(entry.id, { then: true })}</dt>
                         <dd>${entry.label}</dd>
                       `
                     )}
@@ -2327,11 +2365,9 @@ export class HelmApp extends LitElement {
         !session.archived
       ) {
         orchestrators.push(session);
-      } else if (
-        this.#heldCount(session) > 0 || session.overage === "held" ||
-        (session.asks && !session.archived) || (session.busVets ?? 0) > 0
-      ) needsYou.push(session);
-      else if (nested(session)) {
+      } else if (waitsOnYou(session, this.#heldCount(session))) {
+        needsYou.push(session);
+      } else if (nested(session)) {
         children.set(session.parentId!, [
           ...(children.get(session.parentId!) ?? []),
           session,
@@ -2371,8 +2407,11 @@ export class HelmApp extends LitElement {
         )
         // Bounded, in case stored links ever formed a loop.
         : [];
+      // An archived session waits on no one, whatever it still holds.
       const liveOf = (each: SessionRecord) =>
-        this.#needs(each) || each.status === "waiting" || each.asks
+        each.archived
+          ? null
+          : this.#needs(each) || each.status === "waiting" || each.asks
           ? "needs-you"
           : each.status === "working"
           ? "working"
@@ -2586,14 +2625,17 @@ export class HelmApp extends LitElement {
           ${this.#claimsNext()} ${this.#headerMore()}
           <button
             class="primary new-button"
-            title="New session"
+            title="${tip("New session", "new-session")}"
             aria-label="New session"
+            aria-keyshortcuts="c"
             @click="${() => {
               this.#openNew();
               location.hash = "";
               this.requestUpdate();
             }}"
-          ><span aria-hidden="true">+</span> New</button>
+          ><span aria-hidden="true">+</span> New ${keycap(
+            "new-session",
+          )}</button>
         </header>
         ${this.#checkoutBanner()} ${this.#updateBanner()}
         <div class="groups">
@@ -2640,7 +2682,16 @@ export class HelmApp extends LitElement {
             `
             : nothing}
         </div>
-        <footer>${this.#limitsView()}</footer>
+        <footer>
+          ${this.#limitsView()}
+          <button
+            class="plain shortcuts-button"
+            title="${tip("Keyboard shortcuts", "help")}"
+            aria-label="Keyboard shortcuts"
+            aria-keyshortcuts="?"
+            @click="${() => this.#toggleHelp()}"
+          >${keycap("help")} Shortcuts</button>
+        </footer>
       </nav>
     `;
   }
@@ -3225,8 +3276,11 @@ export class HelmApp extends LitElement {
     if (!action) return nothing;
     return html`
       ·
-      <button class="link-button" @click="${action.run}">${action
-        .label}</button>
+      <button
+        class="link-button"
+        title="${action.label === "Undo" ? tip("Undo", "undo") : ""}"
+        @click="${action.run}"
+      >${action.label}</button>
     `;
   }
 
@@ -3760,8 +3814,14 @@ export class HelmApp extends LitElement {
                   }}"
                 ></textarea>
               </label>
-              <button class="primary" ?disabled="${this.#busy.has("start")}">
-                ${this.#busy.has("start") ? "Starting…" : "Start"}
+              <button
+                class="primary"
+                title="${tip("Start", "send")}"
+                ?disabled="${this.#busy.has("start")}"
+              >
+                ${this.#busy.has("start")
+                  ? "Starting…"
+                  : html`Start ${keycap("send")}`}
               </button>
               ${this.#suggestionsView()}
             </form>
@@ -4991,7 +5051,10 @@ export class HelmApp extends LitElement {
     return html`
       <main class="pane session">
         <div class="pane-head">
-          <a class="plain back" href="#">Sessions</a>
+          <a class="plain back" href="#" title="${tip(
+            "Back to the list",
+            "list",
+          )}">Sessions</a>
           ${this.#renaming
             ? html`
               <input
@@ -5028,6 +5091,10 @@ export class HelmApp extends LitElement {
                 <button
                   class="${view === each ? "on" : ""}"
                   aria-pressed="${view === each}"
+                  title="${tip(
+                    each === "overview" ? "Overview" : "Chat",
+                    each === "overview" ? "go-overview" : "go-chat",
+                  )}"
                   @click="${() => this.#setView(session.id, each)}"
                 >${each === "overview" ? "Overview" : "Chat"}</button>
               `
@@ -5113,6 +5180,11 @@ export class HelmApp extends LitElement {
             `}
             <button
               class="plain"
+              title="${tip(
+                session.archived ? "Unarchive" : "Archive",
+                "archive",
+              )}"
+              aria-keyshortcuts="e"
               @click="${() => this.#archive(session, !session.archived)}"
             >${session.archived ? "Unarchive" : "Archive"}</button>
             ${session.role !== null ? nothing : html`
@@ -5303,7 +5375,11 @@ export class HelmApp extends LitElement {
                   >Stop</button>
                 `
                 : nothing}
-              <button class="primary" @click="${this.#send}">Send</button>
+              <button
+                class="primary"
+                title="${tip("Send", "send")}"
+                @click="${this.#send}"
+              >Send ${keycap("send")}</button>
             </div>
           `}
         ${this.#subagent
@@ -5950,6 +6026,20 @@ export class HelmApp extends LitElement {
         ${this.#error
           ? html`<div class="toast" role="alert">${this.#error}</div>`
           : nothing}
+        ${this.#nudging && !this.#notice && !this.#error && !this.#sentTo &&
+            this.#sending.size === 0
+          ? html`
+            <div class="toast sent nudge" role="status">
+              Tip: press ${keycap("help")} for keyboard shortcuts
+              <button
+                class="plain nudge-close"
+                aria-label="Don't show again"
+                title="Don't show again"
+                @click="${() => this.#endNudge()}"
+              >✕</button>
+            </div>
+          `
+          : nothing}
         <helm-context-menu></helm-context-menu>
       </div>
     `;
@@ -5957,6 +6047,28 @@ export class HelmApp extends LitElement {
 }
 
 customElements.define("helm-app", HelmApp);
+
+/** The first-run tip waits this long after the page loads, then shows. */
+const NUDGE_DELAY_MS = 5000;
+/** And goes after this long, if not closed first. */
+const NUDGE_SHOW_MS = 15000;
+
+/** A value kept in localStorage, or null where storage is refused. */
+function stored(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function store(key: string, value: string): void {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Private browsing may refuse it: the tip may then show again.
+  }
+}
 
 /** Attached files as a command carries them. */
 function sentFiles(files: Attachment[]): { name: string; data: string }[] {

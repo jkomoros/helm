@@ -1,9 +1,9 @@
 # Keyboard shortcuts
 
-Phase 1 is built (`src/client/shortcuts.ts`); the later phases are a design. The
-goal, in the user's words: comprehensive, easy to use keyboard shortcuts for
-everything, easy to discover, Gmail as the gold standard (single keys without
-modifiers), and a way to escape a text box.
+Phases 1 and 2 are built (`src/client/shortcuts.ts`, `keycaps.ts`); the later
+phases are a design. The goal, in the user's words: comprehensive, easy to use
+keyboard shortcuts for everything, easy to discover, Gmail as the gold standard
+(single keys without modifiers), and a way to escape a text box.
 
 The design comes down to four rules:
 
@@ -533,6 +533,20 @@ Each phase lands on its own and is useful by itself.
     and the first-run nudge.
 - **Tests:** `keycapText`, menu shortcut ids, nudge state as a pure function of
   what is stored.
+- **As built, where the code argued for a change:**
+  - Hints show only for keys that exist. Phase 1 binds few of the menu's keys,
+    so the session menu shows `e` on Archive, and only for the open session, the
+    one `e` acts on; the ⋯ menu shows `g c` on Claims and `?` on a new "Keyboard
+    shortcuts" item. Phase 3's keys bring their own keycaps.
+  - No "Shortcuts on/off": nothing fires while typing or with a modifier, so a
+    switch would guard against little and add a setting. Left out until missed.
+  - `data-keyboard` is set by a shortcut that ran, not any keydown, so typing on
+    a phone's on-screen keyboard does not set it. The footer `?` button hides
+    with the keycaps on touch.
+  - The tip shows on up to three loads, 5 s in, for 15 s, and only while no
+    other toast is up.
+  - Phase 1's keycap and help styles had been nested by a lost `}` inside a
+    lifecycle rule, so none applied; they are top level now.
 
 ### 3. The rest of the session
 

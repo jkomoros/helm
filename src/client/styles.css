@@ -1163,7 +1163,7 @@ button.plain.show-done.open .chevron {
 
 .sidebar footer {
   border-top: 1px solid var(--line);
-  padding: 6px 10px;
+  padding: 3px 10px 4px;
   font-size: var(--rail-meta);
   color: var(--muted);
 }
@@ -1195,7 +1195,7 @@ button.plain.show-done.open .chevron {
   display: flex;
   align-items: center;
   gap: 4px;
-  padding: 2px 0 3px;
+  padding: 1px 0;
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.07em;
@@ -1212,7 +1212,7 @@ button.plain.show-done.open .chevron {
   transition: transform 120ms ease;
 }
 
-.usage.expanded .usage-head .chevron {
+.usage.open .usage-head .chevron {
   transform: rotate(90deg);
 }
 
@@ -1221,7 +1221,7 @@ button.plain.show-done.open .chevron {
   grid-template-columns: 14px minmax(0, 1fr) auto 56px 32px;
   align-items: center;
   gap: 6px;
-  min-height: 20px;
+  min-height: 18px;
   padding: 0 4px;
   margin: 0 -4px;
   border-radius: 5px;
@@ -1297,21 +1297,8 @@ option.reserve {
   font-variant-numeric: tabular-nums;
 }
 
-/* The quota forecast: muted while on track, amber when a provider runs dry. */
-.usage-forecast {
-  font-size: var(--rail-small);
-  color: var(--muted);
-  padding: 0 0 3px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.usage-forecast.warn {
-  color: var(--waiting);
-  font-weight: 600;
-}
-
+/* The quota forecast, in the head: muted while on track, amber when a
+ * provider runs dry. Written out under it when every window shows. */
 .usage-forecast-detail {
   font-size: var(--rail-small);
   color: var(--muted);
@@ -1336,8 +1323,8 @@ option.reserve {
 
 .usage-profile {
   display: grid;
-  gap: 1px;
-  padding-bottom: 4px;
+  gap: 0;
+  padding-bottom: 2px;
 }
 
 .usage-profile .usage-line {
@@ -1357,7 +1344,7 @@ option.reserve {
   grid-template-columns: 80px minmax(0, 1fr) 30px 58px;
   align-items: center;
   gap: 6px;
-  min-height: 17px;
+  min-height: 15px;
   padding-left: 20px;
   font-size: var(--rail-meta);
 }
@@ -1472,11 +1459,108 @@ option.reserve {
   text-decoration: none;
 }
 
+/*
+ * Folded to one line: the head, then what is worth a glance, then a tiny bar
+ * per account, all one button.
+ */
+.usage-head {
+  width: 100%;
+  min-width: 0;
+}
+
+.usage-head .usage-title {
+  flex: none;
+}
+
+.usage-summary-text {
+  flex: 1;
+  min-width: 0;
+  margin-left: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--rail-small);
+  font-weight: 400;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.usage-dot {
+  margin: 0 4px;
+  opacity: 0.6;
+}
+
+.usage-forecast-inline.warn {
+  color: var(--waiting);
+  font-weight: 600;
+}
+
+.usage-busiest {
+  color: var(--text);
+}
+
+.usage-busiest.warn .usage-pct {
+  color: var(--waiting);
+}
+
+.usage-busiest.full .usage-pct {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.usage-summary .usage-signin {
+  font-weight: 600;
+}
+
+.usage-bars {
+  flex: none;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 10px;
+}
+
+.usage-bar {
+  position: relative;
+  width: 3px;
+  height: 100%;
+  border-radius: 1px;
+  background: var(--line);
+  overflow: hidden;
+}
+
+.usage-bar > span {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--working);
+}
+
+.usage-bar.warn > span {
+  background: var(--waiting);
+}
+
+.usage-bar.full > span {
+  background: var(--error);
+}
+
+.usage-bar.signed-out {
+  background: var(--waiting);
+}
+
+/*
+ * A finger's room, but no more than it needs: the rows are one tap from the
+ * detail, so they stay tight; the head and the folded line a little roomier.
+ */
 @media (pointer: coarse) {
   .usage-head,
-  button.usage-line,
   button.reserve-toggle {
-    min-height: 44px;
+    min-height: 30px;
+  }
+
+  button.usage-line {
+    min-height: 26px;
   }
 }
 

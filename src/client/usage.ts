@@ -365,28 +365,85 @@ export function profileUsage(
 type Storage = Pick<globalThis.Storage, "getItem" | "setItem">;
 const STORE = "helm.usage";
 
+/**
+ * How much of the panel shows: one line of summary, a line per profile, or
+ * every window. Kept for the browser.
+ */
+export type UsageLevelShown = "compact" | "rows" | "detail";
+
 /** Whether the panel shows every window, kept for the browser. */
 export class UsagePreference {
   #storage: Storage | null;
-  expanded = false;
+  level: UsageLevelShown;
 
-  constructor(storage: Storage | null) {
+  /**
+   * `narrow`: whether, with nothing kept, the page is a phone's, where the
+   * panel starts as its one line.
+   */
+  constructor(storage: Storage | null, narrow = false) {
     this.#storage = storage;
+    let kept: string | null = null;
     try {
-      this.expanded = storage?.getItem(STORE) === "expanded";
+      kept = storage?.getItem(STORE) ?? null;
     } catch {
-      // Unreadable: collapsed.
+      // Unreadable: the default.
     }
+    // "expanded" and "collapsed" are what an older page kept.
+    this.level = kept === "expanded" || kept === "detail"
+      ? "detail"
+      : kept === "collapsed" || kept === "rows"
+      ? "rows"
+      : kept === "compact"
+      ? "compact"
+      : narrow
+      ? "compact"
+      : "rows";
   }
 
-  set(expanded: boolean): void {
-    this.expanded = expanded;
+  get expanded(): boolean {
+    return this.level === "detail";
+  }
+
+  set(level: UsageLevelShown): void {
+    this.level = level;
     try {
-      this.#storage?.setItem(STORE, expanded ? "expanded" : "collapsed");
+      this.#storage?.setItem(STORE, level);
     } catch {
       // Kept for this page only.
     }
   }
+}
+
+/** The panel folded to one line: what is worth a glance, and how alarmed. */
+export interface UsageSummary {
+  /** The everyday profile nearest its limit, with its tightest percent. */
+  busiest: { profile: string; percent: number; level: UsageLevel } | null;
+  /** How many everyday profiles are signed out. */
+  signedOut: number;
+}
+
+export function usageSummary(rows: readonly ProfileUsage[]): UsageSummary {
+  let busiest: UsageSummary["busiest"] = null;
+  let best = -1;
+  let signedOut = 0;
+  for (const row of rows) {
+    if (row.state === "signed-out") {
+      signedOut++;
+      continue;
+    }
+    if (row.state !== "figures" || !row.tightest) continue;
+    const used = usedOf(row.tightest);
+    if (used === null || used <= best) continue;
+    best = used;
+    busiest = {
+      profile: row.profile,
+      percent: row.tightest.status === "allowed"
+        ? percentOf(row.tightest) ?? 0
+        : 100,
+      level: usageLevel(row.tightest),
+    };
+  }
+  return { busiest, signedOut };
 }
 
 /** A moment, as tightly as `resetGlance` puts it, or `now` once come. */

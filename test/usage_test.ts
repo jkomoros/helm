@@ -20,6 +20,7 @@ import {
   usageLevel,
   UsagePreference,
   usageState,
+  usageSummary,
 } from "../src/client/usage.ts";
 
 function limit(
@@ -132,16 +133,41 @@ Deno.test("a reset at a glance: the time today, day and hour later on", () => {
   assertEquals(resetGlance(at(21, 0, 22), now), "Tue 9p");
 });
 
-Deno.test("expanded or collapsed is remembered", () => {
+Deno.test("how much of the panel shows is remembered", () => {
   const kept = new Map<string, string>();
   const storage = {
     getItem: (key: string) => kept.get(key) ?? null,
     setItem: (key: string, value: string) => void kept.set(key, value),
   };
-  assertEquals(new UsagePreference(storage).expanded, false);
-  new UsagePreference(storage).set(true);
+  assertEquals(new UsagePreference(storage).level, "rows");
+  assertEquals(new UsagePreference(storage, true).level, "compact");
+  new UsagePreference(storage).set("detail");
+  assertEquals(new UsagePreference(storage, true).level, "detail");
   assertEquals(new UsagePreference(storage).expanded, true);
-  assertEquals(new UsagePreference(null).expanded, false);
+  new UsagePreference(storage).set("compact");
+  assertEquals(new UsagePreference(storage).level, "compact");
+  assertEquals(new UsagePreference(null).level, "rows");
+  // What an older page kept.
+  kept.set("helm.usage", "collapsed");
+  assertEquals(new UsagePreference(storage, true).level, "rows");
+  kept.set("helm.usage", "expanded");
+  assertEquals(new UsagePreference(storage).level, "detail");
+});
+
+Deno.test("the one-line summary names the busiest account and the signed out", () => {
+  const at = (profile: string, utilization: number) =>
+    limit("seven_day", utilization, { profile, resetsAt: null });
+  const rows = profileUsage(
+    [{ id: "claude", profiles: ["~/.a", "~/.b", "~/.c", "~/.d"] }],
+    [at("~/.a", 0.3), at("~/.b", 0.84)],
+    0,
+    (profile) => profile === "~/.c" ? "signed-out" : "unknown",
+  );
+  assertEquals(usageSummary(rows), {
+    busiest: { profile: "~/.b", percent: 84, level: "warn" },
+    signedOut: 1,
+  });
+  assertEquals(usageSummary([]), { busiest: null, signedOut: 0 });
 });
 
 Deno.test("each provider's mark is its own, and none is the top-tier mark", () => {

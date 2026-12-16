@@ -112,6 +112,7 @@ import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { lifecycleChime, Sounds } from "./sounds.ts";
 import {
   current as currentLimit,
+  type ForecastLine,
   forecastLine,
   leastUsedProfile,
   loginCommand,
@@ -130,7 +131,9 @@ import {
   shortWindowLabel,
   tightest,
   usageLevel,
+  type UsageLevelShown,
   UsagePreference,
+  usageSummary,
   WINDOW_LABEL,
 } from "./usage.ts";
 import {
@@ -317,8 +320,11 @@ export class HelmApp extends LitElement {
   /** What a link to a sub-agent called it, for one the session has not listed. */
   #subagentTitles = new Map<string, string>();
   #rail = new RailState(tabStorage());
-  /** Whether the usage panel shows every window. */
-  #usage = new UsagePreference(browserStorage());
+  /** How much of the usage panel shows: on a phone, one line to start. */
+  #usage = new UsagePreference(
+    browserStorage(),
+    matchMedia("(max-width: 760px)").matches,
+  );
   /** The lists showing their reserve accounts; each starts without them. */
   #showingReserve = new Set<string>();
   /** Each profile's colour, kept until the profiles or the config change. */
@@ -1542,7 +1548,7 @@ export class HelmApp extends LitElement {
       enabled: () => true,
       run: () => {
         if (this.#limits.length === 0) return this.#note("No usage yet.");
-        this.#usage.set(true);
+        this.#usage.set("detail");
         this.requestUpdate();
         this.updateComplete.then(() => {
           const head = this.querySelector<HTMLElement>(".sidebar .usage-head");
@@ -4111,8 +4117,9 @@ export class HelmApp extends LitElement {
   }
 
   /**
-   * Usage at the foot of the rail. Collapsed, a line per profile with the
-   * window that binds it first; expanded, every window with when it resets.
+   * Usage at the foot of the rail, at one of three sizes: one line that says
+   * only what is worth a glance; a line per profile with the window that
+   * binds it first; or every window with when it resets.
    */
   #limitsView(): TemplateResult | typeof nothing {
     const all = profileUsage(
@@ -4127,11 +4134,14 @@ export class HelmApp extends LitElement {
       all,
       (row) => this.#isReserve(row.profile),
     );
-    const expanded = this.#usage.expanded;
-    const toggle = (open: boolean) => {
-      this.#usage.set(open);
+    const level = this.#usage.level;
+    const show = (next: UsageLevelShown) => {
+      this.#usage.set(next);
       this.requestUpdate();
     };
+    const forecast = this.#forecastLine();
+    if (level === "compact") return this.#usageCompact(rows, forecast, show);
+    const expanded = level === "detail";
     const showing = expanded && this.#showingReserve.has("usage");
     const reserveLine = reserve.length === 0 ? nothing : html`
       <button
@@ -4140,21 +4150,33 @@ export class HelmApp extends LitElement {
         title="Accounts used only with your permission"
         @click="${() => {
           this.#toggleReserve("usage", !showing);
-          if (!expanded) toggle(true);
+          if (!expanded) show("detail");
         }}"
       >${reserveToggleLabel(reserve.length, showing)}</button>
     `;
     return html`
-      <section class="usage ${expanded ? "expanded" : ""}">
+      <section class="usage open ${expanded ? "expanded" : ""}">
         <button
           class="usage-head"
-          title="${tip("Usage", "go-usage")}"
-          aria-expanded="${expanded}"
-          @click="${() => toggle(!expanded)}"
+          title="${tip(
+            expanded ? "Fewer details" : "Fold to one line",
+            "go-usage",
+          )}"
+          aria-expanded="true"
+          @click="${() => show(expanded ? "rows" : "compact")}"
         >
-          Usage <span class="chevron" aria-hidden="true">▸</span>
+          <span class="usage-title">Usage</span>
+          <span class="chevron" aria-hidden="true">▸</span>
+          ${forecast
+            ? html`<span class="usage-summary-text"><span
+              class="usage-forecast-inline ${forecast.level}"
+              title="${forecast.title}"
+            >${forecast.text}</span></span>`
+            : nothing}
         </button>
-        ${this.#forecastView(expanded)}
+        ${expanded && forecast
+          ? html`<div class="usage-forecast-detail">${forecast.title}</div>`
+          : nothing}
         ${rows.map((row) =>
           expanded ? this.#usageDetail(row) : html`
             <button
@@ -4162,7 +4184,7 @@ export class HelmApp extends LitElement {
                 ? "signed-out"
                 : usageLevel(row.tightest)}"
               title="${this.#usageTitle(row)}"
-              @click="${() => toggle(true)}"
+              @click="${() => show("detail")}"
             >
               ${this.#usageName(row)} ${this.#resetGlance(
                 row.state === "figures" ? row.tightest : null,
@@ -4187,12 +4209,88 @@ export class HelmApp extends LitElement {
   }
 
   /**
-   * Whether, at the pace of the last day, every everyday account of a
-   * provider runs dry before a reset: one line, its detail on hover, and
-   * written out when the panel is open. See docs/quota-forecast.md.
+   * The panel folded to one line: the forecast, amber when a provider runs
+   * dry; the account nearest its limit; any signed out; and a tiny bar per
+   * account. A tap opens the line per profile.
    */
-  #forecastView(expanded: boolean): TemplateResult | typeof nothing {
-    const line = forecastLine(
+  #usageCompact(
+    rows: readonly ProfileUsage[],
+    forecast: ForecastLine | null,
+    show: (level: UsageLevelShown) => void,
+  ): TemplateResult {
+    const { busiest, signedOut } = usageSummary(rows);
+    const parts: TemplateResult[] = [];
+    if (forecast) {
+      parts.push(html`
+        <span class="usage-forecast-inline ${forecast.level}"
+        >${forecast.text}</span>
+      `);
+    }
+    if (busiest) {
+      parts.push(html`
+        <span class="usage-busiest ${busiest.level}"
+        ><span class="usage-pct">${busiest.percent}%</span> ${this.#profileName(
+          busiest.profile,
+        )}</span>
+      `);
+    }
+    if (signedOut > 0) {
+      parts.push(
+        html`<span class="usage-signin">${signedOut} signed out</span>`,
+      );
+    }
+    const title = [
+      forecast?.title ?? "",
+      "",
+      ...rows.map((row) =>
+        `${this.#profileName(row.profile)}: ${
+          row.state === "signed-out"
+            ? "signed out"
+            : row.tightest
+            ? `${percentOf(row.tightest) ?? "—"}%`
+            : "no usage yet"
+        }`
+      ),
+    ].join("\n").trim();
+    return html`
+      <section class="usage compact">
+        <button
+          class="usage-head usage-summary"
+          title="${title}"
+          aria-expanded="false"
+          aria-label="Usage: ${forecast?.text ?? ""}. Show accounts"
+          @click="${() => show("rows")}"
+        >
+          <span class="usage-title">Usage</span>
+          <span class="chevron" aria-hidden="true">▸</span>
+          <span class="usage-summary-text">${parts.map((part, i) =>
+            i === 0 ? part : html`<span class="usage-dot">·</span>${part}`
+          )}</span>
+          <span class="usage-bars" aria-hidden="true">${rows.map((row) => {
+            const percent = row.tightest
+              ? row.tightest.status === "allowed"
+                ? percentOf(row.tightest) ?? 0
+                : 100
+              : 0;
+            const state = row.state === "signed-out"
+              ? "signed-out"
+              : usageLevel(row.tightest);
+            return html`
+              <span class="usage-bar ${state}"
+              ><span style="height:${Math.min(percent, 100)}%"></span></span>
+            `;
+          })}</span>
+        </button>
+      </section>
+    `;
+  }
+
+  /**
+   * Whether, at the pace of the last day, every everyday account of a
+   * provider runs dry before a reset. See docs/quota-forecast.md.
+   */
+  #forecastLine(): ForecastLine | null {
+    return forecastLine(
       forecastCoverage(
         this.#description?.providers ?? [],
         this.#limits,
@@ -4202,15 +4300,6 @@ export class HelmApp extends LitElement {
       ),
       (provider) => this.#providerOf(provider)?.label ?? provider,
     );
-    if (!line) return nothing;
-    return html`
-      <div class="usage-forecast ${line.level}" title="${line.title}">
-        ${line.text}
-      </div>
-      ${expanded
-        ? html`<div class="usage-forecast-detail">${line.title}</div>`
-        : nothing}
-    `;
   }
 
   #usageName(row: ProfileUsage): TemplateResult {

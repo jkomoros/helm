@@ -19,6 +19,7 @@ import type {
   SessionOverview,
   SessionRecord,
 } from "../host/types.ts";
+import { asksLabel } from "./attention.ts";
 import { pullBadges } from "./details.ts";
 import { lifecycleStrip } from "./lifecycle-view.ts";
 import { renderMarkdown } from "./markdown.ts";
@@ -794,11 +795,9 @@ function needsSection(
       }</div>`
     ),
     ...asks.map((id) =>
-      html`<div class="need">${title(id)} ended its turn on a question. ${
-        where(
-          id,
-        )
-      }</div>`
+      html`<div class="need">${title(id)}: ${
+        asksLabel(context.sessions.get(id)!)
+      }. ${where(id)}</div>`
     ),
     ...overview.needs.map((need) => {
       switch (need.kind) {

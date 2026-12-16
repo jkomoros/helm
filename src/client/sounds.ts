@@ -36,6 +36,19 @@ export function chimeFor(
   return null;
 }
 
+/**
+ * The chime for a session coming to wait on the human without a held act:
+ * its turn ended on a question, an action for them, or a pitch or plan to
+ * decide on. That can be learned after the status changed (a pitch is
+ * marked once the turn has ended), so it is heard apart from the status.
+ */
+export function asksChime(
+  before: boolean | undefined,
+  after: boolean,
+): Chime | null {
+  return before === false && after ? "needs" : null;
+}
+
 /** Where a helm tab in this browser is, as it last said. */
 export interface Peer {
   id: string;
@@ -230,8 +243,10 @@ export class Sounds {
     session: string,
     before: SessionStatus | undefined,
     after: SessionStatus,
+    asks?: { before: boolean | undefined; after: boolean },
   ): void {
-    const chime = chimeFor(before, after);
+    const chime = (asks && asksChime(asks.before, asks.after)) ??
+      chimeFor(before, after);
     if (!chime) return;
     const now = Date.now();
     if (watched(this.#everyone(now), session, now)) return;

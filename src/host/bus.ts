@@ -84,6 +84,8 @@ import {
   type RelayedWords,
   type SessionStatus,
   type StoredSession,
+  WAITING_ON_USER_KIND,
+  type WaitingOnUserEvent,
 } from "./types.ts";
 
 export interface BusConfig {
@@ -260,6 +262,7 @@ export class BusError extends Error {}
 const MAX_MESSAGE = 20_000;
 /** The longest reason a request to be archived keeps. */
 const MAX_ARCHIVE_REASON = 300;
+const MAX_WAITING_ACTION = 300;
 const MAX_REPORT = 20_000;
 const NAME_LENGTH = 60;
 const DEFAULT_WAIT_SECONDS = 300;
@@ -440,6 +443,10 @@ sessions at once. ${choice}
   it is asked along with your report and may archive you; otherwise, or if
   it does not, the user is offered a button. Do not ask while work of yours
   is still running or waiting on someone.
+- Whenever you end a turn waiting on the user to do something outside helm
+  (sign in, run a command on their machine, change a setting), call
+  waiting_on_user with that one action first, not only say so in prose:
+  helm then lists you under Needs you until they reply or press Done.
 - archive_child archives a child of yours whose work is over: one that
   asked, or one that cannot ask (another provider's). helm archives it only
   if it is not working, waiting or running anything, and nothing is left
@@ -1225,6 +1232,24 @@ export class Bus {
           },
         },
         (args) => this.#requestArchive(sessionId, args),
+      ),
+      tool(
+        "waiting_on_user",
+        "Says this session is blocked on the user doing something outside " +
+          "helm: signing in, running a command on their machine, changing " +
+          "a setting. Call it before you end a turn that waits on that. " +
+          "Until the user next sends to this session, or presses Done, helm " +
+          "lists it under Needs you with this action, and copies any " +
+          "`command` in it.",
+        {
+          action: {
+            type: "string",
+            description: "One line: what the user is to do, with any " +
+              "command in backticks, e.g. Run `firebase login --reauth` " +
+              "on this machine.",
+          },
+        },
+        (args) => this.#waitingOnUser(sessionId, args),
       ),
       tool(
         "mark_message",
@@ -2797,6 +2822,25 @@ export class Bus {
         `archive this session.`) +
       ` End your turn now; anything you are given after this withdraws ` +
       `the request.${dirt}`;
+  }
+
+  #waitingOnUser(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    const action = oneLine(this.#text(args.action, "action"))
+      .slice(0, MAX_WAITING_ACTION);
+    this.#port.append([[caller.id, {
+      source: "helm",
+      kind: WAITING_ON_USER_KIND,
+      role: "system",
+      text: `Waiting on you: ${action}`,
+      toolName: null,
+      toolUseId: null,
+      parentToolUseId: null,
+      native: { action } satisfies WaitingOnUserEvent,
+    }]]);
+    return "Noted. When this turn ends, helm lists this session under Needs " +
+      "you with that action, until the user replies or presses Done. Say " +
+      "what you are waiting on in your final message too, and end your turn.";
   }
 
   #archiveChild(callerId: string, args: Record<string, unknown>): string {

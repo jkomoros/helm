@@ -244,6 +244,27 @@ export interface ArchivedEvent {
   requested: boolean;
 }
 
+/**
+ * The kind of the event an agent's `waiting_on_user` call writes: its turn
+ * ends blocked on the user doing something outside helm.
+ */
+export const WAITING_ON_USER_KIND = "helm.waiting-on-user";
+
+/** The `native` of a `helm.waiting-on-user` event. */
+export interface WaitingOnUserEvent {
+  /** One line: what the user is to do, as the agent put it. */
+  action: string;
+}
+
+/**
+ * What a session's turn ended waiting on the human for, besides a question:
+ * something to do outside helm (`waiting_on_user`), or a pitch or plan it
+ * marked for their decision.
+ */
+export type Awaits =
+  | { kind: "action"; action: string }
+  | { kind: "pitch" | "plan"; mark: number };
+
 /** The kind of the event that records a session being parked or unparked. */
 export const PARKED_KIND = "helm.parked";
 
@@ -517,8 +538,13 @@ export interface SessionRecord extends StoredSession {
    * See `attention.ts`.
    */
   unread: boolean;
-  /** Its turn ended on a question to the human, not yet answered. */
+  /**
+   * Its turn ended waiting on the human, who has not answered or acted
+   * since: on a question, or on what `awaits` says.
+   */
   asks: boolean;
+  /** What else than a question it waits on; left out for a question. */
+  awaits?: Awaits;
   /**
    * Messages from other sessions that helm holds for the human's yes before
    * its agent is given them; left out when none.

@@ -158,6 +158,7 @@ import {
 import {
   approvalNote,
   APPROVED_REASON,
+  DECIDED_KIND,
   decidedEvent,
   decisionOf,
   MARK_KIND,
@@ -6302,7 +6303,34 @@ export class AgentHost implements HostApi {
       const now = this.#store.session(sessionId);
       if (now) this.#notify({ type: "session", session: this.#report(now) });
     }
+    this.#markMoved([record]);
     return record;
+  }
+
+  /**
+   * A pitch or plan marked, or a decision on one, can change whether a
+   * session waits on the user after its turn has ended, which no status
+   * change would tell the page. A new mark that waits on them is something
+   * new, as a question is, and unparks it.
+   */
+  #markMoved(records: EventRecord[]): void {
+    for (const record of records) {
+      if (record.kind !== MARK_KIND && record.kind !== DECIDED_KIND) continue;
+      const session = this.#store.session(record.sessionId);
+      if (!session) continue;
+      const attention = attentionOf(
+        session,
+        this.#store.attention(session.id),
+      );
+      if (
+        attention.awaits?.kind !== "action" &&
+        attention.awaits?.mark === record.seq
+      ) {
+        this.#unparkFor(session.id, "new");
+      }
+      const now = this.#store.session(session.id) ?? session;
+      this.#notify({ type: "session", session: this.#report(now) });
+    }
   }
 
   /** Keeps a session's overview fold up, if one was made. */
@@ -6331,6 +6359,7 @@ export class AgentHost implements HostApi {
     for (const event of records) {
       if (event.kind === BUS_VET) this.#unparkFor(event.sessionId, "new");
     }
+    this.#markMoved(records);
     return records;
   }
 

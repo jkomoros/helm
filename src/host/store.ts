@@ -248,6 +248,15 @@ export interface AttentionState {
   lastWords: { seq: number; text: string } | null;
   /** The newest input it was given, by anyone; 0 for none. */
   lastPromptSeq: number;
+  /** Its agent's newest `waiting_on_user` call. */
+  waiting?: { seq: number; action: string } | null;
+  /**
+   * The newest mark of a pitch or a plan, and the newest decision on any
+   * mark: a pitch or plan its agent marked waits on the user until either
+   * is answered.
+   */
+  marked?: { seq: number; label: string; byAgent: boolean } | null;
+  decidedSeq?: number;
 }
 
 export type NewEvent = Omit<EventRecord, "seq" | "ts" | "sessionId">;
@@ -787,6 +796,26 @@ export class Store {
        ORDER BY seq DESC LIMIT 1`,
       id,
     );
+    const waiting = this.#get(
+      `SELECT seq, json_extract(native, '$.action') AS action FROM events
+       WHERE session_id = ? AND kind = 'helm.waiting-on-user'
+       ORDER BY seq DESC LIMIT 1`,
+      id,
+    );
+    const marked = this.#get(
+      `SELECT seq, json_extract(native, '$.label') AS label,
+         json_extract(native, '$.op') AS op,
+         json_extract(native, '$.origin.kind') AS origin
+       FROM events WHERE session_id = ? AND kind = 'helm.mark'
+         AND json_extract(native, '$.label') IN ('pitch', 'plan')
+       ORDER BY seq DESC LIMIT 1`,
+      id,
+    );
+    const decided = this.#get(
+      `SELECT seq FROM events WHERE session_id = ? AND kind = 'helm.decided'
+       ORDER BY seq DESC LIMIT 1`,
+      id,
+    );
     return {
       seenSeq: row.seen_seq as number,
       doneSeq: row.done_seq as number,
@@ -794,6 +823,20 @@ export class Store {
         ? { seq: words.seq as number, text: words.text as string }
         : null,
       lastPromptSeq: (prompt?.seq as number | undefined) ?? 0,
+      waiting: waiting
+        ? {
+          seq: waiting.seq as number,
+          action: String(waiting.action ?? ""),
+        }
+        : null,
+      marked: marked && marked.op === "mark"
+        ? {
+          seq: marked.seq as number,
+          label: marked.label as string,
+          byAgent: marked.origin === "agent",
+        }
+        : null,
+      decidedSeq: (decided?.seq as number | undefined) ?? 0,
     };
   }
 

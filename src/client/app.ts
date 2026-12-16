@@ -169,6 +169,7 @@ import {
 } from "./subagents.ts";
 import { inAppWindow, openInBrowser } from "./app-window.ts";
 import {
+  asksLabel,
   parkedLast,
   rowTone,
   TONE_LABEL,
@@ -177,7 +178,7 @@ import {
 } from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
-import { copyable } from "./copy.ts";
+import { copyable, writeClipboard } from "./copy.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
@@ -673,7 +674,8 @@ export class HelmApp extends LitElement {
         }
         break;
       case "session": {
-        const before = this.#sessions.get(message.session.id)?.status;
+        const known = this.#sessions.get(message.session.id);
+        const before = known?.status;
         // Live, unlike the statuses `hello` hands over: these may chime.
         // A parked one does not: what is new enough unparks it first.
         if (!message.session.parked) {
@@ -681,6 +683,7 @@ export class HelmApp extends LitElement {
             message.session.id,
             before,
             message.session.status,
+            { before: known?.asks, after: message.session.asks },
           );
         }
         this.#sessions.set(message.session.id, message.session);
@@ -2751,7 +2754,9 @@ export class HelmApp extends LitElement {
         ...(where ? [where] : []),
       ];
       const tone = this.#toneOf(session);
-      const toneLabel = TONE_LABEL[tone];
+      const toneLabel = tone === "asks"
+        ? asksLabel(session) ?? TONE_LABEL[tone]
+        : TONE_LABEL[tone];
       const meta = [
         needs ? needsText(needs) : toneLabel ?? STATUS_LABEL[session.status],
         ...details,
@@ -2811,7 +2816,9 @@ export class HelmApp extends LitElement {
                 : child.status,
               status: needs
                 ? needsText(needs)
-                : TONE_LABEL[this.#toneOf(child)] ??
+                : (this.#toneOf(child) === "asks"
+                  ? asksLabel(child)
+                  : TONE_LABEL[this.#toneOf(child)]) ??
                   STATUS_LABEL[child.status],
               model: serviceAndModel(
                 child,
@@ -5094,6 +5101,51 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /**
+   * What a session waits on the user to do outside helm (`waiting_on_user`):
+   * a bar under its last message, each command in it with a Copy button,
+   * and Done, which tells the agent the user did it.
+   */
+  #waitingBar(session: SessionRecord): TemplateResult | typeof nothing {
+    if (!session.asks || session.awaits?.kind !== "action") return nothing;
+    const action = session.awaits.action;
+    const busy = `waiting:${session.id}`;
+    const parts = action.split(/`([^`\n]+)`/);
+    return html`
+      <section class="waiting-bar" aria-label="Waiting on you">
+        <span class="waiting-text">
+          <strong>Waiting on you:</strong> ${parts.map((part, index) =>
+            index % 2 === 0 ? part : html`<code>${part}</code><button
+                class="plain waiting-copy"
+                title="Copy to clipboard"
+                @click="${(event: Event) => {
+              const button = event.currentTarget as HTMLElement;
+              writeClipboard(part).then(
+                () => (button.textContent = "Copied"),
+                () => (button.textContent = "Failed"),
+              );
+            }}"
+              >Copy</button>`
+          )}
+        </span>
+        <button
+          class="primary"
+          ?disabled="${this.#busy.has(busy)}"
+          title="Tell it you have done this"
+          @click="${() =>
+            this.#command(
+              {
+                kind: "prompt",
+                sessionId: session.id,
+                text: `Done: ${action}`,
+              },
+              busy,
+            )}"
+        >Done</button>
+      </section>
+    `;
+  }
+
   #heldCard(act: HeldAct): TemplateResult {
     return heldCard(act, {
       busy: this.#busy.has(act.id),
@@ -5778,6 +5830,7 @@ export class HelmApp extends LitElement {
         </div>
         ${session.overage === "held" ? this.#overageCard(session) : nothing}
         ${this.#archiveAskBar(session)}
+        ${this.#waitingBar(session)}
         ${(held.length > 0 || panels.length > 0) && view === "chat"
           ? html`<div class="held-list">${
             held.map((act) => this.#heldCard(act))

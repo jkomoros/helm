@@ -1904,6 +1904,29 @@ details.bus[open] .bus-who {
   color: var(--text);
 }
 
+.waiting-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 max(16px, calc((100% - 860px) / 2)) 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--waiting);
+  border-radius: var(--radius);
+  font-size: 13px;
+}
+
+.waiting-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.waiting-copy {
+  margin-left: 4px;
+  font-size: 12px;
+}
+
 /* Held acts */
 
 /* Several cards scroll together, so the transcript keeps its room. */

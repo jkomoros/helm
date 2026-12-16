@@ -6,21 +6,29 @@
  * - Unread: its turn has ended and its own agent has written something after
  *   the point the human last had it open. Opening it on a visible page
  *   clears it; "Mark as unread" puts it back.
- * - Asks: its turn has ended on a question, and nobody has given it anything
- *   since. Seeing it does not clear it, as an answer is the task; replying
- *   does, and so does "Mark as done". A session another one started asks
- *   that one, not the human, so it never asks.
+ * - Asks: its turn has ended waiting on the human, and nobody has given it
+ *   anything since. Seeing it does not clear it, as an answer is the task;
+ *   replying does, and so does "Mark as done". It waits on them when
+ *   - its last words end on a question. A session another one started asks
+ *     that one, not the human, so this never counts for it;
+ *   - its agent said, with `waiting_on_user`, that it is blocked on the human
+ *     doing something outside helm. Any session may: what it waits on is
+ *     the human's to do, not its parent's;
+ *   - its agent marked a pitch or plan, which waits on the human's decision.
+ *     A decision on it also clears it. As with a question, a sub-agent's
+ *     goes to its parent.
  *
  * Neither shows while it works, nor for an archived session or a claims
  * call.
  */
 
 import type { AttentionState } from "./store.ts";
-import type { StoredSession } from "./types.ts";
+import type { Awaits, StoredSession } from "./types.ts";
 
 export interface Attention {
   unread: boolean;
   asks: boolean;
+  awaits?: Awaits;
 }
 
 export function attentionOf(
@@ -32,10 +40,34 @@ export function attentionOf(
     !state || !words || session.archived || session.role === "claims" ||
     session.status === "working"
   ) return { unread: false, asks: false };
+  const unread = words.seq > state.seenSeq;
+  // Since the human last answered it, or said it was done.
+  const open = (seq: number) =>
+    seq > state.doneSeq && seq > state.lastPromptSeq;
+  const waiting = state.waiting;
+  if (waiting && open(waiting.seq)) {
+    return {
+      unread,
+      asks: true,
+      awaits: { kind: "action", action: waiting.action },
+    };
+  }
+  const marked = state.marked;
+  if (
+    marked && marked.byAgent && session.parentId === null &&
+    open(marked.seq) && marked.seq > (state.decidedSeq ?? 0) &&
+    (marked.label === "pitch" || marked.label === "plan")
+  ) {
+    return {
+      unread,
+      asks: true,
+      awaits: { kind: marked.label, mark: marked.seq },
+    };
+  }
   return {
-    unread: words.seq > state.seenSeq,
-    asks: session.parentId === null && words.seq > state.doneSeq &&
-      state.lastPromptSeq < words.seq && asksUser(words.text),
+    unread,
+    asks: session.parentId === null && open(words.seq) &&
+      asksUser(words.text),
   };
 }
 

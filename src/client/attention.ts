@@ -27,6 +27,27 @@ export function rowTone(
   return session.status;
 }
 
+/**
+ * What a session that waits on the human waits on, in a few words, for its
+ * row and tooltip: a question, an action outside helm, or a pitch or plan
+ * to decide on. Null when it waits on nothing of the kind.
+ */
+export function asksLabel(
+  session: Pick<SessionRecord, "asks" | "awaits">,
+): string | null {
+  if (!session.asks) return null;
+  switch (session.awaits?.kind) {
+    case "action":
+      return `Waiting on you: ${session.awaits.action.replaceAll("`", "")}`;
+    case "pitch":
+      return "Pitch to approve";
+    case "plan":
+      return "Plan to approve";
+    default:
+      return "Asks you something";
+  }
+}
+
 /** What a dot's tooltip says of a tone the status label does not cover. */
 export const TONE_LABEL: Partial<Record<RowTone, string>> = {
   asks: "Asks you something",

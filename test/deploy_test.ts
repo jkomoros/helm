@@ -10,6 +10,7 @@ import { Store } from "../src/host/store.ts";
 import { headCommit } from "../src/version.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 import { tempRepo } from "./git-repo.ts";
+import type { UpdateStatus } from "../src/web/protocol.ts";
 
 // helm's own checkout, where only the orchestrator works, and somewhere else
 // for other sessions.
@@ -644,8 +645,43 @@ Deno.test("an answer given while newer code is checked stands for it", async () 
   assertEquals(deployer.approve(NEWER, true, true), null);
   await settle();
   assertEquals(state.restarts, 0);
+  // The page says the restart waits for the check alone.
+  assertEquals(deployer.status()!.now, true);
+  assertEquals(deployer.status()!.restarting, undefined);
   finish(null);
   await settle();
   assertEquals(state.restarts, 1);
+  await stop();
+});
+
+Deno.test("Now is shown at once, and the restart is the last thing the pages hear", async () => {
+  const { driver, id, deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+  });
+  driver.emit(
+    id,
+    claudeEvents.toolUse("Agent", "call-1", {
+      description: "Land one",
+      run_in_background: true,
+    }),
+  );
+  driver.emit(id, claudeEvents.toolResult("call-1", "Async agent launched"));
+  state.head = NEW;
+  await endTurn();
+  deployer.approve(NEW, true);
+  await settle();
+  assertEquals(state.restarts, 0);
+  assertEquals(deployer.status()!.now, undefined);
+  const heard: (UpdateStatus | null)[] = [];
+  deployer.subscribe(() => heard.push(deployer.status()));
+  assertEquals(deployer.approve(NEW, true, true), null);
+  // Before anything is awaited: the press is acknowledged at once.
+  assertEquals(heard[0]?.now, true);
+  await settle();
+  assertEquals(state.restarts, 1);
+  const last = heard.at(-1)!;
+  assertEquals([last.now, last.restarting], [true, true]);
+  // A second press, from a page that has not heard yet, is told why.
+  assert(deployer.approve(NEW, true, true) !== null);
   await stop();
 });

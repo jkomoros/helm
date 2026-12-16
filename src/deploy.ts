@@ -136,6 +136,8 @@ export class Deployer {
   #approved: boolean;
   /** Restart without waiting even for the orchestrator's sub-agents. */
   #now = false;
+  /** The restart has begun: the last thing the pages are told. */
+  #restarting = false;
   #published = "null";
   #stopped = false;
 
@@ -172,6 +174,10 @@ export class Deployer {
   /** What the pages show. Null when there is nothing newer to run. */
   status(): UpdateStatus | null {
     const canRestart = this.#options.supervised;
+    const going = {
+      ...(this.#now ? { now: true } : {}),
+      ...(this.#restarting ? { restarting: true } : {}),
+    };
     if (this.#checking) {
       return {
         ...this.#checking,
@@ -180,6 +186,7 @@ export class Deployer {
         waitingFor: this.#landing(),
         canRestart,
         checking: true,
+        ...going,
       };
     }
     if (this.#ready) {
@@ -189,6 +196,7 @@ export class Deployer {
         approved: this.#approved,
         waitingFor: this.#landing(),
         canRestart,
+        ...going,
       };
     }
     if (!this.#refused) return null;
@@ -217,6 +225,7 @@ export class Deployer {
     if (!this.#options.supervised) {
       return "Nothing would start helm again, so restart it by hand.";
     }
+    if (this.#restarting) return "helm is already restarting.";
     const offered = this.#checking?.commit ?? this.#ready?.commit;
     if (offered !== commit) {
       return offered
@@ -335,6 +344,9 @@ export class Deployer {
       // Nothing is awaited between this look and the restart.
       if (!this.#now && this.#landing().length > 0) return;
       this.#note(`Restarting onto ${commit.slice(0, 7)}`);
+      // The pages hear it before their sockets close, and say so until they
+      // reload onto the new code.
+      this.#restarting = true;
       this.#publish();
       this.stop();
       restart();

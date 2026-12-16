@@ -64,6 +64,13 @@ export interface UpdateStatus {
    * checked. An answer to it stands once it passes.
    */
   checking?: boolean;
+  /**
+   * A human pressed Now: the restart waits for no sub-agent, only for a
+   * check under way.
+   */
+  now?: boolean;
+  /** helm is stopping to restart onto it; the page reloads once it is back. */
+  restarting?: boolean;
 }
 
 export type ServerMessage =

@@ -2160,6 +2160,28 @@ details.bus[open] .bus-who {
   overflow-wrap: anywhere;
 }
 
+.update .spinner {
+  flex: none;
+  width: 12px;
+  height: 12px;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .update .spinner {
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+}
+
 .toast {
   position: fixed;
   left: 50%;

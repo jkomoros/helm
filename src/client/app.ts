@@ -1119,20 +1119,48 @@ export class HelmApp extends LitElement {
     // for. Every other session is resumed after the restart.
     const waiting = update.waitingFor;
     const text = updateText(update);
+    // Agreed to and waiting for nothing but a check, or already stopping:
+    // the banner says so until the page reloads onto the new code.
+    const going = update.problem === null && update.canRestart &&
+      update.approved &&
+      (update.restarting || update.now || waiting.length === 0);
+    // A press while the socket is down would go nowhere.
+    const off = !this.#connected;
     return html`
       <div class="update" role="status">
+        ${going
+          ? html`<span class="spinner" aria-hidden="true"></span>`
+          : nothing}
         <span>${text.label}</span>
         ${this.#bannerInfo(text)}
-        ${update.problem !== null || !update.canRestart
+        ${update.problem !== null || !update.canRestart || update.restarting
           ? nothing
           : !update.approved
-          ? html`<button class="primary" @click="${approve(true)}">
+          ? html`<button class="primary" ?disabled="${off}" @click="${
+            approve(
+              true,
+            )
+          }">
             Update
           </button>`
+          : update.now
+          ? update.checking
+            ? html`
+              <button class="plain" ?disabled="${off}"
+                @click="${approve(
+                  false,
+                )}">Not yet</button>
+            `
+            : nothing
           : waiting.length > 0
           ? html`
-            <button class="plain" @click="${approve(false)}">Not yet</button>
-            <button @click="${approve(true, true)}">Now</button>
+            <button class="plain" ?disabled="${off}"
+              @click="${approve(
+                false,
+              )}">Not yet</button>
+            <button ?disabled="${off}" @click="${approve(true, true)}">
+              Now
+            </button>
           `
           : nothing}
       </div>

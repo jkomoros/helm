@@ -20,7 +20,16 @@ Deno.test("each update state has a short label, the rest in the bubble", () => {
       { approved: true, waitingFor: ["A", "B"] },
       "Update after 2 sub-agents",
     ],
-    [{ approved: true }, "Updating…"],
+    [{ approved: true }, "Restarting…"],
+    [{ approved: true, now: true, waitingFor: ["A"] }, "Restarting…"],
+    [
+      { approved: true, now: true, restarting: true, waitingFor: ["A"] },
+      "Restarting…",
+    ],
+    [
+      { checking: true, approved: true, now: true, waitingFor: ["A"] },
+      "Restarting after the check",
+    ],
     [{ checking: true }, "Checking newer code"],
     [
       { checking: true, approved: true, waitingFor: ["A"] },
@@ -54,6 +63,14 @@ Deno.test("the bubble keeps what the old banner said", () => {
 
   const waits = updateText({ ...base, approved: true, waitingFor: ["A"] });
   assert(waits.about.join(" ").includes("Now restarts it at once"));
+
+  const pressed = updateText({
+    ...base,
+    approved: true,
+    now: true,
+    waitingFor: ["A"],
+  });
+  assert(pressed.about[0].includes("restarts at once, stopping “A”"));
 
   const failed = updateText({ ...base, problem: "one\ntwo" });
   assertEquals(failed.list, ["one", "two"]);

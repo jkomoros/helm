@@ -52,6 +52,27 @@ export function updateText(update: UpdateStatus): BannerText {
       ...changes,
     };
   }
+  if (update.restarting) {
+    return {
+      label: "Restarting…",
+      about: [
+        "helm is restarting onto the update. This page reloads once it is " +
+        "back, and sessions continue after it.",
+      ],
+      ...changes,
+    };
+  }
+  if (update.checking && update.approved && update.now) {
+    return {
+      label: "Restarting after the check",
+      about: [
+        "More landed after the update was offered. helm checks it, then " +
+        "restarts onto it at once.",
+        "Not yet calls the restart off.",
+      ],
+      ...changes,
+    };
+  }
   if (update.checking) {
     return {
       label: "Checking newer code",
@@ -79,7 +100,7 @@ export function updateText(update: UpdateStatus): BannerText {
       ...changes,
     };
   }
-  if (waiting.length > 0) {
+  if (waiting.length > 0 && !update.now) {
     return {
       label: `Update after ${
         plural(waiting.length, "sub-agent", "sub-agents")
@@ -94,7 +115,17 @@ export function updateText(update: UpdateStatus): BannerText {
       ...changes,
     };
   }
-  return { label: "Updating…", about: [], ...changes };
+  return {
+    label: "Restarting…",
+    about: [
+      waiting.length > 0
+        ? `helm restarts at once, stopping ${quoted(waiting)}; the ` +
+          "orchestrator is told and continues after it."
+        : "helm restarts onto the update now.",
+      "This page reloads once it is back.",
+    ],
+    ...changes,
+  };
 }
 
 export function checkoutText(

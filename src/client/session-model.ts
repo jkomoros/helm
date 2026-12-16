@@ -128,3 +128,20 @@ export function archiveAsk(
     ? request.reason
     : null;
 }
+
+/**
+ * Where the page goes when the session open in it is archived, Gmail's way:
+ * the next session below it in the sidebar's visible order, else the one
+ * above, else none (the empty view). `order` is the sidebar's rows top to
+ * bottom, as shown: folded children and the hidden archive are not in it.
+ * A session not in the order (under a folded row) has no neighbours: none.
+ */
+export function nextAfterArchive(
+  order: readonly string[],
+  archivedId: string,
+): string | null {
+  const at = order.indexOf(archivedId);
+  if (at === -1) return null;
+  return order.slice(at + 1).find((id) => id !== archivedId) ??
+    order.slice(0, at).findLast((id) => id !== archivedId) ?? null;
+}

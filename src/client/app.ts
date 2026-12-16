@@ -100,6 +100,7 @@ import {
   archiveAsk,
   contextGauge,
   contextRemaining,
+  nextAfterArchive,
   offeredModel,
   serviceAndModel,
 } from "./session-model.ts";
@@ -346,6 +347,11 @@ export class HelmApp extends LitElement {
   #dirDialog: { sessionId: string; purpose: "move" | "group" } | null = null;
   #dirDialogError: string | null = null;
   #notice: string | null = null;
+  /**
+   * The toast's one action, while it shows: Undo after an archive. Kept here,
+   * not in the markup, so a later `z` shortcut can run the same thing.
+   */
+  #noticeAction: { label: string; run: () => void } | null = null;
   #noticeTimer: ReturnType<typeof setTimeout> | undefined;
   /** Fires when the next usage window resets. */
   #resetTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2445,8 +2451,7 @@ export class HelmApp extends LitElement {
         chooseGroup: () => this.#openDirDialog(session.id, "group"),
         copy: (text, what) => this.#copy(text, what),
         feedback: () => this.#openFeedback(session.id),
-        archive: (archived) =>
-          this.#command({ kind: "archive", sessionId: session.id, archived }),
+        archive: (archived) => this.#archive(session, archived),
         clearSubagents: (ids) => this.#clearSubagents(session.id, ids, true),
         showCleared: (show) => this.#setShowCleared(session.id, show),
         setRead: (state) => this.#setRead(session, state),
@@ -2698,14 +2703,80 @@ export class HelmApp extends LitElement {
     );
   }
 
-  #note(message: string): void {
+  #note(
+    message: string,
+    action: { label: string; run: () => void } | null = null,
+  ): void {
     this.#notice = message;
+    this.#noticeAction = action;
     clearTimeout(this.#noticeTimer);
+    // Long enough to reach an action; a plain note goes sooner.
     this.#noticeTimer = setTimeout(() => {
       this.#notice = null;
+      this.#noticeAction = null;
       this.requestUpdate();
-    }, 2500);
+    }, action ? 8000 : 2500);
     this.requestUpdate();
+  }
+
+  #noticeButton(): TemplateResult | typeof nothing {
+    const action = this.#noticeAction;
+    if (!action) return nothing;
+    return html`
+      ·
+      <button class="link-button" @click="${action.run}">${action
+        .label}</button>
+    `;
+  }
+
+  /**
+   * Archives or unarchives a session, from wherever the page offers it.
+   * Archiving the open one moves the page on, to the next session in the
+   * sidebar (else the one above, else the empty view), and a toast offers
+   * Undo, which brings it back and opens it again.
+   */
+  async #archive(
+    session: SessionRecord,
+    archived: boolean,
+    busyKey?: string,
+  ): Promise<void> {
+    // The sidebar's order as it stands, before the archive reshapes it.
+    const order = [
+      ...this.querySelectorAll<HTMLAnchorElement>(".sidebar a.session-row"),
+    ]
+      .map((row) => row.getAttribute("href")?.replace(/^#\/s\//, "") ?? "")
+      .filter((id) =>
+        id === session.id ||
+        (this.#sessions.get(id) !== undefined &&
+          !this.#sessions.get(id)!.archived)
+      );
+    const receipt = await this.#command(
+      { kind: "archive", sessionId: session.id, archived },
+      busyKey,
+    );
+    if (receipt.status !== "succeeded" || !archived) return;
+    if (this.#currentId === session.id) {
+      const next = nextAfterArchive(order, session.id);
+      location.hash = next ? `#/s/${next}` : "";
+    }
+    this.#note(`Archived ${session.title}`, {
+      label: "Undo",
+      run: () => {
+        clearTimeout(this.#noticeTimer);
+        this.#notice = null;
+        this.#noticeAction = null;
+        this.requestUpdate();
+        this.#command({
+          kind: "archive",
+          sessionId: session.id,
+          archived: false,
+        }).then((undone) => {
+          if (undone.status === "succeeded") {
+            location.hash = `#/s/${session.id}`;
+          }
+        });
+      },
+    });
   }
 
   #startRailRename(sessionId: string): void {
@@ -3919,11 +3990,7 @@ export class HelmApp extends LitElement {
           class="primary"
           ?disabled="${this.#busy.has(busy)}"
           title="Archive it. You can unarchive it later."
-          @click="${() =>
-            this.#command(
-              { kind: "archive", sessionId: session.id, archived: true },
-              busy,
-            )}"
+          @click="${() => this.#archive(session, true, busy)}"
         >Archive</button>
       </section>
     `;
@@ -4542,11 +4609,7 @@ export class HelmApp extends LitElement {
             `}
             <button
               class="plain"
-              @click="${command({
-                kind: "archive",
-                sessionId: session.id,
-                archived: !session.archived,
-              })}"
+              @click="${() => this.#archive(session, !session.archived)}"
             >${session.archived ? "Unarchive" : "Archive"}</button>
             ${session.role !== null ? nothing : html`
               <button
@@ -5329,7 +5392,11 @@ export class HelmApp extends LitElement {
           `
           : nothing}
         ${this.#notice && !this.#error && !this.#sentTo
-          ? html`<div class="toast sent" role="status">${this.#notice}</div>`
+          ? html`
+            <div class="toast sent" role="status">
+              ${this.#notice}${this.#noticeButton()}
+            </div>
+          `
           : nothing}
         ${this.#error
           ? html`<div class="toast" role="alert">${this.#error}</div>`

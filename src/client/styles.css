@@ -2364,6 +2364,16 @@ details.bus[open] .bus-who {
   font-weight: 600;
 }
 
+.toast .link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+
 /* Feedback */
 
 .pinned {

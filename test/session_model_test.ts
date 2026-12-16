@@ -1,5 +1,9 @@
 import { assertEquals } from "@std/assert";
-import { archiveAsk, serviceAndModel } from "../src/client/session-model.ts";
+import {
+  archiveAsk,
+  nextAfterArchive,
+  serviceAndModel,
+} from "../src/client/session-model.ts";
 import type { ModelDescription } from "../src/host/types.ts";
 
 const models: ModelDescription[] = [{
@@ -51,4 +55,21 @@ Deno.test("the page offers a request to be archived only when it is the user's a
   assertEquals(ask({ archived: true }), null);
   assertEquals(ask({ archiveRequest: null }), null);
   assertEquals(ask({ archiveRequest: { ...request, to: "parent" } }), null);
+});
+
+Deno.test("archiving the open session moves to the next row, else the one above", () => {
+  const order = ["a", "b", "c"];
+  // In the middle: the one below.
+  assertEquals(nextAfterArchive(order, "b"), "c");
+  assertEquals(nextAfterArchive(order, "a"), "b");
+  // The last: the one above.
+  assertEquals(nextAfterArchive(order, "c"), "b");
+  // The only one: nothing left, the empty view.
+  assertEquals(nextAfterArchive(["a"], "a"), null);
+  assertEquals(nextAfterArchive([], "a"), null);
+  // Not in view (under a folded row): no neighbours, the empty view.
+  assertEquals(nextAfterArchive(order, "x"), null);
+  // Listed twice (the same session in two places): never itself.
+  assertEquals(nextAfterArchive(["a", "b", "a"], "a"), "b");
+  assertEquals(nextAfterArchive(["b", "a", "a"], "a"), "b");
 });

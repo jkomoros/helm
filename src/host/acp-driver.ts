@@ -25,6 +25,7 @@
 import { tmpdir } from "node:os";
 import { acpAct, acpSpeech, acpUpdate, assembled } from "./acp.ts";
 import { childEnv } from "./child-env.ts";
+import type { AgentProcess } from "./load.ts";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -289,6 +290,12 @@ export class AcpDriver implements AgentDriver {
       status: "succeeded",
       result: { live: Boolean(live) },
     });
+  }
+
+  agentProcesses(): AgentProcess[] {
+    return [...this.#live.entries()].flatMap(([sessionId, live]) =>
+      live.process.pid ? [{ sessionId, pid: live.process.pid }] : []
+    );
   }
 
   async setMode(id: string, mode: string): Promise<CommandExecutionResult> {

@@ -19,6 +19,8 @@ export interface RpcProcess {
   /** Its last lines of stderr, for an error message. */
   stderr(): string[];
   kill(): void;
+  /** Its process id, for the load watch. */
+  pid?: number;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -97,6 +99,7 @@ export function spawnRpcProcess({
     child.status.finally(() => clearTimeout(timer));
   }
   return {
+    pid: child.pid,
     send(message) {
       // A process that cannot be written to can do nothing more: it is
       // ended, which ends its messages and fails what waits on it.

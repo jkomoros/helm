@@ -227,6 +227,7 @@ import {
   sessionPullLinks,
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
+import { LoadWatch } from "./load.ts";
 import { type RedCiConfig, RedCiError, RedCiWatch } from "./red-ci.ts";
 import { archiveGate, gateWhy, MergeChecks } from "./archive-gate.ts";
 import {
@@ -564,6 +565,11 @@ export interface HostOptions {
    * battery is never read.
    */
   power?: () => Promise<Power | null>;
+  /**
+   * Samples what the machine's CPU is spent on, by session (`load.ts`):
+   * `ps` gives every process's line. Left out, nothing is sampled.
+   */
+  load?: { ps: () => Promise<string>; pid: number };
   /** One per provider offered, in the order the page lists them. */
   drivers: AgentDriver[];
   config: HostConfig;
@@ -1209,6 +1215,7 @@ export class AgentHost implements HostApi {
   #redCi: RedCiWatch;
   /** Quiet mode: a demo, a low battery (docs/quiet.md). */
   #quiet: Quiet;
+  #load: LoadWatch | null = null;
   /**
    * The families (by their root) the user typed to during the demo: they
    * run as if there were none. In memory: after a restart the user types
@@ -1424,6 +1431,24 @@ export class AgentHost implements HostApi {
       canSend: () => Boolean(options.config.helmDir),
       onChange: (summary) => this.#notify({ type: "claims", summary }),
     });
+    if (options.load && !options.config.trial) {
+      const { ps, pid } = options.load;
+      this.#load = new LoadWatch({
+        helmPid: pid,
+        ps,
+        agents: () =>
+          [...this.#drivers.values()].flatMap((driver) =>
+            driver.agentProcesses?.() ?? []
+          ),
+        busy: () =>
+          [...this.#drivers.values()].some((driver) =>
+            (driver.agentProcesses?.() ?? []).some((agent) =>
+              this.#store.session(agent.sessionId)?.status === "working"
+            )
+          ),
+        changed: (load) => this.#notify({ type: "load", load }),
+      });
+    }
     this.#quiet = new Quiet({
       db: options.store.database,
       config: options.config.quiet ?? DEFAULT_QUIET_CONFIG,
@@ -1799,6 +1824,7 @@ export class AgentHost implements HostApi {
     this.#claims.start();
     this.#redCi.start();
     this.#quiet.start();
+    this.#load?.start();
     // A trial start leaves the copy's waits alone: it would wake its agents.
     if ((this.#config.selfPark ?? DEFAULT_SELF_PARK_CONFIG).enabled) {
       this.#startWaits();
@@ -2040,6 +2066,7 @@ export class AgentHost implements HostApi {
     this.#claims.stop();
     this.#redCi.stop();
     this.#quiet.stop();
+    this.#load?.stop();
     this.#waits.stop();
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
     this.#idleTimers.clear();
@@ -2083,6 +2110,7 @@ export class AgentHost implements HostApi {
       suggestions: this.#suggestions(),
       redCi: this.#redCi.status(),
       quiet: this.#quiet.status(),
+      ...(this.#load ? { load: this.#load.status() } : {}),
     };
   }
 

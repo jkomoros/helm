@@ -149,13 +149,20 @@ export function parkedLast<T extends { parked?: boolean }>(
  * "waiting: PR #812 merged · 2 working below".
  */
 export function waitLine(
-  wait: { summary: string; next: string | null; owed?: string },
+  wait: {
+    summary: string;
+    next: string | null;
+    owed?: string;
+    problem?: string;
+  },
   now = Date.now(),
   /** How many under it are working. */
   working = 0,
 ): string {
   if (wait.owed) return `waiting: ${wait.summary} · woke, held`;
   if (working > 0) return `waiting: ${wait.summary} · ${working} working below`;
+  // What keeps helm from seeing it, such as a check failing: not silence.
+  if (wait.problem) return `waiting: ${wait.summary} · ${wait.problem}`;
   if (!wait.next) return `waiting: ${wait.summary} · watching`;
   return `waiting: ${wait.summary} · next check ${clockShort(wait.next, now)}`;
 }

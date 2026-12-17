@@ -303,15 +303,16 @@ Two halves with a narrow boundary between them, in one process for now.
 
 - `waits.ts`: self-park. An agent blocked on something that will happen later
   calls `park_until` with what would let it continue (a time, another session's
-  turn, the user), and ends its turn; helm watches, and wakes it with a prompt
-  saying which. Its row is quiet meanwhile, the user's message ends the wait,
-  and a deadline asks the user rather than waking the agent. `waiting_on_user`
-  is a wait on the user. `ask_user_to_send` is one too, with a short message the
-  agent drafted for the user to send a collaborator (point them at an issue and
-  ask their view): Needs you shows it as a card with the draft to edit,
-  **Copy**, **Open** (a link the agent gave to the app or thread) and **Sent**,
-  and a box that passes the reply back as the user's own message. helm never
-  sends it. `docs/self-park.md` has the design.
+  turn, the user, a pull request, a deployment the user configured), and ends
+  its turn; helm watches, and wakes it with a prompt saying which. Its row is
+  quiet meanwhile, the user's message ends the wait, and a deadline asks the
+  user rather than waking the agent. `waiting_on_user` is a wait on the user.
+  `ask_user_to_send` is one too, with a short message the agent drafted for the
+  user to send a collaborator (point them at an issue and ask their view): Needs
+  you shows it as a card with the draft to edit, **Copy**, **Open** (a link the
+  agent gave to the app or thread) and **Sent**, and a box that passes the reply
+  back as the user's own message. helm never sends it. `docs/self-park.md` has
+  the design.
 
 - `spare.ts`, `dreams.ts`, `spare-run.ts`: spare quota. Usage shows how much of
   each account would go unused at its reset even if the user came in now with

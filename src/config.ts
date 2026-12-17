@@ -23,6 +23,7 @@ import { DEFAULT_RED_CI_CONFIG, type RedCiConfig } from "./host/red-ci.ts";
 import { DEFAULT_QUIET_CONFIG, type QuietConfig } from "./host/quiet.ts";
 import {
   DEFAULT_SELF_PARK_CONFIG,
+  type DeployTarget,
   type RefReader,
   type SelfParkConfig,
 } from "./host/waits.ts";
@@ -586,7 +587,76 @@ export function selfParkConfig(raw: unknown): SelfParkConfig {
   if (given.refReaders !== undefined) {
     config.refReaders = refReaders(given.refReaders);
   }
+  if (given.deployTargets !== undefined) {
+    config.deployTargets = deployTargets(given.deployTargets);
+  }
   return config;
+}
+
+/**
+ * `selfPark.deployTargets`: by name, each a check command that names
+ * `{commit}`, and its time limit, directory and not-yet exit codes.
+ */
+function deployTargets(raw: unknown): Record<string, DeployTarget> {
+  const where = "helm config: selfPark.deployTargets";
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error(`${where} must be an object of targets by name`);
+  }
+  const targets: Record<string, DeployTarget> = {};
+  for (const [name, item] of Object.entries(raw)) {
+    const at = `${where}.${name}`;
+    if (!/^[\w.-]+$/.test(name)) {
+      throw new Error(`${at}: a name is letters, digits, ".", "_" or "-"`);
+    }
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new Error(`${at} must be an object`);
+    }
+    const given = item as Record<string, unknown>;
+    for (const key of Object.keys(given)) {
+      if (
+        !["check", "cwd", "timeoutSeconds", "notYetExitCodes"].includes(key)
+      ) {
+        throw new Error(`${at}: unknown key ${key}`);
+      }
+    }
+    const { check, cwd, timeoutSeconds, notYetExitCodes } = given;
+    if (
+      !Array.isArray(check) || check.length === 0 ||
+      check.some((word) => typeof word !== "string" || !word)
+    ) {
+      throw new Error(`${at}.check must be a list of words`);
+    }
+    if (!check.some((word: string) => word.includes("{commit}"))) {
+      throw new Error(`${at}.check must name {commit}, the commit asked about`);
+    }
+    if (cwd !== undefined && (typeof cwd !== "string" || !cwd.trim())) {
+      throw new Error(`${at}.cwd must be a directory`);
+    }
+    const timeout = timeoutSeconds ?? 60;
+    if (
+      typeof timeout !== "number" || !Number.isInteger(timeout) ||
+      timeout < 1 || timeout > 600
+    ) {
+      throw new Error(`${at}.timeoutSeconds must be 1 to 600`);
+    }
+    const codes = notYetExitCodes ?? [1];
+    if (
+      !Array.isArray(codes) ||
+      codes.some((code) =>
+        typeof code !== "number" || !Number.isInteger(code) || code <= 0 ||
+        code > 255
+      )
+    ) {
+      throw new Error(`${at}.notYetExitCodes must be exit codes, 1 to 255`);
+    }
+    targets[name] = {
+      check: check as string[],
+      ...(typeof cwd === "string" ? { cwd: expandHome(cwd.trim()) } : {}),
+      timeoutSeconds: timeout,
+      notYetExitCodes: codes as number[],
+    };
+  }
+  return targets;
 }
 
 /** `selfPark.refReaders`: each a name, a pattern, a command and a cwd. */

@@ -237,9 +237,9 @@ Deno.test("Codex rate limits are kept under its profile, named as Claude's", asy
   codex.emit(id, codexEvents.rateLimits(9));
   codex.emit(id, codexEvents.rateLimits(30, 300, 1797000000));
   // The weekly rate is the forecast's, tested in forecast_test.ts.
-  const limits = host.limits().map(({ updatedAt: _, rate: _r, ...limit }) =>
-    limit
-  );
+  const limits = host.limits().map((
+    { updatedAt: _, rate: _r, spendable: _s, ...limit },
+  ) => limit);
   assertEquals(limits, [
     {
       profile: "~/.codex",

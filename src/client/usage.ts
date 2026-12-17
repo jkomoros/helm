@@ -6,6 +6,7 @@
 
 import { PROVIDERS } from "../host/providers.ts";
 import type { Gap, ProviderForecast } from "../host/forecast.ts";
+import { type Spare, spareOf } from "../host/spare.ts";
 import type { ProfileLimit, ProviderId } from "../host/types.ts";
 
 /** The windows the page shows, by their full names. Others are left out. */
@@ -453,7 +454,7 @@ export function whenGlance(at: number, now = Date.now()): string {
 
 /** The forecast's one line under the Usage head, and its hover. */
 export interface ForecastLine {
-  level: "ok" | "warn";
+  level: "ok" | "warn" | "spare";
   text: string;
   title: string;
 }
@@ -501,5 +502,44 @@ export function forecastLine(
     level: "warn",
     text: `⚠ ${label(first.provider)} dry ${span(first.gap!)}`,
     title,
+  };
+}
+
+/**
+ * Spare quota in one line: the account whose spare window resets soonest,
+ * with how much of it may be spent and until when, and every spare account
+ * in the hover (docs/spare-quota.md). Null when none has a run's worth.
+ * `name` names a profile for the page.
+ */
+export function spareLine(
+  limits: readonly ProfileLimit[],
+  name: (profile: string) => string,
+  now = Date.now(),
+): { text: string; title: string } | null {
+  const spares = [...new Set(limits.map((limit) => limit.profile))]
+    .flatMap((profile) => {
+      const spare = spareOf(
+        limits.filter((limit) => limit.profile === profile),
+        now,
+      );
+      return spare ? [spare] : [];
+    })
+    .sort((a, b) => a.resetsAt - b.resetsAt);
+  if (spares.length === 0) return null;
+  const say = (spare: Spare) =>
+    `${name(spare.profile)} ~${Math.round(spare.spendable * 100)}% spare ` +
+    `until ${whenGlance(spare.resetsAt, now)}`;
+  return {
+    text: `✦ ${say(spares[0])}`,
+    title: [
+      ...spares.map((spare) =>
+        `${say(spare)} (${
+          spare.window === "five_hour" ? "5-hour window" : "week"
+        })`
+      ),
+      "",
+      "Spare: what would go unused at the reset even if you came in now " +
+      "with your busiest stretch of work.",
+    ].join("\n"),
   };
 }

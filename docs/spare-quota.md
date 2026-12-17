@@ -1,0 +1,299 @@
+# Spare quota
+
+Status: approved. Phase 2a (spare detection and the usage line) is built; the
+rest is not yet.
+
+## The problem
+
+A subscription's quota is use-it-or-lose-it. On 2026-12-16 Gemini's 5-hour
+window was at 0.4% with its reset at 6:42pm, and its week was at 0.1%. A Claude
+account (`~/.claude-third`) was at 14% of its week, two days before the reset.
+Whatever is unused at a reset is gone. Meanwhile there is a standing list of
+things worth doing: perf work, refactors, the permissions debt, features the
+user asked for once and never got. Nobody starts them, because each one costs
+quota the user would rather keep for the day's work.
+
+So when an account is about to reset with a lot left, helm should spend that
+quota on the most valuable items from a standing backlog. It does this by
+starting an agent that picks the work. The agent stops before the reset, so
+nothing spills into the next window. It only ever uses everyday accounts: never
+a reserve account, never usage credits.
+
+## Layers
+
+1. **The backlog** ("dreams"). A ranked list of work items, kept in helm and
+   shown in a tab. It is useful on its own, with or without spare quota.
+2. **Spare detection.** A pure function over what the forecast already knows. It
+   says, per account, "about B% will go unused by T".
+3. **The nudge.** A line in the usage panel with a **Spend it** button. The user
+   presses it.
+4. **The automatic trigger.** Behind a toggle, off by default. It presses
+   **Spend it** for the user when the conditions hold.
+5. **The run.** One spender session, pinned to the spare account, briefed with
+   the budget, the deadline and the ranked backlog. It starts children and
+   reports what it got done.
+
+Layers 1–3 can ship first and carry no autonomy risk. Layer 4 is one predicate
+on top of them.
+
+## 1. The backlog
+
+There is one table, `dreams`, in `helm.db`. That way it goes with the backup,
+and it covers every repo, not just helm. Each row has:
+
+| field     | meaning                                                                             |
+| --------- | ----------------------------------------------------------------------------------- |
+| `title`   | one line                                                                            |
+| `body`    | what and why, with links to docs or PRs                                             |
+| `repo`    | the directory it is done in (a trusted repository)                                  |
+| `kind`    | `build` (ends in a PR), `think` (ends in a doc or a pitch), `review`                |
+| `size`    | `S` / `M` / `L`: a guess, corrected from history (see Sizing)                       |
+| `risk`    | `safe`: a run may build it to a ready PR. `ask`: a run may only design it and pitch |
+| `rank`    | the user's order; top is most valuable                                              |
+| `status`  | `proposed`, `open`, `running`, `ready`, `done`, `dropped`                           |
+| `source`  | `user`, `agent:<session>`, `claim:<id>`, `doc:<path>`                               |
+| `history` | runs that touched it: session, branch, PR, spend                                    |
+
+Ways in:
+
+- **The user** types one in the Dreams tab, or drags to rank (`<helm-rank>`).
+- **Claims.** An item the claims engine classes as `feature` (already set aside,
+  with the user's own quote) gets **To dreams**. That is the richest source of
+  "things the user asked for once".
+- **Agents** call a new bus tool, `propose_dream`, typically at the end of their
+  work ("what I'd do next"). Their items land as `proposed`, and the user
+  accepts one with a single tap. A run never takes a `proposed` item; see
+  decision 3.
+- **The spender itself** proposes what it found but did not have time for.
+
+The tab is **Dreams**, next to Claims. It has the ranked list, a proposed
+section, and "Last runs": each run's account, budget, spend, the items it
+touched and its report.
+
+## 2. Spare detection
+
+This lives in `src/host/spare.ts`. It is pure, beside `forecast.ts`, and uses
+the same inputs: `profile_limits`, each window's `rate`, and the reserve and
+paused sets.
+
+An account qualifies only if it is everyday (not in `reserveProfiles`, not given
+priority by Handoff), not paused for its provider, and signed in.
+
+### Keep what a rush could need, spend the rest
+
+There are two goals: never be caught with no quota when something important
+comes up at the last minute, and leave as little as possible unused at the
+reset. These meet in one rule. **Hold back the most you have ever used in a
+stretch as long as the time left; everything above that is spare.**
+
+    hoursLeft  = resetsAt - now
+    unused     = 1 - utilization
+    keep(h)    = max(floor, headroom * busiest(h))
+    spendable  = unused - keep(hoursLeft)        // > 0 means spare
+
+`busiest(h)` is the provider's largest climb over any `h`-hour stretch in
+`limit_samples` (8 days of history; resets count as in `usageRate`), with all
+its everyday accounts' climbs added together. helm puts new work on the least
+used account, so a rush could land entirely on this one. It is your own worst
+rush, measured: what you could spend if you came in with a pile of work right
+now. A climb between two readings far apart is spread evenly between them.
+`headroom` (1.25) covers a rush bigger than any seen, and `floor` (10% of the
+window) is always kept back.
+
+This rule accelerates by itself. A week with 60% unused and three days left
+keeps back your busiest three days, which may be all of it, so nothing is spare.
+With 6 hours left it keeps back only your busiest 6 hours, perhaps 15%, so most
+of the 60% becomes spendable. In the last hour only the floor is kept. The
+closer the reset, the more is spent and the faster, because even a huge rush
+could not use it all.
+
+The same rule sets the **pace**, not only the start. A run's allowed spend rate
+is `spendable / hoursToCutoff`, and it is recomputed at every limit refresh. The
+spender is told how many children that pace allows (from the run's measured
+spend per child-hour; 1 to start, up to `spareQuota.maxChildren`, 6). When
+`spendable` reaches 0, because you came back and used the account or the run
+used its share, helm throttles the run (§5). So a rush of your own always wins.
+
+A 5-hour window draws on its week too, so its `spendable` is also capped by the
+week's own `spendable`. When there is less history than the time left (as for
+any week while `limit_samples` is young), the rush is the larger of the worst
+stretch seen and three times the provider's weekly pace (the forecast's demand)
+over the time left. A provider that runs dry keeps everything back this way
+without a rule of its own.
+
+As built (phase 2a, `src/host/spare.ts`): `Host.limits()` adds `spendable` to
+each 5-hour and weekly window of an everyday account. The usage head shows
+`✦ Gemini ~90% spare until 6:42p` in place of "On track" (a provider running dry
+still wins), with every spare account in its hover. On 2026-12-16 this came out
+at 90% for Gemini and 0 for every Claude and Codex account.
+
+### Defaults
+
+| setting                     | default        |
+| --------------------------- | -------------- |
+| `headroom`                  | 1.25           |
+| `floor`                     | 10% of window  |
+| smallest run worth starting | 5% spendable   |
+| cutoff, 5-hour window       | reset − 15 min |
+| cutoff, weekly window       | reset − 30 min |
+| `maxChildren`               | 6              |
+| `maxRunsPerDay`             | 4              |
+
+In the Gemini example (0.4% of the 5-hour window used, reset at 6:42pm, the week
+nearly untouched), your busiest Gemini stretches are small. So most of the
+window is spendable hours before the reset, and helm offers it from the next
+limit refresh. Model-specific pools (Gemini's `3p_*`, Claude's Opus and Sonnet
+weeks) are ignored, as in the forecast.
+
+## 3. The nudge
+
+The usage panel already shows one forecast line. When something is spare, the
+line gains `✦ Gemini: ~90% spare until 6:42p · Spend it`. It is muted, never a
+chime, and never in Needs you. **Spend it** starts a run (§5) on that account
+with that budget. While a run is going, the line reads
+`✦ Spending Gemini · 3
+working · stops 6:27p` with **Stop**.
+
+## 4. The automatic trigger
+
+`spareQuota.auto` in the config is mirrored by a toggle in the usage panel. It
+is off by default. When it is on, the host checks once per limit refresh. If an
+account is spare, no run is going on it, no run on it ended in the last hour,
+and the conditions below hold, the host starts the run itself. The run's root
+says "started by helm: spare quota" in its first line and in the sidebar.
+
+The trigger never fires when:
+
+- quiet mode holds, or low battery holds (`quiet.ts`'s predicate). A run that is
+  already going is held by quiet as any family is;
+- the Dreams list has no `open` item that fits the time left;
+- the account is reserve, paused, signed out, or spending credits;
+- more than `spareQuota.maxRunsPerDay` (default 4) have run today. This is the
+  simple cap on downside.
+
+## 5. The run
+
+**The spender** is one helm session with `role: "spender"`, started in a scratch
+directory under the data dir. It runs on the spare account's provider, so its
+own thinking is spare quota too. Its brief holds:
+
+- the account, the budget in percent of the window, the cutoff, and the reset;
+- the ranked `open` items, each with its kind, size, risk and past history (so
+  an unfinished branch is resumed, not redone);
+- spend so far for each size, from past runs;
+- the rules below.
+
+The spender picks the work and does none of it itself, as orchestrators do. It
+uses `spawn_session` with `worktree` in each item's repo. It runs as many
+children at once as helm's pace allows (§2, told again at each refresh), and to
+choose by **rank first, then fit**: the highest-ranked item it can finish before
+the cutoff. It fills the tail with `think` and `review` items, which are small,
+safe and need no landing. A `risk: ask` item only gets its design: a pitch
+marked for the user, which the next run can build once the user says yes.
+
+**The run stays on its account.** Today a child runs on the least-used everyday
+account, not its parent's (README, "A reserve account is never chosen for you").
+A spender family is therefore pinned: `spendOn: profile` on the root, which
+every child of the family inherits. A family on `spendOn` is never moved to
+another account. When that account runs dry, the family stops; it does not fall
+over to another account.
+
+**Gemini plans only under a sandbox.** On a Gemini account, the run prefers
+`think` and `review` items (designs, critiques, research notes). Those suit it
+well and need no writes. On Claude and Codex, `build` items go through the
+normal PR flow in a worktree.
+
+**Stopping.** helm stops the run; the spender's own judgment is not relied on
+for this.
+
+- At the cutoff, helm puts a wrap-up message into every working turn in the
+  family: commit to the branch, push, write where you got to with
+  `propose_dream`/the item's history, end your turn.
+- At the reset, or when `spendable` reaches 0 first (you came back and used the
+  account, or the run used its share), helm applies the burn watch's existing
+  throttle to the family (`auto`). Nothing more starts, so nothing spends the
+  next window. Unfinished items go back to `open` with their branch recorded.
+- **Stop** in the usage line, or stopping the root, does the same at once.
+- The coordinator's look is told that this family is a spare-quota run with
+  budget B. It judges waste against that, not against "what the user typed", and
+  its throttle still applies.
+
+**Ready, not landed (the user's call, 2026-12-17).** A run takes a `safe` build
+item right up to landing and stops there. It commits, rebases on origin's main,
+runs the checks, pushes and opens the PR with the usual body. Then it marks the
+item `ready` with the PR's link. It never merges, and so never deploys. The
+spender's report lists the ready PRs, and each one waits in Needs you for "yup,
+land it". On that word, the session that built it (or the orchestrator) merges
+through the CLAUDE.md flow, and the change then waits for **Update** as always.
+For Claude sessions, the spender family's PreToolUse hook refuses `gh pr merge`,
+so that holds even if an agent forgets. A PR that goes stale behind main is
+rebased by the next run, not merged. Nothing is built on a `risk: ask` item.
+
+**The record.** There is one `spare_runs` row per run: account, window, budget,
+the start, the end and why it ended, the window's utilization at start and end,
+the root session, and the items with their outcomes. The spender's final message
+is marked `report`, and it is what "Last runs" shows. Sizing learns from these
+rows. The median spend for each `size` × provider replaces the guess once there
+are three samples.
+
+## Guard rails, in one place
+
+- Opt-in. Auto is off until the user turns it on. **Spend it** is always a
+  user's press.
+- Everyday accounts only. Reserve accounts are excluded in `spare.ts` and in
+  `spendOn`, and a family on `spendOn` is never moved or failed over.
+- No usage credits. A spender family never gets `overage` allowed, so helm's
+  existing stop-on-credits applies.
+- Paused accounts, quiet mode and low battery all block a start. Quiet holds a
+  run that is already going.
+- Hard stops come from helm, not the agent: a cutoff before the reset, a
+  throttle at the reset or when nothing is spendable, a daily run cap, one run
+  per account.
+- `risk: ask` items are only designed and pitched. A `proposed` item is never
+  run until the user accepts it.
+- Nothing lands or deploys without the user's sign-off. A run stops at a ready
+  PR, and the hook refuses `gh pr merge` in a spender family. Everything a run
+  did is in `spare_runs`, the root's marked report, and the sessions themselves,
+  which the user can open, steer or stop like any other.
+
+## Seed list (helm itself)
+
+All are `repo: helm`. Sources: docs/perf.md "Still worth doing", the Gemini
+review, README "Permissions debt", and docs/quiet.md "Known gaps".
+
+| #  | item                                                                                                                                                       | kind   | size | risk                  |
+| -- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---- | --------------------- |
+| 1  | Split event bodies out of `events` (`event_bodies`), or at least promote the `json_extract` filter fields to columns (perf #1)                             | build  | M    | ask                   |
+| 2  | Fold attention, burn and the bus's undelivered/vet-open sets on append; `listSessions()` with no I/O (perf #2, "derived-state rework")                     | build  | L    | ask                   |
+| 3  | Overview diffs over the WebSocket, with sections keyed by id instead of the 40 KB whole (perf #3)                                                          | build  | M    | safe                  |
+| 4  | Split `host.ts` / `bus.ts` / `app.ts` along their seams: a folds layer with `apply(record)`, a delivery queue, and watches that own their timers (perf #5) | build  | L    | ask                   |
+| 5  | Perf budget for a family and a page through the server (perf #6), and a GitHub Actions run of `deno task check`/`test`                                     | build  | M    | safe (CI wiring: ask) |
+| 6  | Self-update rollback: if the new `.deploy` fails its health check after a restart, go back to the last good commit                                         | build  | M    | ask                   |
+| 7  | Claims in their own SQLite file, so their writes and backups stay off the event log's                                                                      | build  | M    | ask                   |
+| 8  | Schema-checked protocol parsing (zod or a small hand-rolled checker) at the WebSocket and tool-socket boundaries                                           | build  | M    | safe                  |
+| 9  | Layering as a test: `src/web` and `src/client` never import the store or a driver; shared types move to `src/shared`                                       | build  | S    | safe                  |
+| 10 | Fold less at startup: skip archived sessions' activity folds (perf #4)                                                                                     | build  | S    | safe                  |
+| 11 | Quiet's gap: hold heavy commands for Codex and Antigravity, whose turns have no per-command hook (quiet.md "Known gaps")                                   | think  | S    | safe                  |
+| 12 | Checkout guard: see commands inside `$(...)` and variables, with tests for each bypass (Permissions debt, "Best-effort")                                   | build  | M    | safe                  |
+| 13 | Tool-pipe key: options for not exposing it in the environment, e.g. passing it on an inherited fd (Permissions debt)                                       | think  | S    | safe                  |
+| 14 | `agy`'s time limit on long helm tool calls (`wait_for_session`, an open panel): a test plan and findings (Permissions debt, "untested")                    | think  | S    | safe                  |
+| 15 | Standing filler: a cross-model review of the last N merged PRs, filing what it finds as `proposed` dreams                                                  | review | S    | safe                  |
+
+## Build order
+
+1. `dreams` table, the Dreams tab, `propose_dream`, **To dreams** on set-aside
+   claims, and the seed list.
+2. `spare.ts` with tests, the usage line, and **Spend it**, with the run (§5)
+   including `spendOn`, the cutoff, the throttle at reset and `spare_runs`.
+   Tests use `test/fake-driver.ts`, plus one tiny live run on Gemini.
+3. The auto toggle and the daily cap.
+4. Sizing from history.
+
+## Decisions (made 2026-12-17)
+
+1. **Headroom.** Decided: 1.25× the busiest stretch of the same length, and
+   never less than 10%.
+2. **Landing without you.** Decided: a run stops at a ready PR, and nothing
+   lands or deploys until the user signs off.
+3. **What counts as eligible.** Decided: a run takes only items the user has
+   accepted. Proposed ones wait for the user's tap.

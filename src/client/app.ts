@@ -148,6 +148,7 @@ import {
   resetTime,
   shortProfile,
   shortWindowLabel,
+  spareLine,
   tightest,
   usageLevel,
   type UsageLevelShown,
@@ -4496,6 +4497,22 @@ export class HelmApp extends LitElement {
    * provider runs dry before a reset. See docs/quota-forecast.md.
    */
   #forecastLine(): ForecastLine | null {
+    const forecast = this.#forecastOnly();
+    // A provider running dry outranks spare quota; otherwise spare shows.
+    if (forecast?.level === "warn") return forecast;
+    const spare = spareLine(
+      this.#limits,
+      (profile) => shortProfile(profile),
+    );
+    if (!spare) return forecast;
+    return {
+      level: "spare",
+      text: spare.text,
+      title: forecast ? `${spare.title}\n\n${forecast.title}` : spare.title,
+    };
+  }
+
+  #forecastOnly(): ForecastLine | null {
     return forecastLine(
       forecastCoverage(
         this.#description?.providers ?? [],

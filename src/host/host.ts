@@ -103,6 +103,7 @@ import {
   renderRecord,
 } from "./handoff.ts";
 import { FORECAST_WINDOW, usageRate } from "./forecast.ts";
+import { SPARE_WINDOWS, type SpareWindow, spendableByWindow } from "./spare.ts";
 import { acpUpdate } from "./acp.ts";
 import { healCwd, healNote, healText, lostAction } from "./heal.ts";
 import {
@@ -282,6 +283,7 @@ import {
   type HostNotification,
   type InputOrigin,
   type LifecycleStage,
+  type LimitSample,
   type MemberLanding,
   type MessageSubagentCommand,
   type ModelDescription,
@@ -2242,24 +2244,65 @@ export class AgentHost implements HostApi {
     return this.#bus?.checkBurn() ?? [];
   }
 
-  /** The newest limits, each weekly one with its pace for the forecast. */
+  /**
+   * The newest limits: each weekly one with its pace for the forecast, and
+   * each 5-hour and weekly window of an everyday account with what may be
+   * spent of it before its reset (docs/spare-quota.md).
+   */
   limits(): ProfileLimit[] {
     const now = this.#now();
-    // Two days back: enough for a day's look back and the figure before it.
-    const samples = this.#store.limitSamples(
-      now - 2 * 24 * 3_600_000,
-      FORECAST_WINDOW,
+    // Eight days back: all the history kept, for the worst rush seen.
+    const history = new Map<SpareWindow, LimitSample[]>(
+      SPARE_WINDOWS.map((window) => [
+        window,
+        this.#store.limitSamples(now - 8 * 24 * 3_600_000, window),
+      ]),
     );
-    return this.#store.limits().map((limit) =>
+    const paced = this.#store.limits().map((limit) =>
       limit.window !== FORECAST_WINDOW ? limit : {
         ...limit,
         rate: usageRate(
-          samples.filter((sample) => sample.profile === limit.profile),
+          history.get(FORECAST_WINDOW)!.filter((sample) =>
+            sample.profile === limit.profile
+          ),
           limit,
           now,
         ),
       }
     );
+    const spendable = new Map<string, Map<SpareWindow, number | null>>();
+    for (const profile of new Set(paced.map((limit) => limit.profile))) {
+      const provider = this.#providerOfProfile(profile);
+      if (!provider || !this.#everyday(profile)) continue;
+      // The provider's everyday accounts: a rush of the user's lands on
+      // whichever is least used, which may be this one.
+      const peers = new Set(
+        this.#profiles(provider).filter((each) => this.#everyday(each)),
+      );
+      const pace = paced.reduce(
+        (sum, limit) =>
+          peers.has(limit.profile) && limit.window === FORECAST_WINDOW
+            ? sum + (limit.rate ?? 0)
+            : sum,
+        0,
+      );
+      spendable.set(
+        profile,
+        spendableByWindow(
+          paced.filter((limit) => limit.profile === profile),
+          (window) =>
+            history.get(window)!.filter((sample) => peers.has(sample.profile)),
+          now,
+          pace,
+        ),
+      );
+    }
+    return paced.map((limit) => {
+      const amount = spendable.get(limit.profile)?.get(
+        limit.window as SpareWindow,
+      );
+      return amount === undefined ? limit : { ...limit, spendable: amount };
+    });
   }
 
   async sessionDetails(

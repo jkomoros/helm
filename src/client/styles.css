@@ -1686,6 +1686,11 @@ option.reserve {
   font-weight: 600;
 }
 
+/* Spare quota: an offer, muted, never a warning. */
+.usage-forecast-inline.spare {
+  color: var(--accent);
+}
+
 .usage-busiest {
   color: var(--text);
 }

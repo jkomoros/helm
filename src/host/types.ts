@@ -2143,6 +2143,13 @@ export interface ProfileLimit {
    * forecasts, and only once there is anything to go on.
    */
   rate?: number | null;
+  /**
+   * What may be spent of it before its reset, in fraction of the window,
+   * keeping back what the user's worst rush could need
+   * (docs/spare-quota.md). Only for an everyday account's 5-hour and weekly
+   * windows, and null with too little history.
+   */
+  spendable?: number | null;
 }
 
 /** A usage figure as it was at one time, kept for the forecast. */

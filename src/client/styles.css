@@ -539,6 +539,7 @@ pre code {
   --rail-row-pad: 4px 6px;
   --rail-sub-pad: 3px 6px;
   --rail-row-min: 0px;
+  --rail-quiet-min: 0px;
   --rail-control: 24px;
   --rail-indent: 10px;
   --rail-radius: 5px;
@@ -554,10 +555,16 @@ pre code {
     --rail-font: 15px;
     --rail-meta: 12.5px;
     --rail-small: 11.5px;
-    --rail-row-pad: 6px 8px;
-    --rail-sub-pad: 6px 8px;
-    --rail-row-min: 44px;
-    --rail-control: 44px;
+    /*
+     * About 36px a row: room for a finger without padding a two-line row
+     * past its text. The quiet lines ("N done", "Show cleared") are shorter
+     * still, and the touch halo of a plain button makes up the rest.
+     */
+    --rail-row-pad: 3px 8px;
+    --rail-sub-pad: 2px 8px;
+    --rail-row-min: 36px;
+    --rail-quiet-min: 28px;
+    --rail-control: 36px;
     --rail-indent: 12px;
   }
 }
@@ -576,7 +583,12 @@ pre code {
   padding: 8px 10px;
 }
 
+/* The first to give way when the header is short of room: New never does. */
 .brand {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 700;
   letter-spacing: 0.02em;
 }
@@ -661,18 +673,18 @@ pre code {
 
 @media (pointer: coarse) {
   .icon-button {
-    width: 44px;
-    height: 44px;
+    width: 36px;
+    height: 36px;
   }
 
   .new-button {
-    height: 44px;
-    padding: 0 14px;
+    height: 36px;
+    padding: 0 12px;
   }
 
   .new-templates {
-    width: 32px;
-    height: 44px;
+    width: 30px;
+    height: 36px;
   }
 }
 
@@ -859,8 +871,8 @@ button.plain.show-done {
   display: flex;
   align-items: center;
   gap: 6px;
-  min-height: var(--rail-row-min);
-  padding: var(--rail-sub-pad);
+  min-height: var(--rail-quiet-min);
+  padding: 0 8px;
   color: var(--muted);
   font-size: var(--rail-meta);
 }
@@ -892,7 +904,7 @@ button.plain.show-done.open .chevron {
 .groups button.plain.show-cleared,
 .groups button.plain.show-archived {
   display: block;
-  min-height: var(--rail-row-min);
+  min-height: var(--rail-quiet-min);
   font-size: var(--rail-meta);
   line-height: var(--rail-leading);
 }

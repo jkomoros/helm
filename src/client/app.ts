@@ -350,10 +350,14 @@ export class HelmApp extends LitElement {
   /** What a link to a sub-agent called it, for one the session has not listed. */
   #subagentTitles = new Map<string, string>();
   #rail = new RailState(tabStorage());
-  /** How much of the usage panel shows: on a phone, one line to start. */
+  /**
+   * How much of the usage panel shows: on a phone or a touch tablet, one
+   * line to start.
+   */
   #usage = new UsagePreference(
     browserStorage(),
-    matchMedia("(max-width: 760px)").matches,
+    matchMedia("(max-width: 760px), (pointer: coarse) and (max-width: 900px)")
+      .matches,
   );
   /** The lists showing their reserve accounts; each starts without them. */
   #showingReserve = new Set<string>();

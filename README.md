@@ -1060,6 +1060,25 @@ landed sessions are not all brought back. Removing a worktree a session still
 works in is not refused: the landing steps do exactly that, and the heal makes
 it harmless.
 
+### Something happened
+
+A message from someone, a screenshot, a link: news that some session should
+hear. Type or paste it in the new-session form, attach any files, and press
+**Find its session**. helm cuts the sessions down by word overlap (any
+repository; archived ones only while recent) and the most lately active, to
+twelve, and a router agent on a cheap model (`src/host/route.ts`) reads each
+one's title, goal, newest marked pitch, plan or report and last words. It picks
+the session the news is for, with a reason and up to two runners-up, or says
+none owns it and proposes a new session's directory and title. The router is a
+call with no tools, archived from the start, on an everyday Claude account that
+is not blocked, not on pace to be and not on usage credits; with none, or no
+answer, the word match stands in and the card says so.
+
+The router only answers. **Send** delivers what was typed, and the files, to
+that session as the user's own message (bringing it back if archived) and opens
+it; **New session instead**, or **Start** on a proposal, starts one as the form
+does, told of the sessions offered.
+
 ### Session templates
 
 A template is a saved start for a session: directory, agent, profile, model,

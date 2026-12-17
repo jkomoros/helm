@@ -49,7 +49,8 @@ export type MenuItem =
 /** What a session's menu does: each is a command or a view the page has. */
 export interface SessionActions {
   open(): void;
-  openInTab(): void;
+  /** Left out in the Mac app, which keeps helm to one window. */
+  openInTab?(): void;
   rename(): void;
   interrupt(): void;
   /** Takes a session another one started over as the user's own. */
@@ -332,7 +333,9 @@ export function sessionMenu(
 
   return tidy([
     ...(context.current ? [] : [action("Open", actions.open)]),
-    action("Open in new tab", actions.openInTab),
+    ...(actions.openInTab
+      ? [action("Open in new tab", actions.openInTab)]
+      : []),
     separator,
     ...readItems(
       session,

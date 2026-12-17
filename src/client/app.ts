@@ -206,7 +206,7 @@ import {
   underDots,
   underLine,
 } from "./subagents.ts";
-import { inAppWindow, openInBrowser } from "./app-window.ts";
+import { inAppWindow, inMacApp, openInBrowser } from "./app-window.ts";
 import { phaseChip } from "./phase.ts";
 import {
   GROUP_LABEL,
@@ -4060,7 +4060,7 @@ export class HelmApp extends LitElement {
         open: () => {
           location.hash = `#/s/${session.id}`;
         },
-        openInTab: () => {
+        openInTab: inMacApp() ? undefined : () => {
           open(
             `${location.pathname}${location.search}#/s/${session.id}`,
             "_blank",

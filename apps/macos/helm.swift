@@ -60,6 +60,36 @@ func sameOrigin(_ a: URL, _ b: URL) -> Bool {
   a.scheme == b.scheme && a.host == b.host && a.port == b.port
 }
 
+enum Route {
+  /** helm's page itself, at any route of its own: shown in the window. */
+  case page
+  /** Something else helm serves, or a frame's own blank or inline document. */
+  case here
+  /** Anywhere else, which the user asked for: the default browser. */
+  case browser
+  /** Anywhere else that the user did not ask for: nowhere. */
+  case drop
+}
+
+/**
+ * Where a navigation goes. helm's own pages stay in the app; anything off
+ * helm that the user started (a click, a form, a new window, or the main
+ * frame leaving helm by any means) goes to the default browser, `mailto:`
+ * and the like to their own apps. A frame wandering off helm on its own is
+ * stopped. Before helm is found the window shows only helm's own notices.
+ */
+func route(_ url: URL, home: URL?, mainFrame: Bool, clicked: Bool) -> Route {
+  let scheme = url.scheme?.lowercased() ?? ""
+  if ["about", "data", "blob"].contains(scheme) { return .here }
+  guard let home else { return .drop }
+  if sameOrigin(url, home) {
+    let path = url.path.isEmpty ? "/" : url.path
+    let homePath = home.path.isEmpty ? "/" : home.path
+    return path == homePath ? .page : .here
+  }
+  return mainFrame || clicked ? .browser : .drop
+}
+
 func escape(_ text: String) -> String {
   text.replacingOccurrences(of: "&", with: "&amp;")
     .replacingOccurrences(of: "<", with: "&lt;")
@@ -133,7 +163,7 @@ final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
     webView.uiDelegate = self
     window.contentView = webView
     window.title = "helm"
-    window.tabbingMode = .preferred
+    window.tabbingMode = .disallowed
     window.delegate = self
     window.isReleasedWhenClosed = false
     if first {
@@ -176,36 +206,44 @@ final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
     return withoutKey(url)
   }
 
-  // Navigation: helm's own pages stay here, everything else goes to the
-  // browser.
+  // Navigation: see `route`.
 
   func webView(
     _ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
   ) {
-    guard let url = action.request.url, let home = app.address else {
-      return decisionHandler(.allow)
-    }
-    if url.scheme == "about" || sameOrigin(url, home) {
-      return decisionHandler(.allow)
-    }
-    if action.navigationType == .linkActivated || action.targetFrame == nil {
+    guard let url = action.request.url else { return decisionHandler(.cancel) }
+    let clicked = [.linkActivated, .formSubmitted, .formResubmitted]
+      .contains(action.navigationType)
+    switch route(
+      url, home: app.address, mainFrame: action.targetFrame?.isMainFrame ?? true,
+      clicked: clicked)
+    {
+    case .here, .page: decisionHandler(.allow)
+    case .browser:
       NSWorkspace.shared.open(url)
-      return decisionHandler(.cancel)
+      decisionHandler(.cancel)
+    case .drop: decisionHandler(.cancel)
     }
-    decisionHandler(action.targetFrame?.isMainFrame == true ? .cancel : .allow)
   }
 
-  /** `window.open` and links to a new tab: helm's own get a window here. */
+  /**
+   * `window.open`, links to a new tab and ⌘-click. helm keeps to one window
+   * (File › New Window alone makes another): one of helm's own pages loads in
+   * this one, and the rest goes to the browser.
+   */
   func webView(
     _ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
     for action: WKNavigationAction, windowFeatures: WKWindowFeatures
   ) -> WKWebView? {
     guard let url = action.request.url else { return nil }
-    if let home = app.address, sameOrigin(url, home) {
-      app.openWindow(at: url)
-    } else {
+    switch route(url, home: app.address, mainFrame: true, clicked: true) {
+    case .page: load(url)
+    // An attached image and the like: open, but not in helm's place.
+    case .here where url.scheme?.hasPrefix("http") == true,
+      .browser:
       NSWorkspace.shared.open(url)
+    case .here, .drop: break
     }
     return nil
   }

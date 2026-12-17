@@ -17,6 +17,11 @@ function macApp(): MacApp | null {
   return handlers?.helm ?? null;
 }
 
+/** Whether the page runs in the Mac app, which keeps helm to one window. */
+export function inMacApp(): boolean {
+  return macApp() !== null;
+}
+
 export function inAppWindow(): boolean {
   if (macApp()) return true;
   if ((navigator as { standalone?: boolean }).standalone) return true;

@@ -14,6 +14,8 @@ export const MACHINE_NAME = /^[a-z0-9][a-z0-9-]{0,30}$/;
 interface Entry {
   keyHash: string;
   addedAt: string;
+  /** What the user says of the machine, for agents. */
+  note?: string;
 }
 
 async function hash(key: string): Promise<string> {
@@ -87,6 +89,23 @@ export class Enrolment {
     }
     entries[name] = { keyHash, addedAt: new Date().toISOString() };
     this.#write(entries);
+  }
+
+  /** The user's note on a machine; null when there is none. */
+  note(name: string): string | null {
+    const entries = this.#read();
+    return Object.hasOwn(entries, name) ? entries[name].note ?? null : null;
+  }
+
+  /** Sets a machine's note, or clears it with "". False when not linked. */
+  setNote(name: string, note: string): boolean {
+    const entries = this.#read();
+    if (!Object.hasOwn(entries, name)) return false;
+    const text = note.replace(/\s+/g, " ").trim().slice(0, 300);
+    if (text) entries[name].note = text;
+    else delete entries[name].note;
+    this.#write(entries);
+    return true;
   }
 
   remove(name: string): boolean {

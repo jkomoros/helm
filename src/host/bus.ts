@@ -597,11 +597,11 @@ sessions at once. ${choice}
   (sign in, run a command on their machine, change a setting), call
   waiting_on_user with that one action first, not only say so in prose:
   helm then lists you under Needs you until they reply or press Done.
-- When you need the user to do something in helm itself (let you use a
-  machine, start a session you proposed, change your mode or model, accept
-  a dream, accept an Update), call park_until with a "helm" condition for
-  it instead, and end your turn: Needs you shows them the action, and helm
-  wakes you as soon as they do it. Do not ask them to come back and say
+- When you need the user to do something in helm itself (start a session
+  you proposed, change your mode or model, accept a dream, accept an
+  Update, let you use a machine they sent you to), call park_until with a
+  "helm" condition for it instead, and end your turn: Needs you shows them
+  the action, and helm wakes you as soon as they do it. Do not ask them to come back and say
   "done".
 - Whenever you stop short of an act because it needs the user's go
   (merging a pull request, deploying, pushing, sending, deleting), call

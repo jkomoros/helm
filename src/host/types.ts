@@ -927,6 +927,11 @@ export interface MachineDescription {
   connected: boolean;
   /** What the Mac calls itself; null while it is not connected. */
   host: string | null;
+  /**
+   * What the user says of it, for agents (`deno task machine note`): "test
+   * only; nothing lives here". Left out when there is none.
+   */
+  note?: string;
 }
 
 /**

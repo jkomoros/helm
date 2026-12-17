@@ -111,6 +111,9 @@ async function rig({ graceMs = 60_000, silenceMs, localKey }: {
     key,
     command,
     connected,
+    get machines() {
+      return machines;
+    },
     get host() {
       return host;
     },
@@ -233,6 +236,47 @@ Deno.test("a command runs on the machine only for a session given it", async () 
       { machine: "laptop", allowed: true, issuedBy },
       { machine: "laptop", allowed: false, issuedBy },
     ]);
+  } finally {
+    await helm.stop();
+  }
+});
+
+Deno.test("a linked machine is no hint: named only when asked, with its note", async () => {
+  const helm = await rig();
+  try {
+    await helm.link_up();
+    assert(
+      helm.enrolment.setNote("laptop", "  test only;\n nothing lives here "),
+    );
+    assertEquals(
+      helm.enrolment.note("laptop"),
+      "test only; nothing lives here",
+    );
+    assertEquals(helm.machines.list()[0].note, "test only; nothing lives here");
+    assert(!helm.enrolment.setNote("desk", "x"));
+
+    const session = await helm.session();
+    // No standing text names the machine; check_machines does, with the note.
+    const started = helm.driver.calls.findLast((call) =>
+      call.method === "startSession" && call.id === session.id
+    );
+    assert(started?.method === "startSession");
+    assert(!(started.input.instructions ?? "").includes("laptop"));
+    const check = await session.check();
+    assert(
+      check.includes("[the user's note: test only; nothing lives here]"),
+      check,
+    );
+    // The tools say not to go looking there for what is missing here.
+    const run = session.tools.get("run_on_machine")!;
+    assert(run.description.includes("do not guess it is on another Mac"));
+    const refused = await session.run("true");
+    assert(refused.text.includes("ask them where it is"), refused.text);
+
+    // Cleared with no text.
+    helm.enrolment.setNote("laptop", "");
+    assertEquals(helm.machines.list()[0].note, undefined);
+    assert(!(await session.check()).includes("note"));
   } finally {
     await helm.stop();
   }

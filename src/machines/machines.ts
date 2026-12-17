@@ -124,7 +124,13 @@ export class Machines {
     }
     return names.map((name) => {
       const link = this.#link(name);
-      return { name, connected: !!link, host: link?.host ?? null };
+      const note = this.#enrolment.note(name);
+      return {
+        name,
+        connected: !!link,
+        host: link?.host ?? null,
+        ...(note ? { note } : {}),
+      };
     });
   }
 

@@ -89,6 +89,16 @@ By hand, from a helm checkout on the other Mac:
 `deno task machine remove laptop` on home ends it, at once for new commands. A
 Mac linked later under the same name starts with no session allowed to use it.
 
+`deno task machine note laptop test only; nothing lives here` gives a machine a
+note, which agents see beside its name in `check_machines`, and the page in the
+menu's tooltip. With no text it clears it.
+
+**Linked is not a hint.** Every session has the tools, granted or not, so their
+text says a linked Mac is for work the user sent there, or plainly about that
+Mac. An agent that cannot find something here is not to guess it is on another
+Mac and ask for it: it asks the user where it is. No prompt names the machines;
+`check_machines` lists them when asked.
+
 Home keeps only a hash of the code, in `data/machines.json`, so the backup holds
 nothing that can pass for a machine. The machine keeps the code in
 `~/.config/helm/machine.json`, readable only by its user.

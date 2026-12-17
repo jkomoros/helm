@@ -1,5 +1,5 @@
 import { assertEquals } from "@std/assert";
-import { copyText, splitCommand } from "../src/client/copy.ts";
+import { copyText, messageCopyText, splitCommand } from "../src/client/copy.ts";
 
 Deno.test("copyText drops the one newline a fenced block ends with", () => {
   assertEquals(copyText("deno task test\n"), "deno task test");
@@ -26,4 +26,17 @@ Deno.test("splitCommand takes a shell command out of a tool's input", () => {
     rest: { command: ["bash", "-lc", "ls"] },
   });
   assertEquals(splitCommand(null), { command: undefined, rest: null });
+});
+
+Deno.test("messageCopyText copies a message's markdown, trimmed around it", () => {
+  assertEquals(
+    messageCopyText("**Done.** See `x`.\n\n- one\n- two\n\n"),
+    "**Done.** See `x`.\n\n- one\n- two",
+  );
+  assertEquals(
+    messageCopyText("\n\n    indented code\nnext  \n"),
+    "    indented code\nnext",
+  );
+  assertEquals(messageCopyText("  hi"), "  hi");
+  assertEquals(messageCopyText(""), "");
 });

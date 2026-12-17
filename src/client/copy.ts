@@ -6,14 +6,30 @@
  */
 
 import { html, type TemplateResult } from "lit";
+import { unsafeHTML } from "lit/directives/unsafe-html.js";
 
 /** The class of a block's button, and of the box holding button and block. */
 export const COPY_BUTTON = "copy-code";
 export const CODE_BLOCK = "code-block";
+/** The class of a message's button, which copies the text it was given. */
+export const COPY_MESSAGE = "copy-msg";
 
 const LABEL = "Copy";
 const DONE = "Copied";
-const FAILED = "Failed";
+const FAILED = "Could not copy";
+
+/**
+ * The button's face: a clipboard, a check once copied, a cross if copying
+ * failed. All three are always there and CSS shows one, so flashing a state
+ * changes a class and never the button's children, which Lit may own.
+ */
+const svg = (kind: string, body: string) =>
+  `<svg class="copy-icon ${kind}" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+export const COPY_ICONS = svg(
+  "clip",
+  '<rect x="5.5" y="5.5" width="8" height="9" rx="1.6"/><path d="M10.5 3.5v-.4A1.6 1.6 0 0 0 8.9 1.5H4.1A1.6 1.6 0 0 0 2.5 3.1v6.8a1.6 1.6 0 0 0 1.6 1.6h.4"/>',
+) + svg("check", '<path d="M3 8.5l3.2 3.2L13 4.8"/>') +
+  svg("cross", '<path d="M4 4l8 8M12 4l-8 8"/>');
 
 /**
  * The text a block's button copies: what the block shows, less the one
@@ -23,9 +39,17 @@ export function copyText(shown: string): string {
   return shown.endsWith("\n") ? shown.slice(0, -1) : shown;
 }
 
+/**
+ * The text a message's button copies: its markdown as written, less the
+ * blank lines and spaces around it.
+ */
+export function messageCopyText(text: string): string {
+  return text.replace(/^(?:[ \t]*\n)+/, "").trimEnd();
+}
+
 /** The button, as markup for a string of HTML helm wrote itself. */
 export const COPY_BUTTON_HTML =
-  `<button type="button" class="${COPY_BUTTON}" title="Copy to clipboard" aria-label="Copy to clipboard">${LABEL}</button>`;
+  `<button type="button" class="${COPY_BUTTON}" title="${LABEL}" aria-label="${LABEL}">${COPY_ICONS}</button>`;
 
 /** Wraps each `<pre>` in a fragment with a box holding its copy button. */
 export function addCopyButtons(root: DocumentFragment | Element): void {
@@ -44,9 +68,25 @@ export function copyable(pre: TemplateResult): TemplateResult {
   return html`<div class="${CODE_BLOCK}"><button
     type="button"
     class="${COPY_BUTTON}"
-    title="Copy to clipboard"
-    aria-label="Copy to clipboard"
-  >${LABEL}</button>${pre}</div>`;
+    title="${LABEL}"
+    aria-label="${LABEL}"
+  >${unsafeHTML(COPY_ICONS)}</button>${pre}</div>`;
+}
+
+/**
+ * A quiet clipboard icon that copies `text`: a message's markdown, or a
+ * command. `extra` adds classes saying where it sits.
+ */
+export function copyButton(text: string, extra = ""): TemplateResult {
+  return html`
+    <button
+      type="button"
+      class="${COPY_MESSAGE} ${extra}"
+      title="${LABEL}"
+      aria-label="${LABEL}"
+      .copyText="${text}"
+    >${unsafeHTML(COPY_ICONS)}</button>
+  `;
 }
 
 /**
@@ -82,33 +122,46 @@ export async function writeClipboard(text: string): Promise<void> {
 
 const timers = new WeakMap<Element, ReturnType<typeof setTimeout>>();
 
-function flash(button: HTMLElement, label: string): void {
-  button.textContent = label;
-  button.classList.add("done");
+function flash(button: HTMLElement, done: boolean): void {
+  button.classList.remove("done", "failed");
+  button.classList.add(done ? "done" : "failed");
+  button.setAttribute("aria-label", done ? DONE : FAILED);
+  button.title = done ? DONE : FAILED;
   clearTimeout(timers.get(button));
   timers.set(
     button,
     setTimeout(() => {
-      button.textContent = LABEL;
-      button.classList.remove("done");
+      button.classList.remove("done", "failed");
+      button.setAttribute("aria-label", LABEL);
+      button.title = LABEL;
     }, 1400),
   );
+}
+
+/** What a button copies: its block's text, or the text it was given. */
+function textFor(button: HTMLElement): string | undefined {
+  if (button.classList.contains(COPY_MESSAGE)) {
+    const text = (button as HTMLElement & { copyText?: string }).copyText;
+    return text === undefined ? undefined : messageCopyText(text);
+  }
+  const pre = button.closest(`.${CODE_BLOCK}`)?.querySelector("pre");
+  return pre ? copyText(pre.textContent ?? "") : undefined;
 }
 
 if (typeof document !== "undefined") {
   document.addEventListener("click", (event) => {
     const button = (event.target as Element | null)?.closest?.(
-      `.${COPY_BUTTON}`,
+      `.${COPY_BUTTON}, .${COPY_MESSAGE}`,
     ) as HTMLElement | null;
     if (!button) return;
-    const pre = button.closest(`.${CODE_BLOCK}`)?.querySelector("pre");
-    if (!pre) return;
+    const text = textFor(button);
+    if (text === undefined) return;
     // Inside a <summary> or a link, a click would also toggle or follow it.
     event.preventDefault();
     event.stopPropagation();
-    writeClipboard(copyText(pre.textContent ?? "")).then(
-      () => flash(button, DONE),
-      () => flash(button, FAILED),
+    writeClipboard(text).then(
+      () => flash(button, true),
+      () => flash(button, false),
     );
   });
 }

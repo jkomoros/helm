@@ -43,7 +43,7 @@ function markMenu(
     </select>
   `;
 }
-import { copyable, splitCommand } from "./copy.ts";
+import { copyable, copyButton, splitCommand } from "./copy.ts";
 import {
   busGist,
   type DraftBlock,
@@ -301,6 +301,7 @@ export class TranscriptView extends LitElement {
             ${item.by?.startsWith("session:") || item.by === "helm"
               ? nothing
               : this.#markMenu(item.seq, ["done-when", ...MARK_CHOICES])}
+            ${item.text ? copyButton(item.text, "msg-side") : nothing}
             <div class="bubble">${item.files
               ? sentFilesView(item.files)
               : nothing}${item.comments
@@ -477,7 +478,10 @@ export class TranscriptView extends LitElement {
             data-quote-seq="${item.seq}"
             data-quote-who="${this.scope ? "sub-agent" : "agent"}"
             data-key="${item.key}">${this
-              .#markMenu(item.seq)}${unsafeHTML(
+              .#markMenu(item.seq)}${copyButton(
+                item.text,
+                "msg-corner",
+              )}${unsafeHTML(
                 renderMarkdown(item.text),
               )}</div>
         `;

@@ -24,6 +24,7 @@ import type { markStale } from "../host/mark-stale.ts";
 import { asksLabel } from "./attention.ts";
 import { pullBadges } from "./details.ts";
 import { lifecycleStrip } from "./lifecycle-view.ts";
+import { copyButton } from "./copy.ts";
 import { renderMarkdown } from "./markdown.ts";
 import { busGist } from "./model.ts";
 import {
@@ -447,6 +448,7 @@ function markCard(
               : "▸"}</button>
           `
           : nothing}
+        ${copyButton(mark.text, "card-copy")}
         ${dismissButton(mark, context)}
       </header>
       ${stale
@@ -551,6 +553,7 @@ function replyCard(
         ${reply.turnsAgo !== undefined
           ? html`<span class="muted">${turnsAgo(reply.turnsAgo)}</span>`
           : nothing}
+        ${reply.streaming ? nothing : copyButton(reply.text, "card-copy")}
       </header>
       ${reply.streaming ? markdown(tail(reply.text, LONG_REPLY_LINES)) : html`
         <div class="ov-text ${long && !open ? "clamped" : ""}"
@@ -832,6 +835,7 @@ function memberRow(
         ? open
           ? html`
             <div class="member-report">
+              ${copyButton(member.report.text, "msg-corner")}
               ${member.goal
                 ? html`<p class="member-goal muted">Goal: ${member.goal}</p>`
                 : nothing}

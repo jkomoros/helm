@@ -317,54 +317,188 @@ pre code {
 }
 
 /*
- * A block of code, with its copy button in the corner: see
- * src/client/copy.ts. Quiet until the pointer is over the block; always shown
- * where there is no hover.
+ * A clipboard icon that copies: see src/client/copy.ts. On a block of code
+ * (.copy-code) and on a message (.copy-msg). Quiet until the pointer is over
+ * what it copies, or it has focus; faint where there is no hover. It holds
+ * three icons and shows one: clipboard, a check once copied, a cross if not.
  */
+.copy-code,
+.copy-msg {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  color: var(--muted);
+  background: none;
+  border: none;
+  border-radius: 6px;
+  appearance: none;
+  -webkit-appearance: none;
+  cursor: pointer;
+  transition: opacity 0.12s, color 0.12s, background-color 0.12s;
+}
+
+.copy-code:hover,
+.copy-msg:hover {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+}
+
+.copy-icon {
+  display: block;
+}
+
+.copy-icon.check,
+.copy-icon.cross,
+.copy-code.done > .copy-icon.clip,
+.copy-msg.done > .copy-icon.clip,
+.copy-code.failed > .copy-icon.clip,
+.copy-msg.failed > .copy-icon.clip {
+  display: none;
+}
+
+.copy-code.done > .copy-icon.check,
+.copy-msg.done > .copy-icon.check,
+.copy-code.failed > .copy-icon.cross,
+.copy-msg.failed > .copy-icon.cross {
+  display: block;
+}
+
+.copy-code.done,
+.copy-msg.done {
+  color: var(--working);
+  opacity: 1 !important;
+}
+
+.copy-code.failed,
+.copy-msg.failed {
+  color: var(--error);
+  opacity: 1 !important;
+}
+
 .code-block {
   position: relative;
 }
 
+/* Over the code, opaque: a long line scrolls beneath it. */
 .code-block > .copy-code {
   position: absolute;
-  top: 8px;
-  right: 6px;
+  top: 5px;
+  right: 5px;
   z-index: 1;
-  padding: 1px 7px;
-  font: 11.5px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-  color: var(--muted);
-  background: var(--raised);
-  border: 1px solid var(--line);
-  border-radius: 5px;
+  background: var(--code);
   opacity: 0;
-  transition: opacity 0.12s;
-}
-
-.code-block:hover > .copy-code,
-.code-block > .copy-code:focus-visible,
-.code-block > .copy-code.done {
-  opacity: 1;
 }
 
 .code-block > .copy-code:hover {
-  color: var(--text);
+  background: color-mix(in srgb, var(--text) 9%, var(--code));
 }
 
-.code-block > .copy-code.done {
-  color: var(--working);
-  border-color: var(--working);
+.code-block:hover > .copy-code,
+.code-block > .copy-code:focus-visible {
+  opacity: 1;
+}
+
+/* A message's icon, in its top corner, over the words only while shown. */
+.copy-msg.msg-corner {
+  position: absolute;
+  top: -2px;
+  right: 0;
+  z-index: 1;
+  background: var(--bg);
+  opacity: 0;
+}
+
+.mark-menu + .copy-msg.msg-corner {
+  right: 22px;
+}
+
+.item:hover > .copy-msg.msg-corner,
+.member-report:hover > .copy-msg.msg-corner,
+.copy-msg.msg-corner:focus-visible {
+  opacity: 1;
+}
+
+.member-report {
+  position: relative;
+}
+
+.md > .copy-msg + * {
+  margin-top: 0;
+}
+
+/* The user's bubble: beside it, at its foot. */
+.copy-msg.msg-side {
+  flex: none;
+  align-self: flex-end;
+  margin-right: 4px;
+  opacity: 0;
+}
+
+.item.user:hover > .copy-msg.msg-side,
+.copy-msg.msg-side:focus-visible {
+  opacity: 1;
+}
+
+/* An overview card's: in its header, before any ✕. */
+.copy-msg.card-copy {
+  width: 22px;
+  height: 20px;
+  margin: -2px 0 -2px auto;
+  opacity: 0;
+}
+
+.copy-msg.card-copy + .mark-dismiss {
+  margin-left: 0;
+}
+
+.ov-card:hover .copy-msg.card-copy,
+.copy-msg.card-copy:focus-visible {
+  opacity: 1;
+}
+
+/* A command the user is asked to run: always shown, since it is the point. */
+.copy-msg.waiting-copy {
+  width: 22px;
+  height: 22px;
+  margin-left: 2px;
+  vertical-align: middle;
 }
 
 @media (hover: none), (pointer: coarse) {
-  /* Opaque: a long line scrolls beneath it, and would show through. */
   .code-block > .copy-code {
-    opacity: 1;
-    padding: 3px 9px;
+    opacity: 0.75;
   }
 
   /* Always shown, it keeps clear of the block's first line. */
   .code-block > pre {
-    padding-right: 64px;
+    padding-right: 36px;
+  }
+
+  .copy-msg.msg-corner {
+    position: relative;
+    top: 0;
+    float: right;
+    background: none;
+    opacity: 0.4;
+  }
+
+  .copy-msg.msg-side,
+  .copy-msg.card-copy {
+    opacity: 0.4;
+  }
+
+  /* A finger's width around the icon, without taking the room. */
+  .copy-code::after,
+  .copy-msg::after {
+    content: "";
+    position: absolute;
+    inset: -8px;
+  }
+
+  .copy-msg {
+    position: relative;
   }
 }
 
@@ -1437,7 +1571,7 @@ option.reserve {
 
 .usage-login .code-block > pre {
   margin: 0;
-  padding: 4px 52px 4px 6px;
+  padding: 4px 30px 4px 6px;
   font-size: 11px;
   white-space: pre-wrap;
   overflow-wrap: break-word;
@@ -1448,8 +1582,11 @@ option.reserve {
 }
 
 .usage-login .code-block > .copy-code {
-  top: 3px;
-  right: 4px;
+  top: 1px;
+  right: 2px;
+  width: 22px;
+  height: 22px;
+  background: var(--raised);
   opacity: 1;
 }
 
@@ -2357,11 +2494,6 @@ details.bus[open] .bus-who {
     min-height: 44px;
     margin-left: auto;
   }
-}
-
-.waiting-copy {
-  margin-left: 4px;
-  font-size: 12px;
 }
 
 /* Held acts */

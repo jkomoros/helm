@@ -210,7 +210,7 @@ import {
 } from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
-import { copyable, writeClipboard } from "./copy.ts";
+import { copyable, copyButton } from "./copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { isSwitchKey } from "./switch-rank.ts";
@@ -5776,17 +5776,9 @@ export class HelmApp extends LitElement {
       label: "Waiting on you to",
       ask: html`<p>${
         parts.map((part, index) =>
-          index % 2 === 0 ? part : html`<code>${part}</code><button
-                class="plain waiting-copy"
-                title="Copy to clipboard"
-                @click="${(event: Event) => {
-            const button = event.currentTarget as HTMLElement;
-            writeClipboard(part).then(
-              () => (button.textContent = "Copied"),
-              () => (button.textContent = "Failed"),
-            );
-          }}"
-              >Copy</button>`
+          index % 2 === 0
+            ? part
+            : html`<code>${part}</code>${copyButton(part, "waiting-copy")}`
         )
       }</p>`,
       answers: [{

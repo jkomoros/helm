@@ -24,6 +24,7 @@ import {
   type RpcProcess,
   spawnRpcProcess,
 } from "./json-rpc.ts";
+import type { AgentProcess } from "./load.ts";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -542,6 +543,12 @@ export class CodexDriver implements AgentDriver {
     } catch (error) {
       return failed("interrupt-failed", error);
     }
+  }
+
+  agentProcesses(): AgentProcess[] {
+    return [...this.#live.entries()].flatMap(([sessionId, live]) =>
+      live.process.pid ? [{ sessionId, pid: live.process.pid }] : []
+    );
   }
 
   setMode(id: string, mode: string): Promise<CommandExecutionResult> {

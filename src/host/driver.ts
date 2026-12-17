@@ -14,6 +14,7 @@
  * session, so it has no inventory to read back yet.
  */
 
+import type { AgentProcess } from "./load.ts";
 import type { InputOrigin, ProfileDescription } from "./types.ts";
 
 export interface DriverCapabilities {
@@ -337,6 +338,12 @@ export interface AgentDriver {
     nativeSessionId: string,
     mode: string,
   ): Promise<CommandExecutionResult>;
+  /**
+   * The agent process of each live session, for the load watch to put CPU
+   * down to sessions: by pid, or by a token its command line carries as a
+   * flag's value.
+   */
+  agentProcesses?(): AgentProcess[];
   /**
    * Changes the model a live session uses from its next response on. With
    * nothing live, the model in the next prompt's `resume` context applies.

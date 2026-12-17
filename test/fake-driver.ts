@@ -1,3 +1,4 @@
+import type { AgentProcess } from "../src/host/load.ts";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -211,6 +212,13 @@ export class FakeDriver implements AgentDriver {
     for (const ask of this.#asks.get(id) ?? []) ask.abort();
     this.#asks.delete(id);
     return Promise.resolve({ status: "succeeded" });
+  }
+
+  /** What `agentProcesses` gives: set by a test of the load watch. */
+  processes: AgentProcess[] = [];
+
+  agentProcesses(): AgentProcess[] {
+    return this.processes;
   }
 
   setMode(id: string, mode: string): Promise<CommandExecutionResult> {

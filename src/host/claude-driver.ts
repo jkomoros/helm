@@ -28,6 +28,7 @@ import { z } from "zod";
 import { childEnv } from "./child-env.ts";
 import { CheckoutGuard, hookCwd } from "./guard.ts";
 import { isRecord } from "./json-rpc.ts";
+import type { AgentProcess } from "./load.ts";
 import type {
   AgentDriver,
   CommandExecutionResult,
@@ -480,6 +481,15 @@ export class ClaudeDriver implements AgentDriver {
     } catch (error) {
       return failed("stop-failed", error);
     }
+  }
+
+  agentProcesses(): AgentProcess[] {
+    // The SDK spawns the binary, so helm has no pid: the binary carries the
+    // session's id as `--session-id` or `--resume`.
+    return [...this.#live.entries()].map(([sessionId, live]) => ({
+      sessionId,
+      token: live.sdkSessionId,
+    }));
   }
 
   async setMode(

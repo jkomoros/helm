@@ -13,6 +13,7 @@ import type {
   FamilyLanding,
   HeldAct,
   HostDescription,
+  LoadStatus,
   ModelDescription,
   OpenPanel,
   OverviewAssumption,
@@ -27,6 +28,7 @@ import type {
   RedCiStatus,
   SendDraft,
   SessionDetails,
+  SessionLoad,
   SessionOverview,
   SessionRecord,
   SessionTemplate,
@@ -285,6 +287,15 @@ import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { isSwitchKey } from "./switch-rank.ts";
 import { NeedsGrace } from "./needs-grace.ts";
+import {
+  chipText,
+  chipTitle,
+  heavyLoad,
+  listed,
+  machineLine,
+  memory,
+  percent,
+} from "./load.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
@@ -580,6 +591,9 @@ export class HelmApp extends LitElement {
   #showHelp = false;
   /** Quiet mode as the host last said (docs/quiet.md). */
   #quiet: QuietStatus = NOT_QUIET;
+  /** What helm and its sessions use of the CPU; null where unsampled. */
+  #load: LoadStatus | null = null;
+  #loadOpen = false;
   /** The sheet a demo's quiet starts from is open. */
   #quietSheet = false;
   /** A newer page was put off for the demo: load it when it ends. */
@@ -914,6 +928,9 @@ export class HelmApp extends LitElement {
         if (this.#quiet.demo) this.#reloadOwed = true;
         else this.#reload();
         return;
+      case "load":
+        this.#load = message.load;
+        break;
       case "quiet":
         this.#quiet = message.quiet;
         if (!this.#quiet.demo && this.#reloadOwed) {
@@ -952,6 +969,7 @@ export class HelmApp extends LitElement {
         this.#checkout = message.description.checkout ?? null;
         this.#redCi = message.description.redCi ?? { cards: [], off: [] };
         this.#quiet = message.description.quiet ?? NOT_QUIET;
+        this.#load = message.description.load ?? null;
         this.#directoryAsked = "";
         this.#claims = message.claims;
         // What it held may be from before the connection dropped.
@@ -3505,6 +3523,7 @@ export class HelmApp extends LitElement {
         })),
       ];
       const gauge = contextGauge(session.context);
+      const load = heavyLoad(this.#load, session.id);
       const key = `session:${session.id}`;
       const mark = rowMark(
         { sessionId: session.id, subagentId: null },
@@ -3648,6 +3667,7 @@ export class HelmApp extends LitElement {
                   ${gauge && gauge.level !== "ok"
                     ? html`<span class="context-hot ${gauge.level}" title="${gauge.title}">${gauge.percent}%</span>`
                     : nothing}
+                  ${load ? this.#loadChip(load) : nothing}
                   ${held > 0
                     ? html`<span class="held-count" title="Held acts">${held}</span>`
                     : nothing}
@@ -3849,7 +3869,7 @@ export class HelmApp extends LitElement {
             : nothing}
         </div>
         <footer>
-          ${this.#limitsView()}
+          ${this.#loadView()} ${this.#limitsView()}
           <button
             class="plain shortcuts-button"
             title="${tip("Keyboard shortcuts", "help")}"
@@ -5441,6 +5461,66 @@ export class HelmApp extends LitElement {
             <p class="muted">${left ?? gauge.title}</p>
           `
           : html`<p class="muted">Known after the agent's first call.</p>`}
+      </section>
+    `;
+  }
+
+  /** A heavy session's chip: what it runs and how much CPU. */
+  #loadChip(load: SessionLoad): TemplateResult {
+    return html`<span class="cpu-hot" title="${chipTitle(load)}"><span
+        aria-hidden="true"
+      >⚙</span> ${chipText(load)}</span>`;
+  }
+
+  /**
+   * The machine's line over Usage, only while something is heavy: what helm
+   * and the agents use, and, opened, the sessions by CPU.
+   */
+  #loadView(): TemplateResult | typeof nothing {
+    const status = this.#load;
+    const line = machineLine(status);
+    if (!status || !line) return nothing;
+    const rows = listed(status);
+    return html`
+      <section class="cpu-line ${this.#loadOpen ? "open" : ""}">
+        <button
+          class="cpu-head"
+          aria-expanded="${this.#loadOpen}"
+          title="What helm and its sessions use of this Mac's CPU, as a share of one core"
+          @click="${() => {
+            this.#loadOpen = !this.#loadOpen;
+            this.requestUpdate();
+          }}"
+        >
+          <span>${line}</span>
+          <span class="chevron" aria-hidden="true">▸</span>
+        </button>
+        ${this.#loadOpen
+          ? html`
+            <ol class="cpu-list">
+              ${rows.map((load) => {
+                const session = this.#sessions.get(load.sessionId);
+                return html`
+                  <li>
+                    <a href="#/s/${load.sessionId}" title="${chipTitle(load)}">
+                      <span class="cpu-title">${session?.title ??
+                        load.sessionId}</span>
+                      <span class="cpu-what">${load.label ?? "agent"}</span>
+                      <span class="cpu-pct ${load.heavy
+                        ? "heavy"
+                        : ""}">${percent(load.cpu)}</span>
+                    </a>
+                  </li>
+                `;
+              })}
+              <li class="cpu-helm">
+                <span class="cpu-title">helm itself</span>
+                <span class="cpu-what">${memory(status.helm.rss)}</span>
+                <span class="cpu-pct">${percent(status.helm.cpu)}</span>
+              </li>
+            </ol>
+          `
+          : nothing}
       </section>
     `;
   }
@@ -8291,7 +8371,11 @@ export class HelmApp extends LitElement {
                 >Detach</button>
               `
               : nothing}
-            ${this.#contextView(session)}
+            ${this.#contextView(
+              session,
+            )} ${((load) => load ? this.#loadChip(load) : nothing)(
+              heavyLoad(this.#load, session.id),
+            )}
             <span class="facts-more">
             <span class="path" title="${session.cwd}">${shortPath(
               session.cwd,

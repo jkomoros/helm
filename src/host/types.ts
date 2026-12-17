@@ -2202,6 +2202,29 @@ export interface RedCiCommand extends CommandBase {
   action: "fix" | "not-now" | "off" | "on";
 }
 
+/** What one session's processes use, from the load watch (`load.ts`). */
+export interface SessionLoad {
+  sessionId: string;
+  /** Percent of one core, its agent process and everything under it. */
+  cpu: number;
+  /** Resident memory, KiB. */
+  rss: number;
+  /** What uses the most of it, short: "pytest", "deno test". */
+  label?: string;
+  /** That command line, cut short. */
+  command?: string;
+  /** How long that has run, in seconds. */
+  seconds?: number;
+  /** Over the threshold for long enough to show. */
+  heavy: boolean;
+}
+
+/** What helm and its sessions use of the CPU, most first. */
+export interface LoadStatus {
+  helm: { cpu: number; rss: number };
+  sessions: SessionLoad[];
+}
+
 /** Quiet mode as the pages are told it (docs/quiet.md). */
 export interface QuietStatus {
   /** The user's demo, while it holds. */
@@ -2575,6 +2598,8 @@ export interface HostDescription {
   redCi: RedCiStatus;
   /** Quiet mode: a demo, a low battery, or neither. */
   quiet: QuietStatus;
+  /** What helm and its sessions use of the CPU. */
+  load?: LoadStatus;
 }
 
 /** A file out of place in helm's checkout, and who seems to have put it there. */
@@ -2655,7 +2680,8 @@ export type HostNotification =
   | { type: "spare-runs"; runs: SpareRun[]; auto: boolean }
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "red-ci"; redCi: RedCiStatus }
-  | { type: "quiet"; quiet: QuietStatus };
+  | { type: "quiet"; quiet: QuietStatus }
+  | { type: "load"; load: LoadStatus };
 
 export interface EventPage {
   events: EventRecord[];

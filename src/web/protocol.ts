@@ -29,6 +29,7 @@ import {
   type FamilyLanding,
   type HeldAct,
   type HostDescription,
+  type LoadStatus,
   type MachineDescription,
   type ModelDescription,
   type OpenPanel,
@@ -157,6 +158,8 @@ export type ServerMessage =
   | { type: "red-ci"; redCi: RedCiStatus }
   /** Quiet mode changed. */
   | { type: "quiet"; quiet: QuietStatus }
+  /** What helm and its sessions use of the CPU changed. */
+  | { type: "load"; load: LoadStatus }
   /**
    * The answer to `directory`; `info` is null for no directory. The
    * suggestions are folders the typed path could go on to, or near matches

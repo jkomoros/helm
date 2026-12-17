@@ -31,6 +31,7 @@ import {
 } from "./src/deploy-dir.ts";
 import { AgentHost } from "./src/host/host.ts";
 import { readPower } from "./src/host/quiet.ts";
+import { runPs } from "./src/host/load.ts";
 import { Store } from "./src/host/store.ts";
 import { Enrolment } from "./src/machines/enrolment.ts";
 import { Machines } from "./src/machines/machines.ts";
@@ -119,6 +120,7 @@ const host = new AgentHost({
     resumeInterrupted: !trial,
   },
   power: readPower,
+  load: { ps: runPs, pid: Deno.pid },
 });
 await host.start();
 // What is out of place in this checkout is looked for now and then, and

@@ -103,6 +103,7 @@ function session(
     archiveRequest: null,
     instructions: null,
     makesTemplates: false,
+    templateId: null,
     parked: false,
     ...extra,
   };

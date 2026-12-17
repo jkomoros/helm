@@ -3523,6 +3523,9 @@ export class AgentHost implements HostApi {
         mode: session.mode,
         sandbox: session.sandbox,
         instructions: session.instructions,
+        template: session.templateId
+          ? this.#store.template(session.templateId)?.name ?? null
+          : null,
         prompt: (this.#store.firstPrompt(session.id) ?? "").slice(
           0,
           PROMPT_EXCERPT,
@@ -5019,6 +5022,10 @@ export class AgentHost implements HostApi {
       parentId: spawn?.parent.id ?? null,
       instructions: command.instructions?.trim() || null,
       makesTemplates: command.makesTemplates === true,
+      // Kept only while the template is there to be named.
+      templateId: command.templateId && this.#store.template(command.templateId)
+        ? command.templateId
+        : null,
     });
     // The brief is a bus message: in the parent's log as sent, and in the
     // child's as received from a peer, not as a prompt of the user's.

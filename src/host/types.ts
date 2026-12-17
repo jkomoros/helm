@@ -191,6 +191,8 @@ export interface StoredSession {
   instructions: string | null;
   /** Started to make session templates: it has the tools that save them. */
   makesTemplates: boolean;
+  /** The template it was started from, if any; it may since be deleted. */
+  templateId: string | null;
   /**
    * The user parked it: "not now". It stays in view, dimmed, out of Needs
    * you and the tab's count, with its question and unread state kept. See
@@ -1320,6 +1322,8 @@ export interface StartCommand extends CommandBase {
    * given the tools that list the choices and save one.
    */
   makesTemplates?: boolean;
+  /** The template the form was filled from, if one was. */
+  templateId?: string;
 }
 
 /**

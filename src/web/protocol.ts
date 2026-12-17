@@ -438,6 +438,7 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         worktree: optionalText(raw.worktree, "worktree", 100),
         instructions: optionalText(raw.instructions, "instructions", MAX_TEXT),
         makesTemplates: raw.makesTemplates === true,
+        templateId: optionalText(raw.templateId, "templateId", 100),
       };
     }
     case "save-template":

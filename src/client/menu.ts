@@ -67,6 +67,8 @@ export interface SessionActions {
   feedback(): void;
   /** Saves where and how it works as a template, under a name asked for. */
   saveAsTemplate(): void;
+  /** Writes how it works back over the template it was started from. */
+  updateTemplate(): void;
   archive(archived: boolean): void;
   /** Parks it ("not now") or unparks it. See docs/parking.md. */
   park(parked: boolean): void;
@@ -108,6 +110,8 @@ export interface SessionMenuContext {
   groups: string[];
   /** The other Macs linked to helm; left out when none. */
   machines?: MachineDescription[];
+  /** The saved template it was started from, by name, while it exists. */
+  template?: string;
   actions: SessionActions;
 }
 
@@ -425,6 +429,19 @@ export function sessionMenu(
         title: "Its directory, agent, profile, model, permissions and " +
           "system prompt, to start new sessions like it.",
       }),
+      ...(context.template
+        ? [
+          action(
+            `Update “${context.template}” from this session…`,
+            actions.updateTemplate,
+            {
+              title: "The template it was started from takes this " +
+                "session's directory, agent, account, model, permissions " +
+                "and system prompt.",
+            },
+          ),
+        ]
+        : []),
       action(
         "Feedback about this session…",
         actions.feedback,

@@ -247,3 +247,40 @@ Deno.test("a look that fails says so, and the next can run", async () => {
   assert(lastLook?.error);
   await host.stop();
 });
+
+Deno.test("a look is told which template each session was started from", async () => {
+  const { host, driver } = await rig(false);
+  const saved = await host.execute({
+    id: "t",
+    kind: "save-template",
+    issuedBy: "local",
+    template: {
+      name: "Reviewer",
+      description: "",
+      cwd: null,
+      provider: null,
+      profile: null,
+      model: null,
+      mode: null,
+      sandbox: null,
+      worktree: null,
+      instructions: "You review.",
+      prompt: "",
+    },
+  });
+  await host.execute({
+    id: "s",
+    kind: "start",
+    issuedBy: "local",
+    trustDirectory: true,
+    cwd,
+    prompt: "review it",
+    templateId: saved.result!.templateId as string,
+  });
+  await host.execute({ id: "l", kind: "suggest-templates", issuedBy: "local" });
+  assertStringIncludes(
+    lookCall(driver).input.text ?? "",
+    '"template":"Reviewer"',
+  );
+  await host.stop();
+});

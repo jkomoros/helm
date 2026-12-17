@@ -97,7 +97,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   visit_from TEXT,
   -- 1: the user parked it ("not now"). The changes are in the log
   -- (helm.parked).
-  parked INTEGER NOT NULL DEFAULT 0
+  parked INTEGER NOT NULL DEFAULT 0,
+  -- The template it was started from, if any.
+  template_id TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -274,6 +276,7 @@ export interface NewSession {
   parentId?: string | null;
   instructions?: string | null;
   makesTemplates?: boolean;
+  templateId?: string | null;
 }
 
 /** See `Store.attention`. */
@@ -418,6 +421,7 @@ function sessionFromRow(row: Row): StoredSession {
     parentId: (row.parent_id as string | null) ?? null,
     instructions: (row.instructions as string | null) ?? null,
     makesTemplates: row.makes_templates === 1,
+    templateId: (row.template_id as string | null) ?? null,
     parked: row.parked === 1,
     visitAt: (row.visit_at as string | null) ?? null,
     visitFrom: (row.visit_from as string | null) ?? null,
@@ -572,6 +576,9 @@ export class Store {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN visit_at TEXT");
       this.#db.exec("ALTER TABLE sessions ADD COLUMN visit_from TEXT");
     }
+    if (!columns.has("template_id")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN template_id TEXT");
+    }
     if (!columns.has("makes_templates")) {
       this.#db.exec(
         "ALTER TABLE sessions ADD COLUMN makes_templates " +
@@ -642,8 +649,8 @@ export class Store {
     this.#run(
       `INSERT INTO sessions (id, provider, title, cwd, repo_root, profile, mode,
          model, sandbox, status, created_at, updated_at, sandbox_write_paths,
-         role, parent_id, instructions, makes_templates)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?)`,
+         role, parent_id, instructions, makes_templates, template_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?)`,
       session.id,
       session.provider,
       session.title,
@@ -660,6 +667,7 @@ export class Store {
       session.parentId ?? null,
       session.instructions || null,
       session.makesTemplates ? 1 : 0,
+      session.templateId ?? null,
     );
     return this.session(session.id)!;
   }

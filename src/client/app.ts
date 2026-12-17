@@ -2304,6 +2304,7 @@ export class HelmApp extends LitElement {
       instructions: intent
         ? [STEWARD_BRIEF, ownInstructions].filter(Boolean).join("\n\n")
         : ownInstructions || undefined,
+      templateId: this.#pickedTemplate()?.id,
     };
     const info = this.#directoryFor(command.cwd);
     if (
@@ -3849,6 +3850,7 @@ export class HelmApp extends LitElement {
       moving: this.#busy.has(`move:${session.id}`),
       groups: this.#groups(),
       machines: this.#description?.machines ?? [],
+      template: this.#templateOf(session)?.name,
       actions: {
         setMachine: (machine, allowed) =>
           this.#command({
@@ -3882,6 +3884,7 @@ export class HelmApp extends LitElement {
         copy: (text, what) => this.#copy(text, what),
         feedback: () => this.#openFeedback(session.id),
         saveAsTemplate: () => this.#saveSessionAsTemplate(session),
+        updateTemplate: () => this.#updateTemplateFrom(session),
         archive: (archived) => this.#archive(session, archived),
         park: (parked) => this.#park(session, parked),
         clearSubagents: (ids) => this.#clearSubagents(session.id, ids, true),
@@ -5431,6 +5434,50 @@ export class HelmApp extends LitElement {
       `“${suggestion.template.name}” is in the form. Change it, then ` +
         "Save as template.",
     );
+  }
+
+  /** The saved template a session was started from, while it exists. */
+  #templateOf(session: SessionRecord): SessionTemplate | undefined {
+    return session.templateId
+      ? this.#description?.templates.find((each) =>
+        each.id === session.templateId
+      )
+      : undefined;
+  }
+
+  /**
+   * Writes how a session works back over the template it was started
+   * from: its name, description and prompt stay the template's.
+   */
+  async #updateTemplateFrom(session: SessionRecord): Promise<void> {
+    const template = this.#templateOf(session);
+    if (!template) return;
+    if (
+      !confirm(
+        `Update “${template.name}” to start sessions as this one works now? ` +
+          "Its directory, agent, account, model, permissions and system " +
+          "prompt are replaced with this session's.",
+      )
+    ) return;
+    const receipt = await this.#command(
+      {
+        kind: "save-template",
+        templateId: template.id,
+        template: {
+          ...sessionTemplate(
+            session,
+            template.name,
+            this.#description?.models[session.profile] ?? [],
+          ),
+          description: template.description,
+          prompt: template.prompt,
+        },
+      },
+      "template",
+    );
+    if (receipt.status === "succeeded") {
+      this.#note(`Updated template “${template.name}”.`);
+    }
   }
 
   /**
@@ -7355,6 +7402,12 @@ export class HelmApp extends LitElement {
             </dd>
             <dt>Model</dt>
             <dd>${this.#modelName(session)}</dd>
+            ${session.templateId
+              ? html`
+                <dt>Template</dt>
+                <dd>${this.#templateOf(session)?.name ?? "(deleted since)"}</dd>
+              `
+              : nothing}
             <dt>Started</dt>
             <dd title="${session.createdAt}">${ago(session.createdAt)}</dd>
             <dt>Last active</dt>

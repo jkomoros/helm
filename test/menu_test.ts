@@ -74,6 +74,7 @@ function session(changes: Partial<SessionRecord> = {}): SessionRecord {
     archiveRequest: null,
     instructions: null,
     makesTemplates: false,
+    templateId: null,
     running: [],
     subagents: [],
     context: null,
@@ -854,4 +855,16 @@ Deno.test("Save as template is offered for a session, and asks the page to", () 
     sessionMenu(session({ role: "orchestrator" }), context(actions)),
   );
   assert(!orchestrator.includes("Save as template…"));
+});
+
+Deno.test("a session started from a template can update it", () => {
+  const { calls, actions } = recorder();
+  const without = outline(sessionMenu(session(), context(actions)));
+  assert(!without.some((line) => line.startsWith("Update “")));
+  const items = sessionMenu(
+    session({ templateId: "t1" }),
+    context(actions, { template: "Reviewer" }),
+  );
+  choose(items, "Update “Reviewer” from this session…");
+  assertEquals(calls, [["updateTemplate"]]);
 });

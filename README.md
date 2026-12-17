@@ -976,6 +976,12 @@ in a linked worktree), agent, profile, model (as the form names it, not the full
 id the provider reported), permission mode, sandbox and system prompt. Never its
 prompt, which was that session's own.
 
+A session started from a template remembers it (`template_id`): its details show
+it, and its menu offers **Update “…” from this session…**, which writes the
+session's setup back over the template, keeping its name, description and
+prompt. The look for suggested templates is told which template each session
+came from.
+
 Templates are also suggested. After the human has started five sessions of their
 own since the last look (not spawned, not helm's, not ones made to make
 templates), and at least six hours after it, helm makes one call to a small

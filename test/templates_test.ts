@@ -419,3 +419,32 @@ Deno.test("a model named loosely is matched to one the form offers", () => {
   assertEquals(matchModel("Haiku", offered), null);
   assertEquals(matchModel(" ", offered), null);
 });
+
+Deno.test("a session remembers the template it was started from, while it exists", async () => {
+  const store = new Store(":memory:");
+  const { host } = await rig(store);
+  const saved = await host.execute({
+    id: "t",
+    kind: "save-template",
+    issuedBy: "local",
+    template: fields,
+  });
+  const templateId = saved.result!.templateId as string;
+  const start = async (id: string, from?: string) => {
+    const receipt = await host.execute({
+      id,
+      kind: "start",
+      issuedBy: "local",
+      trustDirectory: true,
+      cwd,
+      prompt: "go",
+      ...(from ? { templateId: from } : {}),
+    });
+    assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+    return store.session(receipt.sessionId!)!;
+  };
+  assertEquals((await start("s1", templateId)).templateId, templateId);
+  assertEquals((await start("s2")).templateId, null);
+  assertEquals((await start("s3", "gone")).templateId, null);
+  await host.stop();
+});

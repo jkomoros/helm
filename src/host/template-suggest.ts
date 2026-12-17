@@ -42,6 +42,8 @@ export interface StartedSession {
   mode: string;
   sandbox: boolean;
   instructions: string | null;
+  /** The saved template it was started from, by name, if any. */
+  template: string | null;
   /** The start of the first prompt. */
   prompt: string;
 }
@@ -68,6 +70,10 @@ A template is a saved start for a new session: it fills in the directory, \
 the agent (provider), its profile, model and permission mode, the sandbox \
 switch, whether it starts in a new git worktree, and instructions added to \
 the agent's system prompt. The person then types their own first prompt.
+
+A session started from a saved template names it: that template is in \
+use, and a pattern in such sessions may be a change to it rather than a new \
+one; say so in the reason.
 
 Propose a template only for a clear pattern: several sessions, preferably \
 recent, that share a directory and settings, or that ask for the same kind \

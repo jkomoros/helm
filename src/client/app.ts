@@ -87,7 +87,12 @@ import {
 } from "./shortcuts.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
-import { PARK_FOR, parkedUntilLabel } from "./park-time.ts";
+import {
+  PARK_FOR,
+  parkedAhead,
+  parkedUntilLabel,
+  parkRolledBack,
+} from "./park-time.ts";
 import {
   ago,
   DetailsPreference,
@@ -4653,6 +4658,12 @@ export class HelmApp extends LitElement {
         )
         : null
       : undefined;
+    // Drawn parked at once, and put back if helm refuses (park-time.ts).
+    const ahead = parkedAhead(session, parked, minutes);
+    this.#sessions.set(session.id, ahead);
+    const moved = parked && !session.parked && this.#currentId === session.id;
+    if (moved) this.#openByKey(afterPark(queue, session.id));
+    this.requestUpdate();
     const receipt = await this.#command(
       {
         kind: "set-parked",
@@ -4662,9 +4673,14 @@ export class HelmApp extends LitElement {
       },
       `park:${session.id}`,
     );
-    if (receipt.status !== "succeeded") return;
-    const moved = parked && !session.parked && this.#currentId === session.id;
-    if (moved) this.#openByKey(afterPark(queue, session.id));
+    if (receipt.status !== "succeeded") {
+      const current = this.#sessions.get(session.id);
+      const back = current && parkRolledBack(current, ahead, session);
+      if (back) this.#sessions.set(session.id, back);
+      if (moved) this.#openByKey(session.id);
+      this.requestUpdate();
+      return;
+    }
     const length = PARK_FOR.find((each) => each.minutes === minutes)?.label;
     this.#note(
       `${parked ? "Parked" : "Unparked"} ${session.title}${

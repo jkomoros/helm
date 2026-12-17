@@ -161,6 +161,8 @@ export interface ShortRisk {
   hitsAt: number;
   /** Ms: when it resets. */
   resetsAt: number;
+  /** How much of the window is used now, 0 to 100; null if not said. */
+  percent: number | null;
 }
 
 /**
@@ -178,23 +180,38 @@ export function shortRisk(
     if (!isShortWindow(limit.window)) continue;
     const hitsAt = shortHitAt(limit, now);
     if (hitsAt === null || (first && first.hitsAt <= hitsAt)) continue;
-    first = { window: limit.window, hitsAt, resetsAt: limit.resetsAt! * 1000 };
+    first = {
+      window: limit.window,
+      hitsAt,
+      resetsAt: limit.resetsAt! * 1000,
+      percent: percentOf(limit),
+    };
   }
   return first;
 }
 
-/** "5h limit ~11:40a": a short risk in the room of a rail row. */
+/**
+ * "5h 35% → ~11:40a": a short risk in the room of a rail row, with how
+ * much of that window is used (the row's own bar and percentage are the
+ * week's) and when it reaches its limit at its pace.
+ */
 export function shortRiskGlance(risk: ShortRisk, now = Date.now()): string {
   const tag = risk.window.startsWith("3p_") ? "5h other" : "5h";
-  return `${tag} limit ~${whenGlance(risk.hitsAt, now)}`;
+  const used = risk.percent === null ? " limit" : ` ${risk.percent}%`;
+  return `${tag}${used} → ~${whenGlance(risk.hitsAt, now)}`;
 }
 
-/** The hover for a short risk: when it hits, when it resets, what helm does. */
+/**
+ * The hover for a short risk: how used the window is and when it resets,
+ * when it hits its limit at its pace, and what helm does.
+ */
 export function shortRiskTitle(risk: ShortRisk, now = Date.now()): string {
   const name = WINDOW_LABEL[risk.window] ?? risk.window;
-  return `On pace to hit its ${name} limit ~${whenGlance(risk.hitsAt, now)}` +
-    `, before it resets ${whenGlance(risk.resetsAt, now)} (at the pace of ` +
-    "the last 45 minutes). helm starts new work on other accounts first.";
+  const used = risk.percent === null ? "" : `${risk.percent}% used, `;
+  return `${name} window: ${used}resets ${whenGlance(risk.resetsAt, now)}. ` +
+    `On pace to hit its limit ~${whenGlance(risk.hitsAt, now)} (at the ` +
+    "pace of the last 45 minutes). helm starts new work on other accounts " +
+    "first.";
 }
 
 /**

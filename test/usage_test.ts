@@ -8,6 +8,7 @@ import {
   loginCommand,
   loginState,
   nextReset,
+  pickedProfileLabel,
   profileLoad,
   profileUsage,
   PROVIDER_MARK,
@@ -498,4 +499,11 @@ Deno.test("the login command names the profile unless it is the default", () => 
     loginCommand("claude", "~/My Profiles/claude"),
     `CLAUDE_CONFIG_DIR="$HOME"'/My Profiles/claude' claude auth login`,
   );
+});
+
+Deno.test("the form says when helm picked the profile, until one is chosen", () => {
+  assertEquals(pickedProfileLabel(false, 3, true), "Least used");
+  assertEquals(pickedProfileLabel(false, 3, false), "Default");
+  assertEquals(pickedProfileLabel(true, 3, true), null);
+  assertEquals(pickedProfileLabel(false, 1, true), null);
 });

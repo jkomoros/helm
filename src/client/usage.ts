@@ -177,6 +177,21 @@ export function leastUsedProfile(
   return best?.profile ?? null;
 }
 
+/**
+ * What the new-session form's Profile select says before the account it
+ * shows, so it is plain at a glance that helm picked it: "Least used" when
+ * helm knows how used it is, "Default" when it went by the configured
+ * default. Nothing once the user chose one by hand, or with only one.
+ */
+export function pickedProfileLabel(
+  chosenByHand: boolean,
+  profiles: number,
+  knownLeastUsed: boolean,
+): string | null {
+  if (chosenByHand || profiles < 2) return null;
+  return knownLeastUsed ? "Least used" : "Default";
+}
+
 export type UsageLevel = "ok" | "warn" | "full";
 
 /** Warn from 80%, alarm from 95% or once the provider refuses. */

@@ -139,6 +139,7 @@ import {
   loginState,
   nextReset,
   percentOf,
+  pickedProfileLabel,
   profileLoad,
   type ProfileUsage,
   profileUsage,
@@ -4835,6 +4836,11 @@ export class HelmApp extends LitElement {
             ) !== null)
       ? leastUsed
       : null;
+    const pickedLabel = pickedProfileLabel(
+      chosen !== null,
+      provider.profiles.length,
+      marked !== null,
+    );
     const newReserve = `new:${provider.id}`;
     const folders = description.recentDirectories;
     const cwd = String(this.#drafts.get("new:cwd") ?? folders[0] ?? "");
@@ -4911,11 +4917,13 @@ export class HelmApp extends LitElement {
                         class="${this.#isReserve(each) ? "reserve" : ""} ${this
                           .#profileTone(each)}"
                       >${[
+                        // First, so a narrow select still shows that helm
+                        // picked it, not the user.
+                        each === profile && pickedLabel,
                         each,
                         this.#accountLabel(each),
                         this.#isReserve(each) && "reserve",
                         this.#isPaused(each) && "paused",
-                        each === marked && "least used",
                       ].filter(Boolean).join(" · ")}</option>
                     `,
                 )}

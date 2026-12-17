@@ -378,8 +378,13 @@ final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
   func userContentController(
     _ controller: WKUserContentController, didReceive message: WKScriptMessage
   ) {
-    guard let body = message.body as? [String: Any],
-      body["type"] as? String == "open-in-browser",
+    guard let body = message.body as? [String: Any] else { return }
+    if body["type"] as? String == "badge" {
+      app.badge.show(
+        label: body["label"] as? String ?? "", color: body["color"] as? String ?? "")
+      return
+    }
+    guard body["type"] as? String == "open-in-browser",
       let text = body["url"] as? String, let url = URL(string: text),
       url.scheme?.hasPrefix("http") == true
     else { return }
@@ -389,6 +394,83 @@ final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
   func windowWillClose(_ notification: Notification) {
     retry?.invalidate()
     app.closed(self)
+  }
+}
+
+/** "#rrggbb" as a colour, or nil. */
+func color(hex: String) -> NSColor? {
+  var text = hex.trimmingCharacters(in: .whitespaces)
+  guard text.hasPrefix("#") else { return nil }
+  text.removeFirst()
+  if text.count == 3 { text = text.map { "\($0)\($0)" }.joined() }
+  guard text.count == 6, let value = UInt32(text, radix: 16) else { return nil }
+  return NSColor(
+    srgbRed: CGFloat((value >> 16) & 0xff) / 255, green: CGFloat((value >> 8) & 0xff) / 255,
+    blue: CGFloat(value & 0xff) / 255, alpha: 1)
+}
+
+/**
+ * The Dock icon, with a pill in its corner saying how many things wait on the
+ * user, in the page's own amber (`--waiting`) rather than the system's red,
+ * which `badgeLabel` would draw. The page says what (src/client/tab.ts).
+ */
+final class BadgeTile: NSView {
+  var label = ""
+  var fill = NSColor(srgbRed: 0.94, green: 0.65, blue: 0.23, alpha: 1)
+
+  override func draw(_ dirty: NSRect) {
+    NSApp.applicationIconImage?.draw(in: bounds)
+    guard !label.isEmpty else { return }
+    let side = bounds.width
+    let font = NSFont.systemFont(ofSize: side * 0.24, weight: .bold)
+    // Dark text on a light amber, white on a deep one.
+    let rgb = fill.usingColorSpace(.sRGB) ?? fill
+    let light = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent
+      + 0.0722 * rgb.blueComponent > 0.5
+    let ink = light ? NSColor(srgbRed: 0.24, green: 0.1, blue: 0.03, alpha: 1) : .white
+    let text = NSAttributedString(
+      string: label, attributes: [.font: font, .foregroundColor: ink])
+    let size = text.size()
+    let height = side * 0.36
+    let width = max(height, size.width + height * 0.6)
+    let pill = NSRect(
+      x: bounds.maxX - width - side * 0.02, y: bounds.maxY - height - side * 0.02,
+      width: width, height: height)
+    let path = NSBezierPath(roundedRect: pill, xRadius: height / 2, yRadius: height / 2)
+    NSGraphicsContext.saveGraphicsState()
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+    shadow.shadowBlurRadius = side * 0.03
+    shadow.shadowOffset = NSSize(width: 0, height: -side * 0.01)
+    shadow.set()
+    fill.setFill()
+    path.fill()
+    NSGraphicsContext.restoreGraphicsState()
+    // The favicon's brown rim, so the pill reads as part of the face.
+    NSColor(srgbRed: 0.48, green: 0.2, blue: 0.08, alpha: 1).setStroke()
+    path.lineWidth = max(1, side * 0.012)
+    path.stroke()
+    text.draw(
+      at: NSPoint(x: pill.midX - size.width / 2, y: pill.midY - size.height / 2))
+  }
+}
+
+/** The Dock tile, drawn by `BadgeTile` once anything waits. */
+final class Badge {
+  private let tile = BadgeTile()
+
+  func show(label: String, color hex: String) {
+    let dock = NSApp.dockTile
+    if label.isEmpty {
+      guard dock.contentView != nil else { return }
+      dock.contentView = nil
+    } else {
+      tile.label = label
+      if let fill = color(hex: hex) { tile.fill = fill }
+      tile.frame = NSRect(origin: .zero, size: dock.size)
+      dock.contentView = tile
+    }
+    dock.display()
   }
 }
 
@@ -406,6 +488,7 @@ final class WeakHandler: NSObject, WKScriptMessageHandler {
 final class AppDelegate: NSObject, NSApplicationDelegate {
   var address: URL?
   var windows: [HelmWindow] = []
+  let badge = Badge()
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.mainMenu = mainMenu()
@@ -436,6 +519,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   func closed(_ window: HelmWindow) {
     windows.removeAll { $0 === window }
+    // No page left to keep the count true: show none rather than a stale one.
+    if windows.isEmpty { badge.show(label: "", color: "") }
   }
 
   /** The Dock icon clicked with every window closed opens one. */

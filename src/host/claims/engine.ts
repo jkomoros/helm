@@ -206,15 +206,23 @@ export interface AgentCall {
   /**
    * `templates`: a look for suggested templates, which borrows the seam;
    * `coordinator`: the resource coordinator's look at a request;
-   * `wait-judge`: a look at a session's free-text wait (docs/self-park.md).
+   * `wait-judge`: a look at a session's free-text wait (docs/self-park.md);
+   * `resume-rank`: the order a long resume queue goes in (resume-rank.ts).
    */
-  kind: ClaimsRun["kind"] | "templates" | "coordinator" | "wait-judge";
+  kind:
+    | ClaimsRun["kind"]
+    | "templates"
+    | "coordinator"
+    | "wait-judge"
+    | "resume-rank";
   model: string;
   /** The whole system prompt. The agent gets no tools and no settings. */
   system: string;
   prompt: string;
   title: string;
   timeoutMs: number;
+  /** The profile it runs on. Left out, the default profile. */
+  profile?: string;
 }
 
 /**

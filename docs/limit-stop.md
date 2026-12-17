@@ -74,8 +74,41 @@ Under each account's usage, while sessions are paused there, a muted line reads
 "Resuming at 12:03p · 5 sessions" ("Resuming · 3 queued" once due, amber "·
 held" while the account holds them). It opens to the list in the order they
 resume, with ↑ and ↓ to move one and ✕ for Don't resume. The moves are the wait
-command's `up`, `down` and `first`; helm keeps the order until it restarts. Each
-pause's place is on its wait as `limit.place`.
+command's `up`, `down` and `first`. Each pause's place is on its wait as
+`limit.place`.
+
+The queue's state (the user's order, the ranker's, the sessions let go whose
+turn has not ended, when the last went) is kept in the store's `resume_queues`
+table, one row per account, so a restart keeps it. It is cleared when the
+account's queue empties, so the next limit's queue starts afresh.
+
+### An agent ranks a long queue
+
+The user's ask: when more than a few sessions will resume at a reset, an agent
+should look at them (what each is doing, what the user said, what blocks what)
+and propose which matter most (`src/host/resume-rank.ts`).
+
+- When an account's queue holds more than `limitResume.rankAbove` (3) paused
+  sessions, helm starts one ranker for it, once per queue: two minutes after the
+  newest stop (the burst has settled), or sooner if the reset is nearer.
+- It runs on an everyday Claude account that is signed in, not blocked, not on
+  pace to hit its 5-hour limit and not spending usage credits, the default one
+  first, never a reserve or paused one; on `limitResume.rankerModel` (`haiku`).
+  If there is none, no ranker runs yet and the default order stands; it is tried
+  again each tick, until the queue empties.
+- It is told, per session: its title, repository, when it stopped, its parent or
+  its sub-agents in the queue, its goal, its newest marked pitch, plan or
+  report, the user's last three prompts to it and its own last words; and the
+  user's standing preferences (the claims that reach the user's first session in
+  the queue). Each part is cut short, so the brief stays small.
+- Like the claims gardener, it is a call with no tools, archived from the start
+  (role `claims`), so it is never in the sidebar or Needs you. It answers with
+  JSON: `{"order":[{"id","reason"}]}`. Ids it leaves out follow in the default
+  order; ids not in the queue are ignored.
+- Its order becomes the queue's unless the user has moved one by hand, before or
+  after: the user's order always wins. The list's head adds "· ranked by agent"
+  while the ranker's order stands, and each ranked row shows its reason in a
+  muted line beneath the title (in full on hover). ↑ ↓ ✕ work as before.
 
 ## The account is blocked
 

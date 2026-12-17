@@ -317,6 +317,21 @@ import {
   type LimitResumeConfig,
   orderQueue,
 } from "./resume-queue.ts";
+import {
+  emptyQueueState,
+  parseRanking,
+  RANK_SYSTEM,
+  type RankItem,
+  rankPrompt,
+  readQueueState,
+  type ResumeQueueState,
+} from "./resume-rank.ts";
+
+/**
+ * A ranker waits this long after a queue's newest stop, for the burst of
+ * stops to settle, unless the reset is nearer than that.
+ */
+const RANK_SETTLE_MS = 2 * 60_000;
 import { shownDir } from "./real-dir.ts";
 import {
   type AcceptSuggestionCommand,
@@ -1136,13 +1151,11 @@ export class AgentHost implements HostApi {
   /** The newest turn end each session's limit check has looked at. */
   readonly #limitChecked = new Map<string, number>();
   /**
-   * Sessions the limit queue let go whose turn has not ended yet, with
-   * their account and when; and when each account last let one go.
+   * Each account's resume queue: the user's order, the ranker's, those let
+   * go whose turn has not ended, and when it last let one go. Kept in the
+   * store so a restart keeps them; read from it when first asked.
    */
-  readonly #limitResumed = new Map<string, { profile: string; at: number }>();
-  readonly #limitLastAt = new Map<string, number>();
-  /** The user's order of each account's resume queue: session ids. */
-  readonly #resumeOrder = new Map<string, string[]>();
+  #queues: Map<string, ResumeQueueState> | null = null;
   /** Each session's linked pull requests, as of the log's `seq`. */
   #links = new Map<string, { seq: number; links: string[] }>();
   /** The watch's looks, one at a time. */
@@ -1456,6 +1469,8 @@ export class AgentHost implements HostApi {
         (this.#bus?.parked(sessionId) ?? false) || this.#quietHolds(sessionId),
       limitGate: (due) => this.#limitGate(due),
       limitPlace: (sessionId) => this.#limitPlace(sessionId),
+      limitRank: (sessionId) => this.#limitRank(sessionId),
+      limitTick: () => this.#limitQueues(),
       quiet: () => this.#quiet.demo(),
       wake: (sessionId, text) => this.#wake(sessionId, text),
       changed: (sessionId) => {
@@ -5860,7 +5875,7 @@ export class AgentHost implements HostApi {
   #callAgent(
     call: AgentCall,
   ): { sessionId: string; result: Promise<AgentAnswer> } {
-    const profile = this.#defaultProfile("claude");
+    const profile = call.profile ?? this.#defaultProfile("claude");
     // Never on usage credits: no one is there to allow them.
     if (this.#spendsCredits(profile)) {
       throw new Error(`${profile} is spending usage credits; not calling.`);
@@ -5889,7 +5904,7 @@ export class AgentHost implements HostApi {
     this.#recordPrompt(session, call.prompt, HELM_ISSUER, {
       kind: "system",
       reason: call.kind === "templates" || call.kind === "coordinator" ||
-          call.kind === "wait-judge"
+          call.kind === "wait-judge" || call.kind === "resume-rank"
         ? call.kind
         : "claims",
     });
@@ -9506,9 +9521,48 @@ export class AgentHost implements HostApi {
     this.#waits.statusChanged({ ...session, status, statusDetail: detail });
     if (status === "idle" || status === "error") {
       // A session the limit queue let go has ended its turn: a slot is free.
-      if (this.#limitResumed.delete(sessionId)) void this.#waits.tick();
+      if (this.#letGoEnded(sessionId)) void this.#waits.tick();
       this.#limitStopCheck(sessionId);
     }
+  }
+
+  /** Every account's resume queue state, read from the store when first asked. */
+  #queueStates(): Map<string, ResumeQueueState> {
+    this.#queues ??= new Map(
+      [...this.#store.resumeQueues()].map((
+        [profile, raw],
+      ) => [profile, readQueueState(raw)]),
+    );
+    return this.#queues;
+  }
+
+  /** An account's resume queue state, made empty if it had none. */
+  #queueOf(profile: string): ResumeQueueState {
+    const states = this.#queueStates();
+    let state = states.get(profile);
+    if (!state) {
+      state = emptyQueueState();
+      states.set(profile, state);
+    }
+    return state;
+  }
+
+  #saveQueue(profile: string): void {
+    this.#store.saveResumeQueue(
+      profile,
+      this.#queueStates().get(profile) ?? null,
+    );
+  }
+
+  /** A session the queue let go ended its turn; true if it was one. */
+  #letGoEnded(sessionId: string): boolean {
+    for (const [profile, state] of this.#queueStates()) {
+      if (!(sessionId in state.resumed)) continue;
+      delete state.resumed[sessionId];
+      this.#saveQueue(profile);
+      return true;
+    }
+    return false;
   }
 
   /** Usage-limit pauses of one account in the order they resume. */
@@ -9516,6 +9570,11 @@ export class AgentHost implements HostApi {
     profile: string,
     items: { sessionId: string; wait: { parkedAt: string } }[],
   ) {
+    const state = this.#queueStates().get(profile);
+    // The user's own order wins; else the ranker's, if it answered.
+    const set = state?.userOrder.length
+      ? state.userOrder
+      : state?.ranking?.order ?? [];
     return orderQueue(
       items.map(({ sessionId, wait }) => ({
         sessionId,
@@ -9523,7 +9582,7 @@ export class AgentHost implements HostApi {
         topLevel: (this.#store.session(sessionId)?.parentId ?? null) === null,
         pausedAt: Date.parse(wait.parkedAt) || 0,
       })),
-      this.#resumeOrder.get(profile),
+      set,
     );
   }
 
@@ -9545,8 +9604,27 @@ export class AgentHost implements HostApi {
   }
 
   /**
+   * What the ranker said of a usage-limit pause, if it ranked it, and
+   * whether the user has since put the queue in order by hand.
+   */
+  #limitRank(
+    sessionId: string,
+  ): { reason: string | null; byHand: boolean } | null {
+    const profile = this.#waits.openOf(sessionId)?.limit?.profile;
+    if (profile === undefined) return null;
+    const state = this.#queueStates().get(profile);
+    if (!state?.ranking?.order.includes(sessionId)) return null;
+    return {
+      reason: state.ranking.reasons[sessionId] ?? null,
+      byHand: state.userOrder.length > 0,
+    };
+  }
+
+  /**
    * The user moves a usage-limit pause in its account's resume order: to
-   * the front, or one up or down. The order is kept until helm restarts.
+   * the front, or one up or down. From then the user's order is the queue's,
+   * whatever the ranker says; it is kept across a restart, until the queue
+   * empties.
    */
   #moveInResumeQueue(sessionId: string, action: "first" | "up" | "down") {
     const profile = this.#waits.openOf(sessionId)?.limit?.profile;
@@ -9561,22 +9639,205 @@ export class AgentHost implements HostApi {
     );
     order.splice(from, 1);
     order.splice(to, 0, sessionId);
-    this.#resumeOrder.set(profile, order);
-    for (const id of order) {
+    this.#queueOf(profile).userOrder = order;
+    this.#saveQueue(profile);
+    this.#queueChanged(order);
+  }
+
+  /** The rows of a queue's sessions follow, and where the due ones stand. */
+  #queueChanged(ids: readonly string[]): void {
+    for (const id of ids) {
       const session = this.#store.session(id);
       if (session) {
         this.#notify({ type: "session", session: this.#report(session) });
       }
     }
-    // Where the due ones stand in the queue follows.
     void this.#waits.tick();
   }
 
   /**
+   * Each tick of the wait watch: a queue that emptied ends its run (its
+   * orders go, so the next limit's queue is ranked afresh), and a queue
+   * longer than `rankAbove` is ranked by an agent, once per run, when the
+   * burst of stops has settled or the reset is near (resume-rank.ts).
+   */
+  #limitQueues(): void {
+    const config = this.#config.limitResume ?? DEFAULT_LIMIT_RESUME;
+    const now = this.#now();
+    const byProfile = new Map<string, ReturnType<WaitWatch["openLimits"]>>();
+    for (const each of this.#waits.openLimits()) {
+      const profile = each.wait.limit!.profile;
+      byProfile.set(profile, [...byProfile.get(profile) ?? [], each]);
+    }
+    const states = this.#queueStates();
+    for (const [profile, state] of states) {
+      if (byProfile.has(profile)) continue;
+      if (!state.userOrder.length && !state.ranking && !state.ranker) continue;
+      state.userOrder = [];
+      state.ranking = null;
+      state.ranker = null;
+      if (Object.keys(state.resumed).length === 0) states.delete(profile);
+      this.#saveQueue(profile);
+    }
+    for (const [profile, items] of byProfile) {
+      if (items.length <= config.rankAbove) continue;
+      const state = states.get(profile);
+      if (state?.ranker || state?.ranking || state?.userOrder.length) continue;
+      const newest = Math.max(
+        ...items.map(({ wait }) => Date.parse(wait.parkedAt) || 0),
+      );
+      const first = Math.min(
+        ...items.map(({ wait }) => Date.parse(wait.limit!.resumesAt) || 0),
+      );
+      if (now - newest < RANK_SETTLE_MS && first - now > RANK_SETTLE_MS) {
+        continue;
+      }
+      this.#rankQueue(profile, items.map(({ sessionId }) => sessionId), config);
+    }
+  }
+
+  /**
+   * The account the ranker runs on: an everyday Claude one, signed in, not
+   * blocked, not on pace to hit its 5-hour limit, not spending usage
+   * credits. Null when there is none: the default order stands.
+   */
+  #rankerProfile(): string | null {
+    if (!this.#drivers.has("claude")) return null;
+    const now = this.#now();
+    const limits = this.limits();
+    const fits = (profile: string) => {
+      const own = limits.filter((limit) => limit.profile === profile);
+      return this.#everyday(profile) && !this.#signedOut.has(profile) &&
+        !this.#spendsCredits(profile) && blockedUntil(own, now) === null &&
+        !shortRisk(own, now);
+    };
+    return [this.#defaultProfile("claude"), ...this.#profiles("claude")]
+      .find(fits) ?? null;
+  }
+
+  /** What the ranker is told of each queued session (resume-rank.ts). */
+  #rankItems(ids: readonly string[]): RankItem[] {
+    const queued = new Set(ids);
+    return ids.flatMap((id) => {
+      const session = this.#store.session(id);
+      if (!session) return [];
+      const fold = this.#overviewOf(id);
+      const marked = ["pitch", "plan", "report"]
+        .map((label) => fold.current(label))
+        .filter((mark) => mark?.native.op === "mark" && mark.native.text)
+        .sort((a, b) => b!.seq - a!.seq)[0];
+      const parent = session.parentId
+        ? this.#store.session(session.parentId)
+        : undefined;
+      const userSaid = this.#allOfKinds(id, ["helm.prompt"], 0).flatMap(
+        (event) => {
+          const native = event.native as Record<string, unknown> | null;
+          const origin = native?.origin as { kind?: string } | undefined;
+          if (origin?.kind !== "human") return [];
+          const text = typeof native?.typed === "string"
+            ? native.typed
+            : typeof native?.text === "string"
+            ? native.text
+            : event.text;
+          return text?.trim() ? [text] : [];
+        },
+      ).slice(-3);
+      return [{
+        id,
+        title: session.title,
+        repo: basename(session.repoRoot),
+        parent: parent
+          ? queued.has(parent.id) ? parent.id : `${parent.id} (${parent.title})`
+          : null,
+        children: this.#store.childrenOf(id).flatMap((child) =>
+          queued.has(child.id) ? [child.id] : []
+        ),
+        goal: fold.goal.text(),
+        marked: marked
+          ? { label: marked.native.label, text: marked.native.text }
+          : null,
+        lastWords: this.#lastAgentText(id),
+        userSaid,
+        stoppedAt: this.#waits.openOf(id)?.parkedAt ?? session.updatedAt,
+      }];
+    });
+  }
+
+  /**
+   * Starts the ranker for an account's queue: one call, with no tools,
+   * archived from the start like the claims gardener, so it is never in
+   * the sidebar or Needs you. Its answer becomes the queue's order unless
+   * the user has put it in order by hand by then.
+   */
+  #rankQueue(
+    profile: string,
+    ids: string[],
+    config: LimitResumeConfig,
+  ): void {
+    const on = this.#rankerProfile();
+    if (!on) return;
+    const items = this.#rankItems(ids);
+    const own = this.#store.session(
+      items.find((item) => item.parent === null)?.id ?? ids[0],
+    );
+    let preferences = "";
+    try {
+      preferences = own
+        ? this.#claims.told({
+          repoName: basename(own.repoRoot),
+          provider: own.provider,
+          cwd: own.cwd,
+          profiles: this.#loginDirs(),
+        }).text
+        : "";
+    } catch {
+      // Ranked without them.
+    }
+    let call: { sessionId: string; result: Promise<AgentAnswer> };
+    try {
+      call = this.#callAgent({
+        kind: "resume-rank",
+        model: config.rankerModel,
+        system: RANK_SYSTEM,
+        prompt: rankPrompt(items, preferences),
+        title: `Resume order: ${ids.length} sessions`,
+        timeoutMs: 180_000,
+        profile: on,
+      });
+    } catch (error) {
+      console.error("helm: starting the resume ranker failed", error);
+      return;
+    }
+    const state = this.#queueOf(profile);
+    state.ranker = {
+      sessionId: call.sessionId,
+      at: new Date(this.#now()).toISOString(),
+    };
+    this.#saveQueue(profile);
+    call.result.then(
+      (answer) => {
+        const now = this.#queueStates().get(profile);
+        // The queue emptied, or a later run started, meanwhile.
+        if (now?.ranker?.sessionId !== call.sessionId) return;
+        const ranked = parseRanking(answer.text, ids);
+        if (!ranked) return;
+        now.ranking = {
+          ...ranked,
+          at: new Date(this.#now()).toISOString(),
+        };
+        this.#saveQueue(profile);
+        this.#queueChanged(ids);
+      },
+      (error) => console.error("helm: the resume ranker did not answer", error),
+    );
+  }
+
+  /**
    * Of the usage-limit pauses that fell due, those that may resume now: per
-   * account, a few at a time, the user's order first, then the user's own
-   * sessions before sub-agents, then the oldest stop; none while the
-   * account is blocked again or on pace to be (docs/limit-stop.md).
+   * account, a few at a time, the user's order first (else the ranker's),
+   * then the user's own sessions before sub-agents, then the oldest stop;
+   * none while the account is blocked again or on pace to be
+   * (docs/limit-stop.md).
    */
   #limitGate(
     due: {
@@ -9590,11 +9851,16 @@ export class AgentHost implements HostApi {
     const queued: LimitGate["queued"] = new Map();
     // One that never got to end its turn (its wake was held, it was
     // archived) stops counting after an hour.
-    for (const [id, { at }] of this.#limitResumed) {
-      const session = this.#store.session(id);
-      if (!session || session.archived || now - at > 3_600_000) {
-        this.#limitResumed.delete(id);
+    for (const [profile, state] of this.#queueStates()) {
+      let changed = false;
+      for (const [id, at] of Object.entries(state.resumed)) {
+        const session = this.#store.session(id);
+        if (!session || session.archived || now - at > 3_600_000) {
+          delete state.resumed[id];
+          changed = true;
+        }
       }
+      if (changed) this.#saveQueue(profile);
     }
     const byProfile = new Map<string, typeof due>();
     for (const each of due) {
@@ -9610,12 +9876,10 @@ export class AgentHost implements HostApi {
         : shortRisk(limits, now)
         ? "the account is on pace to hit its 5-hour limit"
         : null;
-      const working = [...this.#limitResumed.values()].filter((each) =>
-        each.profile === profile
-      ).length;
+      const state = this.#queueOf(profile);
       const count = admitCount(
         ordered.length,
-        { working, lastAt: this.#limitLastAt.get(profile) ?? null },
+        { working: Object.keys(state.resumed).length, lastAt: state.lastAt },
         held !== null,
         now,
         config,
@@ -9623,12 +9887,13 @@ export class AgentHost implements HostApi {
       for (const [index, { sessionId }] of ordered.entries()) {
         if (index < count) {
           admit.push(sessionId);
-          this.#limitResumed.set(sessionId, { profile, at: now });
-          this.#limitLastAt.set(profile, now);
+          state.resumed[sessionId] = now;
+          state.lastAt = now;
         } else {
           queued.set(sessionId, { position: index - count + 1, held });
         }
       }
+      if (count > 0) this.#saveQueue(profile);
     }
     return { admit, queued };
   }

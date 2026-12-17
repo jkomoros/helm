@@ -515,6 +515,11 @@ export interface WaitView {
     queued?: { position: number; held: string | null };
     /** Its place in its account's resume order, from 1. */
     place?: number;
+    /**
+     * The resume ranker ranked it: its line of reason, and whether the user
+     * has since put the queue in order by hand (their order wins).
+     */
+    rank?: { reason: string | null; byHand: boolean };
   };
 }
 

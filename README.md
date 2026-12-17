@@ -316,6 +316,16 @@ Two halves with a narrow boundary between them, in one process for now.
   updates and backups wait and agents are told to defer heavy commands.
   `docs/quiet.md` has the design.
 
+- Stopping what runs. The user can interrupt any working session with a message
+  (its menu, the header's Interrupt…, ⇧↵ in ⌘K): its turn stops now and their
+  words are given. An agent may do the same with `send_message`'s
+  `interrupt: true`, only with `relay` of the user's words typed in the last 15
+  minutes; that stops even a session that is not its child, and its message
+  passes the holds of a turn the user started, quiet and a spent allowance. The
+  Running panel (header ⋯, `g r`, ⌘K "running", or the CPU line) lists every
+  session at work with what it runs (`load.ts`) and what quiet holds, with Stop,
+  Interrupt…, Park, Open, and Stop all heavy work or all turns.
+
 - `waits.ts`: self-park. An agent blocked on something that will happen later
   calls `park_until` with what would let it continue (a time, another session's
   turn, the user, a pull request, a deployment the user configured), and ends

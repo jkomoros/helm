@@ -61,6 +61,22 @@ export function tightest(
   return best;
 }
 
+/**
+ * The window a profile's row reads by, the same on every row: the all-models
+ * week where it has said how used it is, else (a provider with no weekly
+ * figure) the window that binds first. Null when none has said.
+ */
+export const PRIMARY_WINDOW = "seven_day";
+
+export function primary(
+  limits: readonly ProfileLimit[],
+): ProfileLimit | null {
+  const week = limits.find((limit) =>
+    limit.window === PRIMARY_WINDOW && usedOf(limit) !== null
+  );
+  return week ?? tightest(limits);
+}
+
 /** Whether a window's reset has passed, so the figures it gave are spent. */
 export function isExpired(limit: ProfileLimit, now = Date.now()): boolean {
   return limit.resetsAt !== null && limit.resetsAt * 1000 <= now;
@@ -216,39 +232,54 @@ export const KIND_TAG: Record<WindowKind, string> = {
 };
 
 /**
- * One profile's bar: the window that binds fills it, coloured by how near
- * its limit; every other window is a tick on the same 0 to 100 scale, its
- * kind told by its shape. Null when no window has said how used it is.
+ * One profile's bar: the primary window (the all-models week) fills it,
+ * coloured by how near its limit; every other window is a tick on the same 0
+ * to 100 scale, its kind told by its shape. When another window is at 80% or
+ * more, the fullest of them is the `flag`: a small tag after the percentage,
+ * coloured by its level, that never takes the main number. Null when no
+ * window has said how used it is.
  */
 export interface UsageBar {
-  binding: ProfileLimit;
+  primary: ProfileLimit;
   /** 0 to 100. */
   fill: number;
   level: UsageLevel;
-  tag: string;
   kind: WindowKind;
-  ticks: { kind: WindowKind; at: number; window: string }[];
+  ticks: { kind: WindowKind; at: number; window: string; level: UsageLevel }[];
+  flag:
+    | { kind: WindowKind; tag: string; level: UsageLevel; window: string }
+    | null;
 }
 
 export function usageBar(limits: readonly ProfileLimit[]): UsageBar | null {
-  const binding = tightest(limits);
-  if (!binding) return null;
+  const main = primary(limits);
+  if (!main) return null;
   const at = (limit: ProfileLimit) =>
     Math.min(100, Math.max(0, (usedOf(limit) ?? 0) * 100));
-  const kind = windowKind(binding.window);
+  const others = shownLimits(limits)
+    .filter((limit) => limit !== main && usedOf(limit) !== null);
+  const hot = tightest(
+    others.filter((limit) => usageLevel(limit) !== "ok"),
+  );
   return {
-    binding,
-    fill: at(binding),
-    level: usageLevel(binding),
-    tag: KIND_TAG[kind],
-    kind,
-    ticks: shownLimits(limits)
-      .filter((limit) => limit !== binding && usedOf(limit) !== null)
-      .map((limit) => ({
-        kind: windowKind(limit.window),
-        at: at(limit),
-        window: limit.window,
-      })),
+    primary: main,
+    fill: at(main),
+    level: usageLevel(main),
+    kind: windowKind(main.window),
+    ticks: others.map((limit) => ({
+      kind: windowKind(limit.window),
+      at: at(limit),
+      window: limit.window,
+      level: usageLevel(limit),
+    })),
+    flag: hot
+      ? {
+        kind: windowKind(hot.window),
+        tag: KIND_TAG[windowKind(hot.window)],
+        level: usageLevel(hot),
+        window: hot.window,
+      }
+      : null,
   };
 }
 
@@ -342,6 +373,8 @@ export interface ProfileUsage {
    */
   limits: ProfileLimit[];
   tightest: ProfileLimit | null;
+  /** The window the row's bar, percentage and reset read by (`primary`). */
+  primary: ProfileLimit | null;
   login: LoginState;
   /**
    * What the panel says of it: signed out, with what to do; figures; or that
@@ -430,6 +463,7 @@ export function profileUsage(
       provider: owner.get(profile) ?? null,
       limits: own,
       tightest: tightest(own),
+      primary: primary(own),
       login: state,
       state: usageState(own, state),
     };
@@ -490,7 +524,7 @@ export class UsagePreference {
 
 /** The panel folded to one line: what is worth a glance, and how alarmed. */
 export interface UsageSummary {
-  /** The everyday profile nearest its limit, with its tightest percent. */
+  /** The everyday profile nearest its weekly limit, with its percent. */
   busiest: { profile: string; percent: number; level: UsageLevel } | null;
   /** How many everyday profiles are signed out. */
   signedOut: number;
@@ -505,16 +539,16 @@ export function usageSummary(rows: readonly ProfileUsage[]): UsageSummary {
       signedOut++;
       continue;
     }
-    if (row.state !== "figures" || !row.tightest) continue;
-    const used = usedOf(row.tightest);
+    if (row.state !== "figures" || !row.primary) continue;
+    const used = usedOf(row.primary);
     if (used === null || used <= best) continue;
     best = used;
     busiest = {
       profile: row.profile,
-      percent: row.tightest.status === "allowed"
-        ? percentOf(row.tightest) ?? 0
+      percent: row.primary.status === "allowed"
+        ? percentOf(row.primary) ?? 0
         : 100,
-      level: usageLevel(row.tightest),
+      level: usageLevel(row.primary),
     };
   }
   return { busiest, signedOut };

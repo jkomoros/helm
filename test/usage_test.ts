@@ -510,33 +510,49 @@ Deno.test("the form says when helm picked the profile, until one is chosen", () 
   assertEquals(pickedProfileLabel(false, 1, true), null);
 });
 
-Deno.test("the bar fills with the binding window and ticks the others", () => {
+Deno.test("the bar always fills with the week; Fable near full is a flag", () => {
   const bar = usageBar([
     limit("five_hour", 0.2),
     limit("seven_day", 0.48),
-    limit(SCOPE_WINDOW, 0.79),
+    limit(SCOPE_WINDOW, 0.85),
   ])!;
-  assertEquals(bar.binding.window, SCOPE_WINDOW);
-  assertEquals(bar.fill, 79);
+  assertEquals(bar.primary.window, "seven_day");
+  assertEquals(bar.fill, 48);
   assertEquals(bar.level, "ok");
-  assertEquals(bar.tag, TOP_TIER_MARK);
-  assertEquals(bar.kind, "top-tier");
+  assertEquals(bar.kind, "week");
   assertEquals(
-    bar.ticks.map(({ kind, at }) => [kind, Math.round(at)]),
-    [["five-hour", 20], ["week", 48]],
+    bar.ticks.map(({ kind, at, level }) => [kind, Math.round(at), level]),
+    [["five-hour", 20, "ok"], ["top-tier", 85, "warn"]],
+  );
+  assertEquals(bar.flag, {
+    kind: "top-tier",
+    tag: TOP_TIER_MARK,
+    level: "warn",
+    window: SCOPE_WINDOW,
+  });
+  // Below 80% nothing but the week is named.
+  assertEquals(
+    usageBar([limit("seven_day", 0.48), limit(SCOPE_WINDOW, 0.79)])!.flag,
+    null,
   );
 });
 
-Deno.test("a refusing window binds the bar full; unknown ones are no tick", () => {
+Deno.test("a refusing 5-hour flags full; without a week the fullest fills", () => {
   const bar = usageBar([
     limit("five_hour", 0.6, { status: "rejected" }),
+    limit("seven_day", 0.3),
+  ])!;
+  assertEquals(bar.primary.window, "seven_day");
+  assertEquals(bar.fill, 30);
+  assertEquals(bar.flag?.tag, "5h");
+  assertEquals(bar.flag?.level, "full");
+  const noWeek = usageBar([
+    limit("five_hour", 0.6),
     limit("seven_day", null),
   ])!;
-  assertEquals(bar.binding.window, "five_hour");
-  assertEquals(bar.fill, 100);
-  assertEquals(bar.level, "full");
-  assertEquals(bar.tag, "5h");
-  assertEquals(bar.ticks, []);
+  assertEquals(noWeek.primary.window, "five_hour");
+  assertEquals(noWeek.kind, "five-hour");
+  assertEquals(noWeek.ticks, []);
   assertEquals(usageBar([limit("seven_day", null)]), null);
 });
 

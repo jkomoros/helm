@@ -948,10 +948,13 @@ cannot name a profile. The provider's own in-process sub-agents (Claude's Agent
 tool, Codex's collaboration threads) run inside their session and stay on its
 profile.
 
-In the sidebar each profile has one usage bar: the window that binds fills it,
-and every other window is a tick on the same scale (the 5-hour hanging from the
-top, the week standing below, the top-tier model's tall and violet), with the
-binding window's kind after its percentage.
+In the sidebar each profile has one usage bar, read the same on every row: the
+all-models week fills it and gives its percentage and reset (`primary` in
+`src/client/usage.ts`; a provider with no weekly figure shows its fullest
+window, tagged with its kind). Every other window is a tick on the same scale
+(the 5-hour hanging from the top, the top-tier model's tall and violet). One at
+80% or more turns its tick amber or red and adds its small tag (`5h`, `✦`) after
+the percentage, without taking the main number.
 
 Where this should grow:
 

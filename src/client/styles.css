@@ -1565,7 +1565,7 @@ option.reserve {
 }
 
 /*
- * A profile's one bar: the binding window fills it; each other window is a
+ * A profile's one bar: the all-models week fills it; each other window is a
  * tick on the same scale, told by shape, not colour alone: the 5-hour hangs
  * from the top, the week stands below, the top-tier model's is tall violet.
  */
@@ -1607,15 +1607,36 @@ option.reserve {
   box-shadow: 0 0 0 1px var(--panel);
 }
 
-/* The binding window's kind, after its percentage. */
+/* Near its limit, a secondary window's tick takes the level's colour. */
+.usage-tick.warn {
+  background: var(--waiting);
+}
+
+.usage-tick.full {
+  background: var(--error);
+}
+
+/*
+ * After the percentage, in a slot of its own width so the percentages line
+ * up: the kind of window shown, where a provider has no weekly figure; or a
+ * secondary window at 80% or more, in its level's colour.
+ */
 .usage-tag {
+  display: inline-block;
+  width: 11px;
   margin-left: 1px;
+  text-align: left;
   font-size: 9.5px;
+  font-weight: normal;
   color: var(--muted);
 }
 
-.usage-tag.top-tier {
-  color: var(--top-tier);
+.usage .usage-tag.warn {
+  color: var(--waiting);
+}
+
+.usage .usage-tag.full {
+  color: var(--error);
 }
 
 /* When the window shown resets: tiny, muted, read at a glance. */

@@ -137,6 +137,7 @@ import {
   current as currentLimit,
   type ForecastLine,
   forecastLine,
+  KIND_TAG,
   leastUsedProfile,
   loginCommand,
   type LoginState,
@@ -4629,7 +4630,7 @@ export class HelmApp extends LitElement {
             <button
               class="usage-line ${row.state === "signed-out"
                 ? "signed-out"
-                : usageLevel(row.tightest)} ${this.#isPaused(row.profile)
+                : usageLevel(row.primary)} ${this.#isPaused(row.profile)
                 ? "paused"
                 : ""}"
               title="${this.#isPaused(row.profile)
@@ -4638,7 +4639,7 @@ export class HelmApp extends LitElement {
               @click="${() => show("detail")}"
             >
               ${this.#usageName(row)} ${this.#resetGlance(
-                row.state === "figures" ? row.tightest : null,
+                row.state === "figures" ? row.primary : null,
               )} ${row.state === "signed-out"
                 ? html`<span class="usage-signin">Sign in</span>`
                 : row.state === "unused"
@@ -4697,8 +4698,8 @@ export class HelmApp extends LitElement {
         `${this.#profileName(row.profile)}: ${
           row.state === "signed-out"
             ? "signed out"
-            : row.tightest
-            ? `${percentOf(row.tightest) ?? "—"}%`
+            : row.primary
+            ? `${percentOf(row.primary) ?? "—"}%`
             : "no usage yet"
         }`
       ),
@@ -4718,14 +4719,14 @@ export class HelmApp extends LitElement {
             i === 0 ? part : html`<span class="usage-dot">·</span>${part}`
           )}</span>
           <span class="usage-bars" aria-hidden="true">${rows.map((row) => {
-            const percent = row.tightest
-              ? row.tightest.status === "allowed"
-                ? percentOf(row.tightest) ?? 0
+            const percent = row.primary
+              ? row.primary.status === "allowed"
+                ? percentOf(row.primary) ?? 0
                 : 100
               : 0;
             const state = row.state === "signed-out"
               ? "signed-out"
-              : usageLevel(row.tightest);
+              : usageLevel(row.primary);
             return html`
               <span class="usage-bar ${state}"
               ><span style="height:${Math.min(percent, 100)}%"></span></span>
@@ -4862,32 +4863,39 @@ export class HelmApp extends LitElement {
   }
 
   /**
-   * A profile's one bar: the window that binds fills it; each other window
-   * is a tick on the same scale (5-hour hanging from the top, the week
-   * standing below, the top-tier model's a tall violet one); the percentage
-   * is the binding window's, tagged with its kind.
+   * A profile's one bar, read the same on every row: the all-models week
+   * fills it and gives the percentage. Each other window is a tick on the
+   * same scale (5-hour hanging from the top, the week standing below, the
+   * top-tier model's a tall violet one); one at 80% or more turns its tick
+   * amber or red and puts its small tag (`5h`, `✦`) after the percentage.
    */
   #usageBar(row: ProfileUsage): TemplateResult {
     const bar = usageBar(row.limits);
-    if (!bar) return this.#usageMeter(row.tightest);
-    const percent = bar.binding.status === "allowed"
-      ? percentOf(bar.binding)
+    if (!bar) return this.#usageMeter(row.primary);
+    const percent = bar.primary.status === "allowed"
+      ? percentOf(bar.primary)
       : 100;
+    // A provider with no weekly figure says which window it shows instead;
+    // a secondary window near its limit takes the slot, in its level's colour.
+    const own = bar.kind === "week" ? "" : KIND_TAG[bar.kind];
     return html`
       <span class="usage-bar-row">
         <span class="meter"><span style="width:${bar.fill}%"></span></span>
         ${bar.ticks.map((tick) =>
           html`
-            <span class="usage-tick ${tick.kind}" style="left:${tick.at}%"
+            <span
+              class="usage-tick ${tick.kind} ${tick.level}"
+              style="left:${tick.at}%"
             ></span>
           `
         )}
       </span>
-      <span
-        class="usage-pct">${percent === null
-          ? "—"
-          : `${percent}%`}<span class="usage-tag ${bar.kind}">${bar.tag}</span
-      ></span>
+      <span class="usage-pct">${percent === null ? "—" : `${percent}%`}<span
+          class="usage-tag ${bar.flag
+            ? `${bar.flag.kind} ${bar.flag.level}`
+            : ""}"
+          title="${bar.flag ? shortWindowLabel(bar.flag.window) : ""}"
+        >${bar.flag?.tag ?? own}</span></span>
     `;
   }
 
@@ -4900,7 +4908,7 @@ export class HelmApp extends LitElement {
       this.#accountTitle(row.profile),
       "",
       ...row.limits.map((limit) =>
-        `${limit === row.tightest ? "▸ " : "   "}${this.#windowTitle(limit)}`
+        `${limit === row.primary ? "▸ " : "   "}${this.#windowTitle(limit)}`
       ),
       row.state === "unused" ? `No usage seen yet. ${UNUSED_ABOUT}` : "",
     ].join("\n").trim();

@@ -3269,8 +3269,8 @@ export class HelmApp extends LitElement {
     };
     for (const session of sessions) {
       // A claims run's session is reached from the Claims page, where the run
-      // is listed; one per run would bury the archive. The gardener's latest
-      // pass is the one in view, pinned with helm's other sessions of its own.
+      // is listed; one per run would bury the archive. One the human brought
+      // back to read is pinned with helm's other sessions of its own.
       if (session.role === "claims" && session.archived) continue;
       if (nested(session)) {
         spawned.set(session.parentId!, [

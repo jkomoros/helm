@@ -1,6 +1,13 @@
 import { assert, assertEquals } from "@std/assert";
-import { checkoutText, updateText } from "../src/client/banner-text.ts";
-import type { UpdateStatus } from "../src/web/protocol.ts";
+import {
+  checkoutText,
+  failingTests,
+  failureFixer,
+  failureText,
+  updateText,
+} from "../src/client/banner-text.ts";
+import type { SessionRecord } from "../src/host/types.ts";
+import type { UpdateFailure, UpdateStatus } from "../src/web/protocol.ts";
 
 const base: UpdateStatus = {
   commit: "abc",
@@ -36,7 +43,7 @@ Deno.test("each update state has a short label, the rest in the bubble", () => {
       "Checking newer code",
     ],
     [{ canRestart: false }, "Restart helm to update"],
-    [{ problem: "tests failed" }, "Update failed its checks"],
+    [{ problem: "tests failed" }, "Update abc failed its checks"],
     [
       { dirty: true, problem: "M a.ts" },
       "Update blocked: checkout has changes",
@@ -106,4 +113,93 @@ Deno.test("the checkout banner puts who, where and the files in the bubble", () 
   }, false);
   assert(!home.about.join(" ").includes("not main"));
   assert(!home.about.join(" ").includes("update"));
+});
+
+const DENO_TEST_OUTPUT = `deno task test failed
+running 3 tests from ./test/a_test.ts
+one ... ok
+two ... FAILED (5ms)
+
+ ERRORS 
+
+two => ./test/a_test.ts:10:6
+error: AssertionError: Values are not equal.
+
+ FAILURES 
+
+two => ./test/a_test.ts:10:6
+three => ./test/b_test.ts:4:6
+
+FAILED | 1 passed | 2 failed (1s)
+`;
+
+Deno.test("the failing tests come from the FAILURES section", () => {
+  assertEquals(failingTests(DENO_TEST_OUTPUT), ["two", "three"]);
+});
+
+Deno.test("without FAILURES, the errors the checker printed", () => {
+  assertEquals(
+    failingTests(
+      "deno task check failed\nTS2322 [ERROR]: Type 'a' is not 'b'.\n" +
+        "    at file:///x.ts:1:1\nerror: Type checking failed.",
+    ),
+    ["TS2322 [ERROR]: Type 'a' is not 'b'.", "error: Type checking failed."],
+  );
+  assertEquals(failingTests("The new code exited in a trial start."), []);
+});
+
+const failure: UpdateFailure = {
+  commit: "ccccccc1234",
+  title: "Bigger buttons",
+  problem: DENO_TEST_OUTPUT,
+  at: Date.parse("2026-01-01T10:00:00Z"),
+  fixer: "orch",
+  running: "aaaaaaa9999",
+};
+
+const session = (
+  id: string,
+  extra: Partial<SessionRecord> = {},
+): SessionRecord =>
+  ({
+    id,
+    title: id,
+    parentId: null,
+    archived: false,
+    createdAt: "2026-01-01T09:00:00Z",
+    ...extra,
+  }) as SessionRecord;
+
+Deno.test("a failed update's fixer is the session handed it, or its first child since", () => {
+  const orch = session("orch");
+  assertEquals(failureFixer(failure, [orch])?.id, "orch");
+  // Started before the failure: other work.
+  const before = session("before", { parentId: "orch" });
+  const first = session("first", {
+    parentId: "orch",
+    createdAt: "2026-01-01T10:01:00Z",
+  });
+  const later = session("later", {
+    parentId: "orch",
+    createdAt: "2026-01-01T10:05:00Z",
+  });
+  assertEquals(
+    failureFixer(failure, [orch, later, before, first])?.id,
+    "first",
+  );
+  // Archived, or never handed: nobody has it, and Fix it shows.
+  assertEquals(failureFixer(failure, [{ ...orch, archived: true }]), null);
+  assertEquals(failureFixer({ ...failure, fixer: null }, [orch]), null);
+});
+
+Deno.test("a failed update's bubble names the commit and what still runs", () => {
+  const alone = failureText(failure, null);
+  assert(alone.about[0].includes("“Bigger buttons” (ccccccc)"));
+  assert(alone.about[1].includes("aaaaaaa"));
+  assertEquals(alone.tests, ["two", "three"]);
+  const offered = failureText(failure, "bbbbbbb5555");
+  assertEquals(
+    offered.about[1],
+    "The running version is aaaaaaa; what passed (bbbbbbb) is still offered.",
+  );
 });

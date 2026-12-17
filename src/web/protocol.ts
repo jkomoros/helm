@@ -48,6 +48,21 @@ import {
   type TemplateSuggestions,
 } from "../host/types.ts";
 
+/** A commit that failed the checks before a restart, and who has it. */
+export interface UpdateFailure {
+  commit: string;
+  /** Its subject: a squash-merged pull request's title. */
+  title: string | null;
+  /** What the checks printed, the tail of it. */
+  problem: string;
+  /** When it failed, in ms. */
+  at: number;
+  /** The session it was handed to, to fix; null when none has it. */
+  fixer: string | null;
+  /** The commit helm is running. */
+  running: string | null;
+}
+
 /** New code in the checkout that could be running instead. */
 export interface UpdateStatus {
   /** The commit an answer to the banner names. */
@@ -83,6 +98,11 @@ export interface UpdateStatus {
   now?: boolean;
   /** helm is stopping to restart onto it; the page reloads once it is back. */
   restarting?: boolean;
+  /**
+   * A commit that failed its checks: the one `problem` is about, or a newer
+   * one, while what passed before it is still on offer.
+   */
+  failure?: UpdateFailure;
 }
 
 export type ServerMessage =
@@ -210,6 +230,11 @@ export type ClientMessage =
     approved: boolean;
     now?: boolean;
   }
+  /**
+   * Hands a commit that failed its checks to the orchestrator, or with none
+   * to a new session in a worktree of helm's checkout, to fix.
+   */
+  | { type: "fix-update"; commit: string }
   /** Asks for the claims; with `claimId`, for that claim's whole record too. */
   | { type: "claims"; claimId?: string }
   /** Asks what the new-session form should know about a directory. */
@@ -1088,6 +1113,8 @@ export function parseClientMessage(
         approved: raw.approved === true,
         now: raw.now === true,
       };
+    case "fix-update":
+      return { type: "fix-update", commit: text(raw.commit, "commit", 100) };
     case "claims":
       return {
         type: "claims",

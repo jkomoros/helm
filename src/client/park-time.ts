@@ -38,3 +38,50 @@ export function parkedUntilLabel(
   }
   return end.toLocaleDateString(locale, { month: "short", day: "numeric" });
 }
+
+/** What of a row a park changes. */
+interface Parkable {
+  parked: boolean;
+  parkedUntil?: string | null;
+}
+
+/**
+ * The row as the page draws it the moment the user parks or unparks it,
+ * before helm answers: the answer can be seconds behind a busy page, and
+ * the user took a row that did not move for a park that did not happen.
+ */
+export function parkedAhead<T extends Parkable>(
+  session: T,
+  parked: boolean,
+  minutes?: number,
+  now: number = Date.now(),
+): T {
+  return {
+    ...session,
+    parked,
+    parkedUntil: parked && minutes
+      ? new Date(now + minutes * 60_000).toISOString()
+      : null,
+  };
+}
+
+/**
+ * After a park helm refused: the row with the park it had before, or null
+ * when the row has moved on since the page drew it ahead (helm sent a row
+ * of its own), which then stands.
+ */
+export function parkRolledBack<T extends Parkable>(
+  current: T,
+  ahead: Parkable,
+  before: Parkable,
+): T | null {
+  if (
+    current.parked !== ahead.parked ||
+    (current.parkedUntil ?? null) !== (ahead.parkedUntil ?? null)
+  ) return null;
+  return {
+    ...current,
+    parked: before.parked,
+    parkedUntil: before.parkedUntil ?? null,
+  };
+}

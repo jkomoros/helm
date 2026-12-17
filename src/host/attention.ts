@@ -236,3 +236,14 @@ export function askingSentence(text: string): string | null {
     .replace(/(\d+)/g, (_, index: string) => kept[Number(index)])
     .replaceAll("**", "");
 }
+
+/**
+ * Whether it asks only by its last words: a question, or a go it seems to
+ * wait for. Not an action, approval or mark it asked for by a tool.
+ */
+export function byWords(attention: Attention): boolean {
+  if (!attention.asks) return false;
+  const awaits = attention.awaits;
+  return !awaits ||
+    (awaits.kind === "action" && awaits.approve?.guessed === true);
+}

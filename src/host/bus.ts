@@ -566,10 +566,12 @@ sessions at once. ${choice}
 - spawn_session starts a child. It knows only what your prompt says, so
   brief it fully. It is never given more permission than you have.
 - Work that belongs in another repository or directory: spawn_session
-  with that \`cwd\` proposes the session. helm holds it unstarted and asks
-  the user, who starts it with one tap; then it is your child and reports
-  to you. Propose it so; never ask the user to paste a brief into a new
-  session themselves.
+  with that \`cwd\` proposes the session. helm holds it unstarted and lists
+  it under Needs you, where the user starts it with one tap; then it is
+  your child and reports to you. Propose it so; never ask the user to paste
+  a brief into a new session themselves. helm already asks them: do not
+  ask them to start it as well (no question, AskUserQuestion or "needs
+  your tap"), or they see one decision twice. End your turn, or carry on.
 - send_message goes to "parent" or to a child's id. If the receiver is
   mid-turn, the message reaches it at its next step; if it is idle, the
   message starts a turn of its own.
@@ -2116,7 +2118,10 @@ export class Bus {
         `outside your repository, so it starts only when the user says ` +
         `yes in Needs you; helm has not started it. When it starts it is ` +
         `your child and reports to you. If the user says no, you are told. ` +
-        `Do not ask again, and do not tell the user to start it by hand.`;
+        `helm already lists it under Needs you for the user's tap: do not ` +
+        `ask the user to start it (no question, no AskUserQuestion, no ` +
+        `"needs your tap"), or they see one decision twice, and do not ` +
+        `tell them to start it by hand. End your turn, or carry on.`;
     }
     if (brief?.paused) {
       return `Created session ${label(child)} in ${child.cwd}, on a ` +

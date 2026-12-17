@@ -921,6 +921,14 @@ export class Store {
     ).map(sessionFromRow);
   }
 
+  /** The sessions a session started, archived or not. */
+  childrenOf(parentId: string): StoredSession[] {
+    return this.#all(
+      `SELECT ${SESSION_COLUMNS} FROM sessions s WHERE s.parent_id = ?`,
+      parentId,
+    ).map(sessionFromRow);
+  }
+
   /**
    * What the sidebar's unread and question dots are worked out from: how far
    * the human has seen the session and dealt with its questions, the newest

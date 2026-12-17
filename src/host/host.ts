@@ -280,7 +280,7 @@ import {
   type SubagentTarget,
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
-import { type Attention, attentionOf } from "./attention.ts";
+import { type Attention, attentionOf, byWords } from "./attention.ts";
 import { quoteAnswer, Relays } from "./relays.ts";
 import {
   DEFAULT_SELF_PARK_CONFIG,
@@ -1568,6 +1568,12 @@ export class AgentHost implements HostApi {
   ): Attention {
     const state = this.#store.attention(session.id);
     const base = attentionOf({ ...session, status }, state);
+    // A question by its last words while a session it proposed waits for
+    // the user's tap is that same decision ("can you start it?"): the
+    // proposal's own row carries it, so Needs you shows it once.
+    if (byWords(base) && this.#proposalHeld(session.id)) {
+      return { unread: base.unread, asks: false };
+    }
     if (
       session.archived || status === "working" || !state || !this.#waits
     ) return base;
@@ -2391,6 +2397,28 @@ export class AgentHost implements HostApi {
     if (session.archived || !this.#waits) return {};
     const wait = this.#waits.view(session);
     return wait ? { wait } : {};
+  }
+
+  /** Whether a session started by this one waits, as a proposal, for the user's tap. */
+  #proposalHeld(sessionId: string): boolean {
+    return this.#store.childrenOf(sessionId).some((child) =>
+      this.#busVets(child).busVetProposed === true
+    );
+  }
+
+  /**
+   * The user started or declined a session another proposed: the proposer's
+   * question by its last words was that decision, so it is answered too,
+   * not left standing in Needs you.
+   */
+  #proposalDecided(childId: string): void {
+    const parentId = this.#store.session(childId)?.parentId;
+    const parent = parentId ? this.#store.session(parentId) : undefined;
+    if (!parent) return;
+    const asked = attentionOf(parent, this.#store.attention(parent.id));
+    if (!byWords(asked)) return;
+    this.#store.setSeen(parent.id, { doneSeq: parent.lastSeq });
+    this.#notify({ type: "session", session: this.#report(parent) });
   }
 
   /** What the bus holds for the human's yes, for a session's row. */
@@ -4530,6 +4558,8 @@ export class AgentHost implements HostApi {
         if (!this.#bus) {
           throw new CommandError("no-bus", "The bus is turned off.");
         }
+        const proposal = this.#busVets(this.#requireSession(sessionId))
+          .busVetProposed === true;
         try {
           this.#bus.vet(
             sessionId,
@@ -4541,6 +4571,7 @@ export class AgentHost implements HostApi {
           if (!(error instanceof BusError)) throw error;
           throw new CommandError("not-held", error.message);
         }
+        if (proposal) this.#proposalDecided(sessionId);
         return Promise.resolve({});
       }
       case "set-machine":

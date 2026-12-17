@@ -158,3 +158,39 @@ Deno.test("a child in the proposer's own repository starts at once, as before", 
   assertEquals(r.brief(child).proposed, undefined);
   await r.host.stop();
 });
+
+Deno.test("a proposer asking the user to start its proposal is one Needs-you item, not two", async () => {
+  const r = await proposeRig({ sandbox: false });
+  const parent = await r.start();
+  const { outcome, child } = await r.propose(parent);
+  // The tool's result tells the agent not to ask.
+  assertStringIncludes(outcome.text, "do not ask the user to start it");
+  r.finish(parent, "Can you tap to start it under Needs you?");
+  await settle();
+  // The proposal's row carries the decision; the parent's question folds in.
+  assertEquals(r.session(child).busVetProposed, true);
+  assertEquals(r.session(parent).asks, false);
+  await r.answer(child, true);
+  // Decided, the question is answered too, not left standing.
+  assertEquals(r.session(parent).asks, false);
+  // A question asked afterwards, with nothing held, asks as before.
+  r.finish(parent, "Shall I also tidy the docs?");
+  await settle();
+  assertEquals(r.session(parent).asks, true);
+  await r.host.stop();
+});
+
+Deno.test("declining a proposal answers the proposer's question about it", async () => {
+  const r = await proposeRig({ sandbox: false });
+  const parent = await r.start();
+  const { child } = await r.propose(parent);
+  r.finish(parent, "Can you start it?");
+  await settle();
+  assertEquals(r.session(parent).asks, false);
+  r.driver.calls = [];
+  await r.answer(child, false);
+  // The parent hears of the no in a turn of its own; its old question is
+  // gone either way.
+  assertEquals(r.store.attention(parent)!.doneSeq > 0, true);
+  await r.host.stop();
+});

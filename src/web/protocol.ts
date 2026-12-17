@@ -883,6 +883,16 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         subagentId: text(raw.subagentId, "subagentId", 200),
       };
+    case "set-browser":
+      if (typeof raw.allowed !== "boolean") {
+        throw new Error("allowed must be true or false");
+      }
+      return {
+        ...base,
+        kind: "set-browser",
+        sessionId: sessionId(),
+        allowed: raw.allowed,
+      };
     case "set-machine":
       if (typeof raw.allowed !== "boolean") {
         throw new Error("allowed must be true or false");

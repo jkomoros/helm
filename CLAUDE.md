@@ -15,6 +15,10 @@ debt section.
   another directory (`carrySession` in `src/host/claude-driver.ts`). Nothing
   else in a profile is touched, and the profile and project folder copied from
   are never changed.
+- helm's browser is a Chrome helm starts on a profile directory of its own
+  (`docs/browser.md`). helm never opens a file in that directory, and never
+  starts Chrome on the user's own profile. It speaks to Chrome over the
+  debugging pipe only: never a debugging port.
 - The server binds 127.0.0.1 only. Every HTTP request and WebSocket upgrade goes
   through `authorize()` in `src/web/auth.ts`, and a local WebSocket must present
   the local key.

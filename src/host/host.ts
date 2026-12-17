@@ -174,6 +174,8 @@ import type {
   SessionTool,
 } from "./driver.ts";
 import { machineTools } from "./machine-tools.ts";
+import { BROWSER_INSTRUCTIONS, browserTools } from "./browser-tools.ts";
+import type { Browser } from "../browser/browser.ts";
 import {
   type PanelAnswer,
   type PanelChange,
@@ -392,6 +394,7 @@ import {
   type SessionRole,
   type SessionStatus,
   type SessionTemplate,
+  type SetBrowserCommand,
   type SetGroupCommand,
   type SetMachineCommand,
   type SetParkedCommand,
@@ -539,6 +542,8 @@ export interface HostOptions {
   config: HostConfig;
   /** The other Macs linked to this helm. Left out, there are none. */
   machines?: Machines;
+  /** helm's own browser. Left out, no session is offered one. */
+  browser?: Browser;
   newId?: () => string;
   resolveRepo?: (cwd: string) => RepoInfo;
   /** Lists a repository's linked worktrees. Left out, from its `.git`. */
@@ -1058,6 +1063,9 @@ export class AgentHost implements HostApi {
   #drivers = new Map<ProviderId, AgentDriver>();
   #config: HostConfig;
   #machines: Machines | null;
+  #browser: Browser | null;
+  /** The session last seen holding the browser, to tell pages of a change. */
+  #browserHolder: string | null = null;
   #newId: () => string;
   #resolveRepo: (cwd: string) => RepoInfo;
   #listeners = new Set<(notification: HostNotification) => void>();
@@ -1229,6 +1237,16 @@ export class AgentHost implements HostApi {
     this.#machines?.subscribe(() =>
       this.#notify({ type: "machines", machines: this.#machines!.list() })
     );
+    this.#browser = options.browser ?? null;
+    this.#browser?.subscribe(() => {
+      // Both the session that let go and the one that took hold look
+      // different to a page now.
+      const before = this.#browserHolder;
+      this.#browserHolder = this.#browser!.holder();
+      for (const sessionId of [before, this.#browserHolder]) {
+        if (sessionId) this.#updateSession(sessionId, {}, false);
+      }
+    });
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#now = options.now ?? Date.now;
     this.#resolveRepo = options.resolveRepo ?? resolveRepoWithGit;
@@ -2013,6 +2031,7 @@ export class AgentHost implements HostApi {
     const machines = this.#machines?.list() ?? [];
     return {
       ...(machines.length > 0 ? { machines } : {}),
+      ...(this.#browser ? { browser: true } : {}),
       providers: [...this.#drivers.keys()].map((id) => this.#describe(id)),
       models: Object.fromEntries(this.#models),
       accounts: Object.fromEntries(this.#accounts),
@@ -2416,8 +2435,12 @@ export class AgentHost implements HostApi {
     const activity = this.#activityOf(session);
     const cleared = this.#store.clearedSubagents(session.id);
     const machines = this.#machinesOf(session.id);
+    const browser = this.#browser && this.#store.sessionBrowser(session.id)
+      ? this.#browser.holder() === session.id ? "holding" : "granted"
+      : null;
     return {
       ...session,
+      ...(browser ? { browser } : {}),
       // Shown by their real paths, so a repository renamed with a symlink
       // left at its old name lists as one project; the stored session keeps
       // the path it started in.
@@ -3750,6 +3773,8 @@ export class AgentHost implements HostApi {
         command.kind === "stop-subagent" ||
         // Taking a machine back must not wait for what is using it.
         command.kind === "set-machine" ||
+        // Nor taking the browser back.
+        command.kind === "set-browser" ||
         command.kind === "answer-held-act" || command.kind === "start" ||
         // Taking a panel off the screen need not wait for a turn.
         command.kind === "panel-close" ||
@@ -4770,6 +4795,8 @@ export class AgentHost implements HostApi {
       }
       case "set-machine":
         return Promise.resolve(this.#setMachine(command));
+      case "set-browser":
+        return Promise.resolve(this.#setBrowser(command));
       case "move":
         return this.#move(command, sessionId);
       case "set-group":
@@ -4882,6 +4909,7 @@ export class AgentHost implements HostApi {
       );
     }
     if (archived) this.#machines?.stopSession(sessionId);
+    if (archived) this.#browser?.release(sessionId);
     if (archived) this.#waits.archived(sessionId);
     if (
       archived && session.archived !== archived && this.#config.reapWorktrees
@@ -5263,6 +5291,88 @@ export class AgentHost implements HostApi {
     return {};
   }
 
+  /** Lets a session use helm's browser, or stops it. Only the human asks. */
+  #setBrowser(command: SetBrowserCommand): Record<string, unknown> {
+    const { sessionId, allowed, issuedBy } = command;
+    const session = this.#requireSession(sessionId);
+    if (allowed) {
+      if (!this.#browser) {
+        throw new CommandError(
+          "no-browser",
+          "This helm has no browser: its config does not enable one.",
+        );
+      }
+      if (
+        session.role === "claims" ||
+        !this.#driverFor(session.provider).source.capabilities.sessionTools
+      ) {
+        throw new CommandError(
+          "browser-not-offered",
+          "This session has none of helm's tools, so it cannot use the " +
+            "browser.",
+        );
+      }
+      const unfit = this.#unfitForBrowser(session);
+      if (unfit) throw new CommandError("browser-not-offered", unfit);
+      this.#store.grantBrowser(sessionId, issuedBy);
+    } else {
+      this.#store.revokeBrowser(sessionId);
+      this.#browser?.release(sessionId);
+    }
+    this.#append(
+      sessionId,
+      helmEvent(
+        "helm.browser",
+        "system",
+        allowed
+          ? "This session may now use helm's browser"
+          : "This session may no longer use helm's browser",
+        { allowed, issuedBy },
+      ),
+    );
+    this.#updateSession(sessionId, {}, false);
+    return {};
+  }
+
+  /**
+   * Why a session as it is set up cannot be let near the browser, for the
+   * human; `null` if it can. The browser acts as the user on sites they are
+   * signed in to: a session confined to a sandbox would leave it there, and
+   * one that asks for nothing would act there unseen.
+   */
+  #unfitForBrowser(session: StoredSession): string | null {
+    if (session.sandbox) {
+      return "A sandboxed session cannot use the browser: what it does " +
+        "there happens outside its sandbox.";
+    }
+    if (PROVIDERS[session.provider].modes[session.mode]?.width === 4) {
+      return "A session that asks for nothing cannot use the browser: it " +
+        "would act as you on the sites you are signed in to with nobody " +
+        "asked.";
+    }
+    return null;
+  }
+
+  /**
+   * Why a session may not use the browser at this moment, for its agent;
+   * `null` if it may.
+   */
+  #browserRefusal(sessionId: string): string | null {
+    const session = this.#store.session(sessionId);
+    if (!session || session.archived) return "This session is archived.";
+    if (!this.#store.sessionBrowser(sessionId)) {
+      return "The user has not let this session use the browser. Only " +
+        "they can, in helm: the session's ⋯ menu, “May use the browser”. " +
+        "If the task needs a site they are signed in to, say what you " +
+        "want to do there and ask them to turn it on; otherwise go on " +
+        "without it.";
+    }
+    const unfit = this.#unfitForBrowser(session);
+    return unfit === null
+      ? null
+      : `${unfit} The user can change that for this session in helm.`;
+  }
+
   /** The machines the human lets a session use. */
   #machinesOf(sessionId: string): string[] {
     const machines = this.#machines;
@@ -5318,6 +5428,16 @@ export class AgentHost implements HostApi {
           // works.
           allowed: () => this.#usableMachines(session.id),
           newId: this.#newId,
+        })
+        : []),
+      // Given whether or not the human has let it: a live process cannot
+      // be given them later, when they do.
+      ...(this.#browser
+        ? browserTools({
+          browser: this.#browser,
+          sessionId: session.id,
+          refusal: () => this.#browserRefusal(session.id),
+          titleOf: (id) => this.#store.session(id)?.title || "untitled",
         })
         : []),
     ];
@@ -5596,6 +5716,9 @@ export class AgentHost implements HostApi {
         ? childInstructions()
         : "",
       told?.text ?? "",
+      this.#browser && tools.some(({ name }) => name === "browser_navigate")
+        ? BROWSER_INSTRUCTIONS
+        : "",
       session.makesTemplates ? templateMakerInstructions() : "",
       // The human's own, from a template or typed in at the start: last,
       // so that they read as the word on this session.

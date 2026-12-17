@@ -66,6 +66,8 @@ export interface ToolParameter {
 
 export interface ToolOutcome {
   text: string;
+  /** Pictures for the model to look at, each base64, after the text. */
+  images?: { data: string; mimeType: string }[];
   /** The call was refused or failed; `text` says why, for the agent. */
   isError?: boolean;
 }

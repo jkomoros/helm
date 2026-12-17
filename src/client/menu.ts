@@ -81,6 +81,8 @@ export interface SessionActions {
   setPrivate(isPrivate: boolean): void;
   /** Lets it run commands on a linked machine, or no longer. */
   setMachine(machine: string, allowed: boolean): void;
+  /** Lets it use helm's browser, or no longer. */
+  setBrowser(allowed: boolean): void;
   /** Clears these sub-agents from the sidebar. */
   clearSubagents(ids: string[]): void;
   /** Shows or hides the cleared sub-agents under the row. */
@@ -117,6 +119,8 @@ export interface SessionMenuContext {
   groups: string[];
   /** The other Macs linked to helm; left out when none. */
   machines?: MachineDescription[];
+  /** Whether this helm has a browser to let a session use. */
+  browser?: boolean;
   /** Where another Mac reaches helm, for the line that links one. */
   home?: string;
   /** The saved template it was started from, by name, while it exists. */
@@ -417,6 +421,28 @@ export function sessionMenu(
       }),
     ]),
     { kind: "submenu", label: "Show under", items: groupItems },
+    ...(context.browser && provider?.usesMachines && !claims
+      ? [
+        action(
+          session.browser === "holding"
+            ? "May use the browser (using it now)"
+            : "May use the browser",
+          () => actions.setBrowser(!session.browser),
+          {
+            checked: session.browser !== undefined,
+            disabled: !session.browser && session.sandbox,
+            title: session.browser
+              ? "Takes it back: this session can no longer act in helm's " +
+                "browser."
+              : session.sandbox
+              ? "A sandboxed session cannot use the browser."
+              : "Lets this session act in helm's browser, as you on any " +
+                "site you are signed in to there, as its permission mode " +
+                "allows.",
+          },
+        ),
+      ]
+      : []),
     ...(machineItems.length > 0 && provider?.usesMachines && !claims
       ? [
         {

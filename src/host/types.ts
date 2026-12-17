@@ -349,6 +349,11 @@ export type WaitCondition =
   | { kind: "landed"; repo: string; ref: string; branch: string }
   /** Approved as it stands; run in `cwd`. */
   | { kind: "command"; cmd: string; cwd: string }
+  /**
+   * A deployment target of `selfPark.deployTargets` runs a version that
+   * includes `commit`: its configured check says so.
+   */
+  | { kind: "deployed"; target: string; commit: string }
   | { kind: "text"; criteria: string; refs: string[]; everyHours: number };
 
 /** The `native` of a `helm.wait` event: a wait begins. */

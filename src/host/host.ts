@@ -1239,6 +1239,7 @@ export class AgentHost implements HostApi {
           quiet: (sessionId) => this.#quietHolds(sessionId),
           park: (caller, args, options) =>
             this.#waits.park(caller, args, options),
+          deployTargets: () => this.#waits.deployTargetNames(),
         },
         bus,
         options.now,

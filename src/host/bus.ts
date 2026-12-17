@@ -334,6 +334,8 @@ export interface BusPort {
     args: Record<string, unknown>,
     options?: { approvedCommand?: boolean; send?: SendDraft },
   ): Promise<string>;
+  /** The deployments a `deployed` wait may name. Left out, none. */
+  deployTargets?(): string[];
 }
 
 /**
@@ -581,8 +583,8 @@ sessions at once. ${choice}
   their voice, with the link. Never send it yourself. Then carry on, or end
   your turn: the user relays the answer as a message of theirs.
 - When you end a turn blocked on something outside you that will happen
-  later (a pull request merging, CI going green, a commit landing, another
-  session finishing, a time), call park_until with what would let you continue, then end your
+  later (a pull request merging, CI going green, a commit landing or
+  deploying, another session finishing, a time), call park_until with what would let you continue, then end your
   turn. helm wakes you when it happens. Do not poll. Do not use it to avoid
   finishing, nor to wait on a child of yours: its report wakes you anyway.
 - archive_child archives a child of yours whose work is over: one that
@@ -1231,6 +1233,10 @@ export class Bus {
 
   /** The bus tools, bound to the session that will call them. */
   toolsFor(sessionId: string): SessionTool[] {
+    const targets = this.#port.deployTargets?.() ?? [];
+    const deployTargets = targets.length > 0
+      ? `the configured targets: ${targets.join(", ")}`
+      : "none is configured in this helm";
     const tool = (
       name: string,
       description: string,
@@ -1574,8 +1580,8 @@ export class Bus {
         "Parks this session until something outside it happens, and helm " +
           "wakes it then with a prompt saying which: a time, another " +
           "session's turn ending or its archiving, the user doing " +
-          "something, CI going green, a pull request merging or a commit " +
-          "landing. Any one condition wakes you. Call it before you end a " +
+          "something, CI going green, a pull request merging, a commit " +
+          "landing or a deployment running it. Any one condition wakes you. Call it before you end a " +
           "turn that is blocked on something that will happen later, then " +
           "end your turn; do not poll. A second call replaces the wait; " +
           "conditions [] stops waiting. The reply says how helm checks " +
@@ -1593,8 +1599,10 @@ export class Bus {
               '{"kind": "pr", "repo"?: owner/name, "number": n, "state": ' +
               '"merged" | "closed" (without merging) | "any"}; {"kind": ' +
               '"landed", "ref": a commit or branch} (on its main, in this ' +
-              "repository). repo left out is this session's own. A shell " +
-              "command needs park_until_command.",
+              'repository); {"kind": "deployed", "target": name, "commit": ' +
+              "sha} (a deployment runs a version that includes the commit; " +
+              `${deployTargets}). repo left out is this session's own. A ` +
+              "shell command needs park_until_command.",
           },
           summary: {
             type: "string",

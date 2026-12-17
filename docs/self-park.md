@@ -80,11 +80,13 @@ A condition whose kind needs a shell command (`command`) is given only through
 | `pr`       | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                     | every 10 min        |
 | `landed`   | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`       | every 10 min        |
 | `command`  | `cmd`                                             | runs in the session's directory; exit 0 = met | every 10 min        |
+| `deployed` | `target`, `commit` (7–40 hex digits)              | the target's configured check; exit 0 = met   | every 10 min        |
 | `text`     | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence              | every `every` hours |
 
-`repo` is `owner/name`; left out, it is the session's own repository's origin. A
-`session` condition remembers the target's newest event at park time, so a turn
-that ended before the park does not count.
+`repo` is `owner/name`; left out, it is the session's own repository's origin.
+`deployed` waits for a deployment to run a version that includes a commit (see
+4½). A `session` condition remembers the target's newest event at park time, so
+a turn that ended before the park does not count.
 
 ## 3. The log
 
@@ -117,6 +119,36 @@ way `run_on_machine` does. The card shows the exact command. helm runs it only
 as approved: the approved condition is stored in the `helm.wait`, and a new
 command needs a new call, and a new approval. It runs with a 60 s timeout, no
 input, and the session's stripped environment.
+
+## 4½. A deployment, by the user's check
+
+"Wake me once the cloud deployment runs a version with my fix" cannot be read
+from GitHub, and every deployment says what it runs differently. So the user
+says how, once, in `helm.config.json`, and an agent only names a target and a
+commit:
+
+```json
+"selfPark": { "deployTargets": {
+  "acme-cloud": {
+    "check": ["acme", "ssh", "web-1", "--command",
+      "git -C /srv/app merge-base --is-ancestor {commit} HEAD"],
+    "timeoutSeconds": 60,
+    "notYetExitCodes": [1, 128]
+  }
+} }
+```
+
+helm runs `check`, no shell, no input, with `{commit}` replaced by the commit,
+in `cwd` (home if left out), within `timeoutSeconds` (60 by default). Exit 0:
+the deployment has it, and the wait fires. An exit code in `notYetExitCodes`
+(`[1]` by default; `git merge-base` says 128 for a commit the host has not
+fetched): not yet. Anything else, or a timeout, is a failing check: the row and
+the card say "check failing: <its last line of stderr>" (an expired login, say),
+and helm keeps looking every 10 minutes. The user wrote the command, so it runs
+without a permission prompt; the agent's commit is checked to be 7 to 40 hex
+digits before it is put in. With no targets configured, `deployed` is refused
+with a line saying where to add one, and `park_until`'s description lists the
+names configured.
 
 ## 5. The judge, for `text`
 
@@ -160,7 +192,8 @@ dropped. **Check now** on the card asks the judge at once (within the day's
 budget).
 
 Config, under `selfPark` in `helm.config.json`: `judgeModel` ("sonnet"),
-`judgeCallsPerDay` (50; 0 refuses `text` conditions), `refReaders` (none).
+`judgeCallsPerDay` (50; 0 refuses `text` conditions), `refReaders` (none),
+`deployTargets` (none; section 4½).
 
 ## 5½. Trial starts
 
@@ -224,9 +257,10 @@ queue, a recorded system prompt (reason `wake`), then the driver. It says:
    `user`; the deadline card; the row line and the Needs-you rules; no question
    for a turn that ended in `park_until`; the user's message ends it; waking,
    held while throttled or working, and failure made visible.
-2. **Watched**: `ci-green`, `pr`, `landed` and `command` (with permission), on
-   one shared wait-watch tick every 10 minutes (CI every 5), deduplicated by
-   kind, repository and target. gh missing is said once, on the card.
+2. **Watched**: `ci-green`, `pr`, `landed`, `command` (with permission) and,
+   later, `deployed`, on one shared wait-watch tick every 10 minutes (CI every
+   5), deduplicated by kind, repository and target. gh missing is said once, on
+   the card.
 3. **The judge**: `text`, Sonnet, configured ref readers, and the overview
    card's buttons.
 4. **Worktrees on archive**: when the user archives a session, helm removes its

@@ -293,6 +293,8 @@ export interface CheckOutcome {
   /** The exit code; null when killed. */
   code: number | null;
   stdout: string;
+  /** What it said on stderr; left out by runners that do not read it. */
+  stderr?: string;
   timedOut: boolean;
   /** Why it could not be run at all. */
   error?: string;
@@ -334,7 +336,7 @@ export const runCheck: CheckRunner = async (command, options) => {
       clearEnv: true,
       stdin: "null",
       stdout: "piped",
-      stderr: "null",
+      stderr: "piped",
     }).spawn();
   } catch (error) {
     return {
@@ -349,6 +351,7 @@ export const runCheck: CheckRunner = async (command, options) => {
   }
   let timedOut = false;
   const output = readCapped(child.stdout);
+  const errors = readCapped(child.stderr);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<"late">((done) => {
     timer = setTimeout(() => {
@@ -369,10 +372,14 @@ export const runCheck: CheckRunner = async (command, options) => {
     const grace = new Promise<"late">((done) =>
       setTimeout(() => done("late"), KILL_GRACE_MS)
     );
-    const stdout = await Promise.race([output, late, grace]);
+    const [stdout, stderr] = await Promise.all([
+      Promise.race([output, late, grace]),
+      Promise.race([errors, late, grace]),
+    ]);
     return {
       code: status.signal ? null : status.code,
       stdout: stdout === "late" ? "" : stdout,
+      stderr: stderr === "late" ? "" : stderr,
       timedOut,
     };
   } finally {

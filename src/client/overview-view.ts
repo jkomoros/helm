@@ -1354,6 +1354,7 @@ const WAIT_ICONS: Record<string, string> = {
   pr: "⇄",
   landed: "⤓",
   command: "$",
+  deployed: "⇪",
   text: "✎",
 };
 

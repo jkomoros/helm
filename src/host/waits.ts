@@ -50,7 +50,33 @@ export interface SelfParkConfig {
    * is read for the judge by running its command. None by default.
    */
   refReaders: RefReader[];
+  /**
+   * Deployments an agent may wait on with `deployed`, by name: each a
+   * command that says whether the deployment runs a given commit. None by
+   * default. The user writes these; an agent only names one.
+   */
+  deployTargets: Record<string, DeployTarget>;
 }
+
+/**
+ * How helm learns whether a deployment runs a version that includes a
+ * commit: it runs `check`, with `{commit}` replaced by the commit, in
+ * `cwd`, no shell, no input. Exit 0: it does. An exit code in
+ * `notYetExitCodes`: not yet. Anything else: the check is failing.
+ */
+export interface DeployTarget {
+  /** The program and its arguments; `{commit}` is the commit asked about. */
+  check: string[];
+  /** Where it runs: an absolute directory, home if left out. */
+  cwd?: string;
+  /** How long one check may run. */
+  timeoutSeconds: number;
+  /** The exit codes that mean "not yet" rather than a failing check. */
+  notYetExitCodes: number[];
+}
+
+/** A commit a `deployed` wait may name: 7 to 40 hex digits. */
+export const COMMIT_PATTERN = /^[0-9a-f]{7,40}$/i;
 
 /**
  * How the judge reads a kind of ref helm does not know, such as a ticket in a
@@ -73,6 +99,7 @@ export const DEFAULT_SELF_PARK_CONFIG: SelfParkConfig = {
   judgeModel: "sonnet",
   judgeCallsPerDay: 50,
   refReaders: [],
+  deployTargets: {},
 };
 
 /** What the judge is shown, at most. */
@@ -102,11 +129,15 @@ const KINDS = new Set<WaitCondition["kind"]>([
   "pr",
   "landed",
   "command",
+  "deployed",
   "text",
 ]);
 
 /** The kinds the shared watch looks at every `WATCH_MS`. */
-type Watched = Extract<WaitCondition, { kind: "pr" | "landed" | "command" }>;
+type Watched = Extract<
+  WaitCondition,
+  { kind: "pr" | "landed" | "command" | "deployed" }
+>;
 
 /** One look at a condition the watch checks. */
 interface Look {
@@ -264,6 +295,8 @@ export function conditionText(
       return `${condition.ref} has landed on ${condition.repo} ${condition.branch}`;
     case "command":
       return `\`${condition.cmd}\` succeeds`;
+    case "deployed":
+      return `${condition.target} has deployed ${condition.commit.slice(0, 7)}`;
     case "text":
       return condition.criteria;
   }
@@ -291,6 +324,8 @@ export function conditionHow(
     case "command":
       return `run in ${condition.cwd} every 10 minutes, for at most ` +
         `${COMMAND_TIMEOUT_MS / 1000}s; exit 0 wakes it`;
+    case "deployed":
+      return `${condition.target}'s configured check, every 10 minutes`;
     case "text":
       return `a judge model reads, every ${condition.everyHours}h: the ` +
         `pull requests and issues${
@@ -530,6 +565,11 @@ export class WaitWatch {
         readerRefs(this.#readers(), [...each.refs, each.criteria]).length > 0
       )
     ) problems.push(this.#readerProblem);
+    for (const [index, each] of wait.conditions.entries()) {
+      if (each.kind !== "deployed") continue;
+      const look = this.#looks.get(`${wait.id}:${index}`);
+      if (look?.verdict === "error") problems.push(look.reason);
+    }
     for (const [index, each] of wait.conditions.entries()) {
       if (each.kind !== "text") continue;
       const recent = this.#judged(sessionId, open, index).slice(-BLIND_AFTER);
@@ -785,6 +825,32 @@ export class WaitWatch {
           );
         }
         return { kind, cmd, cwd: caller.cwd };
+      }
+      case "deployed": {
+        const targets = this.#deployTargets();
+        const names = Object.keys(targets);
+        if (names.length === 0) {
+          throw new WaitError(
+            `${where}: this helm has no deployment targets configured ` +
+              "(selfPark.deployTargets in helm.config.json), so nothing " +
+              "would see a deploy. Ask the user to add one, or wait on the " +
+              "pr or the landing instead.",
+          );
+        }
+        const target = String(fields.target ?? "").trim();
+        if (!Object.hasOwn(targets, target)) {
+          throw new WaitError(
+            `${where}: target must be one of the configured deployments: ` +
+              `${names.join(", ")}.`,
+          );
+        }
+        const commit = String(fields.commit ?? "").trim();
+        if (!COMMIT_PATTERN.test(commit)) {
+          throw new WaitError(
+            `${where}: commit must be a commit's sha, 7 to 40 hex digits.`,
+          );
+        }
+        return { kind, target, commit: commit.toLowerCase() };
       }
       case "text": {
         if (!this.#port.judge || this.#port.judge.config.judgeCallsPerDay < 1) {
@@ -1168,9 +1234,62 @@ export class WaitWatch {
           }`,
         );
       }
+      case "deployed": {
+        const target = this.#deployTargets()[condition.target];
+        if (!target) {
+          return look(
+            "error",
+            `check failing: ${condition.target} is no longer configured`,
+          );
+        }
+        const outcome = await this.#port.check(
+          target.check.map((word) =>
+            word.replaceAll("{commit}", condition.commit)
+          ),
+          {
+            cwd: target.cwd && existsSync(target.cwd)
+              ? target.cwd
+              : Deno.env.get("HOME") ?? "/",
+            env: this.#port.env(),
+            timeoutMs: target.timeoutSeconds * 1000,
+          },
+        );
+        const short = condition.commit.slice(0, 7);
+        if (outcome.code === 0) {
+          return look(
+            "met",
+            `${condition.target} runs a version with ${short}`,
+          );
+        }
+        if (
+          outcome.code !== null &&
+          target.notYetExitCodes.includes(outcome.code)
+        ) {
+          return look(
+            "not-yet",
+            `${condition.target} does not run ${short} yet`,
+          );
+        }
+        const why = outcome.timedOut
+          ? `timed out after ${target.timeoutSeconds}s`
+          : outcome.error ??
+            (tail(outcome.stderr ?? "") || tail(outcome.stdout) ||
+              `exited ${outcome.code ?? "on a signal"}`);
+        return look("error", `check failing: ${why}`);
+      }
       default:
         return null;
     }
+  }
+
+  /** The configured deployments `deployed` may name. */
+  #deployTargets(): Record<string, DeployTarget> {
+    return this.#port.judge?.config.deployTargets ?? {};
+  }
+
+  /** The configured deployments' names, for the agent's tool. */
+  deployTargetNames(): string[] {
+    return Object.keys(this.#deployTargets());
   }
 
   /** Judges a free-text condition, unless held, over budget or under way. */
@@ -1699,7 +1818,7 @@ function keepEnds(text: string, length: number): string {
 /** Whether the shared watch looks at a condition. */
 function isWatched(condition: WaitCondition): condition is Watched {
   return condition.kind === "pr" || condition.kind === "landed" ||
-    condition.kind === "command";
+    condition.kind === "command" || condition.kind === "deployed";
 }
 
 /** What makes two conditions one look: kind, repository and target. */
@@ -1711,7 +1830,15 @@ function watchKey(condition: Watched): string {
       return `landed|${condition.repo}|${condition.ref}|${condition.branch}`;
     case "command":
       return `command|${condition.cwd}|${condition.cmd}`;
+    case "deployed":
+      return `deployed|${condition.target}|${condition.commit}`;
   }
+}
+
+/** The last non-empty line of what a check said, for a card. */
+function tail(text: string): string {
+  return text.trim().split("\n").map((line) => line.trim()).filter(Boolean)
+    .at(-1)?.slice(0, 200) ?? "";
 }
 
 function firstLine(result: RunResult): string {

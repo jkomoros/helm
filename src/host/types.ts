@@ -912,6 +912,11 @@ export interface SessionRecord extends StoredSession {
   /** The linked machines the human lets it use; left out when none. */
   machines?: string[];
   /**
+   * helm's browser: "granted" when the human lets it use it, "holding" when
+   * it is also the one session using it now. Left out when neither.
+   */
+  browser?: "granted" | "holding";
+  /**
    * Where its work stands, for the sidebar's phase chip: what its overview
    * fold and the newest cached lifecycle say. Left out when none of it
    * applies, and for an archived session.
@@ -1909,6 +1914,13 @@ export interface SetGroupCommand extends CommandBase {
   group: string | null;
 }
 
+/** Lets a session use helm's browser, or no longer. */
+export interface SetBrowserCommand extends CommandBase {
+  kind: "set-browser";
+  sessionId: string;
+  allowed: boolean;
+}
+
 /** Lets a session run commands on a linked machine, or no longer. */
 export interface SetMachineCommand extends CommandBase {
   kind: "set-machine";
@@ -2341,6 +2353,7 @@ export type Command =
   | SetPrivateCommand
   | WaitCommand
   | SetMachineCommand
+  | SetBrowserCommand
   | ClearSubagentsCommand
   | MessageSubagentCommand
   | StopSubagentCommand
@@ -2494,6 +2507,8 @@ export interface ProviderDescription {
 }
 
 export interface HostDescription {
+  /** Whether this helm has a browser to let sessions use. */
+  browser?: boolean;
   /** In the order the page offers them; the first is the default. */
   providers: ProviderDescription[];
   /** The models each profile's login may use, once its provider has said. */

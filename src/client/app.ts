@@ -4187,6 +4187,7 @@ export class HelmApp extends LitElement {
       moving: this.#busy.has(`move:${session.id}`),
       groups: this.#groups(),
       machines: this.#description?.machines ?? [],
+      browser: this.#description?.browser === true,
       home: location.origin,
       template: this.#templateOf(session)?.name,
       actions: {
@@ -4195,6 +4196,12 @@ export class HelmApp extends LitElement {
             kind: "set-machine",
             sessionId: session.id,
             machine,
+            allowed,
+          }),
+        setBrowser: (allowed) =>
+          this.#command({
+            kind: "set-browser",
+            sessionId: session.id,
             allowed,
           }),
         open: () => {

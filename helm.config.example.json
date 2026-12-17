@@ -36,6 +36,9 @@
     "hotBurn": 5000000,
     "model": "sonnet"
   },
+  "browser": {
+    "enabled": false
+  },
   "quiet": {
     "graceMinutes": 15,
     "lowBattery": 30,

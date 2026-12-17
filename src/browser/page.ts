@@ -1,0 +1,281 @@
+/**
+ * One tab, as an agent uses it: read as an outline, clicked and typed in.
+ *
+ * Only commands a page cannot notice are sent. `Runtime.enable` is never
+ * among them: a page can tell when it is on, which is how a driven browser
+ * is most often recognised, and sites then refuse the user's sign-in.
+ */
+
+import type { Cdp } from "./cdp.ts";
+
+export interface AxNode {
+  nodeId: string;
+  ignored?: boolean;
+  role?: { value?: unknown };
+  name?: { value?: unknown };
+  value?: { value?: unknown };
+  childIds?: string[];
+  backendDOMNodeId?: number;
+}
+
+/** Roles that say nothing by themselves: their children are shown instead. */
+const TRANSPARENT = new Set([
+  "none",
+  "generic",
+  "InlineTextBox",
+  "LineBreak",
+  "RootWebArea",
+  "LayoutTable",
+  "LayoutTableRow",
+  "LayoutTableCell",
+]);
+
+/** Roles an agent acts on, which get a ref. */
+const ACTIONABLE = new Set([
+  "button",
+  "link",
+  "textbox",
+  "searchbox",
+  "combobox",
+  "checkbox",
+  "radio",
+  "menuitem",
+  "tab",
+  "switch",
+  "slider",
+  "option",
+  "listbox",
+  "spinbutton",
+]);
+
+/** The longest outline given whole; a longer one is cut, and says so. */
+export const OUTLINE_MAX = 60_000;
+
+/**
+ * An accessibility tree as indented lines. `[ref=N]` names an element to
+ * click; N is Chrome's backend id of its DOM node, which lasts as long as the
+ * node does.
+ */
+export function outline(nodes: AxNode[]): string {
+  const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+  const lines: string[] = [];
+  const walk = (node: AxNode, depth: number) => {
+    const role = String(node.role?.value ?? "");
+    const name = String(node.name?.value ?? "").trim();
+    const shown = !node.ignored && !TRANSPARENT.has(role) &&
+      (role !== "StaticText" || name !== "");
+    if (shown) {
+      const value = node.value?.value;
+      const ref = ACTIONABLE.has(role) && node.backendDOMNodeId
+        ? ` [ref=${node.backendDOMNodeId}]`
+        : "";
+      lines.push(
+        "  ".repeat(depth) + (role === "StaticText" ? JSON.stringify(name) : (
+          role + (name ? " " + JSON.stringify(name) : "") +
+          (value !== undefined && value !== ""
+            ? ` value=${JSON.stringify(value)}`
+            : "") +
+          ref
+        )),
+      );
+    }
+    // A named control's text children only repeat its name.
+    if (shown && ACTIONABLE.has(role) && name) return;
+    for (const id of node.childIds ?? []) {
+      const child = byId.get(id);
+      if (child) walk(child, shown ? depth + 1 : depth);
+    }
+  };
+  if (nodes[0]) walk(nodes[0], 0);
+  const text = lines.join("\n");
+  return text.length > OUTLINE_MAX
+    ? text.slice(0, OUTLINE_MAX) +
+      `\n… cut: the page's outline is ${text.length} characters long.`
+    : text;
+}
+
+export type Key =
+  | "Enter"
+  | "Tab"
+  | "Escape"
+  | "Backspace"
+  | "Delete"
+  | "ArrowUp"
+  | "ArrowDown"
+  | "ArrowLeft"
+  | "ArrowRight"
+  | "PageUp"
+  | "PageDown"
+  | "Home"
+  | "End";
+
+/** Each key's Windows virtual key code, which is what Chrome goes by. */
+export const KEYS: Record<Key, number> = {
+  Enter: 13,
+  Tab: 9,
+  Escape: 27,
+  Backspace: 8,
+  Delete: 46,
+  ArrowUp: 38,
+  ArrowDown: 40,
+  ArrowLeft: 37,
+  ArrowRight: 39,
+  PageUp: 33,
+  PageDown: 34,
+  Home: 36,
+  End: 35,
+};
+
+const LOAD_WAIT_MS = 15_000;
+
+export interface Picture {
+  /** Base64. */
+  data: string;
+  mimeType: string;
+}
+
+export class Page {
+  constructor(readonly cdp: Cdp, readonly session: string) {}
+
+  #send(method: string, params: Record<string, unknown> = {}) {
+    return this.cdp.send(method, params, this.session);
+  }
+
+  /** Resolves at the tab's next load event, or after `LOAD_WAIT_MS`. */
+  #nextLoad(): { loaded: Promise<void>; cancel(): void } {
+    let stop = () => {};
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const loaded = new Promise<void>((resolve) => {
+      stop = this.cdp.on("Page.loadEventFired", (_params, from) => {
+        if (from === this.session) resolve();
+      });
+      timer = setTimeout(resolve, LOAD_WAIT_MS);
+    });
+    const cancel = () => {
+      stop();
+      clearTimeout(timer);
+    };
+    loaded.then(cancel);
+    return { loaded, cancel };
+  }
+
+  /** Goes to `url` and waits for it to load. Throws if it cannot be reached. */
+  async navigate(url: string): Promise<void> {
+    await this.#send("Page.enable");
+    const { loaded, cancel } = this.#nextLoad();
+    try {
+      const result = await this.#send("Page.navigate", { url });
+      if (typeof result.errorText === "string" && result.errorText) {
+        throw new Error(result.errorText);
+      }
+      await loaded;
+    } finally {
+      cancel();
+    }
+  }
+
+  async url(): Promise<string> {
+    const { frameTree } = await this.#send("Page.getFrameTree") as {
+      frameTree: { frame: { url: string } };
+    };
+    return frameTree.frame.url;
+  }
+
+  async snapshot(): Promise<string> {
+    const { nodes } = await this.#send("Accessibility.getFullAXTree") as {
+      nodes?: AxNode[];
+    };
+    return outline(nodes ?? []);
+  }
+
+  /** The centre of an element, scrolled into view, in viewport pixels. */
+  async #centre(ref: number): Promise<{ x: number; y: number }> {
+    await this.#send("DOM.scrollIntoViewIfNeeded", { backendNodeId: ref });
+    const { quads } = await this.#send("DOM.getContentQuads", {
+      backendNodeId: ref,
+    }) as { quads: number[][] };
+    const quad = quads[0];
+    if (!quad) throw new Error("it has no box: it is not visible");
+    return {
+      x: (quad[0] + quad[2] + quad[4] + quad[6]) / 4,
+      y: (quad[1] + quad[3] + quad[5] + quad[7]) / 4,
+    };
+  }
+
+  async clickAt(x: number, y: number): Promise<void> {
+    const at = { x, y, button: "left", clickCount: 1 };
+    await this.#send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+    await this.#send("Input.dispatchMouseEvent", {
+      ...at,
+      type: "mousePressed",
+      buttons: 1,
+    });
+    await this.#send("Input.dispatchMouseEvent", {
+      ...at,
+      type: "mouseReleased",
+    });
+  }
+
+  async click(ref: number): Promise<void> {
+    const { x, y } = await this.#centre(ref);
+    await this.clickAt(x, y);
+  }
+
+  /** Whether an element is a password field. */
+  async isPassword(ref: number): Promise<boolean> {
+    const { node } = await this.#send("DOM.describeNode", {
+      backendNodeId: ref,
+    }) as { node: { nodeName: string; attributes?: string[] } };
+    const attributes = node.attributes ?? [];
+    for (let at = 0; at + 1 < attributes.length; at += 2) {
+      if (
+        attributes[at].toLowerCase() === "type" &&
+        attributes[at + 1].toLowerCase() === "password"
+      ) return true;
+    }
+    return false;
+  }
+
+  /** Types into whatever has focus. */
+  async type(text: string): Promise<void> {
+    await this.#send("Input.insertText", { text });
+  }
+
+  async key(key: Key): Promise<void> {
+    const event = {
+      key,
+      code: key,
+      windowsVirtualKeyCode: KEYS[key],
+      nativeVirtualKeyCode: KEYS[key],
+    };
+    // Enter types a carriage return; without the text no form is submitted.
+    await this.#send("Input.dispatchKeyEvent", {
+      ...event,
+      type: key === "Enter" ? "keyDown" : "rawKeyDown",
+      ...(key === "Enter" ? { text: "\r" } : {}),
+    });
+    await this.#send("Input.dispatchKeyEvent", { ...event, type: "keyUp" });
+  }
+
+  async scroll(deltaY: number): Promise<void> {
+    const { cssVisualViewport: view } = await this.#send(
+      "Page.getLayoutMetrics",
+    ) as { cssVisualViewport: { clientWidth: number; clientHeight: number } };
+    await this.#send("Input.dispatchMouseEvent", {
+      type: "mouseWheel",
+      x: view.clientWidth / 2,
+      y: view.clientHeight / 2,
+      deltaX: 0,
+      deltaY,
+    });
+  }
+
+  /** The viewport as the user would see it. */
+  async screenshot(): Promise<Picture> {
+    const { data } = await this.#send("Page.captureScreenshot", {
+      format: "jpeg",
+      quality: 80,
+    });
+    return { data: String(data), mimeType: "image/jpeg" };
+  }
+}

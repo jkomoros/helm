@@ -239,6 +239,12 @@ CREATE TABLE IF NOT EXISTS session_machines (
   granted_at TEXT NOT NULL,
   PRIMARY KEY (session_id, machine)
 ) WITHOUT ROWID;
+-- The sessions a human lets use helm's browser.
+CREATE TABLE IF NOT EXISTS session_browser (
+  session_id TEXT PRIMARY KEY,
+  granted_by TEXT NOT NULL,
+  granted_at TEXT NOT NULL
+) WITHOUT ROWID;
 -- Saved starts for a new session. A null field is the form's own default.
 CREATE TABLE IF NOT EXISTS templates (
   id TEXT PRIMARY KEY,
@@ -2126,6 +2132,29 @@ export class Store {
       machine: row.machine as string,
       grantedAt: row.granted_at as string,
     }));
+  }
+
+  // The browser
+
+  grantBrowser(sessionId: string, grantedBy: string): void {
+    this.#run(
+      "INSERT OR REPLACE INTO session_browser VALUES (?, ?, ?)",
+      sessionId,
+      grantedBy,
+      this.#timestamp(),
+    );
+  }
+
+  revokeBrowser(sessionId: string): void {
+    this.#run("DELETE FROM session_browser WHERE session_id = ?", sessionId);
+  }
+
+  /** Whether a human lets the session use helm's browser. */
+  sessionBrowser(sessionId: string): boolean {
+    return this.#all(
+      "SELECT 1 FROM session_browser WHERE session_id = ?",
+      sessionId,
+    ).length > 0;
   }
 
   /** The profiles the user paused (see `#setProfilePaused` in host.ts). */

@@ -228,6 +228,8 @@ export interface HelmConfig {
   redCi: RedCiConfig;
   /** Quiet mode, for demos and a low battery: see docs/quiet.md. */
   quiet: QuietConfig;
+  /** helm's own browser: see docs/browser.md. */
+  browser: BrowserConfig;
   /**
    * The lifecycle watch (`src/host/lifecycle-watch.ts`): helm looks again,
    * now and then, at changes in flight (an open pull request, or one landed
@@ -442,6 +444,59 @@ function stringList(value: unknown, name: string): string[] | undefined {
     throw new Error(`helm config: ${name} must be a list of strings`);
   }
   return value as string[];
+}
+
+/** helm's own browser, for sessions the user lets use it: docs/browser.md. */
+export interface BrowserConfig {
+  /** Off unless set here: no session is offered the browser otherwise. */
+  enabled: boolean;
+  /** The Chrome helm starts. */
+  executable: string;
+  /**
+   * Chrome's profile directory, which holds the user's sign-ins. helm's own,
+   * and outside the data directory, so that no backup of that copies it.
+   */
+  profileDir: string;
+}
+
+export const DEFAULT_BROWSER_CONFIG: BrowserConfig = {
+  enabled: false,
+  executable: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  profileDir: "~/Library/Application Support/helm/browser-profile",
+};
+
+export function browserConfig(raw: unknown): BrowserConfig {
+  const config = { ...DEFAULT_BROWSER_CONFIG };
+  if (raw !== undefined) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+      throw new Error("helm config: browser must be an object");
+    }
+    const given = raw as Record<string, unknown>;
+    for (const key of Object.keys(given)) {
+      if (!(key in config)) {
+        throw new Error(`helm config: unknown browser.${key}`);
+      }
+    }
+    if (given.enabled !== undefined) {
+      if (typeof given.enabled !== "boolean") {
+        throw new Error("helm config: browser.enabled must be true or false");
+      }
+      config.enabled = given.enabled;
+    }
+    for (const key of ["executable", "profileDir"] as const) {
+      const value = given[key];
+      if (value === undefined) continue;
+      if (typeof value !== "string" || value.trim() === "") {
+        throw new Error(`helm config: browser.${key} must be a path`);
+      }
+      config[key] = value;
+    }
+  }
+  return {
+    ...config,
+    executable: expandHome(config.executable),
+    profileDir: expandHome(config.profileDir),
+  };
 }
 
 export function quietConfig(raw: unknown): QuietConfig {
@@ -999,6 +1054,7 @@ export function resolveConfig(
     lifecycle: lifecycleConfig(raw.lifecycle),
     redCi: redCiConfig(raw.redCi),
     quiet: quietConfig(raw.quiet),
+    browser: browserConfig(raw.browser),
     lifecycleWatch: watchConfig(raw.lifecycleWatch),
   };
 }

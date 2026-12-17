@@ -1,0 +1,519 @@
+import { assert, assertEquals, assertRejects } from "@std/assert";
+import { Browser, BrowserBusy } from "../src/browser/browser.ts";
+import { Cdp, chromeArgs, type Launched } from "../src/browser/cdp.ts";
+import { type AxNode, outline, OUTLINE_MAX } from "../src/browser/page.ts";
+import { browserTools } from "../src/host/browser-tools.ts";
+import type { SessionTool } from "../src/host/driver.ts";
+import { AgentHost } from "../src/host/host.ts";
+import { Store } from "../src/host/store.ts";
+import { browserConfig } from "../src/config.ts";
+import { parseClientMessage } from "../src/web/protocol.ts";
+import { FakeDriver } from "./fake-driver.ts";
+
+type Json = Record<string, unknown>;
+
+/** A Chrome that answers what a test tells it to, and records what it is sent. */
+function fakeChrome(answers: Record<string, (params: Json) => Json> = {}) {
+  const sent: { method: string; params: Json }[] = [];
+  let launches = 0;
+  let exit = () => {};
+  const launch = (): Launched => {
+    launches++;
+    const cdp: Cdp = new Cdp((text) => {
+      const { id, method, params } = JSON.parse(text);
+      sent.push({ method, params });
+      const base: Record<string, (params: Json) => Json> = {
+        "Target.getTargets": () => ({
+          targetInfos: [
+            { targetId: "worker", type: "service_worker", url: "x" },
+            { targetId: "tab", type: "page", url: "chrome://newtab/" },
+          ],
+        }),
+        "Target.attachToTarget": () => ({ sessionId: "tab-session" }),
+        "Page.getFrameTree": () => ({
+          frameTree: { frame: { url: "https://example.com/" } },
+        }),
+        "Page.navigate": () => {
+          queueMicrotask(() =>
+            cdp.receive(JSON.stringify({
+              method: "Page.loadEventFired",
+              params: {},
+              sessionId: "tab-session",
+            }))
+          );
+          return {};
+        },
+      };
+      const answer = answers[method] ?? base[method] ?? (() => ({}));
+      queueMicrotask(() => {
+        try {
+          cdp.receive(JSON.stringify({ id, result: answer(params ?? {}) }));
+        } catch (error) {
+          cdp.receive(JSON.stringify({
+            id,
+            error: { message: (error as Error).message },
+          }));
+        }
+      });
+    });
+    const exited = new Promise<void>((resolve) => {
+      exit = () => {
+        cdp.close();
+        resolve();
+      };
+    });
+    return {
+      cdp,
+      exited,
+      close: () => {
+        exit();
+        return Promise.resolve();
+      },
+    };
+  };
+  return {
+    sent,
+    launch,
+    get launches() {
+      return launches;
+    },
+    /** As the user closing the window. */
+    quit: () => exit(),
+    methods: () => sent.map(({ method }) => method),
+  };
+}
+
+function browserOn(chrome: ReturnType<typeof fakeChrome>): Browser {
+  return new Browser({
+    executable: "chrome",
+    profileDir: Deno.makeTempDirSync({ prefix: "helm-browser-" }),
+    launch: chrome.launch,
+    settleMs: 0,
+  });
+}
+
+function toolsFor(
+  browser: Browser,
+  sessionId: string,
+  refusal: () => string | null = () => null,
+): Map<string, SessionTool> {
+  return new Map(
+    browserTools({
+      browser,
+      sessionId,
+      refusal,
+      titleOf: (id) => `the ${id} session`,
+    }).map((tool) => [tool.name, tool]),
+  );
+}
+
+Deno.test("Chrome is started on helm's profile, on a pipe, with no port", () => {
+  const args = chromeArgs("/profiles/helm");
+  assert(args.includes("--user-data-dir=/profiles/helm"));
+  assert(args.includes("--remote-debugging-pipe"));
+  assert(!args.some((arg) => arg.startsWith("--remote-debugging-port")));
+  assert(!args.includes("--enable-automation"));
+  assert(!args.some((arg) => arg.startsWith("--headless")));
+});
+
+Deno.test("an outline shows text and controls, and refs only what is acted on", () => {
+  const nodes: AxNode[] = [
+    { nodeId: "1", role: { value: "RootWebArea" }, childIds: ["2", "3", "6"] },
+    {
+      nodeId: "2",
+      role: { value: "heading" },
+      name: { value: "Orders" },
+      backendDOMNodeId: 10,
+      childIds: ["4"],
+    },
+    {
+      nodeId: "3",
+      role: { value: "generic" },
+      childIds: ["5", "7"],
+    },
+    { nodeId: "4", role: { value: "StaticText" }, name: { value: "Orders" } },
+    {
+      nodeId: "5",
+      role: { value: "textbox" },
+      name: { value: "Search" },
+      value: { value: "tea" },
+      backendDOMNodeId: 11,
+    },
+    {
+      nodeId: "6",
+      role: { value: "button" },
+      name: { value: "Hidden" },
+      ignored: true,
+      backendDOMNodeId: 12,
+    },
+    {
+      nodeId: "7",
+      role: { value: "link" },
+      name: { value: "Next" },
+      backendDOMNodeId: 13,
+      childIds: ["8"],
+    },
+    { nodeId: "8", role: { value: "StaticText" }, name: { value: "Next" } },
+  ];
+  assertEquals(
+    outline(nodes),
+    [
+      'heading "Orders"',
+      '  "Orders"',
+      'textbox "Search" value="tea" [ref=11]',
+      'link "Next" [ref=13]',
+    ].join("\n"),
+  );
+});
+
+Deno.test("a very long outline is cut, and says so", () => {
+  const nodes: AxNode[] = [
+    {
+      nodeId: "0",
+      role: { value: "RootWebArea" },
+      childIds: Array.from({ length: 5000 }, (_, at) => String(at + 1)),
+    },
+    ...Array.from({ length: 5000 }, (_, at): AxNode => ({
+      nodeId: String(at + 1),
+      role: { value: "StaticText" },
+      name: { value: `line ${at} of a long page` },
+    })),
+  ];
+  const text = outline(nodes);
+  assert(text.length < OUTLINE_MAX + 200);
+  assert(text.includes("… cut: the page's outline is"));
+});
+
+Deno.test("one session holds the browser; another waits until it lets go", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const changes: (string | null)[] = [];
+  browser.subscribe(() => changes.push(browser.holder()));
+  await browser.page("one");
+  assertEquals(browser.holder(), "one");
+  await browser.page("one");
+  assertEquals(chrome.launches, 1, "Chrome is started once");
+  const busy = await assertRejects(() => browser.page("two"), BrowserBusy);
+  assertEquals(busy.holder, "one");
+
+  await browser.release("two");
+  assertEquals(browser.holder(), "one", "only the holder can let go");
+  await browser.release("one");
+  assertEquals(browser.holder(), null);
+  const cleared = chrome.sent.findLast(({ method }) =>
+    method === "Page.navigate"
+  );
+  assertEquals(cleared?.params.url, "about:blank");
+
+  await browser.page("two");
+  assertEquals(chrome.launches, 1, "the next holder gets the same Chrome");
+  assertEquals(changes, ["one", null, "two"]);
+  await browser.close();
+});
+
+Deno.test("a Chrome the user closed is started again at the next use", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  await browser.page("one");
+  chrome.quit();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await browser.page("one");
+  assertEquals(chrome.launches, 2);
+  assertEquals(browser.holder(), "one");
+  await browser.close();
+});
+
+Deno.test("the tools refuse a session the user has not let in, and start nothing", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const tools = toolsFor(browser, "one", () => "Not allowed by the user.");
+  for (const name of ["browser_navigate", "browser_snapshot"]) {
+    const outcome = await tools.get(name)!.run({ url: "https://example.com" });
+    assertEquals(outcome, { text: "Not allowed by the user.", isError: true });
+  }
+  assertEquals(chrome.launches, 0);
+});
+
+Deno.test("the tools read, click and type, and never enable what a page can notice", async () => {
+  const chrome = fakeChrome({
+    "Accessibility.getFullAXTree": () => ({
+      nodes: [
+        { nodeId: "1", role: { value: "RootWebArea" }, childIds: ["2"] },
+        {
+          nodeId: "2",
+          role: { value: "searchbox" },
+          name: { value: "Search" },
+          backendDOMNodeId: 7,
+        },
+      ],
+    }),
+    "DOM.getContentQuads": () => ({
+      quads: [[10, 10, 30, 10, 30, 20, 10, 20]],
+    }),
+    "DOM.describeNode": () => ({
+      node: { nodeName: "INPUT", attributes: ["type", "search"] },
+    }),
+    "Page.captureScreenshot": () => ({ data: "AAAA" }),
+  });
+  const browser = browserOn(chrome);
+  const tools = toolsFor(browser, "one");
+
+  const opened = await tools.get("browser_navigate")!.run({
+    url: "https://example.com/orders",
+  });
+  assertEquals(opened.text, "Opened. The page is now https://example.com/");
+  const read = await tools.get("browser_snapshot")!.run({});
+  assertEquals(
+    read.text,
+    'https://example.com/\n\nsearchbox "Search" [ref=7]',
+  );
+  const typed = await tools.get("browser_type")!.run({ ref: 7, text: "tea" });
+  assertEquals(typed.text, "Typed.");
+  const press = chrome.sent.find(({ params }) =>
+    params.type === "mousePressed"
+  );
+  assertEquals([press?.params.x, press?.params.y], [20, 15]);
+  assertEquals(
+    chrome.sent.find(({ method }) => method === "Input.insertText")?.params,
+    { text: "tea" },
+  );
+  await tools.get("browser_key")!.run({ key: "Enter" });
+  const picture = await tools.get("browser_screenshot")!.run({});
+  assertEquals(picture.images, [{ data: "AAAA", mimeType: "image/jpeg" }]);
+
+  assert(!chrome.methods().includes("Runtime.enable"));
+  assert(!chrome.methods().some((method) => method.startsWith("Runtime.")));
+  await browser.close();
+});
+
+Deno.test("a password field is never typed into", async () => {
+  const chrome = fakeChrome({
+    "DOM.describeNode": () => ({
+      node: {
+        nodeName: "INPUT",
+        attributes: ["name", "p", "TYPE", "Password"],
+      },
+    }),
+  });
+  const browser = browserOn(chrome);
+  const outcome = await toolsFor(browser, "one").get("browser_type")!.run({
+    ref: 3,
+    text: "hunter2",
+  });
+  assert(outcome.isError);
+  assert(outcome.text.includes("password field"));
+  assert(!chrome.methods().includes("Input.insertText"));
+  await browser.close();
+});
+
+Deno.test("only web addresses are opened, and odd keys are refused", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const tools = toolsFor(browser, "one");
+  for (const url of ["file:///etc/passwd", "chrome://settings", "nonsense"]) {
+    assert((await tools.get("browser_navigate")!.run({ url })).isError, url);
+  }
+  assert((await tools.get("browser_key")!.run({ key: "F13" })).isError);
+  assertEquals(chrome.launches, 0);
+});
+
+Deno.test("a second session is told who holds the browser, and release frees it", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const one = toolsFor(browser, "one");
+  const two = toolsFor(browser, "two");
+  await one.get("browser_snapshot")!.run({});
+  const refused = await two.get("browser_snapshot")!.run({});
+  assert(refused.isError);
+  assert(refused.text.includes("the one session"));
+  await one.get("browser_release")!.run({});
+  assert(!(await two.get("browser_snapshot")!.run({})).isError);
+  await browser.close();
+});
+
+Deno.test("the browser is off unless the config turns it on, outside the data directory", () => {
+  const config = browserConfig(undefined);
+  assertEquals(config.enabled, false);
+  assert(config.profileDir.endsWith("/helm/browser-profile"));
+  assert(!config.profileDir.includes("~"));
+  assertEquals(browserConfig({ enabled: true }).enabled, true);
+  let message = "";
+  try {
+    browserConfig({ port: 9222 });
+  } catch (error) {
+    message = (error as Error).message;
+  }
+  assertEquals(message, "helm config: unknown browser.port");
+});
+
+/** A host with a browser, and a way to start sessions and send commands. */
+async function rig(withBrowser = true) {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-browser-host-" });
+  const store = new Store(":memory:");
+  const driver = new FakeDriver();
+  // As on a machine whose config offers the mode that asks for nothing.
+  driver.source.capabilities.modes.push("bypassPermissions");
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const host = new AgentHost({
+    store,
+    ...(withBrowser ? { browser } : {}),
+    drivers: [driver],
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: false,
+      idleReleaseMinutes: 0,
+    },
+    resolveRepo: (cwd) => ({ repoRoot: cwd, externalGitDir: null }),
+  });
+  await host.start();
+  const command = async (body: Record<string, unknown>) => {
+    const message = parseClientMessage(
+      JSON.stringify({
+        type: "command",
+        command: { id: crypto.randomUUID(), ...body },
+      }),
+      "alice@example.com",
+    );
+    assert(message.type === "command");
+    return await host.execute(message.command);
+  };
+  return {
+    host,
+    chrome,
+    browser,
+    command,
+    async session(extra: Record<string, unknown> = {}) {
+      const receipt = await command({
+        kind: "start",
+        cwd: dir,
+        prompt: "hi",
+        trustDirectory: true,
+        ...extra,
+      });
+      assertEquals(receipt.status, "succeeded", receipt.error?.message);
+      const id = receipt.sessionId!;
+      const started = driver.calls.findLast((call) =>
+        call.method === "startSession" && call.id === id
+      );
+      assert(started?.method === "startSession");
+      const tools = new Map(
+        (started.input.tools ?? []).map((tool): [string, SessionTool] => [
+          tool.name,
+          tool,
+        ]),
+      );
+      return {
+        id,
+        tools,
+        instructions: started.input.instructions ?? "",
+        allow: (allowed = true) =>
+          command({ kind: "set-browser", sessionId: id, allowed }),
+        view: () => host.listSessions().find((session) => session.id === id)!,
+      };
+    },
+    async stop() {
+      await browser.close();
+      await host.stop();
+      store.close();
+    },
+  };
+}
+
+Deno.test("a session uses the browser only once the human lets it, and no longer when they take it back", async () => {
+  const helm = await rig();
+  try {
+    assertEquals(helm.host.describe().browser, true);
+    const session = await helm.session();
+    assert(session.instructions.includes("browser_* tools"));
+    const read = session.tools.get("browser_snapshot")!;
+
+    const before = await read.run({});
+    assert(before.isError);
+    assert(before.text.includes("has not let this session use the browser"));
+    assertEquals(helm.chrome.launches, 0);
+    assertEquals(session.view().browser, undefined);
+
+    assertEquals((await session.allow()).status, "succeeded");
+    assertEquals(session.view().browser, "granted");
+    assert(!(await read.run({})).isError);
+    assertEquals(session.view().browser, "holding");
+
+    assertEquals((await session.allow(false)).status, "succeeded");
+    assertEquals(session.view().browser, undefined);
+    assertEquals(helm.browser.holder(), null, "taking it back frees it");
+    assert((await read.run({})).isError);
+  } finally {
+    await helm.stop();
+  }
+});
+
+Deno.test("a sandboxed session cannot be let near the browser", async () => {
+  const helm = await rig();
+  try {
+    const sandboxed = await helm.session({ sandbox: true });
+    const receipt = await sandboxed.allow();
+    assertEquals(receipt.error?.code, "browser-not-offered");
+    assert(receipt.error?.message.includes("sandboxed"));
+  } finally {
+    await helm.stop();
+  }
+});
+
+Deno.test("a session that asks for nothing loses the browser, and cannot be given it", async () => {
+  const helm = await rig();
+  try {
+    const session = await helm.session();
+    await session.allow();
+    const read = session.tools.get("browser_snapshot")!;
+    assert(!(await read.run({})).isError);
+    const changed = await helm.command({
+      kind: "set-mode",
+      sessionId: session.id,
+      mode: "bypassPermissions",
+    });
+    assertEquals(changed.status, "succeeded", changed.error?.message);
+    const refused = await read.run({});
+    assert(refused.isError);
+    assert(refused.text.includes("asks for nothing"));
+    await session.allow(false);
+    assertEquals((await session.allow()).error?.code, "browser-not-offered");
+  } finally {
+    await helm.stop();
+  }
+});
+
+Deno.test("archiving a session frees the browser it held", async () => {
+  const helm = await rig();
+  try {
+    const session = await helm.session();
+    await session.allow();
+    await session.tools.get("browser_snapshot")!.run({});
+    assertEquals(helm.browser.holder(), session.id);
+    await helm.command({
+      kind: "archive",
+      sessionId: session.id,
+      archived: true,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assertEquals(helm.browser.holder(), null);
+    assert((await session.tools.get("browser_snapshot")!.run({})).isError);
+  } finally {
+    await helm.stop();
+  }
+});
+
+Deno.test("a helm with no browser offers no tools and refuses the grant", async () => {
+  const helm = await rig(false);
+  try {
+    assertEquals(helm.host.describe().browser, undefined);
+    const session = await helm.session();
+    assert(!session.tools.has("browser_navigate"));
+    assert(!session.instructions.includes("browser_* tools"));
+    assertEquals((await session.allow()).error?.code, "no-browser");
+  } finally {
+    await helm.stop();
+  }
+});

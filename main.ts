@@ -7,6 +7,7 @@ import { scheduleBackups } from "./src/backup/schedule.ts";
 import { loadConfig } from "./src/config.ts";
 import { AcpDriver } from "./src/host/acp-driver.ts";
 import { ToolSocket } from "./src/host/tool-socket.ts";
+import { Browser } from "./src/browser/browser.ts";
 import { ANTIGRAVITY } from "./src/host/antigravity.ts";
 import { ClaudeDriver } from "./src/host/claude-driver.ts";
 import { CodexDriver } from "./src/host/codex-driver.ts";
@@ -62,6 +63,10 @@ Deno.mkdirSync(config.dataDir, { recursive: true });
 const store = new Store(join(config.dataDir, "helm.db"));
 const enrolment = new Enrolment(config.dataDir);
 const machines = new Machines(enrolment);
+// Started only when a session first uses it; a trial start has none.
+const browser = config.browser.enabled && config.port !== 0
+  ? new Browser(config.browser)
+  : undefined;
 // helm's own tools for Codex and Antigravity sessions, over a Unix socket.
 const toolSocket = new ToolSocket();
 await toolSocket.start();
@@ -72,6 +77,7 @@ const trial = config.port === 0;
 const host = new AgentHost({
   store,
   machines,
+  browser,
   drivers: [
     new ClaudeDriver({
       executable: config.claudeExecutable,
@@ -230,6 +236,7 @@ async function stop() {
   clearInterval(checkoutTimer);
   await deployer.stop();
   machines.close();
+  await browser?.close();
   await server.stop();
   await host.stop();
   await toolSocket.stop();

@@ -93,6 +93,40 @@ Deno.test("a session's pipe reaches its own tools over the socket", async () => 
   }
 });
 
+Deno.test("a tool's pictures reach the provider as images, after its text", async () => {
+  const socket = new ToolSocket();
+  await socket.start();
+  try {
+    const look: SessionTool = {
+      name: "look",
+      description: "A picture",
+      parameters: {},
+      run: () =>
+        Promise.resolve({
+          text: "the page",
+          images: [{ data: "AAAA", mimeType: "image/jpeg" }],
+        }),
+    };
+    const lease = socket.lease("s1", [look]);
+    const pipe = client(lease.server);
+    await pipe.call(1, "initialize", { protocolVersion: "2025-03-26" });
+    const called = await pipe.call(2, "tools/call", {
+      name: "look",
+      arguments: {},
+    });
+    assertEquals(called?.result, {
+      content: [
+        { type: "text", text: "the page" },
+        { type: "image", data: "AAAA", mimeType: "image/jpeg" },
+      ],
+    });
+    lease.revoke();
+    await pipe.close();
+  } finally {
+    await socket.stop();
+  }
+});
+
 Deno.test("a wrong or revoked key gets nothing", async () => {
   const socket = new ToolSocket({ log: () => {} });
   await socket.start();

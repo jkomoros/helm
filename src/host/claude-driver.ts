@@ -229,7 +229,14 @@ function toolServer(tools: SessionTool[], instructions: string | undefined) {
             signal instanceof AbortSignal ? signal : undefined,
           );
           return {
-            content: [{ type: "text" as const, text: outcome.text }],
+            content: [
+              { type: "text" as const, text: outcome.text },
+              ...(outcome.images ?? []).map((image) => ({
+                type: "image" as const,
+                data: image.data,
+                mimeType: image.mimeType,
+              })),
+            ],
             ...(outcome.isError ? { isError: true } : {}),
           };
         },

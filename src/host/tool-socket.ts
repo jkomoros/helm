@@ -240,7 +240,14 @@ export class ToolSocket implements ToolServing {
           .then(() => tool.run(args, controller.signal))
           .then(
             (outcome) => ({
-              content: [{ type: "text", text: outcome.text }],
+              content: [
+                { type: "text", text: outcome.text },
+                ...(outcome.images ?? []).map((image) => ({
+                  type: "image",
+                  data: image.data,
+                  mimeType: image.mimeType,
+                })),
+              ],
               ...(outcome.isError ? { isError: true } : {}),
             }),
             (error) => ({

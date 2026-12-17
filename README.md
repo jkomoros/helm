@@ -153,6 +153,16 @@ it may use**; then each command is subject to the session's permission mode.
 [docs/machines.md](docs/machines.md) has the design, how to move helm itself to
 another Mac, and what comes next.
 
+### A browser
+
+helm can keep a Chrome of its own, which you sign in to and a session you allow
+then uses as you: for the sites a fetch sees signed out. It is off until the
+config has `"browser": { "enabled": true }`.
+
+No session may use it until you say so, in the session's menu under **May use
+the browser**; then each act there is subject to the session's permission mode.
+[docs/browser.md](docs/browser.md) has the design and what is not built yet.
+
 ### Back it up
 
 Set `backupRemote` in `helm.config.json` to a **private** git repository made
@@ -1122,6 +1132,24 @@ port the system picks and presents a key. The socket is not HTTP, is not what
 - **Known gaps:** Antigravity's own sub-agents cannot be turned off, and a call
   of theirs to helm's tools runs as their session's. `agy`'s time limit on a
   long tool call (a `wait_for_session`, a panel left open) is untested.
+
+### helm's browser
+
+A session the human allows acts in a Chrome they are signed in to
+(`docs/browser.md`).
+
+- **Enforced:** the grant, at every call of a browser tool; one holder at a
+  time; no debugging port, so nothing reaches the browser but through helm; a
+  password field is not typed into; a sandboxed session, and one in a mode that
+  asks for nothing, cannot have it.
+- **Not enforced:** an agent running as the same user can start a Chrome of its
+  own on the profile directory, as it can read `data/local-key`. The grant stops
+  an agent that does not go looking. Sign in there only to accounts you would
+  let these agents use.
+- **Known gaps:** the grant is for every site, not named ones. An allowed site
+  is itself somewhere to send things, and a page the agent reads can try to talk
+  it into that; in a mode that asks about little, nobody sees it. What the agent
+  read and typed there is in the event log, as every tool call is.
 
 ### Always allow, for Codex and Antigravity shell commands
 

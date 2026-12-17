@@ -12,6 +12,7 @@
 
 import { launch, type Launched, type LaunchOptions } from "./cdp.ts";
 import { Page } from "./page.ts";
+import { siteAllows } from "./sites.ts";
 import {
   type BrowserFrame,
   type BrowserInput,
@@ -60,6 +61,14 @@ export class Browser implements BrowserView {
   /** Calls wait their turn: Chrome is started once, and one tab attached. */
   #queue: Promise<unknown> = Promise.resolve();
   #listeners = new Set<() => void>();
+  /** The sites the holder is kept to; `null` is every site. */
+  #sites: readonly string[] | null = null;
+  /** The tab whose navigations Chrome is holding for helm to judge. */
+  #guarded: Page | null = null;
+  /** The tab's own frame: only where it goes is judged, not what it embeds. */
+  #topFrame: string | null = null;
+  /** What was last kept from the holder, until a tool reports it. */
+  #stopped: string | null = null;
 
   constructor(options: BrowserOptions) {
     this.#options = options;
@@ -86,12 +95,16 @@ export class Browser implements BrowserView {
    * The tab, for the session that holds the browser or, if none does, for
    * this one, which then holds it. Starts Chrome if it is not running.
    */
-  page(sessionId: string): Promise<Page> {
+  page(
+    sessionId: string,
+    sites: readonly string[] | null = null,
+  ): Promise<Page> {
     const turn = this.#queue.then(async () => {
       if (this.#holder !== null && this.#holder !== sessionId) {
         throw new BrowserBusy(this.#holder);
       }
       const page = this.#page ?? await this.#start();
+      await this.#keepTo(page, sites);
       this.#setHolder(sessionId);
       return page;
     });
@@ -108,10 +121,49 @@ export class Browser implements BrowserView {
     const turn = this.#queue.then(async () => {
       if (this.#holder !== sessionId) return;
       this.#setHolder(null);
+      this.#stopped = null;
+      if (this.#page) await this.#keepTo(this.#page, null).catch(() => {});
       await this.#page?.navigate("about:blank").catch(() => {});
     });
     this.#queue = turn.catch(() => {});
     return turn;
+  }
+
+  /**
+   * What the holder was last kept from (a site it may not use, a new
+   * window), once: the tool that caused it tells the agent.
+   */
+  takeStopped(): string | null {
+    const stopped = this.#stopped;
+    this.#stopped = null;
+    return stopped;
+  }
+
+  /**
+   * Keeps the tab to `sites`, or with `null` lets it go anywhere. Kept on
+   * the browser's own network traffic: Chrome holds each place the tab would
+   * go until helm says, so a redirect, a clicked link or a form cannot step
+   * around it as a check of the tool's arguments could.
+   */
+  async #keepTo(page: Page, sites: readonly string[] | null): Promise<void> {
+    this.#sites = sites;
+    if (sites === null) {
+      if (this.#guarded !== page) return;
+      this.#guarded = null;
+      await page.cdp.send("Fetch.disable", {}, page.session);
+      return;
+    }
+    if (this.#guarded === page) return;
+    const { frameTree } = await page.cdp.send(
+      "Page.getFrameTree",
+      {},
+      page.session,
+    ) as { frameTree?: { frame?: { id?: string } } };
+    this.#topFrame = frameTree?.frame?.id ?? null;
+    await page.cdp.send("Fetch.enable", {
+      patterns: [{ urlPattern: "*", resourceType: "Document" }],
+    }, page.session);
+    this.#guarded = page;
   }
 
   /**
@@ -204,6 +256,7 @@ export class Browser implements BrowserView {
       if (this.#launched !== launched) return;
       this.#launched = null;
       this.#page = null;
+      this.#guarded = null;
     });
     try {
       const page = new Page(launched.cdp, await this.#attach(launched));
@@ -225,6 +278,50 @@ export class Browser implements BrowserView {
         };
         this.#lastFrame = frame;
         for (const watcher of this.#watchers) watcher(frame);
+      });
+      launched.cdp.on("Fetch.requestPaused", (params, from) => {
+        if (from !== page.session) return;
+        const url = String((params.request as { url?: unknown })?.url ?? "");
+        // A frame inside the page (a sign-in widget, a captcha) is the
+        // page's own business; where the tab itself goes is the holder's.
+        const top = this.#topFrame === null ||
+          params.frameId === this.#topFrame;
+        const allowed = !top || this.#sites === null ||
+          siteAllows(this.#sites, url);
+        if (!allowed) {
+          let host = url;
+          try {
+            host = new URL(url).host || url.slice(0, 80);
+          } catch { /* said as it is */ }
+          this.#stopped = `${host} is not one of the sites the user lets ` +
+            "this session use, so the browser did not go there.";
+        }
+        launched.cdp.send(
+          allowed ? "Fetch.continueRequest" : "Fetch.failRequest",
+          {
+            requestId: params.requestId,
+            ...(allowed ? {} : { errorReason: "BlockedByClient" }),
+          },
+          page.session,
+        ).catch(() => {});
+      });
+      // The browser has one tab. A window a page opens while a session
+      // holds the browser would be one nobody keeps to its sites, and it
+      // would cover the tab, which Chrome then stops drawing.
+      await launched.cdp.send("Target.setDiscoverTargets", { discover: true });
+      launched.cdp.on("Target.targetCreated", (params) => {
+        const info = params.targetInfo as {
+          targetId: string;
+          type: string;
+          openerId?: string;
+        };
+        if (info.type !== "page" || !info.openerId || this.#holder === null) {
+          return;
+        }
+        this.#stopped = "The page opened a new window, which was closed: " +
+          "helm's browser has one tab.";
+        launched.cdp.send("Target.closeTarget", { targetId: info.targetId })
+          .catch(() => {});
       });
       // A view left open across a restart of Chrome goes on showing it.
       if (this.#watchers.size > 0) await this.#cast(page).catch(() => {});

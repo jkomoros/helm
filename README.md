@@ -162,8 +162,10 @@ config has `"browser": { "enabled": true }`.
 **Browser**, in the header's menu, shows it in helm's page, where you sign in to
 sites and can watch a session at work, from wherever you have helm open.
 
-No session may use it until you say so, in the session's menu under **May use
-the browser**; then each act there is subject to the session's permission mode.
+No session may use it until you say so. A session that needs it asks, with a
+card naming the sites it wants and why; your yes keeps it to those sites. Or
+turn it on yourself in the session's menu, under **May use the browser**, for
+every site. Each act there is then subject to the session's permission mode.
 [docs/browser.md](docs/browser.md) has the design and what is not built yet.
 
 ### Back it up
@@ -1178,17 +1180,19 @@ port the system picks and presents a key. The socket is not HTTP, is not what
 A session the human allows acts in a Chrome they are signed in to
 (`docs/browser.md`).
 
-- **Enforced:** the grant, at every call of a browser tool; one holder at a
-  time; no debugging port, so nothing reaches the browser but through helm; a
-  password field is not typed into; a sandboxed session, and one in a mode that
-  asks for nothing, cannot have it.
+- **Enforced:** the grant, at every call of a browser tool; the sites a session
+  asked for and was given, on where the tab goes, by the browser's own network
+  layer; one holder at a time; no debugging port, so nothing reaches the browser
+  but through helm; a password field is not typed into; a sandboxed session, and
+  one in a mode that asks for nothing, cannot have it.
 - **Not enforced:** an agent running as the same user can start a Chrome of its
   own on the profile directory, as it can read `data/local-key`. The grant stops
   an agent that does not go looking. Sign in there only to accounts you would
   let these agents use.
-- **Known gaps:** the grant is for every site, not named ones. An allowed site
-  is itself somewhere to send things, and a page the agent reads can try to talk
-  it into that; in a mode that asks about little, nobody sees it. What the agent
+- **Known gaps:** the menu's grant is for every site. Named sites bound where
+  the tab goes, not what a page there loads or sends to. An allowed site is
+  itself somewhere to send things, and a page the agent reads can try to talk it
+  into that; in a mode that asks about little, nobody sees it. What the agent
   read and typed there is in the event log, as every tool call is.
 
 ### Always allow, for Codex and Antigravity shell commands

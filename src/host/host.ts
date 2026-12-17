@@ -172,10 +172,12 @@ import type {
   PromptInput,
   SessionContext,
   SessionTool,
+  ToolOutcome,
 } from "./driver.ts";
 import { machineTools } from "./machine-tools.ts";
 import { BROWSER_INSTRUCTIONS, browserTools } from "./browser-tools.ts";
 import type { Browser } from "../browser/browser.ts";
+import { siteAllows, SITES_MAX } from "../browser/sites.ts";
 import type { BrowserView } from "../browser/view.ts";
 import {
   type PanelAnswer,
@@ -354,6 +356,7 @@ import {
   type ArchiveRequest,
   type ArchiveRequestEvent,
   type AttachedFile,
+  BROWSER_ACT,
   type BurnFlag,
   type BusReceived,
   CARRY_FAILED_KIND,
@@ -2557,12 +2560,16 @@ export class AgentHost implements HostApi {
     const activity = this.#activityOf(session);
     const cleared = this.#store.clearedSubagents(session.id);
     const machines = this.#machinesOf(session.id);
-    const browser = this.#browser && this.#store.sessionBrowser(session.id)
-      ? this.#browser.holder() === session.id ? "holding" : "granted"
+    const browserGrant = this.#browser
+      ? this.#store.sessionBrowser(session.id)
+      : undefined;
+    const browser = browserGrant
+      ? this.#browser?.holder() === session.id ? "holding" : "granted"
       : null;
     return {
       ...session,
       ...(browser ? { browser } : {}),
+      ...(browserGrant?.sites ? { browserSites: browserGrant.sites } : {}),
       // Shown by their real paths, so a repository renamed with a symlink
       // left at its old name lists as one project; the stored session keeps
       // the path it started in.
@@ -5514,16 +5521,123 @@ export class AgentHost implements HostApi {
     const session = this.#store.session(sessionId);
     if (!session || session.archived) return "This session is archived.";
     if (!this.#store.sessionBrowser(sessionId)) {
-      return "The user has not let this session use the browser. Only " +
-        "they can, in helm: the session's ⋯ menu, “May use the browser”. " +
-        "If the task needs a site they are signed in to, say what you " +
-        "want to do there and ask them to turn it on; otherwise go on " +
+      return "The user has not let this session use the browser. If the " +
+        "task needs a site they are signed in to, ask them with " +
+        "browser_request, naming the sites and why; otherwise go on " +
         "without it.";
     }
     const unfit = this.#unfitForBrowser(session);
     return unfit === null
       ? null
       : `${unfit} The user can change that for this session in helm.`;
+  }
+
+  /**
+   * Holds a session's request for the browser on `sites` for the human, as
+   * a held act of helm's own, and tells the agent their answer. Allowed, the
+   * session may use those sites as well as any it had.
+   */
+  #holdBrowserRequest(
+    sessionId: string,
+    sites: string[],
+    why: string,
+    signal?: AbortSignal,
+  ): Promise<ToolOutcome> {
+    const refuse = (text: string): Promise<ToolOutcome> =>
+      Promise.resolve({ text, isError: true });
+    const session = this.#store.session(sessionId);
+    if (!session || session.archived) {
+      return refuse("This session is archived.");
+    }
+    const unfit = this.#unfitForBrowser(session);
+    if (unfit) {
+      return refuse(
+        `${unfit} The user can change that for this session in helm.`,
+      );
+    }
+    const had = this.#store.sessionBrowser(sessionId);
+    if (
+      had && sites.every((site) => siteAllows(had.sites, `https://${site}/`))
+    ) {
+      return Promise.resolve({
+        text: "The user already lets this session use the browser there.",
+      });
+    }
+    const input = { sites, why };
+    const act = this.#store.createHeldAct({
+      id: this.#newId(),
+      sessionId,
+      toolName: BROWSER_ACT,
+      input,
+      digest: actDigest(BROWSER_ACT, input),
+      toolUseId: null,
+      agentId: null,
+      reason: null,
+    });
+    this.#append(
+      sessionId,
+      helmEvent(
+        "helm.held_act",
+        "system",
+        `Waiting for the user: the browser on ${sites.join(", ")}`,
+        { heldAct: act },
+        act.toolName,
+        act.toolUseId,
+      ),
+    );
+    this.#unparkFor(sessionId, "new");
+    return new Promise<ToolOutcome>((resolve) => {
+      this.#waiters.set(act.id, (decision) => {
+        if (decision.outcome !== "allow") {
+          resolve({
+            isError: true,
+            text: decision.message ??
+              "The user did not let this session use the browser.",
+          });
+          return;
+        }
+        // Asked again: the session's setup may have changed while the card
+        // waited, and the grant with it.
+        const now = this.#store.session(sessionId);
+        const unfitNow = now ? this.#unfitForBrowser(now) : "It is gone.";
+        if (unfitNow) {
+          resolve({ isError: true, text: unfitNow });
+          return;
+        }
+        const before = this.#store.sessionBrowser(sessionId);
+        // One let onto every site stays so: a request never narrows.
+        const granted = before && before.sites === null
+          ? null
+          : [...new Set([...(before?.sites ?? []), ...sites])].sort()
+            .slice(0, SITES_MAX);
+        this.#store.grantBrowser(sessionId, "user", granted);
+        this.#append(
+          sessionId,
+          helmEvent(
+            "helm.browser",
+            "system",
+            `This session may now use helm's browser on ${sites.join(", ")}`,
+            { allowed: true, sites: granted },
+          ),
+        );
+        this.#updateSession(sessionId, {}, false);
+        resolve({
+          text: "The user lets this session use the browser on " +
+            `${(granted ?? sites).join(", ")}. Start with browser_navigate.`,
+        });
+      });
+      this.#heldChanged(sessionId);
+      signal?.addEventListener("abort", () => {
+        if (!this.#waiters.has(act.id)) return;
+        this.#settleHeldAct(
+          act.id,
+          this.#stopped ? "orphaned" : "cancelled",
+          null,
+          null,
+        );
+        resolve({ isError: true, text: "The request was withdrawn." });
+      }, { once: true });
+    });
   }
 
   /** The machines the human lets a session use. */
@@ -5590,6 +5704,9 @@ export class AgentHost implements HostApi {
           browser: this.#browser,
           sessionId: session.id,
           refusal: () => this.#browserRefusal(session.id),
+          sites: () => this.#store.sessionBrowser(session.id)?.sites ?? null,
+          request: (sites, why, signal) =>
+            this.#holdBrowserRequest(session.id, sites, why, signal),
           titleOf: (id) => this.#store.session(id)?.title || "untitled",
         })
         : []),
@@ -8722,6 +8839,14 @@ export class AgentHost implements HostApi {
       command.panelData.length > PANEL_DATA_MAX
     ) {
       throw new CommandError("too-large", "The panel sent too much.");
+    }
+    if (
+      act.toolName === BROWSER_ACT && allowed && !fromHuman(command.issuedBy)
+    ) {
+      throw new CommandError(
+        "not-human",
+        "Only the user can let a session use the browser.",
+      );
     }
     this.#settleHeldAct(
       act.id,

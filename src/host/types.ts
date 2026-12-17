@@ -947,6 +947,8 @@ export interface SessionRecord extends StoredSession {
    * it is also the one session using it now. Left out when neither.
    */
   browser?: "granted" | "holding";
+  /** The sites it is kept to in the browser; left out when it may use any. */
+  browserSites?: string[];
   /**
    * Where its work stands, for the sidebar's phase chip: what its overview
    * fold and the newest cached lifecycle say. Left out when none of it
@@ -1979,6 +1981,12 @@ export interface SetMachineCommand extends CommandBase {
  * helm's own, so no provider's tool shares it. See `docs/agent-panels.md`.
  */
 export const PANEL_ACT = "helm.panel";
+/**
+ * A session's request to use helm's browser on named sites is held as an act
+ * under this tool name, with `sites` and `why` as its input. See
+ * `docs/browser.md`.
+ */
+export const BROWSER_ACT = "helm.browser";
 export const PANEL_TITLE_MAX = 120;
 export const PANEL_HTML_MAX = 256 * 1024;
 /** The most a panel may send back, as JSON text. */

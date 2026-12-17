@@ -42,6 +42,11 @@ export interface LifecycleChangedEvent {
   commit: string | null;
   /** The pull request's number, when there is one. */
   pull?: number;
+  /**
+   * A stage after landing that had failed no longer does: a record, and
+   * no notice. It takes the failure's notice down.
+   */
+  cleared?: true;
 }
 
 export interface WatchConfig {
@@ -226,6 +231,41 @@ export function changesBetween(
       failed: false,
     });
   }
+  // A stage after landing (deployed, active, a label of the user's) that
+  // fails is told once, and last, so its notice is the one that stands. One
+  // that stops failing without a stage getting further takes it down: what
+  // reads as needing the user must still hold.
+  const later = names.filter((name) => name !== "landed");
+  const broke = later.find((name) =>
+    after.stages[name] === "failed" && before.stages[name] !== "failed"
+  );
+  const wasFailing = later.some((name) => before.stages[name] === "failed");
+  const failing = later.some((name) => after.stages[name] === "failed");
+  if (broke) {
+    const stage = stages.find((each) => each.name === broke)!;
+    const detail = oneLine(stage.detail);
+    changes.push({
+      ...base,
+      stage: broke,
+      from: before.stages[broke] ?? null,
+      to: "failed",
+      detail,
+      text: `${broke} failed${detail ? `: ${detail}` : ""}`,
+      failed: true,
+    });
+  } else if (wasFailing && !failing && now <= was) {
+    const name = later.find((each) => before.stages[each] === "failed")!;
+    changes.push({
+      ...base,
+      stage: name,
+      from: "failed",
+      to: after.stages[name] ?? "pending",
+      detail: null,
+      text: `${name} no longer failing`,
+      failed: false,
+      cleared: true,
+    });
+  }
   return changes;
 }
 
@@ -359,9 +399,13 @@ export class LifecycleWatch {
     }
     const changes = changesBetween(entry.seen, stages, commit);
     const seen = seenOf(stages, commit);
-    // Only news resets the back-off and the day's wait: a check flapping
-    // between pending and failed is no news.
-    const moved = changes.length > 0 || seen.pull !== entry.seen.pull;
+    // Only news resets the back-off and the day's wait. A stage after
+    // landing failing, or no longer, is told but is no progress: a check
+    // flapping between pending and failed does not keep the watch going.
+    const progress = changes.filter((change) =>
+      change.stage === "CI" || (change.to === "done" && !change.cleared)
+    );
+    const moved = progress.length > 0 || seen.pull !== entry.seen.pull;
     if (!phase || (!moved && now - entry.changedAt >= QUIET_STOP_MS)) {
       this.drop(sessionId);
       return changes;

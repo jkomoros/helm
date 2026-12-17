@@ -120,6 +120,11 @@ Deno.test("a dismissed pitch leaves the overview and Needs you; Undo restores it
   const done = await dismiss(r, id, pitch.seq);
   assertEquals(done.status, "succeeded", JSON.stringify(done));
   assertEquals(card(r, id, "pitch"), undefined);
+  // Still findable, under "N earlier", to be put back.
+  assertEquals(
+    r.host.sessionOverview(id)!.dismissed?.map((each) => each.seq),
+    [pitch.seq],
+  );
   // "Pitch to approve" is gone with it, and the question it ended on.
   assertEquals(record(r, id).asks, false);
   assertEquals(record(r, id).awaits, undefined);
@@ -134,6 +139,7 @@ Deno.test("a dismissed pitch leaves the overview and Needs you; Undo restores it
   const undone = await dismiss(r, id, pitch.seq, false);
   assertEquals(undone.status, "succeeded");
   const back = card(r, id, "pitch")!;
+  assertEquals(r.host.sessionOverview(id)!.dismissed, []);
   assertEquals(back.seq, pitch.seq);
   assertEquals(back.version, 1);
   assertEquals(back.reviews.map((each) => each.sessionId), [reviewer]);

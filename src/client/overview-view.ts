@@ -75,6 +75,8 @@ export interface OverviewContext {
   awaited: number | null;
   /** Takes a mark off the overview; the page offers Undo. */
   dismiss: (mark: OverviewMark) => void;
+  /** Puts a dismissed mark back on the overview. */
+  restore: (mark: OverviewMark) => void;
   /** The user locks an open assumption. */
   lock: (assumption: OverviewAssumption) => void;
   /**
@@ -388,21 +390,47 @@ function settledCard(
   mark: OverviewMark,
   stale: ReturnType<typeof markStale>,
   context: OverviewContext,
+  /** One the user dismissed: it opens muted, with Put back. */
+  dismissed = false,
 ): TemplateResult {
   const key = `settled:${mark.seq}`;
   const open = context.open.has(key);
   return html`
-    <div class="ov-settled ${mark.decision?.verdict ?? ""} ${stale
+    <div class="ov-settled ${mark.decision?.verdict ?? ""} ${stale ||
+        dismissed
       ? "stale"
       : ""}">
       <button
         class="plain settled-line"
         aria-expanded="${open}"
         @click="${() => context.toggle(key)}"
-      >${settledLine(mark, stale)} ${open ? "▾" : "▸"}</button>
-      ${open ? nothing : dismissButton(mark, context)}
+      >${settledLine(mark, stale)}${dismissed ? " · dismissed" : ""} ${open
+        ? "▾"
+        : "▸"}</button>
+      ${open
+        ? nothing
+        : dismissed
+        ? restoreButton(mark, context)
+        : dismissButton(mark, context)}
     </div>
-    ${open ? markCard(mark, context, stale !== null) : nothing}
+    ${open
+      ? markCard(mark, context, stale !== null || dismissed, dismissed)
+      : nothing}
+  `;
+}
+
+/** Puts a dismissed mark back on the overview, open as it was. */
+function restoreButton(
+  mark: OverviewMark,
+  context: OverviewContext,
+): TemplateResult {
+  return html`
+    <button
+      class="plain mark-restore"
+      title="Put it back on the overview"
+      ?disabled="${context.busy(`dismiss:${mark.seq}`)}"
+      @click="${() => context.restore(mark)}"
+    >Put back</button>
   `;
 }
 
@@ -412,6 +440,8 @@ function markCard(
   context: OverviewContext,
   /** Opened from a stale mark's line: drawn muted, as history. */
   stale = false,
+  /** One the user dismissed, opened from "N earlier". */
+  dismissed = false,
 ): TemplateResult {
   const changesKey = `changes:${mark.seq}`;
   const showing = context.open.has(changesKey);
@@ -449,7 +479,9 @@ function markCard(
           `
           : nothing}
         ${copyButton(mark.text, "card-copy")}
-        ${dismissButton(mark, context)}
+        ${dismissed
+          ? restoreButton(mark, context)
+          : dismissButton(mark, context)}
       </header>
       ${stale
         ? html`<p class="stale-note muted">${staleNote(mark)}</p>`
@@ -513,22 +545,45 @@ function markCard(
 }
 
 /**
- * The marks: those still open first, whole (the pitch, then each other
- * label, newest first); then those the user decided on, one line each.
+ * The marks: those still open, whole (the pitch, then each other label,
+ * newest first); then "N earlier ▸", which lists those closed one line each:
+ * decided on, gone stale, or dismissed. Each line opens to its card.
  */
 function markCards(
   overview: SessionOverview,
   context: OverviewContext,
 ): TemplateResult | typeof nothing {
   const marks = markOrder(overview.marks);
-  if (marks.length === 0) return nothing;
+  const open = marks.filter((each) => !each.settled);
+  const closed = marks.filter((each) => each.settled);
+  const dismissed = overview.dismissed ?? [];
+  const count = closed.length + dismissed.length;
+  if (open.length === 0 && count === 0) return nothing;
+  const key = `earlier:${overview.sessionId}`;
+  const showing = context.open.has(key);
   return html`<div class="ov-marks">${
-    marks.map(({ mark, settled, stale }) =>
-      keyed(
-        mark.seq,
-        settled ? settledCard(mark, stale, context) : markCard(mark, context),
-      )
-    )
+    open.map(({ mark }) => keyed(mark.seq, markCard(mark, context)))
+  }${
+    count > 0
+      ? html`
+        <button
+          class="plain ov-earlier"
+          aria-expanded="${showing}"
+          @click="${() => context.toggle(key)}"
+        >${count} earlier ${showing ? "▾" : "▸"}</button>
+        ${showing
+          ? html`${
+            closed.map(({ mark, stale }) =>
+              keyed(mark.seq, settledCard(mark, stale, context))
+            )
+          }${
+            dismissed.map((mark) =>
+              keyed(mark.seq, settledCard(mark, null, context, true))
+            )
+          }`
+          : nothing}
+      `
+      : nothing
   }</div>`;
 }
 
@@ -851,6 +906,9 @@ function memberRow(
             <button class="plain member-gist" @click="${() =>
               context.toggle(key)}">${busGist(member.report.text)}</button>
           `
+        : member.goal
+        // No report to open: the goal is what the row has to say.
+        ? html`<p class="member-goal muted">Goal: ${member.goal}</p>`
         : nothing}
     </li>
   `;

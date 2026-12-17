@@ -4635,6 +4635,11 @@ helm-info[open] .info-bubble {
   font-size: 12.5px;
 }
 
+/* A child with no report yet: its goal under its line, as a gist is. */
+.member > .member-goal {
+  margin: 2px 0 0 16px;
+}
+
 .ov-status {
   display: flex;
   flex-wrap: wrap;
@@ -4734,6 +4739,15 @@ helm-info[open] .info-bubble {
 
 .ov-settled + .ov-card {
   margin-top: -4px;
+}
+
+/* "N earlier": the closed marks, one line each, behind one quiet line. */
+.ov-earlier {
+  display: block;
+  margin: 0 0 8px;
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: 12.5px;
 }
 
 /* A stale mark, opened from its line: history, not a to-do. Nothing in it
@@ -5196,6 +5210,33 @@ helm-info[open] .info-bubble {
 
 ::highlight(helm-comment) {
   background-color: color-mix(in srgb, var(--accent) 30%, transparent);
+}
+
+/* Words the user quoted in a message they sent, where they were said:
+   quieter than a quote being written. */
+::highlight(helm-quoted) {
+  background-color: color-mix(in srgb, var(--accent) 14%, transparent);
+}
+
+.agent-quote.jumps {
+  cursor: pointer;
+}
+
+.agent-quote.jumps:hover {
+  color: var(--text);
+}
+
+.quote-flash {
+  animation: quote-flash 1.6s ease-out;
+}
+
+@keyframes quote-flash {
+  from {
+    background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  to {
+    background-color: transparent;
+  }
 }
 
 /* Passages the next message points at: chips above the composer. */

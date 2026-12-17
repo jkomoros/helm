@@ -47,8 +47,8 @@ From the top:
    "Previous" shows the version before it. Clicking it, or Edit, opens it for
    the user to rewrite in place (⌘↵ saves, Esc cancels). With none, a muted "No
    goal yet" opens the same box. A child's goal is on its Work row: on hover of
-   its name, and at the top of its report when opened. The sidebar row's tooltip
-   has it too.
+   its name, at the top of its report when opened, and under the row while it
+   has no report. The sidebar row's tooltip has it too.
 1. **Status line.** The session's state and what it is doing now, from its
    newest open tool call ("Working · running deno task test", "editing bus.ts");
    while it rests and a session below works, which one and on what; then how the
@@ -65,25 +65,28 @@ From the top:
    is headed "Waits on your decision", and its Approve takes `y`. Other labels
    (`plan`, `report`, `done-when`, the user's own) follow as cards of their own,
    newest first; the overview has no control to mark one. Mark cards are drawn
-   whole while they are open: they are the point. A mark the user decided on
-   folds to one quiet line below the open ones, in the same order: "pitch v1 ·
-   you pushed back · 2 turns ago ▸" or "plan v1 · approved ✓ ▸", which opens the
-   whole card under it. A new version of the label replaces it, open again. A
-   mark gone **stale** folds the same way, so nothing on the overview reads as
-   something the user still owes when it may no longer hold (`markStale` in
-   `src/host/mark-stale.ts`): a report or other label the agent marked (not a
-   pitch or plan, which wait on a decision) once the user has typed to the
-   session since its turn ended, "report v2 · you replied since ▸"; and any mark
-   10 turns back, or over 24 hours old once the session has had a turn since,
-   "report v2 · 35 turns ago ▸". The newest turn's mark never ages out by the
-   clock alone: it is where the session stands. A pitch or plan ages out only
-   once the user has typed since: until then it still waits on them, as the
-   sidebar says. Only the agent's marks go stale; the user's own are theirs to
-   keep. Opened, a stale card is drawn muted, without Approve, with "From 35
-   turns ago, may be out of date" under its header. A descendant's stale pitch
-   is not listed in Needs you. Every mark has ✕, which **dismisses** it from the
-   overview: the card goes, with its reviews and progress, and a note "Dismissed
-   pitch v1 · Undo" stays about 8 seconds; Undo puts it back as it was. A card
+   whole while they are open: they are the point. Below the open ones, one quiet
+   "N earlier ▸" lists the closed ones, one line each, in the same order: a mark
+   the user decided on, "pitch v1 · you pushed back · 2 turns ago ▸" or "plan v1
+   · approved ✓ ▸", which opens the whole card under it; then one gone stale;
+   then one dismissed, "report v2 · dismissed ▸", with Put back. A new version
+   of the label replaces it, open again. A mark gone **stale** folds the same
+   way, so nothing on the overview reads as something the user still owes when
+   it may no longer hold (`markStale` in `src/host/mark-stale.ts`): a report or
+   other label the agent marked (not a pitch or plan, which wait on a decision)
+   once the user has typed to the session since its turn ended, "report v2 · you
+   replied since ▸"; and any mark 10 turns back, or over 24 hours old once the
+   session has had a turn since, "report v2 · 35 turns ago ▸". The page looks
+   again each minute, so a mark crossing the 24 hours folds on time. The newest
+   turn's mark never ages out by the clock alone: it is where the session
+   stands. A pitch or plan ages out only once the user has typed since: until
+   then it still waits on them, as the sidebar says. Only the agent's marks go
+   stale; the user's own are theirs to keep. Opened, a stale card is drawn
+   muted, without Approve, with "From 35 turns ago, may be out of date" under
+   its header. A descendant's stale pitch is not listed in Needs you. Every mark
+   has ✕, which **dismisses** it from the overview: the card goes, with its
+   reviews and progress, and a note "Dismissed pitch v1 · Undo" stays about 8
+   seconds; Undo, or Put back under "N earlier", puts it back as it was. A card
    whose text has list items shows **progress**: "3/7 done" in its header once
    the agent has said any, each item drawn as done (✓), under way (●) or to do
    (○), and the agent's one-line note under the text.
@@ -201,12 +204,15 @@ row (a failed stage's detail shown, the rest on hover). On a phone it wraps.
   repository's own tools there (`npm`, `make`) runs its code. The first
   non-empty line of stdout is the detail. Before landing they show pending and
   nothing runs.
-- **helm itself** needs no config: its `deployed` is built in, done when the
-  running helm's live commit (`Deployer.liveCommit`, the commit started from or
-  page-updated to) is the landed commit or has it
-  (`git merge-base
-  --is-ancestor`). A `lifecycle` entry for helm's repository
-  replaces it.
+- **helm itself** needs no config: its `deployed` and `active` are built in
+  (`helmStages`). `active` is done when the running helm's live commit
+  (`Deployer.liveCommit`, the commit started from or page-updated to) is the
+  landed commit or has it (`git merge-base --is-ancestor`). `deployed` is done
+  then too, or when the deployer has a commit that has it checked and on offer
+  ("abc1234 ready", `active` then "waits on a restart"); pending while that one
+  is checked, or not tried for a checkout with changes outside a worktree;
+  failed when its checks refused it, with the first line of why. A `lifecycle`
+  entry for helm's repository replaces both.
 
 **When it runs.** With landing: when the overview is shown, when the session's
 turn ends, and on Refresh. A check runs at most once per (repository, commit,
@@ -243,15 +249,20 @@ for it, and neither GitHub nor a deploy tells helm.
   there.
 
 **Events.** When a watched change's furthest done stage moves forward (landed,
-deployed, active, or a label of the user's), or its CI goes to failing or
-passing, helm appends
-`helm.lifecycle.changed {stage, from, to, detail, commit,
+deployed, active, or a label of the user's), a stage after landing goes to
+failed ("deployed failed: exited 2"), or its CI goes to failing or passing, helm
+appends `helm.lifecycle.changed {stage, from, to, detail, commit,
 pull}` to the
 session's log: a record of helm's, not a provider event. Only on a real
 transition: the first look at a change enrolls it and tells nothing. What the
 watch last saw of each change is kept in the store (`lifecycle_watch`, a working
 list, not the log), so a restart tells only what changed while it was down,
-once. Several stages passed between two looks tell the furthest only.
+once. Several stages passed between two looks tell the furthest only. A stage
+after landing that stops failing without getting further writes one with
+`cleared: true` ("deployed no longer failing"), which is no notice and takes the
+failure's down, so nothing stale stays in Needs you; one that gets to done is
+told as done. A failure or its clearing is no progress: a check flapping between
+the two does not hold off the day's stop.
 
 **Telling the user.** The newest such event is a notice on the session
 (`SessionRecord.lifecycle`) until the user opens it or marks it done, working or
@@ -682,7 +693,11 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 - A selection must lie within one card or one message; one across two offers
   nothing.
 - A quote whose card's text changed (a new version) is still sent; it is only
-  not lit up. Quotes from the chat are not lit up in it.
+  not lit up. Once sent, every quote is recorded with the seq of the message it
+  came from (a mark's, its message), and the chat lights the words up there,
+  more faintly than a quote being written; clicking the quote in the user's sent
+  message scrolls to them. Matched by text in that message, or in the few before
+  it, and only among the messages the chat has loaded.
 - The page sends the words as the browser selected them, from the rendered text:
   Markdown's marks are gone, and helm does not check the words against the
   event, only names who said it.
@@ -693,9 +708,8 @@ Chosen to keep going, not decided by the user. Change any of them freely.
   faintly on touch. It offers pitch, plan, report and a typed label, and
   `done-when` on the user's own messages. The overview has no marking control.
 
-- Lifecycle: helm's own `active` stage is left out. Every open page reloads onto
-  a new version by itself, and which pages have not yet is not tracked;
-  `deployed` (the running helm has the commit) is what is shown.
+- Lifecycle: helm's own `active` is the running process. Every open page reloads
+  onto a new version by itself, and which have not yet is not tracked.
 - Lifecycle checks are reused for a minute even on Refresh, so a deploy that
   just finished may take up to a minute to show.
 - A stage's detail is its first line of stdout, at most 120 characters; stderr
@@ -707,10 +721,9 @@ Chosen to keep going, not decided by the user. Change any of them freely.
 
 - **Lifecycle beyond one commit**: a change that landed as several pull requests
   follows only one.
-- **Lifecycle watch gaps**: a stage after landing that fails (a deploy check
-  exiting 2) is shown but not announced; a page-only update of helm itself is
-  seen at the next scheduled look, not at once; a CI note waiting for a stopped
-  agent's next input is forgotten on restart.
+- **Lifecycle watch gaps**: a page-only update of helm itself is seen at the
+  next scheduled look, not at once; a CI note waiting for a stopped agent's next
+  input is forgotten on restart.
 - **Reviews of a label never marked.** A reviewer spawned with a label the
   session never marks is shown nowhere yet, not even in Work as a reviewer.
 - **Assumptions.** `note_assumption` for an agent to record one, and lock and

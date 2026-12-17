@@ -51,7 +51,14 @@ export type Item =
      * The passages the human pointed at, quote apart from what they wrote,
      * with who said each as helm recorded it.
      */
-    comments?: { quote: string; text: string; by?: string; at?: string }[];
+    comments?: {
+      quote: string;
+      text: string;
+      by?: string;
+      at?: string;
+      /** The message it was selected in, when helm placed it. */
+      seq?: number;
+    }[];
   }
   | {
     /** What another session sent this one over the bus, or was sent by it. */
@@ -691,6 +698,7 @@ export class Transcript {
             text: String(each.text ?? ""),
             ...(typeof each.by === "string" ? { by: each.by } : {}),
             ...(typeof each.at === "string" ? { at: each.at } : {}),
+            ...(typeof each.seq === "number" ? { seq: each.seq } : {}),
           }))
           : [];
         const typed = comments.length > 0 && typeof data.said === "string"

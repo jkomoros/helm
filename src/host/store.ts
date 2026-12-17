@@ -296,7 +296,14 @@ export interface AttentionState {
   decidedSeq?: number;
   /** The newest `helm.lifecycle.changed`: a change shipped or CI broke. */
   lifecycle?:
-    | { seq: number; text: string; stage: string; failed: boolean }
+    | {
+      seq: number;
+      text: string;
+      stage: string;
+      failed: boolean;
+      /** A failure after landing taken back: no notice. */
+      cleared?: boolean;
+    }
     | null;
 }
 
@@ -905,7 +912,8 @@ export class Store {
       : undefined;
     const lifecycle = this.#get(
       `SELECT seq, text, json_extract(native, '$.to') AS "to",
-         json_extract(native, '$.stage') AS stage
+         json_extract(native, '$.stage') AS stage,
+         json_extract(native, '$.cleared') AS cleared
        FROM events WHERE session_id = ? AND kind = 'helm.lifecycle.changed'
        ORDER BY seq DESC LIMIT 1`,
       id,
@@ -919,6 +927,7 @@ export class Store {
           text: String(lifecycle.text ?? ""),
           stage: String(lifecycle.stage ?? ""),
           failed: lifecycle.to === "failed",
+          ...(lifecycle.cleared ? { cleared: true } : {}),
         }
         : null,
       // The whole message, not the column's 400-character preview: a long

@@ -27,6 +27,11 @@ export interface Quoted {
   peer?: string;
   /** When it was said (ISO), if helm knows. */
   at?: string;
+  /**
+   * The seq of the message it was selected in, for the chat to light it up
+   * there and lead to it. Left out when helm cannot place it.
+   */
+  seq?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

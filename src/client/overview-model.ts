@@ -531,7 +531,9 @@ export function overviewLayout(
 } {
   const shown = latestReply(overview, reply);
   const sections: OverviewSection[] = [
-    ...(overview.marks.length > 0 ? ["marks" as const] : []),
+    ...(overview.marks.length > 0 || (overview.dismissed?.length ?? 0) > 0
+      ? ["marks" as const]
+      : []),
     "assumptions",
     "work",
     "needs",

@@ -55,7 +55,8 @@ export function lifecycleNotice(
 ): LifecycleNotice | undefined {
   const event = state?.lifecycle;
   if (
-    !event || session.archived || session.role === "claims" ||
+    !event || event.cleared || session.archived ||
+    session.role === "claims" ||
     event.seq <= state.seenSeq || event.seq <= state.doneSeq
   ) return undefined;
   return {

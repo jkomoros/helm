@@ -933,6 +933,11 @@ export interface SessionOverview {
   status: OverviewStatus;
   /** The current mark of each label, newest first. */
   marks: OverviewMark[];
+  /**
+   * The current marks the user dismissed, newest first: listed under "N
+   * earlier", where each can be put back. Left out, none.
+   */
+  dismissed?: OverviewMark[];
   /** The session's newest final message, marked or not. */
   latest: OverviewReply | null;
   /** Everything below it over the bus, parents before children. */

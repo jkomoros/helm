@@ -53,6 +53,29 @@ import {
   type Transcript,
 } from "./model.ts";
 import { sentFilesView } from "./sent-files.ts";
+import { quoteRange } from "./overview-view.ts";
+
+/**
+ * Where a quote the user sent lies in the chat: in the message it was
+ * selected in, or, for one helm placed by a mark of a turn's end, the
+ * nearest few messages before it. Null when it is not on the page.
+ */
+function quotedAt(
+  root: Element,
+  seq: number,
+  quote: string,
+): { element: HTMLElement; range: Range } | null {
+  const candidates = [
+    ...root.querySelectorAll<HTMLElement>("[data-quote-seq]"),
+  ].filter((element) => Number(element.dataset.quoteSeq) <= seq)
+    .sort((a, b) => Number(b.dataset.quoteSeq) - Number(a.dataset.quoteSeq))
+    .slice(0, 4);
+  for (const element of candidates) {
+    const range = quoteRange(element, quote);
+    if (range) return { element, range };
+  }
+  return null;
+}
 
 /** Items rendered at first, and added per step back. */
 const WINDOW = 120;
@@ -117,6 +140,8 @@ export class TranscriptView extends LitElement {
   #observer: IntersectionObserver | null = null;
   #restoreFromBottom: number | null = null;
   #restorePlace: ReadingPlace | null = null;
+  /** What the quotes were last lit up against: redone when it changes. */
+  #paintedFor: unknown[] = [];
 
   protected override createRenderRoot() {
     return this;
@@ -227,7 +252,54 @@ export class TranscriptView extends LitElement {
     }
   };
 
+  /** Scrolls to where a quote the user sent was said, and flashes it. */
+  #goToQuote(seq: number, quote: string): void {
+    const found = quotedAt(this, seq, quote);
+    if (!found) return;
+    this.#stuck = false;
+    found.element.scrollIntoView({ block: "center", behavior: "smooth" });
+    found.element.classList.remove("quote-flash");
+    // Read layout so the animation starts again on a second click.
+    void found.element.offsetWidth;
+    found.element.classList.add("quote-flash");
+  }
+
+  /**
+   * Lights up, in the messages they came from, the words the user quoted
+   * in what they sent: the CSS Custom Highlight API, where the browser has
+   * it. Only the session's own chat: one registry serves the page.
+   */
+  #paintQuotes(): void {
+    const registry = (globalThis.CSS as unknown as {
+      highlights?: Map<string, unknown>;
+    })?.highlights;
+    const Highlight = (globalThis as unknown as {
+      Highlight?: new (...ranges: Range[]) => unknown;
+    }).Highlight;
+    if (!registry || !Highlight || this.scope !== "" || !this.transcript) {
+      return;
+    }
+    const items = this.transcript.items(this.scope);
+    // Streaming text changes no message a quote is in: only a new or
+    // changed item, or more of them drawn, needs the ranges again.
+    const now = [items, items.length, this.#limit, this.#open.size];
+    if (now.every((each, index) => each === this.#paintedFor[index])) return;
+    this.#paintedFor = now;
+    const ranges: Range[] = [];
+    for (const item of items) {
+      if (item.type !== "user" || !item.comments) continue;
+      for (const comment of item.comments) {
+        if (comment.seq === undefined) continue;
+        const found = quotedAt(this, comment.seq, comment.quote);
+        if (found) ranges.push(found.range);
+      }
+    }
+    if (ranges.length === 0) registry.delete("helm-quoted");
+    else registry.set("helm-quoted", new Highlight(...ranges));
+  }
+
   protected override updated(): void {
+    this.#paintQuotes();
     const place = this.#restorePlace;
     if (place) {
       this.#restorePlace = null;
@@ -307,11 +379,25 @@ export class TranscriptView extends LitElement {
               : nothing}${item.comments
               ? html`<ul class="sent-comments">${
                 item.comments.map((comment) =>
-                  html`<li><q class="agent-quote" title="${
-                    quotedWho(
-                      comment.by,
-                    )
-                  }">${comment.quote}</q>${
+                  html`<li><q class="agent-quote ${
+                    comment.seq === undefined ? "" : "jumps"
+                  }" title="${quotedWho(comment.by)}${
+                    comment
+                        .seq === undefined
+                      ? ""
+                      : " · click to see it where it was said"
+                  }"
+                    tabindex="${comment.seq === undefined ? "-1" : "0"}"
+                    @click="${() =>
+                    comment.seq !== undefined &&
+                    this.#goToQuote(comment.seq, comment.quote)}"
+                    @keydown="${(event: KeyboardEvent) => {
+                    if (event.key !== "Enter" || comment.seq === undefined) {
+                      return;
+                    }
+                    this.#goToQuote(comment.seq, comment.quote);
+                  }}"
+                  >${comment.quote}</q>${
                     comment.text ? html`<div>${comment.text}</div>` : nothing
                   }</li>`
                 )

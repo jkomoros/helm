@@ -184,7 +184,8 @@ import {
   changeStages,
   type CheckRunner,
   checksFor,
-  helmDeployed,
+  type HelmOffer,
+  helmStages,
   LifecycleChecker,
   type LifecycleConfig,
   runCheck,
@@ -469,6 +470,11 @@ export interface HostOptions {
    * "deployed" stage. Left out, that stage stays pending.
    */
   liveCommit?: () => string | null;
+  /**
+   * The newer commit helm's deployer has on offer, if any, for helm's own
+   * "deployed" stage: checked and waiting on a restart, or refused.
+   */
+  liveOffer?: () => HelmOffer | null;
   /** Runs the commands waits were approved with. Left out, for real. */
   waitCheck?: CheckRunner;
 }
@@ -1005,6 +1011,7 @@ export class AgentHost implements HostApi {
   #git: Runner;
   #lifecycle: LifecycleChecker;
   #liveCommit: () => string | null;
+  #liveOffer: () => HelmOffer | null;
   /** Changes in flight, looked at again now and then (`lifecycle-watch.ts`). */
   #watch: LifecycleWatch;
   #watchTimer: ReturnType<typeof setInterval> | undefined;
@@ -1169,6 +1176,7 @@ export class AgentHost implements HostApi {
     this.#git = options.run ?? runCommand;
     this.#lifecycle = options.lifecycle ?? new LifecycleChecker();
     this.#liveCommit = options.liveCommit ?? (() => null);
+    this.#liveOffer = options.liveOffer ?? (() => null);
     // The coordinator acts through the bus's burn watch: without the bus
     // it has nothing to act with.
     if (options.config.coordinator?.enabled && this.#bus) {
@@ -2527,9 +2535,13 @@ export class AgentHost implements HostApi {
     if (checks) return await this.#lifecycle.stages(checks, repo, commit);
     const { helmDir } = this.#config;
     if (helmDir && resolve(helmDir) === resolve(repo)) {
-      return [
-        await helmDeployed(this.#git, helmDir, commit, this.#liveCommit()),
-      ];
+      return await helmStages(
+        this.#git,
+        helmDir,
+        commit,
+        this.#liveCommit(),
+        this.#liveOffer(),
+      );
     }
     return [];
   }
@@ -4567,6 +4579,7 @@ export class AgentHost implements HostApi {
               by: each.by,
               ...(each.peer ? { peer: each.peer } : {}),
               ...(each.at ? { at: each.at } : {}),
+              ...(each.seq !== undefined ? { seq: each.seq } : {}),
             })),
             said: commented.said,
           }
@@ -5317,12 +5330,14 @@ export class AgentHost implements HostApi {
           passage = { ...passage, by: "agent" };
           const event = this.#store.event(sessionId, mark);
           if (event) passage.at = event.ts;
+          const source = found.native.source;
+          if (source) passage.seq = source.to;
         } else if (seq !== undefined) {
           // One helm cannot find is still sent, as words of this session's
           // whose speaker helm does not vouch for.
           const event = this.#store.event(sessionId, seq);
           if (event) {
-            passage = { ...passage, ...speakerOf(event), at: event.ts };
+            passage = { ...passage, ...speakerOf(event), at: event.ts, seq };
           }
         }
         passages.push(passage);

@@ -8,7 +8,7 @@
  * are checks the user writes in helm.config.json (`lifecycle`), never in a
  * file inside the repository: helm runs them itself, outside any session, and
  * a repository's own file could make helm run anything. helm's own repository
- * needs none: its "deployed" is built in (`helmDeployed`).
+ * needs none: its "deployed" and "active" are built in (`helmStages`).
  *
  * A check runs with no shell, with the landed commit in `HELM_COMMIT` and the
  * repository's primary checkout in `HELM_REPO`, and an environment stripped as
@@ -469,32 +469,96 @@ export class LifecycleChecker {
   }
 }
 
+/** What helm's deployer has on offer: a newer commit, checked or failed. */
+export interface HelmOffer {
+  commit: string;
+  /** How it failed its checks; null when it passed. */
+  problem: string | null;
+  /** Still being checked. */
+  checking?: boolean;
+  /**
+   * Not tried: helm's checkout has changes outside a worktree. Nothing of
+   * the change failed, so it reads as pending.
+   */
+  dirty?: boolean;
+}
+
 /**
- * helm's own "deployed", built in: whether the running helm's live commit
- * has the landed one. Before landing, or with either commit unknown, pending.
- * "Active" is left out: every open page reloads onto a new version by itself
- * (`deploy.ts`), and which have not yet is not known here.
+ * helm's own "deployed" and "active", built in, from what helm itself runs:
+ * no config needed. A `lifecycle` entry for helm's repository replaces them.
+ *
+ * - active: the running helm's live commit (`Deployer.liveCommit`: started
+ *   from, or page-updated to) has the landed one. Which open pages have
+ *   reloaded onto it is not known; each does by itself.
+ * - deployed: active, or the deployer has a commit that has it on offer:
+ *   checked and waiting on a restart (done), being checked (pending), or
+ *   refused by its checks (failed, with the first line of why).
+ *
+ * Before landing, or with the live commit unknown, both pending.
  */
-export async function helmDeployed(
+export async function helmStages(
   git: Runner,
   helmDir: string,
   commit: string | null,
   live: string | null,
-): Promise<LifecycleStage> {
-  const name = "deployed";
-  if (!commit) return { name, state: "pending", detail: null };
-  if (!live) {
-    return { name, state: "pending", detail: "running commit unknown" };
+  offer: HelmOffer | null = null,
+): Promise<LifecycleStage[]> {
+  const stage = (
+    name: string,
+    state: StageState,
+    detail: string | null,
+  ): LifecycleStage => ({
+    name,
+    state,
+    detail: detail ? detail.slice(0, MAX_DETAIL) : null,
+  });
+  if (!commit) {
+    return [
+      stage("deployed", "pending", null),
+      stage("active", "pending", null),
+    ];
   }
-  if (live === commit) {
-    return { name, state: "done", detail: `running ${live.slice(0, 7)}` };
+  const has = async (container: string) =>
+    container === commit ||
+    (await git(
+      "git",
+      ["merge-base", "--is-ancestor", commit, container],
+      helmDir,
+    )).ok;
+  const running = live ? `running ${live.slice(0, 7)}` : null;
+  if (live && await has(live)) {
+    return [
+      stage("deployed", "done", running),
+      stage("active", "done", running),
+    ];
   }
-  const result = await git(
-    "git",
-    ["merge-base", "--is-ancestor", commit, live],
-    helmDir,
-  );
-  return result.ok
-    ? { name, state: "done", detail: `running ${live.slice(0, 7)}` }
-    : { name, state: "pending", detail: `running ${live.slice(0, 7)}` };
+  const active = (detail: string | null) =>
+    stage("active", "pending", detail ?? running ?? "running commit unknown");
+  if (offer && await has(offer.commit)) {
+    const name = offer.commit.slice(0, 7);
+    if (offer.dirty) {
+      return [
+        stage("deployed", "pending", "not tried: helm's checkout has changes"),
+        active(null),
+      ];
+    }
+    if (offer.problem) {
+      const why = offer.problem.split("\n")[0].trim();
+      return [
+        stage("deployed", "failed", `${name} refused: ${why}`),
+        active(null),
+      ];
+    }
+    if (offer.checking) {
+      return [stage("deployed", "pending", `checking ${name}`), active(null)];
+    }
+    return [
+      stage("deployed", "done", `${name} ready`),
+      active("waits on a restart"),
+    ];
+  }
+  return [
+    stage("deployed", "pending", running ?? "running commit unknown"),
+    active(null),
+  ];
 }

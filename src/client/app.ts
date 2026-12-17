@@ -582,6 +582,15 @@ export class HelmApp extends LitElement {
     setInterval(() => {
       if (this.#quiet.demo) this.requestUpdate();
     }, 30_000);
+    // A mark crossing its 24 hours folds on time, not at the next update,
+    // in the overview or behind the chat's drawer.
+    setInterval(() => {
+      const id = this.#currentId;
+      if (
+        id && document.visibilityState === "visible" &&
+        (this.#overviews.get(id)?.marks.length ?? 0) > 0
+      ) this.requestUpdate();
+    }, 60_000);
   }
 
   protected override createRenderRoot() {
@@ -6920,6 +6929,13 @@ export class HelmApp extends LitElement {
         ? session.awaits.mark
         : null,
       dismiss: (mark) => this.#dismissMark(id, mark),
+      restore: (mark) =>
+        this.#command({
+          kind: "dismiss-mark",
+          sessionId: id,
+          mark: mark.seq,
+          dismissed: false,
+        }, `dismiss:${mark.seq}`),
       lock: (assumption) =>
         this.#command({
           kind: "settle-assumption",

@@ -99,6 +99,7 @@ const host = new AgentHost({
   ],
   // Called only once pages ask, by when the deployer exists.
   liveCommit: (): string | null => live.deployer?.liveCommit() ?? null,
+  liveOffer: () => live.deployer?.status() ?? null,
   config: {
     ...config,
     helmDir: projectDir,

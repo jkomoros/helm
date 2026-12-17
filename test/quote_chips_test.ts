@@ -98,6 +98,11 @@ Deno.test("quotes from the chat are framed by who said them, in order, and kept 
     (native.comments as { by: string }[]).map((each) => each.by),
     ["user", "agent", "subagent"],
   );
+  // Each is placed where it was said, for the chat to light it up there.
+  assertEquals(
+    (native.comments as { seq?: number }[]).map((each) => each.seq),
+    [mine.seq, agents.seq, subs.seq],
+  );
   const queued = new ClaimsStore(store.database).queuedSteers(100);
   assertEquals(queued.length, before + 1);
   const steer = queued.at(-1)!.text;

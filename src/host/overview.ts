@@ -670,6 +670,8 @@ export function composeOverview(
     }
   }
 
+  // The ones the user dismissed are kept apart, for "N earlier" alone.
+  const allMarks = root.fold.view(reviewOf(reviewers), true);
   return {
     sessionId: self.id,
     status: {
@@ -678,7 +680,8 @@ export function composeOverview(
       working,
       counts,
     },
-    marks: root.fold.view(reviewOf(reviewers)),
+    marks: allMarks.filter((mark) => !root.fold.dismissed.has(mark.seq)),
+    dismissed: allMarks.filter((mark) => root.fold.dismissed.has(mark.seq)),
     latest,
     members,
     needs,

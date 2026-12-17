@@ -188,6 +188,55 @@ Deno.test("transitions: CI settling and the furthest stage moving, once each", (
   );
 });
 
+Deno.test("a stage after landing that fails is told once, and taken back when it stops", () => {
+  const before = seenOf(landed("pending"), "abc");
+  const broke = changesBetween(before, landed("failed", "exited 2"), "abc");
+  assertEquals(broke.map((each) => [each.text, each.to, each.failed]), [
+    ["deployed failed: exited 2", "failed", true],
+  ]);
+  // Still failing: told once.
+  assertEquals(
+    changesBetween(seenOf(landed("failed"), "abc"), landed("failed"), "abc"),
+    [],
+  );
+  // Pending again: a record that takes the notice down, no notice of its own.
+  const back = changesBetween(
+    seenOf(landed("failed"), "abc"),
+    landed("pending"),
+    "abc",
+  );
+  assertEquals(back.map((each) => [each.text, each.to, each.cleared]), [
+    ["deployed no longer failing", "pending", true],
+  ]);
+  // Done: the furthest stage moving is the news, and it replaces the failure.
+  assertEquals(
+    changesBetween(seenOf(landed("failed"), "abc"), landed("done", "v2"), "abc")
+      .map((each) => each.text),
+    ["Change deployed: v2"],
+  );
+  // A notice taken back is none.
+  const session = {
+    status: "idle" as const,
+    archived: false,
+    role: null,
+    parentId: null,
+  };
+  const state = {
+    seenSeq: 0,
+    doneSeq: 0,
+    lastWords: null,
+    lastPromptSeq: 0,
+    lifecycle: {
+      seq: 5,
+      text: "deployed no longer failing",
+      stage: "deployed",
+      failed: false,
+      cleared: true,
+    },
+  };
+  assertEquals(attentionOf(session, state).lifecycle, undefined);
+});
+
 Deno.test("the first look after a restart tells nothing it was told before", () => {
   const store = memoryStore();
   const first = watch(store);

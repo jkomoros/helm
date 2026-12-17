@@ -959,6 +959,12 @@ a suggestion until the human picks it and presses Start; the permission mode it
 names is still checked at the start, so `bypassPermissions` still needs
 `allowBypassPermissions`.
 
+A session's menu has **Save as template…**, which saves where and how that
+session works: its directory (its repository, with a new worktree, for a session
+in a linked worktree), agent, profile, model (as the form names it, not the full
+id the provider reported), permission mode, sandbox and system prompt. Never its
+prompt, which was that session's own.
+
 Templates are also suggested. After the human has started five sessions of their
 own since the last look (not spawned, not helm's, not ones made to make
 templates), and at least six hours after it, helm makes one call to a small

@@ -3,10 +3,15 @@ import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import type {
   HostNotification,
+  SessionRecord,
   SessionTemplate,
   TemplateFields,
 } from "../src/host/types.ts";
-import { formTemplate, templateDrafts } from "../src/client/templates.ts";
+import {
+  formTemplate,
+  sessionTemplate,
+  templateDrafts,
+} from "../src/client/templates.ts";
 import { parseClientMessage } from "../src/web/protocol.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 
@@ -309,4 +314,71 @@ Deno.test("the form saved as a template keeps what it does not show", () => {
     instructions: "Be brief.",
     prompt: "Go:",
   });
+});
+
+function record(changes: Partial<SessionRecord>): SessionRecord {
+  return {
+    id: "s1",
+    provider: "claude",
+    title: "Review the login change",
+    cwd: "/code/app",
+    repoRoot: "/code/app",
+    groupRoot: null,
+    profile: "~/.claude-second",
+    mode: "plan",
+    model: "claude-opus-5-5",
+    sandbox: true,
+    instructions: "You review code.",
+    makesTemplates: false,
+    ...changes,
+  } as SessionRecord;
+}
+
+const models = [{
+  id: "opus",
+  resolved: "claude-opus-5-5",
+  label: "Opus",
+  description: "",
+  secondary: false,
+  default: true,
+}];
+
+Deno.test("a session saved as a template keeps where and how it worked", () => {
+  assertEquals(sessionTemplate(record({}), " Reviewer ", models), {
+    name: "Reviewer",
+    description: "From the session “Review the login change”",
+    cwd: "/code/app",
+    provider: "claude",
+    profile: "~/.claude-second",
+    // Named as the form offers it, not by the full id reported.
+    model: "opus",
+    mode: "plan",
+    sandbox: true,
+    worktree: false,
+    instructions: "You review code.",
+    prompt: "",
+  });
+});
+
+Deno.test("a session in a worktree is saved as its repository, in a new worktree", () => {
+  const saved = sessionTemplate(
+    record({
+      cwd: "/code/worktrees/app/fix-login",
+      model: null,
+      instructions: null,
+    }),
+    "Fix",
+    models,
+  );
+  assertEquals(saved.cwd, "/code/app");
+  assertEquals(saved.worktree, true);
+  assertEquals(saved.model, null);
+  assertEquals(saved.instructions, "");
+});
+
+Deno.test("a model the profile does not list is kept as the session had it", () => {
+  assertEquals(
+    sessionTemplate(record({ model: "something-new" }), "X", models).model,
+    "something-new",
+  );
 });

@@ -82,7 +82,7 @@ import {
   splitPulls,
 } from "./details.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
-import { formTemplate, templateDrafts } from "./templates.ts";
+import { formTemplate, sessionTemplate, templateDrafts } from "./templates.ts";
 import { matchTemplates } from "./template-match.ts";
 import { Tab } from "./tab.ts";
 import { type BannerText, checkoutText, updateText } from "./banner-text.ts";
@@ -3769,6 +3769,7 @@ export class HelmApp extends LitElement {
         chooseGroup: () => this.#openDirDialog(session.id, "group"),
         copy: (text, what) => this.#copy(text, what),
         feedback: () => this.#openFeedback(session.id),
+        saveAsTemplate: () => this.#saveSessionAsTemplate(session),
         archive: (archived) => this.#archive(session, archived),
         park: (parked) => this.#park(session, parked),
         clearSubagents: (ids) => this.#clearSubagents(session.id, ids, true),
@@ -5272,6 +5273,40 @@ export class HelmApp extends LitElement {
       `“${suggestion.template.name}” is in the form. Change it, then ` +
         "Save as template.",
     );
+  }
+
+  /**
+   * Saves where and how a session works as a template, under a name asked
+   * for: a session that went well, to start more like it.
+   */
+  async #saveSessionAsTemplate(session: SessionRecord): Promise<void> {
+    const name = prompt(
+      "Save this session's setup as a template named:",
+      session.title,
+    );
+    if (!name?.trim()) return;
+    const same = this.#description?.templates.find((each) =>
+      each.name.trim().toLowerCase() === name.trim().toLowerCase()
+    );
+    if (same && !confirm(`Replace “${same.name}”?`)) return;
+    const fields = sessionTemplate(
+      session,
+      name,
+      this.#description?.models[session.profile] ?? [],
+    );
+    const receipt = await this.#command(
+      {
+        kind: "save-template",
+        ...(same ? { templateId: same.id } : {}),
+        template: fields,
+      },
+      "template",
+    );
+    if (receipt.status === "succeeded") {
+      this.#note(
+        `Saved template “${fields.name}”. Pick it in New session.`,
+      );
+    }
   }
 
   async #deleteTemplate(template: SessionTemplate): Promise<void> {

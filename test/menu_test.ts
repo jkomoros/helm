@@ -241,6 +241,7 @@ Deno.test("an idle session's menu offers what helm can do with it", () => {
     "Copy session ID",
     "Copy working directory",
     "--",
+    "Save as template…",
     "Feedback about this session…",
     "Park",
     "Archive",
@@ -357,6 +358,7 @@ Deno.test("a claims session's menu offers only what the server allows", () => {
       "Model >",
       "Move to account >",
       "Move to directory…",
+      "Save as template…",
       "Feedback about this session…",
     ]
   ) assert(!items.includes(refused), refused);
@@ -842,4 +844,14 @@ Deno.test("Park and Unpark sit beside Archive, and call park", () => {
   // An archived session, or helm's own claims call, is not parked.
   assertEquals(labels({ archived: true }).includes("Park"), false);
   assertEquals(labels({ role: "claims" }).includes("Park"), false);
+});
+
+Deno.test("Save as template is offered for a session, and asks the page to", () => {
+  const { calls, actions } = recorder();
+  choose(sessionMenu(session(), context(actions)), "Save as template…");
+  assertEquals(calls, [["saveAsTemplate"]]);
+  const orchestrator = outline(
+    sessionMenu(session({ role: "orchestrator" }), context(actions)),
+  );
+  assert(!orchestrator.includes("Save as template…"));
 });

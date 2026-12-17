@@ -65,6 +65,8 @@ export interface SessionActions {
   chooseGroup(): void;
   copy(text: string, what: string): void;
   feedback(): void;
+  /** Saves where and how it works as a template, under a name asked for. */
+  saveAsTemplate(): void;
   archive(archived: boolean): void;
   /** Parks it ("not now") or unparks it. See docs/parking.md. */
   park(parked: boolean): void;
@@ -419,6 +421,10 @@ export function sessionMenu(
     ),
     separator,
     ...(orchestrator || claims ? [] : [
+      action("Save as template…", actions.saveAsTemplate, {
+        title: "Its directory, agent, profile, model, permissions and " +
+          "system prompt, to start new sessions like it.",
+      }),
       action(
         "Feedback about this session…",
         actions.feedback,

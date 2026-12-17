@@ -5,7 +5,9 @@
  */
 
 import type {
+  ModelDescription,
   ProviderId,
+  SessionRecord,
   SessionTemplate,
   TemplateFields,
 } from "../host/types.ts";
@@ -97,5 +99,38 @@ export function formTemplate(
       : over?.worktree ?? null,
     instructions: get("instructions")?.trim() ?? "",
     prompt: over?.prompt ?? "",
+  };
+}
+
+/**
+ * A session as a template named `name`: where it works and how, and the
+ * system prompt it was given; never its prompt, which was for that session.
+ * A session in a linked worktree is its repository's, in a new worktree.
+ * Its model is named as the form offers it (`models`, its profile's), not
+ * by the full id the provider reports, so that the form selects it.
+ */
+export function sessionTemplate(
+  session: SessionRecord,
+  name: string,
+  models: ModelDescription[],
+): TemplateFields {
+  const inWorktree = session.cwd !== session.repoRoot;
+  const model = session.model === null
+    ? null
+    : models.find((each) =>
+      each.id === session.model || each.resolved === session.model
+    )?.id ?? session.model;
+  return {
+    name: name.trim(),
+    description: `From the session “${session.title}”`,
+    cwd: inWorktree ? session.repoRoot : session.cwd,
+    provider: session.provider,
+    profile: session.profile,
+    model,
+    mode: session.mode,
+    sandbox: session.sandbox,
+    worktree: inWorktree,
+    instructions: session.instructions ?? "",
+    prompt: "",
   };
 }

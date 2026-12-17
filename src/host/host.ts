@@ -14,7 +14,14 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
+import {
+  allowedBy,
+  type AllowRule,
+  checkRule,
+  shellCommand,
+  shellCwd,
+} from "./allow-rules.ts";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { branchName, validBranchName } from "../branch-name.ts";
 import { expandHome } from "../config.ts";
@@ -344,6 +351,7 @@ import {
   REAPED_KIND,
   type Receipt,
   type RedCiCommand,
+  type RemoveAllowRuleCommand,
   type RescueCheckoutCommand,
   type SaveDreamCommand,
   type SaveTemplateCommand,
@@ -1868,6 +1876,8 @@ export class AgentHost implements HostApi {
       ...(this.#checkout ? { checkout: this.#checkout } : {}),
       templates: this.#store.templates(),
       dreams: this.#dreams.list(),
+      allowRules: this.#store.allowRules(),
+      homeDir: homedir(),
       spareRuns: this.#spareRuns.recent(10),
       spareAuto: this.#spareRuns.auto(),
       suggestions: this.#suggestions(),
@@ -3256,6 +3266,7 @@ export class AgentHost implements HostApi {
         command.kind === "check-profile" ||
         command.kind === "set-profile-paused" || isTemplateCommand(command) ||
         command.kind === "save-dream" || command.kind === "rank-dreams" ||
+        command.kind === "remove-allow-rule" ||
         command.kind === "set-spare-auto" ||
         command.kind === "set-quiet"
       ? null
@@ -3378,6 +3389,10 @@ export class AgentHost implements HostApi {
         this.#notifySpareRuns();
         return await Promise.resolve({ on: command.on });
       })();
+    } else if (command.kind === "remove-allow-rule") {
+      // Allow rules belong to no session.
+      outcome = (async () =>
+        await Promise.resolve(this.#removeAllowRule(command)))();
     } else if (
       command.kind === "save-dream" || command.kind === "rank-dreams"
     ) {
@@ -4112,6 +4127,67 @@ export class AgentHost implements HostApi {
     });
   }
 
+  #notifyAllowRules(): void {
+    this.#notify({ type: "allow-rules", rules: this.#store.allowRules() });
+  }
+
+  /** The user's removal of an allow rule: only theirs, never a session's. */
+  #removeAllowRule(command: RemoveAllowRuleCommand): Record<string, unknown> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError("not-the-user", "Only the user edits rules.");
+    }
+    if (!this.#store.deleteAllowRule(command.ruleId)) {
+      throw new CommandError("no-rule", "No such rule.");
+    }
+    this.#notifyAllowRules();
+    return { removed: command.ruleId };
+  }
+
+  /**
+   * The user's "Always allow…" on a held shell command: the rule it saves,
+   * checked before anything is released. Refused for a Claude session, for
+   * any act but a shell command, and for anyone but the user.
+   */
+  #allowRuleFor(
+    act: HeldAct,
+    command: AnswerHeldActCommand,
+  ): AllowRule | null {
+    if (!command.allowRule) return null;
+    const session = this.#store.session(act.sessionId);
+    if (
+      command.decision !== "allow" || !fromHuman(command.issuedBy) ||
+      !session || session.provider === "claude" ||
+      shellCommand(act.toolName, act.input) === null
+    ) {
+      throw new CommandError(
+        "bad-rule",
+        "Only the user can always allow, and only a Codex or Antigravity " +
+          "shell command.",
+      );
+    }
+    const prefix = command.allowRule.prefix.trim().replace(/\s+/g, " ");
+    const directory = command.allowRule.directory?.trim().replace(
+      /(.)\/+$/,
+      "$1",
+    ) || null;
+    try {
+      checkRule(prefix, directory);
+    } catch (error) {
+      throw new CommandError(
+        "bad-rule",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    return {
+      id: this.#newId(),
+      provider: session.provider,
+      prefix,
+      directory,
+      createdAt: new Date(this.#now()).toISOString(),
+    };
+  }
+
   #notifyDreams(): void {
     this.#notify({ type: "dreams", dreams: this.#dreams.list() });
   }
@@ -4159,6 +4235,7 @@ export class AgentHost implements HostApi {
       | SetQuietCommand
       | SaveDreamCommand
       | RankDreamsCommand
+      | RemoveAllowRuleCommand
       | SpendSpareCommand
       | SetSpareAutoCommand
     >,
@@ -7919,6 +7996,11 @@ export class AgentHost implements HostApi {
     }
     const note = command.note?.trim() || null;
     const allowed = command.decision === "allow";
+    const rule = this.#allowRuleFor(act, command);
+    if (rule) {
+      this.#store.putAllowRule(rule);
+      this.#notifyAllowRules();
+    }
     if (
       act.toolName === PANEL_ACT && command.panelData !== undefined &&
       command.panelData.length > PANEL_DATA_MAX
@@ -7999,6 +8081,15 @@ export class AgentHost implements HostApi {
         message: "This session may not act.",
       });
     }
+    // A shell command the user always allows runs unasked, and the log
+    // says which rule let it (allow-rules.ts). Never for Claude.
+    const command = shellCommand(request.tool, request.input);
+    const rule = command === null || asking.provider === "claude"
+      ? null
+      : allowedBy(this.#store.allowRules(), asking.provider, command, {
+        cwd: shellCwd(request.input) ?? asking.cwd,
+        home: homedir() || null,
+      });
     const act = this.#store.createHeldAct({
       id: this.#newId(),
       sessionId,
@@ -8009,6 +8100,13 @@ export class AgentHost implements HostApi {
       agentId: request.agentId ?? null,
       reason: request.title ?? null,
     });
+    if (rule) {
+      this.#settleHeldAct(act.id, "allowed", `rule “${rule.prefix}”`, null);
+      return Promise.resolve({
+        outcome: "allow",
+        native: { updatedInput: act.input },
+      });
+    }
     this.#append(
       sessionId,
       helmEvent(

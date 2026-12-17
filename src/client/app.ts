@@ -141,6 +141,8 @@ import {
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { type Spare, spareOf } from "../host/spare.ts";
 import { DreamsPane } from "./dreams-view.ts";
+import { allowRulesPage } from "./allow-rules-view.ts";
+import { shellCommand, shellCwd, suggestRule } from "../host/allow-rules.ts";
 import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { lifecycleChime, Sounds } from "./sounds.ts";
@@ -425,6 +427,8 @@ export class HelmApp extends LitElement {
   #showClaims = false;
   /** The Dreams page (`#/dreams`) is showing. */
   #showDreams = false;
+  /** The Allowed commands page (`#/allowed`) is showing. */
+  #showAllowed = false;
   #dreamsPane = new DreamsPane({
     command: async (command) =>
       (await this.#command(command as NewCommand)).status === "succeeded",
@@ -821,6 +825,7 @@ export class HelmApp extends LitElement {
               sounds: this.#sounds.enabled,
               openClaims: () => location.hash = "#/claims",
               openDreams: () => location.hash = "#/dreams",
+              openAllowed: () => location.hash = "#/allowed",
               dreamsProposed: (this.#description?.dreams ?? []).filter((d) =>
                 d.status === "proposed"
               ).length,
@@ -1031,6 +1036,9 @@ export class HelmApp extends LitElement {
       case "dreams":
         if (this.#description) this.#description.dreams = message.dreams;
         break;
+      case "allow-rules":
+        if (this.#description) this.#description.allowRules = message.rules;
+        break;
       case "spare-runs":
         if (this.#description) {
           this.#description.spareRuns = message.runs;
@@ -1206,8 +1214,11 @@ export class HelmApp extends LitElement {
     const showDreams = !id && location.hash === "#/dreams";
     if (showDreams && !this.#showDreams) this.#showNew = false;
     this.#showDreams = showDreams;
+    const showAllowed = !id && location.hash === "#/allowed";
+    if (showAllowed && !this.#showAllowed) this.#showNew = false;
+    this.#showAllowed = showAllowed;
     if (
-      !id && !showClaims && !showDreams && this.#loaded &&
+      !id && !showClaims && !showDreams && !showAllowed && this.#loaded &&
       this.#sessions.size === 0
     ) this.#showNew = true;
     this.requestUpdate();
@@ -3092,12 +3103,43 @@ export class HelmApp extends LitElement {
     }
   }
 
+  /**
+   * The rule "Always allow…" offers on a Codex or Antigravity shell
+   * command, when a rule could cover it.
+   */
+  #alwaysAllow(act: HeldAct) {
+    const session = this.#sessions.get(act.sessionId);
+    const command = shellCommand(act.toolName, act.input);
+    if (!session || session.provider === "claude" || command === null) {
+      return undefined;
+    }
+    return suggestRule(command, {
+      cwd: shellCwd(act.input) ?? session.cwd,
+      home: this.#description?.homeDir ?? null,
+    }) ?? undefined;
+  }
+
   async #answer(
     act: HeldAct,
     decision: "allow" | "deny",
     card: Element,
+    always = false,
   ): Promise<void> {
     const note = card.querySelector<HTMLInputElement>(".held-note")?.value;
+    let allowRule: { prefix: string; directory: string | null } | undefined;
+    if (always) {
+      const prefix = card.querySelector<HTMLInputElement>(".held-rule-prefix")
+        ?.value.trim() ?? "";
+      if (!prefix) {
+        this.#fail("Give the words the commands begin with.");
+        return;
+      }
+      const scope = card.querySelector<HTMLInputElement>(".held-rule-dir");
+      allowRule = {
+        prefix,
+        directory: scope?.checked ? scope.dataset.directory ?? null : null,
+      };
+    }
     let answers: Record<string, string> | undefined;
     const view = heldView(act);
     let panelData: string | undefined;
@@ -3127,6 +3169,7 @@ export class HelmApp extends LitElement {
       note: note?.trim() || undefined,
       answers,
       ...(panelData !== undefined ? { panelData } : {}),
+      ...(allowRule ? { allowRule } : {}),
     }, act.id);
     if (receipt.status === "succeeded") this.#drafts.clear(`held:${act.id}:`);
   }
@@ -6885,7 +6928,9 @@ export class HelmApp extends LitElement {
         if (!this.#expandedHeld.delete(key)) this.#expandedHeld.add(key);
         this.requestUpdate();
       },
-      answer: (decision, card) => this.#answer(act, decision, card),
+      answer: (decision, card, always) =>
+        this.#answer(act, decision, card, always),
+      alwaysAllow: this.#alwaysAllow(act),
       draft: (key) => this.#drafts.get(key),
       setDraft: (key, value) => this.#drafts.set(key, value),
       refresh: () => this.requestUpdate(),
@@ -8307,6 +8352,8 @@ export class HelmApp extends LitElement {
       ? "claims"
       : this.#showDreams
       ? "dreams"
+      : this.#showAllowed
+      ? "allowed"
       : this.#showNew
       ? "new"
       : "list";
@@ -8328,6 +8375,15 @@ export class HelmApp extends LitElement {
             name: (profile) => shortProfile(profile),
             open: (sessionId) => location.hash = `#/s/${sessionId}`,
             now: Date.now(),
+          })
+          : this.#showAllowed
+          ? allowRulesPage(this.#description?.allowRules ?? [], {
+            busy: this.#busy,
+            remove: (rule) =>
+              this.#command(
+                { kind: "remove-allow-rule", ruleId: rule.id },
+                rule.id,
+              ),
           })
           : this.#showNew
           ? this.#newSession()

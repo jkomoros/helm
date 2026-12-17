@@ -4,6 +4,7 @@
  * for each command, held acts, and the newest usage limits per profile.
  */
 
+import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
 import {
   backup,
@@ -182,6 +183,13 @@ CREATE TABLE IF NOT EXISTS dreams (
   status TEXT NOT NULL,
   rank REAL NOT NULL,
   dream TEXT NOT NULL
+);
+-- The user's allow-list for Codex and Antigravity shell commands
+-- (allow-rules.ts). The row is the rule as JSON.
+CREATE TABLE IF NOT EXISTS allow_rules (
+  id TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  rule TEXT NOT NULL
 );
 -- Accounts (profiles) the user paused: nothing new goes there unasked.
 CREATE TABLE IF NOT EXISTS paused_profiles (
@@ -2132,6 +2140,35 @@ export class Store {
       dream.rank,
       JSON.stringify(dream),
     );
+  }
+
+  /** The user's allow rules (`allow-rules.ts`), oldest first. */
+  allowRules(): AllowRule[] {
+    return this.#all("SELECT rule FROM allow_rules ORDER BY created_at, id")
+      .flatMap((row) => {
+        try {
+          return [JSON.parse(row.rule as string) as AllowRule];
+        } catch {
+          return [];
+        }
+      });
+  }
+
+  putAllowRule(rule: AllowRule): void {
+    this.#run(
+      `INSERT INTO allow_rules (id, created_at, rule) VALUES (?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET rule = excluded.rule`,
+      rule.id,
+      rule.createdAt,
+      JSON.stringify(rule),
+    );
+  }
+
+  /** Whether there was such a rule to delete. */
+  deleteAllowRule(id: string): boolean {
+    const had = this.#get("SELECT id FROM allow_rules WHERE id = ?", id);
+    this.#run("DELETE FROM allow_rules WHERE id = ?", id);
+    return had !== undefined;
   }
 
   /** The lifecycle watch's entries (`lifecycle-watch.ts`). */

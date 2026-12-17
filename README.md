@@ -1096,6 +1096,34 @@ port the system picks and presents a key. The socket is not HTTP, is not what
   of theirs to helm's tools runs as their session's. `agy`'s time limit on a
   long tool call (a `wait_for_session`, a panel left open) is untested.
 
+### Always allow, for Codex and Antigravity shell commands
+
+A Codex or Antigravity session in a sandboxed mode asks before every command
+that steps outside the sandbox, and the drivers answer only "allow once" or
+"deny once", so the same command-line tool can ask again and again. A permission
+card for such a shell command offers **Always allow…**: the user confirms or
+edits the words commands must begin with (`deno task -q tool`, the varying tail
+trimmed) and, optionally, a directory they must run in. The act is allowed and
+the rule saved (`src/host/allow-rules.ts`).
+
+- **Enforced:** rules are helm's own, in its store (`allow_rules`); nothing is
+  written to a provider's settings. Only the user's own answer to a held act
+  adds one, and only the user's command removes one (More → Allowed commands): a
+  command a session issues is refused. Claude sessions are never matched; they
+  keep Claude's own permission rules.
+- **Enforced:** matching is conservative. The command is split on `&&`, `||`,
+  `;`, `|`, `&` and new lines; every part must be a plain `cd <dir>` or begin
+  with a rule's words, whole words only, in its directory if it names one.
+  Command substitution, variables, escapes, subshells, groups, comments and any
+  redirection but to `/dev/null` or between streams are never matched: they are
+  asked about as before.
+- **Visible:** a request a rule allowed is still a held act in the log, resolved
+  at once, "allowed by rule “…”".
+- **Not enforced:** a rule allows the command whatever its arguments, and
+  whatever the program does with them. A rule for a task runner trusts the task
+  file in the directory it runs in, which an agent might edit; a directory scope
+  narrows that, and does not remove it.
+
 ### helm's own checkout
 
 The checkout helm serves is where landed code arrives, and holds the deploy

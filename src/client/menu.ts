@@ -660,6 +660,8 @@ export interface HeaderMenuContext {
   openClaims(): void;
   /** Opens the Dreams page: the backlog spare quota is spent on. */
   openDreams?: () => void;
+  /** Opens the Allowed commands page: the user's allow rules. */
+  openAllowed?: () => void;
   /** How many agents' proposals in Dreams wait for the user's Accept. */
   dreamsProposed?: number;
   toggleSounds(): void;
@@ -697,6 +699,15 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
           : "Dreams",
         title: "Work worth doing with quota that would go unused at a reset",
         run: context.openDreams,
+      }]
+      : []),
+    ...(context.openAllowed
+      ? [{
+        kind: "action" as const,
+        label: "Allowed commands",
+        title:
+          "Shell commands Codex and Antigravity sessions run without asking",
+        run: context.openAllowed,
       }]
       : []),
     separator,

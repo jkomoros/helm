@@ -1,0 +1,410 @@
+/**
+ * Dreams: the standing backlog of work worth doing when quota would
+ * otherwise go unused at a reset (docs/spare-quota.md). The user adds and
+ * ranks them; agents propose them, and a proposal waits for the user's tap
+ * before any run may take it.
+ */
+
+export type DreamKind = "build" | "think" | "review";
+export type DreamSize = "S" | "M" | "L";
+export type DreamRisk = "safe" | "ask";
+export type DreamStatus =
+  | "proposed"
+  | "open"
+  | "running"
+  | "ready"
+  | "done"
+  | "dropped";
+
+export const DREAM_KINDS: readonly DreamKind[] = ["build", "think", "review"];
+export const DREAM_SIZES: readonly DreamSize[] = ["S", "M", "L"];
+export const DREAM_RISKS: readonly DreamRisk[] = ["safe", "ask"];
+export const DREAM_STATUSES: readonly DreamStatus[] = [
+  "proposed",
+  "open",
+  "running",
+  "ready",
+  "done",
+  "dropped",
+];
+
+/** What a dream says, as the user or an agent writes it. */
+export interface DreamFields {
+  title: string;
+  body: string;
+  /** The directory it is done in. */
+  repo: string;
+  kind: DreamKind;
+  size: DreamSize;
+  /** `safe`: a run may build it to a ready PR. `ask`: only design it. */
+  risk: DreamRisk;
+}
+
+export interface Dream extends DreamFields {
+  id: string;
+  status: DreamStatus;
+  /** Lower comes first. */
+  rank: number;
+  /** `user`, `agent:<session>`, `doc:<path>`. */
+  source: string;
+  /** A pull request or branch a run left it at. */
+  pr: string | null;
+  /** Where a run got to, in a line or two. */
+  note: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export const MAX_DREAM_TITLE = 160;
+export const MAX_DREAM_BODY = 4000;
+export const MAX_DREAM_NOTE = 1000;
+/** How many an agent may have waiting for the user's tap at once. */
+export const MAX_PROPOSED = 30;
+
+export class DreamError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+  }
+}
+
+function oneOf<T extends string>(
+  value: unknown,
+  allowed: readonly T[],
+  name: string,
+): T {
+  if (
+    typeof value === "string" && (allowed as readonly string[]).includes(value)
+  ) {
+    return value as T;
+  }
+  throw new DreamError(
+    "bad-field",
+    `${name} must be one of ${allowed.join(", ")}.`,
+  );
+}
+
+function words(value: unknown, name: string, max: number, empty = false) {
+  if (typeof value !== "string") {
+    throw new DreamError("bad-field", `${name} must be text.`);
+  }
+  const trimmed = value.trim();
+  if (!empty && trimmed === "") {
+    throw new DreamError("bad-field", `${name} must not be empty.`);
+  }
+  if (trimmed.length > max) {
+    throw new DreamError(
+      "bad-field",
+      `${name} is ${trimmed.length} characters; at most ${max}.`,
+    );
+  }
+  return trimmed;
+}
+
+/**
+ * A dream's fields checked, each falling back to `base` when left out (so
+ * an edit may name only what changes). `repo` falls back to `repo`.
+ */
+export function dreamFields(
+  raw: Record<string, unknown>,
+  base: Partial<DreamFields> & { repo: string },
+): DreamFields {
+  const pick = (key: keyof DreamFields) =>
+    raw[key] === undefined ? base[key] : raw[key];
+  return {
+    title: words(pick("title"), "title", MAX_DREAM_TITLE),
+    body: words(pick("body") ?? "", "body", MAX_DREAM_BODY, true),
+    repo: words(pick("repo"), "repo", 1000),
+    kind: oneOf(pick("kind") ?? "build", DREAM_KINDS, "kind"),
+    size: oneOf(pick("size") ?? "M", DREAM_SIZES, "size"),
+    risk: oneOf(pick("risk") ?? "ask", DREAM_RISKS, "risk"),
+  };
+}
+
+/** Where dreams are kept: one row each (`dreams` in `store.ts`). */
+export interface DreamStore {
+  dreams(): Dream[];
+  putDream(dream: Dream): void;
+}
+
+/** The order the page shows: by status, then rank. */
+export function sortDreams(dreams: readonly Dream[]): Dream[] {
+  // The ranked list first, then what waits on the user, then the past.
+  const shown: DreamStatus[] = [
+    "running",
+    "ready",
+    "open",
+    "proposed",
+    "done",
+    "dropped",
+  ];
+  const order = (status: DreamStatus) => shown.indexOf(status);
+  return [...dreams].sort((a, b) =>
+    order(a.status) - order(b.status) || a.rank - b.rank ||
+    a.createdAt.localeCompare(b.createdAt)
+  );
+}
+
+/** The dreams, kept: what the user and agents do to them, checked. */
+export class DreamBook {
+  constructor(
+    private readonly store: DreamStore,
+    private readonly newId: () => string,
+    private readonly now: () => Date = () => new Date(),
+  ) {}
+
+  list(): Dream[] {
+    return sortDreams(this.store.dreams());
+  }
+
+  get(id: string): Dream | undefined {
+    return this.store.dreams().find((dream) => dream.id === id);
+  }
+
+  #last(): number {
+    return Math.max(0, ...this.store.dreams().map((dream) => dream.rank));
+  }
+
+  #add(fields: DreamFields, status: DreamStatus, source: string): Dream {
+    const at = this.now().toISOString();
+    const dream: Dream = {
+      ...fields,
+      id: this.newId(),
+      status,
+      rank: this.#last() + 1,
+      source,
+      pr: null,
+      note: null,
+      createdAt: at,
+      updatedAt: at,
+    };
+    this.store.putDream(dream);
+    return dream;
+  }
+
+  /** An agent's proposal: it waits for the user's tap. */
+  propose(
+    raw: Record<string, unknown>,
+    sessionId: string,
+    repo: string,
+  ): Dream {
+    const waiting =
+      this.store.dreams().filter((dream) => dream.status === "proposed").length;
+    if (waiting >= MAX_PROPOSED) {
+      throw new DreamError(
+        "too-many",
+        `${waiting} proposals already wait for the user; propose more ` +
+          "once they have looked.",
+      );
+    }
+    return this.#add(
+      dreamFields(raw, { repo }),
+      "proposed",
+      `agent:${sessionId}`,
+    );
+  }
+
+  /**
+   * The user's word: a new dream (open at once, at the bottom), or an edit
+   * of one, which may also set its status (accepting a proposal is `open`).
+   */
+  save(
+    id: string | undefined,
+    raw: Record<string, unknown>,
+    repo: string,
+    status?: DreamStatus,
+  ): Dream {
+    if (status !== undefined) oneOf(status, DREAM_STATUSES, "status");
+    if (id === undefined) {
+      return this.#add(dreamFields(raw, { repo }), status ?? "open", "user");
+    }
+    const before = this.get(id);
+    if (!before) throw new DreamError("unknown-dream", `No dream ${id}.`);
+    const after: Dream = {
+      ...before,
+      ...dreamFields(raw, before),
+      ...(status ? { status } : {}),
+      ...(raw.note !== undefined
+        ? { note: words(raw.note, "note", MAX_DREAM_NOTE, true) || null }
+        : {}),
+      ...(raw.pr !== undefined
+        ? { pr: words(raw.pr, "pr", 500, true) || null }
+        : {}),
+      updatedAt: this.now().toISOString(),
+    };
+    this.store.putDream(after);
+    return after;
+  }
+
+  /** The user's order: the ids given come first, in that order. */
+  rank(order: readonly string[]): void {
+    const all = this.store.dreams();
+    const known = new Map(all.map((dream) => [dream.id, dream]));
+    const named = order.filter((id) => known.has(id));
+    const rest = all.filter((dream) => !named.includes(dream.id))
+      .sort((a, b) => a.rank - b.rank).map((dream) => dream.id);
+    [...named, ...rest].forEach((id, index) => {
+      const dream = known.get(id)!;
+      if (dream.rank !== index + 1) {
+        this.store.putDream({ ...dream, rank: index + 1 });
+      }
+    });
+  }
+
+  /** The seed list, once, into a book that has never had a dream. */
+  seed(repo: string): void {
+    if (this.store.dreams().length > 0) return;
+    for (const fields of SEED_DREAMS) {
+      this.#add({ ...fields, repo }, "open", fields.source);
+    }
+  }
+}
+
+/** helm's own seed list (docs/spare-quota.md, "Seed list"). */
+export const SEED_DREAMS: (Omit<DreamFields, "repo"> & { source: string })[] = [
+  {
+    title: "Split event bodies out of the events table",
+    body:
+      "Move `native` into `event_bodies (session_id, seq, native)`, or at " +
+      "least promote the json_extract filter fields (messageId, delivery, " +
+      "allow, $.type) to columns filled on append. docs/perf.md #1.",
+    kind: "build",
+    size: "M",
+    risk: "ask",
+    source: "doc:docs/perf.md",
+  },
+  {
+    title: "Fold derived state on append (the derived-state rework)",
+    body: "Attention, burn and the bus's undelivered and vet-open sets as " +
+      "incremental folds updated by #append, so listSessions() and each " +
+      "session notification cost no I/O. docs/perf.md #2.",
+    kind: "build",
+    size: "L",
+    risk: "ask",
+    source: "doc:docs/perf.md",
+  },
+  {
+    title: "Send overview diffs over the WebSocket",
+    body: "Send sections keyed by id instead of the whole overview (about " +
+      "40 KB for the orchestrator) on every change. docs/perf.md #3.",
+    kind: "build",
+    size: "M",
+    risk: "safe",
+    source: "doc:docs/perf.md",
+  },
+  {
+    title: "Split host.ts, bus.ts and app.ts along their seams",
+    body: "A folds layer with one apply(record), the bus's delivery queue, " +
+      "and periodic watches that own their timers and test with a fake " +
+      "clock. docs/perf.md #5 and the Gemini review.",
+    kind: "build",
+    size: "L",
+    risk: "ask",
+    source: "doc:docs/perf.md",
+  },
+  {
+    title: "Perf budget for a family and a page, and checks on CI",
+    body: "Extend test/perf_budget_test.ts to an orchestrator with children " +
+      "and bus traffic, and a page through the server (docs/perf.md #6). " +
+      "Propose a GitHub Actions run of deno task check and test, but ask " +
+      "before wiring it to the ruleset.",
+    kind: "build",
+    size: "M",
+    risk: "safe",
+    source: "doc:docs/perf.md",
+  },
+  {
+    title: "Self-update rollback",
+    body: "If the new .deploy fails its health check after a restart, go " +
+      "back to the last good commit and say so. Gemini review.",
+    kind: "build",
+    size: "M",
+    risk: "ask",
+    source: "doc:docs/spare-quota.md",
+  },
+  {
+    title: "Claims in their own SQLite file",
+    body: "Keep the claims tables' writes and backups off the event log's " +
+      "database. Gemini review.",
+    kind: "build",
+    size: "M",
+    risk: "ask",
+    source: "doc:docs/spare-quota.md",
+  },
+  {
+    title: "Schema-checked protocol parsing",
+    body: "zod, or a small hand-rolled checker, at the WebSocket and " +
+      "tool-socket boundaries in place of field-by-field picking. Gemini " +
+      "review.",
+    kind: "build",
+    size: "M",
+    risk: "safe",
+    source: "doc:docs/spare-quota.md",
+  },
+  {
+    title: "Layering as a test",
+    body: "A test that src/web and src/client never import the store or a " +
+      "driver (CLAUDE.md), with shared types moved where both may import " +
+      "them. Gemini review.",
+    kind: "build",
+    size: "S",
+    risk: "safe",
+    source: "doc:docs/spare-quota.md",
+  },
+  {
+    title: "Fold less at startup",
+    body: "Skip archived sessions' activity folds at host.start (about 290 " +
+      "ms for 160 sessions). docs/perf.md #4.",
+    kind: "build",
+    size: "S",
+    risk: "safe",
+    source: "doc:docs/perf.md",
+  },
+  {
+    title: "Quiet mode for Codex and Antigravity commands",
+    body: "Their turns have no per-command hook, so a heavy command already " +
+      "running in a demo goes ahead. Work out what each provider offers " +
+      "and propose a design. docs/quiet.md, Known gaps.",
+    kind: "think",
+    size: "S",
+    risk: "safe",
+    source: "doc:docs/quiet.md",
+  },
+  {
+    title: "Checkout guard: see inside $(...) and variables",
+    body: "The PreToolUse hook does not read commands inside $(...), " +
+      "variables or scripts. Harden it, with a test per bypass. README, " +
+      "Permissions debt.",
+    kind: "build",
+    size: "M",
+    risk: "safe",
+    source: "doc:README.md",
+  },
+  {
+    title: "Tool-pipe key out of the environment",
+    body: "An agent of the same user can read a sibling's key from its " +
+      "environment. Options, e.g. an inherited file descriptor, with " +
+      "trade-offs. README, Permissions debt.",
+    kind: "think",
+    size: "S",
+    risk: "safe",
+    source: "doc:README.md",
+  },
+  {
+    title: "agy's time limit on long helm tool calls",
+    body: "Is a long wait_for_session or an open panel cut off under " +
+      "Antigravity? A test plan and findings. README, Permissions debt.",
+    kind: "think",
+    size: "S",
+    risk: "safe",
+    source: "doc:README.md",
+  },
+  {
+    title: "Cross-model review of recently merged PRs",
+    body: "A standing filler: review the last few merged PRs with another " +
+      "model family, and propose what it finds as dreams.",
+    kind: "review",
+    size: "S",
+    risk: "safe",
+    source: "doc:docs/spare-quota.md",
+  },
+];

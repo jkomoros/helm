@@ -640,6 +640,8 @@ export interface HeaderMenuContext {
   /** Whether a chime plays when a session finishes or needs the user. */
   sounds: boolean;
   openClaims(): void;
+  /** Opens the Dreams page: the backlog spare quota is spent on. */
+  openDreams?: () => void;
   toggleSounds(): void;
   /** Copies the address of what is open, to open it elsewhere. */
   copyLink(): void;
@@ -670,6 +672,14 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
       run: context.openClaims,
       shortcut: "go-claims",
     },
+    ...(context.openDreams
+      ? [{
+        kind: "action" as const,
+        label: "Dreams",
+        title: "Work worth doing with quota that would go unused at a reset",
+        run: context.openDreams,
+      }]
+      : []),
     separator,
     {
       kind: "action",

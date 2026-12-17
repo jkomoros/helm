@@ -4,6 +4,7 @@
  * for each command, held acts, and the newest usage limits per profile.
  */
 
+import type { Dream } from "./dreams.ts";
 import {
   backup,
   DatabaseSync,
@@ -171,6 +172,14 @@ CREATE INDEX IF NOT EXISTS limit_samples_by_window
 -- The forecast reads a window across every profile.
 CREATE INDEX IF NOT EXISTS limit_samples_by_window_at
   ON limit_samples (window, at);
+-- Dreams: the backlog spare quota is spent on (docs/spare-quota.md). The
+-- row is the dream as JSON; status and rank are columns to order by.
+CREATE TABLE IF NOT EXISTS dreams (
+  id TEXT PRIMARY KEY,
+  status TEXT NOT NULL,
+  rank REAL NOT NULL,
+  dream TEXT NOT NULL
+);
 -- Accounts (profiles) the user paused: nothing new goes there unasked.
 CREATE TABLE IF NOT EXISTS paused_profiles (
   profile TEXT PRIMARY KEY,
@@ -2065,6 +2074,31 @@ export class Store {
         "SELECT subagent_id FROM cleared_subagents WHERE session_id = ?",
         sessionId,
       ).map((row) => row.subagent_id as string),
+    );
+  }
+
+  /** Every dream (`dreams.ts`), in rank order. */
+  dreams(): Dream[] {
+    return this.#all("SELECT dream FROM dreams ORDER BY rank").flatMap(
+      (row) => {
+        try {
+          return [JSON.parse(row.dream as string) as Dream];
+        } catch {
+          return [];
+        }
+      },
+    );
+  }
+
+  putDream(dream: Dream): void {
+    this.#run(
+      `INSERT INTO dreams (id, status, rank, dream) VALUES (?, ?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET status = excluded.status,
+         rank = excluded.rank, dream = excluded.dream`,
+      dream.id,
+      dream.status,
+      dream.rank,
+      JSON.stringify(dream),
     );
   }
 

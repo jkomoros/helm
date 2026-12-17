@@ -16,6 +16,7 @@ import {
   type Effect,
   LINK_TYPES,
 } from "../host/claims/types.ts";
+import type { Dream } from "../host/dreams.ts";
 import {
   type AttachedFile,
   type CheckoutReport,
@@ -113,6 +114,8 @@ export type ServerMessage =
   | { type: "machines"; machines: MachineDescription[] }
   /** The saved templates changed; here they all are. */
   | { type: "templates"; templates: SessionTemplate[] }
+  /** The dreams changed; here they all are. */
+  | { type: "dreams"; dreams: Dream[] }
   /** Suggested templates, or the look for them, changed. */
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "account"; profile: string; account: ProfileAccount }
@@ -466,6 +469,30 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
       };
     case "suggest-templates":
       return { ...base, kind: "suggest-templates" };
+    case "save-dream": {
+      if (!isRecord(raw.fields)) throw new Error("fields must be an object");
+      return {
+        ...base,
+        kind: "save-dream",
+        ...(raw.dreamId === undefined
+          ? {}
+          : { dreamId: text(raw.dreamId, "dreamId", 100) }),
+        fields: raw.fields,
+        ...(raw.status === undefined
+          ? {}
+          : { status: text(raw.status, "status", 20) }),
+      };
+    }
+    case "rank-dreams": {
+      if (!Array.isArray(raw.order) || raw.order.length > 1000) {
+        throw new Error("order must be a list of ids");
+      }
+      return {
+        ...base,
+        kind: "rank-dreams",
+        order: raw.order.map((id, index) => text(id, `order[${index}]`, 100)),
+      };
+    }
     case "delete-template":
       return {
         ...base,

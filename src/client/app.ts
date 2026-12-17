@@ -125,6 +125,7 @@ import {
   quoteRange,
 } from "./overview-view.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
+import { DreamsPane } from "./dreams-view.ts";
 import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { lifecycleChime, Sounds } from "./sounds.ts";
@@ -395,6 +396,13 @@ export class HelmApp extends LitElement {
   #busy = new Set<string>();
   #showFeedback = false;
   #showClaims = false;
+  /** The Dreams page (`#/dreams`) is showing. */
+  #showDreams = false;
+  #dreamsPane = new DreamsPane({
+    command: async (command) =>
+      (await this.#command(command as NewCommand)).status === "succeeded",
+    update: () => this.requestUpdate(),
+  });
   #claims: ClaimsSummary | null = null;
   #claimsPane: ClaimsPane;
   /** Feedback sent, by command id, that helm has not answered yet. */
@@ -705,6 +713,7 @@ export class HelmApp extends LitElement {
               claimsWaiting: waiting,
               sounds: this.#sounds.enabled,
               openClaims: () => location.hash = "#/claims",
+              openDreams: () => location.hash = "#/dreams",
               toggleSounds: () => this.#sounds.toggle(),
               quiet: this.#quiet.demo !== null,
               toggleQuiet: () => {
@@ -907,6 +916,9 @@ export class HelmApp extends LitElement {
           this.#description.templates = message.templates;
         }
         break;
+      case "dreams":
+        if (this.#description) this.#description.dreams = message.dreams;
+        break;
       case "template-suggestions":
         if (this.#description) {
           this.#description.suggestions = message.suggestions;
@@ -1072,8 +1084,12 @@ export class HelmApp extends LitElement {
       this.#connection.send({ type: "claims" });
     }
     this.#showClaims = showClaims;
+    const showDreams = !id && location.hash === "#/dreams";
+    if (showDreams && !this.#showDreams) this.#showNew = false;
+    this.#showDreams = showDreams;
     if (
-      !id && !showClaims && this.#loaded && this.#sessions.size === 0
+      !id && !showClaims && !showDreams && this.#loaded &&
+      this.#sessions.size === 0
     ) this.#showNew = true;
     this.requestUpdate();
   }
@@ -7802,6 +7818,8 @@ export class HelmApp extends LitElement {
       ? "session"
       : this.#showClaims
       ? "claims"
+      : this.#showDreams
+      ? "dreams"
       : this.#showNew
       ? "new"
       : "list";
@@ -7815,6 +7833,8 @@ export class HelmApp extends LitElement {
           }`
           : this.#showClaims
           ? this.#claimsPane.render()
+          : this.#showDreams
+          ? this.#dreamsPane.render(this.#description?.dreams ?? [])
           : this.#showNew
           ? this.#newSession()
           : html`

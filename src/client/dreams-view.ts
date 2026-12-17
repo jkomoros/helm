@@ -1,0 +1,286 @@
+/**
+ * The Dreams page (`#/dreams`): the backlog spare quota is spent on
+ * (docs/spare-quota.md). The ranked list, with ↑ and ↓; agents' proposals,
+ * each waiting for Accept or Drop; an add box; and what is done, folded.
+ */
+
+import { html, nothing, type TemplateResult } from "lit";
+import type {
+  Dream,
+  DreamKind,
+  DreamRisk,
+  DreamSize,
+  DreamStatus,
+} from "../host/dreams.ts";
+
+export interface DreamsPaneOptions {
+  /** Sends a command; resolves true when it succeeded. */
+  command: (command: Record<string, unknown>) => Promise<boolean>;
+  update: () => void;
+}
+
+const KIND_WORDS: Record<DreamKind, string> = {
+  build: "build",
+  think: "think",
+  review: "review",
+};
+
+const STATUS_WORDS: Record<DreamStatus, string> = {
+  proposed: "proposed",
+  open: "open",
+  running: "running",
+  ready: "ready to land",
+  done: "done",
+  dropped: "dropped",
+};
+
+/** The page's own state; the dreams come from the host. */
+export class DreamsPane {
+  #options: DreamsPaneOptions;
+  #adding = false;
+  #open = new Set<string>();
+
+  constructor(options: DreamsPaneOptions) {
+    this.#options = options;
+  }
+
+  async #save(
+    dreamId: string | undefined,
+    fields: Record<string, unknown>,
+    status?: DreamStatus,
+  ): Promise<boolean> {
+    return await this.#options.command({
+      kind: "save-dream",
+      ...(dreamId ? { dreamId } : {}),
+      fields,
+      ...(status ? { status } : {}),
+    });
+  }
+
+  /** Moves a dream one place up or down the ranked list. */
+  #move(ranked: readonly Dream[], index: number, by: -1 | 1): void {
+    const order = ranked.map((dream) => dream.id);
+    const to = index + by;
+    if (to < 0 || to >= order.length) return;
+    [order[index], order[to]] = [order[to], order[index]];
+    void this.#options.command({ kind: "rank-dreams", order });
+  }
+
+  #addBox(): TemplateResult {
+    if (!this.#adding) {
+      return html`
+        <button
+          class="dreams-add-open"
+          @click="${() => {
+            this.#adding = true;
+            this.#options.update();
+          }}"
+        >+ Add a dream</button>
+      `;
+    }
+    const submit = async (event: Event) => {
+      event.preventDefault();
+      const form = event.currentTarget as HTMLFormElement;
+      const data = new FormData(form);
+      const ok = await this.#save(undefined, {
+        title: String(data.get("title") ?? ""),
+        body: String(data.get("body") ?? ""),
+        kind: String(data.get("kind") ?? "build"),
+        size: String(data.get("size") ?? "M"),
+        risk: String(data.get("risk") ?? "ask"),
+        ...(String(data.get("repo") ?? "").trim()
+          ? { repo: String(data.get("repo")) }
+          : {}),
+      });
+      if (ok) {
+        form.reset();
+        this.#adding = false;
+        this.#options.update();
+      }
+    };
+    const choice = <T extends string>(
+      name: string,
+      values: readonly T[],
+      chosen: T,
+    ) =>
+      html`
+        <select name="${name}">
+          ${values.map((value) =>
+            html`
+              <option value="${value}" ?selected="${value ===
+                chosen}">${value}</option>
+            `
+          )}
+        </select>
+      `;
+    return html`
+      <form class="dreams-add" @submit="${submit}">
+        <input name="title" placeholder="What would be worth doing" required>
+        <textarea name="body" rows="3" placeholder="Why, and where to look"
+        ></textarea>
+        <div class="dreams-add-row">
+          ${choice<DreamKind>("kind", ["build", "think", "review"], "build")}
+          ${choice<DreamSize>("size", ["S", "M", "L"], "M")}
+          ${choice<DreamRisk>("risk", ["ask", "safe"], "ask")}
+          <input name="repo" placeholder="Directory (left out: helm)">
+          <button type="submit">Add</button>
+          <button
+            type="button"
+            @click="${() => {
+              this.#adding = false;
+              this.#options.update();
+            }}"
+          >Cancel</button>
+        </div>
+      </form>
+    `;
+  }
+
+  #row(
+    dream: Dream,
+    actions: TemplateResult | typeof nothing,
+  ): TemplateResult {
+    const open = this.#open.has(dream.id);
+    return html`
+      <li class="dream ${dream.status}">
+        <div class="dream-line">
+          <button
+            class="dream-title"
+            aria-expanded="${open}"
+            @click="${() => {
+              if (open) this.#open.delete(dream.id);
+              else this.#open.add(dream.id);
+              this.#options.update();
+            }}"
+          >${dream.title}</button>
+          <span class="dream-tags muted">
+            ${KIND_WORDS[dream.kind]} · ${dream.size} · ${dream.risk === "safe"
+              ? "safe"
+              : "ask first"}${dream.status === "open" ? nothing : html`
+              · ${STATUS_WORDS[dream.status]}
+            `}
+          </span>
+          <span class="dream-actions">${actions}</span>
+        </div>
+        ${open
+          ? html`
+            <div class="dream-more">
+              ${dream.body ? html`<p>${dream.body}</p>` : nothing}
+              ${dream.note ? html`<p class="muted">${dream.note}</p>` : nothing}
+              ${dream.pr
+                ? html`<p><a href="${dream.pr}" target="_blank" rel="noopener">${dream.pr}</a></p>`
+                : nothing}
+              <p class="muted">${dream.repo} · from ${dream.source}</p>
+            </div>
+          `
+          : nothing}
+      </li>
+    `;
+  }
+
+  render(dreams: readonly Dream[]): TemplateResult {
+    const of = (...statuses: DreamStatus[]) =>
+      dreams.filter((dream) => statuses.includes(dream.status));
+    const ranked = of("open");
+    const proposed = of("proposed");
+    const going = of("running", "ready");
+    const past = of("done", "dropped");
+    const drop = (dream: Dream) =>
+      html`
+        <button
+          title="Take it off the list"
+          @click="${() => this.#save(dream.id, {}, "dropped")}"
+        >Drop</button>
+      `;
+    return html`
+      <main class="pane dreams">
+        <header class="pane-head">
+          <a class="back" href="#">Sessions</a>
+          <h1>Dreams</h1>
+          <span class="muted">
+            ${ranked.length} ranked${proposed.length
+              ? ` · ${proposed.length} proposed`
+              : ""}
+          </span>
+        </header>
+        <div class="dreams-body">
+          <p class="muted">
+            Work worth doing when an account would otherwise reset with quota
+            unused. A run takes the highest-ranked item that fits the time
+            left, takes it as far as a ready pull request, and stops there for
+            you to say "land it".
+          </p>
+          ${this.#addBox()}
+          ${going.length
+            ? html`
+              <h2>Under way</h2>
+              <ul class="dream-list">${going.map((dream) =>
+                this.#row(dream, nothing)
+              )}</ul>
+            `
+            : nothing}
+          <h2>Ranked</h2>
+          ${ranked.length === 0
+            ? html`<p class="muted">Nothing yet.</p>`
+            : html`
+              <ol class="dream-list">${ranked.map((dream, index) =>
+                this.#row(
+                  dream,
+                  html`
+                    <button
+                      title="Up"
+                      aria-label="Up"
+                      ?disabled="${index === 0}"
+                      @click="${() => this.#move(ranked, index, -1)}"
+                    >↑</button>
+                    <button
+                      title="Down"
+                      aria-label="Down"
+                      ?disabled="${index === ranked.length - 1}"
+                      @click="${() => this.#move(ranked, index, 1)}"
+                    >↓</button>
+                    ${drop(dream)}
+                  `,
+                )
+              )}</ol>
+            `}
+          ${proposed.length
+            ? html`
+              <h2>Proposed by agents</h2>
+              <p class="muted">No run takes one until you accept it.</p>
+              <ul class="dream-list">${proposed.map((dream) =>
+                this.#row(
+                  dream,
+                  html`
+                    <button
+                      @click="${() => this.#save(dream.id, {}, "open")}"
+                    >Accept</button>
+                    ${drop(dream)}
+                  `,
+                )
+              )}</ul>
+            `
+            : nothing}
+          ${past.length
+            ? html`
+              <details class="dreams-past">
+                <summary>Done and dropped (${past.length})</summary>
+                <ul class="dream-list">${past.map((dream) =>
+                  this.#row(
+                    dream,
+                    html`
+                      <button
+                        title="Put it back on the list"
+                        @click="${() => this.#save(dream.id, {}, "open")}"
+                      >Reopen</button>
+                    `,
+                  )
+                )}</ul>
+              </details>
+            `
+            : nothing}
+        </div>
+      </main>
+    `;
+  }
+}

@@ -3772,6 +3772,103 @@ button.plain.needs:hover {
 
 /* Claims */
 
+/* Dreams: the backlog spare quota is spent on. */
+.dreams-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px max(16px, calc((100% - 860px) / 2)) 40px;
+}
+
+.dreams-body h2 {
+  font-size: 0.95em;
+  margin: 18px 0 6px;
+}
+
+.dream-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+ol.dream-list {
+  counter-reset: dream;
+}
+
+ol.dream-list > .dream::before {
+  counter-increment: dream;
+  content: counter(dream) ".";
+  color: var(--muted);
+  margin-right: 6px;
+  float: left;
+  line-height: 28px;
+}
+
+.dream {
+  border-bottom: 1px solid var(--line);
+  padding: 4px 0;
+}
+
+.dream-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+}
+
+.dream-title {
+  background: none;
+  border: none;
+  padding: 0;
+  text-align: left;
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.dream-tags {
+  font-size: 0.85em;
+  white-space: nowrap;
+}
+
+.dream-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 4px;
+}
+
+.dream-more {
+  padding: 2px 0 6px 18px;
+  white-space: pre-wrap;
+}
+
+.dream.dropped .dream-title,
+.dream.done .dream-title {
+  color: var(--muted);
+}
+
+.dreams-add {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.dreams-add-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dreams-add-row input {
+  flex: 1;
+  min-width: 160px;
+}
+
+.dreams-past {
+  margin-top: 18px;
+}
+
 .claims-body {
   flex: 1;
   min-height: 0;
@@ -4342,6 +4439,7 @@ button.plain.needs:hover {
   .app.showing-list .pane,
   .app.showing-session .sidebar,
   .app.showing-claims .sidebar,
+  .app.showing-dreams .sidebar,
   .app.showing-new .sidebar {
     display: none;
   }

@@ -102,6 +102,12 @@ import {
   relocated as movedDirectory,
   renderRecord,
 } from "./handoff.ts";
+import {
+  type Dream,
+  DreamBook,
+  DreamError,
+  type DreamStatus,
+} from "./dreams.ts";
 import { FORECAST_WINDOW, usageRate } from "./forecast.ts";
 import { SPARE_WINDOWS, type SpareWindow, spendableByWindow } from "./spare.ts";
 import { acpUpdate } from "./acp.ts";
@@ -311,10 +317,12 @@ import {
   type PromptCommand,
   type ProviderDescription,
   type ProviderId,
+  type RankDreamsCommand,
   REAPED_KIND,
   type Receipt,
   type RedCiCommand,
   type RescueCheckoutCommand,
+  type SaveDreamCommand,
   type SaveTemplateCommand,
   type SessionDetails,
   type SessionOverview,
@@ -1058,6 +1066,8 @@ export class AgentHost implements HostApi {
   /** Null when the coordinator or the bus is turned off. */
   #coordinator: Coordinator | null = null;
   #claims: ClaimsEngine;
+  /** The backlog spare quota is spent on (docs/spare-quota.md). */
+  #dreams: DreamBook;
   #redCi: RedCiWatch;
   /** Quiet mode: a demo, a low battery (docs/quiet.md). */
   #quiet: Quiet;
@@ -1097,6 +1107,11 @@ export class AgentHost implements HostApi {
       options = { ...options, config: trialConfig(options.config) };
     }
     this.#store = options.store;
+    this.#dreams = new DreamBook(
+      options.store,
+      () => this.#newId(),
+      () => new Date(this.#now()),
+    );
     for (const driver of options.drivers) {
       this.#drivers.set(driver.source.id as ProviderId, driver);
     }
@@ -1163,6 +1178,7 @@ export class AgentHost implements HostApi {
           },
           worktreeChanges: options.worktreeChanges ?? worktreeChanges,
           assumptions: (sessionId) => this.#overviewOf(sessionId).assumptions,
+          proposeDream: (sessionId, raw) => this.#proposeDream(sessionId, raw),
           overview: (sessionId) => this.#overviewOf(sessionId),
           retitle: (sessionId, title) =>
             this.#updateSession(sessionId, { title }, false),
@@ -1472,6 +1488,7 @@ export class AgentHost implements HostApi {
    */
   async start(): Promise<void> {
     this.#store.recoverInFlightReceipts();
+    if (this.#config.helmDir) this.#dreams.seed(this.#config.helmDir);
     for (const act of this.#store.pendingHeldActs()) {
       this.#settleHeldAct(act.id, "orphaned", null, null);
     }
@@ -1797,6 +1814,7 @@ export class AgentHost implements HostApi {
         : {}),
       ...(this.#checkout ? { checkout: this.#checkout } : {}),
       templates: this.#store.templates(),
+      dreams: this.#dreams.list(),
       suggestions: this.#suggestions(),
       redCi: this.#redCi.status(),
       quiet: this.#quiet.status(),
@@ -3133,6 +3151,7 @@ export class AgentHost implements HostApi {
         (command.kind === "red-ci" && command.action !== "fix") ||
         command.kind === "check-profile" ||
         command.kind === "set-profile-paused" || isTemplateCommand(command) ||
+        command.kind === "save-dream" || command.kind === "rank-dreams" ||
         command.kind === "set-quiet"
       ? null
       : command.kind === "start" || command.kind === "red-ci"
@@ -3234,6 +3253,11 @@ export class AgentHost implements HostApi {
         await this.#checkProfile(provider, command.profile);
         return { signedIn: !this.#signedOut.has(command.profile) };
       })();
+    } else if (
+      command.kind === "save-dream" || command.kind === "rank-dreams"
+    ) {
+      // Dreams belong to no session.
+      outcome = (async () => await Promise.resolve(this.#runDreams(command)))();
     } else if (isTemplateCommand(command)) {
       // Templates belong to no session, and change none that has started.
       outcome = (async () =>
@@ -3567,6 +3591,55 @@ export class AgentHost implements HostApi {
     }
   }
 
+  /** The user's word on dreams: only theirs, never a session's. */
+  #runDreams(
+    command: SaveDreamCommand | RankDreamsCommand,
+  ): Record<string, unknown> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (
+      promptOrigin(command.issuedBy).kind !== "human" ||
+      command.issuedBy.startsWith("session:")
+    ) {
+      throw new CommandError("not-the-user", "Only the user edits dreams.");
+    }
+    try {
+      if (command.kind === "rank-dreams") {
+        this.#dreams.rank(command.order);
+        this.#notifyDreams();
+        return { ranked: command.order.length };
+      }
+      const dream = this.#dreams.save(
+        command.dreamId,
+        command.fields,
+        this.#config.helmDir ?? Deno.cwd(),
+        command.status as DreamStatus | undefined,
+      );
+      this.#notifyDreams();
+      return { dreamId: dream.id, status: dream.status };
+    } catch (error) {
+      if (error instanceof DreamError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
+
+  /** An agent's proposal for the dreams, which waits for the user's tap. */
+  #proposeDream(sessionId: string, raw: Record<string, unknown>): Dream {
+    const session = this.#store.session(sessionId);
+    const dream = this.#dreams.propose(
+      raw,
+      sessionId,
+      session?.repoRoot ?? session?.cwd ?? this.#config.helmDir ?? Deno.cwd(),
+    );
+    this.#notifyDreams();
+    return dream;
+  }
+
+  #notifyDreams(): void {
+    this.#notify({ type: "dreams", dreams: this.#dreams.list() });
+  }
+
   #notifyTemplates(): void {
     this.#notify({ type: "templates", templates: this.#store.templates() });
   }
@@ -3608,6 +3681,8 @@ export class AgentHost implements HostApi {
       | SetProfilePausedCommand
       | TemplateCommand
       | SetQuietCommand
+      | SaveDreamCommand
+      | RankDreamsCommand
     >,
     sessionId: string,
   ): Promise<Record<string, unknown>> {

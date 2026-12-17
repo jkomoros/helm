@@ -1,7 +1,8 @@
 # Spare quota
 
-Status: approved. Phase 2a (spare detection and the usage line) is built; the
-rest is not yet.
+Status: approved. Built: spare detection and the usage line; the Dreams backlog
+(`src/host/dreams.ts`, the `#/dreams` page, `propose_dream`, the seed list). Not
+yet: Spend it, the run, the automatic trigger.
 
 ## The problem
 
@@ -66,9 +67,10 @@ Ways in:
   decision 3.
 - **The spender itself** proposes what it found but did not have time for.
 
-The tab is **Dreams**, next to Claims. It has the ranked list, a proposed
-section, and "Last runs": each run's account, budget, spend, the items it
-touched and its report.
+The page is **Dreams** (`#/dreams`, in the header's ⋯ menu beside Claims). It
+has the ranked list (↑ and ↓; drag later if wanted), agents' proposals with
+**Accept** and **Drop**, an add box, and what is done or dropped, folded. "Last
+runs" comes with the run. **To dreams** on set-aside claims is not built yet.
 
 ## 2. Spare detection
 

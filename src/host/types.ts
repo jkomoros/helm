@@ -5,6 +5,7 @@
  * socket and outlive web server restarts.
  */
 
+import type { Dream } from "./dreams.ts";
 import type {
   ClaimAction,
   ClaimClass,
@@ -2073,8 +2074,28 @@ export interface SetProfilePausedCommand extends CommandBase {
   paused: boolean;
 }
 
+/**
+ * The user adds a dream (no `dreamId`) or edits one: only the fields named
+ * change, and `status` moves it (accepting a proposal is `open`). Only the
+ * user's own command can (docs/spare-quota.md).
+ */
+export interface SaveDreamCommand extends CommandBase {
+  kind: "save-dream";
+  dreamId?: string;
+  fields: Record<string, unknown>;
+  status?: string;
+}
+
+/** The user's order for dreams: the ids given first, in that order. */
+export interface RankDreamsCommand extends CommandBase {
+  kind: "rank-dreams";
+  order: string[];
+}
+
 export type Command =
   | StartCommand
+  | SaveDreamCommand
+  | RankDreamsCommand
   | SetProfilePausedCommand
   | RescueCheckoutCommand
   | CheckProfileCommand
@@ -2283,6 +2304,8 @@ export interface HostDescription {
   checkout?: CheckoutReport;
   /** Saved starts for a new session, by name. */
   templates: SessionTemplate[];
+  /** The dreams, the backlog spare quota is spent on. */
+  dreams: Dream[];
   suggestions: TemplateSuggestions;
   /** Red default branches, and repositories the watch is off for. */
   redCi: RedCiStatus;
@@ -2353,6 +2376,8 @@ export type HostNotification =
   /** The overviews of these sessions changed: each named, and those above. */
   | { type: "overview"; sessionIds: string[] }
   | { type: "templates"; templates: SessionTemplate[] }
+  /** The dreams changed; here they all are. */
+  | { type: "dreams"; dreams: Dream[] }
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "red-ci"; redCi: RedCiStatus }
   | { type: "quiet"; quiet: QuietStatus };

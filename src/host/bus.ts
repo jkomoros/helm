@@ -14,6 +14,7 @@
  * session may do.
  */
 
+import { type Dream, DreamError, MAX_DREAM_TITLE } from "./dreams.ts";
 import { statSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { expandHome } from "../config.ts";
@@ -285,6 +286,11 @@ export interface BusPort {
   worktreeChanges(dir: string): { root: string; files: string[] } | null;
   /** A session's assumptions, as its overview folds them. */
   assumptions(sessionId: string): AssumptionFold;
+  /**
+   * An agent's proposal for the dreams (docs/spare-quota.md); throws a
+   * DreamError for one it refuses.
+   */
+  proposeDream(sessionId: string, raw: Record<string, unknown>): Dream;
   /** A session's overview fold: its marks and their progress. */
   overview(sessionId: string): OverviewFold;
   /** Sets a session's title and tells the pages. */
@@ -581,6 +587,11 @@ scope. It is not for progress: marks and plan progress are for that.
 When you make a judgement call the user has not decided and a wrong guess
 would be costly to undo, record it with note_assumption: one decision per
 call, in a sentence they can lock or reject. They see it on your overview.
+
+When your work turns up something worth doing that nobody asked for (a
+follow-up, a risk, what you would do next), propose it with propose_dream,
+one item a call. It waits in the user's Dreams, the backlog helm spends
+spare quota on, until they accept it.
 
 If your session's title is wrong or too ambiguous for what you are now
 doing, rename it with rename_session, giving a reason. Not for small
@@ -1579,6 +1590,46 @@ export class Bus {
           },
         },
         (args) => this.#noteAssumption(sessionId, args),
+      ),
+      tool(
+        "propose_dream",
+        "Proposes an item for the user's Dreams: the standing backlog helm " +
+          "spends spare quota on, before an account's reset. Propose work " +
+          "worth doing that nobody asked for yet: what you would do next, " +
+          "a follow-up you saw, a risk worth fixing. It waits for the " +
+          "user's tap before any run takes it. One item per call; not for " +
+          "what you are about to do now.",
+        {
+          title: {
+            type: "string",
+            description: `One line, at most ${MAX_DREAM_TITLE} characters.`,
+          },
+          body: {
+            type: "string",
+            description: "What and why, with links to docs or PRs.",
+          },
+          kind: {
+            type: "string",
+            description: '"build" (ends in a PR), "think" (ends in a doc ' +
+              'or a pitch) or "review".',
+          },
+          size: {
+            type: "string",
+            description: '"S", "M" or "L": a guess at the work.',
+          },
+          risk: {
+            type: "string",
+            description: '"safe": a run may build it to a ready PR. "ask": ' +
+              "only design it and pitch it to the user.",
+          },
+          repo: {
+            type: "string",
+            description: "The directory it is done in. Left out, your " +
+              "session's repository.",
+            optional: true,
+          },
+        },
+        (args) => this.#proposeDream(sessionId, args),
       ),
       tool(
         "set_goal",
@@ -2889,6 +2940,18 @@ export class Bus {
    * An agent notes a judgement call of its own. helm writes the id and the
    * origin; nothing the agent passes settles one or makes it the user's.
    */
+  #proposeDream(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    try {
+      const dream = this.#port.proposeDream(caller.id, args);
+      return `Proposed as "${dream.title}". It waits in the user's Dreams ` +
+        "for their tap.";
+    } catch (error) {
+      if (error instanceof DreamError) throw new BusError(error.message);
+      throw error;
+    }
+  }
+
   #noteAssumption(callerId: string, args: Record<string, unknown>): string {
     const caller = this.#caller(callerId);
     let native: AssumptionEvent;

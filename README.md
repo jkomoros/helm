@@ -425,6 +425,16 @@ checkout itself, except in helm's own. A bus child inherits its parent's
 directory, so the children of a session in a worktree work there too, and
 `spawn_session` takes a `worktree` to give a child one of its own.
 
+**Picking the directory.** A path typed in the new-session form is offered the
+folders it could go on to (`folderSuggestions` in `src/host/folders.ts`, shown
+as the field's autocomplete). One that is not there is said so at the field,
+with near matches to click: a folder whose name holds the last part, or one a
+typo away. **Choose…** opens the Mac's own folder dialog (`osascript`, run only
+when pressed, one at a time) and fills in the folder chosen. It is offered only
+to a page on helm's own Mac: a local one, or a tailnet one whose address is one
+of the Mac's own (`onThisMachine` in `src/web/auth.ts`). A phone never pops a
+dialog on an unattended Mac.
+
 **How full the context is.** A session's header shows how much of its model's
 context window its own thread used on its newest call ("62% context"; hover for
 the exact tokens), in the warning colour from 80% and the error colour from 95%,

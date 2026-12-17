@@ -9,7 +9,7 @@ import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 const cwd = Deno.makeTempDirSync({ prefix: "helm-test-" });
 globalThis.addEventListener("unload", () => Deno.removeSync(cwd));
 
-async function rig() {
+async function rig(folderDialog?: string[]) {
   const store = new Store(":memory:");
   const driver = new FakeDriver();
   const host = new AgentHost({
@@ -21,6 +21,7 @@ async function rig() {
       defaultMode: "auto",
       defaultSandbox: true,
       idleReleaseMinutes: 0,
+      folderDialog,
     },
     resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: null }),
   });
@@ -440,5 +441,40 @@ Deno.test("a panel's page is served only to helm's own page, under its own polic
   });
   await call;
   assertEquals((await get(`/panel/${act.id}`, same)).response.status, 404);
+  await stop();
+});
+
+Deno.test("the folder dialog opens only for a page on this Mac", async () => {
+  const marker = Deno.makeTempFileSync({ prefix: "helm-dialog-" });
+  Deno.removeSync(marker);
+  // A stand-in for osascript that leaves a mark when it runs.
+  const { base, stop } = await rig([
+    "sh",
+    "-c",
+    `touch "${marker}"; echo "${cwd}/"`,
+    "sh",
+  ]);
+  const away = await connect(base, {
+    "tailscale-user-login": "alice@example.com",
+    "x-forwarded-for": "100.64.200.200",
+  });
+  assertEquals((await away.next("hello")).onThisMachine, false);
+  away.send({ type: "choose-folder" });
+  assert((await away.next("error")).message.includes("helm's own Mac"));
+  assertEquals(await Deno.stat(marker).then(() => true, () => false), false);
+  await away.close();
+
+  const here = await connect(base);
+  assertEquals((await here.next("hello")).onThisMachine, true);
+  here.send({ type: "choose-folder", near: cwd });
+  assertEquals((await here.next("folder-chosen")).path, cwd);
+  assertEquals(await Deno.stat(marker).then(() => true, () => false), true);
+  // The form is told what is under a typed path, and what is near it.
+  here.send({ type: "directory", cwd: `${cwd}-nope` });
+  const answer = await here.next("directory");
+  assertEquals(answer.info, null);
+  assertEquals(Array.isArray(answer.suggestions), true);
+  await here.close();
+  Deno.removeSync(marker);
   await stop();
 });

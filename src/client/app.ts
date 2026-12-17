@@ -425,6 +425,14 @@ export class HelmApp extends LitElement {
   #directoryAsked = "";
   #directory: DirectoryInfo | null = null;
   #directoryTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Whether helm has answered about `#directoryAsked`. */
+  #directoryAnswered = false;
+  /** Folders the typed directory could mean, as helm last suggested. */
+  #folderSuggestions: string[] = [];
+  /** The page is on helm's own Mac, where its folder dialog would open. */
+  #onThisMachine = false;
+  /** The Mac's folder dialog is open, and its answer awaited. */
+  #choosingFolder = false;
   /** The new-session form shows a path to type, not the list of folders. */
   #otherFolder = false;
   /** Why the form's directory was changed from the one given, if it was. */
@@ -772,6 +780,7 @@ export class HelmApp extends LitElement {
         }
         this.#loaded = true;
         this.#user = message.user;
+        this.#onThisMachine = message.onThisMachine === true;
         this.#description = message.description;
         this.#sessions = new Map(message.sessions.map((s) => [s.id, s]));
         this.#held = new Map();
@@ -829,8 +838,14 @@ export class HelmApp extends LitElement {
         }
         this.#redCi = message.redCi;
         break;
+      case "folder-chosen":
+        this.#choosingFolder = false;
+        if (message.path) this.#useFolder(message.path);
+        break;
       case "directory":
         if (message.cwd !== this.#directoryAsked) break;
+        this.#directoryAnswered = true;
+        this.#folderSuggestions = message.suggestions ?? [];
         if (message.info?.linkedWorktree && message.info.repoRoot) {
           // The form never starts a session in a linked worktree: it
           // offers the repository, which can make one of its own.
@@ -5776,11 +5791,16 @@ export class HelmApp extends LitElement {
       this.#drafts.set("new:cwd", value);
       this.requestUpdate();
     };
+    // Told at the field once helm has said there is no such folder.
+    const missing = other && cwd.trim() !== "" &&
+      cwd.trim() === this.#directoryAsked && this.#directoryAnswered &&
+      this.#directory === null && this.#folderNote === null;
     return html`
       ${folders.length > 0
         ? html`
           <label>
             Directory
+            <span class="folder-line">
             <select class="folder" @change="${pick}">
               ${folders.map((dir) =>
                 html`
@@ -5790,9 +5810,11 @@ export class HelmApp extends LitElement {
                 `
               )}
               <option value="${OTHER_FOLDER}" .selected="${other}">
-                Choose another folder…
+                Type another folder…
               </option>
             </select>
+            ${other ? nothing : this.#chooseButton(cwd)}
+            </span>
           </label>
         `
         : nothing}
@@ -5800,10 +5822,13 @@ export class HelmApp extends LitElement {
         ? html`
           <label>
             ${folders.length > 0 ? "Path" : "Directory"}
+            <span class="folder-line">
             <input
               name="cwd"
               data-draft="new:cwd"
               required
+              list="folder-suggestions"
+              aria-invalid="${missing ? "true" : "false"}"
               autocomplete="off"
               autocapitalize="off"
               spellcheck="false"
@@ -5821,13 +5846,83 @@ export class HelmApp extends LitElement {
                 );
               }}"
             >
+            ${this.#chooseButton(cwd)}
+            </span>
+            <datalist id="folder-suggestions">
+              ${this.#folderSuggestions.map((dir) =>
+                html`<option value="${dir}"></option>`
+              )}
+            </datalist>
           </label>
+          ${missing ? this.#missingFolder(cwd) : nothing}
         `
         : html`<input type="hidden" name="cwd" .value="${cwd}">`}
       ${this.#folderNote
         ? html`<p class="hint">${this.#folderNote}</p>`
         : nothing}
     `;
+  }
+
+  /**
+   * Choose…, which opens the Mac's own folder dialog: only on a page on
+   * helm's Mac, since the dialog opens on that Mac's screen.
+   */
+  #chooseButton(cwd: string): TemplateResult | typeof nothing {
+    if (!this.#onThisMachine) return nothing;
+    return html`
+      <button
+        type="button"
+        class="choose-folder"
+        title="Pick a folder in the Mac's own dialog"
+        ?disabled="${this.#choosingFolder}"
+        @click="${() => {
+          this.#choosingFolder = true;
+          this.#connection.send({
+            type: "choose-folder",
+            ...(cwd.trim() ? { near: cwd.trim() } : {}),
+          });
+          this.requestUpdate();
+        }}"
+      >${this.#choosingFolder ? "Choosing…" : "Choose…"}</button>
+    `;
+  }
+
+  /** Says, at the field, that the typed folder is not there, and offers near ones. */
+  #missingFolder(cwd: string): TemplateResult {
+    const typed = cwd.trim();
+    const near = this.#folderSuggestions.slice(0, 4);
+    return html`
+      <div class="folder-missing" role="alert">
+        <p>${/^[~/]/.test(typed)
+          ? `There is no folder at ${typed}.`
+          : "Give the whole path, starting with / or ~/."}</p>
+        ${near.length > 0
+          ? html`
+            <p class="folder-near">
+              Did you mean ${near.map((dir) =>
+                html`
+                  <button
+                    type="button"
+                    class="plain"
+                    @click="${() => this.#useFolder(dir)}"
+                  >${dir}</button>
+                `
+              )}
+            </p>
+          `
+          : nothing}
+      </div>
+    `;
+  }
+
+  /** Puts a folder in the form: from the list when it is there, else typed. */
+  #useFolder(dir: string): void {
+    const folders = this.#description?.recentDirectories ?? [];
+    this.#otherFolder = !folders.includes(dir);
+    this.#folderNote = null;
+    this.#drafts.set("new:cwd", dir);
+    this.#askDirectory(dir);
+    this.requestUpdate();
   }
 
   /** What helm said of `cwd`, if that is what it was asked last. */
@@ -5843,6 +5938,8 @@ export class HelmApp extends LitElement {
     this.#directoryTimer = setTimeout(() => {
       this.#directoryAsked = wanted;
       this.#directory = null;
+      this.#directoryAnswered = false;
+      this.#folderSuggestions = [];
       if (wanted) this.#connection.send({ type: "directory", cwd: wanted });
       this.requestUpdate();
     }, 250);

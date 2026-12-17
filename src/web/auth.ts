@@ -120,6 +120,36 @@ export function authorize(
 }
 
 /**
+ * Whether an authorized request comes from a browser on this Mac: a local
+ * one, or a tailnet one whose address (the last `X-Forwarded-For` entry,
+ * the one `tailscale serve` adds) is one of this Mac's own. Only what opens
+ * on this Mac's screen, such as its folder dialog, goes by it: it widens
+ * nothing a page may do.
+ */
+export function onThisMachine(
+  headers: Headers,
+  user: string,
+  ownAddresses: () => string[],
+): boolean {
+  if (user === "local") return true;
+  const forwarded = headers.get("x-forwarded-for");
+  if (!forwarded) return false;
+  const last = forwarded.split(",").pop()!.trim().replace(/^\[|\]$/g, "");
+  return last !== "" && ownAddresses().includes(last);
+}
+
+/** This Mac's own addresses, on every interface. */
+export function machineAddresses(): string[] {
+  try {
+    return Deno.networkInterfaces().map((each) =>
+      each.address.replace(/%.*$/, "")
+    );
+  } catch {
+    return [];
+  }
+}
+
+/**
  * Whether a WebSocket upgrade comes from helm's own page. Browsers send
  * cookies and reach loopback from any site, and do not apply the same-origin
  * policy to WebSockets, so without this any web page open on an allowed

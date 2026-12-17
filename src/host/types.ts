@@ -2451,6 +2451,17 @@ export interface HostApi {
    */
   directoryInfo(dir: string): DirectoryInfo | undefined;
   /**
+   * Folders a directory being typed in the new-session form could mean: what
+   * is under it, or near matches for one that is not there.
+   */
+  folderSuggestions(typed: string): string[];
+  /**
+   * Opens the Mac's own folder dialog, at `near` when that is a folder, and
+   * gives the folder the user chose, or null. Only for a page on this Mac,
+   * and only when the user asks: the dialog opens on this Mac's screen.
+   */
+  chooseFolder(near?: string): Promise<string | null>;
+  /**
    * An image attached to a message, by the `ref` its prompt event gives, for
    * the page to show. Undefined for anything else.
    */

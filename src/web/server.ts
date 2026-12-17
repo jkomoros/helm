@@ -13,6 +13,8 @@ import {
   authorize,
   KEY_HEADER,
   keyMatches,
+  machineAddresses,
+  onThisMachine,
   sameOrigin,
   SOCKET_PROTOCOL,
   socketKey,
@@ -58,6 +60,8 @@ export interface WebServerOptions {
    * every open page is told so it can reload.
    */
   assets: PageAssets;
+  /** This Mac's own addresses (`machineAddresses`). For tests. */
+  machineAddresses?: () => string[];
 }
 
 /** The header every response carries, so a page can notice a new server. */
@@ -81,6 +85,8 @@ interface Connection {
   socket: WebSocket;
   user: string;
   openSession: string | null;
+  /** The page is on helm's own Mac (`onThisMachine`). */
+  local: boolean;
 }
 
 /**
@@ -326,6 +332,20 @@ export function createHandler(options: WebServerOptions) {
           type: "directory",
           cwd: message.cwd,
           info: host.directoryInfo(message.cwd) ?? null,
+          suggestions: host.folderSuggestions(message.cwd),
+        });
+        return;
+      case "choose-folder":
+        if (!connection.local) {
+          send(connection, {
+            type: "error",
+            message: "The folder dialog opens only on helm's own Mac.",
+          });
+          return;
+        }
+        send(connection, {
+          type: "folder-chosen",
+          path: await host.chooseFolder(message.near),
         });
         return;
       case "claims":
@@ -343,6 +363,11 @@ export function createHandler(options: WebServerOptions) {
   };
 
   const upgrade = (request: Request, user: string): Response => {
+    const local = onThisMachine(
+      request.headers,
+      user,
+      options.machineAddresses ?? machineAddresses,
+    );
     const offered = request.headers.get("sec-websocket-protocol") ?? "";
     const { socket, response } = Deno.upgradeWebSocket(
       request,
@@ -350,13 +375,19 @@ export function createHandler(options: WebServerOptions) {
         ? { protocol: SOCKET_PROTOCOL }
         : {},
     );
-    const connection: Connection = { socket, user, openSession: null };
+    const connection: Connection = {
+      socket,
+      user,
+      openSession: null,
+      local,
+    };
     socket.onopen = () => {
       connections.add(connection);
       send(connection, {
         type: "hello",
         version: assets.version,
         user,
+        onThisMachine: local,
         description: host.describe(),
         sessions: host.listSessions(),
         held: host.pendingHeldActs(),

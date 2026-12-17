@@ -88,6 +88,8 @@ export type ServerMessage =
     type: "hello";
     version: string;
     user: string;
+    /** The page is on helm's own Mac, so the Mac's dialogs open before it. */
+    onThisMachine: boolean;
     description: HostDescription;
     sessions: SessionRecord[];
     held: HeldAct[];
@@ -128,8 +130,19 @@ export type ServerMessage =
   | { type: "red-ci"; redCi: RedCiStatus }
   /** Quiet mode changed. */
   | { type: "quiet"; quiet: QuietStatus }
-  /** The answer to `directory`; `info` is null for no directory. */
-  | { type: "directory"; cwd: string; info: DirectoryInfo | null }
+  /**
+   * The answer to `directory`; `info` is null for no directory. The
+   * suggestions are folders the typed path could go on to, or near matches
+   * for one that is not there.
+   */
+  | {
+    type: "directory";
+    cwd: string;
+    info: DirectoryInfo | null;
+    suggestions: string[];
+  }
+  /** The answer to `choose-folder`: the folder chosen, or null for none. */
+  | { type: "folder-chosen"; path: string | null }
   /** One live event of the session this socket has open. */
   | { type: "event"; event: EventRecord }
   /**
@@ -195,6 +208,11 @@ export type ClientMessage =
   | { type: "claims"; claimId?: string }
   /** Asks what the new-session form should know about a directory. */
   | { type: "directory"; cwd: string }
+  /**
+   * Opens the folder dialog on helm's Mac, at `near` when that is a folder:
+   * only from a page on that Mac, when the user presses Choose.
+   */
+  | { type: "choose-folder"; near?: string }
   | { type: "command"; command: ClientCommand };
 
 /** Events sent when a session is opened cold, and per older page. */
@@ -1017,6 +1035,11 @@ export function parseClientMessage(
       };
     case "directory":
       return { type: "directory", cwd: text(raw.cwd, "cwd", 4096) };
+    case "choose-folder":
+      return {
+        type: "choose-folder",
+        near: optionalText(raw.near, "near", 4096),
+      };
     case "command":
       return { type: "command", command: parseCommand(raw.command, issuedBy) };
     default:

@@ -18,6 +18,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { branchName, validBranchName } from "../branch-name.ts";
 import { expandHome } from "../config.ts";
+import { chooseFolder, FOLDER_DIALOG, folderSuggestions } from "./folders.ts";
 import {
   attachedNote,
   readAttachedImage,
@@ -376,6 +377,8 @@ export interface HostConfig {
   nameSessions?: boolean;
   /** Where files sent with feedback are kept. Without it they are refused. */
   dataDir?: string;
+  /** The folder dialog's command (`FOLDER_DIALOG`). For tests. */
+  folderDialog?: string[];
   /**
    * helm's own checkout, where the orchestrator session works, and no other
    * session may.
@@ -973,6 +976,8 @@ function questionAnswers(
 }
 
 export class AgentHost implements HostApi {
+  /** The folder dialog open on this Mac, if one is. */
+  #choosingFolder: Promise<string | null> | null = null;
   #store: Store;
   #drivers = new Map<ProviderId, AgentDriver>();
   #config: HostConfig;
@@ -1860,6 +1865,19 @@ export class AgentHost implements HostApi {
       linkedWorktree: !primary && linkedWorktreeTop(dir) !== null,
       worktreePlace: place,
     };
+  }
+
+  folderSuggestions(typed: string): string[] {
+    return folderSuggestions(typed);
+  }
+
+  chooseFolder(near?: string): Promise<string | null> {
+    // One dialog at a time: a second press while it is open waits on it.
+    this.#choosingFolder ??= chooseFolder(
+      this.#config.folderDialog ?? FOLDER_DIALOG,
+      near,
+    ).finally(() => this.#choosingFolder = null);
+    return this.#choosingFolder;
   }
 
   /** The folders a new session is offered: see `folderChoices`. */

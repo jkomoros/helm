@@ -8,13 +8,20 @@ before its weekly window resets, and if so, when and for how long?
 One line under the Usage head:
 
 - `On track`, muted, when no provider is projected to run dry within a week.
-- `⚠ Claude dry Fri 3p–Sat 9a`, amber, for the first gap of the provider that
-  runs dry soonest. `dry now–…` when it already is; `dry from Fri 3p` when the
-  gap outlasts the week projected.
+- `⚠ Claude dry in 1d 13h · back Tue 2p`, amber, for the first gap of the
+  provider that runs dry soonest: first how long until it runs dry, then when a
+  weekly window resets and it is back. `dry now · back …` when it already is;
+  just `dry in 1d 13h` when the gap outlasts the week projected. (A bare
+  `Sat 3a–Tue 2p` read as "dry sometime between Saturday and Tuesday".)
 
 Its hover, and the open panel, give each provider: how fast it is used
-(`~38% of an account a day`), across how many accounts, and its gap or that it
-lasts. Nothing shows until some account has a weekly rate.
+(`~38% of an account a day`), across how many accounts, and that it lasts or, in
+full, when it runs out, how long until then, when it is back and how long it is
+without
+(`At that pace it runs out Saturday, Dec 19, 3:12 AM, in 1d 13h;
+back when a weekly window resets Tuesday, Dec 22, 2:00 PM, ~2d 11h without
+it.`).
+Nothing shows until some account has a weekly rate.
 
 ## History
 

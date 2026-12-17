@@ -7,7 +7,11 @@ import {
 } from "../src/host/forecast.ts";
 import { Store } from "../src/host/store.ts";
 import type { ProfileLimit } from "../src/host/types.ts";
-import { forecastLine } from "../src/client/usage.ts";
+import {
+  durationGlance,
+  forecastLine,
+  whenGlance,
+} from "../src/client/usage.ts";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-12-16T12:00:00Z");
@@ -140,8 +144,46 @@ Deno.test("the line says on track, or who runs dry when", () => {
     NOW,
   )!;
   assertEquals(dry.level, "warn");
-  assert(dry.text.startsWith("⚠ Claude dry now–"), dry.text);
-  assert(dry.title.includes("(18h)"));
+  assertEquals(
+    dry.text,
+    `⚠ Claude dry now · back ${whenGlance(NOW + 18 * HOUR, NOW)}`,
+  );
+  assert(dry.title.includes("~18h without it"), dry.title);
+  const later = forecastLine(
+    [{
+      provider: "claude",
+      accounts: 2,
+      demand: 0.1,
+      gap: { start: NOW + 37 * HOUR, end: NOW + 96 * HOUR },
+    }],
+    () => "Claude",
+    NOW,
+  )!;
+  assertEquals(
+    later.text,
+    `⚠ Claude dry in 1d 13h · back ${whenGlance(NOW + 96 * HOUR, NOW)}`,
+  );
+  assert(later.title.includes(", in 1d 13h;"), later.title);
+  assert(later.title.includes("~2d 11h without it"), later.title);
+  const open = forecastLine(
+    [{
+      provider: "claude",
+      accounts: 1,
+      demand: 0.1,
+      gap: { start: NOW + 30 * 60_000, end: null },
+    }],
+    () => "Claude",
+    NOW,
+  )!;
+  assertEquals(open.text, "⚠ Claude dry in 30m");
+});
+
+Deno.test("a duration reads as tightly as it can", () => {
+  assertEquals(durationGlance(20_000), "1m");
+  assertEquals(durationGlance(45 * 60_000), "45m");
+  assertEquals(durationGlance(13 * HOUR), "13h");
+  assertEquals(durationGlance(48 * HOUR), "2d");
+  assertEquals(durationGlance(37 * HOUR), "1d 13h");
 });
 
 Deno.test("the store keeps a figure when it moves, and prunes old ones", () => {

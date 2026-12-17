@@ -262,6 +262,7 @@ import { copyable, copyButton, writeClipboard } from "./copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { isSwitchKey } from "./switch-rank.ts";
+import { NeedsGrace } from "./needs-grace.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
@@ -536,6 +537,17 @@ export class HelmApp extends LitElement {
   /** Fires when the next usage window resets. */
   #resetTimer: ReturnType<typeof setTimeout> | undefined;
   #sounds = new Sounds(() => this.#currentId, () => this.requestUpdate());
+  /**
+   * Which sessions have needed the human long enough to count in Needs
+   * you, the tab's count and the chime (needs-grace.ts).
+   */
+  #grace = new NeedsGrace((ids) => {
+    for (const id of ids) {
+      const session = this.#sessions.get(id);
+      if (session && !quiet(session)) this.#sounds.needs(id);
+    }
+    this.requestUpdate();
+  });
   /** The keyboard shortcuts' list is open. */
   #showHelp = false;
   /** Quiet mode as the host last said (docs/quiet.md). */
@@ -937,10 +949,7 @@ export class HelmApp extends LitElement {
       case "red-ci":
         // A break newly offered chimes, as a session coming to need you does.
         for (const repo of newlyRed(this.#redCi, message.redCi)) {
-          this.#sounds.observe(`red-ci:${repo}`, "idle", "idle", {
-            before: false,
-            after: true,
-          });
+          this.#sounds.needs(`red-ci:${repo}`);
         }
         this.#redCi = message.redCi;
         break;
@@ -1132,7 +1141,22 @@ export class HelmApp extends LitElement {
         this.#fail(message.message);
         return;
     }
+    this.#observeNeeds(message.type === "hello");
     this.requestUpdate();
+  }
+
+  /**
+   * Tells the grace period who waits on the human now. What a page is
+   * handed when it connects has waited already, and counts at once.
+   */
+  #observeNeeds(connected: boolean): void {
+    const needing: string[] = [];
+    for (const session of this.#sessions.values()) {
+      if (waitsOnYou(session, this.#heldCount(session))) {
+        needing.push(session.id);
+      }
+    }
+    this.#grace.observe(needing, connected);
   }
 
   #views(): TranscriptView[] {
@@ -1143,7 +1167,9 @@ export class HelmApp extends LitElement {
   #showTab(): void {
     // Mid-demo the tab shows no count to the room.
     const held = this.#quiet.demo ? 0 : waitingCount(
-      this.#sessions.values(),
+      [...this.#sessions.values()].filter((session) =>
+        this.#grace.settled(session.id)
+      ),
       (id) => this.#held.get(id)?.length ?? 0,
     ) + redWaiting(this.#redCi).length;
     const session = this.#currentId
@@ -3222,7 +3248,10 @@ export class HelmApp extends LitElement {
         !session.archived
       ) {
         orchestrators.push(session);
-      } else if (waitsOnYou(session, this.#heldCount(session))) {
+      } else if (
+        waitsOnYou(session, this.#heldCount(session)) &&
+        this.#grace.settled(session.id)
+      ) {
         needsYou.push(session);
       } else if (nested(session)) {
         children.set(session.parentId!, [

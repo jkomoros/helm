@@ -266,7 +266,21 @@ export class Sounds {
   ): void {
     const chime = (asks && asksChime(asks.before, asks.after)) ??
       lifecycle ?? chimeFor(before, after);
-    if (!chime) return;
+    // Coming to need the human chimes once it has for a while: `needs`,
+    // told by the grace period (needs-grace.ts), not here.
+    if (!chime || chime === "needs") return;
+    this.#chime(session, chime);
+  }
+
+  /**
+   * A session, or a repository's red CI, has come to need the human: the
+   * `needs` chime, unless the human is watching it.
+   */
+  needs(session: string): void {
+    this.#chime(session, "needs");
+  }
+
+  #chime(session: string, chime: Chime): void {
     const now = Date.now();
     if (watched(this.#everyone(now), session, now)) return;
     if (this.#coalescer.add(chime, now)) {

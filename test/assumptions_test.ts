@@ -368,3 +368,85 @@ Deno.test("the overview leaves a session with no assumptions without any", async
   assertEquals(r.host.sessionOverview(id)!.assumptions, []);
   await r.host.stop();
 });
+
+Deno.test("a seen assumption stops counting as open, and can still be settled or replaced", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const open = () =>
+    r.host.listSessions().find((s) => s.id === id)!.phase?.assumptions;
+  for (const text of ["Use SQLite.", "Ship it behind a flag.", "Keep v1."]) {
+    await r.driver.tool(id, "note_assumption", { text });
+  }
+  assertEquals(open(), 3);
+  const ack = (assumption: string) =>
+    r.execute({
+      kind: "settle-assumption",
+      sessionId: id,
+      assumption,
+      verdict: "ack",
+    });
+  for (const each of ["a1", "a2", "a3"]) {
+    const done = await ack(each);
+    assertEquals(done.status, "succeeded", JSON.stringify(done));
+  }
+  // Listed still, as seen, and no longer open; the agent is told nothing.
+  assertEquals(states(r, id), [
+    "a1:acknowledged",
+    "a2:acknowledged",
+    "a3:acknowledged",
+  ]);
+  assertEquals(open(), undefined);
+  await settle();
+  assertEquals(notes(r, id), []);
+  // Seen twice is refused.
+  assertEquals((await ack("a1")).error?.code, "settled");
+  // The user can still lock one, and the agent is told of that.
+  const locked = await r.execute({
+    kind: "settle-assumption",
+    sessionId: id,
+    assumption: "a1",
+    verdict: "lock",
+  });
+  assertEquals(locked.status, "succeeded", JSON.stringify(locked));
+  await settle();
+  assertEquals(notes(r, id).length, 1);
+  // Or reject one, with their words.
+  const rejected = await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "Not v1.",
+    rejects: "a3",
+  });
+  assertEquals(rejected.status, "succeeded", JSON.stringify(rejected));
+  // And the agent may still replace a seen one, unlike a locked one.
+  const next = await r.driver.tool(id, "note_assumption", {
+    text: "Ship it to everyone.",
+    replaces: "a2",
+  });
+  assertEquals(next.isError, false, next.text);
+  assertEquals(states(r, id), [
+    "a1:locked",
+    "a2:superseded",
+    "a3:rejected",
+    "a4:open",
+  ]);
+  assertEquals(open(), 1);
+  await r.host.stop();
+});
+
+Deno.test("a seen assumption stays seen across a restart", async () => {
+  const store = new Store(":memory:");
+  const first = await rig({ store });
+  const id = await first.start();
+  await first.driver.tool(id, "note_assumption", { text: "Use SQLite." });
+  await first.execute({
+    kind: "settle-assumption",
+    sessionId: id,
+    assumption: "a1",
+    verdict: "ack",
+  });
+  await first.host.stop();
+  const second = await rig({ store });
+  assertEquals(states(second, id), ["a1:acknowledged"]);
+  await second.host.stop();
+});

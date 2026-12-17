@@ -108,6 +108,8 @@ export interface OverviewContext {
   restore: (mark: OverviewMark) => void;
   /** The user locks an open assumption. */
   lock: (assumption: OverviewAssumption) => void;
+  /** The user marks one seen, with no opinion: it stops counting as open. */
+  acknowledge: (assumption: OverviewAssumption) => void;
   /**
    * The user rejects one, with what they want instead (or nothing), sent to
    * the agent at once; resolves true once it has gone.
@@ -681,8 +683,10 @@ function assumptionRow(
   const busy = context.busy(`assume:${assumption.id}`);
   const settled = assumption.settled;
   const insteadKey = `assume:instead:${context.session.id}:${assumption.id}`;
-  const correcting = assumption.state === "open" &&
-    context.open.has(insteadKey);
+  // A seen one can still be locked or rejected, as an open one can.
+  const settleable = assumption.state === "open" ||
+    assumption.state === "acknowledged";
+  const correcting = settleable && context.open.has(insteadKey);
   const files = context.replyFiles(
     `assume:${context.session.id}:${assumption.id}`,
   );
@@ -705,8 +709,12 @@ function assumptionRow(
     <li class="assumption ${assumption.state}">
       <span class="assumption-id">${assumption.id}</span>
       <span class="assumption-text">${inlineMarkdown(assumption.text)}</span>
-      ${assumption.state === "open" && !correcting
+      ${settleable && !correcting
         ? html`
+          ${assumption.state === "acknowledged"
+            ? html`<span class="muted assumption-state">seen · no
+              opinion</span>`
+            : nothing}
           <span class="assumption-actions">
             <button
               title="Lock it: the agent is told to hold to it, and cannot replace it"
@@ -724,9 +732,20 @@ function assumptionRow(
                 setTimeout(() => document.getElementById(insteadKey)?.focus());
               }}"
             >No, instead…</button>
+            ${assumption.state === "open"
+              ? html`
+                <button
+                  class="plain"
+                  title="Seen, no opinion: it stops counting as open, and the agent is told nothing. You can still lock or reject it later."
+                  aria-label="Mark ${assumption.id} seen, with no opinion"
+                  ?disabled="${busy}"
+                  @click="${() => context.acknowledge(assumption)}"
+                >Seen</button>
+              `
+              : nothing}
           </span>
         `
-        : assumption.state === "open"
+        : settleable
         ? nothing
         : assumption.state === "locked"
         ? html`
@@ -810,11 +829,14 @@ function assumptionsSection(
   const rest = all.filter((each) =>
     each.state === "rejected" || each.state === "superseded"
   );
+  const seen = all.filter((each) => each.state === "acknowledged");
   const lockedKey = `assumptions:locked:${overview.sessionId}`;
+  const seenKey = `assumptions:seen:${overview.sessionId}`;
   const restKey = `assumptions:rest:${overview.sessionId}`;
   const counts = [
     locked.length > 0 ? `🔒 ${locked.length} locked` : "",
     open.length > 0 ? `${open.length} open` : "",
+    seen.length > 0 ? `${seen.length} seen` : "",
     rest.length > 0 ? `${rest.length} set aside` : "",
   ].filter(Boolean).join(" · ");
   const fold = (
@@ -848,6 +870,7 @@ function assumptionsSection(
         }</ul>`
         : nothing}
       ${fold(lockedKey, "Locked", locked)}
+      ${fold(seenKey, "Seen", seen)}
       ${fold(restKey, "Rejected or replaced", rest)}
     </section>
   `;

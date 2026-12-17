@@ -1359,6 +1359,7 @@ export class AgentHost implements HostApi {
           park: (caller, args, options) =>
             this.#waits.park(caller, args, options),
           deployTargets: () => this.#waits.deployTargetNames(),
+          releaseTargets: () => this.#waits.releaseTargetNames(),
         },
         bus,
         options.now,

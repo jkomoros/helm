@@ -29,6 +29,7 @@ import {
   DEFAULT_SELF_PARK_CONFIG,
   type DeployTarget,
   type RefReader,
+  type ReleaseTarget,
   type SelfParkConfig,
 } from "./host/waits.ts";
 import {
@@ -718,7 +719,60 @@ export function selfParkConfig(raw: unknown): SelfParkConfig {
   if (given.deployTargets !== undefined) {
     config.deployTargets = deployTargets(given.deployTargets);
   }
+  if (given.releaseTargets !== undefined) {
+    config.releaseTargets = releaseTargets(given.releaseTargets);
+  }
   return config;
+}
+
+/**
+ * `selfPark.releaseTargets`: by name, a GitHub repository and, optionally,
+ * globs its release tags and build assets must match, and whether a
+ * prerelease counts.
+ */
+function releaseTargets(raw: unknown): Record<string, ReleaseTarget> {
+  const where = "helm config: selfPark.releaseTargets";
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error(`${where} must be an object of targets by name`);
+  }
+  const targets: Record<string, ReleaseTarget> = {};
+  for (const [name, item] of Object.entries(raw)) {
+    const at = `${where}.${name}`;
+    if (!/^[\w.-]+$/.test(name)) {
+      throw new Error(`${at}: a name is letters, digits, ".", "_" or "-"`);
+    }
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new Error(`${at} must be an object`);
+    }
+    const given = item as Record<string, unknown>;
+    for (const key of Object.keys(given)) {
+      if (!["repo", "tag", "asset", "prerelease"].includes(key)) {
+        throw new Error(`${at}: unknown key ${key}`);
+      }
+    }
+    const { repo, tag, asset, prerelease } = given;
+    if (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+      throw new Error(`${at}.repo must be a GitHub owner/name`);
+    }
+    for (const [key, value] of [["tag", tag], ["asset", asset]] as const) {
+      if (
+        value !== undefined &&
+        (typeof value !== "string" || !value.trim() || value.startsWith("-"))
+      ) {
+        throw new Error(`${at}.${key} must be a glob, such as app-*`);
+      }
+    }
+    if (prerelease !== undefined && typeof prerelease !== "boolean") {
+      throw new Error(`${at}.prerelease must be true or false`);
+    }
+    targets[name] = {
+      repo,
+      ...(typeof tag === "string" ? { tag: tag.trim() } : {}),
+      ...(typeof asset === "string" ? { asset: asset.trim() } : {}),
+      ...(typeof prerelease === "boolean" ? { prerelease } : {}),
+    };
+  }
+  return targets;
 }
 
 /**

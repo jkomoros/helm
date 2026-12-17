@@ -62,6 +62,7 @@ async function judged(options: { calls?: number } = {}) {
       judgeCallsPerDay: options.calls ?? 50,
       refReaders: [reader],
       deployTargets: {},
+      releaseTargets: {},
     },
   });
   const id = await r.start();

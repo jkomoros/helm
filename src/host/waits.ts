@@ -65,6 +65,23 @@ export interface SelfParkConfig {
    * default. The user writes these; an agent only names one.
    */
   deployTargets: Record<string, DeployTarget>;
+  /**
+   * Releases an agent may wait on with `release` by name, so it need not
+   * know the repository, tag pattern or build asset. None by default.
+   */
+  releaseTargets: Record<string, ReleaseTarget>;
+}
+
+/**
+ * A named release to wait on: a published release of `repo` whose tag
+ * matches `tag`, with an uploaded asset matching `asset` (both globs).
+ */
+export interface ReleaseTarget {
+  repo: string;
+  tag?: string;
+  asset?: string;
+  /** Whether a prerelease counts. */
+  prerelease?: boolean;
 }
 
 /**
@@ -109,6 +126,7 @@ export const DEFAULT_SELF_PARK_CONFIG: SelfParkConfig = {
   judgeCallsPerDay: 50,
   refReaders: [],
   deployTargets: {},
+  releaseTargets: {},
 };
 
 /** What the judge is shown, at most. */
@@ -139,6 +157,7 @@ const KINDS = new Set<WaitCondition["kind"]>([
   "landed",
   "command",
   "deployed",
+  "release",
   "text",
   "helm",
 ]);
@@ -146,7 +165,7 @@ const KINDS = new Set<WaitCondition["kind"]>([
 /** The kinds the shared watch looks at every `WATCH_MS`. */
 type Watched = Extract<
   WaitCondition,
-  { kind: "pr" | "landed" | "command" | "deployed" }
+  { kind: "pr" | "landed" | "command" | "deployed" | "release" }
 >;
 
 /** One look at a condition the watch checks. */
@@ -334,6 +353,9 @@ export function conditionText(
       return `\`${condition.cmd}\` succeeds`;
     case "deployed":
       return `${condition.target} has deployed ${condition.commit.slice(0, 7)}`;
+    case "release":
+      return `${condition.target ? `${condition.target}: ` : ""}` +
+        `${condition.repo} publishes a ${releaseWhat(condition)}`;
     case "text":
       return condition.criteria;
     case "helm":
@@ -365,6 +387,16 @@ export function conditionHow(
         `${COMMAND_TIMEOUT_MS / 1000}s; exit 0 wakes it`;
     case "deployed":
       return `${condition.target}'s configured check, every 10 minutes`;
+    case "release":
+      return "gh release list, every 10 minutes, one look per repository " +
+        "however many sessions wait on it" +
+        (condition.asset ? ", then gh release view for its assets" : "") +
+        (condition.after && !condition.since
+          ? `; ${condition.after} is no release helm could read, so a tag ` +
+            "counts as newer by its version numbers"
+          : condition.after
+          ? `; newer means published after ${condition.after}`
+          : "; newer means published after you parked");
     case "text":
       return `a judge model reads, every ${condition.everyHours}h: the ` +
         `pull requests and issues${
@@ -400,6 +432,8 @@ export class WaitWatch {
   #problem: string | null = null;
   /** A configured ref reader's last failure, said on the card. */
   #readerProblem: string | null = null;
+  /** This watch look's gh reads of releases, by their arguments. */
+  #ghCache: Map<string, Promise<RunResult>> | null = null;
   /** Free-text conditions being judged now, by wait id and index. */
   readonly #judging = new Map<string, Promise<void>>();
   /** When each judge call of the last day was made. */
@@ -623,7 +657,8 @@ export class WaitWatch {
     if (
       this.#problem &&
       wait.conditions.some((each) =>
-        each.kind === "pr" || each.kind === "ci-green" || each.kind === "text"
+        each.kind === "pr" || each.kind === "ci-green" ||
+        each.kind === "text" || each.kind === "release"
       )
     ) problems.push(this.#problem);
     if (
@@ -976,6 +1011,8 @@ export class WaitWatch {
         }
         return { kind, target, commit: commit.toLowerCase() };
       }
+      case "release":
+        return await this.#releaseCondition(caller, fields, where, now);
       case "text": {
         if (!this.#port.judge || this.#port.judge.config.judgeCallsPerDay < 1) {
           throw new WaitError(
@@ -1198,7 +1235,11 @@ export class WaitWatch {
     }
     if (now - this.#watchedAt >= WATCH_MS && !this.#port.quiet?.()) {
       this.#watchedAt = now;
-      await this.#watch();
+      try {
+        await this.#watch();
+      } finally {
+        this.#ghCache = null;
+      }
     }
     for (const [sessionId, open] of [...this.#open]) {
       for (const [index, each] of open.wait.conditions.entries()) {
@@ -1287,6 +1328,8 @@ export class WaitWatch {
       string,
       { condition: Watched; waiters: [sessionId: string, index: number][] }
     >();
+    // One read of a repository's releases serves every wait on it.
+    this.#ghCache = new Map();
     for (const [sessionId, { wait }] of this.#open) {
       for (const [index, condition] of wait.conditions.entries()) {
         if (!isWatched(condition)) continue;
@@ -1449,6 +1492,8 @@ export class WaitWatch {
           }`,
         );
       }
+      case "release":
+        return await this.#lookAtRelease(session, condition, look);
       case "deployed": {
         const target = this.#deployTargets()[condition.target];
         if (!target) {
@@ -1505,6 +1550,192 @@ export class WaitWatch {
   /** The configured deployments `deployed` may name. */
   #deployTargets(): Record<string, DeployTarget> {
     return this.#port.judge?.config.deployTargets ?? {};
+  }
+
+  #releaseTargets(): Record<string, ReleaseTarget> {
+    return this.#port.judge?.config.releaseTargets ?? {};
+  }
+
+  /** The configured releases' names, for the agent's tool. */
+  releaseTargetNames(): string[] {
+    return Object.keys(this.#releaseTargets());
+  }
+
+  /** gh, run once per watch look for the same arguments. */
+  #gh(args: string[], cwd: string): Promise<RunResult> {
+    const key = args.join("\0");
+    const cached = this.#ghCache?.get(key);
+    if (cached) return cached;
+    const ran = this.#port.run("gh", args, cwd);
+    this.#ghCache?.set(key, ran);
+    return ran;
+  }
+
+  /** A release condition from the agent's fields, or a target's. */
+  async #releaseCondition(
+    caller: StoredSession,
+    fields: Record<string, unknown>,
+    where: string,
+    now: number,
+  ): Promise<WaitCondition> {
+    const text = (value: unknown) =>
+      typeof value === "string" && value.trim() ? value.trim() : null;
+    const named = text(fields.target);
+    let base: ReleaseTarget | null = null;
+    if (named) {
+      const targets = this.#releaseTargets();
+      if (!Object.hasOwn(targets, named)) {
+        const names = Object.keys(targets);
+        throw new WaitError(
+          names.length > 0
+            ? `${where}: target must be one of the configured releases: ` +
+              `${names.join(", ")}.`
+            : `${where}: this helm has no release targets configured ` +
+              "(selfPark.releaseTargets in helm.config.json); name the " +
+              "repo, tag and asset instead.",
+        );
+      }
+      base = targets[named];
+      for (const key of ["repo", "tag", "asset"]) {
+        if (fields[key] !== undefined) {
+          throw new WaitError(
+            `${where}: target ${named} sets the ${key}; give only after ` +
+              "(and prerelease) with a target.",
+          );
+        }
+      }
+    }
+    const repo = base
+      ? base.repo
+      : await this.#repo(caller, fields.repo, where);
+    const tag = base ? base.tag ?? null : text(fields.tag);
+    const asset = base ? base.asset ?? null : text(fields.asset);
+    const after = text(fields.after);
+    for (
+      const [name, value] of [["tag", tag], ["asset", asset], [
+        "after",
+        after,
+      ]] as const
+    ) {
+      if (value && (value.length > 200 || value.startsWith("-"))) {
+        throw new WaitError(`${where}: ${name} is not a tag or a name.`);
+      }
+    }
+    const prerelease = typeof fields.prerelease === "boolean"
+      ? fields.prerelease
+      : base?.prerelease ?? false;
+    let since: string | null = new Date(now).toISOString();
+    if (after) {
+      since = null;
+      const viewed = await this.#port.run("gh", [
+        "release",
+        "view",
+        after,
+        "-R",
+        repo,
+        "--json",
+        "publishedAt",
+      ], caller.repoRoot);
+      if (viewed.ok) {
+        try {
+          const at = Date.parse(JSON.parse(viewed.stdout).publishedAt);
+          if (!Number.isNaN(at)) since = new Date(at).toISOString();
+        } catch { /* no date: versions are compared */ }
+      }
+    }
+    return {
+      kind: "release",
+      repo,
+      tag,
+      asset,
+      after,
+      since,
+      prerelease,
+      target: named,
+    };
+  }
+
+  /** One look at a repository's releases, for a release condition. */
+  async #lookAtRelease(
+    session: StoredSession,
+    condition: Extract<WaitCondition, { kind: "release" }>,
+    look: (verdict: Look["verdict"], reason: string) => Look,
+  ): Promise<Look | null> {
+    const listed = await this.#gh([
+      "release",
+      "list",
+      "-R",
+      condition.repo,
+      "--limit",
+      String(RELEASE_LIMIT),
+      "--json",
+      "tagName,name,isDraft,isPrerelease,publishedAt",
+    ], session.repoRoot);
+    if (this.#unusable(listed)) return null;
+    if (!listed.ok) {
+      return look("error", `gh release list failed: ${firstLine(listed)}`);
+    }
+    let releases: GhRelease[];
+    try {
+      releases = JSON.parse(listed.stdout);
+      if (!Array.isArray(releases)) throw new Error("not a list");
+    } catch {
+      return look("error", "gh release list gave no JSON");
+    }
+    const found = newReleases(condition, releases);
+    const said = (release: GhRelease, url: string, asset?: string) =>
+      `${condition.repo} published ${release.tagName}${
+        release.name && release.name !== release.tagName
+          ? ` "${release.name}"`
+          : ""
+      }${release.isPrerelease ? " (a prerelease)" : ""}${
+        asset ? `, with ${asset} uploaded` : ""
+      }: ${url}`;
+    const pageOf = (release: GhRelease) =>
+      `https://github.com/${condition.repo}/releases/tag/` +
+      encodeURIComponent(release.tagName);
+    if (!condition.asset) {
+      return found[0]
+        ? look("met", said(found[0], pageOf(found[0])))
+        : look("not-yet", `no ${releaseWhat(condition)} yet`);
+    }
+    const pattern = globPattern(condition.asset);
+    for (const release of found.slice(0, ASSET_LOOKS)) {
+      const viewed = await this.#gh([
+        "release",
+        "view",
+        release.tagName,
+        "-R",
+        condition.repo,
+        "--json",
+        "assets,url",
+      ], session.repoRoot);
+      if (this.#unusable(viewed)) return null;
+      if (!viewed.ok) {
+        return look("error", `gh release view failed: ${firstLine(viewed)}`);
+      }
+      let assets: { name?: string; state?: string }[] = [];
+      let url = pageOf(release);
+      try {
+        const parsed = JSON.parse(viewed.stdout);
+        if (Array.isArray(parsed.assets)) assets = parsed.assets;
+        if (typeof parsed.url === "string" && parsed.url) url = parsed.url;
+      } catch {
+        return look("error", "gh release view gave no JSON");
+      }
+      const shipped = assets.find((each) =>
+        typeof each?.name === "string" && pattern.test(each.name) &&
+        each.state === "uploaded"
+      );
+      if (shipped) return look("met", said(release, url, shipped.name));
+    }
+    return look(
+      "not-yet",
+      found.length > 0
+        ? `${found[0].tagName} is out, but no ${condition.asset} is ` +
+          "uploaded to it yet"
+        : `no ${releaseWhat(condition)} yet`,
+    );
   }
 
   /** The configured deployments' names, for the agent's tool. */
@@ -2042,7 +2273,8 @@ function keepEnds(text: string, length: number): string {
 /** Whether the shared watch looks at a condition. */
 function isWatched(condition: WaitCondition): condition is Watched {
   return condition.kind === "pr" || condition.kind === "landed" ||
-    condition.kind === "command" || condition.kind === "deployed";
+    condition.kind === "command" || condition.kind === "deployed" ||
+    condition.kind === "release";
 }
 
 /** What makes two conditions one look: kind, repository and target. */
@@ -2056,7 +2288,84 @@ function watchKey(condition: Watched): string {
       return `command|${condition.cwd}|${condition.cmd}`;
     case "deployed":
       return `deployed|${condition.target}|${condition.commit}`;
+    case "release":
+      return `release|${condition.repo}|${condition.tag}|${condition.asset}|` +
+        `${condition.after}|${condition.since}|${condition.prerelease}`;
   }
+}
+
+/** A release, as `gh release list --json` gives it. */
+export interface GhRelease {
+  tagName: string;
+  name?: string;
+  isDraft?: boolean;
+  isPrerelease?: boolean;
+  publishedAt?: string | null;
+}
+
+/** How many of a repository's newest releases are read. */
+const RELEASE_LIMIT = 50;
+/** How many new releases' assets are looked at, newest first. */
+const ASSET_LOOKS = 5;
+
+/** What a release condition waits for, after "publishes a". */
+function releaseWhat(
+  condition: Extract<WaitCondition, { kind: "release" }>,
+): string {
+  return `${condition.prerelease ? "release or prerelease" : "release"}${
+    condition.tag ? ` tagged ${condition.tag}` : ""
+  }${condition.after ? ` newer than ${condition.after}` : ""}${
+    condition.asset ? `, with ${condition.asset} uploaded` : ""
+  }`;
+}
+
+/** A glob (`*` any run, `?` one character) as a whole-name pattern. */
+export function globPattern(glob: string): RegExp {
+  const body = glob.replace(/[.+^${}()|[\]\\]/g, "\\$&")
+    .replaceAll("*", ".*").replaceAll("?", ".");
+  return new RegExp(`^${body}$`);
+}
+
+/**
+ * Compares two tags by the numbers in them, in order (`v1.10` > `v1.9`),
+ * then as text. Above 0 when `a` is the newer.
+ */
+export function compareVersions(a: string, b: string): number {
+  const numbers = (tag: string) => (tag.match(/\d+/g) ?? []).map(Number);
+  const [x, y] = [numbers(a), numbers(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const diff = (x[i] ?? -1) - (y[i] ?? -1);
+    if (diff !== 0) return diff;
+  }
+  return a.localeCompare(b);
+}
+
+/**
+ * The releases a release condition counts, newest first, before its asset
+ * is looked at: published, matching, and newer than `after`.
+ */
+export function newReleases(
+  condition: Extract<WaitCondition, { kind: "release" }>,
+  releases: GhRelease[],
+): GhRelease[] {
+  const pattern = condition.tag ? globPattern(condition.tag) : null;
+  const since = condition.since ? Date.parse(condition.since) : null;
+  return releases.filter((each) => {
+    if (typeof each?.tagName !== "string" || each.isDraft) return false;
+    if (each.isPrerelease && !condition.prerelease) return false;
+    if (pattern && !pattern.test(each.tagName)) return false;
+    if (each.tagName === condition.after) return false;
+    if (since !== null) {
+      const at = Date.parse(each.publishedAt ?? "");
+      return !Number.isNaN(at) && at > since;
+    }
+    return condition.after !== null &&
+      compareVersions(each.tagName, condition.after) > 0;
+  }).sort((a, b) =>
+    (Date.parse(b.publishedAt ?? "") || 0) -
+      (Date.parse(a.publishedAt ?? "") || 0) ||
+    compareVersions(b.tagName, a.tagName)
+  );
 }
 
 /** The last non-empty line of what a check said, for a card. */

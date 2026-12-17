@@ -91,6 +91,7 @@ A condition whose kind needs a shell command (`command`) is given only through
 | `landed`   | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`       | every 10 min        |
 | `command`  | `cmd`                                             | runs in the session's directory; exit 0 = met | every 10 min        |
 | `deployed` | `target`, `commit` (7–40 hex digits)              | the target's configured check; exit 0 = met   | every 10 min        |
+| `release`  | `repo?`, `tag?`, `asset?`, `after?`, or `target`  | `gh release list` (+ `view` for assets)       | every 10 min        |
 | `text`     | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence              | every `every` hours |
 | `helm`     | `action`, and its target (below)                  | the state the user's commands change          | at once             |
 
@@ -181,6 +182,51 @@ digits before it is put in. With no targets configured, `deployed` is refused
 with a line saying where to add one, and `park_until`'s description lists the
 names configured.
 
+## 4¾. A release, shipped
+
+"Wake me when the next build of the app is out" is a GitHub release: helm
+watches it, so no session runs its own `gh release list` on a timer.
+
+```json
+{
+  "kind": "release",
+  "repo": "acme/app",
+  "tag": "app-*",
+  "asset": "*.dmg",
+  "after": "app-1.2"
+}
+```
+
+It is met by a published release (never a draft; a prerelease only with
+`"prerelease": true`) of `repo` (left out, the session's own) whose tag matches
+the glob `tag` (left out, any), newer than `after`: published after the `after`
+release was, read once at park time; if `after` is no release helm can read, a
+tag with higher version numbers (`app-1.10` > `app-1.9`); left out, published
+after the park. A tag can exist before its build is uploaded, so with `asset`, a
+glob, it is met only once an asset of that release matching it has the state
+`uploaded`: the build is shipped. Globs take `*` and `?`.
+
+Every 10 minutes, one `gh release list` per repository serves every session
+waiting on it, and one `gh release view` per new release when an asset is named
+(the five newest at most). The wake names the release, its tag and its page:
+"acme/app published app-1.3, with App.dmg uploaded:
+https://github.com/acme/app/releases/tag/app-1.3".
+
+So an agent need not know where a build ships, the user can name it once in
+`helm.config.json`:
+
+```json
+"selfPark": { "releaseTargets": {
+  "app-build": { "repo": "acme/app", "tag": "app-*", "asset": "*.dmg" }
+} }
+```
+
+and the agent writes
+`{"kind": "release", "target": "app-build", "after":
+"app-1.2"}`. `park_until`'s
+description lists the names configured; a target is read at park time, and
+`repo`, `tag` and `asset` beside it are refused.
+
 ## 5. The judge, for `text`
 
 A tool-less call through `#callAgent`, the seam claims and the resource
@@ -224,7 +270,7 @@ budget).
 
 Config, under `selfPark` in `helm.config.json`: `judgeModel` ("sonnet"),
 `judgeCallsPerDay` (50; 0 refuses `text` conditions), `refReaders` (none),
-`deployTargets` (none; section 4½).
+`deployTargets` (none; section 4½), `releaseTargets` (none; section 4¾).
 
 ## 5½. Trial starts
 

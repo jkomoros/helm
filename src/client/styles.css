@@ -576,11 +576,28 @@ pre code {
  * what waits in Claims, drawn only when something does.
  */
 .sidebar header {
+  container-type: inline-size;
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: 4px;
+  padding: 8px;
+}
+
+/*
+ * Short of room, New drops its key hint (its tooltip still names the key):
+ * when the Claims count takes room too, and on any narrow header.
+ */
+@container (max-width: 340px) {
+  .sidebar header:has(.claims-next) .new-button kbd.key {
+    display: none;
+  }
+}
+
+@container (max-width: 280px) {
+  .sidebar header .new-button kbd.key {
+    display: none;
+  }
 }
 
 /* The first to give way when the header is short of room: New never does. */
@@ -609,7 +626,7 @@ pre code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
+  width: 28px;
   height: 32px;
   padding: 0;
   color: var(--muted);
@@ -628,10 +645,10 @@ pre code {
 .claims-next {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   flex: none;
   width: auto;
-  padding: 0 4px;
+  padding: 0 3px;
 }
 
 .claims-next .held-count {
@@ -644,7 +661,7 @@ pre code {
 .new-button {
   flex: none;
   height: 32px;
-  padding: 0 11px;
+  padding: 0 9px;
   white-space: nowrap;
 }
 
@@ -679,7 +696,7 @@ pre code {
 
   .new-button {
     height: 36px;
-    padding: 0 12px;
+    padding: 0 10px;
   }
 
   .new-templates {

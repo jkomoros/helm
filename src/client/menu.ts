@@ -724,6 +724,8 @@ export interface HeaderMenuContext {
   openDreams?: () => void;
   /** Opens the Allowed commands page: the user's allow rules. */
   openAllowed?: () => void;
+  /** Opens helm's browser, on a helm that has one. */
+  openBrowser?: () => void;
   /** How many agents' proposals in Dreams wait for the user's Accept. */
   dreamsProposed?: number;
   toggleSounds(): void;
@@ -761,6 +763,16 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
           : "Dreams",
         title: "Work worth doing with quota that would go unused at a reset",
         run: context.openDreams,
+      }]
+      : []),
+    ...(context.openBrowser
+      ? [{
+        kind: "action" as const,
+        label: "Browser",
+        title:
+          "helm's own Chrome: sign in to sites here for the sessions you " +
+          "let use it",
+        run: context.openBrowser,
       }]
       : []),
     ...(context.openAllowed

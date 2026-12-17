@@ -95,13 +95,30 @@ work from it. A screenshot comes back as a picture (`ToolOutcome.images`), for
 what an outline does not carry, with `browser_click_at` for a model that works
 from pixels.
 
+## In the page
+
+The header menu's **Browser** opens the tab in helm's page
+(`src/client/browser-view.ts`): Chrome's own screencast of it, drawn as it
+changes, with the user's mouse, keys and pasted text sent back. So a user who is
+not at the Mac helm runs on can watch what a session does there, and can sign in
+to a site. Opening it starts Chrome if it is not running; watching is not
+holding, and the user can act in the tab whichever session holds it.
+
+It goes over a WebSocket of its own, `/browser`, which passes `authorize()`, the
+same-origin check and the local key as the page's own socket does, and reaches
+the browser through `HostApi.browserView()`. Out of it come frames; into it goes
+input and nothing else (`parseBrowserInput`): there is no way to run script in
+the tab from the page.
+
+What a picture of the tab cannot carry, and so needs the Mac itself (or a remote
+screen of it): a passkey or Touch ID prompt, a file picker, a permission prompt
+and other dialogs Chrome draws outside the page, and a password manager's
+autofill. A password and a typed or pasted code work.
+
+Only the tab in front is drawn, which is why the browser has one tab.
+
 ## Not built yet
 
-- **The browser in helm's page.** Today the window is on the Mac helm runs on,
-  and the user signs in there. A panel in the page (Chrome's screencast, with
-  the page's mouse and keys sent back) is what lets a user elsewhere watch and
-  sign in. A passkey, a Touch ID prompt or a native dialog will still need the
-  Mac itself.
 - **Sites.** The grant is for the whole browser. Naming the sites a session may
   use has to be kept on the browser's network traffic, where a redirect or a
   clicked link cannot step around it.

@@ -6,6 +6,7 @@
 
 import { type HostApi, type HostNotification } from "../host/types.ts";
 import { PANEL_CSP, panelPage } from "./panel-page.ts";
+import { type BrowserView, parseBrowserInput } from "../browser/view.ts";
 import { SERVICE_WORKER } from "./service-worker.ts";
 import { ATTACHED_IMAGES, LOCAL_IMAGES } from "../host/images.ts";
 import type { PageAssets } from "./assets.ts";
@@ -513,6 +514,47 @@ export function createHandler(options: WebServerOptions) {
     return response;
   };
 
+  /**
+   * The user's view of helm's browser. Each frame goes out as two messages:
+   * its size as JSON, then the JPEG itself as bytes. What comes back is the
+   * user's own mouse and keys; anything else is dropped.
+   */
+  const browser = (request: Request, view: BrowserView): Response => {
+    const offered = request.headers.get("sec-websocket-protocol") ?? "";
+    const { socket, response } = Deno.upgradeWebSocket(
+      request,
+      offered.split(",").some((name) => name.trim() === SOCKET_PROTOCOL)
+        ? { protocol: SOCKET_PROTOCOL }
+        : {},
+    );
+    let stop = () => {};
+    socket.onopen = () => {
+      stop = view.watch((frame) => {
+        if (socket.readyState !== WebSocket.OPEN) return;
+        // A slow link gets the newest picture, not a queue of old ones.
+        if (socket.bufferedAmount > 2_000_000) return;
+        socket.send(
+          JSON.stringify({ width: frame.width, height: frame.height }),
+        );
+        socket.send(Uint8Array.from(atob(frame.data), (c) => c.charCodeAt(0)));
+      });
+    };
+    socket.onclose = () => stop();
+    socket.onerror = () => stop();
+    socket.onmessage = (event) => {
+      if (typeof event.data !== "string" || event.data.length > 200_000) return;
+      let raw: unknown;
+      try {
+        raw = JSON.parse(event.data);
+      } catch {
+        return;
+      }
+      const input = parseBrowserInput(raw);
+      if (input) view.input(input);
+    };
+    return response;
+  };
+
   const headers = (contentType: string, hostHeader: string | null) => {
     // Safari does not let `'self'` cover WebSockets, so the socket's origin
     // is named. The host is echoed only if it is plainly a host.
@@ -702,6 +744,24 @@ export function createHandler(options: WebServerOptions) {
       case "/machine":
         if (!options.machines) break;
         return machine(request, options.machines, needsKey);
+      case "/browser": {
+        const view = host.browserView();
+        if (!view) break;
+        if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
+          return new Response("Expected a WebSocket", { status: 426 });
+        }
+        if (!sameOrigin(request.headers)) {
+          return new Response("Cross-origin WebSocket refused", {
+            status: 403,
+          });
+        }
+        if (needsKey && !keyMatches(socketKey(request.headers), localKey)) {
+          return new Response("The local key is missing or wrong", {
+            status: 403,
+          });
+        }
+        return browser(request, view);
+      }
     }
     if (url.pathname.startsWith("/panel/")) return panel(request, url);
     if (url.pathname.startsWith(ATTACHED_IMAGES)) return attached(request, url);

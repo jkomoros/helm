@@ -1,0 +1,186 @@
+/**
+ * What the user's own view of helm's browser carries: frames of the tab out,
+ * their mouse and keys back. The page in helm shows the one and sends the
+ * other (`src/client/browser-view.ts`), so that the user can watch an agent
+ * there, and sign in to a site, from wherever they have helm open.
+ */
+
+/** One picture of the tab. */
+export interface BrowserFrame {
+  /** A JPEG, base64. */
+  data: string;
+  /** The tab's size in CSS pixels, which is what input is measured in. */
+  width: number;
+  height: number;
+}
+
+export type BrowserInput =
+  | {
+    kind: "mouse";
+    type: "mousePressed" | "mouseReleased" | "mouseMoved" | "mouseWheel";
+    x: number;
+    y: number;
+    button: "none" | "left" | "middle" | "right";
+    buttons: number;
+    clickCount: number;
+    deltaX: number;
+    deltaY: number;
+    modifiers: number;
+  }
+  | {
+    kind: "key";
+    type: "keyDown" | "keyUp";
+    key: string;
+    code: string;
+    keyCode: number;
+    modifiers: number;
+  }
+  /** Text put in whole: a paste, or what a phone's keyboard composed. */
+  | { kind: "text"; text: string }
+  | { kind: "navigate"; url: string }
+  | { kind: "back" }
+  | { kind: "forward" }
+  | { kind: "reload" };
+
+/** The user's view of the browser, as the web half is given it. */
+export interface BrowserView {
+  /**
+   * Starts Chrome if it is not running, and calls `onFrame` with each new
+   * picture of the tab until the function returned is called.
+   */
+  watch(onFrame: (frame: BrowserFrame) => void): () => void;
+  input(input: BrowserInput): void;
+}
+
+const MOUSE = new Set([
+  "mousePressed",
+  "mouseReleased",
+  "mouseMoved",
+  "mouseWheel",
+]);
+const BUTTONS = new Set(["none", "left", "middle", "right"]);
+const TEXT_MAX = 100_000;
+
+function number(value: unknown, most: number): number | null {
+  return typeof value === "number" && Number.isFinite(value) &&
+      Math.abs(value) <= most
+    ? value
+    : null;
+}
+
+/** What a page sent, if it is input; anything else is `null`. */
+export function parseBrowserInput(raw: unknown): BrowserInput | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const given = raw as Record<string, unknown>;
+  switch (given.kind) {
+    case "mouse": {
+      const x = number(given.x, 1e5);
+      const y = number(given.y, 1e5);
+      const buttons = number(given.buttons ?? 0, 31);
+      const clickCount = number(given.clickCount ?? 0, 3);
+      const deltaX = number(given.deltaX ?? 0, 1e5);
+      const deltaY = number(given.deltaY ?? 0, 1e5);
+      const modifiers = number(given.modifiers ?? 0, 15);
+      if (
+        typeof given.type !== "string" || !MOUSE.has(given.type) ||
+        typeof given.button !== "string" || !BUTTONS.has(given.button) ||
+        x === null || y === null || buttons === null ||
+        clickCount === null || deltaX === null || deltaY === null ||
+        modifiers === null
+      ) return null;
+      return {
+        kind: "mouse",
+        type: given.type as "mousePressed",
+        x,
+        y,
+        button: given.button as "left",
+        buttons,
+        clickCount,
+        deltaX,
+        deltaY,
+        modifiers,
+      };
+    }
+    case "key": {
+      const keyCode = number(given.keyCode ?? 0, 255);
+      const modifiers = number(given.modifiers ?? 0, 15);
+      if (
+        (given.type !== "keyDown" && given.type !== "keyUp") ||
+        typeof given.key !== "string" || given.key.length > 40 ||
+        typeof given.code !== "string" || given.code.length > 40 ||
+        keyCode === null || modifiers === null
+      ) return null;
+      return {
+        kind: "key",
+        type: given.type,
+        key: given.key,
+        code: given.code,
+        keyCode,
+        modifiers,
+      };
+    }
+    case "text":
+      return typeof given.text === "string" && given.text.length <= TEXT_MAX
+        ? { kind: "text", text: given.text }
+        : null;
+    case "navigate": {
+      if (typeof given.url !== "string" || given.url.length > 4000) return null;
+      try {
+        const url = new URL(given.url);
+        return url.protocol === "https:" || url.protocol === "http:"
+          ? { kind: "navigate", url: url.href }
+          : null;
+      } catch {
+        return null;
+      }
+    }
+    case "back":
+    case "forward":
+    case "reload":
+      return { kind: given.kind };
+  }
+  return null;
+}
+
+/** CDP's bits for Control and Meta: with one held, a key types nothing. */
+const COMMANDING = 0b0110;
+
+/** The CDP command that carries out one input, and its parameters. */
+export function inputCommand(
+  input: Exclude<BrowserInput, { kind: "back" | "forward" }>,
+): [string, Record<string, unknown>] {
+  switch (input.kind) {
+    case "text":
+      return ["Input.insertText", { text: input.text }];
+    case "navigate":
+      return ["Page.navigate", { url: input.url }];
+    case "reload":
+      return ["Page.reload", {}];
+    case "mouse": {
+      const { kind: _kind, ...event } = input;
+      return ["Input.dispatchMouseEvent", event];
+    }
+    case "key": {
+      // A key that types carries its text; without it Chrome moves no caret
+      // and submits no form.
+      const text = input.key === "Enter"
+        ? "\r"
+        : input.key.length === 1 && !(input.modifiers & COMMANDING)
+        ? input.key
+        : undefined;
+      return ["Input.dispatchKeyEvent", {
+        type: input.type === "keyUp"
+          ? "keyUp"
+          : text === undefined
+          ? "rawKeyDown"
+          : "keyDown",
+        key: input.key,
+        code: input.code,
+        windowsVirtualKeyCode: input.keyCode,
+        nativeVirtualKeyCode: input.keyCode,
+        modifiers: input.modifiers,
+        ...(text !== undefined && input.type === "keyDown" ? { text } : {}),
+      }];
+    }
+  }
+}

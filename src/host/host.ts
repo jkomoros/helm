@@ -115,6 +115,7 @@ import {
   DreamBook,
   DreamError,
   type DreamStatus,
+  isAccepted,
 } from "./dreams.ts";
 import {
   autoPick,
@@ -1396,6 +1397,34 @@ export class AgentHost implements HostApi {
       run: this.#git,
       check: this.#waitCheck,
       env: () => childEnv(Deno.env.toObject()),
+      helm: {
+        granted: (sessionId) => this.#machinesOf(sessionId),
+        linked: () => this.#machines?.list().map(({ name }) => name) ?? [],
+        session: (sessionId) => this.#store.session(sessionId),
+        held: (sessionId) =>
+          Boolean(this.#bus) && this.#store.busVetsOpen(sessionId) > 0,
+        dream: (id) => {
+          const dream = this.#dreams.get(id);
+          return dream
+            ? {
+              title: dream.title,
+              accepted: isAccepted(dream),
+              dropped: dream.status === "dropped",
+            }
+            : null;
+        },
+        live: () => this.#liveCommit(),
+        includes: async (commit, live) => {
+          const { helmDir } = this.#config;
+          if (!helmDir) return null;
+          const seen = await this.#git(
+            "git",
+            ["merge-base", "--is-ancestor", commit, live],
+            helmDir,
+          );
+          return seen.ok;
+        },
+      },
       judge: {
         config: selfPark,
         call: async (prompt, system, title) =>
@@ -3540,6 +3569,8 @@ export class AgentHost implements HostApi {
     }
     try {
       const result = await outcome;
+      // Every command is the user's: a wait on what it did may wake.
+      this.#waits.helmMoved();
       return this.#store.writeReceipt({
         commandId: command.id,
         sessionId,

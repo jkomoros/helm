@@ -586,6 +586,12 @@ sessions at once. ${choice}
   (sign in, run a command on their machine, change a setting), call
   waiting_on_user with that one action first, not only say so in prose:
   helm then lists you under Needs you until they reply or press Done.
+- When you need the user to do something in helm itself (let you use a
+  machine, start a session you proposed, change your mode or model, accept
+  a dream, accept an Update), call park_until with a "helm" condition for
+  it instead, and end your turn: Needs you shows them the action, and helm
+  wakes you as soon as they do it. Do not ask them to come back and say
+  "done".
 - When the user will want to tell someone else about the work (point a
   collaborator at an issue, PR or doc you filed and ask their view), draft
   one short message for them with ask_user_to_send: a sentence or two in
@@ -1593,8 +1599,9 @@ export class Bus {
         "Parks this session until something outside it happens, and helm " +
           "wakes it then with a prompt saying which: a time, another " +
           "session's turn ending or its archiving, the user doing " +
-          "something, CI going green, a pull request merging, a commit " +
-          "landing or a deployment running it. Any one condition wakes you. Call it before you end a " +
+          "something (in helm, or outside it), CI going green, a pull " +
+          "request merging, a commit landing or a deployment running it. " +
+          "Any one condition wakes you. Call it before you end a " +
           "turn that is blocked on something that will happen later, then " +
           "end your turn; do not poll. A second call replaces the wait; " +
           "conditions [] stops waiting. The reply says how helm checks " +
@@ -1614,8 +1621,15 @@ export class Bus {
               '"landed", "ref": a commit or branch} (on its main, in this ' +
               'repository); {"kind": "deployed", "target": name, "commit": ' +
               "sha} (a deployment runs a version that includes the commit; " +
-              `${deployTargets}). repo left out is this session's own. A ` +
-              "shell command needs park_until_command.",
+              `${deployTargets}); {"kind": "helm", "action": the user doing ` +
+              'something in helm: "machine-granted" (optional "machine": ' +
+              'they let you use it), "session-started" ("sessionId": a ' +
+              "session you proposed, held for their yes, is started or " +
+              'declined), "mode-changed" (optional "mode"), "model-changed" ' +
+              '(optional "model"), "dream-accepted" ("id": accepted or ' +
+              'dropped), "update-accepted" (optional "commit": helm runs a ' +
+              "version that includes it)}. repo left out is this session's " +
+              "own. A shell command needs park_until_command.",
           },
           summary: {
             type: "string",

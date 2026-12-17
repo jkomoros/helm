@@ -359,7 +359,23 @@ export type WaitCondition =
    * includes `commit`: its configured check says so.
    */
   | { kind: "deployed"; target: string; commit: string }
-  | { kind: "text"; criteria: string; refs: string[]; everyHours: number };
+  | { kind: "text"; criteria: string; refs: string[]; everyHours: number }
+  /**
+   * The user does something in helm (`helm-actions.ts`): `subject` is what
+   * it is done to, if named; `was`, the state at park time, if not.
+   */
+  | {
+    kind: "helm";
+    action:
+      | "machine-granted"
+      | "session-started"
+      | "mode-changed"
+      | "model-changed"
+      | "dream-accepted"
+      | "update-accepted";
+    subject?: string;
+    was?: string;
+  };
 
 /** The `native` of a `helm.wait` event: a wait begins. */
 export interface WaitEvent {

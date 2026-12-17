@@ -82,6 +82,27 @@ A condition whose kind needs a shell command (`command`) is given only through
 | `command`  | `cmd`                                             | runs in the session's directory; exit 0 = met | every 10 min        |
 | `deployed` | `target`, `commit` (7–40 hex digits)              | the target's configured check; exit 0 = met   | every 10 min        |
 | `text`     | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence              | every `every` hours |
+| `helm`     | `action`, and its target (below)                  | the state the user's commands change          | at once             |
+
+`helm` waits on the user doing something in helm itself, so the agent need not
+ask them to come back and say "done":
+
+| `action`          | Target               | Met when                                                        |
+| ----------------- | -------------------- | --------------------------------------------------------------- |
+| `machine-granted` | `machine?`           | the session may use it (left out: any machine it was not given) |
+| `session-started` | `sessionId`          | that session, held for the user's yes, is started or declined   |
+| `mode-changed`    | `mode?`              | its permission mode is `mode` (left out: differs from parking)  |
+| `model-changed`   | `model?`             | its model is `model` (left out: differs from parking)           |
+| `dream-accepted`  | `id`                 | the dream is accepted, or dropped                               |
+| `update-accepted` | `commit?` (7–40 hex) | helm runs a version with `commit` (left out: a new version)     |
+
+Each is read from state only the user's own commands change
+(`src/host/helm-actions.ts`), so no agent can meet one. It is looked at after
+every command and on every tick, so it wakes at once, and survives a restart (an
+accepted Update is one). A wait with one is a wait on the user: Needs you shows
+the action ("Allow it studio (its ⋯ menu, Machines it may use)"), and Done still
+ends it. `waiting_on_user` is unchanged; `park_until` with a `helm` condition is
+the one call that does both.
 
 `repo` is `owner/name`; left out, it is the session's own repository's origin.
 `deployed` waits for a deployment to run a version that includes a commit (see

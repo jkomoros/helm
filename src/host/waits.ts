@@ -34,6 +34,12 @@ import { oneLine } from "../lines.ts";
 import { existsSync } from "node:fs";
 import type { Runner, RunResult } from "./pulls.ts";
 import { type CheckRunner, githubName } from "./lifecycle.ts";
+import {
+  helmActionText,
+  helmCondition,
+  helmHolds,
+  type HelmState,
+} from "./helm-actions.ts";
 
 /** A refusal, worded for the agent that asked. */
 export class WaitError extends Error {}
@@ -131,6 +137,7 @@ const KINDS = new Set<WaitCondition["kind"]>([
   "command",
   "deployed",
   "text",
+  "helm",
 ]);
 
 /** The kinds the shared watch looks at every `WATCH_MS`. */
@@ -188,6 +195,11 @@ export interface WaitPort {
     /** Looks at CI now. */
     poke(): void;
   };
+  /**
+   * What the user's actions in helm change, read for `helm` conditions.
+   * Left out, `helm` is refused.
+   */
+  helm?: HelmState;
   /**
    * The judge of free-text conditions: one tool-less call, whose answer is
    * its text. Left out, `text` is refused.
@@ -275,6 +287,7 @@ export function shortTime(iso: string): string {
 export function conditionText(
   condition: WaitCondition,
   titleOf: (sessionId: string) => string,
+  dreamTitle?: (id: string) => string,
 ): string {
   switch (condition.kind) {
     case "time":
@@ -299,6 +312,8 @@ export function conditionText(
       return `${condition.target} has deployed ${condition.commit.slice(0, 7)}`;
     case "text":
       return condition.criteria;
+    case "helm":
+      return `you: ${helmActionText(condition, titleOf, dreamTitle)}`;
   }
 }
 
@@ -333,6 +348,8 @@ export function conditionHow(
         } you named, commits on ` +
         "main since you parked, and messages you receive. It cannot read " +
         "web pages, Slack or email; name what it should read in refs";
+    case "helm":
+      return "seen as soon as the user does it in helm; Needs you shows it";
   }
 }
 
@@ -422,7 +439,11 @@ export class WaitWatch {
   waitsOnUser(sessionId: string): boolean {
     const open = this.#open.get(sessionId);
     if (!open) return false;
-    if (open.wait.conditions.some((each) => each.kind === "user")) return true;
+    if (
+      open.wait.conditions.some((each) =>
+        each.kind === "user" || each.kind === "helm"
+      )
+    ) return true;
     // The judge said it needs the user, and has not said otherwise since.
     return open.wait.conditions.some((each, index) =>
       each.kind === "text" &&
@@ -504,7 +525,10 @@ export class WaitWatch {
       summary: wait.summary,
       parkedAt: wait.parkedAt,
       deadline: wait.deadline,
-      user: !owed && wait.conditions.some((each) => each.kind === "user"),
+      user: !owed &&
+        wait.conditions.some((each) =>
+          each.kind === "user" || each.kind === "helm"
+        ),
       conditions: wait.conditions.map((condition, index) => {
         const logged = checks.findLast((check) => check.condition === index);
         const looked = this.#looks.get(`${wait.id}:${index}`);
@@ -513,7 +537,7 @@ export class WaitWatch {
           : logged;
         return {
           kind: condition.kind,
-          text: conditionText(condition, titleOf),
+          text: conditionText(condition, titleOf, this.#dreamTitle),
           how: conditionHow(condition, this.#readerNames()),
           ...(last
             ? {
@@ -637,14 +661,14 @@ export class WaitWatch {
       deadline = at;
     }
     const replaced = this.#open.get(caller.id);
+    const titleOf = (id: string) => this.#port.store.session(id)?.title ?? id;
     // One already true: nothing to wait for.
     for (const condition of conditions) {
       const look = await this.#lookAt(caller, condition);
       if (look?.verdict !== "met") continue;
       if (replaced) this.end(caller.id, "replaced");
-      const titleOf = (id: string) => this.#port.store.session(id)?.title ?? id;
       return `Not parked: ${
-        conditionText(condition, titleOf)
+        conditionText(condition, titleOf, this.#dreamTitle)
       } already (${look.reason}). Go ahead.${
         replaced ? " Your earlier wait is ended." : ""
       }`;
@@ -659,15 +683,22 @@ export class WaitWatch {
       cwd: caller.cwd,
     };
     const user = conditions.find((each) => each.kind === "user");
-    if (user) {
-      // Needs you lists it with the action, as `waiting_on_user` does.
+    const [inHelm] = conditions.flatMap((each) =>
+      each.kind === "helm" ? [each] : []
+    );
+    // Needs you lists it with the action, as `waiting_on_user` does.
+    const action = user?.action ??
+      (inHelm
+        ? capital(helmActionText(inHelm, titleOf, this.#dreamTitle))
+        : null);
+    if (action) {
       this.#port.append(
         caller.id,
         helmEvent(
           WAITING_ON_USER_KIND,
-          `Waiting on you: ${user.action}`,
+          `Waiting on you: ${action}`,
           {
-            action: user.action,
+            action,
             ...(options.send ? { send: options.send } : {}),
           } satisfies WaitingOnUserEvent,
         ),
@@ -684,12 +715,11 @@ export class WaitWatch {
     if (conditions.some((each) => each.kind === "ci-green")) {
       this.#port.ci?.poke();
     }
-    const titleOf = (id: string) => this.#port.store.session(id)?.title ?? id;
     return [
       `${replaced ? "Replaced your wait. " : ""}Parked until: ${wait.summary}.`,
       "Any one of these wakes you, with a prompt that says which:",
       ...conditions.map((condition) =>
-        `- ${conditionText(condition, titleOf)}: ${
+        `- ${conditionText(condition, titleOf, this.#dreamTitle)}: ${
           conditionHow(condition, this.#readerNames())
         }.`
       ),
@@ -889,6 +919,16 @@ export class WaitWatch {
           everyHours: every,
         };
       }
+      case "helm": {
+        if (!this.#port.helm) {
+          throw new WaitError(
+            `${where}: this helm does not watch for actions in it.`,
+          );
+        }
+        const made = helmCondition(this.#port.helm, caller, fields, where);
+        if ("refused" in made) throw new WaitError(made.refused);
+        return made;
+      }
       default:
         throw new WaitError(`${where}: helm does not check kind "${kind}".`);
     }
@@ -1044,6 +1084,7 @@ export class WaitWatch {
         continue;
       }
       if (this.#checkSessions(sessionId)) continue;
+      if (await this.#checkHelm(sessionId, wait)) continue;
       if (Date.parse(wait.deadline) <= now && !this.#port.quiet?.()) {
         this.end(sessionId, "deadline");
       }
@@ -1062,6 +1103,33 @@ export class WaitWatch {
     }
     for (const sessionId of this.#ended.keys()) this.#giveOwed(sessionId);
   }
+
+  /** The user did something in helm: waits on it look at once. */
+  helmMoved(): void {
+    for (const { wait } of this.#open.values()) {
+      if (wait.conditions.some((each) => each.kind === "helm")) {
+        void this.tick();
+        return;
+      }
+    }
+  }
+
+  /** A wait's actions in helm, looked at; fires the first done. */
+  async #checkHelm(sessionId: string, wait: WaitEvent): Promise<boolean> {
+    const session = this.#port.store.session(sessionId);
+    if (!session) return false;
+    for (const [index, each] of wait.conditions.entries()) {
+      if (each.kind !== "helm") continue;
+      const look = await this.#lookAt(session, each);
+      if (look?.verdict !== "met") continue;
+      if (this.#open.get(sessionId)?.wait.id !== wait.id) return true;
+      this.#fire(sessionId, index, look.reason);
+      return true;
+    }
+    return false;
+  }
+
+  #dreamTitle = (id: string) => this.#port.helm?.dream(id)?.title ?? id;
 
   /**
    * One look at every pull request, landing and command open waits name,
@@ -1276,6 +1344,11 @@ export class WaitWatch {
             (tail(outcome.stderr ?? "") || tail(outcome.stdout) ||
               `exited ${outcome.code ?? "on a signal"}`);
         return look("error", `check failing: ${why}`);
+      }
+      case "helm": {
+        if (!this.#port.helm) return null;
+        const shown = await helmHolds(this.#port.helm, session, condition);
+        return shown ? look("met", shown) : null;
       }
       default:
         return null;
@@ -1651,7 +1724,9 @@ export class WaitWatch {
     const { end, wait } = this.#ended.get(sessionId)!;
     const condition = wait.conditions[end.condition ?? 0];
     const titleOf = (id: string) => this.#port.store.session(id)?.title ?? id;
-    const what = condition ? conditionText(condition, titleOf) : "a condition";
+    const what = condition
+      ? conditionText(condition, titleOf, this.#dreamTitle)
+      : "a condition";
     const text = `Woken: ${what} — ${end.evidence ?? "met"}. You parked ` +
       `for: ${wait.summary}`;
     this.#waking.add(sessionId);
@@ -1862,4 +1937,9 @@ function endText(wait: WaitEvent, end: WaitEndEvent): string {
     case "archived":
       return `Stopped waiting for: ${wait.summary} (archived)`;
   }
+}
+
+/** A line begun with a capital. */
+function capital(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }

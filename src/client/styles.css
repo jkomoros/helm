@@ -3870,9 +3870,14 @@ button.plain.needs:hover {
 /* Claims */
 
 /* Dreams: the backlog spare quota is spent on. */
+.pane.dreams {
+  min-width: 0;
+}
+
 .dreams-body {
   flex: 1;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
   padding: 14px max(16px, calc((100% - 860px) / 2)) 40px;
 }
@@ -3908,12 +3913,16 @@ ol.dream-list > .dream::before {
 
 .dream-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-height: 28px;
+  min-width: 0;
 }
 
 .dream-title {
+  flex: 1 1 220px;
+  min-width: 0;
   background: none;
   border: none;
   padding: 0;
@@ -6387,6 +6396,7 @@ button.plain.parked-chip {
 
 .dreams-spare-line {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   color: var(--accent);
@@ -6402,4 +6412,9 @@ button.plain.parked-chip {
   align-items: center;
   gap: 6px;
   margin: 6px 0;
+}
+
+.dreams-auto input {
+  width: auto;
+  margin: 0;
 }

@@ -9,8 +9,10 @@ import {
   autoPick,
   childrenFor,
   MAX_RUNS_PER_DAY,
+  pastRunsText,
   type SpareRun,
   spareStep,
+  withItem,
 } from "../src/host/spare-run.ts";
 import { FakeDriver } from "./fake-driver.ts";
 import { tempRepo } from "./git-repo.ts";
@@ -213,6 +215,13 @@ Deno.test("Spend it: only the user, only with spare, and the run stays on its ac
     });
     assertEquals(marked.isError, false, marked.text);
     assertEquals(h.host.describe().dreams[0].status, "ready");
+    // The run keeps what it did with each item, for sizing later runs.
+    assertEquals(
+      h.host.describe().spareRuns[0].items?.map((item) =>
+        item.status
+      ),
+      ["ready"],
+    );
   } finally {
     await h.host.stop();
     h.app.remove();
@@ -352,8 +361,30 @@ Deno.test("with the switch on, helm starts a run by itself, as helm", async () =
     h.host.checkSpareRuns();
     await settle();
     assertEquals(h.host.describe().spareRuns.length, 2);
+    // Both started: two runs in one minute do not clash on a branch name.
+    assert(h.host.describe().spareRuns.every((run) => run.endedAt === null));
   } finally {
     await h.host.stop();
     h.app.remove();
   }
+});
+
+Deno.test("past runs are told to the next, for sizing its picks", () => {
+  const item = { id: "d1", title: "Faster", size: "M", kind: "build" };
+  const ended = withItem(
+    withItem(run({ endedAt: NOW + HOUR, endUtilization: 0.4 }), {
+      ...item,
+      status: "running",
+    }),
+    { ...item, status: "ready" },
+  );
+  assertEquals(ended.items!.length, 1);
+  const text = pastRunsText([ended, run()], () => "Claude");
+  assertEquals(
+    text,
+    "- Claude: used 30% of a 5-hour window in 1.0h, of 80% spare. " +
+      "Faster (build M: ready)",
+  );
+  // A run still going, or one that touched nothing, says nothing.
+  assertEquals(pastRunsText([run()], () => "Claude"), "");
 });

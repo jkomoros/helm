@@ -111,11 +111,13 @@ import {
 } from "./dreams.ts";
 import {
   autoPick,
+  pastRunsText,
   spareBrief,
   type SpareRun,
   SpareRuns,
   type SpareStep,
   spareStep,
+  withItem,
   wrapUpText,
 } from "./spare-run.ts";
 import { FORECAST_WINDOW, usageRate } from "./forecast.ts";
@@ -3816,12 +3818,22 @@ export class AgentHost implements HostApi {
           provider,
           profile,
           title: `Spare quota: ${PROVIDERS[provider].label} until ${until}`,
-          worktree: `spare/${stamp}`,
+          // The account in the name: two runs may start in one minute.
+          worktree: `spare/${stamp}-${
+            profile.replace(/^~\//, "").replace(/[^A-Za-z0-9]+/g, "-")
+              .replace(/^-+|-+$/g, "")
+          }`,
           prompt: spareBrief(
             spare,
             PROVIDERS[provider].label,
             dreams,
             plansOnly,
+            pastRunsText(
+              this.#spareRuns.recent(30).filter((each) =>
+                each.provider === provider
+              ),
+              (each) => PROVIDERS[each.provider as ProviderId].label,
+            ),
           ),
         },
         sessionId,
@@ -3976,6 +3988,15 @@ export class AgentHost implements HostApi {
     }
     const id = typeof raw.id === "string" ? raw.id : "";
     const dream = this.#dreams.runUpdate(id, raw);
+    // Kept on the run, so later runs can size their picks from it.
+    const run = this.#spareRunOf(sessionId)!;
+    this.#spareRuns.put(withItem(run, {
+      id: dream.id,
+      title: dream.title,
+      size: dream.size,
+      kind: dream.kind,
+      status: dream.status,
+    }));
     this.#notifyDreams();
     return dream;
   }

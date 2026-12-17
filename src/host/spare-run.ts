@@ -32,6 +32,56 @@ export interface SpareRun {
   endedAt: number | null;
   endReason: SpareEnd | null;
   endUtilization: number | null;
+  /**
+   * What the run did with each item it touched, as `update_dream` last
+   * said: for sizing later runs from history. Left out on older runs.
+   */
+  items?: SpareItem[];
+}
+
+/** One item a run touched, and how far it got. */
+export interface SpareItem {
+  id: string;
+  title: string;
+  size: string;
+  kind: string;
+  status: string;
+}
+
+/** The run with an item's latest word recorded. */
+export function withItem(run: SpareRun, item: SpareItem): SpareRun {
+  return {
+    ...run,
+    items: [...(run.items ?? []).filter((each) => each.id !== item.id), item],
+  };
+}
+
+/**
+ * What past runs got done for what they used, for the spender to size its
+ * picks by: one line a run, newest first, of those that ended with figures.
+ */
+export function pastRunsText(
+  runs: readonly SpareRun[],
+  providerOf: (run: SpareRun) => string,
+  limit = 5,
+): string {
+  const lines = runs.filter((run) =>
+    run.endedAt !== null && run.startUtilization !== null &&
+    run.endUtilization !== null && (run.items?.length ?? 0) > 0
+  ).slice(0, limit).map((run) => {
+    const window = run.window === "five_hour" ? "5-hour window" : "week";
+    const used = Math.max(
+      0,
+      Math.round((run.endUtilization! - run.startUtilization!) * 100),
+    );
+    const hours = ((run.endedAt! - run.startedAt) / 3_600_000).toFixed(1);
+    const items = run.items!.map((item) =>
+      `${item.title} (${item.kind} ${item.size}: ${item.status})`
+    ).join("; ");
+    return `- ${providerOf(run)}: used ${used}% of a ${window} in ${hours}h, ` +
+      `of ${Math.round(run.budget * 100)}% spare. ${items}`;
+  });
+  return lines.join("\n");
 }
 
 export type SpareEnd =
@@ -199,6 +249,7 @@ export function spareBrief(
   providerLabel: string,
   dreams: readonly Dream[],
   geminiPlansOnly: boolean,
+  past = "",
 ): string {
   const percent = Math.round(spare.spendable * 100);
   const window = spare.window === "five_hour" ? "5-hour window" : "week";
@@ -255,7 +306,18 @@ out (for example because the user came back and is using it).
   marked "report": the PRs ready for the user's "land it", what else got
   done, and what is left.
 
-## The Dreams, ranked
+${
+    past
+      ? `## What past runs used
+
+Size your picks by these: what each run got through, and how much of its
+account it took.
+
+${past}
+
+`
+      : ""
+  }## The Dreams, ranked
 
 ${items}
 `;

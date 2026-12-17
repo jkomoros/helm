@@ -44,8 +44,8 @@ import { SENT_TAG } from "../host/claims/policy.ts";
 import { sendOnChord } from "./keys.ts";
 import { keycap, MAC, tip } from "./keycaps.ts";
 import {
-  contextBefore,
   NO,
+  questionParts,
   type QuickAnswer,
   readQuestion,
   YES,
@@ -5941,6 +5941,7 @@ export class HelmApp extends LitElement {
     const quoted = { quote: question, seq: words.seq };
     const busy = `answer:${session.id}`;
     const read = readQuestion(question, words.text);
+    const parts = questionParts(question, words.text);
     const answer = (each: QuickAnswer) => () => {
       this.#tell(session, each.text, busy, quoted);
     };
@@ -5968,8 +5969,9 @@ export class HelmApp extends LitElement {
       key: `question:${session.id}:${question}`,
       tone: "asks",
       label: "Asks you",
-      ask: markdown(question),
-      context: contextBefore(question, words.text),
+      ask: markdown(parts.ask),
+      lead: parts.lead,
+      context: parts.context,
       answers,
       other: read.kind === "choices",
       box: {

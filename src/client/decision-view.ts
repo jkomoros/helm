@@ -31,6 +31,8 @@ export interface Decision {
   /** Colours the card: what kind of thing waits. */
   tone: "asks" | "action" | "pitch" | "wait" | "archive";
   label: string;
+  /** What leads into the ask, drawn above it, never folded. */
+  lead?: string;
   /** What it asks, drawn. */
   ask: unknown;
   /** Long asks (a whole pitch) are clamped until "more". */
@@ -150,6 +152,9 @@ export function decisionCard(
         aria-label="${decision.label}"
       >
         <header class="decision-label">${decision.label}</header>
+        ${decision.lead?.trim()
+          ? html`<div class="decision-lead">${markdown(decision.lead)}</div>`
+          : nothing}
         <div class="decision-ask ${clamped ? "clamped" : ""}">
           ${decision.ask}
         </div>

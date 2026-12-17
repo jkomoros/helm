@@ -2244,11 +2244,13 @@ details.bus[open] .bus-who {
 }
 
 .decision-ask .md > :first-child,
+.decision-lead .md > :first-child,
 .decision-context .md > :first-child {
   margin-top: 0;
 }
 
 .decision-ask .md > :last-child,
+.decision-lead .md > :last-child,
 .decision-context .md > :last-child {
   margin-bottom: 0;
 }
@@ -2268,6 +2270,7 @@ details.bus[open] .bus-who {
   max-height: 5em;
 }
 
+.decision-lead,
 .decision-context {
   color: var(--muted);
   font-size: 13.5px;

@@ -196,14 +196,50 @@ function short(text: string): string {
   return text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text;
 }
 
+/** A paragraph this long or shorter is the card's headline whole. */
+export const SHORT_PARAGRAPH = 300;
+
+/** How a question card lays out the agent's last words. */
+export interface QuestionParts {
+  /** The headline: the question's whole paragraph, or the question. */
+  ask: string;
+  /** The rest of a long paragraph, before the question: shown open. */
+  lead: string;
+  /** The paragraphs before it: folded behind "more". */
+  context: string;
+}
+
 /**
- * What the agent said before its question, for the card's context: the
- * message up to the line that asks, or "" when the question is not found.
+ * The question in the paragraph that asks it: so "Shall I do that?" keeps
+ * the sentence "that" points to. A paragraph short enough is the headline
+ * whole; a longer one keeps the question as headline, its lead-in above.
+ * Earlier paragraphs are context. Not found in `message`, the question
+ * stands alone.
  */
-export function contextBefore(question: string, message: string): string {
+export function questionParts(
+  question: string,
+  message: string,
+): QuestionParts {
   const asked = question.trim();
-  const at = asked ? message.lastIndexOf(asked) : -1;
-  if (at < 0) return "";
-  const start = message.lastIndexOf("\n", at);
-  return message.slice(0, start < 0 ? 0 : start).trim();
+  const alone = { ask: asked, lead: "", context: "" };
+  if (!asked) return alone;
+  // The question is given without markdown emphasis.
+  let text = message;
+  let at = text.lastIndexOf(asked);
+  if (at < 0) {
+    text = message.replaceAll("**", "");
+    at = text.lastIndexOf(asked);
+  }
+  if (at < 0) return alone;
+  const breaks = [...text.matchAll(/\n[ \t]*\n/g)];
+  const before = breaks.filter((each) => each.index! < at).at(-1);
+  const after = breaks.find((each) => each.index! >= at + asked.length);
+  const start = before ? before.index! + before[0].length : 0;
+  const paragraph = text.slice(start, after?.index ?? text.length).trim();
+  const context = text.slice(0, before?.index ?? 0).trim();
+  if (paragraph.length <= SHORT_PARAGRAPH) {
+    return { ask: paragraph, lead: "", context };
+  }
+  const lead = text.slice(start, at).trim();
+  return { ask: asked, lead, context };
 }

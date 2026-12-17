@@ -1,5 +1,9 @@
 import { assertEquals } from "@std/assert";
-import { choicesOf, readQuestion } from "../src/client/answers.ts";
+import {
+  choicesOf,
+  questionParts,
+  readQuestion,
+} from "../src/client/answers.ts";
 
 const labels = (question: string, message = "") =>
   choicesOf(question, message)?.map((each) => each.label) ?? null;
@@ -95,4 +99,54 @@ Deno.test("a list far from the question, or too long, is not read", () => {
     .join("\n");
   assertEquals(labels("Which?", long), null);
   assertEquals(readQuestion("Which?", long).kind, "open");
+});
+
+Deno.test("the card shows the question's whole paragraph", () => {
+  // The card that dropped what "that" pointed to.
+  const message = [
+    "The follow is running again, with the hourly fallback wakeup.",
+    "",
+    "With the source readable, the next step is drafting the planner design and the conversion script. Shall I start a helm session to do that?",
+  ].join("\n");
+  assertEquals(
+    questionParts("Shall I start a helm session to do that?", message),
+    {
+      ask:
+        "With the source readable, the next step is drafting the planner design and the conversion script. Shall I start a helm session to do that?",
+      lead: "",
+      context: "The follow is running again, with the hourly fallback wakeup.",
+    },
+  );
+});
+
+Deno.test("a question alone in its paragraph keeps earlier ones as context", () => {
+  const message = ["One.", "", "Two.", "", "Ship it?"].join("\n");
+  assertEquals(questionParts("Ship it?", message), {
+    ask: "Ship it?",
+    lead: "",
+    context: "One.\n\nTwo.",
+  });
+});
+
+Deno.test("a long paragraph keeps the question as headline, its lead-in above", () => {
+  const lead = "Word ".repeat(70).trim() + ".";
+  const message = `Before.\n\n${lead} Shall I go on?`;
+  assertEquals(questionParts("Shall I go on?", message), {
+    ask: "Shall I go on?",
+    lead,
+    context: "Before.",
+  });
+});
+
+Deno.test("the question is found past markdown emphasis, and a list after it stays with it", () => {
+  const message = "Done.\n\nIt builds. Shall I **land** it?";
+  assertEquals(questionParts("Shall I land it?", message), {
+    ask: "It builds. Shall I land it?",
+    lead: "",
+    context: "Done.",
+  });
+  const listed = "Context.\n\nWhich one?\n1. Keep it\n2. Drop it";
+  assertEquals(questionParts("Which one?", listed).ask, listed.slice(10));
+  assertEquals(questionParts("Gone?", "Not here.").ask, "Gone?");
+  assertEquals(questionParts("Gone?", "").context, "");
 });

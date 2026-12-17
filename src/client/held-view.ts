@@ -6,7 +6,6 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
-import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type { HeldAct } from "../host/types.ts";
 import type { RuleSuggestion } from "../host/allow-rules.ts";
 import {
@@ -29,7 +28,7 @@ import {
   type TreeNode,
   valueTree,
 } from "./held-model.ts";
-import { renderMarkdown } from "./markdown.ts";
+import { markdown } from "./markdown.ts";
 import { copyable } from "./copy.ts";
 
 export interface HeldCardContext {
@@ -317,9 +316,7 @@ function body(
       return fold(
         "plan",
         lineCount(view.plan),
-        html`<div class="md held-plan">${
-          unsafeHTML(renderMarkdown(view.plan))
-        }</div>`,
+        markdown(view.plan, undefined, "md held-plan"),
       );
     case "questions":
       return questionsView(act, view.questions, context);

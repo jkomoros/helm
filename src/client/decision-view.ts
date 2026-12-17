@@ -11,7 +11,6 @@
 
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
-import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import {
   attachButton,
   attachedList,
@@ -23,7 +22,7 @@ import {
 } from "./attach-view.ts";
 import type { Attachment } from "./attachments.ts";
 import { keycap, MAC } from "./keycaps.ts";
-import { renderMarkdown } from "./markdown.ts";
+import { markdown } from "./markdown.ts";
 
 /** One answer on the card. */
 export interface DecisionAnswer {
@@ -62,10 +61,6 @@ export interface Decision {
 export interface DecisionUi {
   open: Set<string>;
   toggle: (key: string) => void;
-}
-
-export function markdown(text: string): TemplateResult {
-  return html`<div class="md">${unsafeHTML(renderMarkdown(text))}</div>`;
 }
 
 /** A context this long or longer, or of more paragraphs, opens on "more". */

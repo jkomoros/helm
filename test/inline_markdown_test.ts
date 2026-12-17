@@ -68,3 +68,20 @@ Deno.test("rows and tooltips show an agent's one-liner without marks", () => {
     "Parked until: PR #1 merged",
   );
 });
+
+Deno.test("the page renders markdown through markdown.ts alone", async () => {
+  // A second renderer, or a wrapper of its own, is how one card came to
+  // show asterisks another did not: each view imports `markdown`,
+  // `inlineMarkdown` or `plainInline` from markdown.ts instead.
+  const dir = new URL("../src/client/", import.meta.url);
+  const own = new Set(["markdown.ts", "inline-markdown.ts", "em-strong.ts"]);
+  for await (const entry of Deno.readDir(dir)) {
+    if (!entry.name.endsWith(".ts") || own.has(entry.name)) continue;
+    const source = await Deno.readTextFile(new URL(entry.name, dir));
+    assertEquals(
+      /from "marked"|function markdown\(/.test(source),
+      false,
+      entry.name,
+    );
+  }
+});

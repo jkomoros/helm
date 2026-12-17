@@ -64,8 +64,8 @@ import {
   type Decision,
   type DecisionAnswer,
   decisionCard,
-  markdown,
 } from "./decision-view.ts";
+import { inlineMarkdown, markdown, plainInline } from "./markdown.ts";
 import {
   afterPark,
   caughtUpNote,
@@ -269,7 +269,6 @@ import {
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 import { copyable, copyButton, writeClipboard } from "./copy.ts";
-import { inlineMarkdown, plainInline } from "./inline-markdown.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { isSwitchKey } from "./switch-rank.ts";
@@ -3522,7 +3521,9 @@ export class HelmApp extends LitElement {
                       : depth > 0
                       ? "Started by the session above"
                       : "",
-                    session.phase?.goal ? `Goal: ${session.phase.goal}` : "",
+                    session.phase?.goal
+                      ? `Goal: ${plainInline(session.phase.goal)}`
+                      : "",
                   ].filter(Boolean).join("\n\n") || nothing}"
                   href="#/s/${session.id}"
                   @contextmenu="${(event: MouseEvent) =>
@@ -7023,7 +7024,7 @@ export class HelmApp extends LitElement {
     };
     const answers: DecisionAnswer[] = read.kind === "choices"
       ? read.choices.map((each) => ({
-        label: each.label,
+        label: plainInline(each.label),
         title: `Answer: ${each.text}`,
         run: answer(each),
       }))

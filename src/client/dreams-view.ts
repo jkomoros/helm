@@ -7,6 +7,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { inlineMarkdown, markdown } from "./markdown.ts";
 import {
   type Dream,
   type DreamKind,
@@ -192,7 +193,7 @@ export class DreamsPane {
               else this.#open.add(dream.id);
               this.#options.update();
             }}"
-          >${dream.title}</button>
+          >${inlineMarkdown(dream.title)}</button>
           <span class="dream-tags muted">
             ${KIND_WORDS[dream.kind]} · ${dream.size} · ${dream.risk === "safe"
               ? "safe"
@@ -225,8 +226,10 @@ export class DreamsPane {
         ${open
           ? html`
             <div class="dream-more">
-              ${dream.body ? html`<p>${dream.body}</p>` : nothing}
-              ${dream.note ? html`<p class="muted">${dream.note}</p>` : nothing}
+              ${dream.body ? markdown(dream.body) : nothing}
+              ${dream.note
+                ? html`<p class="muted">${inlineMarkdown(dream.note)}</p>`
+                : nothing}
               ${dream.pr
                 ? html`<p><a href="${dream.pr}" target="_blank" rel="noopener">${dream.pr}</a></p>`
                 : nothing}

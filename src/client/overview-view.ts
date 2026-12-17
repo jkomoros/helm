@@ -26,8 +26,12 @@ import { asksLabel } from "./attention.ts";
 import { pullBadges } from "./details.ts";
 import { lifecycleStrip } from "./lifecycle-view.ts";
 import { copyButton } from "./copy.ts";
-import { renderMarkdown } from "./markdown.ts";
-import { inlineMarkdown } from "./inline-markdown.ts";
+import {
+  inlineMarkdown,
+  markdown,
+  plainInline,
+  renderMarkdown,
+} from "./markdown.ts";
 import { busGist } from "./model.ts";
 import {
   findQuote,
@@ -271,13 +275,6 @@ export function quoteRange(root: Element, quote: string): Range | null {
 
 /** Labels drawn as their own kind of card; any other label is open text. */
 const KNOWN_CARDS = new Set(["pitch", "plan", "report", "done-when"]);
-
-/** `session`, when given, draws the local images the text names. */
-function markdown(text: string, session?: string): TemplateResult {
-  return html`<div class="md">${
-    unsafeHTML(renderMarkdown(text, true, session))
-  }</div>`;
-}
 
 const progressCache = new Map<string, string>();
 
@@ -916,7 +913,7 @@ function memberRow(
       <div class="member-line">
         <span class="dot ${member.status}"></span>
         <a href="${placeHash(member.sessionId)}" title="${member.goal
-          ? `Goal: ${member.goal}`
+          ? `Goal: ${plainInline(member.goal)}`
           : nothing}">${member.title}</a>
         ${activityView(
           member.sessionId,
@@ -962,7 +959,9 @@ function memberRow(
             <div class="member-report">
               ${copyButton(member.report.text, "msg-corner")}
               ${member.goal
-                ? html`<p class="member-goal muted">Goal: ${member.goal}</p>`
+                ? html`<p class="member-goal muted">Goal: ${
+                  inlineMarkdown(member.goal)
+                }</p>`
                 : nothing}
               ${markdown(member.report.text, member.sessionId)}
               ${failed ? nothing : html`
@@ -978,7 +977,9 @@ function memberRow(
           `
         : member.goal
         // No report to open: the goal is what the row has to say.
-        ? html`<p class="member-goal muted">Goal: ${member.goal}</p>`
+        ? html`<p class="member-goal muted">Goal: ${
+          inlineMarkdown(member.goal)
+        }</p>`
         : nothing}
     </li>
   `;
@@ -1324,7 +1325,9 @@ function goalSection(
         goal.previous !== null,
       )}</span>
       <p class="goal-text" title="Edit the goal"
-        @click="${() => context.toggle(editKey)}">${goal.text}</p>
+        @click="${() => context.toggle(editKey)}">${inlineMarkdown(
+          goal.text,
+        )}</p>
       <span class="goal-actions">
         <button class="plain" @click="${() =>
           context.toggle(editKey)}">Edit</button>
@@ -1340,7 +1343,7 @@ function goalSection(
       ${showPrevious && goal.previous
         ? html`<p class="goal-previous muted">
           <span>Before (${goalBy(goal.previous.origin, false)}):</span>
-          ${goal.previous.text}
+          ${inlineMarkdown(goal.previous.text)}
         </p>`
         : nothing}
     </div>

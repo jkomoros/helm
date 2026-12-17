@@ -53,7 +53,7 @@ export function asksLabel(
         plainInline(session.awaits.summary);
     default:
       return session.question
-        ? `Asks you: “${clip(session.question)}”`
+        ? `Asks you: “${clip(plainInline(session.question))}”`
         : "Asks you something";
   }
 }

@@ -314,20 +314,22 @@ export function sessionMenu(
   ];
   const given = session.machines ?? [];
   const machineItems: MenuItem[] = (context.machines ?? []).map(
-    ({ name, connected }) => {
+    ({ name, connected, note }) => {
       const allowed = given.includes(name);
+      const noted = note ? `${note}\n\n` : "";
       return action(
         connected ? name : `${name} (not connected)`,
         () => actions.setMachine(name, !allowed),
         {
           checked: allowed,
           disabled: !allowed && session.sandbox,
-          title: session.sandbox
-            ? "A sandboxed session cannot use another machine."
-            : allowed
-            ? "Takes it back, and stops what this session is running there."
-            : "Lets this session run commands there, as its permission mode " +
-              "allows.",
+          title: noted +
+            (session.sandbox
+              ? "A sandboxed session cannot use another machine."
+              : allowed
+              ? "Takes it back, and stops what this session is running there."
+              : "Lets this session run commands there, as its permission mode " +
+                "allows."),
         },
       );
     },

@@ -200,6 +200,15 @@ CREATE TABLE IF NOT EXISTS paused_profiles (
   paused_at TEXT NOT NULL,
   paused_by TEXT NOT NULL
 );
+-- Whether a new session in a repository starts in a new linked worktree by
+-- default, as the user set it on the new-session form. Keyed by the primary
+-- checkout.
+CREATE TABLE IF NOT EXISTS repo_worktree (
+  repo_root TEXT PRIMARY KEY,
+  worktree INTEGER NOT NULL,
+  set_at TEXT NOT NULL,
+  set_by TEXT NOT NULL
+);
 -- Sub-agents a human cleared from the sidebar. Their events stay in the log.
 CREATE TABLE IF NOT EXISTS cleared_subagents (
   session_id TEXT NOT NULL,
@@ -2140,6 +2149,31 @@ export class Store {
     } else {
       this.#run("DELETE FROM paused_profiles WHERE profile = ?", profile);
     }
+  }
+
+  /**
+   * Whether the user made a new worktree the default for a repository's new
+   * sessions (true) or not (false); undefined when they never said.
+   */
+  repoWorktree(repoRoot: string): boolean | undefined {
+    const row = this.#all(
+      "SELECT worktree FROM repo_worktree WHERE repo_root = ?",
+      repoRoot,
+    )[0];
+    return row ? row.worktree === 1 : undefined;
+  }
+
+  setRepoWorktree(repoRoot: string, worktree: boolean, by: string): void {
+    this.#run(
+      "INSERT INTO repo_worktree (repo_root, worktree, set_at, set_by) " +
+        "VALUES (?, ?, ?, ?) ON CONFLICT (repo_root) DO UPDATE SET " +
+        "worktree = excluded.worktree, set_at = excluded.set_at, " +
+        "set_by = excluded.set_by",
+      repoRoot,
+      worktree ? 1 : 0,
+      new Date().toISOString(),
+      by,
+    );
   }
 
   clearedSubagents(sessionId: string): Set<string> {

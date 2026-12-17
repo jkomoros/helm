@@ -14,6 +14,9 @@
   "backupRemote": "git@github.com:you/helm-data.git",
   "backupIntervalMinutes": 5,
   "worktreesRoot": "~/Code/worktrees",
+  "repos": {
+    "~/Code/notes": { "worktree": false }
+  },
   "bus": {
     "enabled": true,
     "nativeSubagents": true,

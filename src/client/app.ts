@@ -108,6 +108,7 @@ import {
   readLastDirectory,
   writeLastDirectory,
 } from "./last-directory.ts";
+import { rememberedWorktree, worktreeTicked } from "./worktree-choice.ts";
 import { Tab } from "./tab.ts";
 import {
   type BannerText,
@@ -2607,11 +2608,13 @@ export class HelmApp extends LitElement {
     const receipt = await this.#startWith(command, provider);
     if (receipt?.status === "succeeded") {
       this.#newFiles.sent();
+      const worktree = rememberedWorktree(
+        info,
+        data.get("worktree") === "on",
+      );
       writeLastDirectory(browserStorage(), {
         cwd: command.cwd.trim(),
-        ...(info?.repoRoot && !info.helm
-          ? { worktree: data.get("worktree") === "on" }
-          : {}),
+        ...(worktree === undefined ? {} : { worktree }),
       });
     } else if (files.length > 0) await this.#newFiles.restore(files);
     // A session that failed to start still exists, with the error in it.
@@ -6604,7 +6607,7 @@ export class HelmApp extends LitElement {
     const key = `new:worktree:${info.dir}`;
     // A template's choice stands where the directory has none of its own.
     const saved = this.#drafts.get(key) ?? this.#drafts.get("new:worktree");
-    const on = info.helm || (typeof saved === "boolean" ? saved : info.primary);
+    const on = worktreeTicked(info, saved);
     const typed = this.#drafts.get("new:branch");
     const about = html`
       ${info.helm
@@ -6640,6 +6643,7 @@ export class HelmApp extends LitElement {
             .label="${"About the new worktree"}"
             .content="${about}"
           ></helm-info>
+          ${this.#worktreeDefaultButton(info, on)}
         </div>
         ${on
           ? html`
@@ -6658,6 +6662,39 @@ export class HelmApp extends LitElement {
           `
           : nothing}
       </div>
+    `;
+  }
+
+  /**
+   * Where the switch is not the repository's default, a button that makes
+   * it so: its next sessions start the same way unless changed on the form.
+   */
+  #worktreeDefaultButton(
+    info: DirectoryInfo,
+    on: boolean,
+  ): TemplateResult | typeof nothing {
+    const repoRoot = info.repoRoot;
+    if (!repoRoot || info.helm || on === info.worktreeDefault) return nothing;
+    const busy = `repo-worktree:${repoRoot}`;
+    return html`
+      <button
+        type="button"
+        class="plain worktree-default"
+        title="${on
+          ? `New sessions in ${repoRoot} start in a new worktree, unless you untick it`
+          : `New sessions in ${repoRoot} start in it, with no worktree, unless you tick it`}"
+        ?disabled="${this.#busy.has(busy)}"
+        @click="${async () => {
+          const receipt = await this.#command(
+            { kind: "set-repo-worktree", repoRoot, worktree: on },
+            busy,
+          );
+          if (receipt.status === "succeeded" && this.#directory) {
+            this.#directory = { ...this.#directory, worktreeDefault: on };
+            this.requestUpdate();
+          }
+        }}"
+      >Make default for this repo</button>
     `;
   }
 

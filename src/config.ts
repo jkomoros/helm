@@ -143,6 +143,13 @@ export interface HelmConfig {
    */
   worktreesRoot: string;
   /**
+   * Settings for a repository, keyed by its primary checkout's path (`~`
+   * allowed). `worktree`: whether the new-session form starts a session
+   * there in a new linked worktree by default; left out, it does in a
+   * repository's top folder. A choice made on the form wins over this one.
+   */
+  repos: Record<string, RepoConfig>;
+  /**
    * Restart onto new code once it passes its checks and the orchestrator has
    * no sub-agent running, without a human pressing Update. Other sessions are
    * not waited for; the restart resumes them. Off until a reload is known to
@@ -236,6 +243,38 @@ export interface HelmConfig {
    * next turn.
    */
   lifecycleWatch: WatchConfig;
+}
+
+/** One repository's settings: see `HelmConfig.repos`. */
+export interface RepoConfig {
+  worktree?: boolean;
+}
+
+export function reposConfig(raw: unknown): Record<string, RepoConfig> {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("helm config: repos must map repository paths to settings");
+  }
+  const repos: Record<string, RepoConfig> = {};
+  for (const [path, given] of Object.entries(raw)) {
+    if (typeof given !== "object" || given === null || Array.isArray(given)) {
+      throw new Error(`helm config: repos["${path}"] must be an object`);
+    }
+    const repo: RepoConfig = {};
+    for (const [key, value] of Object.entries(given)) {
+      if (key !== "worktree") {
+        throw new Error(`helm config: unknown repos["${path}"].${key}`);
+      }
+      if (typeof value !== "boolean") {
+        throw new Error(
+          `helm config: repos["${path}"].worktree must be true or false`,
+        );
+      }
+      repo.worktree = value;
+    }
+    repos[expandHome(path.trim()).replace(/\/+$/, "")] = repo;
+  }
+  return repos;
 }
 
 export function expandHome(path: string): string {
@@ -944,6 +983,7 @@ export function resolveConfig(
       ? raw.backupIntervalMinutes
       : 5,
     updateAutomatically: raw.updateAutomatically === true,
+    repos: reposConfig(raw.repos),
     worktreesRoot: expandHome(
       typeof raw.worktreesRoot === "string" && raw.worktreesRoot
         ? raw.worktreesRoot

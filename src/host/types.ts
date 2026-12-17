@@ -2252,6 +2252,17 @@ export interface SetProfilePausedCommand extends CommandBase {
 }
 
 /**
+ * Whether the new-session form starts a repository's sessions in a new
+ * linked worktree by default. `repoRoot` is its primary checkout. Only the
+ * human's own command can.
+ */
+export interface SetRepoWorktreeCommand extends CommandBase {
+  kind: "set-repo-worktree";
+  repoRoot: string;
+  worktree: boolean;
+}
+
+/**
  * The user adds a dream (no `dreamId`) or edits one: only the fields named
  * change, and `status` moves it (accepting a proposal is `open`). Only the
  * user's own command can (docs/spare-quota.md).
@@ -2298,6 +2309,7 @@ export type Command =
   | SaveDreamCommand
   | RankDreamsCommand
   | SetProfilePausedCommand
+  | SetRepoWorktreeCommand
   | RescueCheckoutCommand
   | CheckProfileCommand
   | SaveTemplateCommand
@@ -2573,6 +2585,13 @@ export interface DirectoryInfo {
   linkedWorktree: boolean;
   /** Linked worktrees there would go beside these. */
   worktreePlace: string | null;
+  /**
+   * Whether the form ticks "New worktree" there before the user does: in
+   * helm's own checkout always; else as the user set it for the repository
+   * (`SetRepoWorktreeCommand`, then `repos` in the config); else in a
+   * repository's top folder.
+   */
+  worktreeDefault: boolean;
 }
 
 export type HostNotification =

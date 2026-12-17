@@ -22,7 +22,9 @@ type NewCommand = Command extends infer C
   : never;
 
 /** A host whose own checkout is a temporary repository named helm. */
-async function rig() {
+async function rig(
+  repos?: (other: string) => Record<string, { worktree?: boolean }>,
+) {
   const helm = tempRepo("helm");
   const other = tempRepo("app");
   const store = new Store(":memory:");
@@ -40,6 +42,7 @@ async function rig() {
       nameSessions: false,
       helmDir: helm.dir,
       worktreesRoot: helm.worktreesRoot,
+      ...(repos ? { repos: repos(other.dir) } : {}),
     },
     newId: () => `id-${++next}`,
   });
@@ -569,5 +572,68 @@ Deno.test("a branch with commits of its own is left for the user, and the checko
     "edited on the spike\n",
   );
   assert(existsSync(`${group.path}/committed.ts`));
+  await stop();
+});
+
+Deno.test("a repository marked no-worktree defaults to starting in its checkout", async () => {
+  const { helm, other, host, execute, start, stop } = await rig();
+  // By default the top of a primary checkout takes a worktree.
+  assertEquals(host.directoryInfo(other.dir)?.worktreeDefault, true);
+  assertEquals(host.directoryInfo(`${other.dir}/src`)?.worktreeDefault, false);
+  assertEquals(host.directoryInfo(helm.dir)?.worktreeDefault, true);
+  const set = await execute({
+    kind: "set-repo-worktree",
+    repoRoot: other.dir,
+    worktree: false,
+  });
+  assertEquals(set.status, "succeeded", JSON.stringify(set));
+  assertEquals(host.directoryInfo(other.dir)?.worktreeDefault, false);
+  // What the form sends then, no worktree, starts in the checkout itself.
+  const started = await start(other.dir);
+  assertEquals(started.status, "succeeded", JSON.stringify(started));
+  assertEquals(host.listSessions()[0].cwd, other.dir);
+  // Ticked on the form anyway, it still gets one.
+  await start(other.dir, { worktree: "wanted" });
+  assert(
+    host.listSessions().some((s) =>
+      s.cwd === `${helm.worktreesRoot}/app/wanted`
+    ),
+  );
+  // helm's own checkout always takes one; an agent cannot set it.
+  const onHelm = await execute({
+    kind: "set-repo-worktree",
+    repoRoot: helm.dir,
+    worktree: false,
+  });
+  assertEquals(onHelm.error?.code, "helm-checkout");
+  const byAgent = await host.execute({
+    id: "agent-set",
+    issuedBy: "session:someone",
+    kind: "set-repo-worktree",
+    repoRoot: other.dir,
+    worktree: true,
+  });
+  assertEquals(byAgent.error?.code, "not-human");
+  const sub = await execute({
+    kind: "set-repo-worktree",
+    repoRoot: `${other.dir}/src`,
+    worktree: true,
+  });
+  assertEquals(sub.error?.code, "not-a-repository");
+  await stop();
+});
+
+Deno.test("the config's repos can turn a repository's worktree default off, and the form's setting wins", async () => {
+  const { helm, other, host, execute, stop } = await rig((dir) => ({
+    [dir]: { worktree: false },
+  }));
+  assertEquals(host.directoryInfo(other.dir)?.worktreeDefault, false);
+  assertEquals(host.directoryInfo(helm.dir)?.worktreeDefault, true);
+  await execute({
+    kind: "set-repo-worktree",
+    repoRoot: other.dir,
+    worktree: true,
+  });
+  assertEquals(host.directoryInfo(other.dir)?.worktreeDefault, true);
   await stop();
 });

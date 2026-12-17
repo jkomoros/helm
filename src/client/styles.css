@@ -4942,6 +4942,11 @@ helm-info[open] .info-bubble {
   gap: 6px;
 }
 
+.worktree-default {
+  margin-left: auto;
+  font-size: 12px;
+}
+
 /* The overview: the view a session opens in (overview-view.ts) */
 
 .view-toggle {

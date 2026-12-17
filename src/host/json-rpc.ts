@@ -26,12 +26,21 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 const STDERR_LINES_KEPT = 20;
+/** How long a process asked to exit has before it is killed outright. */
+const KILL_GRACE_MS = 5_000;
 
-export function spawnRpcProcess({ executable, args, cwd, env }: {
+export function spawnRpcProcess({
+  executable,
+  args,
+  cwd,
+  env,
+  killGraceMs = KILL_GRACE_MS,
+}: {
   executable: string;
   args: string[];
   cwd: string;
   env: Record<string, string>;
+  killGraceMs?: number;
 }): RpcProcess {
   const child = new Deno.Command(executable, {
     args,
@@ -63,21 +72,44 @@ export function spawnRpcProcess({ executable, args, cwd, env }: {
     }
     await child.status;
   }
+  let exited = false;
+  child.status.then(() => (exited = true), () => (exited = true));
+  let killing = false;
+  // Asked to exit, and killed if it does not: a wedged process would
+  // otherwise hold its session, and outlive helm.
+  function kill() {
+    if (killing || exited) return;
+    killing = true;
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      return; // Already gone.
+    }
+    const timer = setTimeout(() => {
+      if (exited) return;
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Gone meanwhile.
+      }
+    }, killGraceMs);
+    Deno.unrefTimer(timer);
+    child.status.finally(() => clearTimeout(timer));
+  }
   return {
     send(message) {
+      // A process that cannot be written to can do nothing more: it is
+      // ended, which ends its messages and fails what waits on it.
       writer.write(encoder.encode(`${JSON.stringify(message)}\n`)).catch(
-        () => {},
+        (error) => {
+          stderr.push(`write failed: ${error}`);
+          kill();
+        },
       );
     },
     messages: messages(),
     stderr: () => [...stderr],
-    kill() {
-      try {
-        child.kill("SIGTERM");
-      } catch {
-        // Already gone.
-      }
-    },
+    kill,
   };
 }
 

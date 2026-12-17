@@ -100,7 +100,7 @@ import {
   sessionTemplate,
   templateDrafts,
 } from "./templates.ts";
-import { matchTemplates } from "./template-match.ts";
+import { rankTemplates } from "./template-match.ts";
 import { type AdvancedChip, advancedChips } from "./advanced-summary.ts";
 import {
   openingDirectory,
@@ -5651,16 +5651,16 @@ export class HelmApp extends LitElement {
     if (this.#pickedTemplate() || this.#editedSuggestion()) return nothing;
     const prompt = this.#drafts.get("new:prompt");
     if (typeof prompt !== "string") return nothing;
-    const found = matchTemplates(prompt, templates, cwd || null);
+    const found = rankTemplates(prompt, templates, cwd || null);
     if (found.length === 0) return nothing;
     return html`
       <div class="template-matches">
         <span class="hint">Use a template?</span>
-        ${found.map((each) =>
+        ${found.map(({ template: each, strong }) =>
           html`
             <button
               type="button"
-              class="template-chip"
+              class="template-chip${strong ? " strong" : ""}"
               title="${[each.description, each.cwd].filter(Boolean).join(
                 "\n",
               )}"

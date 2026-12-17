@@ -512,6 +512,8 @@ export interface WaitView {
      * queue is held (the account blocked, or on pace to be), if it is.
      */
     queued?: { position: number; held: string | null };
+    /** Its place in its account's resume order, from 1. */
+    place?: number;
   };
 }
 
@@ -519,8 +521,11 @@ export interface WaitView {
 export interface WaitCommand extends CommandBase {
   kind: "wait";
   sessionId: string;
-  /** `check`: look now. `wake`: wake it now. `stop`: stop waiting. */
-  action: "check" | "wake" | "stop";
+  /**
+   * `check`: look now. `wake`: wake it now. `stop`: stop waiting. `first`,
+   * `up`, `down`: move a usage-limit pause in its account's resume order.
+   */
+  action: "check" | "wake" | "stop" | "first" | "up" | "down";
 }
 
 /** The newest `helm.lifecycle.changed` of a session, as a notice. */

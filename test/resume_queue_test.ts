@@ -11,6 +11,7 @@ import {
 } from "../src/host/resume-queue.ts";
 import { limitResumeConfig } from "../src/config.ts";
 import { waitLine } from "../src/client/attention.ts";
+import { resumeQueue } from "../src/client/usage.ts";
 import { rig, settle } from "./bus-rig.ts";
 
 type Rig = Awaited<ReturnType<typeof rig>>;
@@ -182,5 +183,38 @@ Deno.test("an account on pace to hit its 5-hour limit holds the queue; a message
   });
   await tick(r);
   assertEquals(woken(r, own[0]), 1);
+  await r.host.stop();
+});
+
+Deno.test("the user reorders an account's queue, and skips one; the page lists it in order", async () => {
+  const r = await rig();
+  const { child, own, due } = await stopped(r);
+  const order = () =>
+    resumeQueue(r.host.listSessions(), "~/.claude", due - HOUR)!.rows.map(
+      (row) => row.id,
+    );
+  assertEquals(order(), [...own, child]);
+  assertEquals(
+    resumeQueue(r.host.listSessions(), "~/.claude", due - HOUR)!.head.split(
+      " · ",
+    )[1],
+    "5 sessions",
+  );
+  const move = (id: string, action: string) =>
+    r.execute({ kind: "wait", sessionId: id, action });
+  assertEquals((await move(child, "first")).status, "succeeded");
+  assertEquals((await move(own[3], "up")).status, "succeeded");
+  assertEquals(order(), [child, own[0], own[1], own[3], own[2]]);
+  // Don't resume takes one out.
+  await move(own[0], "stop");
+  assertEquals(order(), [child, own[1], own[3], own[2]]);
+  r.clock.now = due;
+  await tick(r);
+  assertEquals([child, own[1], own[3]].map((id) => woken(r, id)), [1, 1, 0]);
+  assertEquals(woken(r, own[0]), 0);
+  const queue = resumeQueue(r.host.listSessions(), "~/.claude", due)!;
+  assertEquals(queue.head, "Resuming · 2 queued");
+  assertEquals(queue.rows.map((row) => row.queued?.position), [1, 2]);
+  assertEquals(resumeQueue(r.host.listSessions(), "~/.other", due), null);
   await r.host.stop();
 });

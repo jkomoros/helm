@@ -799,9 +799,10 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
     case "wait":
       if (
         raw.action !== "check" && raw.action !== "wake" &&
-        raw.action !== "stop"
+        raw.action !== "stop" && raw.action !== "first" &&
+        raw.action !== "up" && raw.action !== "down"
       ) {
-        throw new Error("action must be check, wake or stop");
+        throw new Error("action must be check, wake, stop, first, up or down");
       }
       return {
         ...base,

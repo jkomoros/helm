@@ -3656,7 +3656,9 @@ export class AgentHost implements HostApi {
         command.kind === "mark-message" || command.kind === "decide" ||
         command.kind === "settle-assumption" ||
         command.kind === "set-goal" ||
-        command.kind === "dismiss-mark";
+        command.kind === "dismiss-mark" ||
+        // It queues behind the target's turn itself, not this one's.
+        command.kind === "handoff";
       // The feedback that starts the orchestrator creates its session before
       // anything else can run, so a second one finds it; and it heads the
       // session's queue, so the second waits until the agent has the first.
@@ -4546,6 +4548,25 @@ export class AgentHost implements HostApi {
           });
         }
         return Promise.resolve({});
+      }
+      case "handoff": {
+        this.#requireSession(sessionId);
+        if (!fromHuman(command.issuedBy)) {
+          throw new CommandError(
+            "not-the-user",
+            "Only the user hands a session's work to another.",
+          );
+        }
+        if (!this.#bus) {
+          throw new CommandError("no-bus", "The bus is off: nothing to hand.");
+        }
+        return this.#bus.handOff(sessionId, command.issuedBy).catch(
+          (error) => {
+            throw error instanceof BusError
+              ? new CommandError("handoff", error.message)
+              : error;
+          },
+        );
       }
       case "detach-session": {
         this.#requireSession(sessionId);

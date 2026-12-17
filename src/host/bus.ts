@@ -720,6 +720,11 @@ work your own parent or children should do.
   until the user says, on that session's page, that it may pass. Nor does
   your message cut into a turn the user started there: it is given when
   that turn ends.
+- If another session, live or archived, already owns the task you were
+  given, do not do it twice: call propose_handoff with its id and a
+  one-line reason, and end your turn. The user decides: Hand off sends that
+  session your original request and archives this one; Keep tells you to
+  carry on here.
 - A message you receive from such a session is the same: a colleague's
   request. Help where it serves the work you were given, say no where it
   does not, and answer with send_message to its id. What you write in your
@@ -1608,6 +1613,29 @@ export class Bus {
           },
         },
         (args) => this.#requestApproval(sessionId, args),
+      ),
+      tool(
+        "propose_handoff",
+        "Proposes that another session, live or archived, should handle " +
+          "this session's task, as it owns that work already. helm shows " +
+          "the user a card, in this session and under Needs you: Hand off " +
+          "sends that session this one's original request, as the user's " +
+          "words, with your reason, and archives this session; Keep comes " +
+          "to you as the user's message to carry on here. Call it instead " +
+          "of doing the same work twice, then end your turn.",
+        {
+          to: {
+            type: "string",
+            description: "The id of the session that should handle it, as " +
+              "list_sessions or find_archived_sessions shows it.",
+          },
+          reason: {
+            type: "string",
+            description: "One line for the user: why that session should " +
+              "own this.",
+          },
+        },
+        (args) => this.#proposeHandoff(sessionId, args),
       ),
       tool(
         "ask_user_to_send",
@@ -3672,6 +3700,135 @@ export class Bus {
       `as the user's message "Approved: ${act}"; do the act then, within ` +
       "your own permissions. Say in your final message what waits on their " +
       "go, and end your turn.";
+  }
+
+  /**
+   * A wait on the user's Hand off or Keep: an approval, whose act names
+   * the session the agent thinks should own its task.
+   */
+  async #proposeHandoff(
+    callerId: string,
+    args: Record<string, unknown>,
+  ): Promise<string> {
+    const caller = this.#caller(callerId);
+    const reason = oneLine(this.#text(args.reason, "reason"))
+      .slice(0, MAX_APPROVAL_DETAIL);
+    const { target, relation } = this.#reach(caller, args.to, "to");
+    // Archiving this one puts away what it started: the work cannot go
+    // below it.
+    if (
+      relation === "child" ||
+      this.descendants(caller.id).some((one) => one.id === target.id)
+    ) {
+      throw new BusError(
+        `${label(target)} was started by this session, and archiving this ` +
+          `one puts it away too. Direct it with send_message instead.`,
+      );
+    }
+    if (target.role === "orchestrator" || target.role === "claims") {
+      throw new BusError(`${label(target)} takes no hand-off.`);
+    }
+    const act = `Hand this off to “${oneLine(target.title)}”`
+      .slice(0, MAX_APPROVAL_ACT);
+    await this.#parkUntil(caller.id, {
+      conditions: [{ kind: "user", action: act }],
+      summary: act.slice(0, MAX_SUMMARY),
+    }, {
+      approve: {
+        act,
+        detail: reason,
+        handoff: { to: target.id, toTitle: target.title },
+      },
+    });
+    return "Noted. When this turn ends, helm shows the user a card: Hand " +
+      `off sends ${label(target)} this session's original request, as the ` +
+      "user's words, with your reason, and archives this session; Keep " +
+      "comes to you as the user's message to carry on here. Say so in " +
+      "your final message, and end your turn.";
+  }
+
+  /**
+   * The user's Hand off on what `propose_handoff` proposed: the session it
+   * named is sent this one's original request, carried as the user's words
+   * (or, with none, the note alone), brought back first if archived; then
+   * this one is archived.
+   */
+  async handOff(
+    sessionId: string,
+    issuedBy: string,
+  ): Promise<{ targetId: string }> {
+    const { store } = this.#port;
+    const caller = store.session(sessionId);
+    if (!caller) throw new BusError("helm has no such session.");
+    const ask = attentionOf(caller, store.attention(caller.id)).awaits;
+    const handoff = ask?.kind === "action" ? ask.approve?.handoff : undefined;
+    if (!handoff || !ask || ask.kind !== "action") {
+      throw new BusError(
+        `${label(caller)} is not waiting to hand its work off.`,
+      );
+    }
+    const target = store.session(handoff.to);
+    if (!target) {
+      throw new BusError(`the session it named is gone.`);
+    }
+    const original = this.#originalRequest(caller.id);
+    const relay = original
+      ? this.#relay(caller, { relay: original })
+      : undefined;
+    const reason = ask.approve?.detail;
+    const text = `The user handed you the task of ${label(caller)}, ` +
+      `which proposed it as yours${reason ? `: ${reason}` : "."} ` +
+      (relay
+        ? "The user's original request there is carried with this message. "
+        : "") +
+      `That session is archived now; read_session ${caller.id} shows what ` +
+      `it did. Carry the task on here.`;
+    if (target.archived) this.#port.unarchive(target.id);
+    const fresh = store.session(target.id) ?? target;
+    const relation: BusRelation = fresh.id === caller.parentId
+      ? "parent"
+      : "peer";
+    const messageId = this.#port.newId();
+    await this.#port.enqueue(fresh.id, async () => {
+      this.#port.append(
+        busEvents("message", messageId, caller, fresh, text, "prompt", {
+          relay,
+          relation,
+        }),
+      );
+      try {
+        await this.give(fresh.id);
+      } catch (error) {
+        console.error("helm: giving a hand-off failed", fresh.id, error);
+      }
+    });
+    this.#port.archive(caller.id, issuedBy);
+    return { targetId: fresh.id };
+  }
+
+  /**
+   * The reference of the first words of the user's this session was given:
+   * typed to it, or relayed to it in its brief. Null: none.
+   */
+  #originalRequest(sessionId: string): string | null {
+    const events = this.#port.store.eventsOfKinds(
+      sessionId,
+      ["helm.prompt", BUS_RECEIVED],
+      0,
+      Number.MAX_SAFE_INTEGER,
+      50,
+    );
+    for (const event of events) {
+      if (humanTyped(event) && isRecord(event.native)) {
+        if (typedWords(event.native).trim()) return `${sessionId}#${event.seq}`;
+        continue;
+      }
+      const relay = event.kind === BUS_RECEIVED
+        ? (event.native as BusReceived).relay
+        : undefined;
+      if (relay) return `${relay.of.sessionId}#${relay.of.seq}`;
+    }
+    return null;
   }
 
   /** A wait on the user, with a message for them to send. */

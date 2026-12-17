@@ -34,6 +34,7 @@ import {
 } from "./markdown.ts";
 import { busGist } from "./model.ts";
 import {
+  draftChanged,
   findQuote,
   foldedMembers,
   landingLabel,
@@ -68,6 +69,7 @@ import type { Attachment } from "./attachments.ts";
 import { placeHash } from "./subagents.ts";
 import { sentFilesView } from "./sent-files.ts";
 import { notesMark } from "./notes-mark.ts";
+import { DRAFT } from "../host/notes.ts";
 
 export interface OverviewContext {
   session: SessionRecord;
@@ -481,9 +483,16 @@ function markCard(
   const awaited = context.awaited === mark.seq;
   const pitch = mark.label === "pitch" || awaited;
   const decision = mark.decision;
+  // A notes session's living draft: no decision, and what changed since the
+  // user last looked.
+  const draft = context.session.kind === "notes" && mark.label === DRAFT;
+  const changed = draft && !stale && !dismissed && mark.previous !== null &&
+    draftChanged(context.session.id, mark.seq);
   return html`
     <article
-      class="ov-card mark ${KNOWN_CARDS.has(mark.label)
+      class="ov-card mark ${draft
+        ? "draft"
+        : KNOWN_CARDS.has(mark.label)
         ? mark.label
         : "custom"} by-${mark.origin} said-by-${mark
         .author ?? "none"} ${stale ? "stale" : ""} ${awaited
@@ -493,7 +502,11 @@ function markCard(
         ? html`<header class="decision-label">Waits on your decision</header>`
         : nothing}
       <header>
-        <span class="mark-label">${mark.label} v${mark.version}</span>
+        <span class="mark-label">${draft ? "working draft" : mark.label} v${mark
+          .version}</span>
+        ${changed
+          ? html`<span class="draft-changed">changed since you looked</span>`
+          : nothing}
         ${progressBadge(mark.progress)}
         <span class="muted">marked by ${mark.origin === "human"
           ? "you"
@@ -589,7 +602,11 @@ function markCards(
   overview: SessionOverview,
   context: OverviewContext,
 ): TemplateResult | typeof nothing {
-  const marks = markOrder(overview.marks);
+  const marks = markOrder(
+    overview.marks,
+    Date.now(),
+    context.session.kind === "notes",
+  );
   const open = marks.filter((each) => !each.settled);
   const closed = marks.filter((each) => each.settled);
   const dismissed = overview.dismissed ?? [];

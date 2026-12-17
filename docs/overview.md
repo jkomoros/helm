@@ -174,6 +174,19 @@ the open session's own held acts out). A descendant's state is its row in Work;
 what it needs is in Needs you, linked to its home. The session's own pitch is
 decided on its card; only a descendant's is listed in Needs you.
 
+**Notes sessions.** A session in a notes repository (`kind: "notes"`) is a riff,
+not a change to ship, so its overview leads with a **working draft** instead of
+a pitch: the mark label `draft`, which its agent is told (`NOTES_INSTRUCTIONS`
+in `src/host/notes.ts`) to keep rewriting, with sections Current thinking, Open
+questions and Parked. The draft card has no Approve, never ages out, and says
+"changed since you looked" when a newer version came since the user last had it
+on screen in this browser (`draftChanged`), with "what changed since v…" as on
+any mark. A pitch a notes session marks still works, but once its agent has had
+a turn since, it folds under "Earlier" (`markOrder`) and no longer waits on the
+user. Nor does a question or a go read from its last words: those get the unread
+dot alone (`#notesQuiet` in the host). What it asks by a tool still goes to
+Needs you.
+
 ## Lifecycle
 
 One line per change, read left to right: **PR → CI → landed → deployed →

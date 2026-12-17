@@ -16,6 +16,7 @@ import type {
   SessionStatus,
 } from "../host/types.ts";
 import { markStale } from "../host/mark-stale.ts";
+import { DRAFT } from "../host/notes.ts";
 import { MAIN_SCOPE, type SentFile, type Transcript } from "./model.ts";
 import { plainInline } from "./inline-markdown.ts";
 
@@ -83,16 +84,27 @@ export function turnsAgo(turns: number): string {
 export function markOrder(
   marks: OverviewMark[],
   now: number = Date.now(),
+  /**
+   * A notes session: its living draft leads and never ages out, and a pitch
+   * its agent has had a turn since folds under "Earlier", as history.
+   */
+  notes = false,
 ): {
   mark: OverviewMark;
   settled: boolean;
   stale: ReturnType<typeof markStale>;
 }[] {
+  const first = notes ? [DRAFT, "pitch"] : ["pitch"];
   const ordered = [
-    ...marks.filter((mark) => mark.label === "pitch"),
-    ...marks.filter((mark) => mark.label !== "pitch"),
+    ...first.flatMap((label) => marks.filter((mark) => mark.label === label)),
+    ...marks.filter((mark) => !first.includes(mark.label)),
   ].map((mark) => {
-    const stale = markStale(mark, now);
+    const stale = notes && mark.label === DRAFT
+      ? null
+      : notes && mark.label === "pitch" && mark.origin === "agent" &&
+          mark.turnsAgo >= 1
+      ? "old"
+      : markStale(mark, now);
     return { mark, settled: mark.decision !== null || stale !== null, stale };
   });
   return [
@@ -694,4 +706,36 @@ export function foldedMembers(members: OverviewMember[]): Set<string> {
     folded.add(member.sessionId);
   });
   return folded;
+}
+
+/** What the user saw of each session's draft: kept for this page's life. */
+const draftLooks = new Map<string, { before: number | null; seq: number }>();
+
+/**
+ * Whether a notes session's draft has changed since the user last looked at
+ * it: a newer version than the one they last had on screen, in this browser.
+ * Seeing it records it; the answer holds until the next version comes, so
+ * the card says so for as long as they are looking.
+ */
+export function draftChanged(
+  sessionId: string,
+  seq: number,
+  storage: Pick<Storage, "getItem" | "setItem"> | undefined =
+    globalThis.localStorage,
+): boolean {
+  let look = draftLooks.get(sessionId);
+  if (!look || look.seq !== seq) {
+    const key = `helm.draft-seen:${sessionId}`;
+    let before: number | null = null;
+    try {
+      const saved = Number(storage?.getItem(key) ?? NaN);
+      before = Number.isFinite(saved) ? saved : null;
+      storage?.setItem(key, String(seq));
+    } catch {
+      // Storage refused: the card says nothing of what changed.
+    }
+    look = { before: look?.seq ?? before, seq };
+    draftLooks.set(sessionId, look);
+  }
+  return look.before !== null && look.before < seq;
 }

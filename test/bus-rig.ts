@@ -73,6 +73,8 @@ export interface Options {
   profiles?: string[];
   /** The user's other machines. Left out, none. */
   machines?: Machines;
+  /** Per-repository settings, as the config's `repos`. */
+  repos?: Record<string, { worktree?: boolean; kind?: "code" | "notes" }>;
 }
 
 export async function rig(options: Options = {}) {
@@ -104,6 +106,7 @@ export async function rig(options: Options = {}) {
         ? { lifecycleWatch: options.lifecycleWatch }
         : {}),
       ...(options.redCi ? { redCi: options.redCi } : {}),
+      ...(options.repos ? { repos: options.repos } : {}),
       ...(options.worktreesRoot
         ? { worktreesRoot: options.worktreesRoot }
         : {}),

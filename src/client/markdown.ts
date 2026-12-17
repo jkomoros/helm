@@ -8,6 +8,7 @@
 import DOMPurify from "dompurify";
 import { marked } from "marked";
 import { addCopyButtons } from "./copy.ts";
+import { emStrong } from "./em-strong.ts";
 import {
   imagePathsIn,
   localImageHref,
@@ -15,6 +16,9 @@ import {
 } from "../host/images.ts";
 
 marked.setOptions({ gfm: true, breaks: true });
+// Bold around an italic that ends in punctuation, as in `**a *b `c`*, d.**`,
+// which marked leaves as literal asterisks.
+marked.use({ tokenizer: { emStrong } });
 
 /** Marks a link that stands for a markdown image of a local file. */
 const IMAGE_MARK = "data-md-image";

@@ -6,7 +6,9 @@ import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import type { Command } from "../src/host/types.ts";
 import {
+  autoPick,
   childrenFor,
+  MAX_RUNS_PER_DAY,
   type SpareRun,
   spareStep,
 } from "../src/host/spare-run.ts";
@@ -277,6 +279,79 @@ Deno.test("no run on a paused or unknown account, or during a demo", async () =>
       profile: "~/.claude-b",
     });
     assertEquals(quiet.error?.code, "quiet");
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});
+
+Deno.test("a run starts by itself only when nothing holds it back", () => {
+  const spare = {
+    profile: "~/.claude-b",
+    window: "five_hour" as const,
+    spendable: 0.8,
+    resetsAt: NOW + 2 * HOUR,
+    cutoff: NOW + 2 * HOUR - 15 * 60_000,
+  };
+  assertEquals(autoPick([spare], [], NOW, false, 3), spare);
+  // Quiet, or nothing to spend it on.
+  assertEquals(autoPick([spare], [], NOW, true, 3), null);
+  assertEquals(autoPick([spare], [], NOW, false, 0), null);
+  // A run going there, or one ended within the hour.
+  assertEquals(autoPick([spare], [run()], NOW, false, 3), null);
+  assertEquals(
+    autoPick([spare], [run({ endedAt: NOW - 30 * 60_000 })], NOW, false, 3),
+    null,
+  );
+  assertEquals(
+    autoPick([spare], [run({ endedAt: NOW - 2 * HOUR })], NOW, false, 3),
+    spare,
+  );
+  // The day's cap, counting runs on any account.
+  const day = Array.from(
+    { length: MAX_RUNS_PER_DAY },
+    (_, i) =>
+      run({
+        id: `r${i}`,
+        profile: "~/.other",
+        startedAt: NOW - HOUR,
+        endedAt: NOW - HOUR,
+      }),
+  );
+  assertEquals(autoPick([spare], day, NOW, false, 3), null);
+});
+
+Deno.test("with the switch on, helm starts a run by itself, as helm", async () => {
+  const h = await spareHost();
+  try {
+    h.host.checkSpareRuns();
+    await settle();
+    assertEquals(h.host.describe().spareRuns.length, 0);
+    const agent = await h.execute(
+      { kind: "set-spare-auto", on: true },
+      "session:someone",
+    );
+    assertEquals(agent.status, "failed");
+    const on = await h.execute({ kind: "set-spare-auto", on: true });
+    assertEquals(on.status, "succeeded", JSON.stringify(on));
+    assertEquals(h.host.describe().spareAuto, true);
+    h.host.checkSpareRuns();
+    await settle();
+    const [started] = h.host.describe().spareRuns;
+    // Both accounts have room in the fixture; either is a fair pick.
+    assert(["~/.claude-a", "~/.claude-b"].includes(started.profile));
+    assertEquals(started.startedBy, "auto");
+    // One run per account: the next look takes the other spare account,
+    // and the one after starts nothing more while both go.
+    h.host.checkSpareRuns();
+    await settle();
+    assertEquals(
+      new Set(h.host.describe().spareRuns.map((run) => run.profile)).size,
+      2,
+    );
+    h.host.checkSpareRuns();
+    await settle();
+    assertEquals(h.host.describe().spareRuns.length, 2);
   } finally {
     await h.host.stop();
     h.app.remove();

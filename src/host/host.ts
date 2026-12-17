@@ -110,6 +110,7 @@ import {
   type DreamStatus,
 } from "./dreams.ts";
 import {
+  autoPick,
   spareBrief,
   type SpareRun,
   SpareRuns,
@@ -351,6 +352,7 @@ import {
   type SetProfilePausedCommand,
   type SetQuietCommand,
   type SetReadCommand,
+  type SetSpareAutoCommand,
   type SpendSpareCommand,
   type StartCommand,
   type StopSubagentCommand,
@@ -1848,6 +1850,7 @@ export class AgentHost implements HostApi {
       templates: this.#store.templates(),
       dreams: this.#dreams.list(),
       spareRuns: this.#spareRuns.recent(10),
+      spareAuto: this.#spareRuns.auto(),
       suggestions: this.#suggestions(),
       redCi: this.#redCi.status(),
       quiet: this.#quiet.status(),
@@ -3206,6 +3209,7 @@ export class AgentHost implements HostApi {
         command.kind === "check-profile" ||
         command.kind === "set-profile-paused" || isTemplateCommand(command) ||
         command.kind === "save-dream" || command.kind === "rank-dreams" ||
+        command.kind === "set-spare-auto" ||
         command.kind === "set-quiet"
       ? null
       : command.kind === "start" || command.kind === "red-ci" ||
@@ -3311,6 +3315,22 @@ export class AgentHost implements HostApi {
     } else if (command.kind === "spend-spare") {
       // Starts a session of its own, the run's spender.
       outcome = this.#spendSpare(command, sessionId!);
+    } else if (command.kind === "set-spare-auto") {
+      // Belongs to no session: the user's switch.
+      outcome = (async () => {
+        if (
+          promptOrigin(command.issuedBy).kind !== "human" ||
+          command.issuedBy.startsWith("session:")
+        ) {
+          throw new CommandError(
+            "not-the-user",
+            "Only the user turns spare-quota runs on or off.",
+          );
+        }
+        this.#spareRuns.setAuto(command.on, command.issuedBy, this.#now());
+        this.#notifySpareRuns();
+        return await Promise.resolve({ on: command.on });
+      })();
     } else if (
       command.kind === "save-dream" || command.kind === "rank-dreams"
     ) {
@@ -3705,11 +3725,12 @@ export class AgentHost implements HostApi {
   async #spendSpare(
     command: SpendSpareCommand,
     sessionId: string,
+    auto = false,
   ): Promise<Record<string, unknown>> {
     if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
     if (
-      promptOrigin(command.issuedBy).kind !== "human" ||
-      command.issuedBy.startsWith("session:")
+      !auto && (promptOrigin(command.issuedBy).kind !== "human" ||
+        command.issuedBy.startsWith("session:"))
     ) {
       throw new CommandError(
         "not-the-user",
@@ -3771,7 +3792,7 @@ export class AgentHost implements HostApi {
       cutoff: spare.cutoff,
       resetsAt: spare.resetsAt,
       startedAt: this.#now(),
-      startedBy: command.issuedBy,
+      startedBy: auto ? "auto" : command.issuedBy,
       wrappedAt: null,
       endedAt: null,
       endReason: null,
@@ -3831,9 +3852,11 @@ export class AgentHost implements HostApi {
    */
   checkSpareRuns(): void {
     const active = this.#spareRuns.active();
-    if (active.length === 0) return;
+    const auto = this.#spareRuns.auto();
+    if (active.length === 0 && !auto) return;
     const now = this.#now();
     const limits = this.limits();
+    if (auto) this.#maybeSpendByItself(limits, now);
     for (const run of active) {
       const limit = limits.find((each) =>
         each.profile === run.profile && each.window === run.window
@@ -3900,6 +3923,48 @@ export class AgentHost implements HostApi {
     }
   }
 
+  /**
+   * With the user's switch on, starts a run on an account with spare quota,
+   * as "Spend it" would: never during quiet, past the day's cap, within an
+   * hour of the last run there, or without an open dream.
+   */
+  #maybeSpendByItself(limits: ProfileLimit[], now: number): void {
+    if (this.#stopped || this.#config.trial) return;
+    const spares = [...new Set(limits.map((limit) => limit.profile))]
+      .filter((profile) =>
+        this.#everyday(profile) && !this.#signedOut.has(profile)
+      )
+      .flatMap((profile) => {
+        const spare = spareOf(
+          limits.filter((limit) => limit.profile === profile),
+          now,
+        );
+        return spare ? [spare] : [];
+      })
+      .sort((a, b) => a.resetsAt - b.resetsAt);
+    const pick = autoPick(
+      spares,
+      this.#spareRuns.recent(100),
+      now,
+      this.#quiet.demo() || this.#quiet.lowBattery(),
+      this.#dreams.list().filter((dream) => dream.status === "open").length,
+    );
+    if (!pick) return;
+    const id = this.#newId();
+    this.#spendSpare(
+      {
+        id: `spare-auto-${id}`,
+        issuedBy: HELM_ISSUER,
+        kind: "spend-spare",
+        profile: pick.profile,
+      },
+      id,
+      true,
+    ).catch((error) =>
+      console.error("helm: starting a spare-quota run failed", error)
+    );
+  }
+
   /** A run's word on an item it took (the bus tool `update_dream`). */
   #runUpdateDream(sessionId: string, raw: Record<string, unknown>): Dream {
     if (!this.#spareRunOf(sessionId)) {
@@ -3916,7 +3981,11 @@ export class AgentHost implements HostApi {
   }
 
   #notifySpareRuns(): void {
-    this.#notify({ type: "spare-runs", runs: this.#spareRuns.recent(10) });
+    this.#notify({
+      type: "spare-runs",
+      runs: this.#spareRuns.recent(10),
+      auto: this.#spareRuns.auto(),
+    });
   }
 
   #notifyDreams(): void {
@@ -3967,6 +4036,7 @@ export class AgentHost implements HostApi {
       | SaveDreamCommand
       | RankDreamsCommand
       | SpendSpareCommand
+      | SetSpareAutoCommand
     >,
     sessionId: string,
   ): Promise<Record<string, unknown>> {

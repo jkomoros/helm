@@ -57,7 +57,31 @@ export class SpareRuns {
       root_id TEXT NOT NULL,
       started_at INTEGER NOT NULL,
       run TEXT NOT NULL
+    );
+    -- The user's switch: helm starts runs by itself (one row).
+    CREATE TABLE IF NOT EXISTS spare_auto (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      set_by TEXT NOT NULL,
+      set_at INTEGER NOT NULL
     )`);
+  }
+
+  /** Whether the user turned on runs that start by themselves. */
+  auto(): boolean {
+    return this.db.prepare("SELECT 1 FROM spare_auto WHERE id = 1").get() !==
+      undefined;
+  }
+
+  setAuto(on: boolean, by: string, at: number): void {
+    if (on) {
+      this.db.prepare(
+        `INSERT INTO spare_auto (id, set_by, set_at) VALUES (1, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET set_by = excluded.set_by,
+           set_at = excluded.set_at`,
+      ).run(by, at);
+    } else {
+      this.db.prepare("DELETE FROM spare_auto WHERE id = 1").run();
+    }
   }
 
   put(run: SpareRun): void {
@@ -94,6 +118,35 @@ export class SpareRuns {
   startedSince(since: number): number {
     return this.recent(100).filter((run) => run.startedAt >= since).length;
   }
+}
+
+/** At most this many runs start in a day, by hand or by themselves. */
+export const MAX_RUNS_PER_DAY = 4;
+/** After a run on an account ends, none starts there by itself for this. */
+export const AUTO_COOLDOWN_MS = 60 * 60_000;
+
+/**
+ * Of the accounts with spare quota, the one a run should start on by
+ * itself now, if any: none during quiet, past the day's cap, or without an
+ * open dream; never one with a run going or ended within the cooldown.
+ * `spares` come soonest reset first.
+ */
+export function autoPick(
+  spares: readonly Spare[],
+  runs: readonly SpareRun[],
+  now: number,
+  held: boolean,
+  openDreams: number,
+): Spare | null {
+  if (held || openDreams === 0) return null;
+  const today = runs.filter((run) => run.startedAt >= now - 24 * 3_600_000);
+  if (today.length >= MAX_RUNS_PER_DAY) return null;
+  return spares.find((spare) =>
+    !runs.some((run) =>
+      run.profile === spare.profile &&
+      (run.endedAt === null || run.endedAt >= now - AUTO_COOLDOWN_MS)
+    )
+  ) ?? null;
 }
 
 /** What helm should do about one active run now. */

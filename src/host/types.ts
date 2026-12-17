@@ -2102,9 +2102,16 @@ export interface SpendSpareCommand extends CommandBase {
   profile: string;
 }
 
+/** The user's switch: helm starts spare-quota runs by itself, or not. */
+export interface SetSpareAutoCommand extends CommandBase {
+  kind: "set-spare-auto";
+  on: boolean;
+}
+
 export type Command =
   | StartCommand
   | SpendSpareCommand
+  | SetSpareAutoCommand
   | SaveDreamCommand
   | RankDreamsCommand
   | SetProfilePausedCommand
@@ -2319,6 +2326,8 @@ export interface HostDescription {
   dreams: Dream[];
   /** The latest spare-quota runs, newest first. */
   spareRuns: SpareRun[];
+  /** The user's switch: helm starts runs by itself. */
+  spareAuto: boolean;
   suggestions: TemplateSuggestions;
   /** Red default branches, and repositories the watch is off for. */
   redCi: RedCiStatus;
@@ -2392,7 +2401,7 @@ export type HostNotification =
   /** The dreams changed; here they all are. */
   | { type: "dreams"; dreams: Dream[] }
   /** A spare-quota run started, moved on or ended; here are the latest. */
-  | { type: "spare-runs"; runs: SpareRun[] }
+  | { type: "spare-runs"; runs: SpareRun[]; auto: boolean }
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "red-ci"; redCi: RedCiStatus }
   | { type: "quiet"; quiet: QuietStatus };

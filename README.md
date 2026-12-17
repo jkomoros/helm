@@ -311,8 +311,9 @@ Two halves with a narrow boundary between them, in one process for now.
   propose with `propose_dream`, which waits for the user's Accept. **Spend it**
   starts a spender on that account, its family pinned there, told to wrap up
   before the reset and stopped at it; its work stops at ready pull requests
-  (helm refuses `gh pr merge` in it) for the user to land. `docs/spare-quota.md`
-  has the design.
+  (helm refuses `gh pr merge` in it) for the user to land. With the user's
+  switch on, helm presses Spend it itself, at most 4 runs a day.
+  `docs/spare-quota.md` has the design.
 
 - `reap.ts`: when a session is archived, helm removes the linked worktree it
   worked in, and its branch, if that loses nothing: clean, nothing untracked,

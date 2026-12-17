@@ -1,11 +1,13 @@
 # Spare quota
 
-Status: approved. Built: spare detection and the usage line; the Dreams backlog
-(`src/host/dreams.ts`, the `#/dreams` page, `propose_dream`, the seed list); the
-run (`src/host/spare-run.ts`: **Spend it** on the Dreams page, the pinned
-family, `update_dream`, the merge refusal, the wrap-up and the stop). Not yet:
-the automatic trigger, a live pace update, telling the coordinator the run's
-budget, and sizing from history.
+Status: approved and built: spare detection and the usage line; the Dreams
+backlog (`src/host/dreams.ts`, the `#/dreams` page, `propose_dream`, the seed
+list); the run (`src/host/spare-run.ts`: **Spend it**, the pinned family,
+`update_dream`, the merge refusal, the wrap-up and the stop); and the switch
+"Spend spare quota by itself" on the Dreams page (off until the user turns it
+on; a `spare_auto` row, not the config). Not yet: a live pace update, telling
+the coordinator the run's budget, **To dreams** on set-aside claims, and sizing
+from history.
 
 ## The problem
 
@@ -161,20 +163,21 @@ working · stops 6:27p` with **Stop**.
 
 ## 4. The automatic trigger
 
-`spareQuota.auto` in the config is mirrored by a toggle in the usage panel. It
-is off by default. When it is on, the host checks once per limit refresh. If an
-account is spare, no run is going on it, no run on it ended in the last hour,
-and the conditions below hold, the host starts the run itself. The run's root
-says "started by helm: spare quota" in its first line and in the sidebar.
+The switch is "Spend spare quota by itself" on the Dreams page, kept in a
+`spare_auto` row, and off until the user turns it on. When it is on, the host
+checks once a minute. If an account is spare, no run is going on it, no run on
+it ended in the last hour, and the conditions below hold, the host starts the
+run itself, issued as helm (so its brief reads as helm's, not the user's), with
+`startedBy: "auto"` on its record.
 
 The trigger never fires when:
 
 - quiet mode holds, or low battery holds (`quiet.ts`'s predicate). A run that is
   already going is held by quiet as any family is;
-- the Dreams list has no `open` item that fits the time left;
+- the Dreams list has no `open` item;
 - the account is reserve, paused, signed out, or spending credits;
-- more than `spareQuota.maxRunsPerDay` (default 4) have run today. This is the
-  simple cap on downside.
+- 4 runs (`MAX_RUNS_PER_DAY`, by hand or by themselves) started in the last 24
+  hours. This is the simple cap on downside.
 
 ## 5. The run
 
@@ -243,7 +246,7 @@ are three samples.
 
 ## Guard rails, in one place
 
-- Opt-in. Auto is off until the user turns it on. **Spend it** is always a
+- Opt-in. The switch is off until the user turns it on. **Spend it** is always a
   user's press.
 - Everyday accounts only. Reserve accounts are excluded in `spare.ts` and in
   `spendOn`, and a family on `spendOn` is never moved or failed over.

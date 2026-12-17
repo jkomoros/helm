@@ -120,7 +120,7 @@ export type ServerMessage =
   /** The dreams changed; here they all are. */
   | { type: "dreams"; dreams: Dream[] }
   /** A spare-quota run started, moved on or ended; here are the latest. */
-  | { type: "spare-runs"; runs: SpareRun[] }
+  | { type: "spare-runs"; runs: SpareRun[]; auto: boolean }
   /** Suggested templates, or the look for them, changed. */
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "account"; profile: string; account: ProfileAccount }
@@ -504,6 +504,9 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
           : { status: text(raw.status, "status", 20) }),
       };
     }
+    case "set-spare-auto":
+      if (typeof raw.on !== "boolean") throw new Error("on must be a boolean");
+      return { ...base, kind: "set-spare-auto", on: raw.on };
     case "spend-spare":
       return {
         ...base,

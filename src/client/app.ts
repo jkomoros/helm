@@ -926,7 +926,10 @@ export class HelmApp extends LitElement {
         if (this.#description) this.#description.dreams = message.dreams;
         break;
       case "spare-runs":
-        if (this.#description) this.#description.spareRuns = message.runs;
+        if (this.#description) {
+          this.#description.spareRuns = message.runs;
+          this.#description.spareAuto = message.auto;
+        }
         break;
       case "template-suggestions":
         if (this.#description) {
@@ -7923,6 +7926,7 @@ export class HelmApp extends LitElement {
           ? this.#dreamsPane.render(this.#description?.dreams ?? [], {
             spares: this.#spares(),
             runs: this.#description?.spareRuns ?? [],
+            auto: this.#description?.spareAuto ?? false,
             name: (profile) => shortProfile(profile),
             open: (sessionId) => location.hash = `#/s/${sessionId}`,
             now: Date.now(),

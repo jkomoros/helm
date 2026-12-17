@@ -21,6 +21,8 @@ export interface DreamsContext {
   spares: readonly Spare[];
   /** The latest runs, newest first. */
   runs: readonly SpareRun[];
+  /** The user's switch: helm starts runs by itself. */
+  auto: boolean;
   /** A profile's short name. */
   name: (profile: string) => string;
   /** Opens a session. */
@@ -327,6 +329,21 @@ export class DreamsPane {
             context,
             dreams.filter((d) => d.status === "open").length,
           )}
+          <label
+            class="dreams-auto"
+            title="When an account would reset with quota left over even after your busiest stretch, helm starts a run on it by itself: at most 4 a day, never during quiet or on low battery, never on a reserve or paused account. Runs stop at ready pull requests for you to land."
+          >
+            <input
+              type="checkbox"
+              .checked="${context.auto}"
+              @change="${(event: Event) =>
+                this.#options.command({
+                  kind: "set-spare-auto",
+                  on: (event.currentTarget as HTMLInputElement).checked,
+                })}"
+            >
+            Spend spare quota by itself
+          </label>
           ${this.#addBox()}
           ${going.length
             ? html`

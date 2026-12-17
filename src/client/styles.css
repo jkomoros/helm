@@ -6384,3 +6384,10 @@ button.plain.parked-chip {
 .dreams-spare-line button {
   margin-left: auto;
 }
+
+.dreams-auto {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+}

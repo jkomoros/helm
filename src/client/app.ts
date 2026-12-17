@@ -8196,17 +8196,20 @@ export class HelmApp extends LitElement {
             `
             : html`
               <h1
-                title="${tip("Rename", "rename")}"
-                @click="${this.#startRename}"
-              >${session.title}</h1>
-              <button
-                class="plain"
-                title="${tip("Rename", "rename")}"
+                class="renamable"
+                tabindex="0"
+                role="button"
+                aria-label="${session.title}. Click to rename"
                 aria-keyshortcuts="t"
+                title="${tip("Click to rename", "rename")}"
                 @click="${this.#startRename}"
-              >
-                Rename
-              </button>
+                @keydown="${(event: KeyboardEvent) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    this.#startRename();
+                  }
+                }}"
+              >${session.title}</h1>
             `}
           <div class="view-toggle" role="group" aria-label="View">
             ${(["overview", "chat"] as const).map((each) =>

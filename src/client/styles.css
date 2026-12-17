@@ -2018,14 +2018,26 @@ option.reserve {
   white-space: nowrap;
 }
 
-.session .pane-head h1 {
+.session .pane-head h1.renamable {
   cursor: text;
+  border-radius: 4px;
+  text-decoration: underline dotted transparent;
+  text-underline-offset: 3px;
+  transition: text-decoration-color 0.12s;
+}
+
+.session .pane-head h1.renamable:hover,
+.session .pane-head h1.renamable:focus-visible {
+  text-decoration-color: var(--muted);
 }
 
 .rename {
   width: auto;
   flex: 1;
   min-width: 120px;
+  margin: -3px -7px;
+  font: inherit;
+  font-size: 16px;
   font-weight: 650;
   padding: 2px 6px;
 }

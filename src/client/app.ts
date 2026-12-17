@@ -2608,6 +2608,11 @@ export class HelmApp extends LitElement {
       ),
       templateId: this.#pickedTemplate()?.id,
     };
+    // Started beside sessions the form offered to continue in instead: the
+    // agent is told of them, to check with them before doing it twice.
+    const related = rankSessions(typed, this.#sessions.values(), command.cwd)
+      .map(({ session }) => session.id);
+    if (related.length > 0) command.related = related;
     const info = this.#directoryFor(command.cwd);
     if (
       info?.repoRoot && (info.helm || data.get("worktree") === "on")

@@ -2533,6 +2533,33 @@ details.bus[open] .bus-who {
   line-height: 15px;
 }
 
+/* In the chat, the same request as one line under the closing words: plain
+   to see where the eye is, but an offer, not a block. */
+.archive-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 4px;
+  padding: 8px 10px 8px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--accent) 7%, var(--raised));
+  font-size: 13.5px;
+}
+
+.archive-line-text {
+  flex: 1 1 16em;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.archive-line-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+
 /* The decision card: what waits on the user, roomy, with its answers. In
    the chat it sits above the composer, scrolling if it grows tall; on the
    overview, under the goal. */

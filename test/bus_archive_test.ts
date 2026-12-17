@@ -173,6 +173,27 @@ Deno.test("a request stands through a follow-up turn", async () => {
   await r.host.stop();
 });
 
+Deno.test("agents are told to ask as soon as the user stands them down, and to say so", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const start = r.driver.calls.find((call) =>
+    call.method === "startSession" && call.id === id
+  );
+  assert(start?.method === "startSession");
+  const prompt = start.input.instructions!;
+  assertStringIncludes(prompt, "stand down");
+  assertStringIncludes(prompt, "a chat that\n  wrote no code too");
+  const tool = r.driver.tools.get(id)!.find((each) =>
+    each.name === "request_archive"
+  )!;
+  assertStringIncludes(tool.description, "stand down");
+  const outcome = await r.driver.tool(id, "request_archive", {
+    reason: "the user stood it down",
+  });
+  assertStringIncludes(outcome.text, "say in your closing words");
+  await r.host.stop();
+});
+
 Deno.test("the agent withdraws its request when it takes on new work", async () => {
   const r = await rig();
   const { parent, child } = await asked(r);

@@ -2,7 +2,8 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import type { HostNotification, SessionRecord } from "../src/host/types.ts";
 import { asksLabel, waitsOnYou } from "../src/client/attention.ts";
 import { asksChime } from "../src/client/sounds.ts";
-import { rig, settle } from "./bus-rig.ts";
+import { cwd, rig, settle } from "./bus-rig.ts";
+import { acpEvents, claudeEvents } from "./fake-driver.ts";
 
 const record = (r: Awaited<ReturnType<typeof rig>>, id: string) =>
   r.host.listSessions().find((s) => s.id === id)!;
@@ -14,8 +15,9 @@ Deno.test("waiting_on_user puts the session in Needs you until the user replies"
     action: "Run `firebase login --reauth` on this machine",
   });
   assertEquals(call.isError, false, call.text);
-  // Not while it works.
-  assertEquals(record(r, id).asks, false);
+  // Already while it works, before its first words: the user owes it.
+  assertEquals(record(r, id).status, "working");
+  assertEquals(record(r, id).asks, true);
   r.finish(id, "Still waiting on you for the login, so it can deploy.");
   await settle();
   const after = record(r, id);
@@ -249,5 +251,70 @@ Deno.test("ask_user_to_send refuses a link that runs something, and a long draft
     link: "chatapp://channels/42",
   });
   assertEquals(app.isError, false, app.text);
+  await r.host.stop();
+});
+
+Deno.test("a draft to send shows while the session keeps working", async () => {
+  const r = await rig();
+  const id = await r.start();
+  r.driver.emit(id, claudeEvents.assistant("Filing the issue first."));
+  await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT,
+  });
+  // It carries on: more words, a command, no end of turn.
+  r.driver.emit(id, claudeEvents.assistant("Now watching CI meanwhile."));
+  await settle();
+  const now = record(r, id);
+  assertEquals(now.status, "working");
+  assertEquals(now.asks, true);
+  assertEquals(now.awaits, {
+    kind: "action",
+    action: "Send bob a message on chat",
+    send: { to: "bob", via: "chat", message: DRAFT },
+  });
+  assertEquals(waitsOnYou(now, 0), true);
+  assertEquals(asksLabel(now), "Send to bob · chat");
+  // Its turn ending answers nothing either.
+  r.finish(id, "Watching.");
+  await settle();
+  assertEquals(record(r, id).awaits?.kind, "action");
+  await r.host.stop();
+});
+
+Deno.test("an Antigravity session's draft to send shows while it works", async () => {
+  const r = await rig({ providers: ["antigravity"] });
+  const agy = r.other("antigravity");
+  // As the real driver does over its tool socket.
+  agy.source.capabilities.sessionTools = true;
+  const receipt = await r.execute({
+    kind: "start",
+    trustDirectory: true,
+    cwd,
+    prompt: "file it and tell bob",
+    provider: "antigravity",
+  });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  const id = receipt.sessionId!;
+  agy.emit(id, acpEvents.chunk("Filed it.", "step-1"));
+  const call = await agy.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT,
+  });
+  assertEquals(call.isError, false, call.text);
+  agy.emit(id, acpEvents.chunk("Watching the deploy meanwhile.", "step-2"));
+  await settle();
+  const now = record(r, id);
+  assertEquals(now.provider, "antigravity");
+  assertEquals(now.status, "working");
+  assertEquals(now.asks, true);
+  assertEquals(now.awaits, {
+    kind: "action",
+    action: "Send bob a message on chat",
+    send: { to: "bob", via: "chat", message: DRAFT },
+  });
+  assertEquals(waitsOnYou(now, 0), true);
   await r.host.stop();
 });

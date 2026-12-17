@@ -73,8 +73,11 @@ function attentionOfWords(
   state: AttentionState | undefined,
 ): Attention {
   const words = state?.lastWords;
+  // An action or a mark it left open asks whether or not it has said
+  // anything yet: an agent may ask the user to send a message before its
+  // first words.
   if (
-    !state || !words || session.archived || session.role === "claims"
+    !state || session.archived || session.role === "claims"
   ) return { unread: false, asks: false };
   // While it works, its words are not yet its last, so they neither ask nor
   // are new. What it said it waits on, an action or a decision, still does:
@@ -82,7 +85,7 @@ function attentionOfWords(
   // answers neither, and the human, who still owes it, should not see it
   // leave Needs you and come back when that turn ends.
   const working = session.status === "working";
-  const unread = !working && words.seq > state.seenSeq;
+  const unread = !working && !!words && words.seq > state.seenSeq;
   // Since the human last answered it, or said it was done.
   const open = (seq: number) =>
     seq > state.doneSeq && seq > state.lastPromptSeq;
@@ -103,7 +106,9 @@ function attentionOfWords(
   // question and all.
   // Only the agent's own mark, of its newest words: one the user made of an
   // older message says nothing of a question asked since.
-  if (marked?.dismissed && marked.byAgent && marked.seq > words.seq) {
+  if (
+    marked?.dismissed && marked.byAgent && marked.seq > (words?.seq ?? 0)
+  ) {
     return { unread, asks: false };
   }
   if (
@@ -117,7 +122,8 @@ function attentionOfWords(
       awaits: { kind: marked.label, mark: marked.seq },
     };
   }
-  const question = !working && session.parentId === null && open(words.seq)
+  const question = words && !working && session.parentId === null &&
+      open(words.seq)
     ? askingSentence(words.text)
     : null;
   return question === null

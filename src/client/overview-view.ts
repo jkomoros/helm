@@ -1377,6 +1377,10 @@ function waitSection(
     ).length +
     context.session.subagents.filter((agent) => agent.state === "running")
       .length;
+  // A wait on the user to send a message: its card, with the draft, is
+  // above, among the decisions.
+  const awaits = context.session.asks ? context.session.awaits : undefined;
+  const draft = awaits?.kind === "action" && awaits.send ? awaits.send : null;
   return html`
     <section class="ov-wait">
       <h2>Waiting for</h2>
@@ -1411,7 +1415,13 @@ function waitSection(
                 each.kind
               ] ?? "·"}</span>
               <div>
-                          <div>${each.text}</div>
+                          <div>${each.text}${each.kind === "user" && draft
+                            ? html`
+                              <button class="plain wait-to-card"
+                                title="The message it drafted, to copy and send"
+                                @click="${showDraft}">Show the message</button>
+                            `
+                            : nothing}</div>
                           <div class="muted">${each.how}</div>
                           ${each.last
                             ? html`<div class="wait-last ${each.last.verdict}">
@@ -1435,6 +1445,17 @@ function waitSection(
       `}
     </section>
   `;
+}
+
+/** Scrolls the overview to the card of a draft to send, and to its text. */
+function showDraft(event: Event): void {
+  const card = (event.currentTarget as HTMLElement).closest(".overview")
+    ?.querySelector<HTMLElement>(".decision-card:has(.send-draft)");
+  if (!card) return;
+  card.scrollIntoView({ block: "center", behavior: "smooth" });
+  card.querySelector<HTMLTextAreaElement>(".send-draft")?.focus({
+    preventScroll: true,
+  });
 }
 
 /** The user's own newest message, drawn as theirs, clamped until opened. */

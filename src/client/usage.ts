@@ -12,6 +12,7 @@ import {
 } from "../host/forecast.ts";
 import { type Spare, spareOf } from "../host/spare.ts";
 import { SCOPE_WINDOW } from "../host/usage-scope.ts";
+import { LIMIT_STOP_WINDOW } from "../host/limit-stop.ts";
 import { TOP_TIER_MARK } from "./top-tier.ts";
 import type { ProfileLimit, ProviderId } from "../host/types.ts";
 
@@ -129,6 +130,68 @@ export function profileLoad(
     load = Math.max(load ?? 0, used);
   }
   return load;
+}
+
+/**
+ * When a profile's usage limit lets it work again, in ms: the latest reset
+ * of its windows that refuse now (a turn cut off by the limit counts, under
+ * `LIMIT_STOP_WINDOW`). Null when it is not blocked. A refusing window with
+ * no reset said does not block: nothing says when it would lift, and the
+ * next figures will. One model's own limit does not block the account.
+ */
+export function blockedUntil(
+  limits: readonly ProfileLimit[],
+  now = Date.now(),
+): number | null {
+  let until: number | null = null;
+  for (const limit of limits) {
+    if (limit.status !== "rejected" || limit.window === SCOPE_WINDOW) continue;
+    if (limit.resetsAt === null || limit.resetsAt * 1000 <= now) continue;
+    until = Math.max(until ?? 0, limit.resetsAt * 1000);
+  }
+  return until;
+}
+
+/** The windows that block a profile now, by their names, for a hover. */
+export function blockingWindows(
+  limits: readonly ProfileLimit[],
+  now = Date.now(),
+): string[] {
+  return limits.filter((limit) =>
+    limit.status === "rejected" && limit.window !== SCOPE_WINDOW &&
+    limit.resetsAt !== null && limit.resetsAt * 1000 > now
+  ).map((limit) =>
+    limit.window === LIMIT_STOP_WINDOW
+      ? "a turn was cut off by the limit"
+      : `${WINDOW_LABEL[limit.window] ?? limit.window} limit reached`
+  );
+}
+
+/**
+ * Whether every account helm may pick for a provider is blocked, and until
+ * when the first lifts, in ms: its everyday accounts not signed out. Null
+ * when one is free, or there is none to go by.
+ */
+export function providerBlockedUntil(
+  profiles: readonly string[],
+  limits: readonly ProfileLimit[],
+  isReserve: (profile: string) => boolean,
+  login: (profile: string) => LoginState = () => "unknown",
+  now = Date.now(),
+): number | null {
+  let first: number | null = null;
+  let any = false;
+  for (const profile of profiles) {
+    if (isReserve(profile) || login(profile) === "signed-out") continue;
+    any = true;
+    const until = blockedUntil(
+      limits.filter((limit) => limit.profile === profile),
+      now,
+    );
+    if (until === null) return null;
+    first = Math.min(first ?? until, until);
+  }
+  return any ? first : null;
 }
 
 /**
@@ -271,6 +334,9 @@ function standing(
  *    falls least short.
  * 4. At `ROOMY` or over on some window, or refusing: the least used.
  *
+ * One blocked by its usage limit (`blockedUntil`) is not chosen at all:
+ * new work there would only be refused until the limit lifts.
+ *
  * Ties go to `preferred` (the configured default), then to the one listed
  * first, so with nothing known at all the configured default stands. Null
  * when none can be chosen: the caller falls back to its default. The one
@@ -291,6 +357,8 @@ export function chooseProfile(
     if (isReserve(profile)) continue;
     const state = login(profile);
     if (state === "signed-out") continue;
+    const own = limits.filter((limit) => limit.profile === profile);
+    if (blockedUntil(own, now) !== null) continue;
     open.push(standing(profile, limits, state, now));
   }
   let best: Standing | null = null;

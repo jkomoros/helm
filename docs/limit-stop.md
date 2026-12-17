@@ -1,0 +1,61 @@
+# Usage-limit stops: pause, resume, and no new work into the limit
+
+The user's ask: a session whose turn a provider's usage limit cut off should not
+just sit stopped. helm resumes it once the limit resets, and stops starting new
+work on an account that is blocked. The account being blocked, and when it
+lifts, must be plain on the page.
+
+## Recognising a stop
+
+When a turn ends (a session goes idle or to error), helm reads the errors it
+ended on (`turnErrorText`, `src/host/limit-stop.ts`): Claude's error result,
+Codex's failed turn or `error` notification, ACP's error reply, helm's own
+`helm.error`. `parseLimitStop` says whether one is a usage limit's ("usage
+limit", "rate limit", "hit your limit", "5-hour/weekly limit", "quota reached",
+`usageLimitExceeded`, `RESOURCE_EXHAUSTED`; never a context limit), and reads
+the reset if it is given: `Resets in 2h20m13s`, `try again in 3 days 1 hour`,
+`resets 3pm (Europe/London)`, `try again at 3:04 PM`, a trailing `|<epoch>`.
+
+## Pausing and resuming
+
+The resume time (`resumeAt`) is the reset the error gave, else the latest reset
+of the account's refusing windows, else a backoff of 30 minutes that doubles
+with each stop in a row, up to 4 hours. Two minutes are added after a known
+reset.
+
+The pause is a wait of helm's own (docs/self-park.md) with one `time` condition
+and a `limit` field on its `helm.wait` event, so it lives in the session's log
+and survives a restart. It replaces any wait the agent had. Its wake is the
+carry-on prompt ("Your last turn was cut off by <provider>'s usage limit, which
+has now reset. Carry on where you stopped."), given as any wake: not into a
+running turn, not while the family is throttled or held for usage credits.
+
+- The session's account does not change: the wake goes to the same session.
+- A message from the user ends the pause and resumes it at once, as any wait.
+- **Resume now** wakes it now; **Don't resume** ends the pause. The sidebar row
+  reads "Paused by usage limit · resumes ~12:02p".
+
+## The account is blocked
+
+The stop is also recorded as a refusing window of its own, `limit_stop`, reset
+at the limit's reset, beside the provider's windows. `blockedUntil`
+(`src/client/usage.ts`) reads an account as blocked while any window refuses
+with a reset still to come (one model's own limit aside), until the latest such
+reset. A turn on that account that runs to its end clears the `limit_stop`
+window.
+
+- `chooseProfile` never picks a blocked account.
+- A bus child on a provider whose every everyday account is blocked is refused:
+  "all Gemini accounts are at their usage limit until ~12:02; use another
+  provider or wait." Refusing was simpler than holding the child: the agent can
+  pick another provider at once, and a held start would need its own timer.
+- The user's own new session still goes where they choose.
+
+## On the page
+
+- A blocked account's usage row says "blocked · lifts 12:02p" in the alert
+  colour in place of its reset, its bar dimmed and striped; the hover says which
+  window blocks it and until when.
+- The Usage head says "⛔ Gemini blocked until 12:02p" ahead of the forecast,
+  when every account of a provider is blocked.
+- The new-session form's provider switch says "blocked · lifts 12:02p".

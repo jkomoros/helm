@@ -160,11 +160,19 @@ export function waitLine(
     next: string | null;
     owed?: string;
     problem?: string;
+    limit?: { resumesAt: string };
   },
   now = Date.now(),
   /** How many under it are working. */
   working = 0,
 ): string {
+  if (wait.limit) {
+    return wait.owed
+      ? "Paused by usage limit · resuming"
+      : `Paused by usage limit · resumes ~${
+        clockShort(wait.limit.resumesAt, now)
+      }`;
+  }
   const summary = plainInline(wait.summary);
   if (wait.owed) return `waiting: ${summary} · woke, held`;
   if (working > 0) return `waiting: ${summary} · ${working} working below`;

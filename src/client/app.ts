@@ -160,6 +160,8 @@ import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { lifecycleChime, Sounds } from "./sounds.ts";
 import { NOT_QUIET, quietBanner, quietSheet } from "./quiet-view.ts";
 import {
+  blockedUntil,
+  blockingWindows,
   chooseProfile,
   current as currentLimit,
   type ForecastLine,
@@ -173,6 +175,7 @@ import {
   pickedProfileLabel,
   type ProfileUsage,
   profileUsage,
+  providerBlockedUntil,
   providerGlyph,
   resetFull,
   resetGlance,
@@ -3575,10 +3578,12 @@ export class HelmApp extends LitElement {
                       : session.wait && !session.wait.user
                       ? html`
                         <span
-                          class="parked-mark"
-                          title="Waiting: ${plainInline(
-                            session.wait.summary,
-                          )}"
+                          class="parked-mark ${session.wait.limit
+                            ? "limit"
+                            : ""}"
+                          title="${session.wait.limit
+                            ? waitLine(session.wait)
+                            : `Waiting: ${plainInline(session.wait.summary)}`}"
                         >⏸</span>
                       `
                       : nothing}${session.title}
@@ -4699,6 +4704,7 @@ export class HelmApp extends LitElement {
       this.requestUpdate();
     };
     const forecast = this.#forecastLine();
+    const blockedLine = this.#blockedLine();
     if (level === "compact") return this.#usageCompact(rows, forecast, show);
     const expanded = level === "detail";
     const showing = expanded && this.#showingReserve.has("usage");
@@ -4726,11 +4732,28 @@ export class HelmApp extends LitElement {
         >
           <span class="usage-title">Usage</span>
           <span class="chevron" aria-hidden="true">▸</span>
-          ${forecast
-            ? html`<span class="usage-summary-text"><span
-              class="usage-forecast-inline ${forecast.level}"
-              title="${forecast.title}"
-            >${forecast.text}</span></span>`
+          ${blockedLine || forecast
+            ? html`<span class="usage-summary-text">${
+              blockedLine
+                ? html`
+                  <span class="usage-blocked-inline"
+                    title="${blockedLine.title}">⛔ ${blockedLine.text}</span>
+                `
+                : nothing
+            }${
+              blockedLine && forecast
+                ? html`<span class="usage-dot">·</span>`
+                : nothing
+            }${
+              forecast
+                ? html`
+                  <span
+                    class="usage-forecast-inline ${forecast.level}"
+                    title="${forecast.title}"
+                  >${forecast.text}</span>
+                `
+                : nothing
+            }</span>`
             : nothing}
         </button>
         ${expanded && forecast
@@ -4750,15 +4773,19 @@ export class HelmApp extends LitElement {
                 ? "signed-out"
                 : usageLevel(row.primary)} ${this.#isPaused(row.profile)
                 ? "paused"
-                : ""}"
-              title="${this.#isPaused(row.profile)
+                : ""} ${this.#profileBlocked(row.profile) ? "blocked" : ""}"
+              title="${this.#blockedTitle(row.profile)}${this.#isPaused(
+                  row.profile,
+                )
                 ? "Paused: nothing new goes here unless you ask.\n"
                 : ""}${this.#usageTitle(row)}"
               @click="${() => show("detail")}"
             >
-              ${this.#usageName(row)} ${this.#resetGlance(
-                row.state === "figures" ? row.primary : null,
-              )} ${row.state === "signed-out"
+              ${this.#usageName(row)} ${this.#profileBlocked(row.profile)
+                ? this.#blockedGlance(row.profile)
+                : this.#resetGlance(
+                  row.state === "figures" ? row.primary : null,
+                )} ${row.state === "signed-out"
                 ? html`<span class="usage-signin">Sign in</span>`
                 : row.state === "unused"
                 ? html`<span class="usage-none">no usage yet</span>`
@@ -4790,6 +4817,12 @@ export class HelmApp extends LitElement {
   ): TemplateResult {
     const { busiest, signedOut } = usageSummary(rows);
     const parts: TemplateResult[] = [];
+    const blockedLine = this.#blockedLine();
+    if (blockedLine) {
+      parts.push(html`
+        <span class="usage-blocked-inline">⛔ ${blockedLine.text}</span>
+      `);
+    }
     if (forecast) {
       parts.push(html`
         <span class="usage-forecast-inline ${forecast.level}"
@@ -4810,6 +4843,7 @@ export class HelmApp extends LitElement {
       );
     }
     const title = [
+      blockedLine?.title ?? "",
       forecast?.title ?? "",
       "",
       ...rows.map((row) =>
@@ -4892,6 +4926,43 @@ export class HelmApp extends LitElement {
       .sort((a, b) => a.resetsAt - b.resetsAt);
   }
 
+  /**
+   * When the first account of a provider helm may pick lifts its usage
+   * limit, ms, if every one is blocked; null when one is free.
+   */
+  #providerBlocked(provider: string): number | null {
+    const profiles = this.#providerOf(provider)?.profiles ?? [];
+    return providerBlockedUntil(
+      profiles,
+      this.#limits,
+      (profile) => this.#isReserve(profile) || this.#isPaused(profile),
+      (profile) => this.#login(profile),
+    );
+  }
+
+  /**
+   * The Usage head's alarm, ahead of the forecast: each provider whose every
+   * account is blocked by its usage limit, and when the first lifts. Null
+   * when none is.
+   */
+  #blockedLine(): { text: string; title: string } | null {
+    const blocked = (this.#description?.providers ?? []).flatMap((each) => {
+      const until = this.#providerBlocked(each.id);
+      return until === null ? [] : [{ label: each.label, until }];
+    });
+    if (blocked.length === 0) return null;
+    return {
+      text: blocked.map((each) =>
+        `${each.label} blocked until ${resetGlance(each.until / 1000)}`
+      ).join(" · "),
+      title: blocked.map((each) =>
+        `Every ${each.label} account is at its usage limit until ` +
+        `${resetFull(each.until / 1000)}. helm sends no new work there ` +
+        "until then, and resumes sessions the limit stopped."
+      ).join("\n"),
+    };
+  }
+
   #forecastOnly(): ForecastLine | null {
     return forecastLine(
       forecastCoverage(
@@ -4952,6 +5023,33 @@ export class HelmApp extends LitElement {
         @click="${() => this.#setPaused(profile, !paused)}"
       >${paused ? "Resume" : "Pause"}</button>
     `;
+  }
+
+  /** When a profile's usage limit lifts, ms, if it is blocked now. */
+  #profileBlocked(profile: string): number | null {
+    return blockedUntil(
+      this.#limits.filter((limit) => limit.profile === profile),
+    );
+  }
+
+  /** In the reset's place, in the alert colour: "blocked · lifts 12:02p". */
+  #blockedGlance(profile: string): TemplateResult {
+    const until = this.#profileBlocked(profile);
+    return html`<span class="usage-when blocked">blocked · lifts ${
+      until ? resetGlance(until / 1000) : ""
+    }</span>`;
+  }
+
+  /** The hover's first lines for a blocked profile; empty if it is not. */
+  #blockedTitle(profile: string): string {
+    const until = this.#profileBlocked(profile);
+    if (until === null) return "";
+    const why = blockingWindows(
+      this.#limits.filter((limit) => limit.profile === profile),
+    );
+    return `Blocked by its usage limit until ${resetFull(until / 1000)}` +
+      `${why.length > 0 ? ` (${why.join("; ")})` : ""}. helm sends no new ` +
+      "work here until then, and resumes sessions the limit stopped.\n\n";
   }
 
   /** When the window shown resets, tiny and muted; blank when unknown. */
@@ -5108,6 +5206,13 @@ export class HelmApp extends LitElement {
           <span class="usage-account">${account ?? ""}</span>
           ${this.#pauseToggle(row.profile)}
         </div>
+        ${this.#profileBlocked(row.profile)
+          ? html`<div class="usage-blocked" title="${
+            this.#blockedTitle(
+              row.profile,
+            )
+          }">${this.#blockedGlance(row.profile)}</div>`
+          : nothing}
         ${row.state === "signed-out"
           ? this.#signInView(row)
           : row.state === "unused"
@@ -5490,11 +5595,17 @@ export class HelmApp extends LitElement {
         ${providers.map((each) => {
           const paused = each.profiles.length > 0 &&
             each.profiles.every((profile) => this.#isPaused(profile));
+          const blocked = paused ? null : this.#providerBlocked(each.id);
           return html`
             <label
-              class="${providerClass(each.id)} ${paused ? "paused" : ""}"
+              class="${providerClass(each.id)} ${paused
+                ? "paused"
+                : ""} ${blocked !== null ? "blocked" : ""}"
               title="${paused
                 ? `${each.agent}: every profile is paused`
+                : blocked !== null
+                ? `${each.agent}: every account is at its usage limit ` +
+                  `until ${resetFull(blocked / 1000)}`
                 : each.agent}"
             >
               <input
@@ -5507,6 +5618,12 @@ export class HelmApp extends LitElement {
               <span class="mark">${providerGlyph(each.id)}</span>
               ${each.label}${paused
                 ? html`<span class="paused-note">paused</span>`
+                : blocked !== null
+                ? html`<span class="blocked-note">blocked · lifts ${
+                  resetGlance(
+                    blocked / 1000,
+                  )
+                }</span>`
                 : nothing}
             </label>
           `;

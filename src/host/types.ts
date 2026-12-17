@@ -409,6 +409,24 @@ export interface WaitEvent {
   parkedAt: string;
   /** The repository's root its checks run in, and its directory. */
   cwd: string;
+  /**
+   * Set when helm itself paused the session because its provider's usage
+   * limit cut a turn off (docs/limit-stop.md): its one condition is the time
+   * it resumes, and the wake is the carry-on prompt.
+   */
+  limit?: WaitLimit;
+}
+
+/** A pause for a usage limit, on its wait. */
+export interface WaitLimit {
+  provider: string;
+  profile: string;
+  /** The error the turn ended on, in a line. */
+  text: string;
+  /** ISO: when helm resumes it. */
+  resumesAt: string;
+  /** With no reset known, the backoff this pause waits; null otherwise. */
+  backoffMs: number | null;
 }
 
 export type WaitVerdict =
@@ -472,6 +490,8 @@ export interface WaitView {
   owed?: string;
   /** Something helm cannot do for it, said once: gh missing, say. */
   problem?: string;
+  /** Paused by a usage limit: when it resumes, ISO, and on what. */
+  limit?: { resumesAt: string; provider: string; profile: string };
 }
 
 /** The commands on a session's wait: from its card, and its deadline. */

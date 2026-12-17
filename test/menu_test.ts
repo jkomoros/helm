@@ -244,7 +244,13 @@ Deno.test("an idle session's menu offers what helm can do with it", () => {
     "--",
     "Save as template…",
     "Feedback about this session…",
-    "Park",
+    "Park until something new",
+    "Park for >",
+    "  30 minutes",
+    "  1 hour",
+    "  5 hours",
+    "  1 day",
+    "  1 week",
     "Keep private",
     "Archive",
   ]);
@@ -827,7 +833,8 @@ Deno.test("the open session's menu shows the keys that act on it", () => {
       Stop: "stop",
       "Move to account": "move",
       "Feedback about this session…": "feedback",
-      Park: "park",
+      "Park until something new": "park",
+      "Park for": "park-for",
       Archive: "archive",
     },
   );
@@ -870,14 +877,30 @@ Deno.test("the header menu shows the sounds key", () => {
 
 Deno.test("Park and Unpark sit beside Archive, and call park", () => {
   const { calls, actions } = recorder();
-  choose(sessionMenu(session(), context(actions)), "Park");
+  choose(sessionMenu(session(), context(actions)), "Park until something new");
   choose(sessionMenu(session({ parked: true }), context(actions)), "Unpark");
-  assertEquals(calls, [["park", true], ["park", false]]);
+  choose(sessionMenu(session(), context(actions)), "1 hour");
+  assertEquals(calls, [["park", true], ["park", false], ["park", true, 60]]);
   const labels = (changes: Partial<SessionRecord>) =>
     outline(sessionMenu(session(changes), context(actions)));
+  assertEquals(
+    labels({}).slice(labels({}).indexOf("Park for >")).slice(0, 6),
+    [
+      "Park for >",
+      "  30 minutes",
+      "  1 hour",
+      "  5 hours",
+      "  1 day",
+      "  1 week",
+    ],
+  );
   // An archived session, or helm's own claims call, is not parked.
-  assertEquals(labels({ archived: true }).includes("Park"), false);
-  assertEquals(labels({ role: "claims" }).includes("Park"), false);
+  for (const changes of [{ archived: true }, { role: "claims" as const }]) {
+    assertEquals(
+      labels(changes).some((label) => label.includes("Park")),
+      false,
+    );
+  }
 });
 
 Deno.test("Save as template is offered for a session, and asks the page to", () => {

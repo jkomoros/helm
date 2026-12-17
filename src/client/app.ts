@@ -80,6 +80,7 @@ import {
 } from "./shortcuts.ts";
 import { Connection, type NewCommand } from "./connection.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
+import { PARK_FOR, parkedUntilLabel } from "./park-time.ts";
 import {
   ago,
   DetailsPreference,
@@ -1887,6 +1888,10 @@ export class HelmApp extends LitElement {
         this.#park(session, !session.parked);
       },
     },
+    "park-for": {
+      enabled: () => this.#markable() !== null,
+      run: () => this.#menuByKey("Park for"),
+    },
     "mark-done": {
       enabled: () => this.#markable()?.asks === true,
       run: () => this.#markByKey("done"),
@@ -3436,7 +3441,14 @@ export class HelmApp extends LitElement {
                     ? "unread"
                     : ""}">
                     ${session.parked
-                      ? html`<span class="parked-mark" title="Parked">⏸</span>`
+                      ? html`<span class="parked-mark" title="${
+                        session
+                            .parkedUntil
+                          ? `Parked until ${
+                            parkedUntilLabel(session.parkedUntil)
+                          }`
+                          : "Parked until something new"
+                      }">⏸</span>`
                       : proxied
                       ? html`
                         <span
@@ -3465,6 +3477,10 @@ export class HelmApp extends LitElement {
                                                   aria-hidden="true"
                                                 >${chip.text}</span></span>
                       `
+                      : nothing}${session.parked && session.parkedUntil
+                      ? html`<span class="parked-until">until ${
+                        parkedUntilLabel(session.parkedUntil)
+                      } · </span>`
                       : nothing}${needs
                       ? html`<span class="needs">${needsView(needs)}</span>`
                       : tone === "asks"
@@ -4073,7 +4089,7 @@ export class HelmApp extends LitElement {
         saveAsTemplate: () => this.#saveSessionAsTemplate(session),
         updateTemplate: () => this.#updateTemplateFrom(session),
         archive: (archived) => this.#archive(session, archived),
-        park: (parked) => this.#park(session, parked),
+        park: (parked, minutes) => this.#park(session, parked, minutes),
         setPrivate: (isPrivate) =>
           this.#command({
             kind: "set-private",
@@ -4420,34 +4436,59 @@ export class HelmApp extends LitElement {
    * unparking stays, as the user unparks one to deal with it. See
    * docs/parking.md.
    */
-  async #park(session: SessionRecord, parked: boolean): Promise<void> {
+  async #park(
+    session: SessionRecord,
+    parked: boolean,
+    minutes?: number,
+  ): Promise<void> {
     // `n`'s queue as it stands, before the park reshapes the sidebar.
     const queue = nextQueue(this.#needingIds(), this.#unreadIds());
+    // What Undo puts back: the park it had, if any, and how long was left.
+    const before = session.parked
+      ? session.parkedUntil
+        ? Math.max(
+          1,
+          Math.round((Date.parse(session.parkedUntil) - Date.now()) / 60_000),
+        )
+        : null
+      : undefined;
     const receipt = await this.#command(
-      { kind: "set-parked", sessionId: session.id, parked },
+      {
+        kind: "set-parked",
+        sessionId: session.id,
+        parked,
+        ...(parked && minutes ? { minutes } : {}),
+      },
       `park:${session.id}`,
     );
     if (receipt.status !== "succeeded") return;
-    const moved = parked && this.#currentId === session.id;
+    const moved = parked && !session.parked && this.#currentId === session.id;
     if (moved) this.#openByKey(afterPark(queue, session.id));
-    this.#note(`${parked ? "Parked" : "Unparked"} ${session.title}`, {
-      label: "Undo",
-      run: () => {
-        clearTimeout(this.#noticeTimer);
-        this.#notice = null;
-        this.#noticeAction = null;
-        this.requestUpdate();
-        this.#command({
-          kind: "set-parked",
-          sessionId: session.id,
-          parked: !parked,
-        }).then((undone) => {
-          if (undone.status === "succeeded" && moved) {
-            this.#openByKey(session.id);
-          }
-        });
+    const length = PARK_FOR.find((each) => each.minutes === minutes)?.label;
+    this.#note(
+      `${parked ? "Parked" : "Unparked"} ${session.title}${
+        parked && length ? ` for ${length}` : ""
+      }`,
+      {
+        label: "Undo",
+        run: () => {
+          clearTimeout(this.#noticeTimer);
+          this.#notice = null;
+          this.#noticeAction = null;
+          this.requestUpdate();
+          this.#command({
+            kind: "set-parked",
+            sessionId: session.id,
+            parked: before !== undefined,
+            ...(before ? { minutes: before } : {}),
+          }).then((undone) => {
+            if (undone.status === "succeeded" && moved) {
+              this.#openByKey(session.id);
+            }
+          });
+        },
       },
-    });
+    );
   }
 
   /**
@@ -7497,10 +7538,15 @@ export class HelmApp extends LitElement {
               ? html`
                 <button
                   class="plain parked-chip"
-                  title="Parked: out of Needs you and the next key. Unpark it."
+                  title="Parked: out of Needs you and the next key${session
+                      .parkedUntil
+                    ? ` until ${parkedUntilLabel(session.parkedUntil)}`
+                    : " until something new needs you"}. Unpark it."
                   ?disabled="${this.#busy.has(`park:${session.id}`)}"
                   @click="${() => this.#park(session, false)}"
-                >Parked · Unpark ${keycap("park")}</button>
+                >Parked${session.parkedUntil
+                  ? ` · until ${parkedUntilLabel(session.parkedUntil)}`
+                  : ""} · Unpark ${keycap("park")}</button>
               `
               : nothing}
             ${session.private

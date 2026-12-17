@@ -197,6 +197,13 @@ export const SHORTCUTS = [
     scope: "session",
   },
   {
+    id: "park-for",
+    keys: ["B"],
+    label: "Park for a while…",
+    group: "This session",
+    scope: "session",
+  },
+  {
     id: "undo",
     keys: ["z"],
     label: "Undo",

@@ -8,11 +8,14 @@ import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 const cwd = Deno.makeTempDirSync({ prefix: "helm-park-" });
 globalThis.addEventListener("unload", () => Deno.removeSync(cwd));
 
-async function rig() {
+async function rig(
+  options: { store?: Store; now?: () => number } = {},
+) {
   const driver = new FakeDriver();
   let next = 0;
   const host = new AgentHost({
-    store: new Store(":memory:"),
+    store: options.store ?? new Store(":memory:"),
+    ...(options.now ? { now: options.now } : {}),
     drivers: [driver],
     config: {
       profiles: ["~/.claude"],
@@ -41,8 +44,13 @@ async function rig() {
   });
   const id = receipt.sessionId!;
   const parked = () => host.listSessions().find((s) => s.id === id)!.parked;
-  const park = (value: boolean) =>
-    run({ kind: "set-parked", sessionId: id, parked: value });
+  const park = (value: boolean, minutes?: number) =>
+    run({
+      kind: "set-parked",
+      sessionId: id,
+      parked: value,
+      ...(minutes ? { minutes } : {}),
+    });
   const parks = () =>
     host.eventsAfter(id, 0).filter((e) => e.kind === "helm.parked").map((e) =>
       e.native as unknown as ParkedEvent
@@ -154,6 +162,7 @@ Deno.test("archive clears the park, and unarchive does not bring it back", async
 Deno.test("the parked column is added to an older database", () => {
   const path = Deno.makeTempFileSync({ suffix: ".db" });
   const before = new Store(path);
+  before.database.exec("ALTER TABLE sessions DROP COLUMN parked_until");
   before.database.exec("ALTER TABLE sessions DROP COLUMN parked");
   before.close();
   const db = new Store(path);
@@ -169,6 +178,7 @@ Deno.test("the parked column is added to an older database", () => {
     sandboxWritePaths: [],
   });
   assertEquals(db.session("old")!.parked, false);
+  assertEquals(db.session("old")!.parkedUntil, null);
   assertEquals(db.updateSession("old", { parked: true })!.parked, true);
   db.close();
   Deno.removeSync(path);
@@ -186,6 +196,31 @@ Deno.test("set-parked is validated", () => {
   const ok = parse({ kind: "set-parked", sessionId: "s1", parked: true });
   assert(ok.type === "command" && ok.command.kind === "set-parked");
   assertEquals(ok.command.parked, true);
+  const timed = parse({
+    kind: "set-parked",
+    sessionId: "s1",
+    parked: true,
+    minutes: 30,
+  });
+  assert(timed.type === "command" && timed.command.kind === "set-parked");
+  assertEquals(timed.command.minutes, 30);
+  for (
+    const bad of [
+      { parked: false, minutes: 30 },
+      { parked: true, minutes: 0 },
+      { parked: true, minutes: 1.5 },
+      { parked: true, minutes: "30" },
+      { parked: true, minutes: 31 * 24 * 60 },
+    ]
+  ) {
+    let threw = false;
+    try {
+      parse({ kind: "set-parked", sessionId: "s1", ...bad });
+    } catch {
+      threw = true;
+    }
+    assert(threw, JSON.stringify(bad));
+  }
   for (const parked of [undefined, "yes", 1]) {
     let threw = false;
     try {
@@ -195,4 +230,109 @@ Deno.test("set-parked is validated", () => {
     }
     assert(threw, `parked: ${parked}`);
   }
+});
+
+Deno.test("a park for a while ends by itself, without a word to the agent", async () => {
+  let now = Date.parse("2026-01-05T15:00:00Z");
+  const { host, driver, id, parked, park, parks, endTurn } = await rig({
+    now: () => now,
+  });
+  endTurn("Push it?");
+  await park(true, 30);
+  const session = () => host.listSessions().find((s) => s.id === id)!;
+  assertEquals(parked(), true);
+  assertEquals(session().parkedUntil, "2026-01-05T15:30:00.000Z");
+  assertEquals(parks().at(-1)?.until, "2026-01-05T15:30:00.000Z");
+  const calls = driver.calls.length;
+  now += 29 * 60_000;
+  host.unparkDue();
+  assertEquals(parked(), true);
+  now += 60_000;
+  host.unparkDue();
+  assertEquals(parked(), false);
+  assertEquals(session().parkedUntil ?? null, null);
+  assertEquals(parks().at(-1), {
+    parked: false,
+    issuedBy: "helm",
+    why: "time",
+  });
+  // Its question is still there, and the agent was told nothing.
+  assertEquals(session().asks, true);
+  assertEquals(driver.calls.slice(calls), []);
+  await host.stop();
+});
+
+Deno.test("parking again changes the while; parking until new clears it", async () => {
+  const now = Date.parse("2026-01-05T15:00:00Z");
+  const { host, id, park, parks } = await rig({ now: () => now });
+  const until = () => host.listSessions().find((s) => s.id === id)!.parkedUntil;
+  await park(true, 60);
+  await park(true, 60);
+  await park(true, 24 * 60);
+  assertEquals(until(), "2026-01-06T15:00:00.000Z");
+  await park(true);
+  assertEquals(until() ?? null, null);
+  assertEquals(parks().length, 3);
+  await host.stop();
+});
+
+Deno.test("something new still unparks a park for a while early", async () => {
+  const now = Date.parse("2026-01-05T15:00:00Z");
+  const { host, driver, id, parked, park, parks } = await rig({
+    now: () => now,
+  });
+  await park(true, 7 * 24 * 60);
+  driver.ask(id, "Bash", { command: "ls" });
+  assertEquals(parked(), false);
+  assertEquals(parks().at(-1)?.why, "new");
+  assertEquals(
+    host.listSessions().find((s) => s.id === id)!.parkedUntil ?? null,
+    null,
+  );
+  await host.stop();
+});
+
+Deno.test("a park for a while outlasts a restart, and ends at start if due", async () => {
+  const path = Deno.makeTempFileSync({ suffix: ".db" });
+  let now = Date.parse("2026-01-05T15:00:00Z");
+  const first = await rig({ store: new Store(path), now: () => now });
+  await first.park(true, 60);
+  await first.host.stop();
+  // Back up before its time: still parked.
+  now += 30 * 60_000;
+  const second = new AgentHost({
+    store: new Store(path),
+    drivers: [new FakeDriver()],
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: true,
+      idleReleaseMinutes: 0,
+    },
+    now: () => now,
+  });
+  await second.start();
+  const parkedIn = (host: AgentHost) =>
+    host.listSessions().find((s) => s.id === first.id)!.parked;
+  assertEquals(parkedIn(second), true);
+  await second.stop();
+  // Back up after it: unparked at start.
+  now += 31 * 60_000;
+  const third = new AgentHost({
+    store: new Store(path),
+    drivers: [new FakeDriver()],
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: true,
+      idleReleaseMinutes: 0,
+    },
+    now: () => now,
+  });
+  await third.start();
+  assertEquals(parkedIn(third), false);
+  await third.stop();
+  Deno.removeSync(path);
 });

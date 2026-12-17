@@ -231,6 +231,8 @@ export const MAX_CATCH_UP = 2000;
 const MAX_TEXT = 1_000_000;
 /** Sub-agents one command may clear. */
 const MAX_CLEARED = 1000;
+/** The longest park for a while: thirty days, in minutes. */
+const MAX_PARK_MINUTES = 30 * 24 * 60;
 /** What one piece of feedback may carry. The page checks before it sends. */
 export const MAX_ATTACHED_FILES = 10;
 export const MAX_ATTACHED_BYTES = 20 * 1024 * 1024;
@@ -794,11 +796,23 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
       if (typeof raw.parked !== "boolean") {
         throw new Error("parked must be true or false");
       }
+      if (
+        raw.minutes !== undefined &&
+        (!raw.parked || typeof raw.minutes !== "number" ||
+          !Number.isInteger(raw.minutes) || raw.minutes < 1 ||
+          raw.minutes > MAX_PARK_MINUTES)
+      ) {
+        throw new Error(
+          `minutes must be a whole number from 1 to ${MAX_PARK_MINUTES}, ` +
+            "and only to park",
+        );
+      }
       return {
         ...base,
         kind: "set-parked",
         sessionId: sessionId(),
         parked: raw.parked,
+        ...(raw.minutes !== undefined ? { minutes: raw.minutes } : {}),
       };
     case "clear-subagents": {
       if (!Array.isArray(raw.ids) || raw.ids.length > MAX_CLEARED) {

@@ -17,6 +17,7 @@ import { modelTier, tierClass } from "./identity-colors.ts";
 import { everyNode, type RailNode } from "./subagents.ts";
 import { reserveHeading, splitReserve } from "./reserve.ts";
 import type { AnyShortcutId } from "./shortcuts.ts";
+import { PARK_FOR } from "./park-time.ts";
 
 export type MenuItem =
   | {
@@ -71,8 +72,11 @@ export interface SessionActions {
   /** Writes how it works back over the template it was started from. */
   updateTemplate(): void;
   archive(archived: boolean): void;
-  /** Parks it ("not now") or unparks it. See docs/parking.md. */
-  park(parked: boolean): void;
+  /**
+   * Parks it ("not now"), for `minutes` if given, else until something new;
+   * or unparks it. See docs/parking.md.
+   */
+  park(parked: boolean, minutes?: number): void;
   /** Keeps it from other sessions, or lets them find it again. */
   setPrivate(isPrivate: boolean): void;
   /** Lets it run commands on a linked machine, or no longer. */
@@ -474,7 +478,7 @@ export function sessionMenu(
     ]),
     ...(session.archived || claims ? [] : [
       action(
-        session.parked ? "Unpark" : "Park",
+        session.parked ? "Unpark" : "Park until something new",
         () => actions.park(!session.parked),
         {
           title: session.parked
@@ -484,6 +488,17 @@ export function sessionMenu(
           ...key("park"),
         },
       ),
+      {
+        kind: "submenu",
+        label: "Park for",
+        items: PARK_FOR.map(({ label, minutes }) =>
+          action(label, () => actions.park(true, minutes), {
+            title: "Not now: out of Needs you and the next key until then, " +
+              "or until something new needs you. The agent is not told.",
+          })
+        ),
+        ...key("park-for"),
+      } as const,
     ]),
     ...(claims ? [] : [
       action(

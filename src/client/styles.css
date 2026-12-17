@@ -6719,6 +6719,122 @@ button.plain.parked-chip {
   }
 }
 
+/* The quick router (⌘J; ⌘N in the Mac app): quick-route.ts */
+.quick-route-overlay {
+  position: fixed;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 12vh 16px 16px;
+  z-index: 20;
+}
+
+.quick-route {
+  display: flex;
+  flex-direction: column;
+  width: min(640px, 100%);
+  max-height: min(80vh, 640px);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 25%);
+  overflow: hidden;
+}
+
+.quick-route-box {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  border-bottom: 1px solid var(--line);
+  padding-right: 6px;
+}
+
+.quick-route-box textarea {
+  flex: 1;
+  font-size: 16px;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  outline: none;
+  resize: none;
+  min-height: 4.5em;
+}
+
+.quick-route-box .attach {
+  margin-top: 8px;
+}
+
+.quick-route .attachments {
+  padding: 6px 14px;
+  margin: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.quick-route-choices {
+  list-style: none;
+  margin: 0;
+  padding: 4px 0;
+  overflow-y: auto;
+  flex: 1;
+}
+
+.quick-route-choices li {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  cursor: pointer;
+  font-size: 14px;
+}
+
+.quick-route-choices li.selected {
+  background: var(--panel);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.quick-route-what {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.quick-route-reason {
+  color: var(--muted);
+}
+
+.quick-route-do {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.quick-route-note,
+.quick-route-hint {
+  margin: 0;
+  padding: 6px 14px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.quick-route-hint {
+  border-top: 1px solid var(--line);
+}
+
+@media (max-width: 640px) {
+  .quick-route-overlay {
+    padding: 8px;
+  }
+
+  .quick-route {
+    max-height: calc(100dvh - 16px);
+  }
+}
+
 /* Intentions (docs/intentions.md) */
 
 .new-session details.advanced {

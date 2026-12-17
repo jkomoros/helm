@@ -537,6 +537,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
   @objc func newWindow(_ sender: Any?) { openWindow(at: nil) }
 
+  /** Opens the page's quick router, when the page did not take ⌘N itself. */
+  @objc func route(_ sender: Any?) {
+    current?.webView.evaluateJavaScript(
+      "dispatchEvent(new Event('helm-route'))", completionHandler: nil)
+  }
+
   @objc func copyLink(_ sender: Any?) {
     guard let link = current?.link else { return }
     NSPasteboard.general.clearContents()
@@ -593,7 +599,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     _ = submenu(
       "File",
       [
-        item("New Window", #selector(newWindow(_:)), "n"),
+        // ⌘N is the page's: its quick router (src/client/quick-route.ts).
+        item("Route…", #selector(route(_:)), "n"),
+        item("New Window", #selector(newWindow(_:)), "n", shift),
         .separator(),
         item("Copy Link", #selector(copyLink(_:)), "c", shift),
         item("Open in Browser", #selector(openInBrowser(_:)), "o", shift),

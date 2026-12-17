@@ -1,6 +1,7 @@
 {
   "version": "5",
   "specifiers": {
+    "jsr:@std/assert@*": "1.0.19",
     "jsr:@std/assert@^1.0.13": "1.0.19",
     "jsr:@std/internal@^1.0.12": "1.0.14",
     "npm:@anthropic-ai/claude-agent-sdk@0.3.347": "0.3.347_@anthropic-ai+sdk@1.21.0__zod@4.6.7_@modelcontextprotocol+sdk@1.32.2__zod@4.6.7_zod@4.6.7",

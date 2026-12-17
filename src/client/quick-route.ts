@@ -1,0 +1,344 @@
+/**
+ * The quick router: ⌘J (Ctrl-J off a Mac), ⌘N in the Mac app, or the arrow
+ * in the sidebar header opens a box over the page. Type or paste what
+ * happened (words, a link, a screenshot), ↵, and helm's router (route.ts,
+ * the same one as the new-session form's "Find its session") says which
+ * session should hear it, or proposes a new one. ↵ again sends it there as
+ * the user's message, or starts the new session; ↑ ↓ pick another answer.
+ * Nothing is sent until the user presses. Esc or a press outside closes,
+ * and what was typed and attached stays for next time.
+ */
+
+import { html, LitElement, nothing } from "lit";
+import type { SessionRecord } from "../host/types.ts";
+import { moveSelection } from "./switch-rank.ts";
+import {
+  type RouteChoice,
+  routeChoices,
+  type Routed,
+} from "./quick-route-model.ts";
+
+export { isRouteKey, type Routed } from "./quick-route-model.ts";
+import type { Attachments } from "./attachments.ts";
+import {
+  attachButton,
+  attachedList,
+  type AttachTarget,
+  dropped,
+  dropTarget,
+  pasted,
+} from "./attach-view.ts";
+
+/** The text box's draft key, so a reload keeps what was typed. */
+const TEXT_KEY = "helm.quick-route";
+
+/** What the page does for the box: it holds the sessions and the server. */
+export interface QuickRouteHost {
+  /** Asks the router; null if it failed (the page has said why). */
+  route(text: string, fileNames: string[]): Promise<Routed | null>;
+  /** Sends the text and files to a session as the user's message. */
+  send(sessionId: string, text: string): Promise<boolean>;
+  /**
+   * Moves the text and files to the new-session form: started at once
+   * (`go`), or left there to change.
+   */
+  startNew(
+    text: string,
+    proposed: Routed["proposed"],
+    related: string[],
+    go: boolean,
+  ): Promise<void>;
+  fail(why: string): void;
+}
+
+export class QuickRoute extends LitElement {
+  #sessions: ReadonlyMap<string, SessionRecord> = new Map();
+  #open = false;
+  #text = "";
+  #routed: Routed | null = null;
+  #selected = 0;
+  #busy = false;
+  #opener: HTMLElement | null = null;
+  host: QuickRouteHost | null = null;
+  /** The files attached here; the page owns them, to move them on. */
+  files: Attachments | null = null;
+
+  constructor() {
+    super();
+    try {
+      this.#text = sessionStorage.getItem(TEXT_KEY) ?? "";
+    } catch {
+      // Without storage, the words last as long as the page.
+    }
+  }
+
+  protected override createRenderRoot() {
+    return this;
+  }
+
+  set sessions(sessions: ReadonlyMap<string, SessionRecord>) {
+    this.#sessions = sessions;
+    if (this.#open) this.requestUpdate();
+  }
+
+  get isOpen(): boolean {
+    return this.#open;
+  }
+
+  open(): void {
+    if (this.#open) {
+      this.#box()?.focus();
+      return;
+    }
+    this.#opener = document.activeElement as HTMLElement | null;
+    this.#open = true;
+    this.requestUpdate();
+    this.updateComplete.then(() => {
+      const box = this.#box();
+      box?.focus();
+      box?.select();
+    });
+  }
+
+  close(): void {
+    if (!this.#open) return;
+    this.#open = false;
+    this.requestUpdate();
+    const opener = this.#opener;
+    this.#opener = null;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }
+
+  toggle(): void {
+    if (this.#open) this.close();
+    else this.open();
+  }
+
+  #box(): HTMLTextAreaElement | null {
+    return this.querySelector<HTMLTextAreaElement>(".quick-route textarea");
+  }
+
+  #setText(text: string): void {
+    this.#text = text;
+    try {
+      if (text) sessionStorage.setItem(TEXT_KEY, text);
+      else sessionStorage.removeItem(TEXT_KEY);
+    } catch {
+      // As above.
+    }
+  }
+
+  /** Sent or moved on: the box starts empty next time. */
+  #done(): void {
+    this.#setText("");
+    this.#routed = null;
+    this.#opener = null;
+    this.close();
+  }
+
+  #target(): AttachTarget | null {
+    const host = this.host;
+    return this.files && host
+      ? { into: this.files, fail: (why) => host.fail(why) }
+      : null;
+  }
+
+  async #ask(): Promise<void> {
+    const host = this.host;
+    if (!host || this.#busy) return;
+    await this.files?.ready();
+    const text = this.#text.trim();
+    const names = this.files?.files.map((file) => file.name) ?? [];
+    if (!text && names.length === 0) return;
+    this.#busy = true;
+    this.#routed = null;
+    this.requestUpdate();
+    const routed = await host.route(text, names);
+    this.#busy = false;
+    this.#routed = routed && {
+      ...routed,
+      picks: routed.picks.filter((pick) => this.#sessions.has(pick.sessionId)),
+    };
+    this.#selected = 0;
+    this.requestUpdate();
+  }
+
+  async #run(choice: RouteChoice): Promise<void> {
+    const host = this.host;
+    const routed = this.#routed;
+    if (!host || !routed || this.#busy) return;
+    const text = this.#text.trim();
+    if (choice.kind === "send") {
+      this.#busy = true;
+      this.requestUpdate();
+      const sent = await host.send(choice.sessionId, text);
+      this.#busy = false;
+      if (sent) this.#done();
+      else this.requestUpdate();
+      return;
+    }
+    const related = choice.kind === "new"
+      ? routed.picks.map((pick) => pick.sessionId)
+      : [];
+    const proposed = choice.kind === "new" ? null : routed.proposed;
+    this.#done();
+    await host.startNew(text, proposed, related, choice.kind === "start");
+  }
+
+  #key(event: KeyboardEvent, choices: RouteChoice[]): void {
+    if (event.isComposing || event.keyCode === 229) return;
+    const answered = this.#routed !== null && choices.length > 0;
+    if (
+      answered && (event.key === "ArrowDown" || event.key === "ArrowUp") &&
+      !event.shiftKey
+    ) {
+      this.#selected = moveSelection(
+        this.#selected,
+        event.key === "ArrowDown" ? 1 : -1,
+        choices.length,
+      );
+      this.requestUpdate();
+    } else if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+      if (answered) void this.#run(choices[this.#selected]);
+      else void this.#ask();
+    } else if (event.key === "Escape") {
+      this.close();
+    } else {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  #choiceView(choice: RouteChoice, at: number) {
+    const selected = at === this.#selected;
+    const select = () => {
+      if (this.#selected === at) return;
+      this.#selected = at;
+      this.requestUpdate();
+    };
+    const row = (body: unknown, action: string) =>
+      html`
+        <li
+          role="option"
+          aria-selected="${selected}"
+          class="${selected ? "selected" : ""}"
+          @mousemove="${select}"
+          @click="${() => void this.#run(choice)}"
+        >
+          <span class="quick-route-what">${body}</span>
+          <span class="quick-route-do">${action}${selected
+            ? html`
+              <kbd class="key">↵</kbd>
+            `
+            : nothing}</span>
+        </li>
+      `;
+    const proposed = this.#routed?.proposed;
+    switch (choice.kind) {
+      case "send": {
+        const session = this.#sessions.get(choice.sessionId);
+        if (!session) return nothing;
+        return row(
+          html`
+            ${at === 0 ? "Send to" : "Or"} <strong>${session.title}</strong>
+            <span class="muted">(${session.archived
+              ? "archived"
+              : session.status})</span>
+            ${choice.reason
+              ? html`<span class="quick-route-reason">— ${choice.reason}</span>`
+              : nothing}
+          `,
+          "Send",
+        );
+      }
+      case "new":
+        return row(
+          "A new session instead, told of these",
+          "New session",
+        );
+      case "start":
+        return row(
+          html`
+            No session owns this. Start ${proposed?.title
+              ? html`<strong>${proposed.title}</strong>`
+              : "a new one"}${proposed?.cwd
+              ? html`
+                in <code>${proposed.cwd}</code>
+              `
+              : nothing}
+            ${proposed?.reason
+              ? html`<span class="quick-route-reason">— ${proposed.reason}</span>`
+              : nothing}
+          `,
+          "Start new",
+        );
+      case "edit":
+        return row("Put it in the new-session form to change first", "Edit");
+    }
+  }
+
+  protected override render() {
+    if (!this.#open) return nothing;
+    const target = this.#target();
+    const routed = this.#routed;
+    const choices = routed ? routeChoices(routed) : [];
+    if (this.#selected >= choices.length) this.#selected = 0;
+    const hint = this.#busy
+      ? "Finding its session…"
+      : routed
+      ? "↑ ↓ to choose · ↵ to do it · Esc to close"
+      : "↵ to find its session · ⇧↵ for a new line · Esc to close";
+    return html`
+      <div
+        class="overlay quick-route-overlay"
+        @click="${(event: Event) => {
+          if (event.target === event.currentTarget) this.close();
+        }}"
+      >
+        <section
+          class="quick-route"
+          role="dialog"
+          aria-label="Route something that happened"
+          @dragover="${dropTarget}"
+          @drop="${(event: DragEvent) => target && dropped(event, target)}"
+        >
+          <div class="quick-route-box">
+            <textarea
+              rows="3"
+              placeholder="Something happened? Paste or type it: a message, a link, a screenshot…"
+              aria-label="What happened"
+              .value="${this.#text}"
+              @input="${(event: Event) => {
+                this.#setText((event.target as HTMLTextAreaElement).value);
+                // Changed words need asking again: ↵ finds afresh.
+                this.#routed = null;
+                this.requestUpdate();
+              }}"
+              @paste="${(event: ClipboardEvent) =>
+                target && pasted(event, target)}"
+              @keydown="${(event: KeyboardEvent) => this.#key(event, choices)}"
+            ></textarea>
+            ${target ? attachButton(target) : nothing}
+          </div>
+          ${this.files ? attachedList(this.files) : nothing}
+          ${routed && choices.length > 0
+            ? html`
+              <ul class="quick-route-choices" role="listbox">
+                ${choices.map((choice, at) => this.#choiceView(choice, at))}
+              </ul>
+              ${routed.via === "words"
+                ? html`<p class="quick-route-note">Matched by words only${
+                  routed.why ? `: ${routed.why}` : ""
+                }</p>`
+                : nothing}
+            `
+            : nothing}
+          <p class="quick-route-hint" role="status">${hint}</p>
+        </section>
+      </div>
+    `;
+  }
+}
+
+customElements.define("helm-quick-route", QuickRoute);

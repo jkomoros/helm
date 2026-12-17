@@ -41,11 +41,14 @@ already starts:
 | An agent's heavy commands                                               | Claude PreToolUse `commandCheck`              | denied, with "park_until the end"                   |
 | An agent's commands that change systems elsewhere                       | `commandCheck`; Codex/Antigravity approvals   | denied, with "park_until the end"                   |
 | `run_on_machine` (a command on another Mac)                             | `machineTools`' `deferred`                    | refused, with "park_until the end"                  |
+| Builds and test runs already running                                    | `QuietHold` (`quiet-hold.ts`), each `ps`      | suspended, continued at the end                     |
 | Spawning or proposing a session                                         | bus `#held` reason `quiet`                    | the child's brief is held, given at the end         |
 
-A family the user types to during the demo is exempt (`#quietRoots`): what they
-asked for runs as usual, heavy commands and changes elsewhere included. The
-exemption ends with the demo.
+A family the user types a message to during the demo is exempt (`#quietRoots`):
+what they asked for runs as usual, heavy commands and changes elsewhere
+included. The exemption ends with the demo. Only a typed message exempts:
+answering a question, approving with a note, sending from a panel or closing one
+clears what waits on the user, and asks for no work.
 
 ## Heavy commands
 
@@ -58,6 +61,10 @@ exemption ends with the demo.
 - what opens windows or makes sound: `open`, `osascript`, `say`, `xcrun simctl`,
   `gh browse`.
 
+- a script run by its path or an interpreter whose name says it builds, tests or
+  packages (`./scripts/test.sh`, `apple/scripts/build-app.sh`,
+  `python3 tools/build.py`), as well as any script a shell runs (`bash x.sh`).
+
 A task named `check`, `lint`, `fmt` and the like is light. `quiet.heavy` and
 `quiet.light` in the config add prefixes, for example `"npm run build"`; the
 light list wins.
@@ -65,6 +72,28 @@ light list wins.
 The deferral is logged in the session's transcript (`helm.quiet`). The agent is
 told to do what it can without the command, call `park_until` for the end, and
 end its turn. Its wake is held until quiet ends.
+
+## Builds already running
+
+The command check reads a command before it runs, and cannot see what a script
+starts or what a turn began before the demo. So while a demo holds, each sample
+of the load watch (`load.ts`, one `ps`) looks under every held session's agent
+process for a build or test run: `xcodebuild`, `swift-frontend`, `clang`,
+`cargo`, `rustc`, `make`, `gradle`, `pytest`, `jest`, `deno test`, `go test` and
+the like (`heavyProcess`). The topmost such process and everything under it are
+suspended with SIGSTOP, top-down. The agent process, its shell and the script
+that started the build are never signalled, nor anything outside a session's
+tree.
+
+They are continued with SIGCONT, bottom-up, when the demo ends, when the user
+writes to the family, or when the build leaves its session's tree (its agent was
+stopped). The held pids are kept in the `quiet_held` table, so a helm that stops
+or crashes mid-demo continues them as it starts; one the demo still holds is
+suspended again at the next sample. A low battery suspends nothing.
+
+The session's row shows "⏸ held for quiet: xcodebuild", its transcript a
+`helm.quiet` line, and the banner counts the builds held. The agent's command
+simply waits; one with a timeout may time out.
 
 ## Changes elsewhere
 
@@ -110,6 +139,8 @@ battery". A Mac without a battery is read once.
   (bus messages, wakes) is held like any other, and a command they ask about is
   refused (above). But a turn already running when the demo began can still run
   a command their sandbox or mode lets through without asking.
-- Work already running continues unless the user ticks the box to stop it.
+- Work already running continues unless the user ticks the box to stop it, but
+  for builds and test runs, which are suspended. A dev server or a long-running
+  script that is neither still runs.
 - Later: a local endpoint for Shortcuts or a Focus mode, the calendar, and an
   explicit `request_resource` tool.

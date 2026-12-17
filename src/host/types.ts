@@ -2309,6 +2309,8 @@ export interface QuietStatus {
   } | null;
   /** The battery is low and not charging: its percentage. */
   lowBattery: number | null;
+  /** Builds and test runs suspended for the demo, one per build. */
+  held?: { sessionId: string; what: string }[];
 }
 
 /**

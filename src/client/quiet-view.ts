@@ -55,6 +55,22 @@ export function atWork(sessions: Iterable<SessionRecord>): {
   return { turns, background };
 }
 
+/** " 2 builds held.", for the banner; empty when none is. */
+export function heldText(quiet: QuietStatus): string {
+  const count = quiet.held?.length ?? 0;
+  if (count === 0) return "";
+  return ` ${count} ${count === 1 ? "build" : "builds"} held.`;
+}
+
+/** What the demo holds of one session's builds, for its row: "xcodebuild". */
+export function heldFor(quiet: QuietStatus, sessionId: string): string | null {
+  const held = (quiet.held ?? []).filter((each) =>
+    each.sessionId === sessionId
+  );
+  if (held.length === 0) return null;
+  return [...new Set(held.map((each) => each.what))].join(", ");
+}
+
 export interface QuietBannerActions {
   end(): void;
   extend(minutes: number): void;
@@ -75,7 +91,9 @@ export function quietBanner(
         <span>${over
           ? `Demo over? Quiet ends by itself at ${clockTime(demo.endsAt)}.`
           : `Quiet until ${clockTime(demo.until)}: no chimes, updates, ` +
-            `tests or builds, and agents' new work waits.`}</span>
+            `tests or builds, and agents' new work waits.`}${heldText(
+            quiet,
+          )}</span>
         <button class="plain" ?disabled="${actions.disabled}"
           @click="${() => actions.extend(15)}">+15m</button>
         <button class="${over ? "primary" : "plain"}"

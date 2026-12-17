@@ -140,16 +140,20 @@ export interface Sample {
   sessions: Map<string, Omit<SessionLoad, "sessionId" | "heavy">>;
 }
 
-/**
- * Puts each of helm's descendants down to a session. `helmPid`: the server.
- * A process outside helm's tree is not counted, nor one under helm that no
- * session owns (helm's own git, gh, probes).
- */
-export function attribute(
+/** helm's process tree, with each session's agent processes found in it. */
+export interface ProcessTree {
+  byPid: Map<number, Proc>;
+  children: Map<number, Proc[]>;
+  /** Each agent process's pid, to its session. */
+  owner: Map<number, string>;
+}
+
+/** The tree of `procs`, and which of helm's descendants are agents. */
+export function processTree(
   procs: Proc[],
   helmPid: number,
   agents: AgentProcess[],
-): Sample {
+): ProcessTree {
   const byPid = new Map(procs.map((proc) => [proc.pid, proc]));
   const children = new Map<number, Proc[]>();
   for (const proc of procs) {
@@ -157,11 +161,6 @@ export function attribute(
     if (list) list.push(proc);
     else children.set(proc.ppid, [proc]);
   }
-  const helm = byPid.get(helmPid);
-  const sample: Sample = {
-    helm: { cpu: helm?.cpu ?? 0, rss: helm?.rss ?? 0 },
-    sessions: new Map(),
-  };
   // helm's descendants, to look for agent processes among.
   const under: Proc[] = [];
   const stack = [...(children.get(helmPid) ?? [])];
@@ -181,6 +180,25 @@ export function attribute(
       tokens.find((token) => token.pattern.test(proc.args));
     if (agent) owner.set(proc.pid, agent.sessionId);
   }
+  return { byPid, children, owner };
+}
+
+/**
+ * Puts each of helm's descendants down to a session. `helmPid`: the server.
+ * A process outside helm's tree is not counted, nor one under helm that no
+ * session owns (helm's own git, gh, probes).
+ */
+export function attribute(
+  procs: Proc[],
+  helmPid: number,
+  agents: AgentProcess[],
+): Sample {
+  const { byPid, children, owner } = processTree(procs, helmPid, agents);
+  const helm = byPid.get(helmPid);
+  const sample: Sample = {
+    helm: { cpu: helm?.cpu ?? 0, rss: helm?.rss ?? 0 },
+    sessions: new Map(),
+  };
   for (const [rootPid, sessionId] of owner) {
     const root = byPid.get(rootPid)!;
     // An agent process under another's is counted with its own session.
@@ -316,6 +334,8 @@ export interface LoadWatchOptions {
   /** Runs `ps` with `PS_ARGS` and gives its output: `runPs`. */
   ps(): Promise<string>;
   changed(status: LoadStatus): void;
+  /** Each sample's processes and agents, for quiet's hold to look at. */
+  sampled?(procs: Proc[], agents: AgentProcess[]): void;
   config?: LoadConfig;
   /** Milliseconds between samples while busy, and while not. */
   busyMs?: number;
@@ -387,11 +407,10 @@ export class LoadWatch {
   async tick(): Promise<void> {
     this.#lastAt = Date.now();
     const text = await this.#options.ps();
-    const sample = attribute(
-      parsePs(text),
-      this.#options.helmPid,
-      this.#options.agents(),
-    );
+    const procs = parsePs(text);
+    const agents = this.#options.agents();
+    const sample = attribute(procs, this.#options.helmPid, agents);
+    this.#options.sampled?.(procs, agents);
     if (this.#tracker.take(sample)) {
       this.#options.changed(this.#tracker.status());
     }

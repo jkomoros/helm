@@ -170,7 +170,7 @@ import { shellCommand, shellCwd, suggestRule } from "../host/allow-rules.ts";
 import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { lifecycleChime, Sounds } from "./sounds.ts";
-import { NOT_QUIET, quietBanner, quietSheet } from "./quiet-view.ts";
+import { heldFor, NOT_QUIET, quietBanner, quietSheet } from "./quiet-view.ts";
 import {
   blockedUntil,
   blockingWindows,
@@ -3790,6 +3790,7 @@ export class HelmApp extends LitElement {
                     ? html`<span class="context-hot ${gauge.level}" title="${gauge.title}">${gauge.percent}%</span>`
                     : nothing}
                   ${load ? this.#loadChip(load) : nothing}
+                  ${this.#quietChip(session.id)}
                   ${held > 0
                     ? html`<span class="held-count" title="Held acts">${held}</span>`
                     : nothing}
@@ -5629,6 +5630,17 @@ export class HelmApp extends LitElement {
   }
 
   /** A heavy session's chip: what it runs and how much CPU. */
+  /** "⏸ held for quiet: xcodebuild" on a row whose build the demo holds. */
+  #quietChip(sessionId: string): TemplateResult | typeof nothing {
+    const what = heldFor(this.#quiet, sessionId);
+    if (what === null) return nothing;
+    return html`
+      <span class="cpu-hot quiet-held"
+        title="Suspended until the demo ends, or until you write to this session"
+      >⏸ held for quiet: ${what}</span>
+    `;
+  }
+
   #loadChip(load: SessionLoad): TemplateResult {
     return html`<span class="cpu-hot" title="${chipTitle(load)}"><span
         aria-hidden="true"

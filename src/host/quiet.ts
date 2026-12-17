@@ -242,6 +242,12 @@ const ALWAYS = new Set([
   "afplay",
 ]);
 
+/** Interpreters a script is run by. */
+const INTERPRETERS = /^(python[\d.]*|node|ruby|perl)$/;
+/** A script's name that says it builds, tests or packages. */
+const WORK_SCRIPT =
+  /build|test|archive|bundle|compile|xcode|gradle|package|release|notari[sz]e/i;
+
 /** Task names that are light wherever they run: checks, not work. */
 const LIGHT_TASKS =
   /^(check|lint|fmt|format|typecheck|tsc|version|--version|-v|help|--help|list|ls|outdated|why)$/;
@@ -406,8 +412,12 @@ function heavySimple(
   const name = basename(words[0]);
   const named = [name, ...words.slice(1)];
   const line = named.join(" ");
+  // As named, or as typed: `./scripts/test.sh` as well as `test.sh`.
+  const typed = words.join(" ");
   const starts = (prefix: string) =>
-    line === prefix.trim() || line.startsWith(`${prefix.trim()} `);
+    [line, typed].some((each) =>
+      each === prefix.trim() || each.startsWith(`${prefix.trim()} `)
+    );
   if (config.light.some(starts)) return null;
   const mine = config.heavy.find(starts);
   if (mine) return mine.trim();
@@ -421,6 +431,17 @@ function heavySimple(
     return script ? `${name} ${script}` : null;
   }
   if (ALWAYS.has(name)) return named.slice(0, 2).join(" ");
+  // A script run by its path (`./scripts/test.sh`, `apple/scripts/build.sh`)
+  // or by an interpreter (`python3 tools/build.py`): its name says.
+  const script = words[0].includes("/")
+    ? words[0]
+    : INTERPRETERS.test(name)
+    ? words.slice(1).find((word) => !word.startsWith("-"))
+    : undefined;
+  if (script !== undefined && WORK_SCRIPT.test(basename(script))) {
+    return [INTERPRETERS.test(name) ? name : null, script].filter(Boolean)
+      .join(" ");
+  }
   const verbs = RUNNERS[name];
   if (verbs === undefined) return null;
   const args = words.slice(1).filter((word) => !word.startsWith("-"));

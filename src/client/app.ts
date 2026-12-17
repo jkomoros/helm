@@ -50,6 +50,7 @@ import {
   dropped,
   dropTarget,
   pasted,
+  sendAttached,
   sentFiles,
 } from "./attach-view.ts";
 import { ClaimsPane } from "./claims-view.ts";
@@ -293,6 +294,13 @@ import { copyable, copyButton, writeClipboard } from "./copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { isSwitchKey } from "./switch-rank.ts";
+import {
+  isRouteKey,
+  type QuickRoute,
+  type QuickRouteHost,
+  type Routed,
+} from "./quick-route.ts";
+import "./quick-route.ts";
 import { NeedsGrace } from "./needs-grace.ts";
 import {
   chipText,
@@ -391,17 +399,6 @@ function baseName(path: string): string {
 }
 
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
-
-/** The router's answer, as the form shows it (route.ts). */
-interface Routed {
-  /** The news it was asked about, so an edit since shows it is stale. */
-  text: string;
-  /** "agent", or "words" when the word match stood in, and why. */
-  via: string;
-  why: string | null;
-  picks: { sessionId: string; reason: string }[];
-  proposed: { cwd: string | null; title: string; reason: string } | null;
-}
 
 export class HelmApp extends LitElement {
   #connection: Connection;
@@ -553,6 +550,11 @@ export class HelmApp extends LitElement {
     () => this.requestUpdate(),
     "new:prompt",
   );
+  /** The files attached in the quick router (quick-route.ts). */
+  #quickFiles = new Attachments(tabStorage(), () => {
+    this.requestUpdate();
+    this.#quickRoute()?.requestUpdate();
+  }, "quick-route");
   #outbox = new Outbox(this.#attachments.tab);
   /** Each session's composer's files, made as the session is first shown. */
   #boxFiles = new Map<string, Attachments>();
@@ -731,6 +733,8 @@ export class HelmApp extends LitElement {
     this.addEventListener("keydown", sendOnChord);
     // Every other key: the shortcuts, and Esc.
     addEventListener("keydown", (event) => this.#onKey(event));
+    // The Mac app's File menu: ⌘N there opens the quick router.
+    addEventListener("helm-route", () => this.#openQuickRoute());
     // A device a keyboard has driven shows keycaps even on a touch screen.
     if (stored(KEYBOARD_KEY) !== null) {
       document.documentElement.dataset.keyboard = "";
@@ -1488,6 +1492,13 @@ export class HelmApp extends LitElement {
       this.#openSwitcher();
       return;
     }
+    // ⌘J (and ⌘N where the page gets it) opens the quick router.
+    if (!event.repeat && isRouteKey(event, MAC)) {
+      event.preventDefault();
+      this.#usedKeyboard();
+      this.#openQuickRoute();
+      return;
+    }
     const scopes = new Set<"page" | "session" | "claims">(["page"]);
     if (this.#currentId) scopes.add("session");
     else if (this.#showClaims && this.#claimsPane.onNext()) {
@@ -2094,6 +2105,51 @@ export class HelmApp extends LitElement {
     this.requestUpdate();
   }
 
+  #quickRoute(): QuickRoute | null {
+    return this.querySelector<QuickRoute>("helm-quick-route");
+  }
+
+  /** Opens the quick router: say what happened, and helm finds its session. */
+  #openQuickRoute(): void {
+    const quick = this.#quickRoute();
+    if (!quick) return;
+    this.#menu()?.close(false);
+    this.#switcher()?.close();
+    this.#showHelp = false;
+    quick.host = this.#quickHost;
+    quick.files = this.#quickFiles;
+    quick.open();
+    this.requestUpdate();
+  }
+
+  /** What the quick router asks of the page. */
+  #quickHost: QuickRouteHost = {
+    route: (text, files) => this.#askRouter(text, files),
+    send: async (sessionId, text) => {
+      const session = this.#sessions.get(sessionId);
+      if (!session) return false;
+      return await this.#sendTo(session, text, this.#quickFiles);
+    },
+    startNew: async (text, proposed, related, go) => {
+      // The words and files move to the form, where they are started.
+      const files = await this.#quickFiles.take();
+      if (files.length > 0) await this.#newFiles.restore(files);
+      this.#quickFiles.sent();
+      this.#drafts.set("new:prompt", text);
+      this.#openNew();
+      location.hash = "";
+      this.requestUpdate();
+      await this.updateComplete;
+      const box = this.querySelector<HTMLTextAreaElement>(
+        ".new-session textarea[name=prompt]",
+      );
+      if (box) box.value = text;
+      await this.#startRouted(proposed, related, go);
+      if (!go) box?.focus();
+    },
+    fail: (why) => this.#fail(why),
+  };
+
   /**
    * Opens or closes the list of shortcuts. Once used, the first-run tip
    * has done its job and is not shown again.
@@ -2144,9 +2200,11 @@ export class HelmApp extends LitElement {
             ? "⌥"
             : "Alt"} stay the browser's, but for ${keycap(
               "switch",
-            )} and ${keycap(
+            )}, ${keycap("route")} and ${keycap(
               "send",
-            )}.</p>
+            )}.${inMacApp()
+            ? " In this app, ⌘N routes too (⇧⌘N opens a new window)."
+            : ""}</p>
         </section>
       </div>
     `;
@@ -3809,6 +3867,27 @@ export class HelmApp extends LitElement {
                 stroke="currentColor"
                 stroke-width="1.4"
                 stroke-linecap="round"
+              />
+            </svg>
+          </button>
+          <button
+            class="icon-button"
+            title="${tip(
+              "Route: say what happened, and send it to its session or start one",
+              "route",
+            )}"
+            aria-label="Route something that happened"
+            aria-keyshortcuts="${MAC ? "Meta+J" : "Control+J"}"
+            @click="${() => this.#openQuickRoute()}"
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+              <path
+                d="M2 8h5.5M7.5 8 12 3.5M7.5 8l4.5 4.5M9.5 3.5H12V6M9.5 12.5H12V10"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+                stroke-linejoin="round"
               />
             </svg>
           </button>
@@ -6221,14 +6300,25 @@ export class HelmApp extends LitElement {
       return;
     }
     this.#clearRoute();
+    const routed = await this.#askRouter(text, files);
+    if (!routed) return;
+    this.#routed = { ...routed, text: typed };
+    this.requestUpdate();
+  }
+
+  /**
+   * Asks helm's router which session `text` (and files of these names) is
+   * for; null if it could not say (the page has said why).
+   */
+  async #askRouter(text: string, files: string[]): Promise<Routed | null> {
     const receipt = await this.#command(
       { kind: "route", text, ...(files.length > 0 ? { files } : {}) },
       "route",
     );
-    if (receipt.status !== "succeeded" || !receipt.result) return;
+    if (receipt.status !== "succeeded" || !receipt.result) return null;
     const result = receipt.result as Partial<Routed>;
-    this.#routed = {
-      text: typed,
+    return {
+      text,
       via: String(result.via ?? "words"),
       why: typeof result.why === "string" ? result.why : null,
       picks: (result.picks ?? []).filter((pick) =>
@@ -6236,7 +6326,6 @@ export class HelmApp extends LitElement {
       ),
       proposed: result.proposed ?? null,
     };
-    this.requestUpdate();
   }
 
   /**
@@ -6410,18 +6499,8 @@ export class HelmApp extends LitElement {
     const typed = String(data.get("prompt") ?? "").trim();
     const how = String(data.get("how") ?? "").trim();
     if (!typed) return;
-    const files = await this.#newFiles.take();
-    const receipt = await this.#command({
-      kind: "prompt",
-      sessionId: session.id,
-      text: how ? `${typed}\n\n${how}` : typed,
-      ...(files.length > 0 ? { files: sentFiles(files) } : {}),
-    }, "continue");
-    if (receipt.status !== "succeeded") {
-      if (files.length > 0) await this.#newFiles.restore(files);
-      return;
-    }
-    this.#newFiles.sent();
+    const text = how ? `${typed}\n\n${how}` : typed;
+    if (!await this.#sendTo(session, text, this.#newFiles)) return;
     form.reset();
     this.#newProvider = null;
     this.#newProfile = null;
@@ -6431,6 +6510,30 @@ export class HelmApp extends LitElement {
     this.#showNew = false;
     this.#clearRoute();
     location.hash = `#/s/${session.id}`;
+  }
+
+  /**
+   * Sends `text` and the files in `from` to `session` as the user's
+   * message, which brings it back if archived, and opens it. The files come
+   * back to `from` if it could not be sent.
+   */
+  async #sendTo(
+    session: SessionRecord,
+    text: string,
+    from: Attachments,
+  ): Promise<boolean> {
+    const result = await sendAttached(text, from, async (files) => {
+      const receipt = await this.#command({
+        kind: "prompt",
+        sessionId: session.id,
+        text,
+        ...(files.length > 0 ? { files: sentFiles(files) } : {}),
+      }, "continue");
+      return receipt.status === "succeeded";
+    });
+    if (result !== "sent") return false;
+    location.hash = `#/s/${session.id}`;
+    return true;
   }
 
   /** Puts a saved template in the new-session form, or (`""`) none. */
@@ -9702,6 +9805,7 @@ export class HelmApp extends LitElement {
         <helm-switcher .sessions="${[
           ...this.#sessions.values(),
         ]}"></helm-switcher>
+        <helm-quick-route .sessions="${this.#sessions}"></helm-quick-route>
       </div>
     `;
   }

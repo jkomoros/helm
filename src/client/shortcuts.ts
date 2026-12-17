@@ -56,6 +56,13 @@ export const SHORTCUTS = [
     scope: "typing",
   },
   {
+    id: "route",
+    keys: ["Mod", "j"],
+    label: "Route what happened: send it to its session, or start one",
+    group: "Getting around",
+    scope: "typing",
+  },
+  {
     id: "next-session",
     keys: ["j"],
     label: "Next session",

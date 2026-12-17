@@ -33,6 +33,20 @@ join below an "Archived" divider. ↑ ↓ (or Ctrl-N / Ctrl-P) move, ↵ opens, 
 a press outside closes. The page already holds every session, archived ones too,
 so it asks the server nothing.
 
+## Quick router (⌘J; ⌘N in the Mac app)
+
+Built (`src/client/quick-route.ts`, pure part in `quick-route-model.ts`). ⌘J
+(Ctrl-J off a Mac) from anywhere, including a text box, or the arrow in the
+sidebar header, opens a box over the page. In the Mac app ⌘N opens it too, and
+New Window moves to ⇧⌘N; a browser keeps ⌘N for itself and never gives it to the
+page. Type or paste what happened (words, a link, a screenshot; files paste,
+drop or attach), ↵, and the router that the new-session form's "Find its
+session" uses says which session should hear it, or proposes a new one. ↑ ↓
+choose; ↵ sends it there as the user's message and opens that session, or moves
+the words and files to the new-session form and starts it (or leaves it there,
+with Edit). Editing the words drops the answer: ↵ asks again. Esc closes, and
+what was typed and attached stays for next time.
+
 ## What exists today
 
 From reading `src/client`:

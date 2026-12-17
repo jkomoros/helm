@@ -25,6 +25,7 @@ import {
   checkoutOf,
   deployedCommit,
   exportCommit,
+  runningCommit,
   setCurrent,
 } from "./src/deploy-dir.ts";
 import { AgentHost } from "./src/host/host.ts";
@@ -51,7 +52,7 @@ const projectDir = checkoutOf(codeDir);
 const CHECKOUT_INTERVAL_MS = 15_000;
 const config = loadConfig(projectDir);
 // Read before anything slow, so a commit that lands during startup is noticed.
-const running = deployedCommit(codeDir) ?? headCommit(projectDir);
+const running = runningCommit(codeDir);
 const version = resolveVersion(running);
 // launchd starts the deploy directory's `current`, not the checkout
 // (scripts/launchd.sh). Then an update restarts onto exactly what passed.

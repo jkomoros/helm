@@ -2,12 +2,14 @@ import { assert, assertEquals } from "@std/assert";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
+  archiveCommit,
   checkoutOf,
   currentDeploy,
   deployedCommit,
   deployPath,
   exportCommit,
   prune,
+  runningCommit,
   setCurrent,
 } from "../src/deploy-dir.ts";
 import { git, tempRepo } from "./git-repo.ts";
@@ -39,6 +41,22 @@ Deno.test("a commit is copied whole, apart from the checkout, and knows where it
     const current = join(repo.dir, ".deploy/current");
     assertEquals(checkoutOf(current), repo.dir);
     assertEquals(deployedCommit(current), first);
+    // A copy is not a checkout: git asked inside it sees only the ignored
+    // subdirectory. What a copy runs, and its files, come from the checkout.
+    assertEquals(runningCommit(current), first);
+    assertEquals(runningCommit(repo.dir), git(repo.dir, "rev-parse", "HEAD"));
+    const listed = new Deno.Command("tar", {
+      args: ["-tzf", "-"],
+      stdin: "piped",
+      stdout: "piped",
+    }).spawn();
+    const writer = listed.stdin.getWriter();
+    await writer.write(
+      await archiveCommit(checkoutOf(current), runningCommit(current)),
+    );
+    await writer.close();
+    const names = new TextDecoder().decode((await listed.output()).stdout);
+    assert(names.split("\n").includes("src/app.ts"), names);
   } finally {
     repo.remove();
   }

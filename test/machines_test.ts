@@ -11,10 +11,14 @@ import {
   OutputBuffer,
 } from "../src/machines/executor.ts";
 import { homeAddress, MachineLink, whyRefused } from "../src/machines/link.ts";
-import { archiveCommit } from "../src/deploy-dir.ts";
+import {
+  archiveCommit,
+  checkoutOf,
+  deployedCommit,
+  runningCommit,
+} from "../src/deploy-dir.ts";
 import { joinAddress, machineName } from "../src/machines/join.ts";
 import { Machines } from "../src/machines/machines.ts";
-import { headCommit } from "../src/version.ts";
 import { parseClientMessage } from "../src/web/protocol.ts";
 import { PageAssets } from "../src/web/assets.ts";
 import { serve } from "../src/web/server.ts";
@@ -756,15 +760,16 @@ Deno.test("a Mac joins with nothing but the script home serves", async () => {
     await server.stop();
     Deno.removeSync(dir, { recursive: true });
   }
-  // What it serves is what git tracks, and runs the link.
-  const commit = headCommit(checkout);
+  // What it serves is what git tracks, and runs the link: resolved as main.ts
+  // does, so it holds in a deploy directory's copy too.
+  const commit = runningCommit(checkout);
   const files = new Deno.Command("tar", {
     args: ["-tzf", "-"],
     stdin: "piped",
     stdout: "piped",
   }).spawn();
   const writer = files.stdin.getWriter();
-  await writer.write(await archiveCommit(checkout, commit));
+  await writer.write(await archiveCommit(checkoutOf(checkout), commit));
   await writer.close();
   const names = new TextDecoder().decode((await files.output()).stdout)
     .split("\n");
@@ -794,7 +799,10 @@ Deno.test("the join line links a Mac from nothing, and run again updates it", as
   const there = join(dir, "there");
   const enrolment = new Enrolment(dir);
   const checkout = new URL("..", import.meta.url).pathname;
+  const deployed = deployedCommit(checkout);
   const source = async () => {
+    // A deploy directory's copy is one commit: what home would serve.
+    if (deployed) return archiveCommit(checkoutOf(checkout), deployed);
     // As the commit's archive is, with what is not committed yet.
     const { stdout } = await new Deno.Command("/bin/bash", {
       args: [

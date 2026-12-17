@@ -723,7 +723,11 @@ export class HelmApp extends LitElement {
               sounds: this.#sounds.enabled,
               openClaims: () => location.hash = "#/claims",
               openDreams: () => location.hash = "#/dreams",
-              toggleSounds: () => this.#sounds.toggle(),
+              dreamsProposed: (this.#description?.dreams ?? []).filter((d) =>
+                d.status === "proposed"
+              ).length,
+              toggleSounds: () =>
+                this.#sounds.toggle(),
               quiet: this.#quiet.demo !== null,
               toggleQuiet: () => {
                 if (this.#quiet.demo) this.#setQuiet(null);

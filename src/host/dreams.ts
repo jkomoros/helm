@@ -120,6 +120,53 @@ export function dreamFields(
   };
 }
 
+/** Words too common to tell two titles apart. */
+const COMMON = new Set([
+  "a",
+  "an",
+  "the",
+  "and",
+  "or",
+  "of",
+  "to",
+  "in",
+  "on",
+  "for",
+  "with",
+  "by",
+  "at",
+  "from",
+  "as",
+  "is",
+  "it",
+  "its",
+  "into",
+]);
+
+function titleWords(title: string): Set<string> {
+  return new Set(
+    title.toLowerCase().split(/[^a-z0-9]+/).filter((word) =>
+      word !== "" && !COMMON.has(word)
+    ),
+  );
+}
+
+/**
+ * Whether two titles name the same work: the same words, ignoring case,
+ * punctuation and small words, or nearly (Jaccard at least 0.6). Cheap and
+ * coarse on purpose: it keeps one agent's repeats, and two agents seeing
+ * the same thing, from flooding the list.
+ */
+export function similarTitles(a: string, b: string): boolean {
+  const left = titleWords(a);
+  const right = titleWords(b);
+  if (left.size === 0 || right.size === 0) {
+    return a.trim().toLowerCase() === b.trim().toLowerCase();
+  }
+  const shared = [...left].filter((word) => right.has(word)).length;
+  return shared / (left.size + right.size - shared) >= 0.6;
+}
+
 /** Where dreams are kept: one row each (`dreams` in `store.ts`). */
 export interface DreamStore {
   dreams(): Dream[];
@@ -196,8 +243,21 @@ export class DreamBook {
           "once they have looked.",
       );
     }
+    const fields = dreamFields(raw, { repo });
+    // Done items are left out: the same work may be worth doing again.
+    const twin = this.store.dreams().find((dream) =>
+      dream.status !== "done" && dream.repo === fields.repo &&
+      similarTitles(dream.title, fields.title)
+    );
+    if (twin) {
+      throw new DreamError(
+        "duplicate",
+        `Already in the user's Dreams as "${twin.title}" (${twin.status}); ` +
+          "not proposed again.",
+      );
+    }
     return this.#add(
-      dreamFields(raw, { repo }),
+      fields,
       "proposed",
       `agent:${sessionId}`,
     );

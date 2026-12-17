@@ -657,6 +657,8 @@ export interface HeaderMenuContext {
   openClaims(): void;
   /** Opens the Dreams page: the backlog spare quota is spent on. */
   openDreams?: () => void;
+  /** How many agents' proposals in Dreams wait for the user's Accept. */
+  dreamsProposed?: number;
   toggleSounds(): void;
   /** Copies the address of what is open, to open it elsewhere. */
   copyLink(): void;
@@ -687,7 +689,9 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
     ...(context.openDreams
       ? [{
         kind: "action" as const,
-        label: "Dreams",
+        label: context.dreamsProposed
+          ? `Dreams (${context.dreamsProposed} proposed)`
+          : "Dreams",
         title: "Work worth doing with quota that would go unused at a reset",
         run: context.openDreams,
       }]

@@ -6,7 +6,9 @@ import {
   DreamBook,
   MAX_PROPOSED,
   SEED_DREAMS,
+  similarTitles,
 } from "../src/host/dreams.ts";
+import { FOLLOW_UP_NUDGE } from "../src/host/bus.ts";
 import { rig } from "./bus-rig.ts";
 
 function book() {
@@ -110,5 +112,63 @@ Deno.test("only the user edits dreams; an agent proposes by its tool", async () 
     r.host.describe().dreams.find((d) => d.id === dream.id)!.status,
     "open",
   );
+  await r.host.stop();
+});
+
+Deno.test("titles alike are those with nearly the same words", () => {
+  assert(similarTitles("Add tests for the parser", "add Tests: parser"));
+  assert(similarTitles("Split host.ts into folds", "Split host.ts in folds"));
+  assert(!similarTitles("Add tests for the parser", "Speed up the parser"));
+  assert(
+    !similarTitles(
+      "Add tests",
+      "Add tests for the bus, the store and the page",
+    ),
+  );
+  assert(similarTitles("?!", "?!"));
+});
+
+Deno.test("a proposal like one already there, in the same repo, is refused", () => {
+  const dreams = book();
+  const first = dreams.propose({ title: "Cache the overview" }, "s1", "/r");
+  const twice = () =>
+    dreams.propose({ title: "cache the Overview." }, "s2", "/r");
+  let refusal = "";
+  try {
+    twice();
+  } catch (error) {
+    refusal = (error as Error).message;
+  }
+  assertStringIncludes(refusal, "Already in the user's Dreams");
+  // Another repo's is its own; so is one like a dream that is done.
+  dreams.propose({ title: "Cache the overview" }, "s1", "/other");
+  // A dropped one stays refused: the user said no.
+  dreams.save(first.id, {}, "/r", "dropped");
+  let dropped = false;
+  try {
+    twice();
+  } catch {
+    dropped = true;
+  }
+  assert(dropped);
+  dreams.save(first.id, {}, "/r", "done");
+  assertEquals(twice().status, "proposed");
+});
+
+Deno.test("request_archive reminds a session that proposed nothing, once", async () => {
+  const r = await rig({ helmDir: "/helm" });
+  const quiet = await r.start();
+  const first = await r.driver.tool(quiet, "request_archive", { reason: "x" });
+  assertStringIncludes(first.text, FOLLOW_UP_NUDGE);
+  const again = await r.driver.tool(quiet, "request_archive", { reason: "y" });
+  assert(!again.text.includes(FOLLOW_UP_NUDGE), again.text);
+
+  const proposer = await r.start();
+  await r.driver.tool(proposer, "propose_dream", { title: "A next step" });
+  const asked = await r.driver.tool(proposer, "request_archive", {
+    reason: "done",
+  });
+  assertEquals(asked.isError, false, asked.text);
+  assert(!asked.text.includes(FOLLOW_UP_NUDGE), asked.text);
   await r.host.stop();
 });

@@ -729,6 +729,21 @@ Deno.test("the header menu leads to Claims, with its count, sounds and the link"
   actions.forEach((item) => item.run());
   assertEquals(done, ["claims", "sounds", "shortcuts", "copy", "browser"]);
 
+  // Dreams says how many agents' proposals wait for an Accept.
+  const dreams = (dreamsProposed: number) =>
+    headerMenu({
+      claimsWaiting: 0,
+      sounds: false,
+      openClaims: () => {},
+      openDreams: () => {},
+      dreamsProposed,
+      toggleSounds: () => {},
+      copyLink: () => {},
+      showShortcuts: () => {},
+    }).flatMap((item) => item.kind === "action" ? [item.label] : []);
+  assert(dreams(2).includes("Dreams (2 proposed)"));
+  assert(dreams(0).includes("Dreams"));
+
   // In a browser's own tab there is no browser to open it in.
   const quiet = headerMenu({
     claimsWaiting: 0,

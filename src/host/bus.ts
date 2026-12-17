@@ -342,6 +342,10 @@ export class BusError extends Error {}
 const MAX_MESSAGE = 20_000;
 /** The longest reason a request to be archived keeps. */
 const MAX_ARCHIVE_REASON = 300;
+/** request_archive's reminder, once, to a session that proposed nothing. */
+export const FOLLOW_UP_NUDGE = " If you noticed worthwhile follow-ups you " +
+  "did not do, propose them with propose_dream before you end your turn; " +
+  "none is fine.";
 const MAX_WAITING_ACTION = 300;
 const MAX_REPORT = 20_000;
 const NAME_LENGTH = 60;
@@ -521,8 +525,9 @@ sessions at once. ${choice}
   report, when you have nothing else to do.
 - read_session shows a session's recent work; stop_session interrupts a
   child's turn.
-- When your work is done and nothing of it is left uncommitted, call
-  request_archive with a one-line reason, then end your turn. With a parent,
+- When your work is done and nothing of it is left uncommitted, propose
+  any follow-ups (see propose_dream below), call request_archive with a
+  one-line reason, then end your turn. With a parent,
   it is asked along with your report and may archive you; otherwise, or if
   it does not, the user is offered a button. Do not ask while work of yours
   is still running or waiting on someone. The offer stands through later
@@ -593,10 +598,12 @@ When you make a judgement call the user has not decided and a wrong guess
 would be costly to undo, record it with note_assumption: one decision per
 call, in a sentence they can lock or reject. They see it on your overview.
 
-When your work turns up something worth doing that nobody asked for (a
-follow-up, a risk, what you would do next), propose it with propose_dream,
-one item a call. It waits in the user's Dreams, the backlog helm spends
-spare quota on, until they accept it.
+When you wrap up a piece of work, before request_archive or your final
+report, propose with propose_dream the 0 to 3 worthwhile follow-ups you
+noticed and did not do: a refactor, a test gap, a perf idea, a risk, a next
+step. Only real ones; none is fine. One item a call, each with a fitting
+kind, size and risk, and the repo it belongs in. They wait in the user's
+Dreams, the backlog helm spends spare quota on, until they accept them.
 
 If your session's title is wrong or too ambiguous for what you are now
 doing, rename it with rename_session, giving a reason. Not for small
@@ -1122,6 +1129,12 @@ export class Bus {
   #sends = new Map<string, number[]>();
   /** Spawns checked and not yet created, by parent: they hold their place. */
   #spawning = new Map<string, number>();
+  /**
+   * Sessions that called propose_dream, or were reminded to once, since
+   * helm started: request_archive reminds the others, once. In memory, as
+   * a restart costs at most one more reminder.
+   */
+  #dreamt = new Set<string>();
   #stopped = false;
   /** How often each session's family was stopped, since helm started. */
   #stops = new Map<string, number>();
@@ -1601,9 +1614,10 @@ export class Bus {
         "Proposes an item for the user's Dreams: the standing backlog helm " +
           "spends spare quota on, before an account's reset. Propose work " +
           "worth doing that nobody asked for yet: what you would do next, " +
-          "a follow-up you saw, a risk worth fixing. It waits for the " +
-          "user's tap before any run takes it. One item per call; not for " +
-          "what you are about to do now.",
+          "a follow-up you saw, a risk worth fixing: 0 to 3 of them as you " +
+          "wrap up a piece of work, only real ones. It waits for the user's " +
+          "tap before any run takes it. One item per call; not for what you " +
+          "are about to do now. One like an item already there is refused.",
         {
           title: {
             type: "string",
@@ -2983,6 +2997,7 @@ export class Bus {
    */
   #proposeDream(callerId: string, args: Record<string, unknown>): string {
     const caller = this.#caller(callerId);
+    this.#dreamt.add(caller.id);
     try {
       const dream = this.#port.proposeDream(caller.id, args);
       return `Proposed as "${dream.title}". It waits in the user's Dreams ` +
@@ -3258,6 +3273,8 @@ export class Bus {
         `uncommitted file(s), so it cannot be archived for the user until ` +
         `they are committed or the worktree is removed.`
       : "";
+    const dream = this.#dreamt.has(caller.id) ? "" : FOLLOW_UP_NUDGE;
+    this.#dreamt.add(caller.id);
     return (to === "parent"
       ? `Asked. When this turn ends, your parent ${label(parent!)} is ` +
         `asked along with your report, and may archive you; if it does ` +
@@ -3266,7 +3283,7 @@ export class Bus {
         `archive this session.`) +
       ` End your turn now. The offer stands through later turns until ` +
       `it is taken up or turned down; if you are given real new work, ` +
-      `withdraw it (withdraw: true) first.${dirt}`;
+      `withdraw it (withdraw: true) first.${dirt}${dream}`;
   }
 
   async #parkUntil(

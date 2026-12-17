@@ -119,6 +119,11 @@ export type Item =
     receiver: string;
     /** Whether the user has yet to answer, the message not being given. */
     open: boolean;
+    /**
+     * A child's brief, held because the account it is on is paused: the
+     * question is whether to start it there.
+     */
+    paused?: string;
   }
   | { type: "text"; key: string; seq: number; text: string }
   | { type: "thinking"; key: string; seq: number; text: string }
@@ -828,6 +833,7 @@ export class Transcript {
           sender: reach(data.senderMode, data.senderSandbox),
           receiver: reach(data.receiverMode, data.receiverSandbox),
           open,
+          ...(typeof data.paused === "string" ? { paused: data.paused } : {}),
         }, `${open}`);
         return;
       }

@@ -1249,6 +1249,32 @@ button.usage-line:hover {
   white-space: nowrap;
 }
 
+/* A paused account: nothing new goes there unasked. Folded, it is dimmed. */
+button.usage-line.paused {
+  opacity: 0.55;
+}
+
+button.usage-line .usage-paused {
+  display: none;
+}
+
+.usage-paused {
+  margin-left: 5px;
+  font-size: var(--rail-small);
+  color: var(--muted);
+}
+
+.usage button.usage-pause {
+  padding: 1px 0;
+  font-size: var(--rail-small);
+  color: var(--muted);
+}
+
+.usage button.usage-pause:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 /* A reserve account: used only with the human's yes. */
 .usage-reserve {
   margin-left: 5px;
@@ -1328,7 +1354,7 @@ option.reserve {
 }
 
 .usage-profile .usage-line {
-  grid-template-columns: 14px auto minmax(0, 1fr);
+  grid-template-columns: 14px auto minmax(0, 1fr) auto;
 }
 
 .usage-account {

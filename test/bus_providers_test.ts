@@ -128,7 +128,7 @@ Deno.test("a Codex child takes the widest Codex mode no wider than its parent's,
   await r.host.stop();
 });
 
-Deno.test("a child of another provider is refused where it would be wider, costlier or untrusted", async () => {
+Deno.test("a child of another provider is refused where it would be wider or costlier", async () => {
   const r = await crossRig();
   await r.trust("antigravity");
   const parent = await r.start();
@@ -145,12 +145,14 @@ Deno.test("a child of another provider is refused where it would be wider, costl
     { provider: "gemini", model: "gemini-pro" },
     "default model",
   );
-  // No Codex session has run in the repository.
-  await refused({ provider: "codex" }, "only the user starts the first");
   assertEquals(
     r.host.listSessions().filter((s) => s.parentId === parent).length,
     0,
   );
+  // No Codex session has run in the repository: its parent's trust of the
+  // repository is enough.
+  const codex = await r.spawn(parent, { provider: "codex" });
+  assertEquals(r.session(codex).provider, "codex");
   // Naming its own provider is no change at all.
   const own = await r.spawn(parent, { provider: "claude" });
   assertEquals(r.session(own).provider, "claude");

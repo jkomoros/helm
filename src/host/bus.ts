@@ -217,6 +217,13 @@ export interface SpawnRequest {
   relay?: RelayedWords;
   /** The parent's mark the child is started to review, already resolved. */
   reviews?: BusReview;
+  /** The agent named the provider, whether its parent's or another. */
+  providerNamed?: true;
+  /**
+   * Set by the host: the profile the child is on is paused, and the agent
+   * named its provider, so its brief waits for the user's yes.
+   */
+  paused?: string;
   /**
    * Refuses if the parent may no longer start it. Called as the session is
    * made: the user may have stopped, archived or narrowed the parent while
@@ -716,9 +723,13 @@ that does not share your blind spots. Such a child:
   providers' models cost, so leave \`model\` out;
 - takes the widest of its provider's modes that is no wider than yours,
   which may be a read-only one, so brief it for what it can do. Under a
-  sandbox, one helm cannot sandbox (Gemini) only plans;
-- starts only in a repository where the user has run a session of that
-  provider before.`;
+  sandbox, one helm cannot sandbox (Gemini) only plans.
+
+The user can pause an account. helm puts a child only on an active one:
+where every account of a provider is paused, spawn_session refuses a
+child there unless you name its \`provider\`, and then helm holds the
+child for the user's yes. Name such a provider only when the user asked
+for it; otherwise use one with an active account.`;
 }
 
 /**
@@ -893,7 +904,15 @@ function detachedNotice(child: Pick<StoredSession, "id" | "title">): string {
 function declinedNotice(
   target: Pick<StoredSession, "id" | "title">,
   start: string,
+  paused?: string,
 ): string {
+  if (paused) {
+    return `From helm, not the user's words: the user was asked whether ` +
+      `helm session ${label(target)} might start on ${paused}, an account ` +
+      `they have paused, and said no. It was never started, and is ` +
+      `archived. Do not ask again: do the work yourself, or on a provider ` +
+      `with an active account.`;
+  }
   return `From helm, not the user's words: the user was asked whether your ` +
     `message to helm session ${label(target)} might pass, and discarded ` +
     `it. That session's agent was never given it. Do not send it again or ` +
@@ -936,7 +955,10 @@ function quoted(
  * words, when the message carries any, are helm's copy from its own log.
  */
 export function busEnvelope(
-  message: Pick<BusReceived, "type" | "text" | "relay" | "archiveAsk">,
+  message: Pick<
+    BusReceived,
+    "type" | "text" | "relay" | "archiveAsk" | "declinedStart"
+  >,
   from: StoredSession,
   relation: BusRelation,
   mark: string = deliveryMark(),
@@ -948,7 +970,9 @@ export function busEnvelope(
   // helm's own word, whole: no agent wrote any of it.
   if (type === "detached") return `${tag} ${detachedNotice(from)}`;
   if (type === "declined") {
-    return `${tag} ${declinedNotice(from, message.text)}`;
+    return `${tag} ${
+      declinedNotice(from, message.text, message.declinedStart)
+    }`;
   }
   const head = type === "spawn"
     ? `${tag} This session was started by helm session ${label(from)}, ` +
@@ -1658,6 +1682,8 @@ export class Bus {
       );
     }
     const provider = this.#childProvider(parent, args.provider);
+    const providerNamed = typeof args.provider === "string" &&
+      args.provider.trim() !== "";
     const cwd = this.#childDirectory(parent, args.cwd);
     const worktree = typeof args.worktree === "string" && args.worktree.trim()
       ? args.worktree.trim()
@@ -1706,6 +1732,7 @@ export class Bus {
         ...(title ? { title } : {}),
         ...(relay ? { relay } : {}),
         ...(reviews ? { reviews } : {}),
+        ...(providerNamed ? { providerNamed } : {}),
       });
     } finally {
       const held = (this.#spawning.get(parent.id) ?? 1) - 1;
@@ -1713,6 +1740,15 @@ export class Bus {
       else this.#spawning.delete(parent.id);
     }
     const child = store.session(childId)!;
+    const brief = store.undeliveredBus(childId)[0]?.native as
+      | BusReceived
+      | undefined;
+    if (brief?.paused) {
+      return `Created session ${label(child)} in ${child.cwd}, on a ` +
+        `${PROVIDERS[child.provider].label} account the user has paused. ` +
+        `helm holds its brief until the user says yes in Needs you; then ` +
+        `it starts. If they say no, you are told. Do not ask again.`;
+    }
     if (store.undeliveredBus(childId).length > 0) {
       return `Created session ${label(child)} in ${child.cwd}, but helm is ` +
         `holding its brief (the user is needed, or something above it ` +
@@ -3365,6 +3401,14 @@ export class Bus {
     | null {
     // Stopped for spending usage credits, it waits on the human's answer.
     if (session.overage === "held") return "overage";
+    // A brief to a paused provider starts it only on the user's yes.
+    if (
+      message.paused && !counted &&
+      (this.#port.store.busVetted(session.id, message.messageId)
+          ?.native as BusVetted | undefined)?.allow !== true
+    ) {
+      return "vet";
+    }
     const above = this.#lineage(session, sessions);
     if (above.some((one) => one.archived)) return "archived";
     if (message.from === session.parentId) {
@@ -3483,13 +3527,17 @@ export class Bus {
       senderSandbox: above.some(confined),
       receiverMode: session.mode,
       receiverSandbox: confined(session),
+      ...(message.paused ? { paused: message.paused } : {}),
     };
     this.#port.append([[
       session.id,
       ledgerEvent(
         BUS_VET,
-        `Held for your yes: a message from “${oneLine(from.title)}”, which ` +
-          `runs with narrower permissions than this session`,
+        message.paused
+          ? `Held for your yes: “${oneLine(from.title)}” asked to start ` +
+            `this session on ${message.paused}, an account you paused`
+          : `Held for your yes: a message from “${oneLine(from.title)}”, ` +
+            `which runs with narrower permissions than this session`,
         native,
       ),
     ]]);
@@ -3518,7 +3566,7 @@ export class Bus {
     ) {
       throw new BusError("that message was already answered, or given.");
     }
-    const { fromTitle, from, text } = received.native as BusReceived;
+    const { fromTitle, from, text, paused } = received.native as BusReceived;
     const target = store.session(sessionId);
     // Discarded, the sender is told, in helm's words and through the
     // ledger: or it waits on an answer that cannot come.
@@ -3531,6 +3579,7 @@ export class Bus {
         text: text.slice(0, DECLINED_START),
         origin: { kind: "system", reason: "declined" },
         delivery: "prompt",
+        ...(paused ? { declinedStart: paused } : {}),
       }
       : null;
     this.#port.append([
@@ -3538,7 +3587,11 @@ export class Bus {
         sessionId,
         ledgerEvent(
           BUS_VETTED,
-          allow
+          paused
+            ? allow
+              ? `You let it start on ${paused}`
+              : `You declined to start it on ${paused}`
+            : allow
             ? `You let the message from “${oneLine(fromTitle)}” pass`
             : `You discarded the message from “${oneLine(fromTitle)}”`,
           { messageId, allow, issuedBy } satisfies BusVetted,
@@ -3558,6 +3611,10 @@ export class Bus {
         : []),
     ]);
     this.#port.changed(sessionId);
+    // A child never started is of no use: it leaves the list.
+    if (!allow && paused && target && !target.archived) {
+      this.#port.archive(sessionId, issuedBy);
+    }
     if (allow) this.#flushLater(sessionId);
     else if (notice) this.#flushLater(from);
   }
@@ -4856,9 +4913,11 @@ export function busEvents(
     relation?: BusRelation;
     /** On a spawn: the sender's mark the child reviews. */
     reviews?: BusReview;
+    /** On a spawn: the paused profile the child is on; it waits on the user. */
+    paused?: string;
   } = {},
 ): [string, NewEvent][] {
-  const { outcome, relay, archiveAsk, reviews } = extra;
+  const { outcome, relay, archiveAsk, reviews, paused } = extra;
   // A brief goes to a child, and a report to a parent.
   const relation = extra.relation ?? (type === "report" ? "parent" : "child");
   const sent: BusSent = {
@@ -4895,6 +4954,7 @@ export function busEvents(
       : { kind: "bus", from: from.id, messageId },
     delivery,
     ...(archiveAsk !== undefined ? { archiveAsk } : {}),
+    ...(paused ? { paused } : {}),
   };
   const event = (
     kind: string,

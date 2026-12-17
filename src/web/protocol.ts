@@ -116,6 +116,8 @@ export type ServerMessage =
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "account"; profile: string; account: ProfileAccount }
   | { type: "login"; profile: string; signedIn: boolean }
+  /** The profiles the user paused changed; here they all are. */
+  | { type: "paused"; profiles: string[] }
   /** helm's checkout has things out of place, or (null) no longer has. */
   | { type: "checkout"; checkout: CheckoutReport | null }
   /** The red CI watch's cards changed. */
@@ -467,6 +469,22 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
       };
     case "rescue-checkout":
       return { ...base, kind: "rescue-checkout" };
+    case "check-profile":
+      return {
+        ...base,
+        kind: "check-profile",
+        profile: text(raw.profile, "profile", 4096),
+      };
+    case "set-profile-paused":
+      if (typeof raw.paused !== "boolean") {
+        throw new Error("paused must be true or false");
+      }
+      return {
+        ...base,
+        kind: "set-profile-paused",
+        profile: text(raw.profile, "profile", 4096),
+        paused: raw.paused,
+      };
     case "red-ci": {
       const action = raw.action;
       if (

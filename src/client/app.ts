@@ -803,6 +803,15 @@ export class HelmApp extends LitElement {
           this.#description.accounts[message.profile] = message.account;
         }
         break;
+      case "paused":
+        for (const provider of this.#description?.providers ?? []) {
+          const paused = provider.profiles.filter((profile) =>
+            message.profiles.includes(profile)
+          );
+          if (paused.length > 0) provider.pausedProfiles = paused;
+          else delete provider.pausedProfiles;
+        }
+        break;
       case "login":
         if (this.#description) {
           const out = this.#description.signedOut.filter((profile) =>
@@ -4155,8 +4164,12 @@ export class HelmApp extends LitElement {
             <button
               class="usage-line ${row.state === "signed-out"
                 ? "signed-out"
-                : usageLevel(row.tightest)}"
-              title="${this.#usageTitle(row)}"
+                : usageLevel(row.tightest)} ${this.#isPaused(row.profile)
+                ? "paused"
+                : ""}"
+              title="${this.#isPaused(row.profile)
+                ? "Paused: nothing new goes here unless you ask.\n"
+                : ""}${this.#usageTitle(row)}"
               @click="${() => show("detail")}"
             >
               ${this.#usageName(row)} ${this.#resetGlance(
@@ -4293,7 +4306,34 @@ export class HelmApp extends LitElement {
             title="A reserve account, used only with your permission"
           >reserve</span>
         `
+        : nothing}${this.#isPaused(row.profile)
+        ? html`
+          <span
+            class="usage-paused"
+            title="Paused: nothing new goes here unless you ask for it"
+          >paused</span>
+        `
         : nothing}</span>
+    `;
+  }
+
+  /** Pauses or resumes an account, in the open usage panel. */
+  #pauseToggle(profile: string): TemplateResult {
+    const paused = this.#isPaused(profile);
+    const busy = this.#busy.has(`pause:${profile}`);
+    return html`
+      <button
+        type="button"
+        class="usage-pause"
+        ?disabled="${busy}"
+        aria-pressed="${paused}"
+        title="${paused
+          ? "Paused: no new session or sub-agent is sent to this account " +
+            "unless you ask. Resume to let helm and agents use it again."
+          : "Active: helm and agents may send new work here. Pause to " +
+            "keep new work off it; running sessions go on."}"
+        @click="${() => this.#setPaused(profile, !paused)}"
+      >${paused ? "Resume" : "Pause"}</button>
     `;
   }
 
@@ -4410,6 +4450,7 @@ export class HelmApp extends LitElement {
         <div class="usage-line" title="${this.#accountTitle(row.profile)}">
           ${this.#usageName(row)}
           <span class="usage-account">${account ?? ""}</span>
+          ${this.#pauseToggle(row.profile)}
         </div>
         ${row.state === "signed-out"
           ? this.#signInView(row)
@@ -4540,7 +4581,7 @@ export class HelmApp extends LitElement {
     const leastUsed = leastUsedProfile(
       provider.profiles,
       this.#limits,
-      (each) => this.#isReserve(each),
+      (each) => this.#isReserve(each) || this.#isPaused(each),
       { preferred: provider.defaultProfile, login: this.#login },
     );
     const profile = chosen ?? leastUsed ?? provider.defaultProfile;
@@ -4656,6 +4697,7 @@ export class HelmApp extends LitElement {
                                 each,
                                 this.#accountLabel(each),
                                 this.#isReserve(each) && "reserve",
+                                this.#isPaused(each) && "paused",
                                 each === marked && "least used",
                               ].filter(Boolean).join(" · ")}</option>
                             `,
@@ -4880,7 +4922,7 @@ export class HelmApp extends LitElement {
         : leastUsedProfile(
           provider.profiles,
           this.#limits,
-          (each) => this.#isReserve(each),
+          (each) => this.#isReserve(each) || this.#isPaused(each),
           { preferred: provider.defaultProfile, login: this.#login },
         ) ?? provider.defaultProfile);
     const typed = this.querySelector<HTMLTextAreaElement>(
@@ -5444,6 +5486,10 @@ export class HelmApp extends LitElement {
     }
     // A message another session sent it, held for the human's yes.
     if (session.busVets) {
+      // A child's brief held because its account is paused.
+      if (this.#isPaused(session.profile) && session.parentId) {
+        return { text: "start on a paused account?", more: 0 };
+      }
       return { text: "pass on a message?", more: session.busVets - 1 };
     }
     // Its family burns fast, or was throttled for it.
@@ -6073,6 +6119,7 @@ export class HelmApp extends LitElement {
       profile,
       this.#accountLabel(profile),
       this.#isReserve(profile) && "reserve",
+      this.#isPaused(profile) && "paused",
       hottest && percentOf(hottest) !== null &&
       `${WINDOW_LABEL[hottest.window]} ${percentOf(hottest)}%`,
     ].filter(Boolean).join(" · ");
@@ -6117,6 +6164,20 @@ export class HelmApp extends LitElement {
     if (show) this.#showingReserve.add(where);
     else this.#showingReserve.delete(where);
     this.requestUpdate();
+  }
+
+  /** Whether the user paused a profile: nothing new goes there unasked. */
+  #isPaused(profile: string): boolean {
+    return this.#description?.providers.some((provider) =>
+      provider.pausedProfiles?.includes(profile)
+    ) ?? false;
+  }
+
+  #setPaused(profile: string, paused: boolean): void {
+    this.#command(
+      { kind: "set-profile-paused", profile, paused },
+      `pause:${profile}`,
+    );
   }
 
   /** Whether a profile is kept in reserve, used only with the human's yes. */

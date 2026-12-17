@@ -161,6 +161,12 @@ CREATE TABLE IF NOT EXISTS limit_samples (
 );
 CREATE INDEX IF NOT EXISTS limit_samples_by_window
   ON limit_samples (profile, window, at);
+-- Accounts (profiles) the user paused: nothing new goes there unasked.
+CREATE TABLE IF NOT EXISTS paused_profiles (
+  profile TEXT PRIMARY KEY,
+  paused_at TEXT NOT NULL,
+  paused_by TEXT NOT NULL
+);
 -- Sub-agents a human cleared from the sidebar. Their events stay in the log.
 CREATE TABLE IF NOT EXISTS cleared_subagents (
   session_id TEXT NOT NULL,
@@ -1949,6 +1955,29 @@ export class Store {
       machine: row.machine as string,
       grantedAt: row.granted_at as string,
     }));
+  }
+
+  /** The profiles the user paused (see `#setProfilePaused` in host.ts). */
+  pausedProfiles(): Set<string> {
+    return new Set(
+      this.#all("SELECT profile FROM paused_profiles").map((row) =>
+        row.profile as string
+      ),
+    );
+  }
+
+  setProfilePaused(profile: string, paused: boolean, by: string): void {
+    if (paused) {
+      this.#run(
+        "INSERT OR IGNORE INTO paused_profiles (profile, paused_at, " +
+          "paused_by) VALUES (?, ?, ?)",
+        profile,
+        new Date().toISOString(),
+        by,
+      );
+    } else {
+      this.#run("DELETE FROM paused_profiles WHERE profile = ?", profile);
+    }
   }
 
   clearedSubagents(sessionId: string): Set<string> {

@@ -553,6 +553,17 @@ export interface BusReceived {
    * this reason. An agent's words.
    */
   archiveAsk?: string;
+  /**
+   * On a brief: the profile the child is on, which the user paused; the
+   * agent named its provider. It is given only on the user's yes
+   * (`helm.bus.vet`).
+   */
+  paused?: string;
+  /**
+   * On a `declined` notice: what the user declined was starting the child
+   * on this profile, which they had paused.
+   */
+  declinedStart?: string;
 }
 
 /** `native` of `helm.bus.delivered`, in the receiver's log: the agent has it. */
@@ -604,6 +615,12 @@ export interface BusVet {
   senderSandbox: boolean;
   receiverMode: string;
   receiverSandbox: boolean;
+  /**
+   * The message is a child's brief, held because the profile it is on is
+   * paused: the question is whether to start it there, not whether to pass
+   * it.
+   */
+  paused?: string;
 }
 
 /**
@@ -1983,8 +2000,23 @@ export interface CheckProfileCommand extends CommandBase {
   profile: string;
 }
 
+/**
+ * Pauses a profile (an account), or makes it active again. Paused, nothing
+ * new goes there unasked: no default or least-used pick takes it, and a bus
+ * child lands on it only when its provider has no active account left, the
+ * agent named the provider, and the user then says yes. The human can still
+ * choose it by hand, and sessions running there go on. Only the human's own
+ * command can.
+ */
+export interface SetProfilePausedCommand extends CommandBase {
+  kind: "set-profile-paused";
+  profile: string;
+  paused: boolean;
+}
+
 export type Command =
   | StartCommand
+  | SetProfilePausedCommand
   | RescueCheckoutCommand
   | CheckProfileCommand
   | SaveTemplateCommand
@@ -2144,6 +2176,11 @@ export interface ProviderDescription {
   carriesTranscript: boolean;
   /** Whether its sessions can be let use linked machines. */
   usesMachines?: boolean;
+  /**
+   * Those of `profiles` the user paused: never picked unasked (see
+   * `SetProfilePausedCommand`). Left out when none.
+   */
+  pausedProfiles?: string[];
 }
 
 export interface HostDescription {
@@ -2239,6 +2276,8 @@ export type HostNotification =
   | { type: "account"; profile: string; account: ProfileAccount }
   /** A profile was found signed out, or signed in again. */
   | { type: "login"; profile: string; signedIn: boolean }
+  /** The profiles the user paused changed; here they all are. */
+  | { type: "paused"; profiles: string[] }
   | { type: "claims"; summary: ClaimsSummary }
   | { type: "checkout"; checkout: CheckoutReport | null }
   /** The overviews of these sessions changed: each named, and those above. */

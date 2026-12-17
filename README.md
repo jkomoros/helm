@@ -841,6 +841,19 @@ agreed (`useReserve`), which the page sends only after asking "… is a reserve
 account, used only with your permission. Use it for this session?". A session
 already there needs no new question for each message.
 
+**A paused account gets nothing new unasked.** Each account in the open usage
+panel has Pause / Resume (`set-profile-paused`, kept in the `paused_profiles`
+table; only the user's own command changes it). A paused account is shown
+"paused" (dimmed when the panel is folded), and is passed over as a reserve one
+is: it is never the default profile, the form's starting choice, a least-used
+pick or a sub-agent's profile while its provider has an active account. You can
+still pick it by hand, with no question, and sessions already running there go
+on. Where every everyday account of a provider is paused, `spawn_session`
+refuses a child there unless the agent named the provider; named, the child is
+made with its brief held (`helm.bus.vet` with `paused`), and Needs you asks
+"start on a paused account?": **Start it** gives the brief, **Don't start**
+archives the child and tells its parent.
+
 **A new session starts on the least used account.** Left unchosen, the
 new-session form's profile, and the profile of a session started without one
 (every sub-agent spawned over the bus, on its parent's provider or another), is
@@ -1054,7 +1067,11 @@ each PR's account.
   own settings, hooks, instructions and MCP servers will load and can run
   commands without asking. Claude Code and Codex ask the same in a terminal;
   their programmatic interfaces do not, so helm does. Trusting a directory for
-  one provider does not trust it for the other.
+  one provider does not trust it for the other, for the user's own sessions. A
+  bus child of any provider is not asked about: it works only in its parent's
+  repository, which the user trusted when the session above it first ran there,
+  and its parent could already make that repository's settings and hooks load in
+  a child of its own provider.
 - Which modes can be asked for: Claude's `bypassPermissions` and Codex's "Full
   access" (no sandbox, approval policy `never`) are both refused unless
   `allowBypassPermissions` is set in the config file. Nothing in the UI sets it.

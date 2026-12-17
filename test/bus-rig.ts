@@ -66,6 +66,8 @@ export interface Options {
   lifecycleWatch?: { max: number; tellAgent: boolean };
   /** The red CI watch. Left out, off. */
   redCi?: RedCiConfig;
+  /** Claude's profiles. Left out, `~/.claude` alone. */
+  profiles?: string[];
 }
 
 export async function rig(options: Options = {}) {
@@ -81,8 +83,8 @@ export async function rig(options: Options = {}) {
     store,
     drivers: [driver, ...others.values()],
     config: {
-      profiles: ["~/.claude"],
-      defaultProfile: "~/.claude",
+      profiles: options.profiles ?? ["~/.claude"],
+      defaultProfile: options.profiles?.[0] ?? "~/.claude",
       defaultMode: "auto",
       defaultSandbox: options.sandbox ?? true,
       idleReleaseMinutes: 0,

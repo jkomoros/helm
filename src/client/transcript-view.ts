@@ -439,16 +439,31 @@ export class TranscriptView extends LitElement {
               ${item.open ? "Held for your yes" : "Was held for your yes"}
             </div>
             <div class="bus-body">
-              The message above is from
-              <a href="#/s/${item.from}">${item.fromTitle || item.from}</a>,
-              a session that is neither this one's parent nor its child, and
-              that may do less unasked (${item.sender}) than this one
-              (${item.receiver}). This agent is given it only if you say so.
+              ${item.paused
+                ? html`
+                  <a href="#/s/${item.from}">${item.fromTitle ||
+                    item.from}</a>
+                  asked for this session on ${item.paused}, an account you
+                  paused. It starts only if you say so; if not, it is
+                  archived and its parent is told.
+                `
+                : html`
+                  The message above is from
+                  <a href="#/s/${item.from}">${item.fromTitle ||
+                    item.from}</a>, a session that is neither this one's
+                  parent nor its child, and that may do less unasked
+                  (${item.sender}) than this one (${item.receiver}). This
+                  agent is given it only if you say so.
+                `}
               ${item.open
                 ? html`
                   <div>
-                    <button @click="${answer(true)}">Pass it on</button>
-                    <button @click="${answer(false)}">Discard</button>
+                    <button @click="${answer(true)}">${item.paused
+                      ? "Start it"
+                      : "Pass it on"}</button>
+                    <button @click="${answer(false)}">${item.paused
+                      ? "Don't start"
+                      : "Discard"}</button>
                   </div>
                 `
                 : nothing}

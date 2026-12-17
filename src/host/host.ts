@@ -312,6 +312,7 @@ import {
   type SetGroupCommand,
   type SetMachineCommand,
   type SetParkedCommand,
+  type SetProfilePausedCommand,
   type SetReadCommand,
   type StartCommand,
   type StopSubagentCommand,
@@ -1730,7 +1731,57 @@ export class AgentHost implements HostApi {
       resumesElsewhere: driver.source.capabilities.resumesElsewhere,
       carriesTranscript: driver.carrySession !== undefined,
       usesMachines: driver.source.capabilities.sessionTools === true,
+      ...(this.#pausedOf(provider).length > 0
+        ? { pausedProfiles: this.#pausedOf(provider) }
+        : {}),
     };
+  }
+
+  #pausedOf(provider: ProviderId): string[] {
+    const paused = this.#store.pausedProfiles();
+    return this.#profiles(provider).filter((profile) => paused.has(profile));
+  }
+
+  /** Whether the user paused a profile: nothing new goes there unasked. */
+  #isPaused(profile: string): boolean {
+    return this.#store.pausedProfiles().has(profile);
+  }
+
+  /** Neither reserve nor paused: one helm may pick without asking. */
+  #everyday(profile: string): boolean {
+    return !this.#isReserve(profile) && !this.#isPaused(profile);
+  }
+
+  /**
+   * Pauses a profile or makes it active again, at the human's word only.
+   * Sessions running there are not touched: pausing stops only what is new.
+   */
+  #setProfilePaused(
+    command: SetProfilePausedCommand,
+  ): Record<string, unknown> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-human",
+        "Only the user pauses or resumes an account.",
+      );
+    }
+    if (!this.#providerOfProfile(command.profile)) {
+      throw new CommandError(
+        "unknown-profile",
+        `${command.profile} is not a profile helm uses.`,
+      );
+    }
+    this.#store.setProfilePaused(
+      command.profile,
+      command.paused,
+      command.issuedBy,
+    );
+    this.#notify({
+      type: "paused",
+      profiles: [...this.#store.pausedProfiles()],
+    });
+    return { profile: command.profile, paused: command.paused };
   }
 
   #profiles(provider: ProviderId): string[] {
@@ -1739,13 +1790,18 @@ export class AgentHost implements HostApi {
 
   /**
    * The profile a session runs on when none is named, and the one helm's own
-   * calls run on: never a reserve profile while there is another.
+   * calls run on: never a reserve profile while there is another, nor a
+   * paused one while there is an active one.
    */
   #defaultProfile(provider: ProviderId): string {
     const profiles = this.#profiles(provider);
     const named = this.#logins(provider).defaultProfile ?? profiles[0];
-    if (!this.#isReserve(named)) return named;
-    return profiles.find((profile) => !this.#isReserve(profile)) ?? named;
+    if (this.#everyday(named)) return named;
+    return profiles.find((profile) => this.#everyday(profile)) ??
+      (this.#isReserve(named)
+        ? profiles.find((profile) => !this.#isReserve(profile))
+        : undefined) ??
+      named;
   }
 
   /**
@@ -1757,7 +1813,7 @@ export class AgentHost implements HostApi {
     return leastUsedProfile(
       this.#profiles(provider),
       this.#store.limits(),
-      (profile) => this.#isReserve(profile),
+      (profile) => !this.#everyday(profile),
       {
         preferred: this.#defaultProfile(provider),
         login: (profile) =>
@@ -2774,7 +2830,8 @@ export class AgentHost implements HostApi {
     const sessionId = isClaimsCommand(command) ||
         command.kind === "rescue-checkout" ||
         (command.kind === "red-ci" && command.action !== "fix") ||
-        command.kind === "check-profile" || isTemplateCommand(command)
+        command.kind === "check-profile" ||
+        command.kind === "set-profile-paused" || isTemplateCommand(command)
       ? null
       : command.kind === "start" || command.kind === "red-ci"
       ? this.#newId()
@@ -2833,6 +2890,10 @@ export class AgentHost implements HostApi {
         }
         return await Promise.resolve(this.#rescueCheckout());
       })();
+    } else if (command.kind === "set-profile-paused") {
+      // Belongs to no session: what is sent to an account from now on.
+      outcome = (async () =>
+        await Promise.resolve(this.#setProfilePaused(command)))();
     } else if (command.kind === "check-profile") {
       // Asks the provider only; changes no session.
       outcome = (async () => {
@@ -3214,6 +3275,7 @@ export class AgentHost implements HostApi {
       | RescueCheckoutCommand
       | RedCiCommand
       | CheckProfileCommand
+      | SetProfilePausedCommand
       | TemplateCommand
     >,
     sessionId: string,
@@ -4541,19 +4603,18 @@ export class AgentHost implements HostApi {
     // The agents ask in a terminal before they first work in a directory,
     // because the directory's own instructions, settings and hooks load
     // without asking. Their programmatic interfaces do not, so helm asks in
-    // their place, once per provider.
+    // their place, once per provider. A bus child is not asked about: it
+    // works only in its parent's repository (`#childDirectory` in bus.ts),
+    // which the user already trusted when a session above it first ran
+    // there, and trusting it for one provider and not another guards
+    // nothing its parent could not already do there.
     if (
-      !command.trustDirectory &&
+      !spawn && !command.trustDirectory &&
       !this.#store.repoKnown(repo.repoRoot, provider)
     ) {
       throw new CommandError(
         "untrusted-directory",
-        spawn
-          ? `No ${
-            PROVIDERS[provider].label
-          } session has run in ${repo.repoRoot} before, and only the user ` +
-            `starts the first one there.`
-          : `No session has run in ${repo.repoRoot} before.`,
+        `No session has run in ${repo.repoRoot} before.`,
       );
     }
     // A child is no wider than anything above it is now: the user may have
@@ -4627,7 +4688,11 @@ export class AgentHost implements HostApi {
         session,
         prompt,
         "prompt",
-        { relay: spawn.relay, reviews: spawn.reviews },
+        {
+          relay: spawn.relay,
+          reviews: spawn.reviews,
+          ...(spawn.paused ? { paused: spawn.paused } : {}),
+        },
       )
       : null;
     const received = brief?.[1][1].native as BusReceived | undefined;
@@ -4803,6 +4868,30 @@ export class AgentHost implements HostApi {
     // (The provider's own in-process sub-agents run inside the parent and
     // stay on its profile.)
     const profile = this.#startProfile(provider);
+    // Nothing new goes to an account the user paused unasked. A provider
+    // whose every everyday account is paused takes a child only when the
+    // agent named it, and then the child waits for the user's yes.
+    if (this.#isPaused(profile)) {
+      if (!request.providerNamed) {
+        const active = [...this.#drivers.keys()].filter((id) =>
+          this.#profiles(id).some((each) => this.#everyday(each))
+        );
+        throw new BusError(
+          `the user has paused every ${PROVIDERS[provider].label} account ` +
+            `helm would use: nothing new goes there unless it is asked ` +
+            `for. If the user asked for ${PROVIDERS[provider].label}, pass ` +
+            `provider "${provider}" and helm will ask the user before it ` +
+            `starts.${
+              active.length > 0
+                ? ` Providers with an active account: ${
+                  active.map((id) => `"${id}"`).join(", ")
+                }.`
+                : ""
+            }`,
+        );
+      }
+      request = { ...request, paused: profile };
+    }
     const sessionId = this.#newId();
     try {
       await this.#startSession(

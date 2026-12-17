@@ -1,5 +1,9 @@
 import { assertEquals } from "@std/assert";
-import { matchTemplates, words } from "../src/client/template-match.ts";
+import {
+  matchTemplates,
+  rankTemplates,
+  words,
+} from "../src/client/template-match.ts";
 import type { SessionTemplate } from "../src/host/types.ts";
 
 function template(
@@ -99,4 +103,38 @@ Deno.test("the form's folder breaks a tie toward its template", () => {
     matchTemplates("a docs pass over the readme", [a, b], "/x/two")[0]?.id,
     "b",
   );
+});
+
+Deno.test("a template that says the same thing in other words fits strongly", () => {
+  const adopt = template("adopt", {
+    name: "Adopt Chat-app thread",
+    description:
+      "Take over a session and its sub-agents from Chat-app and carry the " +
+      "remaining work here.",
+    cwd: "/x/main",
+  });
+  const ops = template("ops", {
+    name: "Cloud ops",
+    description: "Run, upgrade and debug the cloud instance.",
+    instructions: "Use the connector and the chat-app session to check logs.",
+    cwd: "/x/main",
+  });
+  const intel = template("intel", {
+    name: "Market intel",
+    description: "Paste a company and get a brief.",
+    instructions: "Write a brief; file it with the connector.",
+    cwd: "/x/notes",
+  });
+  const found = rankTemplates(
+    "Import connector write access architecture chat-app session",
+    [ops, intel, adopt],
+    "/x/other",
+  );
+  assertEquals(found[0]?.template.id, "adopt");
+  assertEquals(found[0]?.strong, true);
+  assertEquals(found.slice(1).some((each) => each.strong), false);
+});
+
+Deno.test("words fold synonyms into one meaning", () => {
+  assertEquals(words("import the thread"), words("adopt the session"));
 });

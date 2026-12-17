@@ -3133,6 +3133,17 @@ details.bus[open] .bus-who {
   background: var(--raised);
 }
 
+/* A template that clearly fits: offered first, filled. */
+.new-session .template-chip.strong {
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.new-session .template-chip.strong:hover {
+  filter: brightness(1.1);
+}
+
 .new-session details.system-prompt summary {
   cursor: pointer;
   font-size: 13px;

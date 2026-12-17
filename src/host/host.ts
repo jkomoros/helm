@@ -1214,6 +1214,15 @@ export class AgentHost implements HostApi {
           worktreeChanges: options.worktreeChanges ?? worktreeChanges,
           assumptions: (sessionId) => this.#overviewOf(sessionId).assumptions,
           proposeDream: (sessionId, raw) => this.#proposeDream(sessionId, raw),
+          reviseDream: (sessionId, raw) => {
+            const dream = this.#dreams.revise(
+              String(raw.id ?? ""),
+              raw,
+              sessionId,
+            );
+            this.#notifyDreams();
+            return dream;
+          },
           updateDream: (sessionId, raw) => this.#runUpdateDream(sessionId, raw),
           overview: (sessionId) => this.#overviewOf(sessionId),
           retitle: (sessionId, title) =>

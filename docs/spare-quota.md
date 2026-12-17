@@ -74,7 +74,10 @@ Ways in:
   each piece of work wraps up, `request_archive` reminds a session that proposed
   none (once), and one titled like an item already in that repo is refused.
   Their items land as `proposed`, and the user accepts one with a single tap. A
-  run may work on a `proposed` item but not land it; see decision 3.
+  run may work on a `proposed` item but not land it; see decision 3. While an
+  item still waits, the agent that proposed it may correct it or take it back
+  with `revise_dream` (a fact it got wrong, a narrower scope); once the user has
+  accepted or dropped it, it is theirs.
 - **The spender itself** proposes what it found but did not have time for.
 
 The page is **Dreams** (`#/dreams`, in the header's ⋯ menu beside Claims). It

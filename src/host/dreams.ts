@@ -281,6 +281,55 @@ export class DreamBook {
   }
 
   /**
+   * An agent's correction of its own proposal, while it still waits for
+   * the user: new fields over the old, or, with `withdraw`, dropped. Once
+   * the user has accepted or dropped it, it is theirs.
+   */
+  revise(id: string, raw: Record<string, unknown>, sessionId: string): Dream {
+    const before = this.get(id);
+    if (!before) throw new DreamError("unknown-dream", `No dream ${id}.`);
+    if (before.source !== `agent:${sessionId}`) {
+      throw new DreamError(
+        "not-yours",
+        `"${before.title}" was not proposed by you.`,
+      );
+    }
+    if (before.status !== "proposed") {
+      throw new DreamError(
+        "not-waiting",
+        `"${before.title}" is ${before.status}: the user has looked at it.`,
+      );
+    }
+    if (raw.withdraw === true) {
+      const after: Dream = {
+        ...before,
+        status: "dropped",
+        updatedAt: this.now().toISOString(),
+      };
+      this.store.putDream(after);
+      return after;
+    }
+    const fields = dreamFields(raw, before);
+    const twin = this.store.dreams().find((dream) =>
+      dream.id !== id && dream.status !== "done" &&
+      dream.repo === fields.repo && similarTitles(dream.title, fields.title)
+    );
+    if (twin) {
+      throw new DreamError(
+        "duplicate",
+        `Already in the user's Dreams as "${twin.title}" (${twin.status}).`,
+      );
+    }
+    const after: Dream = {
+      ...before,
+      ...fields,
+      updatedAt: this.now().toISOString(),
+    };
+    this.store.putDream(after);
+    return after;
+  }
+
+  /**
    * The user's word: a new dream (open at once, at the bottom, accepted),
    * or an edit of one, which may also set its status. Setting it open,
    * running or ready accepts it (Accept on a proposal is `open`; on one a

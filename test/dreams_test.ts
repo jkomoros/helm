@@ -213,3 +213,39 @@ Deno.test("a run merges only the user's accepted, safe items", () => {
   assert(!runnable({ ...theirs, status: "ready" }));
   assert(runnable({ ...safe, status: "ready" }));
 });
+
+Deno.test("an agent revises or withdraws only its own waiting proposal", async () => {
+  const r = await rig({ helmDir: "/helm" });
+  const mine = await r.start();
+  const other = await r.start();
+  await r.driver.tool(mine, "propose_dream", { title: "Cache the overview" });
+  const dream = () =>
+    r.host.describe().dreams.find((d) => d.source === `agent:${mine}`)!;
+  const id = dream().id;
+
+  const revised = await r.driver.tool(mine, "revise_dream", {
+    id,
+    body: "Only the sidebar's part",
+    size: "S",
+  });
+  assertEquals(revised.isError, false, revised.text);
+  assertEquals(dream().body, "Only the sidebar's part");
+  assertEquals(dream().size, "S");
+  assertEquals(dream().title, "Cache the overview");
+  assertEquals(dream().status, "proposed");
+
+  const theirs = await r.driver.tool(other, "revise_dream", { id, body: "x" });
+  assertEquals(theirs.isError, true);
+
+  const withdrawn = await r.driver.tool(mine, "revise_dream", {
+    id,
+    withdraw: true,
+  });
+  assertEquals(withdrawn.isError, false, withdrawn.text);
+  assertEquals(dream().status, "dropped");
+
+  // Once it is not waiting, it is the user's.
+  const late = await r.driver.tool(mine, "revise_dream", { id, body: "y" });
+  assertEquals(late.isError, true);
+  await r.host.stop();
+});

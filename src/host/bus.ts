@@ -300,6 +300,11 @@ export interface BusPort {
    */
   proposeDream(sessionId: string, raw: Record<string, unknown>): Dream;
   /**
+   * An agent's correction or withdrawal of its own waiting proposal;
+   * throws a DreamError for one it may not touch.
+   */
+  reviseDream(sessionId: string, raw: Record<string, unknown>): Dream;
+  /**
    * A spare-quota run's word on an item it took; throws a DreamError for a
    * session outside a run, or a move a run may not make.
    */
@@ -1748,6 +1753,40 @@ export class Bus {
         (args) => this.#proposeDream(sessionId, args),
       ),
       tool(
+        "revise_dream",
+        "Corrects an item you proposed for the user's Dreams while it still " +
+          "waits for their tap: a fact you got wrong, a narrower scope. " +
+          "Fields left out stay as they were. With withdraw: true, takes " +
+          "it back instead. Once the user has accepted or dropped it, it " +
+          "is theirs.",
+        {
+          id: {
+            type: "string",
+            description: "The item's id, as the user's Dreams show it.",
+          },
+          title: {
+            type: "string",
+            description: "A new title.",
+            optional: true,
+          },
+          body: { type: "string", description: "A new body.", optional: true },
+          kind: { type: "string", description: "A new kind.", optional: true },
+          size: { type: "string", description: "A new size.", optional: true },
+          risk: { type: "string", description: "A new risk.", optional: true },
+          repo: {
+            type: "string",
+            description: "A new directory.",
+            optional: true,
+          },
+          withdraw: {
+            type: "boolean",
+            description: "true: take the proposal back.",
+            optional: true,
+          },
+        },
+        (args) => this.#reviseDream(sessionId, args),
+      ),
+      tool(
         "update_dream",
         "In a spare-quota run only: records where an item of the user's " +
           'Dreams got to. "running" when its work starts, "ready" with the ' +
@@ -3140,6 +3179,19 @@ export class Bus {
       const dream = this.#port.proposeDream(caller.id, args);
       return `Proposed as "${dream.title}". It waits in the user's Dreams ` +
         "for their tap.";
+    } catch (error) {
+      if (error instanceof DreamError) throw new BusError(error.message);
+      throw error;
+    }
+  }
+
+  #reviseDream(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    try {
+      const dream = this.#port.reviseDream(caller.id, args);
+      return dream.status === "dropped"
+        ? `Withdrew "${dream.title}".`
+        : `Revised "${dream.title}". It still waits for the user's tap.`;
     } catch (error) {
       if (error instanceof DreamError) throw new BusError(error.message);
       throw error;

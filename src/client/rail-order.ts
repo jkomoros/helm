@@ -94,10 +94,20 @@ interface Sortable {
   parked?: boolean;
 }
 
-/** Sessions in a sort's order, the parked last whatever the sort. */
+/**
+ * Says of a row that it only waits on something outside (CI, a merge, a
+ * time): it has a wait, and neither it nor anything below it is working.
+ */
+export type WaitingOnly<T> = (row: T) => boolean;
+
+/**
+ * Sessions in a sort's order, whatever the sort: those at work first, then
+ * those that only wait on something outside, then the parked.
+ */
 export function sortRows<T extends Sortable>(
   rows: readonly T[],
   sort: RailSort,
+  waitingOnly: WaitingOnly<T> = () => false,
 ): T[] {
   const compare = (a: T, b: T): number =>
     sort === "name"
@@ -108,9 +118,12 @@ export function sortRows<T extends Sortable>(
       : sort === "created"
       ? b.createdAt.localeCompare(a.createdAt)
       : b.updatedAt.localeCompare(a.updatedAt);
-  return parkedLast(
+  const sorted = parkedLast(
     [...rows].sort((a, b) => compare(a, b) || a.id.localeCompare(b.id)),
   );
+  const waits = (row: T) => !row.parked && waitingOnly(row);
+  return [...sorted.filter((row) => !waits(row)), ...sorted.filter(waits)]
+    .sort((a, b) => Number(!!a.parked) - Number(!!b.parked));
 }
 
 export interface RailSection<T> {
@@ -133,12 +146,14 @@ const BUCKET_ORDER: IntentionBucket[] = ["moving", "open", "stalled", "done"];
 
 /**
  * The sidebar's top-level rows (not Needs you, pinned or archived) as
- * sections, for a view. `bucketOf` says where a row's intention stands.
+ * sections, for a view. `bucketOf` says where a row's intention stands;
+ * `waitingOnly` sinks those that only wait below those at work.
  */
 export function railSections<T extends Sortable & { group: string }>(
   rows: readonly T[],
   view: RailView,
   bucketOf: (row: T) => IntentionBucket,
+  waitingOnly: WaitingOnly<T> = () => false,
 ): RailSection<T>[] {
   if (view.group === "none") {
     return rows.length > 0
@@ -146,7 +161,7 @@ export function railSections<T extends Sortable & { group: string }>(
         key: "all",
         label: null,
         named: false,
-        rows: sortRows(rows, view.sort),
+        rows: sortRows(rows, view.sort, waitingOnly),
       }]
       : [];
   }
@@ -160,7 +175,7 @@ export function railSections<T extends Sortable & { group: string }>(
       label: baseName(group),
       title: group,
       named: true,
-      rows: sortRows(list, view.sort),
+      rows: sortRows(list, view.sort, waitingOnly),
     }));
     // Projects in the same order as their rows: the most recent project
     // first, by name A to Z, or the newest made first.
@@ -181,7 +196,7 @@ export function railSections<T extends Sortable & { group: string }>(
     key: each,
     label: BUCKET_LABEL[each],
     named: false,
-    rows: sortRows(buckets.get(each)!, view.sort),
+    rows: sortRows(buckets.get(each)!, view.sort, waitingOnly),
   }));
 }
 

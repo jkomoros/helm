@@ -3464,6 +3464,99 @@ details.bus[open] .bus-who {
   display: none;
 }
 
+/*
+ * Quiet's banner (src/client/quiet-banner.ts), louder as quiet's end nears:
+ * when it ends, everything it held goes on at once.
+ */
+.update.quiet-banner[hidden] {
+  display: none;
+}
+
+.quiet-banner {
+  flex-wrap: wrap;
+}
+
+.quiet-banner .quiet-buttons {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.quiet-banner .quiet-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 12em;
+}
+
+.quiet-banner .quiet-detail {
+  color: var(--muted);
+}
+
+/* Ten minutes: the accent colour. */
+.quiet-banner.quiet-soon {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, var(--raised));
+}
+
+/* Five minutes, and "Demo over?": larger, with a live countdown. */
+.quiet-banner.quiet-near,
+.quiet-banner.quiet-imminent {
+  padding: 10px 12px;
+  border: 2px solid var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, var(--raised));
+  font-size: 14px;
+}
+
+.quiet-banner.loud .quiet-head {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.quiet-banner .quiet-countdown {
+  font-variant-numeric: tabular-nums;
+  font-size: 20px;
+  color: var(--accent);
+}
+
+.quiet-banner.quiet-near button,
+.quiet-banner.quiet-imminent button {
+  min-height: 34px;
+  padding: 0 14px;
+  font-size: 14px;
+}
+
+/* The last minute: pulsing. */
+.quiet-banner.quiet-imminent {
+  animation: quiet-pulse 1s ease-in-out infinite;
+}
+
+@keyframes quiet-pulse {
+  50% {
+    background: color-mix(in srgb, var(--accent) 32%, var(--raised));
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 35%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .quiet-banner.quiet-imminent {
+    animation: none;
+  }
+}
+
+/*
+ * Loud, it is shown over the session as well, where the eye is; the
+ * sidebar's copy then gives way to it.
+ */
+.session > .quiet-banner.loud {
+  display: flex;
+}
+
+.app:has(.session > .quiet-banner.loud) .sidebar > .quiet-banner {
+  display: none;
+}
+
 .update span {
   flex: 1;
   min-width: 0;

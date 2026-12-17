@@ -16,11 +16,36 @@ with the `set-quiet` command. A session's `session:` issuer is refused.
   hours, or a time. It also shows how many turns are working, with a box to stop
   them, and how many background commands keep running. Nothing stops unless the
   user ticks the box.
-- While quiet holds, a banner reads "Quiet until 3:30" with **+15m** and
-  **End**.
+- While quiet holds, a banner reads "Quiet until 3:30" with **+15m**, **+1h**
+  and **End**.
 - At `until`, the banner asks "Demo over?". Quiet then ends by itself after
   `quiet.graceMinutes` (15), so a demo that runs long is not met by everything
   that waited.
+
+## Its end is hard to miss
+
+When quiet ends, everything it held goes on at once. So the banner
+(`src/client/quiet-banner.ts`) grows louder as the next edge nears (`until`,
+then the end of the grace):
+
+- 10 minutes: the accent colour, "Quiet ends in 10 min";
+- 5 minutes, and all of "Demo over?": larger, with a live countdown, and shown
+  over the session as well as in the sidebar;
+- the last minute: pulsing.
+
+It says what waits to go on, from the sessions the page knows: "6 sessions and 3
+builds are waiting" (a build is a session parked on quiet's own end). Its
+buttons are **+15m**, **+1h** and **End now**.
+
+Two system notifications are the only exceptions to quiet's silence: five
+minutes before `until`, and at `until` ("Demo over?"), each with **Snooze 15m**,
+**Snooze 1h** and **End quiet**. The Mac app (`apps/macos`) schedules them with
+the system's notification centre when the page tells it the moments; a tap goes
+back to the page, which sends the user's `set-quiet` (opening a window first if
+none is open). The app withdraws them when it quits. Outside the Mac app, an
+open page posts them with the browser's `Notification`, if the user allowed it
+when starting or moving quiet; a click brings helm forward, where the banner has
+the same buttons.
 
 ## What a demo holds
 

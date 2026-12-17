@@ -170,7 +170,9 @@ import { shellCommand, shellCwd, suggestRule } from "../host/allow-rules.ts";
 import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { lifecycleChime, Sounds } from "./sounds.ts";
-import { heldFor, NOT_QUIET, quietBanner, quietSheet } from "./quiet-view.ts";
+import { heldFor, NOT_QUIET, quietHeld, quietSheet } from "./quiet-view.ts";
+import "./quiet-banner.ts";
+import { type QuietAction, QuietAlerts } from "./quiet-alerts.ts";
 import {
   blockedUntil,
   blockingWindows,
@@ -623,6 +625,8 @@ export class HelmApp extends LitElement {
   /** What helm and its sessions use of the CPU; null where unsampled. */
   #load: LoadStatus | null = null;
   #loadOpen = false;
+  /** The system notifications of a demo's end (src/client/quiet-alerts.ts). */
+  #quietAlerts = new QuietAlerts();
   /** The sheet a demo's quiet starts from is open. */
   #quietSheet = false;
   /** A newer page was put off for the demo: load it when it ends. */
@@ -745,9 +749,13 @@ export class HelmApp extends LitElement {
     setTimeout(() => this.#startNudge(), NUDGE_DELAY_MS);
     // A demo hushes every chime; its banner turns to "Demo over?" on time.
     this.#sounds.hushed = () => this.#quiet.demo !== null;
-    setInterval(() => {
-      if (this.#quiet.demo) this.requestUpdate();
-    }, 30_000);
+    // The Mac app's notification actions: Snooze and End quiet, the user's
+    // own taps (apps/macos).
+    addEventListener("helm-quiet", (event) => {
+      const detail = (event as CustomEvent<QuietAction>).detail;
+      if (detail?.action === "end") this.#setQuiet(null);
+      else if (detail?.action === "snooze") this.#snoozeQuiet(detail.minutes);
+    });
     // A mark crossing its 24 hours folds on time, not at the next update,
     // in the overview or behind the chat's drawer.
     setInterval(() => {
@@ -968,6 +976,7 @@ export class HelmApp extends LitElement {
         break;
       case "quiet":
         this.#quiet = message.quiet;
+        this.#quietAlerts.set(this.#quiet);
         if (!this.#quiet.demo && this.#reloadOwed) {
           this.#reload();
           return;
@@ -1004,6 +1013,7 @@ export class HelmApp extends LitElement {
         this.#checkout = message.description.checkout ?? null;
         this.#redCi = message.description.redCi ?? { cards: [], off: [] };
         this.#quiet = message.description.quiet ?? NOT_QUIET;
+        this.#quietAlerts.set(this.#quiet);
         this.#load = message.description.load ?? null;
         this.#directoryAsked = "";
         this.#claims = message.claims;
@@ -2541,16 +2551,29 @@ export class HelmApp extends LitElement {
     `;
   }
 
-  /** Quiet mode's line, with its End and +15m. */
-  #quietBanner(): TemplateResult | typeof nothing {
-    const demo = this.#quiet.demo;
-    return quietBanner(this.#quiet, Date.now(), {
-      disabled: !this.#connected,
-      end: () => this.#setQuiet(null),
-      extend: (minutes) =>
-        demo &&
-        this.#setQuiet(Math.max(demo.until, Date.now()) + minutes * 60_000),
-    });
+  /** Quiet mode's banner, louder as its end nears (src/client/quiet-banner.ts). */
+  #quietBanner(): TemplateResult {
+    return html`<helm-quiet-banner .state="${{
+      quiet: this.#quiet,
+      held: quietHeld(this.#quiet, this.#sessions.values()),
+      actions: {
+        disabled: !this.#connected,
+        end: () => this.#setQuiet(null),
+        extend: (minutes: number) => {
+          QuietAlerts.ask();
+          this.#snoozeQuiet(minutes);
+        },
+      },
+    }}"></helm-quiet-banner>`;
+  }
+
+  /**
+   * Moves quiet's end `minutes` on from its end or now, whichever is later;
+   * with no quiet (it ended as the user tapped), starts it again.
+   */
+  #snoozeQuiet(minutes: number): void {
+    const until = this.#quiet.demo?.until ?? 0;
+    this.#setQuiet(Math.max(until, Date.now()) + minutes * 60_000);
   }
 
   /** Starts, moves or (with null) ends the demo's quiet. */
@@ -9878,6 +9901,7 @@ export class HelmApp extends LitElement {
             },
             start: (until, stop) => {
               this.#quietSheet = false;
+              QuietAlerts.ask();
               this.#setQuiet(until);
               if (stop) {
                 for (const session of this.#sessions.values()) {

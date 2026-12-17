@@ -269,6 +269,7 @@ import {
 import { type Attention, attentionOf } from "./attention.ts";
 import {
   DEFAULT_SELF_PARK_CONFIG,
+  type RefReader,
   type SelfParkConfig,
   WaitError,
   WaitWatch,
@@ -1355,7 +1356,7 @@ export class AgentHost implements HostApi {
             timeoutMs: 180_000,
           }).result).text,
         held: (sessionId) => this.#judgeHeld(sessionId),
-        topic: (ref) => this.#readTopic(ref, selfPark.labsDir),
+        read: (reader, ref, cwd) => this.#readRef(reader, ref, cwd),
       },
       ...(ciOn
         ? {
@@ -1418,32 +1419,32 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * A Topic, read with the lib checkout's own client: `tickets show`, which
-   * only reads. helm checks that the identity key is there, and never reads
-   * or prints it.
+   * A ref, read for the judge with its configured reader's command, which
+   * must only read. `{ref}` in the command is the ref; a first word `deno`
+   * is helm's own Deno.
    */
-  async #readTopic(
+  async #readRef(
+    reader: RefReader,
     ref: string,
-    labsDir: string,
+    sessionCwd: string,
   ): Promise<{ text: string } | { problem: string }> {
-    if (!/^top\/\d+$/.test(ref)) return { problem: `${ref} is not a Topic` };
-    const lib = expandHome(labsDir);
-    if (!existsSync(lib)) {
-      return { problem: `Tickets: no lib checkout at ${labsDir}` };
+    const cwd = reader.cwd ? expandHome(reader.cwd) : sessionCwd;
+    if (!existsSync(cwd)) {
+      return { problem: `${reader.name}: no directory ${reader.cwd}` };
     }
-    const env = childEnv(Deno.env.toObject());
-    const key = env.APP_IDENTITY ??
-      join(env.HOME ?? "", ".config", "acme", "identity.key");
-    if (!existsSync(key)) {
-      return { problem: "Tickets: no Acme identity key on this Mac" };
-    }
-    const outcome = await this.#waitCheck(
-      [Deno.execPath(), "task", "-q", "tickets", "show", ref, "--last", "5"],
-      { cwd: lib, env, timeoutMs: 60_000 },
+    const command = reader.command.map((word, index) =>
+      index === 0 && word === "deno"
+        ? Deno.execPath()
+        : word.replaceAll("{ref}", ref)
     );
+    const outcome = await this.#waitCheck(command, {
+      cwd,
+      env: childEnv(Deno.env.toObject()),
+      timeoutMs: 60_000,
+    });
     if (outcome.code !== 0) {
       return {
-        problem: `Tickets: reading ${ref} failed${
+        problem: `${reader.name}: reading ${ref} failed${
           outcome.timedOut ? " (timed out)" : ""
         }`,
       };

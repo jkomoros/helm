@@ -7,9 +7,9 @@ laptop the user works at. A dozen of them make it slow. The agents should run on
 another Mac on the tailnet, with the laptop left to show the page.
 
 Moving helm alone is not enough. Much of what the agents are asked for is about
-the Mac in front of the user: install this build of the Tool here, restart my ACE,
-look at why this app is stuck. An agent on another Mac needs a way to act on
-this one.
+the Mac in front of the user: install this build of the app here, restart my dev
+server, look at why this app is stuck. An agent on another Mac needs a way to
+act on this one.
 
 So there are three separate needs, in the order they pay off:
 

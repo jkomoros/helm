@@ -3,13 +3,13 @@
 Status: v1 built, 2026-12-16 (`src/host/red-ci.ts`). The user decided the
 questions in section 10; "As built" below says where v1 differs from the design.
 
-The user's words: CI for ACE and Tool is often red. When it is red, agents
-that notice should flag it, look whether anyone already called it on Tickets, and
-if not, claim it and start a session that lands a principled fix to make it
-green, prioritizing landing quickly. And then: "it should actually be more of a
-helm feature. Like, in repos you have active agents in that are working towards
-landing, it should notice when red, and then claim and fix them if no one else
-has".
+The user's words: CI for the team's main repositories is often red. When it is
+red, agents that notice should flag it, look whether anyone already called it on
+the tracker, and if not, claim it and start a session that lands a principled
+fix to make it green, prioritizing landing quickly. And then: "it should
+actually be more of a helm feature. Like, in repos you have active agents in
+that are working towards landing, it should notice when red, and then claim and
+fix them if no one else has".
 
 So this is helm's job, not a rule every agent must remember. helm already knows
 which repositories the user's sessions are landing into, already speaks `gh` on
@@ -22,20 +22,20 @@ one card, and one kind of session.
   into: one `gh run list` every 5 minutes per repository.
 - **Red** means the newest finished run of some workflow on main failed, and no
   newer run of that workflow is still going.
-- **One card** in the sidebar: "acme/ace main is red: lint, e2e since
-  abc1234 (14:02)". It has three buttons: **Fix it**, **Not now** and **Off for
-  this repo**. In v1, Fix it is the user's approval for everything the fixer
-  does outward: the Tickets claim, a rerun, the PR and the merge.
+- **One card** in the sidebar: "owner/name main is red: lint, e2e since abc1234
+  (14:02)". It has three buttons: **Fix it**, **Not now** and **Off for this
+  repo**. In v1, Fix it is the user's approval for everything the fixer does
+  outward: the tracker claim, a rerun, the PR and the merge.
 - **One fixer per repo.** The lock is the fixer session itself. While a
   non-archived session holds the repo's red-CI tag, helm starts no other.
-- **The fixer checks Tickets first.** If an open Topic already claims this
-  failure, the fixer stops and reports it. If not, it claims an existing Topic
-  or files a new one, then fixes. helm itself never reads or writes Tickets.
+- **The fixer checks the tracker first.** If an open ticket already claims this
+  failure, the fixer stops and reports it. If not, it claims an existing ticket
+  or files a new one, then fixes. helm itself never reads or writes the tracker.
 - **The brief** asks for the smallest principled fix that turns main green. If
   that is not clear within about 30 minutes, it reverts the breaking commit.
 - **It gives up** when main goes green some other way, after two red attempts on
   its own PR, after 2 hours, or when the fix needs a human decision. Then it
-  says so on the Topic and releases the claim.
+  says so on the ticket and releases the claim.
 
 ## 1. Which repositories count
 
@@ -97,41 +97,39 @@ Two places are checked, in two steps.
    belongs to one of the user's sessions and was pushed after the failure began.
    That is a hint, not a gate: "your session _fix-lint_ has a PR open since the
    break". The user can press Not now.
-2. **The fixer, as its first step.** It searches Tickets from the repo's lib
-   checkout:
-   `deno task -q tickets search --exclude '^\[RESOLVED' --exclude '^\[OBSOLETE' <repo> red`,
-   plus the workflow and test names, and `similar` with the failure text. It
-   also runs `gh pr list --search` for open PRs that touch the failing files.
-   - If an open Topic or PR has someone fixing this failure, with a claim or PR
+2. **The fixer, as its first step.** It searches the tracker (`redCi.tracker` in
+   the config says, in words for an agent, what it is and how to use it; left
+   out, the repository's GitHub issues) for `<repo> red`, the workflow and test
+   names, and the failure text. It also runs `gh pr list --search` for open PRs
+   that touch the failing files.
+   - If an open ticket or PR has someone fixing this failure, with a claim or PR
      less than 2 hours old, the fixer stops. It writes nothing and reports
-     "already claimed: top/N by X". helm shows that on the card, links the
-     Topic, and does not offer the failure again. It re-offers only if main is
+     "already claimed: <link> by X". helm shows that on the card, links the
+     ticket, and does not offer the failure again. It re-offers only if main is
      still red 2 hours later.
    - Otherwise, it claims.
 
-Why the fixer and not helm checks Tickets: matching a free-text Topic to a CI
-failure is a judgement, which a model does well and a regular expression does
-badly. It also keeps the Tickets client and the team identity out of helm's
+Why the fixer and not helm checks the tracker: matching a free-text ticket to a
+CI failure is a judgement, which a model does well and a regular expression does
+badly. It also keeps the tracker's client and the team identity out of helm's
 process. That check costs a few tool calls of a session the user already
 approved.
 
 ## 4. Claiming
 
-**On Tickets** (the fixer, under the user's Fix it):
+**On the tracker** (the fixer, under the user's Fix it):
 
-- If there is an open Topic about this failure that nobody has claimed, the
+- If there is an open ticket about this failure that nobody has claimed, the
   fixer comments on it: "Claiming: a helm session is fixing this (main red since
-  abc1234: lint, e2e). PR to follow." It signs with the `agentName` from the
-  user's instructions (`alice-claude`).
+  abc1234: lint, e2e). PR to follow." It signs as the user's instructions say.
 - If there is none, it files one:
   `[RED] owner/name main: lint, e2e failing
   since abc1234`. The body gives the
   run URLs, the first failing commit and its PR, and the failing step's last
   lines. Then it adds the claim comment.
-- When the fix lands, it links the PR (`tickets link --kind pr`) and comments
-  "Landed in #N, main green at <sha>". If it filed the Topic, it retitles it
-  `[RESOLVED] …`. When it gives up, it comments what it found and "Releasing the
-  claim."
+- When the fix lands, it links the PR and comments "Landed in #N, main green at
+  <sha>". If it filed the ticket, it marks it resolved. When it gives up, it
+  comments what it found and "Releasing the claim."
 
 **In helm (the lock).** The lock is the fixer session itself. At start, helm
 tags it with `redCi: { repo, key, workflows }`. The tag is a `helm.redCi` event
@@ -148,7 +146,7 @@ by hand still holds the lock until they archive it, which is what they would
 want.
 
 **Between two helms.** Two Macs running helm against the same repo, or two
-people, are what the Tickets claim is for. The fixer's Tickets check is the
+people, are what the tracker claim is for. The fixer's tracker check is the
 cross-machine lock; helm's tag is the local one.
 
 ## 5. The fixer session
@@ -163,40 +161,41 @@ The brief:
 
 > main of owner/name is red. Red workflows: lint (run URL), e2e (run URL). The
 > first red commit is abc1234 ("title", PR #N by author). The user approved
-> this: claim it on Tickets, fix it, and land the fix. Landing quickly is the
-> priority.
+> this: claim it on the tracker, fix it, and land the fix. Landing quickly is
+> the priority.
 >
 > 1. Read the repo's AGENTS.md or CLAUDE.md, and follow its landing rules.
-> 2. Check Tickets and open PRs for someone already on this (commands below). If
->    someone is, write nothing, and end with "already claimed: <link>".
-> 3. Claim: comment on the Topic, or file one (format below).
+> 2. Check the tracker and open PRs for someone already on this (commands
+>    below). If someone is, write nothing, and end with "already claimed:
+>    <link>".
+> 3. Claim: comment on the ticket, or file one (format below).
 > 4. Read the failing logs (`gh run view --log-failed`). If the failure looks
 >    flaky (unrelated to the diff, or it passes locally), rerun the failed jobs
 >    once with `gh run rerun --failed`. If that passes, note the flake on the
->    Topic and end.
+>    ticket and end.
 > 5. Fix the cause, not the symptom: no skipped tests, no loosened assertions,
 >    no retries added to hide it. The smallest change that is right. If within
 >    about 30 minutes the right fix is not clear, or it would be large, revert
->    the breaking commit instead. Say why in the PR and on the Topic, and
+>    the breaking commit instead. Say why in the PR and on the ticket, and
 >    mention the author.
 > 6. Before you open the PR, fetch main. If main is green already, stop.
 > 7. Open the PR, and merge it as soon as its checks pass, if the repo's rules
 >    let an agent merge. If they require a review, request one and end your turn
 >    saying so.
-> 8. Comment on the Topic with the PR, and end with a short report.
+> 8. Comment on the ticket with the PR, and end with a short report.
 >
-> Give up, say why on the Topic, and release the claim if: the fix needs a human
-> decision (which revert, a product call), your PR's CI has been red twice for
-> reasons of its own, or 2 hours have passed.
+> Give up, say why on the ticket, and release the claim if: the fix needs a
+> human decision (which revert, a product call), your PR's CI has been red twice
+> for reasons of its own, or 2 hours have passed.
 
 ## 6. When it gives up
 
 | What happens                              | Who notices | What helm does                                                                                                |
 | ----------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------------------- |
 | Main goes green before the fixer has a PR | helm's poll | Stops the fixer's turn, notes "main went green on its own", and releases the lock. The user archives it.      |
-| Already claimed on Tickets                 | fixer       | Card shows the link. The failure is not offered again for 2 hours.                                            |
+| Already claimed on the tracker            | fixer       | Card shows the link. The failure is not offered again for 2 hours.                                            |
 | Needs a human decision                    | fixer       | Its turn ends on a question, which shows as Needs you. The lock is held, and the user answers or archives it. |
-| Its own PR red twice, or 2 hours spent    | fixer       | It comments on the Topic and releases the claim. helm marks the key as given up and does not offer it again.  |
+| Its own PR red twice, or 2 hours spent    | fixer       | It comments on the ticket and releases the claim. helm marks the key as given up and does not offer it again. |
 | Burn watch or quota stops it              | helm        | As for any session.                                                                                           |
 
 A failure key is offered at most once, whatever happens. Only a new key, after
@@ -229,11 +228,11 @@ that repo's sessions' details rail.
 
 ## 8. Approval in v1, and after
 
-Writing to the team's Tickets board, rerunning jobs, opening a PR on a team
-repository and merging it are all outward-facing. In v1, **every fixer needs one
-click: Fix it.** The brief records that the user approved those acts for this
-failure, and nothing wider. The fixer runs in the user's usual permission mode,
-so whatever that mode already asks about is still asked.
+Writing to the team's tracker, rerunning jobs, opening a PR on a team repository
+and merging it are all outward-facing. In v1, **every fixer needs one click: Fix
+it.** The brief records that the user approved those acts for this failure, and
+nothing wider. The fixer runs in the user's usual permission mode, so whatever
+that mode already asks about is still asked.
 
 Later, once the user trusts it, `redCi.auto: ["owner/name"]` skips the click for
 named repositories. helm then starts the fixer as soon as the key is red for 10
@@ -257,15 +256,15 @@ minutes. Not in v1.
 ## 10. Decisions (the user's, 2026-12-16)
 
 1. **Approval:** every break waits for the user's click on **Fix it**. That
-   click approves the fixer's writes to Tickets and GitHub for that break, and
-   nothing wider. Nothing is automatic in v1.
+   click approves the fixer's writes to the tracker and GitHub for that break,
+   and nothing wider. Nothing is automatic in v1.
 2. **Revert:** yes. If the right fix is not clear in about 30 minutes, the fixer
    may revert the teammate's breaking commit on its own, and says so on the
-   Topic and mentions the author.
+   ticket and mentions the author.
 3. **Merge:** yes. The fixer merges its own PR once its checks pass, where the
    repo allows it; the repo's own rules still gate it.
-4. **Tickets:** the fixer reads and writes Tickets, not helm. That keeps the team
-   identity key out of helm.
+4. **The tracker:** the fixer reads and writes the tracker, not helm. That keeps
+   the team identity key out of helm.
 
 ## As built (v1)
 

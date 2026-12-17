@@ -10,7 +10,8 @@ wants to stop orchestrating: say what they want achieved, add context on how
 when it matters, and on each visit see what has happened, what waits on them and
 the current pitch, diving into the chat only when they want to. This lines up
 with the wants engine, being renamed intentions, which agents swarm on as things
-change; helm's intentions may later be real intentions in Tool.
+change; helm's intentions may later be real intentions in a larger planning
+tool.
 
 ## The model: no new record
 
@@ -24,7 +25,7 @@ and an archive that would hide running workers. Moving a session already gives a
 steward a fresh agent while keeping helm's id, log and children, so the
 intention outlives any one agent's context. A record of its own waits until an
 intention must exist with no session behind it (a standing intention), which is
-also when it would move to Tool.
+also when it would move to such a tool.
 
 Waking on change is helm's already: `park_until` (CI green, a merge, a landing,
 a time, another session) and the red-CI watcher.

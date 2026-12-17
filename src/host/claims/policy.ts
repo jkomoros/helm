@@ -6,7 +6,7 @@
 
 import type { Claim, ClaimStatus, Integrity, Scope } from "./types.ts";
 
-/** The most a claim's text may be. ACE allows 2,000; a steer is a sentence or two. */
+/** The most a claim's text may be. A steer is a sentence or two. */
 export const MAX_TEXT = 600;
 export const MAX_SCOPE_WORDS = 160;
 export const MAX_KIND = 80;
@@ -165,10 +165,10 @@ export function normalizeScope(scope: Scope): Scope {
 
 /**
  * Reads a scope a person or the seed wrote as words: `everywhere`,
- * `repo:app, repo:lib`, `app, lib (CFC work)`, `provider:codex`, or
+ * `repo:app, repo:docs`, `app, docs (web work)`, `provider:codex`, or
  * anything else, which is kept whole as a condition in words. Names in a
  * list are taken as repositories only when every item is a bare name, so
- * "acme repos" stays words and reaches no repository by accident.
+ * "the team's repos" stays words and reaches no repository by accident.
  */
 export function parseScope(written: string): Scope {
   let text = oneLine(written, 400);

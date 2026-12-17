@@ -87,7 +87,7 @@ Deno.test("a profile's class names its colour; a reserve one is muted", () => {
     `profile-c${slots.get("codex")}`,
   );
   assertEquals(
-    profileClass("~/.claude-other", slots, true),
+    profileClass("~/.claude-spare", slots, true),
     "profile-reserve",
   );
   assertEquals(profileClass("~/.unknown", slots), "");

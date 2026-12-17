@@ -1,9 +1,8 @@
 /**
  * Claims: what the human has said about how agents should work, each kept
  * with the words that back it. `docs/claims.md` says why, what is and is not
- * built, and how each name here maps onto the ACE wants engine's claim
- * (`app/docs/development/projects/wants-engine-unification/artifacts.md`,
- * A1a to A1e), whose words these are wherever it has one: `text`, `kind`,
+ * built, and how each name here maps onto the claim of a shared claims engine
+ * helm may sync with one day, whose words these are wherever it has one: `text`, `kind`,
  * `sources`, `author`, `integrity`, `scope`, `statedAt`, `replaces`,
  * `supersededBy`, and `links` of `{type, target}`. Plain JSON throughout,
  * like everything on the host boundary.
@@ -11,7 +10,7 @@
 
 /**
  * The rank of whoever stands behind a claim's words, highest first, as in
- * ACE. `owner`: the human typed the words, or read them and said yes.
+ * that engine. `owner`: the human typed the words, or read them and said yes.
  * `trusted`: from the seed, which found it said consistently in quotes the
  * human typed; the wording not yet affirmed by them, and so told to no agent. `unscreened`: worded
  * by a model, and either seen by nobody or not found settled. Only the human's own act raises a claim's integrity.
@@ -20,7 +19,7 @@ export type Integrity = "owner" | "trusted" | "unscreened";
 
 /**
  * Where a claim stands. Never stored: worked out from the claim's marks, as
- * ACE does (`statusOf` in `policy.ts`), in this order. `superseded`: it has
+ * that engine does (`statusOf` in `policy.ts`), in this order. `superseded`: it has
  * a `supersededBy`. `retracted`: the human said no; kept so it is not
  * proposed again. `disputed`: it stands `beside` a claim it goes against.
  * `uncertain`: its integrity is `unscreened`, which is where everything an
@@ -54,8 +53,8 @@ export const CLAIM_CLASSES: readonly ClaimClass[] = [
 ];
 
 /**
- * Where a claim applies, as conditions that must all hold (ACE's scope is
- * the same shape over facets, apps and a period). `{}` applies always.
+ * Where a claim applies, as conditions that must all hold (the engine's scope is
+ * the same shape over more facets). `{}` applies always.
  * `when` is a condition in words that code cannot check: the claim is given
  * to an agent under a heading that states it.
  */
@@ -104,8 +103,8 @@ export interface Source {
 }
 
 /**
- * How one claim bears on another, kept on the claim it starts from, as ACE
- * keeps a claim's `links`. `restsOn` and `related` are ACE's. `refines` (a
+ * How one claim bears on another, kept on the claim it starts from, as that
+ * engine keeps a claim's `links`. `restsOn` and `related` are its own. `refines` (a
  * narrower case of the target, or an exception to it) and `conflictsWith`
  * are helm's own. Replacement is not a link: it is `replaces`.
  */
@@ -200,7 +199,7 @@ export interface Claim {
   /** The human said no to it. */
   retracted: boolean;
   /**
-   * The claim this one goes against, while the two are unsettled (ACE stores
+   * The claim this one goes against, while the two are unsettled (the engine stores
    * a disputing claim `beside` the one it disputes). The human's yes clears it.
    */
   beside: string | null;

@@ -3,7 +3,7 @@
  * indexes and the page draws all come from here. Pure, so the page can use it.
  *
  * A native event is the ACP object itself, without its JSON-RPC envelope, as
- * the lib connector's `DriverEvent.native` is: a `SessionNotification`
+ * an agent connector.s native event would be: a `SessionNotification`
  * (`{ sessionId, update }`) for everything that happens in a turn, the
  * `PromptResponse` (`{ stopReason }`) that ends one, and the responses that
  * opened the session. A request refused is `{ error }`.

@@ -48,8 +48,8 @@ Deno.test("heavyCommand reads test runners, builds and disruptive tools", () => 
 });
 
 Deno.test("heavyCommand takes the config's own lists first", () => {
-  const config = { heavy: ["tool build"], light: ["deno task test:unit"] };
-  assertEquals(heavyCommand("tool build --all", config), "tool build");
+  const config = { heavy: ["webapp build"], light: ["deno task test:unit"] };
+  assertEquals(heavyCommand("webapp build --all", config), "webapp build");
   assertEquals(heavyCommand("deno task test:unit", config), null);
   assertEquals(heavyCommand("deno task test", config), "deno task test");
 });
@@ -72,8 +72,8 @@ Deno.test("parsePower reads pmset", () => {
 
 Deno.test("quietConfig validates and defaults", () => {
   assertEquals(quietConfig(undefined), DEFAULT_QUIET_CONFIG);
-  assertEquals(quietConfig({ heavy: ["tool build"] }).heavy, [
-    "tool build",
+  assertEquals(quietConfig({ heavy: ["webapp build"] }).heavy, [
+    "webapp build",
   ]);
   assertThrows(() => quietConfig({ grace: 3 }));
   assertThrows(() => quietConfig({ lowBattery: -1 }));

@@ -5,17 +5,17 @@ import {
   splitReserve,
 } from "../src/client/reserve.ts";
 
-const reserve = (profile: string) => profile.endsWith("-personal");
+const reserve = (profile: string) => profile.endsWith("-spare");
 
 Deno.test("reserve profiles are split off, each side in its own order", () => {
   assertEquals(
     splitReserve(
-      ["~/.claude-other", "~/.claude", "~/.b-personal", "~/.claude-work"],
+      ["~/.claude-spare", "~/.claude", "~/.b-spare", "~/.claude-work"],
       reserve,
     ),
     {
       everyday: ["~/.claude", "~/.claude-work"],
-      reserve: ["~/.claude-other", "~/.b-personal"],
+      reserve: ["~/.claude-spare", "~/.b-spare"],
     },
   );
   assertEquals(splitReserve([], reserve), { everyday: [], reserve: [] });
@@ -24,13 +24,13 @@ Deno.test("reserve profiles are split off, each side in its own order", () => {
 Deno.test("the account a session runs on is listed even when reserve", () => {
   assertEquals(
     splitReserve(
-      ["~/.claude", "~/.claude-other", "~/.b-personal"],
+      ["~/.claude", "~/.claude-spare", "~/.b-spare"],
       reserve,
-      (profile) => profile === "~/.claude-other",
+      (profile) => profile === "~/.claude-spare",
     ),
     {
-      everyday: ["~/.claude", "~/.claude-other"],
-      reserve: ["~/.b-personal"],
+      everyday: ["~/.claude", "~/.claude-spare"],
+      reserve: ["~/.b-spare"],
     },
   );
 });

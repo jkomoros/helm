@@ -24,7 +24,7 @@ import { importSeed } from "../src/host/claims/seed.ts";
 import { ClaimsStore } from "../src/host/claims/store.ts";
 import type { ClaimsSnapshot, NextItem } from "../src/host/claims/types.ts";
 
-const TYPED = "typed by the user";
+const TYPED = "typed by Alice";
 
 const SEED = {
   claims: [
@@ -188,13 +188,13 @@ const PR_RESOLUTION = {
   why: "One asks for short PR text, the other for a full account.",
   alternatives: [
     {
-      summary: "Short everywhere, the full why only in app.",
+      summary: "Short everywhere, the full why only in engine.",
       changes: [
         { claim: "terse-prs", effect: "keep" },
         {
           claim: "why-prs",
           effect: "revise",
-          scope: "repo:app (when the change is not trivial)",
+          scope: "repo:engine (when the change is not trivial)",
         },
       ],
     },
@@ -400,7 +400,7 @@ Deno.test("the gardener drafts a resolution, and a draft changes nothing", async
   // The alternative that reached past its claims was left out whole.
   assertEquals(resolution.alternatives.map((item) => item.n), [1, 2]);
   assertEquals(resolution.alternatives[0].changes[1].scope, {
-    repos: ["app"],
+    repos: ["engine"],
     when: "when the change is not trivial",
   });
   assert(snapshot.runs[0].outcome!.includes("1 resolutions drafted"));
@@ -470,7 +470,7 @@ Deno.test("a resolution is applied whole on the human's press, or not at all", a
   assertEquals(
     [narrowed.integrity, narrowed.active, narrowed.status, narrowed.scope],
     ["owner", true, "standing", {
-      repos: ["app"],
+      repos: ["engine"],
       when: "when the change is not trivial",
     }],
   );
@@ -480,7 +480,7 @@ Deno.test("a resolution is applied whole on the human's press, or not at all", a
     false,
   );
   assert(
-    engine.instructionsFor({ repoName: "app", provider: "claude" })
+    engine.instructionsFor({ repoName: "engine", provider: "claude" })
       .includes("full account of why"),
   );
   assertEquals(store.links()[0].state, "rejected");
@@ -512,7 +512,7 @@ Deno.test("drafted words the human changes first are recorded as changed, and a 
   context.answer({
     resolutions: [{
       claims: ["terse-prs", "why-prs"],
-      why: "Short in most places, full in app.",
+      why: "Short in most places, full in engine.",
       alternatives: [{
         summary: "Split the short rule, and drop the other.",
         changes: [
@@ -520,8 +520,8 @@ Deno.test("drafted words the human changes first are recorded as changed, and a 
           {
             effect: "add",
             from: "terse-prs",
-            text: "In app, a PR description gives the full why.",
-            scope: "repo:app",
+            text: "In engine, a PR description gives the full why.",
+            scope: "repo:engine",
           },
           { claim: "why-prs", effect: "withdraw" },
         ],
@@ -554,8 +554,8 @@ Deno.test("drafted words the human changes first are recorded as changed, and a 
   assertEquals(
     [added.text, added.scope, added.author, added.integrity, added.active],
     [
-      "In app, a PR description gives the full why.",
-      { repos: ["app"] },
+      "In engine, a PR description gives the full why.",
+      { repos: ["engine"] },
       "gardener",
       "owner",
       true,
@@ -758,7 +758,7 @@ Deno.test("saying more about a claim gets a reply, and a draft that is locked in
   const target = { kind: "claim" as const, id: "why-prs" };
   const note = engine.addContext(
     target,
-    "This is only for app, and only for big changes.",
+    "This is only for engine, and only for big changes.",
     "alice",
   );
   assertEquals(note.answering, true);
@@ -770,7 +770,7 @@ Deno.test("saying more about a claim gets a reply, and a draft that is locked in
   const first = engine.reply();
   assertEquals([calls[0].kind, calls[0].model], ["say", "opus"]);
   const sent = JSON.parse(calls[0].prompt);
-  assertEquals(sent.said, "This is only for app, and only for big changes.");
+  assertEquals(sent.said, "This is only for engine, and only for big changes.");
   assertEquals(sent.about.claims, ["why-prs"]);
   // The claim, and the one it is said to conflict with.
   assertEquals(
@@ -780,16 +780,16 @@ Deno.test("saying more about a claim gets a reply, and a draft that is locked in
   assertEquals(sent.thread, []);
   const before = state(store);
   answer({
-    reply: "Understood: the full account is for large changes in app.",
+    reply: "Understood: the full account is for large changes in engine.",
     resolution: {
       claims: ["why-prs"],
-      why: "You said it holds only for big changes in app.",
+      why: "You said it holds only for big changes in engine.",
       alternatives: [{
-        summary: "Narrow it to app.",
+        summary: "Narrow it to engine.",
         changes: [{
           claim: "why-prs",
           effect: "revise",
-          scope: "repo:app (when the change is large)",
+          scope: "repo:engine (when the change is large)",
         }],
       }],
     },
@@ -800,7 +800,7 @@ Deno.test("saying more about a claim gets a reply, and a draft that is locked in
   assertEquals([reply.state, reply.noteId], ["answered", note.id]);
   assertEquals(
     reply.text,
-    "Understood: the full account is for large changes in app.",
+    "Understood: the full account is for large changes in engine.",
   );
   const [draft] = snapshot.resolutions;
   assertEquals([reply.resolutionId, draft.about], [draft.id, target]);
@@ -815,10 +815,13 @@ Deno.test("saying more about a claim gets a reply, and a draft that is locked in
   const second = engine.reply();
   assertEquals(calls.length, 2);
   assertEquals(JSON.parse(calls[1].prompt).thread, [
-    { who: "person", text: "This is only for app, and only for big changes." },
+    {
+      who: "person",
+      text: "This is only for engine, and only for big changes.",
+    },
     {
       who: "you",
-      text: "Understood: the full account is for large changes in app.",
+      text: "Understood: the full account is for large changes in engine.",
     },
   ]);
   answer({
@@ -830,7 +833,7 @@ Deno.test("saying more about a claim gets a reply, and a draft that is locked in
         changes: [{
           claim: "why-prs",
           effect: "revise",
-          scope: "repo:app (when the change is substantial)",
+          scope: "repo:engine (when the change is substantial)",
         }],
       }],
     },
@@ -850,7 +853,7 @@ Deno.test("saying more about a claim gets a reply, and a draft that is locked in
   }, "alice");
   const claim = store.claim("why-prs")!;
   assertEquals([claim.scope, claim.integrity, claim.active], [
-    { repos: ["app"], when: "when the change is substantial" },
+    { repos: ["engine"], when: "when the change is substantial" },
     "owner",
     true,
   ]);
@@ -966,7 +969,11 @@ Deno.test("each decision is a reason for the gardener to look again", async () =
   engine.resolve(resolution.id, { alternative: 2 }, "alice");
   assert(dirty());
   store.setMeta("gardener-dirty", "");
-  engine.addContext({ kind: "claim", id: "tabs" }, "Spaces in Python.", "alice");
+  engine.addContext(
+    { kind: "claim", id: "tabs" },
+    "Spaces in Python.",
+    "alice",
+  );
   assert(dirty());
   engine.stop();
 });

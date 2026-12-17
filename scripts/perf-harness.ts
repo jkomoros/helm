@@ -15,6 +15,7 @@
  */
 
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { loadConfig } from "../src/config.ts";
 import { AgentHost } from "../src/host/host.ts";
@@ -24,7 +25,8 @@ import { FakeDriver } from "../test/fake-driver.ts";
 const dataDir = Deno.args[0];
 const idleSeconds = Number(Deno.args[1] ?? 30);
 if (!dataDir) throw new Error("usage: perf-harness.ts <dataDir> [idleSeconds]");
-const helmDir = Deno.env.get("HELM_DIR") ?? "/Users/me/Code/helm";
+const helmDir = Deno.env.get("HELM_DIR") ??
+  fileURLToPath(new URL("..", import.meta.url));
 
 const time = <T>(label: string, run: () => T): T => {
   const start = performance.now();

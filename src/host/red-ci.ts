@@ -4,7 +4,7 @@
  * one card per break, and on their "Fix it" starts one fixer session. See
  * docs/red-ci.md.
  *
- * helm itself only reads `gh run list` here. Tickets, reruns, the pull
+ * helm itself only reads `gh run list` here. The tracker, reruns, the pull
  * request and its merge are the fixer's, under the user's click.
  *
  * Its state is per repository, in its own table in the store's file, like
@@ -29,6 +29,12 @@ export interface RedCiConfig {
   pollMinutes: number;
   /** `owner/name`s never watched, whatever the card says. */
   off: string[];
+  /**
+   * Where the fixer looks for, claims and reports a break: how to search,
+   * comment on and file a ticket there, in words for an agent. Left out,
+   * the repository's GitHub issues.
+   */
+  tracker?: string;
 }
 
 export const DEFAULT_RED_CI_CONFIG: RedCiConfig = {
@@ -36,6 +42,11 @@ export const DEFAULT_RED_CI_CONFIG: RedCiConfig = {
   pollMinutes: 5,
   off: [],
 };
+
+/** The tracker when none is configured. */
+export const DEFAULT_TRACKER = "the repository's GitHub issues: search them " +
+  "with `gh issue list --search`, comment with `gh issue comment`, file " +
+  "one with `gh issue create`, and close one you filed when the fix lands.";
 
 /** A session counts its repository active this long after its last change. */
 export const ACTIVE_MS = 24 * 60 * 60 * 1000;
@@ -143,23 +154,28 @@ export function activeRoots(
 }
 
 /** What the fixer is told. The user's click is its approval, for this break. */
-export function fixerBrief(repo: string, info: Info): string {
+export function fixerBrief(
+  repo: string,
+  info: Info,
+  tracker: string = DEFAULT_TRACKER,
+): string {
   const reds = info.workflows.map((w) => `${w.name} (${w.url})`).join(", ");
   const sha = (info.sha ?? "").slice(0, 7);
   return `main of ${repo} is red. Red workflows: ${reds}. The first red ` +
     `commit is ${sha} (red since ${info.since}). The user approved this, ` +
-    `for this break only: claim it on Tickets, fix it, and land the fix. ` +
-    `Landing quickly is the priority.
+    `for this break only: claim it on the tracker, fix it, and land the ` +
+    `fix. Landing quickly is the priority.
+
+The tracker is ${tracker}
 
 1. Read the repo's AGENTS.md or CLAUDE.md, and follow its landing rules.
-2. Check Tickets and open PRs for someone already on this: search Tickets ` +
-    `(\`tickets search --exclude '^\\[RESOLVED' --exclude '^\\[OBSOLETE' ` +
-    `${repo} red\`, the workflow and test names, and \`tickets similar\` with ` +
-    `the failure text) and \`gh pr list --search\` for open PRs touching the ` +
-    `failing files. If an open Topic or PR has someone fixing it, with a ` +
+2. Check the tracker and open PRs for someone already on this: search the ` +
+    `tracker for ${repo} red, the workflow and test names, and the failure ` +
+    `text, and \`gh pr list --search\` for open PRs touching the ` +
+    `failing files. If an open ticket or PR has someone fixing it, with a ` +
     `claim or PR less than 2 hours old, write nothing, and end your turn ` +
     `with one line: "already claimed: <link> by <who>".
-3. Claim it. If an open Topic about this failure is unclaimed, comment on ` +
+3. Claim it. If an open ticket about this failure is unclaimed, comment on ` +
     `it: "Claiming: a helm session is fixing this (main red since ${sha}: ` +
     `${info.workflows.map((w) => w.name).join(", ")}). PR to follow." If ` +
     `there is none, file "[RED] ${repo} main: <workflows> failing since ` +
@@ -168,21 +184,21 @@ export function fixerBrief(repo: string, info: Info): string {
 4. Read the failing logs (\`gh run view --log-failed\`). If the failure ` +
     `looks flaky (unrelated to the diff, or it passes locally), rerun the ` +
     `failed jobs once with \`gh run rerun --failed\`. If that passes, note ` +
-    `the flake on the Topic and end.
+    `the flake on the ticket and end.
 5. Fix the cause, not the symptom: no skipped tests, no loosened ` +
     `assertions, no retries added to hide it. The smallest change that is ` +
     `right. If within about 30 minutes the right fix is not clear, or it ` +
     `would be large, revert the breaking commit instead: the user allows ` +
-    `that. Say why in the PR and on the Topic, and mention the author.
+    `that. Say why in the PR and on the ticket, and mention the author.
 6. Before you open the PR, fetch main. If main is green already, stop.
 7. Open the PR, and merge it yourself as soon as its checks pass: the ` +
     `user allows that wherever the repo's own rules let an agent merge. If ` +
     `they require a review, request one and end your turn saying so.
-8. Comment on the Topic with the PR; when it lands, "Landed in #N, main ` +
-    `green at <sha>", and retitle a Topic you filed "[RESOLVED] …". End ` +
-    `with a short report.
+8. Comment on the ticket with the PR; when it lands, "Landed in #N, main ` +
+    `green at <sha>", and mark a ticket you filed resolved. End with a ` +
+    `short report.
 
-Give up, say why on the Topic, and release the claim ("Releasing the ` +
+Give up, say why on the ticket, and release the claim ("Releasing the ` +
     `claim.") if the fix needs a human decision (which revert, a product ` +
     `call), your PR's CI has been red twice for reasons of its own, or 2 ` +
     `hours have passed. This approval covers this break only.`;
@@ -522,7 +538,7 @@ export class RedCiWatch {
       await this.#options.start({
         id,
         cwd: row.root,
-        prompt: fixerBrief(repo, row.info),
+        prompt: fixerBrief(repo, row.info, this.#options.config.tracker),
         title: `Fix red main: ${repo}`,
         worktree: `red-ci/${sha7}`,
         issuedBy,

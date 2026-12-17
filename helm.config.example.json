@@ -36,15 +36,15 @@
   "quiet": {
     "graceMinutes": 15,
     "lowBattery": 30,
-    "heavy": ["tool build"],
+    "heavy": ["npm run build"],
     "light": ["deno task test:unit"]
   },
   "lifecycle": {
-    "~/Code/tool": {
+    "~/Code/app": {
       "stages": [
         {
           "name": "deployed",
-          "command": ["/path/to/is-tool-installed"]
+          "command": ["/path/to/is-app-installed"]
         },
         {
           "name": "active",

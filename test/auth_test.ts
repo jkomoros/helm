@@ -23,7 +23,7 @@ Deno.test("a direct loopback request is the local user", () => {
 });
 
 Deno.test("an allowlisted Tailscale login is accepted, whatever its case", () => {
-  const headers = { ...proxied, "tailscale-user-login": "The user@Example.com" };
+  const headers = { ...proxied, "tailscale-user-login": "Alice@Example.com" };
   assertEquals(check(headers), "alice@example.com");
 });
 

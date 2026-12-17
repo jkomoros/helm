@@ -9,6 +9,7 @@
  */
 
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { loadConfig } from "../src/config.ts";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
@@ -20,7 +21,8 @@ import { FakeDriver } from "../test/fake-driver.ts";
 const dataDir = Deno.args[0];
 const port = Number(Deno.args[1] ?? 4799);
 if (!dataDir) throw new Error("usage: perf-serve.ts <dataDir> [port]");
-const helmDir = Deno.env.get("HELM_DIR") ?? "/Users/me/Code/helm";
+const helmDir = Deno.env.get("HELM_DIR") ??
+  fileURLToPath(new URL("..", import.meta.url));
 const codeDir = join(import.meta.dirname!, "..");
 
 const config = loadConfig(helmDir);

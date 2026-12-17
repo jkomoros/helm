@@ -51,6 +51,13 @@ debt section.
   onto `<helm>`'s main instead of origin/main, so the PR carries them, and merge
   with `gh pr merge --merge`: a squash would leave the checkout's main diverged
   from origin.
+- helm's tracked code, tests and docs stay generic, so the repository could be
+  published as is: the owner's own projects, repositories, people, accounts and
+  machines live only in local config (`helm.config.json`, the data directory). A
+  personal integration is a generic mechanism in code (like
+  `selfPark.refReaders` or `redCi.tracker`) with the personal part in config.
+  Tests and docs use placeholders (`acme/app`, `~/Code/app`, alice).
+  `test/no_personal_test.ts` checks against an untracked `.personal-strings`.
 - `deno task check` and `deno task test` must pass before a commit.
 - A live session spends real subscription quota. Test against
   `test/fake-driver.ts` first; keep live prompts tiny and few.

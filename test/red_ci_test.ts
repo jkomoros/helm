@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import {
   activeRoots,
   assessRuns,
+  fixerBrief,
   RedCiError,
   type RedCiOptions,
   RedCiWatch,
@@ -268,9 +269,9 @@ Deno.test("a fixer that finds the break claimed shows the claim, and it is offer
   await watch.fix("acme/app", "local", "fixer-1");
   watch.turnEnded("someone-else", () => "already claimed: nope");
   assertEquals(state.status.cards[0].state, "fixing");
-  watch.turnEnded("fixer-1", () => "Looked.\n\nalready claimed: top/42 by bob");
+  watch.turnEnded("fixer-1", () => "Looked.\n\nalready claimed: tk-42 by bob");
   assertEquals(state.status.cards[0].state, "claimed");
-  assertEquals(state.status.cards[0].claim, "top/42 by bob");
+  assertEquals(state.status.cards[0].claim, "tk-42 by bob");
   advance(60 * 60 * 1000);
   await watch.tick();
   assertEquals(state.status.cards[0].state, "claimed");
@@ -547,4 +548,20 @@ Deno.test("wait_for_green through the bus: a quiet wait, and green wakes the age
   const bad = await r.driver.tool(id, "wait_for_green", { repo: "not a repo" });
   assertEquals(bad.isError, true);
   await r.host.stop();
+});
+
+Deno.test("the fixer claims on the configured tracker, else GitHub issues", () => {
+  const info = {
+    workflows: [{ name: "ci", url: "https://example.com/run/1" }],
+    sha: "abcdef1234",
+    since: "2026-01-01",
+  } as Parameters<typeof fixerBrief>[1];
+  assertStringIncludes(fixerBrief("acme/app", info), "gh issue list");
+  const own = fixerBrief("acme/app", info, "the team board: `board find`.");
+  assertStringIncludes(own, "The tracker is the team board: `board find`.");
+  assert(!own.includes("gh issue list"));
+  assertEquals(
+    redCiConfig({ tracker: " the team board. " }).tracker,
+    "the team board.",
+  );
 });

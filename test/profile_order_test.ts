@@ -37,7 +37,7 @@ Deno.test("profiles sort by ordinal, then the rest by name", () => {
     "~/.claude-third",
     "~/.claude-fourth",
     "~/.claude-second",
-    "~/.claude-other",
+    "~/.claude-spare",
     "~/.claude-primary",
     "~/.claude-tenth",
     "~/.claude-fifth",
@@ -51,7 +51,7 @@ Deno.test("profiles sort by ordinal, then the rest by name", () => {
     "~/.claude-fourth",
     "~/.claude-fifth",
     "~/.claude-tenth",
-    "~/.claude-other",
+    "~/.claude-spare",
     "~/.claude-work",
   ]);
   assertEquals(

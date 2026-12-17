@@ -1,16 +1,15 @@
 /**
- * The provider boundary. It follows the shape of the lib agent connector's
- * `AgentDriver` (`connectors/agents/connector/src/types.ts`), which helm will
- * later share drivers with, extended with the two things a live harness needs
- * and a batch collector does not: a callback for every streamed provider event
+ * The provider boundary. It follows the shape of an agent connector's
+ * `AgentDriver` interface, which helm may later share drivers with,
+ * extended with the two things a live harness needs and a batch collector does not: a callback for every streamed provider event
  * and a callback that asks the human for permission. The names of both
- * follow the sketch for the lib connector's own streaming extension
+ * follow the sketch for that connector's own streaming extension
  * (`onEvent`, `onPermissionRequest`, `PermissionRequest`,
  * `PermissionDecision`), so a driver can move between the two. The
  * difference is where they hang: there on one command's options, here on the
  * driver, because a helm session outlives any one command.
  *
- * Left out of v0, and present on the lib interface: `listSessions`,
+ * Left out of v0, and present on that interface: `listSessions`,
  * `readSession` and `setConfigOption`. helm's own event log is its record of a
  * session, so it has no inventory to read back yet.
  */
@@ -240,7 +239,7 @@ export interface PermissionDecision {
   native?: Record<string, unknown>;
 }
 
-/** One subscription limit of an account, in the lib connector's shape. */
+/** One subscription limit of an account, in that connector's shape. */
 export interface UsageLimit {
   /** `five-hour`, `seven-day`, or the provider's own name for the window. */
   window: string;

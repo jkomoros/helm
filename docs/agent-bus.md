@@ -428,11 +428,11 @@ helm itself makes: see "The user's words, relayed" below.
 
 ## The user's words, relayed
 
-The lead often has to pass on what the user said: "The user wants the tests green
-before anything lands". Retyped by the lead, that is the lead's claim about the
-user, and a child cannot tell a faithful quote from an invented one. So the bus
-has two integrity levels, and helm, never the sending agent, says which a piece
-of text is at:
+The lead often has to pass on what the user said: "The user wants the tests
+green before anything lands". Retyped by the lead, that is the lead's claim
+about the user, and a child cannot tell a faithful quote from an invented one.
+So the bus has two integrity levels, and helm, never the sending agent, says
+which a piece of text is at:
 
 1. **Peer content**: what an agent wrote. Context to weigh, as above.
 2. **Verified words of the user**: text helm copied out of its own log.

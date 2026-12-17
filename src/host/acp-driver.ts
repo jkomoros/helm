@@ -1,6 +1,6 @@
 /**
- * Drives an agent that serves the Agent Client Protocol on stdio, as the lib
- * connector's `acp` driver does. What is particular to one agent is an
+ * Drives an agent that serves the Agent Client Protocol on stdio, as an ACP
+ * client connector does. What is particular to one agent is an
  * `AcpAgent` (`antigravity.ts`).
  *
  * helm never reads a credential file, never sets an API key and never calls

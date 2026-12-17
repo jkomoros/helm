@@ -255,8 +255,8 @@ Deno.test("reserve accounts wait behind one muted line in the move menu", () => 
   const providers = [
     {
       ...claude,
-      profiles: ["~/.claude", "~/.claude-work", "~/.claude-other"],
-      reserveProfiles: ["~/.claude-other"],
+      profiles: ["~/.claude", "~/.claude-work", "~/.claude-spare"],
+      reserveProfiles: ["~/.claude-spare"],
     },
     {
       ...codex,
@@ -275,7 +275,7 @@ Deno.test("reserve accounts wait behind one muted line in the move menu", () => 
     "--",
     "~ Reserve accounts (2) >",
     "  # Claude",
-    "  ~ P ~/.claude-other",
+    "  ~ P ~/.claude-spare",
     "  # Codex",
     "  ~ P ~/.codex-spare",
   ]);
@@ -284,7 +284,7 @@ Deno.test("reserve accounts wait behind one muted line in the move menu", () => 
 
   // On a reserve account already, the others are still kept back.
   const onReserve = sessionMenu(
-    session({ profile: "~/.claude-other" }),
+    session({ profile: "~/.claude-spare" }),
     context(actions, { providers: [providers[0]] }),
   );
   const moveOn = find(onReserve, "Move to account");

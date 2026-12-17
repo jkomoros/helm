@@ -21,7 +21,11 @@ import {
 import { type LifecycleConfig, lifecycleConfig } from "./host/lifecycle.ts";
 import { DEFAULT_RED_CI_CONFIG, type RedCiConfig } from "./host/red-ci.ts";
 import { DEFAULT_QUIET_CONFIG, type QuietConfig } from "./host/quiet.ts";
-import { DEFAULT_SELF_PARK_CONFIG, type SelfParkConfig } from "./host/waits.ts";
+import {
+  DEFAULT_SELF_PARK_CONFIG,
+  type RefReader,
+  type SelfParkConfig,
+} from "./host/waits.ts";
 import {
   DEFAULT_WATCH_CONFIG,
   type WatchConfig,
@@ -175,14 +179,14 @@ export interface HelmConfig {
   /**
    * What "deployed" and "active" mean for a repository, for the lifecycle
    * line on the overview (`src/host/lifecycle.ts`). Keyed by the
-   * repository's primary checkout (`~/Code/tool`) or the GitHub
+   * repository's primary checkout (`~/Code/app`) or the GitHub
    * `owner/name` its `origin` names; each has a list of stages after
    * landing, in order:
    *
    * ```json
    * "lifecycle": {
-   *   "~/Code/tool": { "stages": [
-   *     { "name": "deployed", "command": ["~/bin/tool-installed"] },
+   *   "~/Code/app": { "stages": [
+   *     { "name": "deployed", "command": ["~/bin/app-installed"] },
    *     { "name": "active", "command": ["~/bin/dans-build-has"],
    *       "timeoutSeconds": 30 }
    *   ] }
@@ -423,14 +427,16 @@ export function quietConfig(raw: unknown): QuietConfig {
 }
 
 export function redCiConfig(raw: unknown): RedCiConfig {
-  const config = { ...DEFAULT_RED_CI_CONFIG, off: [] as string[] };
+  const config: RedCiConfig = { ...DEFAULT_RED_CI_CONFIG, off: [] };
   if (raw === undefined) return config;
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new Error("helm config: redCi must be an object");
   }
   const given = raw as Record<string, unknown>;
   for (const key of Object.keys(given)) {
-    if (!(key in config)) throw new Error(`helm config: unknown redCi.${key}`);
+    if (!(key in config) && key !== "tracker") {
+      throw new Error(`helm config: unknown redCi.${key}`);
+    }
   }
   if (given.enabled !== undefined) {
     if (typeof given.enabled !== "boolean") {
@@ -446,6 +452,12 @@ export function redCiConfig(raw: unknown): RedCiConfig {
     config.pollMinutes = minutes;
   }
   config.off = stringList(given.off, "redCi.off") ?? [];
+  if (given.tracker !== undefined) {
+    if (typeof given.tracker !== "string" || !given.tracker.trim()) {
+      throw new Error("helm config: redCi.tracker must be words");
+    }
+    config.tracker = given.tracker.trim();
+  }
   return config;
 }
 
@@ -571,13 +583,55 @@ export function selfParkConfig(raw: unknown): SelfParkConfig {
     }
     config.judgeCallsPerDay = value;
   }
-  if (given.labsDir !== undefined) {
-    if (typeof given.labsDir !== "string" || !given.labsDir.trim()) {
-      throw new Error("helm config: selfPark.labsDir must be a directory");
-    }
-    config.labsDir = given.labsDir.trim();
+  if (given.refReaders !== undefined) {
+    config.refReaders = refReaders(given.refReaders);
   }
   return config;
+}
+
+/** `selfPark.refReaders`: each a name, a pattern, a command and a cwd. */
+function refReaders(raw: unknown): RefReader[] {
+  const where = "helm config: selfPark.refReaders";
+  if (!Array.isArray(raw)) throw new Error(`${where} must be a list`);
+  return raw.map((item, index) => {
+    const at = `${where}[${index}]`;
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new Error(`${at} must be an object`);
+    }
+    const given = item as Record<string, unknown>;
+    for (const key of Object.keys(given)) {
+      if (!["name", "pattern", "command", "cwd"].includes(key)) {
+        throw new Error(`${at}: unknown key ${key}`);
+      }
+    }
+    const { name, pattern, command, cwd } = given;
+    if (typeof name !== "string" || !name.trim()) {
+      throw new Error(`${at}.name must be a name`);
+    }
+    if (typeof pattern !== "string" || !pattern) {
+      throw new Error(`${at}.pattern must be a regular expression`);
+    }
+    try {
+      new RegExp(pattern);
+    } catch {
+      throw new Error(`${at}.pattern is not a regular expression`);
+    }
+    if (
+      !Array.isArray(command) || command.length === 0 ||
+      command.some((word) => typeof word !== "string")
+    ) {
+      throw new Error(`${at}.command must be a list of words`);
+    }
+    if (cwd !== undefined && (typeof cwd !== "string" || !cwd.trim())) {
+      throw new Error(`${at}.cwd must be a directory`);
+    }
+    return {
+      name: name.trim(),
+      pattern,
+      command: command as string[],
+      ...(typeof cwd === "string" ? { cwd: cwd.trim() } : {}),
+    };
+  });
 }
 
 function coordinatorConfig(raw: unknown): CoordinatorConfig {
@@ -661,8 +715,8 @@ export const HANDOFF_CONFIG = join(
 
 /**
  * The Claude profiles Claude Account Handoff keeps in reserve: those it gives
- * a positive priority, by their directory's name (`claude-other` is
- * `~/.claude-other`). None when the file is missing or unreadable.
+ * a positive priority, by their directory's name (`claude-spare` is
+ * `~/.claude-spare`). None when the file is missing or unreadable.
  */
 export function handoffReserves(path: string = HANDOFF_CONFIG): string[] {
   let parsed: unknown;

@@ -404,7 +404,11 @@ Deno.test("a held message is not given once the user has widened the child past 
   await execute({ kind: "set-mode", sessionId: parent, mode: "default" });
   finish(child, "first report");
   await settle();
-  await execute({ kind: "prompt", sessionId: child, text: "a word from the user" });
+  await execute({
+    kind: "prompt",
+    sessionId: child,
+    text: "a word from Alice",
+  });
   const held = await driver.tool(parent, "send_message", {
     to: child,
     text: "now edit every file",
@@ -420,7 +424,7 @@ Deno.test("a held message is not given once the user has widened the child past 
   assertStringIncludes(refused.text, "only the user may direct it");
   // ...and the held one stays held: it would start a turn in auto.
   driver.calls = [];
-  finish(child, "answered the user");
+  finish(child, "answered Alice");
   await settle();
   assertEquals(toSession(driver, child), []);
   const mode = (id: string) =>
@@ -515,7 +519,7 @@ Deno.test("a restart does not give a held message to a child the user widened pa
   await before.execute({
     kind: "prompt",
     sessionId: child,
-    text: "a word from the user",
+    text: "a word from Alice",
   });
   const held = await before.driver.tool(parent, "send_message", {
     to: child,
@@ -661,7 +665,11 @@ Deno.test("a held message is not given once the user has put its sender in plan 
   const child = await spawn(parent);
   finish(child, "first report");
   await settle();
-  await execute({ kind: "prompt", sessionId: child, text: "a word from the user" });
+  await execute({
+    kind: "prompt",
+    sessionId: child,
+    text: "a word from Alice",
+  });
   const held = await driver.tool(parent, "send_message", {
     to: child,
     text: "now edit every file",
@@ -669,7 +677,7 @@ Deno.test("a held message is not given once the user has put its sender in plan 
   assertStringIncludes(held.text, "held");
   await execute({ kind: "set-mode", sessionId: parent, mode: "plan" });
   driver.calls = [];
-  finish(child, "answered the user");
+  finish(child, "answered Alice");
   await settle();
   assertEquals(toSession(driver, child), []);
   await host.stop();

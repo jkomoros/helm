@@ -1,8 +1,7 @@
 /**
  * The version an open page compares itself against. A page that learns the
  * server now reports a different version reloads, so a restart onto new code
- * reaches every open tab without anyone refreshing. Same idea as the lib
- * dashboard's `version.ts`.
+ * reaches every open tab without anyone refreshing. A common live-reload idea.
  */
 
 /** A version that changes on every restart, for a checkout with no commit. */

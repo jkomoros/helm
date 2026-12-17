@@ -2167,7 +2167,7 @@ export class HelmApp extends LitElement {
           <button
             class="primary"
             ?disabled="${this.#busy.has(busy)}"
-            title="Start a session that claims it on Tickets, fixes it and lands the fix. This click approves those for this break."
+            title="Start a session that claims it on the tracker, fixes it and lands the fix. This click approves those for this break."
             @click="${() => answer("fix")}"
           >${this.#busy.has(busy) ? "Starting…" : "Fix it"}</button>
           <button

@@ -16,11 +16,11 @@ window).
 
 A subscription's quota is use-it-or-lose-it. On 2026-12-16 Gemini's 5-hour
 window was at 0.4% with its reset at 6:42pm, and its week was at 0.1%. A Claude
-account (`~/.claude-third`) was at 14% of its week, two days before the reset.
-Whatever is unused at a reset is gone. Meanwhile there is a standing list of
-things worth doing: perf work, refactors, the permissions debt, features the
-user asked for once and never got. Nobody starts them, because each one costs
-quota the user would rather keep for the day's work.
+account was at 14% of its week, two days before the reset. Whatever is unused at
+a reset is gone. Meanwhile there is a standing list of things worth doing: perf
+work, refactors, the permissions debt, features the user asked for once and
+never got. Nobody starts them, because each one costs quota the user would
+rather keep for the day's work.
 
 So when an account is about to reset with a lot left, helm should spend that
 quota on the most valuable items from a standing backlog. It does this by

@@ -13,10 +13,11 @@
 > Nothing changes until you press Apply, and then all of it does at once. The
 > words in the boxes become your claims… **[Apply] Dismiss**
 
-The user read it as "yup, I goofed, press Apply and I'll take it out of the queue",
-and asked why it is in the queue at all, and what he is supposed to do. He also
-asked for pacing: the prepared claims should come a few at a time, with a way to
-page to the next one, so he can work through the whole list slowly.
+The user read it as "yup, I goofed, press Apply and I'll take it out of the
+queue", and asked why it is in the queue at all, and what they are supposed to
+do. They also asked for pacing: the prepared claims should come a few at a time,
+with a way to page to the next one, so they can work through the whole list
+slowly.
 
 How this was checked: a second helm on a temporary data directory, seeded
 through the real `ClaimsEngine` with canned agent answers (a seed load, six
@@ -51,24 +52,24 @@ card, built for reshaping claims that are live. So a "you're right, my mistake"
 reads as a new chore, with Apply as the primary button and a paragraph about
 boxes that are not there.
 
-And Apply is the wrong outcome as well as the wrong weight. The user said "this was
-a feature I wanted built", which is exactly a **set aside: feature request**.
-Withdrawing marks it _retracted_ and files it under **Gone**, where the "Send it
-to be built" press is never offered. Seen in the test helm: Apply → Gone,
-`retracted`.
+And Apply is the wrong outcome as well as the wrong weight. The user said "this
+was a feature I wanted built", which is exactly a **set aside: feature
+request**. Withdrawing marks it _retracted_ and files it under **Gone**, where
+the "Send it to be built" press is never offered. Seen in the test helm: Apply →
+Gone, `retracted`.
 
 **Fix.** For a claim nobody affirmed and no agent is told, a note saying it is
 not a claim should take it out at once, as the right kind:
 
 - _Server (phase 2):_ the reply agent may answer with a `class` for the claim it
   is about, as the gardener already may. Under the same `#mayClass` rule (not
-  `owner`, not active, not sorted by him) it takes effect at once: the item is
+  `owner`, not active, not sorted by them) it takes effect at once: the item is
   set aside, the reply says so, and the card is gone from Next. For a claim he
   has affirmed it stays a suggestion card. This is the rule PR #14 already
   wrote, extended from the gardener to the reply. No new trust.
 - _Server (phase 2):_ the reply agent no longer drafts a withdraw-only
   resolution of untold, unaffirmed claims. Withdrawing a proposal is "No" on its
-  card, which he can press himself.
+  card, which they can press themselves.
 - _Page (phase 1, now):_ until then, a resolution whose only change is to
   withdraw claims nobody affirmed and no agent is told is drawn as a small "Drop
   this proposal?" card. It has the claim struck through, the thread, and one row
@@ -80,7 +81,7 @@ not a claim should take it out at once, as the right kind:
 
 Five full cards at once, each with its own decision, read as a form to fill in,
 not a next thing to do. "Later" hides a card until reload, with no way back to
-it except "Bring back the N set aside". Nothing says how far through he is.
+it except "Bring back the N set aside". Nothing says how far through they are.
 
 **Fix (phase 1).** Next shows **one card at a time**, in **rounds of five**:
 
@@ -88,22 +89,22 @@ it except "Bring back the N set aside". Nothing says how far through he is.
   within the round. → is "skip for now". The card comes back later in the round.
 - Deciding a card moves to the next one in the round.
 - When the round is done: "That's five. 14 more are waiting." **[Next five]**. A
-  round stops by itself. He can leave after any round with nothing half-done.
+  round stops by itself. They can leave after any round with nothing half-done.
 - A card the reply agent replaces (a note on an affirm card that drafts a
   resolution) takes the old card's place in the round, so the conversation does
   not jump away.
 
-That is the "dribble in, page through, do the next one" he asked for. It is pure
-page state, so the server ranking stays as it is.
+That is the "dribble in, page through, do the next one" they asked for. It is
+pure page state, so the server ranking stays as it is.
 
 ### 3. Each card has many decisions, and no obvious one
 
 The affirm card has two buttons that both start "Yes", and they ask a question
-he has not been asked: "teach agents" or "just record it". Which one is primary
-comes from a word list. In the test helm "Run the tests without asking first"
-was flagged _may be record-only_ and "Yes, just record it" became the primary
-button, so the plain yes was the less likely press. Then come Tweak, No, two
-"Not a claim" buttons, a note box, "Why" and "Later".
+they have not been asked: "teach agents" or "just record it". Which one is
+primary comes from a word list. In the test helm "Run the tests without asking
+first" was flagged _may be record-only_ and "Yes, just record it" became the
+primary button, so the plain yes was the less likely press. Then come Tweak, No,
+two "Not a claim" buttons, a note box, "Why" and "Later".
 
 **Fix (phase 1).** One primary press per card, and everything else quieter:
 
@@ -119,14 +120,14 @@ does not flag a claim as outward on its own. Today it flips the primary button.
 
 ### 4. Who said what is mislabelled
 
-A resolution drafted by the reply agent, in answer to his note, is labelled
+A resolution drafted by the reply agent, in answer to their note, is labelled
 "drafted by the gardener, a model": `reply()` stores it with `GARDENER` as its
-author. He never asked the gardener anything.
+author. They never asked the gardener anything.
 
 **Fix (phase 1).** A resolution with `about` set is labelled "drafted by a
 model, from your note". Phase 2 could give replies their own `by`.
 
-### 5. Words that make him decode the system
+### 5. Words that make them decode the system
 
 One flow uses: proposed, held, held: just recorded, unsettled, active, told,
 standing, set aside, gone, retracted, withdrawn, dismissed, later, reach,
@@ -153,7 +154,7 @@ one word: **Drop**.
 
 The add-a-claim form, with a scope field and a three-way select, sits above the
 queue on every tab. On Next it pushes the card down and invites typing before
-deciding. Most claims come from what he types into sessions anyway.
+deciding. Most claims come from what they type into sessions anyway.
 
 **Fix (phase 2, page).** The form is a "+ Add a claim" button that opens it. The
 paragraph about Next becomes a single line under the strip.
@@ -180,7 +181,7 @@ No server, protocol or stored-data change; no rule changes.
 2. A withdraw-only resolution of untold, unaffirmed claims is a "Drop this
    proposal?" card with Drop / Not a claim / Keep.
 3. Affirm card: one primary yes and No; the rest on one quiet row.
-4. A resolution drafted from his note is labelled so; the Apply paragraph
+4. A resolution drafted from their note is labelled so; the Apply paragraph
    shrinks to one line, shown only with boxes.
 5. The agent-turn whitespace fix.
 
@@ -195,10 +196,10 @@ below: yes, the agent sets the proposal aside on its own, with Undo.
 
 What was built, where it differs from the lines above: a reply's class takes
 effect for the one claim the note is about, and the card stays on Next as "Set
-aside from what you said", with helm's own sentence and **Undo** under his note,
-until he carries on. A withdraw-only draft that comes anyway is dropped, and
-helm says "No" on the card drops it. Replies are stored as by `reply`. The word
-list was narrowed, each claim not yet decided had its mark worked out again
+aside from what you said", with helm's own sentence and **Undo** under their
+note, until they carry on. A withdraw-only draft that comes anyway is dropped,
+and helm says "No" on the card drops it. Replies are stored as by `reply`. The
+word list was narrowed, each claim not yet decided had its mark worked out again
 once, and the extractor's own "outward" was narrowed to match. The wide list is
 kept only to guard what the writer may draft. See `docs/claims.md`, "Saying
 more".

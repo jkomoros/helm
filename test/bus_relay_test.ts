@@ -174,7 +174,7 @@ Deno.test("a relay is passed on whole with its chain, a quote only marks lines, 
 
 Deno.test("a session relays only words typed to it or relayed to it", async () => {
   const { host, driver, start, spawn, execute } = await rig();
-  const parent = await start("the parent's secret brief from the user");
+  const parent = await start("the parent's secret brief from Alice");
   const other = await start("another family's words");
   const child = await spawn(parent);
   await execute({

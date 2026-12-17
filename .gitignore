@@ -7,3 +7,5 @@ node_modules/
 .DS_Store
 *.log
 /dist/
+# Personal strings the no-personal test looks for (test/no_personal_test.ts).
+/.personal-strings

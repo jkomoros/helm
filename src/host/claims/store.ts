@@ -5,9 +5,9 @@
  * added.
  *
  * Two things live here. `ClaimLedger` is the claims themselves, their
- * sources and their links: the part the ACE wants engine has its own store
+ * sources and their links: the part a shared claims engine would have its own store
  * for, kept behind that interface so it can be synced there or replaced by
- * it (`docs/claims.md`, "Glidepath"). The rest is helm's own bookkeeping
+ * it. The rest is helm's own bookkeeping
  * around them: the queue of typed messages, runs, questions, wordings and
  * the gardener's suggestions.
  */
@@ -411,7 +411,7 @@ const COLUMN: Record<keyof ClaimFields, string> = {
 
 /**
  * The claims, their sources and their links: what a claims store has to do
- * for helm, whoever keeps it. The words are the wants engine's (`write`, a
+ * for helm, whoever keeps it. The words are a claims engine's (`write`, a
  * claim's `sources` and `links`), and nothing in it is SQLite's.
  */
 export interface ClaimLedger {

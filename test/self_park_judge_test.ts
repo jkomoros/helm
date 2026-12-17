@@ -7,12 +7,10 @@ import { rig, settle } from "./bus-rig.ts";
 
 type Rig = Awaited<ReturnType<typeof rig>>;
 
-const lib = Deno.makeTempDirSync({ prefix: "helm-lib-" });
-const key = `${lib}/identity.key`;
-Deno.writeTextFileSync(key, "not a key");
+const tracker = Deno.makeTempDirSync({ prefix: "helm-tracker-" });
 globalThis.addEventListener(
   "unload",
-  () => Deno.removeSync(lib, { recursive: true }),
+  () => Deno.removeSync(tracker, { recursive: true }),
 );
 
 const github: Runner = (program, args) => {
@@ -35,15 +33,26 @@ const github: Runner = (program, args) => {
   return Promise.resolve({ ok: false, stdout: "", stderr: "no" });
 };
 
-const tickets: CheckRunner = (command) =>
-  Promise.resolve({
+/** Where each ticket read ran, and what it ran. */
+const reads: { command: string[]; cwd: string }[] = [];
+
+const tickets: CheckRunner = (command, options) => {
+  reads.push({ command, cwd: options.cwd });
+  return Promise.resolve({
     code: 0,
-    stdout: `# ${command[5]}: The parser\n\nResolved: the fix is in.\n`,
+    stdout: `# ${command[2]}: The parser\n\nResolved: the fix is in.\n`,
     timedOut: false,
   });
+};
+
+const reader = {
+  name: "Tickets",
+  pattern: "\\btk-\\d+\\b",
+  command: ["tickets", "show", "{ref}"],
+  cwd: tracker,
+};
 
 async function judged(options: { calls?: number } = {}) {
-  Deno.env.set("APP_IDENTITY", key);
   const r = await rig({
     run: github,
     waitCheck: tickets,
@@ -51,7 +60,7 @@ async function judged(options: { calls?: number } = {}) {
       enabled: true,
       judgeModel: "sonnet",
       judgeCallsPerDay: options.calls ?? 50,
-      labsDir: lib,
+      refReaders: [reader],
     },
   });
   const id = await r.start();
@@ -59,7 +68,7 @@ async function judged(options: { calls?: number } = {}) {
     conditions: [{
       kind: "text",
       criteria: "Dana approves #7",
-      refs: ["top/12"],
+      refs: ["tk-12"],
     }],
     summary: "Dana's approval",
   });
@@ -98,20 +107,24 @@ const woken = (r: Rig, id: string) =>
 const record = (r: Rig, id: string) =>
   r.host.listSessions().find((s) => s.id === id)!;
 
-Deno.test("refs name GitHub numbers, Tickets and links helm cannot read", () => {
+Deno.test("refs name GitHub numbers, readers' refs and links helm cannot read", () => {
   assertEquals(
-    refsIn([
-      "https://github.com/acme/app/pull/7",
-      "other/lib#3 and #9, top/12",
-      "https://example.com/doc",
-    ], "acme/app"),
+    refsIn(
+      [
+        "https://github.com/acme/app/pull/7",
+        "other/lib#3 and #9, tk-12",
+        "https://example.com/doc",
+      ],
+      "acme/app",
+      [reader],
+    ),
     {
       github: [
         { repo: "acme/app", number: 7 },
         { repo: "other/lib", number: 3 },
         { repo: "acme/app", number: 9 },
       ],
-      tickets: ["top/12"],
+      read: [{ reader, ref: "tk-12" }],
       other: ["https://example.com/doc"],
     },
   );
@@ -136,7 +149,12 @@ Deno.test("the judge reads the evidence, and its met wakes on its quote", async 
   assertStringIncludes(prompt, "Dana approves #7");
   assertStringIncludes(prompt, "== acme/app#7 ==");
   assertStringIncludes(prompt, "Fix the parser [OPEN]");
-  assertStringIncludes(prompt, "== top/12 ==");
+  assertStringIncludes(prompt, "== tk-12 ==");
+  assertStringIncludes(prompt, "# tk-12: The parser");
+  assertEquals(reads.at(-1), {
+    command: ["tickets", "show", "tk-12"],
+    cwd: tracker,
+  });
   assertStringIncludes(prompt, "abc123 Bump (Dana)");
   assertStringIncludes(prompt, "Parked until Dana approves.");
   const [wake] = woken(r, id);

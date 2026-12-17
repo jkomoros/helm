@@ -10,10 +10,11 @@ triggers immediately, or worst case like every 6 hours or whatever have a little
 agent look at the wake up criteria and decide whether it triggered."
 
 Today an agent blocked on something that will happen later (a PR to merge, CI to
-go green, a teammate's Topic reply, a time of day) has three bad choices: poll
-in a loop and burn quota, end its turn and hope someone wakes it, or ask the
-user to remember. helm already watches GitHub, knows when sessions end turns,
-and can start a turn. So the agent says what it waits on, and helm watches.
+go green, a teammate's reply on a ticket, a time of day) has three bad choices:
+poll in a loop and burn quota, end its turn and hope someone wakes it, or ask
+the user to remember. helm already watches GitHub, knows when sessions end
+turns, and can start a turn. So the agent says what it waits on, and helm
+watches.
 
 ## The short version
 
@@ -128,11 +129,18 @@ helm gathers the evidence, about 8 KB at most:
 - `git log origin/<default> --since=<parkedAt>` in its repository;
 - bus messages it has received since it parked;
 - its previous verdict;
-- for a `top/NNN` ref, a read-only `deno task -q tickets show top/NNN --last 5`,
-  run from `selfPark.labsDir` (`~/Code/lib`). Read commands only; helm checks
-  that the identity key (`APP_IDENTITY`, or
-  `~/.config/acme/identity.key`) exists and never reads or prints it.
-  Without the lib checkout or the key the card says so.
+- for a ref a configured reader knows (`selfPark.refReaders`), what its command
+  prints: each reader maps a regular expression to a read-only command, run with
+  `{ref}` replaced by the matched ref, in its `cwd` (else the session's
+  directory). A first word `deno` is helm's own Deno. A failed read is said on
+  the card. For example, a team tracker's tickets:
+
+  ```json
+  "selfPark": { "refReaders": [{
+    "name": "tickets", "pattern": "\\btk-\\d+\\b",
+    "command": ["tickets", "show", "{ref}"], "cwd": "~/Code/tracker-cli"
+  }] }
+  ```
 
 It answers JSON
 `{verdict: met | not-yet | cant-tell | needs-user, condition,
@@ -149,7 +157,7 @@ dropped. **Check now** on the card asks the judge at once (within the day's
 budget).
 
 Config, under `selfPark` in `helm.config.json`: `judgeModel` ("sonnet"),
-`judgeCallsPerDay` (50; 0 refuses `text` conditions), `labsDir` ("~/Code/lib").
+`judgeCallsPerDay` (50; 0 refuses `text` conditions), `refReaders` (none).
 
 ## 5½. Trial starts
 
@@ -216,8 +224,8 @@ queue, a recorded system prompt (reason `wake`), then the driver. It says:
 2. **Watched**: `ci-green`, `pr`, `landed` and `command` (with permission), on
    one shared wait-watch tick every 10 minutes (CI every 5), deduplicated by
    kind, repository and target. gh missing is said once, on the card.
-3. **The judge**: `text`, Sonnet, the Tickets probe, and the overview card's
-   buttons.
+3. **The judge**: `text`, Sonnet, configured ref readers, and the overview
+   card's buttons.
 4. **Worktrees on archive**: when the user archives a session, helm removes its
    linked worktree if it is clean, nothing is uncommitted, and its branch is
    merged or pushed. This replaces agents removing their own worktree as the
@@ -232,7 +240,7 @@ queue, a recorded system prompt (reason `wake`), then the driver. It says:
 
 - `command` is in v1, behind a permission prompt.
 - The judge is Sonnet, not Haiku, every 6 hours.
-- The judge may read Tickets, read-only.
+- The judge may read configured refs, read-only.
 - At the deadline the user is asked; the agent is not woken.
 - `wait_for_green` (#43, built alongside) is now shorthand for one `ci-green`
   condition, read on the red CI watch's tick; its old table's waits are made

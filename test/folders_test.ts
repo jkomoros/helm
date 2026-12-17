@@ -14,10 +14,10 @@ globalThis.addEventListener(
 );
 for (
   const dir of [
-    "acme-tool",
+    "acme-webapp",
     "helm",
     "helm-old",
-    "tol",
+    "webap",
     ".hidden",
     "helm/src",
     "helm/test",
@@ -32,10 +32,10 @@ Deno.test("a path being typed is offered the folders it could go on to", () => {
   ]);
   // A trailing slash lists what is in it, hidden folders left out.
   assertEquals(folderSuggestions(`${root}/`), [
-    `${root}/acme-tool`,
+    `${root}/acme-webapp`,
     `${root}/helm`,
     `${root}/helm-old`,
-    `${root}/tol`,
+    `${root}/webap`,
   ]);
   // A folder that is there offers those beside it, and what is in it.
   assertEquals(folderSuggestions(`${root}/helm`), [
@@ -48,9 +48,9 @@ Deno.test("a path being typed is offered the folders it could go on to", () => {
 
 Deno.test("a folder that is not there is offered near matches", () => {
   // Held in a longer name, then a typo away.
-  assertEquals(folderSuggestions(`${root}/tool`), [
-    `${root}/acme-tool`,
-    `${root}/tol`,
+  assertEquals(folderSuggestions(`${root}/webapp`), [
+    `${root}/acme-webapp`,
+    `${root}/webap`,
   ]);
   assertEquals(folderSuggestions(`${root}/hlem`), []);
   assertEquals(folderSuggestions(`${root}/hellm`), [`${root}/helm`]);
@@ -71,7 +71,7 @@ Deno.test("a path typed with ~ keeps it", () => {
 });
 
 Deno.test("edit distance counts single-character edits", () => {
-  assertEquals(editDistance("tool", "tol"), 1);
+  assertEquals(editDistance("webapp", "webap"), 1);
   assertEquals(editDistance("helm", "helm"), 0);
   assertEquals(editDistance("", "abc"), 3);
 });

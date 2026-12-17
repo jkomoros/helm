@@ -253,7 +253,11 @@ Deno.test("a peer's message does not cut into a turn the user started", async ()
   finish(asker, "idle");
   finish(owner, "idle");
   await settle();
-  await execute({ kind: "prompt", sessionId: owner, text: "a word from the user" });
+  await execute({
+    kind: "prompt",
+    sessionId: owner,
+    text: "a word from Alice",
+  });
   driver.calls = [];
   const held = await driver.tool(asker, "send_message", {
     to: owner,
@@ -262,7 +266,7 @@ Deno.test("a peer's message does not cut into a turn the user started", async ()
   assertEquals(held.isError, false, held.text);
   assertStringIncludes(held.text, "the user is working with it now");
   assertEquals(given(driver, owner), []);
-  finish(owner, "answered the user");
+  finish(owner, "answered Alice");
   await settle();
   assertEquals(given(driver, owner).length, 1);
   assertStringIncludes(given(driver, owner)[0], "a question");

@@ -25,7 +25,7 @@ export interface QuietConfig {
   graceMinutes: number;
   /** Battery percentage at or under which helm slows down; 0: never. */
   lowBattery: number;
-  /** More commands held in a demo: a prefix of words, e.g. "tool build". */
+  /** More commands held in a demo: a prefix of words, e.g. "npm run build". */
   heavy: string[];
   /** Commands let through that would otherwise be held, e.g. "make lint". */
   light: string[];

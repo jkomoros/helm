@@ -9,6 +9,7 @@
  */
 
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
 import { loadConfig } from "../src/config.ts";
@@ -21,7 +22,8 @@ if (!dataDir || !sessionId) {
   throw new Error("usage: perf-replay.ts <dataDir> <sessionId> [events]");
 }
 const count = Number(countArg ?? 300);
-const helmDir = Deno.env.get("HELM_DIR") ?? "/Users/me/Code/helm";
+const helmDir = Deno.env.get("HELM_DIR") ??
+  fileURLToPath(new URL("..", import.meta.url));
 const path = join(dataDir, "helm.db");
 
 // The events to play, read before helm opens the file.

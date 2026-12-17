@@ -34,12 +34,12 @@ async function rig(
     store,
     drivers: [claude, codex],
     config: {
-      profiles: ["~/.claude-other", "~/.claude", "~/.claude-second"],
+      profiles: ["~/.claude-spare", "~/.claude", "~/.claude-second"],
       defaultProfile,
       defaultMode: "auto",
       codexProfiles: ["~/.codex", "~/.codex-spare"],
       defaultCodexProfile: "~/.codex",
-      reserveProfiles: ["~/.claude-other", "~/.codex-spare"],
+      reserveProfiles: ["~/.claude-spare", "~/.codex-spare"],
       defaultSandbox: false,
       idleReleaseMinutes: 0,
       nameSessions: false,
@@ -171,15 +171,15 @@ Deno.test("reserve profiles come from the config and Claude Account Handoff", ()
     Deno.writeTextFileSync(
       handoff,
       JSON.stringify({
-        profilePriorities: { "claude-other": 100, "claude-second": 0 },
+        profilePriorities: { "claude-spare": 100, "claude-second": 0 },
         usageExcludedProfiles: ["claude"],
       }),
     );
-    assertEquals(handoffReserves(handoff), ["~/.claude-other"]);
+    assertEquals(handoffReserves(handoff), ["~/.claude-spare"]);
     assertEquals(handoffReserves(join(dir, "missing.json")), []);
     const config = resolveConfig(
       {
-        profiles: ["~/.claude-second", "~/.claude-other"],
+        profiles: ["~/.claude-second", "~/.claude-spare"],
         codexProfiles: ["~/.codex"],
         reserveProfiles: [join(homedir(), ".codex")],
         claudeExecutable: "claude",
@@ -189,7 +189,7 @@ Deno.test("reserve profiles come from the config and Claude Account Handoff", ()
       "/x",
       handoff,
     );
-    assertEquals(config.reserveProfiles, ["~/.codex", "~/.claude-other"]);
+    assertEquals(config.reserveProfiles, ["~/.codex", "~/.claude-spare"]);
     // A profile helm does not offer is not made one by the other tool.
     const other = resolveConfig(
       { profiles: ["~/.claude-second"], codexProfiles: ["~/.codex"] },
@@ -204,11 +204,11 @@ Deno.test("reserve profiles come from the config and Claude Account Handoff", ()
 
 Deno.test("a reserve profile is never the default, even when the config names it", async () => {
   const { host, claude, start, session } = await rig({
-    defaultProfile: "~/.claude-other",
+    defaultProfile: "~/.claude-spare",
   });
   const [claudeInfo, codexInfo] = host.describe().providers;
   assertEquals(claudeInfo.defaultProfile, "~/.claude");
-  assertEquals(claudeInfo.reserveProfiles, ["~/.claude-other"]);
+  assertEquals(claudeInfo.reserveProfiles, ["~/.claude-spare"]);
   assertEquals(codexInfo.defaultProfile, "~/.codex");
   assertEquals(codexInfo.reserveProfiles, ["~/.codex-spare"]);
   // A session that names no profile lands on the default.
@@ -225,14 +225,14 @@ Deno.test("a reserve profile is used only on the human's explicit yes", async ()
     cwd,
     prompt: "hi",
     trustDirectory: true,
-    profile: "~/.claude-other",
+    profile: "~/.claude-spare",
   };
   const refused = await execute(base);
   assertEquals(refused.status, "failed");
   assertEquals(refused.error?.code, "reserve-profile");
   assertEquals(
     refused.error?.message,
-    "~/.claude-other is a reserve account, used only with your permission.",
+    "~/.claude-spare is a reserve account, used only with your permission.",
   );
   // Not at an agent's word, nor helm's.
   for (const issuedBy of ["session:other", "helm"]) {
@@ -242,8 +242,8 @@ Deno.test("a reserve profile is used only on the human's explicit yes", async ()
   assertEquals(claude.calls, []);
   assertEquals(host.listSessions(), []);
 
-  const id = await start({ profile: "~/.claude-other", useReserve: true });
-  assertEquals(session(id).profile, "~/.claude-other");
+  const id = await start({ profile: "~/.claude-spare", useReserve: true });
+  assertEquals(session(id).profile, "~/.claude-spare");
   // Messages to a session already there need no new yes.
   claude.emit(id, claudeEvents.result());
   const prompt = await execute({ kind: "prompt", sessionId: id, text: "go" });
@@ -255,13 +255,13 @@ Deno.test("a reserve profile is used only on the human's explicit yes", async ()
   const move = {
     kind: "move",
     sessionId: other,
-    profile: "~/.claude-other",
+    profile: "~/.claude-spare",
   };
   assertEquals((await execute(move)).error?.code, "reserve-profile");
   assertEquals(session(other).profile, "~/.claude");
   const moved = await execute({ ...move, useReserve: true });
   assertEquals(moved.status, "succeeded", JSON.stringify(moved));
-  assertEquals(session(other).profile, "~/.claude-other");
+  assertEquals(session(other).profile, "~/.claude-spare");
   // To another provider, its default is not a reserve one.
   const across = await execute({
     kind: "move",
@@ -283,7 +283,7 @@ Deno.test("the page's yes reaches the host only as the user's", () => {
         kind: "start",
         cwd: "/x",
         prompt: "hi",
-        profile: "~/.claude-other",
+        profile: "~/.claude-spare",
         useReserve: true,
       },
     }),
@@ -316,7 +316,7 @@ Deno.test("the page's yes reaches the host only as the user's", () => {
 Deno.test("a child of a session on a reserve profile runs on the default", async () => {
   const { host, claude, start, session } = await rig();
   const parent = await start({
-    profile: "~/.claude-other",
+    profile: "~/.claude-spare",
     useReserve: true,
   });
   const outcome = await claude.tool(parent, "spawn_session", {
@@ -489,7 +489,7 @@ Deno.test("a session that names no profile starts on the least used everyday one
       utilization,
       resetsAt: later,
     });
-  write("~/.claude-other", 0);
+  write("~/.claude-spare", 0);
   write("~/.claude", 0.6);
   write("~/.claude-second", 0.2);
   write("~/.codex", 0.9);
@@ -522,7 +522,7 @@ Deno.test("a child of a session on a reserve profile runs on the least used", as
     });
   }
   const parent = await start({
-    profile: "~/.claude-other",
+    profile: "~/.claude-spare",
     useReserve: true,
   });
   const outcome = await claude.tool(parent, "spawn_session", {
@@ -575,7 +575,7 @@ Deno.test("a child on its parent's provider runs on the least used everyday prof
     });
   const parent = await start({ profile: "~/.claude" });
   // The reserve one has the most room, and is still never picked.
-  write("~/.claude-other", 0);
+  write("~/.claude-spare", 0);
   write("~/.claude", 0.6);
   write("~/.claude-second", 0.2);
   const spawn = async () => {

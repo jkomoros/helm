@@ -34,7 +34,7 @@ import type { Command } from "../src/host/types.ts";
 import { parseClientMessage } from "../src/web/protocol.ts";
 import { FakeDriver } from "./fake-driver.ts";
 
-const TYPED = "typed by the user";
+const TYPED = "typed by Alice";
 
 const SEED = {
   claims: [
@@ -546,7 +546,7 @@ Deno.test("a repeat lands under the pending proposal, and it is offered once sai
   prompt = await typed(
     r,
     "s2",
-    "app",
+    "engine",
     "Please put the why first in the PR description.",
     () => [{
       message: 1,
@@ -568,7 +568,7 @@ Deno.test("a repeat lands under the pending proposal, and it is offered once sai
   assertEquals(card.claimId, proposal.id);
   assertEquals(
     card.said,
-    "3 times, in 2 sessions: twice in helm, once in app",
+    "3 times, in 2 sessions: twice in helm, once in engine",
   );
   assert(
     card.reasons.some((reason) =>
@@ -582,13 +582,19 @@ Deno.test("a repeat lands under the pending proposal, and it is offered once sai
 
   // The more sessions, the higher it ranks.
   const rank = card.rank;
-  await typed(r, "s3", "app", "Why first in PR descriptions, again.", () => [{
-    message: 1,
-    type: "evidence",
-    claim: proposal.id,
-    stance: "for",
-    quote: "Why first in PR descriptions",
-  }]);
+  await typed(
+    r,
+    "s3",
+    "engine",
+    "Why first in PR descriptions, again.",
+    () => [{
+      message: 1,
+      type: "evidence",
+      claim: proposal.id,
+      stance: "for",
+      quote: "Why first in PR descriptions",
+    }],
+  );
   assert(affirmCards(r.engine)[0].rank > rank);
 
   // His yes on the card applies it where the card said.
@@ -681,19 +687,19 @@ Deno.test("the suggested scope comes from where it was said, in code", () => {
   assertEquals(suggest({ repos: ["helm"] }, [quote("helm")]), null);
   // Two or more: everywhere.
   assertEquals(
-    suggest({ repos: ["helm"] }, [quote("helm"), quote("App")]),
+    suggest({ repos: ["helm"] }, [quote("helm"), quote("Engine")]),
     {},
   );
   // Unless his own words name one of them.
   assertEquals(
-    suggest({}, [quote("helm"), quote("app", "in app, do it this way")]),
-    { repos: ["app"] },
+    suggest({}, [quote("helm"), quote("engine", "in engine, do it this way")]),
+    { repos: ["engine"] },
   );
   // A word that only contains the name does not name it.
   assertEquals(
     suggest({ repos: ["helm"] }, [
       quote("helm"),
-      quote("app", "overwhelmed by blooming options"),
+      quote("engine", "overwhelmed by reengineered options"),
     ]),
     {},
   );
@@ -701,7 +707,7 @@ Deno.test("the suggested scope comes from where it was said, in code", () => {
   assertEquals(
     suggest({ repos: ["helm"], providers: ["codex"], when: "on a PR" }, [
       quote("helm"),
-      quote("app"),
+      quote("engine"),
     ]),
     { providers: ["codex"], when: "on a PR" },
   );

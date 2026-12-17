@@ -1,7 +1,7 @@
 /**
  * Backs the data directory up to a private git repository of its own.
  *
- * As with app-files, the directory itself is the repository: each backup
+ * The directory itself is the repository: each backup
  * commits whatever changed and pushes it. The database goes in as text
  * (`export.ts`). This install's local key never goes in.
  */
@@ -72,7 +72,7 @@ export interface BackupResult {
   needLfs: string[];
 }
 
-/** `Backup: claims-seed (3 files), db (2 files)`, as app-files writes it. */
+/** `Backup: claims-seed (3 files), db (2 files)`, one count per top folder. */
 export function commitMessage(paths: string[]): string {
   const counts = new Map<string, number>();
   for (const path of paths) {

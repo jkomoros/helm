@@ -56,7 +56,7 @@ demo.
   `gh browse`.
 
 A task named `check`, `lint`, `fmt` and the like is light. `quiet.heavy` and
-`quiet.light` in the config add prefixes, for example `"tool build"`; the
+`quiet.light` in the config add prefixes, for example `"npm run build"`; the
 light list wins.
 
 The deferral is logged in the session's transcript (`helm.quiet`). The agent is

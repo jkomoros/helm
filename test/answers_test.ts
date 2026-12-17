@@ -12,8 +12,8 @@ const labels = (question: string, message = "") =>
 const TABLE: [string, "yes-no" | "open" | string[], boolean?][] = [
   // The question the user saw get "Yes, do it": open, with two choices.
   [
-    "How should agents read email, calendar and other data from Cloud ACE: a particular `app` flag or instance, a different tool, or something else?",
-    ["A particular app flag or instance", "A different tool"],
+    "How should agents read email, calendar and other data from Cloud Cloud: a particular `engine` flag or instance, a different tool, or something else?",
+    ["A particular engine flag or instance", "A different tool"],
     true,
   ],
   ["Should I resume and land the list/delete commands?", "yes-no"],
@@ -58,8 +58,8 @@ Deno.test("a choice sends its words, backticks and all", () => {
     "Wait for CI.",
   );
   assertEquals(
-    choicesOf("Which: `app --ace` or a new tool?")?.[0].text,
-    "`app --ace`.",
+    choicesOf("Which: `engine --cloud` or a new tool?")?.[0].text,
+    "`engine --cloud`.",
   );
 });
 

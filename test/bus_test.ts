@@ -604,8 +604,12 @@ Deno.test("a turn only the user drove in a child does not wake its parent", asyn
   await settle();
   finish(parent, "noted");
   driver.calls = [];
-  await execute({ kind: "prompt", sessionId: child, text: "a word from the user" });
-  finish(child, "answered the user");
+  await execute({
+    kind: "prompt",
+    sessionId: child,
+    text: "a word from Alice",
+  });
+  finish(child, "answered Alice");
   await settle();
   assertEquals(driver.calls.filter((c) => c.id === parent), []);
   // What the parent then sends is reported as before.
@@ -1147,7 +1151,11 @@ Deno.test("a parent neither cuts into nor stops a turn the user started in its c
   const child = await spawn(parent);
   finish(child, "first report");
   await settle();
-  await execute({ kind: "prompt", sessionId: child, text: "a word from the user" });
+  await execute({
+    kind: "prompt",
+    sessionId: child,
+    text: "a word from Alice",
+  });
   driver.calls = [];
   const held = await driver.tool(parent, "send_message", {
     to: child,
@@ -1160,7 +1168,7 @@ Deno.test("a parent neither cuts into nor stops a turn the user started in its c
   assertEquals(stop.isError, true);
   assertStringIncludes(stop.text, "only the user stops it");
   // The user's turn ends; then the parent's message starts one of its own.
-  finish(child, "answered the user");
+  finish(child, "answered Alice");
   await settle();
   const given = toSession(driver, child);
   assertEquals(given.length, 1);
@@ -1183,7 +1191,11 @@ Deno.test("a restart reports no turn twice and none that was the user's alone", 
   before.finish(child, "first report");
   await settle();
   before.finish(parent, "noted");
-  await before.execute({ kind: "prompt", sessionId: child, text: "from the user" });
+  await before.execute({
+    kind: "prompt",
+    sessionId: child,
+    text: "from Alice",
+  });
   before.finish(child, "PRIVATE ANSWER TO ALICE");
   await settle();
   // The parent gives the child more work, and helm stops mid-turn.

@@ -2,10 +2,10 @@
 
 ## Why
 
-The user runs several Claude Code sessions at once in the Claude desktop app. That
-app can only run Claude, can only be used at the Mac it runs on, and cannot be
-changed from inside. helm is his own harness for the same work: one web page
-that lists every running agent session, reachable from any device on the
+Its author runs several Claude Code sessions at once in the Claude desktop app.
+That app can only run Claude, can only be used at the Mac it runs on, and cannot
+be changed from inside. helm is their own harness for the same work: one web
+page that lists every running agent session, reachable from any device on the
 tailnet, which interleaves Claude with Codex and Antigravity (Gemini) and grows
 its own features.
 
@@ -200,7 +200,7 @@ Two halves with a narrow boundary between them, in one process for now.
   (kind, role, text, tool). The one thing ever removed is a streaming delta,
   once the complete message it was building is in the log; a sub-agent's message
   removes only its own thread's deltas.
-- `driver.ts`: the provider boundary. It follows the shape of the lib agent
+- `driver.ts`: the provider boundary. It follows the shape of an agent
   connector's `AgentDriver`, plus a callback for streamed events and one for
   permission requests, named as that connector's streaming sketch names them.
   The host addresses every session by helm's own id; a provider that picks its
@@ -226,10 +226,10 @@ Two halves with a narrow boundary between them, in one process for now.
 - `acp-driver.ts`: the driver for an agent that serves the Agent Client Protocol
   (ACP) on stdio, one process per active session. What is particular to one
   agent is an `AcpAgent`; `antigravity.ts` is the only one, for `agy acp`. This
-  is the lib connector's division too (its `acp` driver, with Antigravity as a
-  source), and events are stored as it hands them on: the ACP object, without
-  its JSON-RPC envelope. ACP leaves two things to the driver. It streams a
-  message in chunks and never sends it whole, so the driver puts the message
+  is the usual division in an ACP client (an `acp` driver, with Antigravity as
+  one source), and events are stored as it hands them on: the ACP object,
+  without its JSON-RPC envelope. ACP leaves two things to the driver. It streams
+  a message in chunks and never sends it whole, so the driver puts the message
   together when it ends, as the one update `agy` itself replays such a message
   as, marked `_meta.helm.assembledFrom`; that replaces the chunks in the log.
   And a message sent in mid-turn steers the turn, upon which `agy` answers the
@@ -577,9 +577,9 @@ once the running helm's live commit has the landed one
 
 ```json
 "lifecycle": {
-  "~/Code/tool": { "stages": [
-    { "name": "deployed", "command": ["~/bin/tool-installed"] },
-    { "name": "active", "command": ["~/bin/dans-build-has"], "timeoutSeconds": 30 }
+  "~/Code/app": { "stages": [
+    { "name": "deployed", "command": ["~/bin/app-installed"] },
+    { "name": "active", "command": ["~/bin/build-has"], "timeoutSeconds": 30 }
   ] }
 }
 ```
@@ -621,14 +621,16 @@ the tab and chimed: "owner/name main is red · lint · since abc1234, 14:02", wi
 **Fix it**, **Not now** and **Off for this repo**. Fix it starts one root
 session, "Fix red main: owner/name", in a `red-ci-<sha>` worktree on the least
 used account; the click is the user's approval, for that break only, of what it
-does outward: it checks Tickets and open PRs for someone already on it, claims or
-files a Topic, fixes the cause (or reverts the breaking commit if the fix is not
-clear in about 30 minutes), and merges its own PR once green where the repo's
-rules allow. helm reads only `gh run list`, every 5 minutes per active
-repository; the fixer, not helm, reads and writes Tickets. A break is offered
-once; a main gone green before the fixer has a PR stops it. Turn it off per
-repository from the card (back on from the details rail of a session there), or
-in config:
+does outward: it checks the tracker and open PRs for someone already on it,
+claims or files a ticket there, fixes the cause (or reverts the breaking commit
+if the fix is not clear in about 30 minutes), and merges its own PR once green
+where the repo's rules allow. helm reads only `gh run list`, every 5 minutes per
+active repository; the fixer, not helm, reads and writes the tracker. The
+tracker is the repository's GitHub issues unless `redCi.tracker` says, in words
+for an agent, what it is and how to search, comment on and file there. A break
+is offered once; a main gone green before the fixer has a PR stops it. Turn it
+off per repository from the card (back on from the details rail of a session
+there), or in config:
 `"redCi": {"enabled": true, "pollMinutes": 5, "off": ["owner/name"]}`.
 `docs/red-ci.md` has the design and what is not built (`src/host/red-ci.ts`).
 
@@ -644,8 +646,8 @@ count in the sidebar header, or **Claims** in its "⋯" menu (`#/claims`): the
 **Next** tab is a short queue of things to affirm, a few at a time.
 `deno task claims:import` loads the seed in `data/claims-seed`, held: a load
 tells agents nothing. helm runs no agent for claims unless the config has
-`"claims": {"agents": true}`. `docs/claims.md` has the rules, how it maps onto
-the ACE wants engine, and what is not built.
+`"claims": {"agents": true}`. `docs/claims.md` has the rules and what is not
+built.
 
 ### Updating
 
@@ -1098,16 +1100,16 @@ longer starts after a crash. The rules above still hold for all of it.
 
 ### Landing on GitHub
 
-main on GitHub (`acme/helm`) takes changes only through a pull request: a
-repository ruleset, "main: pull requests only", requires one (no approvals, so a
-session merges its own), allows squash merges (and a merge commit, for carrying
-commits the checkout has that origin lacks), and refuses deleting main or a
-force-push to it. It has no bypass: sessions push as the owner's own login, so a
-bypass for the owner would be one for every session too. The owner can change or
-disable it under the repository's Settings, Rules. No status checks or "up to
-date" rule yet: there is no CI. The repository deletes a merged branch itself,
-and a squash commit takes the PR's title and body, so main's history carries
-each PR's account.
+main on GitHub takes changes only through a pull request: a repository ruleset,
+"main: pull requests only", requires one (no approvals, so a session merges its
+own), allows squash merges (and a merge commit, for carrying commits the
+checkout has that origin lacks), and refuses deleting main or a force-push to
+it. It has no bypass: sessions push as the owner's own login, so a bypass for
+the owner would be one for every session too. The owner can change or disable it
+under the repository's Settings, Rules. No status checks or "up to date" rule
+yet: there is no CI. The repository deletes a merged branch itself, and a squash
+commit takes the PR's title and body, so main's history carries each PR's
+account.
 
 **Enforced by helm**
 

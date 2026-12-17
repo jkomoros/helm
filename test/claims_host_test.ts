@@ -163,8 +163,8 @@ Deno.test("a new session is given the active claims that reach it, and no held o
   await run({ kind: "claim-add", text: "Not yet looked at." });
   await run({
     kind: "claim-add",
-    text: "Use the app runner.",
-    scope: "repo:app",
+    text: "Use the engine runner.",
+    scope: "repo:engine",
     reach: "inward",
   });
   await run({
@@ -189,7 +189,7 @@ Deno.test("a new session is given the active claims that reach it, and no held o
   assert(given.includes("Here and for Claude."));
   assert(!given.includes("Push feature branches"));
   assert(!given.includes("Not yet looked at"));
-  assert(!given.includes("app runner"));
+  assert(!given.includes("engine runner"));
   assert(!given.includes("Codex sessions only"));
   assert(!call.input.bare);
 
@@ -249,7 +249,7 @@ Deno.test("the page's decisions go through the command door", async () => {
   await run({
     kind: "claim-context",
     target: { kind: "cluster", id: "testing" },
-    text: "All of these came from the app incident.",
+    text: "All of these came from the engine incident.",
   });
   const snapshot = host.claims(target);
   assertEquals(snapshot.links[0].state, "confirmed");
@@ -394,7 +394,7 @@ Deno.test("confirm mode through the command door: a quiet load, an affirm, a dra
   Deno.mkdirSync(`${own}/claims-seed`);
   const typed = (quote: string, session: string) => ({
     quote,
-    origin: "typed by the user",
+    origin: "typed by Alice",
     session,
   });
   Deno.writeTextFileSync(

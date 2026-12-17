@@ -25,7 +25,7 @@ import { readSay, SAY_SYSTEM, WITHDRAW_ONLY } from "../src/host/claims/say.ts";
 import { importSeed } from "../src/host/claims/seed.ts";
 import { ClaimsStore } from "../src/host/claims/store.ts";
 
-const TYPED = "typed by the user";
+const TYPED = "typed by Alice";
 
 const SEED = {
   claims: [

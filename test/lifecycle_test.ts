@@ -118,7 +118,7 @@ Deno.test("a repository with no CI shows no CI stage", () => {
 Deno.test("lifecycle config is read, and bad shapes are refused", () => {
   assertEquals(lifecycleConfig(undefined), {});
   const good = {
-    "~/Code/tool": {
+    "~/Code/webapp": {
       stages: [
         { name: "deployed", command: ["/bin/true"] },
         {
@@ -134,26 +134,26 @@ Deno.test("lifecycle config is read, and bad shapes are refused", () => {
   for (
     const bad of [
       [],
-      "tool",
-      { tool: [] },
-      { tool: { stages: {} } },
-      { tool: { stages: [], extra: 1 } },
-      { tool: { stages: [{ name: "", command: ["x"] }] } },
-      { tool: { stages: [{ name: "x".repeat(30), command: ["x"] }] } },
-      { tool: { stages: [{ name: "deployed", command: "make deploy" }] } },
-      { tool: { stages: [{ name: "deployed", command: [] }] } },
-      { tool: { stages: [{ name: "deployed", command: ["x", 3] }] } },
-      { tool: { stages: [{ name: "d", command: ["x"], shell: true }] } },
+      "webapp",
+      { webapp: [] },
+      { webapp: { stages: {} } },
+      { webapp: { stages: [], extra: 1 } },
+      { webapp: { stages: [{ name: "", command: ["x"] }] } },
+      { webapp: { stages: [{ name: "x".repeat(30), command: ["x"] }] } },
+      { webapp: { stages: [{ name: "deployed", command: "make deploy" }] } },
+      { webapp: { stages: [{ name: "deployed", command: [] }] } },
+      { webapp: { stages: [{ name: "deployed", command: ["x", 3] }] } },
+      { webapp: { stages: [{ name: "d", command: ["x"], shell: true }] } },
       {
-        tool: { stages: [{ name: "d", command: ["x"], timeoutSeconds: 0 }] },
+        webapp: { stages: [{ name: "d", command: ["x"], timeoutSeconds: 0 }] },
       },
       {
-        tool: {
+        webapp: {
           stages: [{ name: "d", command: ["x"], timeoutSeconds: 61 }],
         },
       },
-      { tool: { stages: [{ name: "d", command: ["x"], cwd: 4 }] } },
-      { tool: { stages: [{ name: "d", command: ["./scripts/x"] }] } },
+      { webapp: { stages: [{ name: "d", command: ["x"], cwd: 4 }] } },
+      { webapp: { stages: [{ name: "d", command: ["./scripts/x"] }] } },
     ]
   ) {
     assertThrows(() => lifecycleConfig(bad), Error, "lifecycle");
@@ -175,8 +175,8 @@ Deno.test("a repository's checks are found by path or its origin's GitHub name",
   const home = "/Users/me";
   assertEquals(
     checksFor(
-      { "~/Code/tool": { stages } },
-      "/Users/me/Code/tool",
+      { "~/Code/webapp": { stages } },
+      "/Users/me/Code/webapp",
       null,
       home,
     ),
@@ -184,23 +184,23 @@ Deno.test("a repository's checks are found by path or its origin's GitHub name",
   );
   // Not by a folder's name, which any directory could share.
   assertEquals(
-    checksFor({ tool: { stages } }, "/a/tool", null, home),
+    checksFor({ webapp: { stages } }, "/a/webapp", null, home),
     null,
   );
   for (
     const origin of [
-      "git@github.com:dan/tool.git",
-      "https://github.com/dan/tool",
-      "https://github.com/Dan/Tool.git",
+      "git@github.com:bob/webapp.git",
+      "https://github.com/bob/webapp",
+      "https://github.com/Bob/Webapp.git",
     ]
   ) {
     assertEquals(
-      checksFor({ "dan/tool": { stages } }, "/a/w", origin, home),
+      checksFor({ "bob/webapp": { stages } }, "/a/w", origin, home),
       stages,
     );
   }
   assertEquals(
-    checksFor({ "dan/tool": { stages } }, "/a/w", "/local/bare.git", home),
+    checksFor({ "bob/webapp": { stages } }, "/a/w", "/local/bare.git", home),
     null,
   );
 });

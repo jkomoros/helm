@@ -43,15 +43,34 @@ export interface SelfParkConfig {
   judgeModel: string;
   /** Judge calls helm makes in a day, across every session. 0: none. */
   judgeCallsPerDay: number;
-  /** The lib checkout a Topic is read from. */
-  labsDir: string;
+  /**
+   * Readers of refs that are not GitHub's: a ref that matches one's pattern
+   * is read for the judge by running its command. None by default.
+   */
+  refReaders: RefReader[];
+}
+
+/**
+ * How the judge reads a kind of ref helm does not know, such as a ticket in a
+ * team's tracker: run `command`, with `{ref}` replaced by the ref, in `cwd`.
+ * Its output is the evidence. The command must only read.
+ */
+export interface RefReader {
+  /** What the ref is called, in the card's and the agent's words. */
+  name: string;
+  /** A regular expression; each match in a ref or the criteria is read. */
+  pattern: string;
+  /** The program and its arguments. A first word `deno` is helm's own. */
+  command: string[];
+  /** Where it runs; `~` is home. Left out, the session's directory. */
+  cwd?: string;
 }
 
 export const DEFAULT_SELF_PARK_CONFIG: SelfParkConfig = {
   enabled: true,
   judgeModel: "sonnet",
   judgeCallsPerDay: 50,
-  labsDir: "~/Code/lib",
+  refReaders: [],
 };
 
 /** What the judge is shown, at most. */
@@ -145,8 +164,12 @@ export interface WaitPort {
     call(prompt: string, system: string, title: string): Promise<string>;
     /** Why no judge call may be made for the session now; null if one may. */
     held(sessionId: string): string | null;
-    /** A Topic as `tickets show` prints it, or why it cannot be read. */
-    topic(ref: string): Promise<{ text: string } | { problem: string }>;
+    /** A ref, read by its reader's command, or why it cannot be read. */
+    read(
+      reader: RefReader,
+      ref: string,
+      cwd: string,
+    ): Promise<{ text: string } | { problem: string }>;
   };
 }
 
@@ -245,7 +268,10 @@ export function conditionText(
 }
 
 /** How helm checks a condition, in words: for the agent and the card. */
-export function conditionHow(condition: WaitCondition): string {
+export function conditionHow(
+  condition: WaitCondition,
+  readers: string[] = [],
+): string {
   switch (condition.kind) {
     case "time":
       return "by helm's clock, within a minute";
@@ -265,7 +291,9 @@ export function conditionHow(condition: WaitCondition): string {
         `${COMMAND_TIMEOUT_MS / 1000}s; exit 0 wakes it`;
     case "text":
       return `a judge model reads, every ${condition.everyHours}h: the ` +
-        "pull requests, issues and Tickets (top/n) you named, commits on " +
+        `pull requests and issues${
+          readers.map((name) => ` and ${name}`).join("")
+        } you named, commits on ` +
         "main since you parked, and messages you receive. It cannot read " +
         "web pages, Slack or email; name what it should read in refs";
   }
@@ -290,13 +318,23 @@ export class WaitWatch {
   readonly #logged = new Map<string, string>();
   /** gh cannot be used: missing, or logged out. Said once, on the card. */
   #problem: string | null = null;
-  /** A Topic could not be read: no lib checkout, or no identity key. */
-  #topicsProblem: string | null = null;
+  /** A configured ref reader's last failure, said on the card. */
+  #readerProblem: string | null = null;
   /** Free-text conditions being judged now, by wait id and index. */
   readonly #judging = new Map<string, Promise<void>>();
   /** When each judge call of the last day was made. */
   #judgeCalls: number[] = [];
   #names = new Map<string, string | null>();
+
+  /** The judge's configured ref readers. */
+  #readers(): RefReader[] {
+    return this.#port.judge?.config.refReaders ?? [];
+  }
+
+  /** Their names, for the agent's and the card's words. */
+  #readerNames(): string[] {
+    return this.#readers().map((reader) => reader.name);
+  }
 
   constructor(port: WaitPort) {
     this.#port = port;
@@ -439,7 +477,7 @@ export class WaitWatch {
         return {
           kind: condition.kind,
           text: conditionText(condition, titleOf),
-          how: conditionHow(condition),
+          how: conditionHow(condition, this.#readerNames()),
           ...(last
             ? {
               last: { verdict: last.verdict, reason: last.reason, at: last.at },
@@ -484,11 +522,12 @@ export class WaitWatch {
       )
     ) problems.push(this.#problem);
     if (
-      this.#topicsProblem &&
+      this.#readerProblem &&
       wait.conditions.some((each) =>
-        each.kind === "text" && each.refs.some((ref) => TOPIC.test(ref))
+        each.kind === "text" &&
+        readerRefs(this.#readers(), [...each.refs, each.criteria]).length > 0
       )
-    ) problems.push(this.#topicsProblem);
+    ) problems.push(this.#readerProblem);
     for (const [index, each] of wait.conditions.entries()) {
       if (each.kind !== "text") continue;
       const recent = this.#judged(sessionId, open, index).slice(-BLIND_AFTER);
@@ -603,7 +642,9 @@ export class WaitWatch {
       `${replaced ? "Replaced your wait. " : ""}Parked until: ${wait.summary}.`,
       "Any one of these wakes you, with a prompt that says which:",
       ...conditions.map((condition) =>
-        `- ${conditionText(condition, titleOf)}: ${conditionHow(condition)}.`
+        `- ${conditionText(condition, titleOf)}: ${
+          conditionHow(condition, this.#readerNames())
+        }.`
       ),
       `If none has happened by ${shortTime(wait.deadline)}, the user is ` +
       "asked what to do; you are not woken.",
@@ -759,8 +800,9 @@ export class WaitWatch {
         ) {
           throw new WaitError(
             `${where}: refs must be at most 10 links or names: a GitHub ` +
-              "pull request or issue (URL, owner/name#n, #n) or a Topic " +
-              "(top/n).",
+              "pull request or issue (URL, owner/name#n, #n)" +
+              this.#readerNames().map((name) => ` or ${name}`).join("") +
+              ".",
           );
         }
         const every = fields.every === undefined ? 6 : Number(fields.every);
@@ -1253,21 +1295,22 @@ export class WaitWatch {
       );
     }
     const own = await this.#name(session.repoRoot);
-    const { github, tickets, other } = refsIn(
+    const { github, read, other } = refsIn(
       [...condition.refs, condition.criteria],
       own,
+      this.#readers(),
     );
     for (const { repo, number } of github.slice(0, 5)) {
       add(`${repo}#${number}`, await this.#issue(session, repo, number), 1500);
     }
-    for (const ref of tickets.slice(0, 3)) {
-      const topic = await this.#port.judge!.topic(ref);
-      if ("problem" in topic) {
-        this.#topicsProblem = topic.problem;
-        add(ref, `helm could not read it: ${topic.problem}`, 300);
+    for (const { reader, ref } of read.slice(0, 3)) {
+      const got = await this.#port.judge!.read(reader, ref, session.cwd);
+      if ("problem" in got) {
+        this.#readerProblem = got.problem;
+        add(ref, `helm could not read it: ${got.problem}`, 300);
       } else {
-        this.#topicsProblem = null;
-        add(ref, keepEnds(topic.text, 1800), 1800);
+        this.#readerProblem = null;
+        add(ref, keepEnds(got.text, 1800), 1800);
       }
     }
     if (other.length > 0) {
@@ -1508,20 +1551,47 @@ export class WaitWatch {
   }
 }
 
-/** A Topic's name in a ref or the criteria. */
-const TOPIC = /\btop\/\d+\b/;
+/** The configured readers' compiled patterns; a bad pattern is left out. */
+function compiled(readers: RefReader[]): [RefReader, RegExp][] {
+  return readers.flatMap((reader): [RefReader, RegExp][] => {
+    try {
+      return [[reader, new RegExp(reader.pattern, "g")]];
+    } catch {
+      return [];
+    }
+  });
+}
 
-/** What the refs and criteria name: GitHub numbers, Tickets, other links. */
+/** Each match of a reader's pattern in the texts, once, in order. */
+export function readerRefs(
+  readers: RefReader[],
+  texts: string[],
+): { reader: RefReader; ref: string }[] {
+  const found = new Map<string, { reader: RefReader; ref: string }>();
+  for (const [reader, pattern] of compiled(readers)) {
+    for (const text of texts) {
+      for (const match of text.matchAll(pattern)) {
+        if (match[0] && !found.has(match[0])) {
+          found.set(match[0], { reader, ref: match[0] });
+        }
+      }
+    }
+  }
+  return [...found.values()];
+}
+
+/** What the refs and criteria name: GitHub numbers, readers' refs, links. */
 export function refsIn(
   texts: string[],
   own: string | null,
+  readers: RefReader[] = [],
 ): {
   github: { repo: string; number: number }[];
-  tickets: string[];
+  read: { reader: RefReader; ref: string }[];
   other: string[];
 } {
   const github = new Map<string, { repo: string; number: number }>();
-  const tickets = new Set<string>();
+  const read = readerRefs(readers, texts);
   const other = new Set<string>();
   const addGithub = (repo: string, number: string) =>
     github.set(`${repo}#${number}`, { repo, number: Number(number) });
@@ -1535,6 +1605,7 @@ export function refsIn(
       addGithub(match[1], match[2]);
       rest = rest.replace(match[0], " ");
     }
+    for (const { ref } of read) rest = rest.replaceAll(ref, " ");
     for (const match of rest.matchAll(/https?:\/\/\S+/g)) other.add(match[0]);
     rest = rest.replace(/https?:\/\/\S+/g, " ");
     for (const match of rest.matchAll(/\b([\w.-]+\/[\w.-]+)#(\d+)\b/g)) {
@@ -1546,11 +1617,10 @@ export function refsIn(
         addGithub(own, match[1]);
       }
     }
-    for (const match of rest.matchAll(/\btop\/\d+\b/g)) tickets.add(match[0]);
   }
   return {
     github: [...github.values()],
-    tickets: [...tickets],
+    read,
     other: [...other],
   };
 }
@@ -1610,7 +1680,7 @@ function clip(text: string, length: number): string {
   return text.length > length ? `${text.slice(0, length - 1)}…` : text;
 }
 
-/** The start and the end of a long text: a Topic's title and newest words. */
+/** The start and the end of a long text: a ticket's title and newest words. */
 function keepEnds(text: string, length: number): string {
   if (text.length <= length) return text;
   const head = Math.floor(length / 3);

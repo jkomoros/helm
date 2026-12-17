@@ -25,8 +25,12 @@ import type {
   QuestionSide,
 } from "./types.ts";
 
-/** The seed's mark on a quote the human typed. Any other origin is not evidence. */
-const TYPED = "typed by the user";
+/**
+ * The seed's mark on a quote the human typed: "typed by" and one name, such
+ * as "typed by the user" or the human's first name. Any other origin is not
+ * evidence.
+ */
+const TYPED = /^typed by (?:the user|[\p{L}][\p{L}.'-]{0,40})$/u;
 
 export const SEED_ACTOR = "seed";
 
@@ -112,7 +116,8 @@ export function importSeed(
       }
       const quotes = list(seed.evidence);
       const typed = quotes.filter((quote) =>
-        quote.origin === TYPED && text(quote.quote)
+        typeof quote.origin === "string" && TYPED.test(quote.origin) &&
+        text(quote.quote)
       );
       result.notTyped += quotes.length - typed.length;
       const flagged = seed.needs_explicit_confirmation === true ||

@@ -9,6 +9,7 @@ import type {
 } from "../src/host/types.ts";
 import {
   formTemplate,
+  matchModel,
   sessionTemplate,
   templateDrafts,
 } from "../src/client/templates.ts";
@@ -381,4 +382,40 @@ Deno.test("a model the profile does not list is kept as the session had it", () 
     sessionTemplate(record({ model: "something-new" }), "X", models).model,
     "something-new",
   );
+});
+
+Deno.test("a model named loosely is matched to one the form offers", () => {
+  const offered = [
+    {
+      id: "claude-opus-5-5",
+      resolved: "claude-opus-5-5",
+      label: "Opus 5.5",
+      description: "",
+      secondary: false,
+      default: true,
+    },
+    {
+      id: "claude-opus-4-1",
+      resolved: "claude-opus-4-1",
+      label: "Opus 4.1",
+      description: "",
+      secondary: true,
+      default: false,
+    },
+    {
+      id: "sonnet",
+      resolved: "claude-sonnet-5-5",
+      label: "Sonnet 5.5",
+      description: "",
+      secondary: false,
+      default: false,
+    },
+  ];
+  assertEquals(matchModel("sonnet", offered), "sonnet");
+  assertEquals(matchModel("claude-sonnet-5-5", offered), "sonnet");
+  assertEquals(matchModel("Opus 4.1", offered), "claude-opus-4-1");
+  // Loosely: the default among those it names.
+  assertEquals(matchModel("opus", offered), "claude-opus-5-5");
+  assertEquals(matchModel("Haiku", offered), null);
+  assertEquals(matchModel(" ", offered), null);
 });

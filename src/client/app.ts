@@ -82,7 +82,12 @@ import {
   splitPulls,
 } from "./details.ts";
 import { type DraftField, Drafts } from "./drafts.ts";
-import { formTemplate, sessionTemplate, templateDrafts } from "./templates.ts";
+import {
+  formTemplate,
+  matchModel,
+  sessionTemplate,
+  templateDrafts,
+} from "./templates.ts";
 import { matchTemplates } from "./template-match.ts";
 import { Tab } from "./tab.ts";
 import { type BannerText, checkoutText, updateText } from "./banner-text.ts";
@@ -5037,8 +5042,13 @@ export class HelmApp extends LitElement {
     const typed = this.querySelector<HTMLTextAreaElement>(
       ".new-session textarea[name=prompt]",
     )?.value ?? "";
+    // A model named loosely ("opus") is put in as the form offers it.
+    const offered = this.#description?.models[profile] ?? [];
+    const model = template?.model
+      ? matchModel(template.model, offered) ?? template.model
+      : null;
     const changes = templateDrafts(
-      template,
+      template && { ...template, model },
       provider.id,
       profile,
       typed,

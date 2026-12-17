@@ -134,3 +134,28 @@ export function sessionTemplate(
     prompt: "",
   };
 }
+
+/**
+ * The id of the model in `models` (a profile's, as the form offers them)
+ * that `wanted` names: by its id, full id or label, else the one whose id,
+ * full id or label holds it ("opus" names "Opus 5.5"), the default first,
+ * then one of the main list. Null when none does.
+ */
+export function matchModel(
+  wanted: string,
+  models: ModelDescription[],
+): string | null {
+  const name = wanted.trim().toLowerCase();
+  if (!name) return null;
+  const names = (model: ModelDescription) =>
+    [model.id, model.resolved ?? "", model.label].map((each) =>
+      each.toLowerCase()
+    );
+  const exact = models.find((model) => names(model).includes(name));
+  if (exact) return exact.id;
+  const holding = models.filter((model) =>
+    names(model).some((each) => each.includes(name))
+  );
+  return (holding.find((model) => model.default) ??
+    holding.find((model) => !model.secondary) ?? holding[0])?.id ?? null;
+}

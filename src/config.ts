@@ -5,6 +5,10 @@
  * empty list helm serves loopback requests only.
  */
 
+import {
+  DEFAULT_LIMIT_RESUME,
+  type LimitResumeConfig,
+} from "./host/resume-queue.ts";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -150,6 +154,12 @@ export interface HelmConfig {
    * the limits that keep agents from multiplying. See `docs/agent-bus.md`.
    */
   bus: BusConfig;
+  /**
+   * How sessions a usage limit paused resume once it lifts: at most
+   * `concurrent` at once per account, a next one `spacingMinutes` after the
+   * last. Left out, 2 and 3.
+   */
+  limitResume: LimitResumeConfig;
   /**
    * The resource coordinator, which looks at a request spending far more
    * than most and may nudge or pause it. See `docs/coordinator.md`.
@@ -503,6 +513,23 @@ function profileColors(raw: unknown): Record<string, number> | null {
     );
   }
   return raw as Record<string, number>;
+}
+
+export function limitResumeConfig(raw: unknown): LimitResumeConfig {
+  const given = typeof raw === "object" && raw !== null
+    ? raw as Record<string, unknown>
+    : {};
+  const positive = (value: unknown, fallback: number) =>
+    typeof value === "number" && value > 0 ? value : fallback;
+  return {
+    concurrent: Math.floor(
+      positive(given.concurrent, DEFAULT_LIMIT_RESUME.concurrent),
+    ),
+    spacingMinutes: positive(
+      given.spacingMinutes,
+      DEFAULT_LIMIT_RESUME.spacingMinutes,
+    ),
+  };
 }
 
 export function busConfig(raw: unknown): BusConfig {
@@ -923,6 +950,7 @@ export function resolveConfig(
         : "~/Code/worktrees",
     ),
     bus: busConfig(raw.bus),
+    limitResume: limitResumeConfig(raw.limitResume),
     coordinator: coordinatorConfig(raw.coordinator),
     selfPark: selfParkConfig(raw.selfPark),
     claims: claimsConfig(raw.claims),

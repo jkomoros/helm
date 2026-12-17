@@ -164,13 +164,22 @@ export function waitLine(
     next: string | null;
     owed?: string;
     problem?: string;
-    limit?: { resumesAt: string };
+    limit?: {
+      resumesAt: string;
+      queued?: { position: number; held: string | null };
+    };
   },
   now = Date.now(),
   /** How many under it are working. */
   working = 0,
 ): string {
   if (wait.limit) {
+    const queued = wait.limit.queued;
+    if (queued) {
+      return `Paused by usage limit · queued #${queued.position}${
+        queued.held ? " · held" : ""
+      }`;
+    }
     return wait.owed
       ? "Paused by usage limit · resuming"
       : `Paused by usage limit · resumes ~${

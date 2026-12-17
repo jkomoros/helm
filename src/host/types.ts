@@ -503,7 +503,16 @@ export interface WaitView {
   /** Something helm cannot do for it, said once: gh missing, say. */
   problem?: string;
   /** Paused by a usage limit: when it resumes, ISO, and on what. */
-  limit?: { resumesAt: string; provider: string; profile: string };
+  limit?: {
+    resumesAt: string;
+    provider: string;
+    profile: string;
+    /**
+     * Due, but held in its account's queue: its place, from 1, and why the
+     * queue is held (the account blocked, or on pace to be), if it is.
+     */
+    queued?: { position: number; held: string | null };
+  };
 }
 
 /** The commands on a session's wait: from its card, and its deadline. */

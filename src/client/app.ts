@@ -255,6 +255,7 @@ import {
 } from "./subagents.ts";
 import { inAppWindow, inMacApp, openInBrowser } from "./app-window.ts";
 import { phaseChip } from "./phase.ts";
+import { notesMark } from "./notes-mark.ts";
 import {
   GROUP_LABEL,
   GROUP_SHORT,
@@ -802,11 +803,11 @@ export class HelmApp extends LitElement {
       html`
         <section class="${this.#railView.group === "state"
           ? `intentions ${section.key}`
-          : this.#railView.group}">
+          : this.#railView.group} ${section.notes ? "notes" : ""}">
           ${section.label
-            ? html`<h2 title="${
-              section.title ?? nothing
-            }">${section.label}</h2>`
+            ? html`<h2 title="${section.title ?? nothing}">${
+              section.notes ? notesMark() : nothing
+            }${section.label}</h2>`
             : nothing}
           ${section.rows.map((session) => row(session, 0, section.named))}
         </section>
@@ -1420,6 +1421,8 @@ export class HelmApp extends LitElement {
     if (!id || this.#viewChoice.of(id) !== "overview" || !this.#connected) {
       return;
     }
+    // Notes have no commits or pull requests to land.
+    if (this.#sessions.get(id)?.kind === "notes") return;
     this.#landingPending.add(id);
     this.#connection.send({ type: "landing", sessionId: id, fresh });
     this.requestUpdate();
@@ -3591,7 +3594,9 @@ export class HelmApp extends LitElement {
                 <a
                   class="session-row ${mark} ${depth > 0
                     ? "child"
-                    : ""} ${hushed ? "parked" : ""}"
+                    : ""} ${hushed ? "parked" : ""} ${session.kind === "notes"
+                    ? "notes"
+                    : ""}"
                   aria-current="${mark === "current" ? "page" : "false"}"
                   title="${[
                     mark === "holds-current"
@@ -3660,6 +3665,8 @@ export class HelmApp extends LitElement {
                             : `Waiting: ${plainInline(session.wait.summary)}`}"
                         >⏸</span>
                       `
+                      : nothing}${session.kind === "notes"
+                      ? notesMark()
                       : nothing}${session.title}
                     <span class="session-meta" title="${chip
                       ? `${chip.title} · ${meta}`
@@ -4305,6 +4312,15 @@ export class HelmApp extends LitElement {
         clearSubagents: (ids) => this.#clearSubagents(session.id, ids, true),
         showCleared: (show) => this.#setShowCleared(session.id, show),
         setRead: (state) => this.#setRead(session, state),
+        setNotes: (notes) =>
+          this.#command(
+            {
+              kind: "set-repo-kind",
+              repoRoot: session.repoRoot,
+              repoKind: notes ? "notes" : "code",
+            },
+            `repo-kind:${session.repoRoot}`,
+          ),
       },
     });
     this.#showMenu(
@@ -8537,7 +8553,7 @@ export class HelmApp extends LitElement {
       this.requestUpdate();
     };
     return html`
-      <main class="pane session">
+      <main class="pane session ${session.kind === "notes" ? "notes" : ""}">
         <div class="pane-head">
           <a class="plain back" href="#" title="${tip(
             "Back to the list",
@@ -8579,7 +8595,8 @@ export class HelmApp extends LitElement {
                     this.#startRename();
                   }
                 }}"
-              >${session.title}</h1>
+              >${session.kind === "notes" ? notesMark() : nothing}${session
+                .title}</h1>
             `}
           <div class="view-toggle" role="group" aria-label="View">
             ${(["overview", "chat"] as const).map((each) =>
@@ -9006,12 +9023,14 @@ export class HelmApp extends LitElement {
       <aside class="details-rail" aria-label="Session details">
         <header>
           <h2>Details</h2>
-          <button
-            class="plain"
-            title="Look up pull requests again"
-            ?disabled="${checking}"
-            @click="${() => this.#askDetails(true)}"
-          >${checking ? "Checking…" : "Refresh"}</button>
+          ${session.kind === "notes" ? nothing : html`
+            <button
+              class="plain"
+              title="Look up pull requests again"
+              ?disabled="${checking}"
+              @click="${() => this.#askDetails(true)}"
+            >${checking ? "Checking…" : "Refresh"}</button>
+          `}
           <button
             class="plain"
             aria-label="Hide details"
@@ -9052,20 +9071,27 @@ export class HelmApp extends LitElement {
 
         ${this.#contextSection(session)} ${this.#redCiOffLine(session)}
 
-        <section>
+        ${session.kind === "notes" ? nothing : html`<section>
           <h3>
             Pull requests
-            ${live.length > 0
-              ? html`<span class="count">${live.length} open</span>`
-              : nothing}
+            ${
+          live.length > 0
+            ? html`<span class="count">${live.length} open</span>`
+            : nothing
+        }
           </h3>
-          ${live.length > 0
+          ${
+          live.length > 0
             ? html`<ul class="pulls">${live.map(pull)}</ul>`
-            : nothing}
-          ${done.length > 0
+            : nothing
+        }
+          ${
+          done.length > 0
             ? html`<ul class="pulls done">${done.map(pull)}</ul>`
-            : nothing}
-          ${!details
+            : nothing
+        }
+          ${
+          !details
             ? html`<p class="muted">${
               checking ? "Looking…" : "Not looked up yet."
             }</p>`
@@ -9077,16 +9103,21 @@ export class HelmApp extends LitElement {
                 : "this directory"
             }, and none linked in the session.
             </p>`
-            : nothing}
-          ${details?.pullsError
+            : nothing
+        }
+          ${
+          details?.pullsError
             ? html`<p class="muted">${details.pullsError}</p>`
-            : nothing}
-          ${details
+            : nothing
+        }
+          ${
+          details
             ? html`<p class="muted small" title="${details.checkedAt}">
               Checked ${ago(details.checkedAt)}
             </p>`
-            : nothing}
-        </section>
+            : nothing
+        }
+        </section>`}
 
         <section>
           <h3>

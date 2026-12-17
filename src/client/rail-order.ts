@@ -129,6 +129,8 @@ export function sortRows<T extends Sortable>(
 export interface RailSection<T> {
   /** Stable, for the section's class and keyed rendering. */
   key: string;
+  /** Its rows are notes and ideas, not code: drawn with the Ideas mark. */
+  notes?: boolean;
   /** The heading; none for the one flat list. */
   label: string | null;
   /** A tooltip for the heading: a project's whole path. */
@@ -144,12 +146,17 @@ function baseName(path: string): string {
 
 const BUCKET_ORDER: IntentionBucket[] = ["moving", "open", "stalled", "done"];
 
+/** The heading of the section that gathers notes sessions by state. */
+export const IDEAS_LABEL = "Ideas";
+
 /**
  * The sidebar's top-level rows (not Needs you, pinned or archived) as
  * sections, for a view. `bucketOf` says where a row's intention stands;
  * `waitingOnly` sinks those that only wait below those at work.
  */
-export function railSections<T extends Sortable & { group: string }>(
+export function railSections<
+  T extends Sortable & { group: string; kind?: "notes" },
+>(
   rows: readonly T[],
   view: RailView,
   bucketOf: (row: T) => IntentionBucket,
@@ -175,6 +182,7 @@ export function railSections<T extends Sortable & { group: string }>(
       label: baseName(group),
       title: group,
       named: true,
+      ...(list.every((row) => row.kind === "notes") ? { notes: true } : {}),
       rows: sortRows(list, view.sort, waitingOnly),
     }));
     // Projects in the same order as their rows: the most recent project
@@ -187,17 +195,33 @@ export function railSections<T extends Sortable & { group: string }>(
       a.key.localeCompare(b.key)
     );
   }
+  // Notes and ideas are not work moving to land: they have a section of
+  // their own, below the work's.
+  const ideas = rows.filter((row) => row.kind === "notes");
   const buckets = new Map<IntentionBucket, T[]>();
   for (const row of rows) {
+    if (row.kind === "notes") continue;
     const bucket = bucketOf(row);
     buckets.set(bucket, [...(buckets.get(bucket) ?? []), row]);
   }
-  return BUCKET_ORDER.filter((each) => buckets.has(each)).map((each) => ({
+  const sections: RailSection<T>[] = BUCKET_ORDER.filter((each) =>
+    buckets.has(each)
+  ).map((each) => ({
     key: each,
     label: BUCKET_LABEL[each],
     named: false,
     rows: sortRows(buckets.get(each)!, view.sort, waitingOnly),
   }));
+  if (ideas.length > 0) {
+    sections.push({
+      key: "ideas",
+      label: IDEAS_LABEL,
+      named: false,
+      notes: true,
+      rows: sortRows(ideas, view.sort, waitingOnly),
+    });
+  }
+  return sections;
 }
 
 function latest(

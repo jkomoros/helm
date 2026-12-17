@@ -45,3 +45,16 @@ Deno.test("repos in the config are keyed by expanded path", () => {
   }
   assertEquals(threw, true);
 });
+
+Deno.test("repos in the config may say a repository holds notes", () => {
+  assertEquals(reposConfig({ "/code/notes": { kind: "notes" } }), {
+    "/code/notes": { kind: "notes" },
+  });
+  let threw = false;
+  try {
+    reposConfig({ "/code/notes": { kind: "ideas" } });
+  } catch {
+    threw = true;
+  }
+  assertEquals(threw, true);
+});

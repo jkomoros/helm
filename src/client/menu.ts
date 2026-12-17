@@ -89,6 +89,11 @@ export interface SessionActions {
   showCleared(show: boolean): void;
   /** Marks it read, unread, or its question done. */
   setRead(state: "read" | "unread" | "done"): void;
+  /**
+   * Says its repository holds notes and ideas (true) or code: for all of
+   * that repository's sessions.
+   */
+  setNotes?(notes: boolean): void;
 }
 
 export interface SessionMenuContext {
@@ -315,6 +320,24 @@ export function sessionMenu(
       checked: session.group === session.repoRoot,
       title: session.repoRoot,
     }),
+    ...(actions.setNotes && !claims
+      ? [
+        separator,
+        action(
+          `${lastPart(session.repoRoot)} is a notes repo`,
+          () => actions.setNotes!(session.kind !== "notes"),
+          {
+            checked: session.kind === "notes",
+            title: session.kind === "notes"
+              ? `Treat ${session.repoRoot} as code again: its sessions are ` +
+                "listed by state and show pull requests and CI."
+              : `${session.repoRoot} holds notes and ideas, not code: its ` +
+                "sessions are listed under Ideas, start with no worktree, " +
+                "and show no pull requests or CI.",
+          },
+        ),
+      ]
+      : []),
   ];
   const given = session.machines ?? [];
   const machineItems: MenuItem[] = (context.machines ?? []).map(

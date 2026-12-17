@@ -209,6 +209,14 @@ CREATE TABLE IF NOT EXISTS repo_worktree (
   set_at TEXT NOT NULL,
   set_by TEXT NOT NULL
 );
+-- What a repository holds, as the user set it on the page: "code" or
+-- "notes". Keyed by the primary checkout.
+CREATE TABLE IF NOT EXISTS repo_kind (
+  repo_root TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  set_at TEXT NOT NULL,
+  set_by TEXT NOT NULL
+);
 -- Sub-agents a human cleared from the sidebar. Their events stay in the log.
 CREATE TABLE IF NOT EXISTS cleared_subagents (
   session_id TEXT NOT NULL,
@@ -2192,6 +2200,29 @@ export class Store {
    * Whether the user made a new worktree the default for a repository's new
    * sessions (true) or not (false); undefined when they never said.
    */
+  /** What the user said each repository holds, by its primary checkout. */
+  repoKinds(): Map<string, "code" | "notes"> {
+    return new Map(
+      this.#all("SELECT repo_root, kind FROM repo_kind").map((row) => [
+        row.repo_root as string,
+        row.kind === "notes" ? "notes" : "code",
+      ]),
+    );
+  }
+
+  setRepoKind(repoRoot: string, kind: "code" | "notes", by: string): void {
+    this.#run(
+      "INSERT INTO repo_kind (repo_root, kind, set_at, set_by) " +
+        "VALUES (?, ?, ?, ?) ON CONFLICT (repo_root) DO UPDATE SET " +
+        "kind = excluded.kind, set_at = excluded.set_at, " +
+        "set_by = excluded.set_by",
+      repoRoot,
+      kind,
+      new Date().toISOString(),
+      by,
+    );
+  }
+
   repoWorktree(repoRoot: string): boolean | undefined {
     const row = this.#all(
       "SELECT worktree FROM repo_worktree WHERE repo_root = ?",

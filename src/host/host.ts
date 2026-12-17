@@ -429,6 +429,7 @@ import {
   type SetProfilePausedCommand,
   type SetQuietCommand,
   type SetReadCommand,
+  type SetRepoKindCommand,
   type SetRepoWorktreeCommand,
   type SetSpareAutoCommand,
   type SpendSpareCommand,
@@ -489,7 +490,7 @@ export interface HostConfig {
    * Settings for a repository, keyed by its primary checkout
    * (`HelmConfig.repos`). Left out, none.
    */
-  repos?: Record<string, { worktree?: boolean }>;
+  repos?: Record<string, { worktree?: boolean; kind?: "code" | "notes" }>;
   /**
    * Whether `start` continues the turns the previous process was cut off in.
    * Never on a copy of a database whose own helm is running: both would then
@@ -1697,6 +1698,8 @@ export class AgentHost implements HostApi {
     if (byWords(base) && this.#proposalHeld(session.id)) {
       return { unread: base.unread, asks: false };
     }
+    // Notes have no change to ship: no lifecycle notice for them.
+    if (base.lifecycle && this.#notes(session)) delete base.lifecycle;
     if (
       session.archived || status === "working" || !state || !this.#waits
     ) return base;
@@ -2174,8 +2177,71 @@ export class AgentHost implements HostApi {
       worktreePlace: place,
       worktreeDefault: this.#inHelm(dir) ||
         (repoRoot !== null &&
-          (this.#repoWorktree(repoRoot) ?? primary)),
+          (this.#repoWorktree(repoRoot) ??
+            (this.#repoKind(repoRoot) === "notes" ? false : primary))),
+      ...(repoRoot !== null && this.#repoKind(repoRoot) === "notes"
+        ? { kind: "notes" as const }
+        : {}),
     };
+  }
+
+  /** What the user said each repository holds, as stored; loaded once. */
+  #repoKinds: Map<string, "code" | "notes"> | null = null;
+
+  /**
+   * What a repository holds, as the user said: on the page, else in the
+   * config. Code when neither says.
+   */
+  #repoKind(repoRoot: string): "code" | "notes" {
+    const root = shownDir(repoRoot);
+    this.#repoKinds ??= this.#store.repoKinds();
+    const set = this.#repoKinds.get(root) ?? this.#repoKinds.get(repoRoot);
+    if (set) return set;
+    for (const [path, repo] of Object.entries(this.#config.repos ?? {})) {
+      if (repo.kind === undefined) continue;
+      if (path === repoRoot || shownDir(path) === root) return repo.kind;
+    }
+    return "code";
+  }
+
+  /** A session in a repository of notes and ideas, not code. */
+  #notes(session: StoredSession): boolean {
+    return this.#repoKind(session.repoRoot) === "notes";
+  }
+
+  /**
+   * The user says what a repository holds. Its sessions' rows are pushed
+   * again, as their group, chips and notices follow it.
+   */
+  #setRepoKind(command: SetRepoKindCommand): Record<string, unknown> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-human",
+        "Only the user says what a repository holds.",
+      );
+    }
+    const info = this.directoryInfo(command.repoRoot);
+    if (!info?.repoRoot) {
+      throw new CommandError(
+        "not-a-repository",
+        `${command.repoRoot} is not in a repository.`,
+      );
+    }
+    if (info.helm && command.repoKind === "notes") {
+      throw new CommandError(
+        "helm-checkout",
+        "helm's own checkout holds code.",
+      );
+    }
+    const root = shownDir(info.repoRoot);
+    this.#store.setRepoKind(root, command.repoKind, command.issuedBy);
+    this.#repoKinds = null;
+    for (const session of this.#store.listSessions()) {
+      if (shownDir(session.repoRoot) !== root) continue;
+      this.#notify({ type: "session", session: this.#report(session) });
+    }
+    return { repoRoot: root, kind: command.repoKind };
   }
 
   /**
@@ -2514,6 +2580,7 @@ export class AgentHost implements HostApi {
       ...this.#busVets(session),
       ...this.#burnOf(session),
       ...this.#phaseOf(session),
+      ...(this.#notes(session) ? { kind: "notes" as const } : {}),
     };
   }
 
@@ -2525,6 +2592,16 @@ export class AgentHost implements HostApi {
    */
   #phaseOf(session: StoredSession): { phase?: SessionPhase } {
     if (session.archived) return {};
+    // Notes have no pull request or CI: only the overview's parts.
+    if (this.#notes(session)) {
+      const phase = phaseFacts(
+        this.#overviewOf(session.id),
+        null,
+        null,
+        this.#now(),
+      );
+      return phase ? { phase } : {};
+    }
     let newest: { member: MemberLanding; checkedAt: string } | null = null;
     for (const { landing } of this.#landing.values()) {
       const member = landing.members.find((each) =>
@@ -3141,6 +3218,9 @@ export class AgentHost implements HostApi {
     startedAt: number,
   ): void {
     if (this.#stopped) return;
+    const session = this.#store.session(sessionId);
+    // Notes have no change to watch.
+    if (session && this.#notes(session)) return;
     const changes = this.#watch.observe(
       {
         sessionId,
@@ -3374,7 +3454,10 @@ export class AgentHost implements HostApi {
       this.#watch.poke(session.id, this.#now());
       return;
     }
-    if (session.archived || session.role === "claims" || this.#watch.full) {
+    if (
+      session.archived || session.role === "claims" || this.#watch.full ||
+      this.#notes(session)
+    ) {
       return;
     }
     const newest = this.#linkedPulls(session.id)[0];
@@ -3684,6 +3767,7 @@ export class AgentHost implements HostApi {
         command.kind === "check-profile" ||
         command.kind === "set-profile-paused" || isTemplateCommand(command) ||
         command.kind === "set-repo-worktree" ||
+        command.kind === "set-repo-kind" ||
         command.kind === "save-dream" || command.kind === "rank-dreams" ||
         command.kind === "remove-allow-rule" ||
         command.kind === "set-spare-auto" ||
@@ -3753,6 +3837,10 @@ export class AgentHost implements HostApi {
       // Belongs to no session: what is sent to an account from now on.
       outcome = (async () =>
         await Promise.resolve(this.#setProfilePaused(command)))();
+    } else if (command.kind === "set-repo-kind") {
+      // Belongs to no session: how a repository's sessions are shown.
+      outcome = (async () =>
+        await Promise.resolve(this.#setRepoKind(command)))();
     } else if (command.kind === "set-repo-worktree") {
       // Belongs to no session: where the form starts a repository's next.
       outcome = (async () =>
@@ -4674,6 +4762,7 @@ export class AgentHost implements HostApi {
       | CheckProfileCommand
       | SetProfilePausedCommand
       | SetRepoWorktreeCommand
+      | SetRepoKindCommand
       | TemplateCommand
       | SetQuietCommand
       | SaveDreamCommand

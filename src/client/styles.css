@@ -17,6 +17,8 @@
   --idle: #a9a59d;
   /* A provider's top-tier model, wherever its name shows: no status's colour. */
   --top-tier: #8a3fc4;
+  /* A session in a repository of notes and ideas (`notes-mark.ts`). */
+  --notes: #2f8a6e;
   /*
    * Profiles, each in a colour of its own: see src/client/identity-colors.ts.
    * Slots are by hash of the name, so the order here is free.
@@ -66,6 +68,7 @@
     --error: #f0736a;
     --idle: #5d6067;
     --top-tier: #c99bff;
+    --notes: #5fcfa8;
     --profile-0: #f07ac0;
     --profile-1: #4cc4dc;
     --profile-2: #bcd35a;
@@ -7302,4 +7305,39 @@ helm-browser-view {
 
 .new-session .route-card .hint {
   margin: 0;
+}
+
+/* Notes and ideas (`notes-mark.ts`): their mark and accent. */
+
+.notes-mark {
+  flex: none;
+  margin-right: 4px;
+  color: var(--notes);
+  font-weight: 600;
+}
+
+.rail-line:has(> .session-row.notes.current) {
+  background: color-mix(in srgb, var(--notes) 16%, transparent);
+}
+
+.sidebar section.notes > h2 {
+  color: var(--notes);
+}
+
+.session.notes .pane-head h1 {
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--notes) 55%, transparent);
+}
+
+.overview.notes {
+  border-top: 2px solid color-mix(in srgb, var(--notes) 55%, transparent);
+  padding-top: 10px;
+}
+
+.ov-status .notes-tag {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--notes) 14%, transparent);
+  color: var(--notes);
+  font-weight: 600;
 }

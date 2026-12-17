@@ -147,7 +147,10 @@ export interface HelmConfig {
    * Settings for a repository, keyed by its primary checkout's path (`~`
    * allowed). `worktree`: whether the new-session form starts a session
    * there in a new linked worktree by default; left out, it does in a
-   * repository's top folder. A choice made on the form wins over this one.
+   * repository's top folder. `kind`: "notes" for a repository of notes and
+   * ideas, not code: its sessions are listed under Ideas, start with no
+   * worktree unless `worktree` says otherwise, and show no pull request or
+   * CI. A choice made on the page wins over this one.
    */
   repos: Record<string, RepoConfig>;
   /**
@@ -251,7 +254,11 @@ export interface HelmConfig {
 /** One repository's settings: see `HelmConfig.repos`. */
 export interface RepoConfig {
   worktree?: boolean;
+  kind?: RepoKind;
 }
+
+/** What a repository holds: code (the default), or notes and ideas. */
+export type RepoKind = "code" | "notes";
 
 export function reposConfig(raw: unknown): Record<string, RepoConfig> {
   if (raw === undefined || raw === null) return {};
@@ -265,6 +272,15 @@ export function reposConfig(raw: unknown): Record<string, RepoConfig> {
     }
     const repo: RepoConfig = {};
     for (const [key, value] of Object.entries(given)) {
+      if (key === "kind") {
+        if (value !== "code" && value !== "notes") {
+          throw new Error(
+            `helm config: repos["${path}"].kind must be "code" or "notes"`,
+          );
+        }
+        repo.kind = value;
+        continue;
+      }
       if (key !== "worktree") {
         throw new Error(`helm config: unknown repos["${path}"].${key}`);
       }

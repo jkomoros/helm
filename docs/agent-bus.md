@@ -694,6 +694,20 @@ in ends:
   bus prompt tell it to do when it takes on real new work. helm does not try to
   tell a question from new work itself: the agent can.
 
+The user's rule: a session asks only once the pull requests it works on have
+landed and shown green CI on the base branch (`src/host/archive-gate.ts`). Its
+pull requests are those the details rail shows: from its branch, and those its
+log links. One blocks while it is open or a draft, or merged with its merge
+commit's check runs pending or failing (or none yet, where the pull request had
+checks). A closed one does not block, nor a merged one last updated more than a
+day ago. `request_archive` refuses a blocked request, naming what blocks and the
+`park_until` (`pr` merged, then `ci-green`) to use instead. Where gh cannot say
+(not installed, offline), nothing blocks, and the reply says so. A standing
+request is looked at again whenever helm reads the session's pull requests (the
+rail, a turn's end, the lifecycle watch): blocked, helm takes it back
+(`withdrawn`, with why) and holds it in memory, and offers it again
+(`requested`) once nothing blocks. The user can archive any session at any time.
+
 The page offers a request that is the user's only once the session rests (idle,
 or stopped on an error): an Archive card, with the reason, Archive, "Keep it,
 say nothing", and a box to say what is left, and a dashed "archive?" mark on its
@@ -709,16 +723,20 @@ falls to the user) unless the child:
 - is done: not working, waiting or listening, no permission request or usage
   credits question open, no background work the provider reports running, no bus
   message it has yet to be given, and no descendant at work;
+- has landed its pull requests green, by the rule above (a refusal for this
+  stays the parent's: offering it to the user would offer what the rule
+  forbids);
 - is clean: the linked worktree its directory is in, if it is in one, has no
   uncommitted change or untracked file that is not ignored. A worktree that has
   been removed is clean. A directory that is no linked worktree (the parent's
   own, the repository's root) is not checked: its changes are not one child's.
 
-The checks and the archive are one synchronous step, so nothing starts the child
-between them. Archiving is the user's archive, reversible from the archived
-list, and its family is stopped as when the user archives it. Every archive and
-unarchive, the user's or a parent's, is logged as `helm.archived` with who did
-it (`session:<id>` for a parent) and whether it answered a request.
+The pull-request check runs first, as it asks GitHub; the rest and the archive
+are one synchronous step, so nothing starts the child between them. Archiving is
+the user's archive, reversible from the archived list, and its family is stopped
+as when the user archives it. Every archive and unarchive, the user's or a
+parent's, is logged as `helm.archived` with who did it (`session:<id>` for a
+parent) and whether it answered a request.
 
 ## The user's three actions
 

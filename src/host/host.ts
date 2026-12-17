@@ -206,6 +206,7 @@ import {
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
 import { type RedCiConfig, RedCiError, RedCiWatch } from "./red-ci.ts";
+import { archiveGate, gateWhy, MergeChecks } from "./archive-gate.ts";
 import {
   ciFailedNote,
   DEFAULT_WATCH_CONFIG,
@@ -294,6 +295,7 @@ import {
   ARCHIVE_REQUEST_KIND,
   ARCHIVED_KIND,
   type ArchivedEvent,
+  type ArchiveRequest,
   type ArchiveRequestEvent,
   type AttachedFile,
   type BurnFlag,
@@ -1062,6 +1064,13 @@ export class AgentHost implements HostApi {
   /** Ends parks for a while whose time has come. */
   #unparkTimer: ReturnType<typeof setInterval> | undefined;
   #pulls: PullFinder;
+  #mergeChecks: MergeChecks;
+  /**
+   * Requests to be archived helm took back while a pull request of the
+   * session's had yet to land green, to offer again once it has. In memory:
+   * after a restart, the agent asks again.
+   */
+  #heldArchive = new Map<string, ArchiveRequest>();
   #git: Runner;
   #lifecycle: LifecycleChecker;
   #liveCommit: () => string | null;
@@ -1214,6 +1223,7 @@ export class AgentHost implements HostApi {
             this.#drivers.get(provider)?.source.capabilities.sessionTools ===
               true,
           setArchiveRequest: (sessionId, request, event) => {
+            this.#heldArchive.delete(sessionId);
             this.#updateSession(sessionId, { archiveRequest: request }, false);
             if (event) this.#logArchiveRequest(sessionId, event);
           },
@@ -1224,6 +1234,18 @@ export class AgentHost implements HostApi {
             return session ? this.#activityOf(session).running() : [];
           },
           worktreeChanges: options.worktreeChanges ?? worktreeChanges,
+          archiveGate: async (sessionId) => {
+            const session = this.#requireSession(sessionId);
+            const details = await this.sessionDetails(sessionId, true);
+            return details
+              ? await archiveGate(
+                details,
+                this.#mergeChecks,
+                session.cwd,
+                this.#now(),
+              )
+              : { unfinished: [], unknown: null };
+          },
           assumptions: (sessionId) => this.#overviewOf(sessionId).assumptions,
           proposeDream: (sessionId, raw) => this.#proposeDream(sessionId, raw),
           reviseDream: (sessionId, raw) => {
@@ -1250,6 +1272,7 @@ export class AgentHost implements HostApi {
       )
       : null;
     this.#pulls = options.pulls ?? new PullFinder();
+    this.#mergeChecks = new MergeChecks(options.run ?? runCommand, this.#now);
     this.#git = options.run ?? runCommand;
     this.#lifecycle = options.lifecycle ?? new LifecycleChecker();
     this.#liveCommit = options.liveCommit ?? (() => null);
@@ -2454,11 +2477,70 @@ export class AgentHost implements HostApi {
   ): Promise<SessionDetails | undefined> {
     const session = this.#store.session(sessionId);
     if (!session) return undefined;
-    return await this.#pulls.details({
+    const details = await this.#pulls.details({
       sessionId,
       cwd: session.cwd,
       linked: () => this.#linkedPulls(sessionId),
     }, fresh);
+    await this.#recheckArchive(sessionId, details, session.cwd);
+    return details;
+  }
+
+  /**
+   * The user's rule, kept as pull requests change: a standing request to be
+   * archived is taken back while one of the session's pull requests has yet
+   * to land green, and offered again once it has. Looked at whenever helm
+   * reads the session's pull requests anyway; an unreadable answer changes
+   * nothing.
+   */
+  async #recheckArchive(
+    sessionId: string,
+    details: SessionDetails,
+    cwd: string,
+  ): Promise<void> {
+    const before = this.#store.session(sessionId);
+    if (!before || before.archived) {
+      this.#heldArchive.delete(sessionId);
+      return;
+    }
+    if (!before.archiveRequest && !this.#heldArchive.has(sessionId)) return;
+    let gate;
+    try {
+      gate = await archiveGate(
+        details,
+        this.#mergeChecks,
+        cwd,
+        this.#now(),
+      );
+    } catch (error) {
+      console.error("helm: the archive gate failed", error);
+      return;
+    }
+    const session = this.#store.session(sessionId);
+    if (!session || session.archived) return;
+    if (gate.unfinished.length > 0 && session.archiveRequest) {
+      const request = session.archiveRequest;
+      this.#updateSession(sessionId, { archiveRequest: null }, false);
+      this.#heldArchive.set(sessionId, request);
+      this.#logArchiveRequest(sessionId, {
+        action: "withdrawn",
+        why: `helm holds it until its pull requests land green: ${
+          gateWhy(gate)
+        }`,
+      });
+      return;
+    }
+    const held = this.#heldArchive.get(sessionId);
+    if (gate.unfinished.length === 0 && !gate.unknown && held) {
+      this.#heldArchive.delete(sessionId);
+      if (session.archiveRequest) return;
+      this.#updateSession(sessionId, { archiveRequest: held }, false);
+      this.#logArchiveRequest(sessionId, {
+        action: "requested",
+        reason: held.reason,
+        to: held.to,
+      });
+    }
   }
 
   // The overview
@@ -2899,6 +2981,7 @@ export class AgentHost implements HostApi {
       linked: () => this.#linkedPulls(sessionId),
     });
     if (this.#stopped) return;
+    await this.#recheckArchive(sessionId, details, gone ? repo! : session.cwd);
     // GitHub could not be asked: no answer is no change.
     if (details.pullsError) {
       this.#watch.skip(sessionId, this.#now());
@@ -4311,6 +4394,7 @@ export class AgentHost implements HostApi {
         return Promise.resolve(this.#dismissMark(command, sessionId));
       case "dismiss-archive-request": {
         const session = this.#requireSession(sessionId);
+        this.#heldArchive.delete(sessionId);
         if (session.archiveRequest) {
           this.#updateSession(sessionId, { archiveRequest: null }, false);
           this.#logArchiveRequest(sessionId, {
@@ -4498,6 +4582,7 @@ export class AgentHost implements HostApi {
     // Archive is the stronger: it clears a park, and unarchiving does not
     // bring it back.
     if (archived) this.#park(sessionId, false, issuedBy, "archived");
+    this.#heldArchive.delete(sessionId);
     this.#updateSession(sessionId, {
       archived,
       ...(archived ? { archiveRequest: null } : {}),

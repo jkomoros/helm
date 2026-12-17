@@ -69,6 +69,7 @@ import type { RepoInfo } from "./host.ts";
 import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { MAX_SUMMARY, WaitError } from "./waits.ts";
+import { type ArchiveGate, gateRefusal } from "./archive-gate.ts";
 import {
   assessBurn,
   type BurnThresholds,
@@ -292,6 +293,11 @@ export interface BusPort {
    * nothing, or when it is no linked worktree or is gone.
    */
   worktreeChanges(dir: string): { root: string; files: string[] } | null;
+  /**
+   * Which of a session's pull requests have yet to land green, by the user's
+   * rule for asking to be archived (`archive-gate.ts`). Left out, none.
+   */
+  archiveGate?(sessionId: string): Promise<ArchiveGate>;
   /** A session's assumptions, as its overview folds them. */
   assumptions(sessionId: string): AssumptionFold;
   /**
@@ -569,7 +575,10 @@ sessions at once. ${choice}
   one-line reason, then end your turn. With a parent,
   it is asked along with your report and may archive you; otherwise, or if
   it does not, the user is offered a button. Do not ask while work of yours
-  is still running or waiting on someone. The offer stands through later
+  is still running or waiting on someone, nor (the user's rule) before
+  the pull requests you work on are merged and CI on main is green: helm
+  refuses until then, so park_until the merge and ci-green, then ask. The
+  offer stands through later
   turns: answering a question about the work leaves it. If you are given
   real new work, call request_archive with withdraw: true first, and ask
   again when that is done.
@@ -1476,7 +1485,11 @@ export class Bus {
       tool(
         "request_archive",
         "Asks for this session to be archived, once its work is done and " +
-          "nothing of it is left uncommitted. With a parent, the parent is " +
+          "nothing of it is left uncommitted. The user's rule: ask only " +
+          "once your pull requests are merged and CI on main is green; helm " +
+          "refuses while one is open or its merge is not yet green, and " +
+          "withdraws a standing request if that changes (park_until the " +
+          "merge and ci-green instead). With a parent, the parent is " +
           "asked with your report when this turn ends; otherwise, or if it " +
           "does not archive you, the user is offered a button. The offer " +
           "stands through later turns, until the session is archived, the " +
@@ -1876,8 +1889,9 @@ export class Bus {
         "archive_child",
         "Archives one of your children, for the user: reversible, nothing " +
           "is deleted. helm refuses unless it is done (not working, " +
-          "waiting on anyone or running anything) and clean (its linked " +
-          "worktree, if it has one, has nothing uncommitted).",
+          "waiting on anyone or running anything), clean (its linked " +
+          "worktree, if it has one, has nothing uncommitted), and its pull " +
+          "requests are merged and green on main.",
         {
           sessionId: { type: "string", description: "A child's session id." },
         },
@@ -3438,13 +3452,18 @@ export class Bus {
     return null;
   }
 
-  #requestArchive(callerId: string, args: Record<string, unknown>): string {
+  async #requestArchive(
+    callerId: string,
+    args: Record<string, unknown>,
+  ): Promise<string> {
     const caller = this.#caller(callerId);
     if (caller.archived) {
       throw new BusError("this session is archived already.");
     }
     if (args.withdraw === true) {
       if (!caller.archiveRequest) {
+        // One helm holds for unfinished PR work goes too.
+        this.#port.setArchiveRequest(caller.id, null);
         return "You had no request to be archived standing; nothing to withdraw.";
       }
       this.#port.setArchiveRequest(caller.id, null, {
@@ -3456,6 +3475,15 @@ export class Bus {
     }
     const reason = oneLine(this.#text(args.reason, "reason"))
       .slice(0, MAX_ARCHIVE_REASON);
+    const gate = await this.#gate(caller.id);
+    if (gate.unfinished.length > 0) throw new BusError(gateRefusal(gate));
+    const unread = gate.unknown
+      ? ` Note: helm could not check your pull requests (${gate.unknown}), ` +
+        `so it took your word that they are merged and green on main.`
+      : "";
+    if (this.#port.store.session(caller.id)?.archived) {
+      throw new BusError("this session is archived already.");
+    }
     const parent = caller.parentId
       ? this.#port.store.session(caller.parentId)
       : undefined;
@@ -3473,12 +3501,13 @@ export class Bus {
       : "";
     const dream = this.#dreamt.has(caller.id) ? "" : FOLLOW_UP_NUDGE;
     this.#dreamt.add(caller.id);
-    return (to === "parent"
-      ? `Asked. When this turn ends, your parent ${label(parent!)} is ` +
-        `asked along with your report, and may archive you; if it does ` +
-        `not, the user is offered a button.`
-      : `Asked. When this turn ends, the user is offered a button to ` +
-        `archive this session.`) +
+    return unread +
+      (to === "parent"
+        ? `Asked. When this turn ends, your parent ${label(parent!)} is ` +
+          `asked along with your report, and may archive you; if it does ` +
+          `not, the user is offered a button.`
+        : `Asked. When this turn ends, the user is offered a button to ` +
+          `archive this session.`) +
       ` End your turn now. The offer stands through later turns until ` +
       `it is taken up or turned down; if you are given real new work, ` +
       `withdraw it (withdraw: true) first.${dirt}${dream}`;
@@ -3552,8 +3581,23 @@ export class Bus {
       "sent, and end your turn.";
   }
 
-  #archiveChild(callerId: string, args: Record<string, unknown>): string {
+  async #archiveChild(
+    callerId: string,
+    args: Record<string, unknown>,
+  ): Promise<string> {
     const caller = this.#director(callerId, "archive a child");
+    const asked = this.#child(caller, args.sessionId);
+    if (asked.archived) return `${label(asked)} is archived already.`;
+    // The same rule as its own request_archive: not before its pull
+    // requests land green. Not handed to the user, who would then be
+    // offered what the rule forbids.
+    const gate = await this.#gate(asked.id);
+    if (gate.unfinished.length > 0) {
+      throw new BusError(
+        `${label(asked)} is not done by ${gateRefusal(gate)} That is for ` +
+          `it to do: leave it until then.`,
+      );
+    }
     const child = this.#child(caller, args.sessionId);
     if (child.archived) return `${label(child)} is archived already.`;
     // Checked and archived in one step: nothing can start it in between.
@@ -3570,11 +3614,28 @@ export class Bus {
             : "Leave it to the user, or finish what is left first."),
       );
     }
-    const asked = child.archiveRequest !== null;
+    const requested = child.archiveRequest !== null;
     this.#port.archive(child.id, `session:${caller.id}`);
     return `Archived ${label(child)}${
-      asked ? ", as it asked" : ""
-    }. It stays in the user's archive, and the user can unarchive it.`;
+      requested ? ", as it asked" : ""
+    }. It stays in the user's archive, and the user can unarchive it.${
+      gate.unknown
+        ? ` helm could not check its pull requests (${gate.unknown}).`
+        : ""
+    }`;
+  }
+
+  /** The archive gate for a session; where it cannot be read, nothing blocks. */
+  async #gate(sessionId: string): Promise<ArchiveGate> {
+    if (!this.#port.archiveGate) return { unfinished: [], unknown: null };
+    try {
+      return await this.#port.archiveGate(sessionId);
+    } catch (error) {
+      return {
+        unfinished: [],
+        unknown: error instanceof Error ? error.message : String(error),
+      };
+    }
   }
 
   /**

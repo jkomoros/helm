@@ -304,3 +304,52 @@ Deno.test("a parked session is out of Needs you and the tab's count", async () =
   ];
   assertEquals(parkedLast(rows).map((row) => row.id), ["a", "b", "p1", "p2"]);
 });
+
+Deno.test("an action or a pitch it left open still asks while a message from another session runs a turn", () => {
+  const store = storeWith();
+  const helmEvent = (kind: string, native: Record<string, unknown>) => ({
+    source: "helm" as const,
+    kind,
+    role: "system" as const,
+    text: kind,
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native,
+  });
+  const working = { ...idle, status: "working" } as const;
+  store.appendEvent("s", prompt);
+  store.appendEvent("s", words("Here is the plan. Shall I start?"));
+  // A question is its last words only once its turn has ended.
+  assertEquals(attentionOf(working, store.attention("s")).asks, false);
+  assertEquals(attentionOf(idle, store.attention("s")).asks, true);
+
+  store.appendEvent(
+    "s",
+    helmEvent("helm.mark", {
+      label: "pitch",
+      op: "mark",
+      origin: { kind: "agent" },
+    }),
+  );
+  store.appendEvent("s", words("Pitch: do it this way."));
+  // A child's report arrives (not a prompt) and runs a turn: still owed.
+  store.appendEvent("s", helmEvent("helm.bus.delivered", { messageId: "m" }));
+  store.appendEvent("s", words("Noted the child's report."));
+  const during = attentionOf(working, store.attention("s"));
+  assertEquals(during.asks, true);
+  assertEquals(during.awaits?.kind, "pitch");
+  assertEquals(during.unread, false);
+  // The user's own answer clears it.
+  store.appendEvent("s", prompt);
+  assertEquals(attentionOf(working, store.attention("s")).asks, false);
+
+  store.appendEvent(
+    "s",
+    helmEvent("helm.waiting-on-user", { action: "Sign in" }),
+  );
+  assertEquals(attentionOf(working, store.attention("s")).awaits, {
+    kind: "action",
+    action: "Sign in",
+  });
+});

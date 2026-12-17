@@ -19,8 +19,9 @@
  *     overview, with any question its message ended on. As with a
  *     question, a sub-agent's goes to its parent.
  *
- * Neither shows while it works, nor for an archived session or a claims
- * call.
+ * Neither shows for an archived session or a claims call. While it works
+ * (on a message from another session, say), only an action or a pitch or
+ * plan it left open still asks: its words are not yet its last.
  *
  * Apart from both, a change of its that shipped or whose CI broke
  * (`helm.lifecycle.changed`, from the lifecycle watch) is a notice for the
@@ -73,10 +74,15 @@ function attentionOfWords(
 ): Attention {
   const words = state?.lastWords;
   if (
-    !state || !words || session.archived || session.role === "claims" ||
-    session.status === "working"
+    !state || !words || session.archived || session.role === "claims"
   ) return { unread: false, asks: false };
-  const unread = words.seq > state.seenSeq;
+  // While it works, its words are not yet its last, so they neither ask nor
+  // are new. What it said it waits on, an action or a decision, still does:
+  // a message from another session or a background task it hears meanwhile
+  // answers neither, and the human, who still owes it, should not see it
+  // leave Needs you and come back when that turn ends.
+  const working = session.status === "working";
+  const unread = !working && words.seq > state.seenSeq;
   // Since the human last answered it, or said it was done.
   const open = (seq: number) =>
     seq > state.doneSeq && seq > state.lastPromptSeq;
@@ -111,7 +117,7 @@ function attentionOfWords(
       awaits: { kind: marked.label, mark: marked.seq },
     };
   }
-  const question = session.parentId === null && open(words.seq)
+  const question = !working && session.parentId === null && open(words.seq)
     ? askingSentence(words.text)
     : null;
   return question === null

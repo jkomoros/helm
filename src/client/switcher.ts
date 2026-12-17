@@ -18,6 +18,11 @@ function baseName(path: string): string {
   return path.split("/").filter(Boolean).pop() ?? path;
 }
 
+/** Whether a session has a turn running that can be interrupted. */
+function working(session: SessionRecord): boolean {
+  return session.status === "working" || session.status === "waiting";
+}
+
 export class Switcher extends LitElement {
   #sessions: readonly SessionRecord[] = [];
   #open = false;
@@ -29,6 +34,8 @@ export class Switcher extends LitElement {
   #opener: HTMLElement | null = null;
   /** Called with the chosen session's id. */
   onChoose: ((id: string) => void) | null = null;
+  /** Called with a working session's id to interrupt it with a message. */
+  onInterrupt: ((id: string) => void) | null = null;
 
   protected override createRenderRoot() {
     return this;
@@ -98,6 +105,12 @@ export class Switcher extends LitElement {
     this.onChoose?.(id);
   }
 
+  #interrupt(id: string): void {
+    this.#opener = null;
+    this.close();
+    this.onInterrupt?.(id);
+  }
+
   #key(event: KeyboardEvent, hits: SwitchHit<SessionRecord>[]): void {
     if (event.isComposing) return;
     const by = event.key === "ArrowDown" || (event.ctrlKey && event.key === "n")
@@ -115,7 +128,10 @@ export class Switcher extends LitElement {
       );
     } else if (event.key === "Enter") {
       const hit = hits[this.#selected];
-      if (hit) this.#choose(hit.session.id);
+      // ⇧↵ on one at work: stop it and say something, without opening it.
+      if (hit && event.shiftKey && working(hit.session)) {
+        this.#interrupt(hit.session.id);
+      } else if (hit) this.#choose(hit.session.id);
     } else if (event.key === "Escape") {
       this.close();
     } else if (event.key === "Tab") {
@@ -199,6 +215,19 @@ export class Switcher extends LitElement {
                       "working"
                     ? " · working"
                     : ""}</span>
+                  ${working(session) && !hit.archived
+                    ? html`
+                      <button
+                        type="button"
+                        class="switcher-interrupt"
+                        title="Stop its turn now, then give it your message (⇧↵)"
+                        @click="${(event: Event) => {
+                          event.stopPropagation();
+                          this.#interrupt(session.id);
+                        }}"
+                      >Interrupt…</button>
+                    `
+                    : nothing}
                 </li>
               `;
             })}
@@ -215,7 +244,8 @@ export class Switcher extends LitElement {
               : nothing}
           </ul>
           <p class="switcher-hint">
-            ↑ ↓ to move · ↵ to open · Esc to close
+            ↑ ↓ to move · ↵ to open · ⇧↵ to interrupt one at work · Esc to
+            close
           </p>
         </section>
       </div>

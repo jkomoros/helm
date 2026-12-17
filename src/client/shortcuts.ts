@@ -552,6 +552,7 @@ export const ESCAPE_ORDER = [
   "help",
   "fullscreen-panel",
   "directory-dialog",
+  "interrupt-dialog",
   "feedback",
   "text-box",
   "subagent",

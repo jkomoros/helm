@@ -1317,7 +1317,9 @@ export class AgentHost implements HostApi {
           interrupt: async (sessionId, origin) => {
             await this.#interrupt(
               sessionId,
-              origin.kind === "bus" ? `session:${origin.from}` : HELM_ISSUER,
+              origin.kind === "bus" || origin.kind === "relay"
+                ? `session:${origin.from}`
+                : HELM_ISSUER,
               origin,
             );
             // What the stopped session handed out stops with it.
@@ -4903,11 +4905,32 @@ export class AgentHost implements HostApi {
         return this.#message(command, sessionId);
       case "feedback":
         return this.#feedback(command, sessionId);
-      case "interrupt":
-        return this.#interrupt(sessionId, command.issuedBy, {
-          kind: "human",
-          issuedBy: command.issuedBy,
-        }).finally(() => this.#stopFamily(sessionId));
+      case "interrupt": {
+        const said = command.text?.trim() ? command.text : undefined;
+        const session = this.#requireSession(sessionId);
+        // With a message, an idle session is only given it: nothing to stop.
+        const stopping = !said || session.status === "working" ||
+          session.status === "waiting";
+        const stopped = stopping
+          ? this.#interrupt(sessionId, command.issuedBy, {
+            kind: "human",
+            issuedBy: command.issuedBy,
+          }).finally(() => this.#stopFamily(sessionId))
+          : Promise.resolve({});
+        if (!said) return stopped;
+        // Then the user's words, as if typed into its box: behind anything
+        // already queued for it, which the stop has let go.
+        return stopped.then(async (result) => {
+          if (fromHuman(command.issuedBy)) {
+            this.#unparkFor(sessionId, "replied");
+          }
+          await this.#enqueue(
+            sessionId,
+            () => this.#prompt(sessionId, said, command.issuedBy),
+          );
+          return { ...result, stopped: stopping, delivered: true };
+        });
+      }
       case "rename":
         return this.#rename(sessionId, command.title, command.issuedBy);
       case "set-mode":
@@ -8463,7 +8486,9 @@ export class AgentHost implements HostApi {
       helmEvent(
         "helm.interrupt",
         "system",
-        origin.kind === "bus"
+        origin.kind === "relay"
+          ? "Stopped on the user's word, passed on by another session"
+          : origin.kind === "bus"
           ? "Stopped by its parent session"
           : origin.kind === "system" && origin.reason === FAMILY_STOPPED
           ? "Stopped with the session that started it"

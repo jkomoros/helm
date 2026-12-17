@@ -6664,6 +6664,21 @@ button.plain.parked-chip {
   cursor: pointer;
 }
 
+.switcher li[role="option"]:has(.switcher-interrupt) {
+  position: relative;
+  padding-right: 96px;
+}
+
+/* A session at work can be stopped from here, with a word, unopened. */
+.switcher-interrupt {
+  position: absolute;
+  right: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  font-size: 12px;
+  padding: 3px 8px;
+}
+
 .switcher li.selected {
   background: var(--panel);
   box-shadow: inset 3px 0 0 var(--accent);

@@ -1075,7 +1075,10 @@ export class Transcript {
       case "helm.interrupt":
         note(
           isRecord(native) && isRecord(native.origin) &&
-            native.origin.kind === "bus"
+            native.origin.kind === "relay"
+            ? "Stopped on the user's word, passed on by another session"
+            : isRecord(native) && isRecord(native.origin) &&
+                native.origin.kind === "bus"
             ? "Stopped by its parent session"
             : isRecord(native) && isRecord(native.origin) &&
                 native.origin.reason === "family-stopped"

@@ -3,9 +3,20 @@
  * into writing anything, and tool output is whatever was on disk or the web.
  * Everything is sanitized, and the page's content security policy stops what
  * is left from loading anything remote.
+ *
+ * The one place the page turns agent-written words into something to show.
+ * Pick by the room there is:
+ * - `markdown`: a message, report, brief or mark, blocks and all.
+ * - `inlineMarkdown`: a one-liner in a card (a wait, an action, a goal, an
+ *   assumption): bold, italic, code and links, no blocks.
+ * - `plainInline`: a row, label, button or tooltip, where marks cannot show:
+ *   the words alone.
+ * Agent text interpolated as is shows its asterisks.
  */
 
 import DOMPurify from "dompurify";
+import { html, type TemplateResult } from "lit";
+import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { marked } from "marked";
 import { addCopyButtons } from "./copy.ts";
 import { emStrong } from "./em-strong.ts";
@@ -183,3 +194,16 @@ export function renderMarkdown(
   }
   return html;
 }
+
+/** Markdown as a Lit part, in a `.md` box; `session` as `renderMarkdown`. */
+export function markdown(
+  text: string,
+  session?: string,
+  className = "md",
+): TemplateResult {
+  return html`<div class="${className}">${
+    unsafeHTML(renderMarkdown(text, true, session))
+  }</div>`;
+}
+
+export { inlineMarkdown, plainInline } from "./inline-markdown.ts";

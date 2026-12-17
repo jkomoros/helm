@@ -64,8 +64,8 @@ import {
   type Decision,
   type DecisionAnswer,
   decisionCard,
-  markdown,
 } from "./decision-view.ts";
+import { inlineMarkdown, markdown, plainInline } from "./markdown.ts";
 import {
   afterPark,
   caughtUpNote,
@@ -3521,7 +3521,9 @@ export class HelmApp extends LitElement {
                       : depth > 0
                       ? "Started by the session above"
                       : "",
-                    session.phase?.goal ? `Goal: ${session.phase.goal}` : "",
+                    session.phase?.goal
+                      ? `Goal: ${plainInline(session.phase.goal)}`
+                      : "",
                   ].filter(Boolean).join("\n\n") || nothing}"
                   href="#/s/${session.id}"
                   @contextmenu="${(event: MouseEvent) =>
@@ -3564,15 +3566,18 @@ export class HelmApp extends LitElement {
                       ? html`
                         <span
                           class="parked-mark live"
-                          title="Waiting: ${session.wait!
-                            .summary} · ${under.working} working below"
+                          title="Waiting: ${plainInline(
+                            session.wait!.summary,
+                          )} · ${under.working} working below"
                         >↳</span>
                       `
                       : session.wait && !session.wait.user
                       ? html`
                         <span
                           class="parked-mark"
-                          title="Waiting: ${session.wait.summary}"
+                          title="Waiting: ${plainInline(
+                            session.wait.summary,
+                          )}"
                         >⏸</span>
                       `
                       : nothing}${session.title}
@@ -3618,7 +3623,9 @@ export class HelmApp extends LitElement {
                     ? html`
                       <span
                         class="archive-ask"
-                        title="Asks to be archived: ${archiveAsk(session)}"
+                        title="Asks to be archived: ${plainInline(
+                          archiveAsk(session)!,
+                        )}"
                       >archive?</span>
                     `
                     : nothing}
@@ -6767,7 +6774,7 @@ export class HelmApp extends LitElement {
       ask: html`<p>${
         parts.map((part, index) =>
           index % 2 === 0
-            ? part
+            ? inlineMarkdown(part)
             : html`<code>${part}</code>${copyButton(part, "waiting-copy")}`
         )
       }</p>`,
@@ -6843,7 +6850,7 @@ export class HelmApp extends LitElement {
     return {
       key,
       tone: "action",
-      label: `Send to ${draft.to} · ${draft.via}`,
+      label: `Send to ${plainInline(draft.to)} · ${plainInline(draft.via)}`,
       ask: html`
         <textarea
           class="send-draft"
@@ -6890,7 +6897,7 @@ export class HelmApp extends LitElement {
       key: `deadline:${session.id}`,
       tone: "wait",
       label: `Its wait ran out: nothing happened in ${awaits.days}d`,
-      ask: html`<p>It waited for: ${awaits.summary}</p>`,
+      ask: html`<p>It waited for: ${inlineMarkdown(awaits.summary)}</p>`,
       answers: [{
         label: "Wake now",
         title: "Wake it, saying its wait ran out",
@@ -7017,7 +7024,7 @@ export class HelmApp extends LitElement {
     };
     const answers: DecisionAnswer[] = read.kind === "choices"
       ? read.choices.map((each) => ({
-        label: each.label,
+        label: plainInline(each.label),
         title: `Answer: ${each.text}`,
         run: answer(each),
       }))

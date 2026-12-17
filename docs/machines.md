@@ -225,4 +225,6 @@ It is worth little until a second Mac is in daily use.
 - Output arrives when the command ends, not as it runs.
 - helm does not know which machine the page is open on, so "this Mac" means
   something to an agent only through the machine's name.
-- A machine's copy of helm is updated by running the join line again.
+- A machine's copy of helm is updated by running the join line again, on that
+  Mac or from a session over the link. Over the link the command's result is
+  lost, because the last thing it does is restart the link.

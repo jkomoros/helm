@@ -189,7 +189,7 @@ const server = serve({
   machines: {
     authenticate: (name, key) => machines.authenticate(name, key),
     attach: (name, socket) => machines.attach(name, socket),
-    enrol: (name) => enrolment.add(name),
+    enrol: (code) => enrolment.enrol(code),
     source: () => archiveCommit(projectDir, running),
   },
   updates: deployer,

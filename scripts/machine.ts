@@ -20,7 +20,7 @@
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfig } from "../src/config.ts";
-import { Enrolment, parseCode } from "../src/machines/enrolment.ts";
+import { Enrolment, newCode, parseCode } from "../src/machines/enrolment.ts";
 import { JOIN_HEADER, machineName } from "../src/machines/join.ts";
 import {
   homeAddress,
@@ -128,20 +128,26 @@ ${config.name} can now run commands on this Mac while this runs:
     try {
       const home = homeAddress(argument ?? "");
       const before = existingLink();
-      if (before?.home === home && await whyRefused(before) === null) {
-        console.log(`Already linked as ${before.name}.`);
-        break;
-      }
+      const code =
+        before?.home === home && (wanted ?? before.name) === before.name
+          ? `${before.name}.${before.key}`
+          : newCode(wanted ?? machineName(computerName()));
+      const config: LinkConfig = { home, ...parseCode(code) };
+      // Kept before it is sent: should the answer be lost, the next run asks
+      // again with the same code, which home takes as the same Mac.
+      saveLink(config);
       const response = await fetch(`${home}/join/enrol`, {
         method: "POST",
         headers: { [JOIN_HEADER]: "1" },
-        body: wanted || machineName(computerName()),
+        body: code,
         redirect: "error",
       });
       const text = await response.text();
-      if (!response.ok) fail(`Not linked. Home says: ${text}`);
-      const config: LinkConfig = { home, ...parseCode(text) };
-      saveLink(config);
+      if (!response.ok) {
+        if (before) saveLink(before);
+        else Deno.removeSync(LINK_FILE);
+        fail(`Not linked. Home says: ${text}`);
+      }
       console.log(`Linked as ${config.name}.`);
     } catch (error) {
       fail((error as Error).message);

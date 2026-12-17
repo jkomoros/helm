@@ -4,7 +4,7 @@ import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { AgentHost } from "../src/host/host.ts";
 import type { SessionTool } from "../src/host/driver.ts";
 import { Store } from "../src/host/store.ts";
-import { Enrolment, parseCode } from "../src/machines/enrolment.ts";
+import { Enrolment, newCode, parseCode } from "../src/machines/enrolment.ts";
 import {
   Executor,
   type Finished,
@@ -74,7 +74,7 @@ async function rig({ graceMs = 60_000, silenceMs, localKey }: {
         sockets.push(socket);
         machines.attach(who, socket);
       },
-      enrol: (who) => enrolment.add(who),
+      enrol: (code) => enrolment.enrol(code),
       source: () => Promise.resolve(new Uint8Array()),
     },
     port: 0,
@@ -691,7 +691,7 @@ Deno.test("a Mac joins with nothing but the script home serves", async () => {
     machines: {
       authenticate: (name, key) => machines.authenticate(name, key),
       attach: (name, socket) => machines.attach(name, socket),
-      enrol: (name) => enrolment.add(name),
+      enrol: (code) => enrolment.enrol(code),
       source: () => Promise.resolve(new Uint8Array([1, 2, 3])),
     },
     port: 0,
@@ -731,23 +731,27 @@ Deno.test("a Mac joins with nothing but the script home serves", async () => {
         [asking, "GET"],
       ] as [Record<string, string>, string][]
     ) {
-      const body = method === "POST" ? "studio" : undefined;
+      const body = method === "POST" ? newCode("studio") : undefined;
       const { status } = await ask("/join/enrol", headers, method, body);
       assert(status === 403 || status === 405, `${status}`);
     }
     assertEquals((await ask("/join", {})).status, 403);
     assertEquals(enrolment.names(), []);
 
-    const linked = await ask("/join/enrol", asking, "POST", "studio");
-    const { name, key } = parseCode(linked.text);
-    assertEquals(name, "studio");
+    const code = newCode("studio");
+    const { key } = parseCode(code);
+    const join = (body: string) => ask("/join/enrol", asking, "POST", body);
+    assertEquals((await join(code)).status, 200);
     assert(await enrolment.matches("studio", key));
-    // Nobody takes the name of a Mac already linked.
-    assertEquals(
-      (await ask("/join/enrol", asking, "POST", "studio")).status,
-      409,
-    );
+    // Asked again by the same Mac, whose answer was lost, it stands.
+    assertEquals((await join(code)).status, 200);
+    // Nobody else takes the name, and what is no code links nothing.
+    assertEquals((await join(newCode("studio"))).status, 409);
+    assertEquals((await join("studio")).status, 409);
     assert(await enrolment.matches("studio", key));
+    // Two at once are both linked.
+    await Promise.all([join(newCode("mini")), join(newCode("laptop"))]);
+    assertEquals(enrolment.names(), ["laptop", "mini", "studio"]);
   } finally {
     await server.stop();
     Deno.removeSync(dir, { recursive: true });
@@ -806,13 +810,14 @@ Deno.test("the join line links a Mac from nothing, and run again updates it", as
     machines: {
       authenticate: (name, key) => enrolment.matches(name, key),
       attach: () => {},
-      enrol: (name) => enrolment.add(name),
+      enrol: (code) => enrolment.enrol(code),
       source,
     },
     port: 0,
     allowedLogins: [],
     assets: new PageAssets({ script: "", styles: "" }, "test"),
   });
+  // It stands in for the tailnet address, which is HTTPS.
   // Deno is there already, so nothing is downloaded, and launchd is a stub:
   // a test installs nothing on the Mac it runs on.
   const bin = join(there, ".local/share/helm-link/bin");
@@ -821,7 +826,11 @@ Deno.test("the join line links a Mac from nothing, and run again updates it", as
   const asked = join(dir, "launchctl.txt");
   Deno.writeTextFileSync(
     join(bin, "launchctl"),
-    `#!/bin/bash\necho "$*" >> '${asked}'\n`,
+    // It knows a job once it was given one.
+    `#!/bin/bash
+[ "$1" != print ] || { grep -q ^bootstrap '${asked}' 2>/dev/null; exit; }
+echo "$*" >> '${asked}'
+`,
     { mode: 0o755 },
   );
   const cache = JSON.parse(
@@ -830,7 +839,7 @@ Deno.test("the join line links a Mac from nothing, and run again updates it", as
         .outputSync().stdout,
     ),
   ).denoDir;
-  const run = async () => {
+  const run = async (expected = 0) => {
     const { code, stdout, stderr } = await new Deno.Command("/bin/bash", {
       args: [
         "-c",
@@ -840,7 +849,7 @@ Deno.test("the join line links a Mac from nothing, and run again updates it", as
     }).output();
     const out = new TextDecoder().decode(stdout) +
       new TextDecoder().decode(stderr);
-    assertEquals(code, 0, out);
+    assertEquals(code, expected, out);
     return out;
   };
   try {
@@ -859,7 +868,16 @@ Deno.test("the join line links a Mac from nothing, and run again updates it", as
     const app = join(there, ".local/share/helm-link/app");
     Deno.writeTextFileSync(join(app, "data/machine.log"), "before");
     Deno.writeTextFileSync(join(app, "old.ts"), "");
-    assert((await run()).includes("Already linked as studio."));
+    Deno.writeTextFileSync(asked, "bootstrap\n");
+    assert((await run()).includes("Linked as studio."));
+    // Restarted by launchd in one step, never unloaded first: the line may
+    // have come over the very link it restarts.
+    assertEquals(
+      Deno.readTextFileSync(asked).split("\n").slice(1).map((line) =>
+        line.split(" ")[0]
+      ),
+      ["kickstart", ""],
+    );
     assertEquals(JSON.parse(Deno.readTextFileSync(file)), link);
     assertEquals(
       Deno.readTextFileSync(join(app, "data/machine.log")),
@@ -872,6 +890,13 @@ Deno.test("the join line links a Mac from nothing, and run again updates it", as
     assert((await run()).includes("Linked as studio."));
     const { key } = JSON.parse(Deno.readTextFileSync(file));
     assert(await enrolment.matches("studio", key));
+
+    // A name another Mac has is refused, and leaves this Mac's link alone.
+    enrolment.remove("studio");
+    await enrolment.add("studio");
+    const before = Deno.readTextFileSync(file);
+    assert((await run(1)).includes("machine remove studio"));
+    assertEquals(Deno.readTextFileSync(file), before);
   } finally {
     await server.stop();
     Deno.removeSync(dir, { recursive: true });

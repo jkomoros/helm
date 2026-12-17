@@ -41,8 +41,8 @@ export interface Updates {
 export interface MachineDoor {
   authenticate(name: string | null, key: string | null): Promise<boolean>;
   attach(name: string, socket: WebSocket): void;
-  /** Links a new machine, and returns its code. Throws with why not. */
-  enrol(name: string): Promise<string>;
+  /** Links a new machine by the code it made. Throws with why not. */
+  enrol(code: string): Promise<void>;
   /** helm's code as a gzipped tar, for a Mac that is joining. */
   source(): Promise<Uint8Array<ArrayBuffer>>;
 }
@@ -441,8 +441,8 @@ export function createHandler(options: WebServerOptions) {
         return new Response("Run the script from /join", { status: 405 });
       }
       try {
-        const name = (await request.text()).slice(0, 100);
-        return new Response(await door.enrol(name), { headers: plain });
+        await door.enrol((await request.text()).slice(0, 200));
+        return new Response("linked", { headers: plain });
       } catch (error) {
         return new Response(
           error instanceof Error ? error.message : String(error),

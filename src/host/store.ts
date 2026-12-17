@@ -103,6 +103,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- 1: the user parked it ("not now"). The changes are in the log
   -- (helm.parked).
   parked INTEGER NOT NULL DEFAULT 0,
+  -- When a park for a while ends (ISO); null for "until something new".
+  parked_until TEXT,
   -- The template it was started from, if any.
   template_id TEXT
 );
@@ -443,6 +445,7 @@ function sessionFromRow(row: Row): StoredSession {
     makesTemplates: row.makes_templates === 1,
     templateId: (row.template_id as string | null) ?? null,
     parked: row.parked === 1,
+    parkedUntil: (row.parked_until as string | null) ?? null,
     ...(row.private === 1 ? { private: true } : {}),
     visitAt: (row.visit_at as string | null) ?? null,
     visitFrom: (row.visit_from as string | null) ?? null,
@@ -592,6 +595,9 @@ export class Store {
       this.#db.exec(
         "ALTER TABLE sessions ADD COLUMN parked INTEGER NOT NULL DEFAULT 0",
       );
+    }
+    if (!columns.has("parked_until")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN parked_until TEXT");
     }
     if (!columns.has("visit_at")) {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN visit_at TEXT");
@@ -897,6 +903,15 @@ export class Store {
     return row && sessionFromRow(row);
   }
 
+  /** The ids of sessions parked for a while that ends at or before `at` (ISO). */
+  parkedUntilBy(at: string): string[] {
+    return this.#all(
+      "SELECT id FROM sessions WHERE parked = 1 AND parked_until IS NOT NULL " +
+        "AND parked_until <= ?",
+      at,
+    ).map((row) => row.id as string);
+  }
+
   listSessions(): StoredSession[] {
     return this.#all(
       `SELECT ${SESSION_COLUMNS} FROM sessions s ORDER BY s.updated_at DESC`,
@@ -1080,6 +1095,7 @@ export class Store {
         | "statusDetail"
         | "archived"
         | "parked"
+        | "parkedUntil"
         | "private"
         | "provider"
         | "profile"
@@ -1111,6 +1127,9 @@ export class Store {
     }
     if (changes.parked !== undefined) {
       columns.push(["parked", changes.parked ? 1 : 0]);
+    }
+    if (changes.parkedUntil !== undefined) {
+      columns.push(["parked_until", changes.parkedUntil]);
     }
     if (changes.private !== undefined) {
       columns.push(["private", changes.private ? 1 : 0]);

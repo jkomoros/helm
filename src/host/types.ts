@@ -203,6 +203,11 @@ export interface StoredSession {
    */
   parked: boolean;
   /**
+   * When a park for a while ends (ISO), at which helm unparks it; null when
+   * it is parked until something new, or not parked.
+   */
+  parkedUntil?: string | null;
+  /**
    * The user keeps it private: no session outside it, and outside what it
    * started, can find it, read it or message it, except to answer a message
    * it sent. Left out when it is not. See docs/agent-bus.md.
@@ -457,7 +462,7 @@ export const PARKED_KIND = "helm.parked";
  * user acted on it. `new`: something new needs the user. `archived`:
  * archiving cleared it.
  */
-export type ParkWhy = "user" | "replied" | "new" | "archived";
+export type ParkWhy = "user" | "replied" | "new" | "archived" | "time";
 
 /** The `native` of a `helm.parked` event. */
 export interface ParkedEvent {
@@ -465,6 +470,8 @@ export interface ParkedEvent {
   /** The user's login, or helm's for an unpark by rule. */
   issuedBy: string;
   why: ParkWhy;
+  /** When a park for a while ends (ISO); left out for "until something new". */
+  until?: string;
 }
 
 export type OverageState = "held" | "allowed" | null;
@@ -1706,6 +1713,11 @@ export interface SetParkedCommand extends CommandBase {
   kind: "set-parked";
   sessionId: string;
   parked: boolean;
+  /**
+   * Parks it for this many minutes, after which helm unparks it. Left out,
+   * it stays parked until something new needs the user.
+   */
+  minutes?: number;
 }
 
 /** The user turns down a session's request to be archived. */

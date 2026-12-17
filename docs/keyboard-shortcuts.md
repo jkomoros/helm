@@ -122,23 +122,24 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 
 ### The open session
 
-| Keys    | Does                                                                        | Protection                                                                                                                    |
-| ------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| **`r`** | Reply: focus the composer                                                   | —                                                                                                                             |
-| `q`     | Add the selected words to your message                                      | Only while Add to message shows by a selection                                                                                |
-| **`e`** | Archive / unarchive                                                         | Toast with Undo; `z` undoes                                                                                                   |
-| **`b`** | Park and go to the next for you (`n`); on a parked session, unpark and stay | Toast "Parked · Undo"; `z` undoes. Gmail's snooze key. See docs/parking.md                                                    |
-| **`z`** | Undo the last archive, park or read-state change                            | Only within the toast's life (8 s)                                                                                            |
-| **`.`** | Open its session menu                                                       | Everything else (mode, model, account, directory, show under, machines, copy ID…) is reached here, with the menu's arrow keys |
-| `t`     | Rename (edit its title)                                                     | Esc cancels, as today                                                                                                         |
-| `v`     | Toggle Overview / Chat                                                      | —                                                                                                                             |
-| `i`     | Details rail                                                                | —                                                                                                                             |
-| **`u`** | Mark unread / read (a toggle)                                               | Undo with `z`. Bare, as it is common; "back to the list" is `g l`                                                             |
-| `⇧D`    | Mark done (clear its question unanswered)                                   | Undo with `z` where the host can reverse it                                                                                   |
-| `⇧S`    | Stop the turn                                                               | Shifted so it is deliberate; a toast says it stopped. Not undoable, but cheap: the next message resumes                       |
-| `m`     | Session menu, opened on "Move to account ▸"                                 | A move takes two more keys in the menu                                                                                        |
-| `h`     | Focus the first held card (permission or question)                          | Same as the "Needs" button                                                                                                    |
-| `p`     | Focus the latest pitch or plan in Overview                                  | —                                                                                                                             |
+| Keys     | Does                                                                                    | Protection                                                                                                                    |
+| -------- | --------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| **`r`**  | Reply: focus the composer                                                               | —                                                                                                                             |
+| `q`      | Add the selected words to your message                                                  | Only while Add to message shows by a selection                                                                                |
+| **`e`**  | Archive / unarchive                                                                     | Toast with Undo; `z` undoes                                                                                                   |
+| **`b`**  | Park and go to the next for you (`n`); on a parked session, unpark and stay             | Toast "Parked · Undo"; `z` undoes. Gmail's snooze key. See docs/parking.md                                                    |
+| **`⇧B`** | Park for a while: opens the menu on "Park for" (30 min, 1 hour, 5 hours, 1 day, 1 week) | Arrows and Enter pick one. See docs/parking.md, "Park for a while"                                                            |
+| **`z`**  | Undo the last archive, park or read-state change                                        | Only within the toast's life (8 s)                                                                                            |
+| **`.`**  | Open its session menu                                                                   | Everything else (mode, model, account, directory, show under, machines, copy ID…) is reached here, with the menu's arrow keys |
+| `t`      | Rename (edit its title)                                                                 | Esc cancels, as today                                                                                                         |
+| `v`      | Toggle Overview / Chat                                                                  | —                                                                                                                             |
+| `i`      | Details rail                                                                            | —                                                                                                                             |
+| **`u`**  | Mark unread / read (a toggle)                                                           | Undo with `z`. Bare, as it is common; "back to the list" is `g l`                                                             |
+| `⇧D`     | Mark done (clear its question unanswered)                                               | Undo with `z` where the host can reverse it                                                                                   |
+| `⇧S`     | Stop the turn                                                                           | Shifted so it is deliberate; a toast says it stopped. Not undoable, but cheap: the next message resumes                       |
+| `m`      | Session menu, opened on "Move to account ▸"                                             | A move takes two more keys in the menu                                                                                        |
+| `h`      | Focus the first held card (permission or question)                                      | Same as the "Needs" button                                                                                                    |
+| `p`      | Focus the latest pitch or plan in Overview                                              | —                                                                                                                             |
 
 `Esc` never stops a turn. Someone who uses Claude Code in a terminal will expect
 it to; here Esc only ever leaves or closes, so it is always safe to press. Stop

@@ -158,19 +158,38 @@ are recorded. One `#unparkFor(session, why)` call is made from the four places
 that create them: a held act stored, an overage marked held, a bus message held,
 and a turn ending with `asks`. The client never has to infer it.
 
-### Snooze ("park until 3pm"): later
+### Park for a while
 
-It is worth having eventually, and it fits the same model: `park_until`, plus a
-host timer that unparks with `why: "time"` and is re-armed at startup. It stays
-out of v1 for three reasons:
+Built after v1, when the user asked to park a session "for some trigger, most of
+the time 30 minutes, 1 hour, 5 hours, 24 hours or a week". It is the same park,
+with an end:
 
-- the time picker is the costly part, on a phone above all;
-- the "something new" rule already covers the case where snooze matters most,
-  "bring it back when it moves";
-- parking costs one key, and it is not yet known how often the user will want a
-  time rather than a trigger.
-
-Add it if the user reaches for it.
+- **Offered:** the session menu and the row's menu have **Park until something
+  new** (`b`, the v1 park) and a **Park for** submenu: 30 minutes, 1 hour, 5
+  hours, 1 day, 1 week. `⇧B` opens the menu on that submenu, so a timed park is
+  `⇧B`, arrows, Enter. Parking a parked session again changes its end, or clears
+  it with "until something new". A fixed list rather than a time picker: the
+  picker was the costly part, on a phone above all, and the five lengths cover
+  what was asked for.
+- **Stored:** `parked_until` (ISO) beside `parked`, exposed as `parkedUntil` on
+  `SessionRecord`. `set-parked` takes `minutes` (1 to 30 days' worth); the host
+  turns it into the end, by its own clock, so a phone's clock does not matter.
+  The `helm.parked` event carries `until`.
+- **Ended:** the host sweeps every 30 seconds, and once at start, for parks
+  whose end has passed (`unparkDue`), and unparks them with `why: "time"`
+  ("Unparked: its time was up"). So a park outlasts a restart, and one that
+  ended while helm was down ends as helm comes up. Unparking only puts the
+  session back before the user, in Needs you and the next key if it needs them,
+  else just undimmed: the agent is not prompted or told, and no quota is spent.
+- **Early:** everything in "What unparks it" still unparks it early, and clears
+  the end.
+- **Shown:** the row's meta reads "until 3:40 PM · …", and its `⏸` says "Parked
+  until 3:40 PM" on hover; the pane head chip, above both Overview and Chat,
+  reads "Parked · until 3:40 PM · Unpark (b)". The end reads as the time today,
+  "tomorrow 9:00 AM", the weekday and time within the week ("Tue 3:40 PM"), else
+  the date (`parkedUntilLabel` in `src/client/park-time.ts`).
+- **Undo:** the toast's Undo puts back the park it had: none, until something
+  new, or a while with the time that was left.
 
 ## 3. Keys and touch
 
@@ -178,6 +197,7 @@ Add it if the user reaches for it.
 | ------- | --------------------------------------------------------------------------- | -------------- | --------------------------------- |
 | **`n`** | Next session for you: needs you, then unread                                | Getting around | Changed: now covers unread too    |
 | **`b`** | Park and go to the next for you (`n`); on a parked session, unpark and stay | This session   | Toast "Parked · Undo"; `z` undoes |
+| `⇧B`    | Park for a while: the menu, open on "Park for"                              | This session   | See "Park for a while"            |
 | `g b`   | Focus the first parked row                                                  | Getting around | Later, with the "N parked" line   |
 
 - **Why `b`:** Gmail's snooze key, which is the nearest thing Gmail has to
@@ -237,10 +257,10 @@ The model is archive's:
   `SessionRecord`, and therefore on every page and device through the usual
   session updates.
 - **History:** a `helm.parked` event, `{ parked, issuedBy, why }`, appended to
-  the session's log at each change. `why` is `"user"`, `"replied"`, `"new"` or
-  later `"time"`. The log stays append-only, and the transcript can show
-  "Parked" / "Unparked: it needs you again" as a quiet system line, as it does
-  "Archived".
+  the session's log at each change. `why` is `"user"`, `"replied"`, `"new"`,
+  `"archived"` or `"time"`, and a park for a while carries `until`. The log
+  stays append-only, and the transcript can show "Parked" / "Unparked: it needs
+  you again" as a quiet system line, as it does "Archived".
 - **Command:** `{ kind: "set-parked", sessionId, parked }`, validated in
   `protocol.ts`, handled in `host.ts` beside `set-read`. Like everything else,
   it reaches the host through `HostApi`.
@@ -260,7 +280,7 @@ The model is archive's:
 
 **Later, only if wanted:**
 
-- snooze to a time;
+- snooze to a time (built: "Park for a while");
 - a "Parked (N)" fold per group;
 - `g b`;
 - a swipe;

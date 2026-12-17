@@ -3,6 +3,7 @@
  * pure data out, so it is tested without a browser.
  */
 
+import { parkedUntilLabel } from "./park-time.ts";
 import {
   acpAct,
   acpOutcome,
@@ -1129,7 +1130,13 @@ export class Transcript {
         note(event.text ?? "Archived");
         return;
       case "helm.parked":
-        note(event.text ?? "Parked");
+        // The end of a park for a while, in the reader's own time.
+        note(
+          isRecord(native) && native.parked === true &&
+            typeof native.until === "string"
+            ? `Parked until ${parkedUntilLabel(native.until)}`
+            : event.text ?? "Parked",
+        );
         return;
       case "helm.lifecycle.changed":
         note(

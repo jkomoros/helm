@@ -929,6 +929,8 @@ function isTemplateCommand(command: Command): command is TemplateCommand {
 const LOGIN_RECHECK_MS = 10 * 60_000;
 /** How often helm looks for sessions whose directory is gone. */
 const HEAL_SWEEP_MS = 5 * 60_000;
+/** How often parks for a while are checked for their end. */
+const UNPARK_SWEEP_MS = 30_000;
 
 /** A trial start's settings: everything that would act on the world, off. */
 function trialConfig(config: HostConfig): HostConfig {
@@ -1057,6 +1059,8 @@ export class AgentHost implements HostApi {
   /** The bus's burn watch, about once a minute. */
   #burnTimer: ReturnType<typeof setInterval> | undefined;
   #healTimer: ReturnType<typeof setInterval> | undefined;
+  /** Ends parks for a while whose time has come. */
+  #unparkTimer: ReturnType<typeof setInterval> | undefined;
   #pulls: PullFinder;
   #git: Runner;
   #lifecycle: LifecycleChecker;
@@ -1640,6 +1644,10 @@ export class AgentHost implements HostApi {
     // now; any other whose directory is gone is healed when next spoken to.
     this.#healCwds();
     this.#healTimer = setInterval(() => this.#healCwds(), HEAL_SWEEP_MS);
+    // Parks for a while that ended while helm was down end now; the rest
+    // end on the sweep.
+    this.unparkDue();
+    this.#unparkTimer = setInterval(() => this.unparkDue(), UNPARK_SWEEP_MS);
     if (!this.#config.resumeInterrupted) {
       this.#cutOff.clear();
       // What the bus owes is owed whether or not cut-off turns are resumed.
@@ -1847,6 +1855,7 @@ export class AgentHost implements HostApi {
     clearInterval(this.#spareTimer);
     clearInterval(this.#healTimer);
     clearInterval(this.#watchTimer);
+    clearInterval(this.#unparkTimer);
     this.#bus?.stop();
     this.#claims.stop();
     this.#redCi.stop();
@@ -7159,8 +7168,23 @@ export class AgentHost implements HostApi {
     if (command.parked && session.archived) {
       throw new CommandError("archived", "An archived session is not parked.");
     }
-    this.#park(sessionId, command.parked, command.issuedBy, "user");
+    const until = command.parked && command.minutes !== undefined
+      ? new Date(this.#now() + command.minutes * 60_000).toISOString()
+      : null;
+    this.#park(sessionId, command.parked, command.issuedBy, "user", until);
     return {};
+  }
+
+  /**
+   * Unparks each session whose park for a while has ended. It only puts the
+   * session back before the user: the agent is not told, and nothing runs.
+   * Called at start and on a sweep; public so tests can drive it.
+   */
+  unparkDue(): void {
+    const now = new Date(this.#now()).toISOString();
+    for (const id of this.#store.parkedUntilBy(now)) {
+      this.#park(id, false, HELM_ISSUER, "time");
+    }
   }
 
   /**
@@ -7172,17 +7196,31 @@ export class AgentHost implements HostApi {
     parked: boolean,
     issuedBy: string,
     why: ParkWhy,
+    until: string | null = null,
   ): void {
     const session = this.#store.session(sessionId);
-    if (!session || session.parked === parked) return;
-    this.#updateSession(sessionId, { parked }, false);
+    if (!session) return;
+    // Parked already, it may be parked again for another while.
+    if (
+      session.parked === parked &&
+      (!parked || (session.parkedUntil ?? null) === until)
+    ) {
+      return;
+    }
+    this.#updateSession(
+      sessionId,
+      { parked, parkedUntil: parked ? until : null },
+      false,
+    );
     this.#append(
       sessionId,
       helmEvent(
         PARKED_KIND,
         "system",
         parked
-          ? "Parked"
+          ? until ? `Parked until ${until}` : "Parked"
+          : why === "time"
+          ? "Unparked: its time was up"
           : why === "new"
           ? "Unparked: it needs you again"
           : why === "replied"
@@ -7190,7 +7228,12 @@ export class AgentHost implements HostApi {
           : why === "archived"
           ? "Unparked: archived"
           : "Unparked",
-        { parked, issuedBy, why } satisfies ParkedEvent,
+        {
+          parked,
+          issuedBy,
+          why,
+          ...(parked && until ? { until } : {}),
+        } satisfies ParkedEvent,
       ),
     );
   }

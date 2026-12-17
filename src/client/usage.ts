@@ -931,3 +931,61 @@ export function spareLine(
     ].join("\n"),
   };
 }
+
+/** One session in an account's resume queue, as the Usage panel lists it. */
+export interface ResumeRow {
+  id: string;
+  title: string;
+  /** Due, but held in the queue: why, if the account holds it. */
+  queued: { position: number; held: string | null } | null;
+}
+
+/**
+ * An account's sessions a usage limit paused, in the order they resume,
+ * and the line that heads them: "Resuming at 12:03p · 5 sessions", or
+ * "Resuming · 3 queued" once they are due. Null when none is paused there.
+ */
+export function resumeQueue(
+  sessions: Iterable<
+    {
+      id: string;
+      title: string | null;
+      archived?: boolean;
+      wait?: {
+        limit?: {
+          profile: string;
+          resumesAt: string;
+          place?: number;
+          queued?: { position: number; held: string | null };
+        };
+      };
+    }
+  >,
+  profile: string,
+  now = Date.now(),
+): { head: string; held: boolean; rows: ResumeRow[] } | null {
+  const paused = [...sessions].filter((session) =>
+    !session.archived && session.wait?.limit?.profile === profile
+  ).sort((a, b) =>
+    (a.wait!.limit!.place ?? Infinity) - (b.wait!.limit!.place ?? Infinity)
+  );
+  if (paused.length === 0) return null;
+  const queued = paused.filter((session) => session.wait!.limit!.queued);
+  const first = paused.map((session) => session.wait!.limit!.resumesAt)
+    .sort()[0];
+  const count = `${paused.length} session${paused.length === 1 ? "" : "s"}`;
+  const head = queued.length > 0
+    ? `Resuming · ${queued.length} queued`
+    : Date.parse(first) > now
+    ? `Resuming at ${resetGlance(Date.parse(first) / 1000, now)} · ${count}`
+    : `Resuming · ${count}`;
+  return {
+    head,
+    held: queued.some((session) => session.wait!.limit!.queued!.held),
+    rows: paused.map((session) => ({
+      id: session.id,
+      title: session.title ?? "Untitled",
+      queued: session.wait!.limit!.queued ?? null,
+    })),
+  };
+}

@@ -1436,6 +1436,7 @@ export class AgentHost implements HostApi {
       throttled: (sessionId) =>
         (this.#bus?.parked(sessionId) ?? false) || this.#quietHolds(sessionId),
       limitGate: (due) => this.#limitGate(due),
+      limitPlace: (sessionId) => this.#limitPlace(sessionId),
       quiet: () => this.#quiet.demo(),
       wake: (sessionId, text) => this.#wake(sessionId, text),
       changed: (sessionId) => {
@@ -7648,6 +7649,13 @@ export class AgentHost implements HostApi {
     sessionId: string,
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
+    if (
+      command.action === "first" || command.action === "up" ||
+      command.action === "down"
+    ) {
+      this.#moveInResumeQueue(sessionId, command.action);
+      return {};
+    }
     if (command.action === "stop" && !this.#waits.openOf(sessionId)) {
       this.#store.setSeen(sessionId, {
         seenSeq: session.lastSeq,
@@ -9375,6 +9383,67 @@ export class AgentHost implements HostApi {
     }
   }
 
+  /** Usage-limit pauses of one account in the order they resume. */
+  #limitOrder(
+    profile: string,
+    items: { sessionId: string; wait: { parkedAt: string } }[],
+  ) {
+    return orderQueue(
+      items.map(({ sessionId, wait }) => ({
+        sessionId,
+        profile,
+        topLevel: (this.#store.session(sessionId)?.parentId ?? null) === null,
+        pausedAt: Date.parse(wait.parkedAt) || 0,
+      })),
+      this.#resumeOrder.get(profile),
+    );
+  }
+
+  /** The open usage-limit pauses of one account, in the order they resume. */
+  #limitQueueOf(profile: string): string[] {
+    return this.#limitOrder(
+      profile,
+      this.#waits.openLimits().filter(({ wait }) =>
+        wait.limit?.profile === profile
+      ),
+    ).map(({ sessionId }) => sessionId);
+  }
+
+  /** A usage-limit pause's place in its account's resume order, from 1. */
+  #limitPlace(sessionId: string): number | null {
+    const profile = this.#waits.openOf(sessionId)?.limit?.profile;
+    if (profile === undefined) return null;
+    return this.#limitQueueOf(profile).indexOf(sessionId) + 1 || null;
+  }
+
+  /**
+   * The user moves a usage-limit pause in its account's resume order: to
+   * the front, or one up or down. The order is kept until helm restarts.
+   */
+  #moveInResumeQueue(sessionId: string, action: "first" | "up" | "down") {
+    const profile = this.#waits.openOf(sessionId)?.limit?.profile;
+    if (profile === undefined) {
+      throw new CommandError("no-wait", "It is not paused by a usage limit.");
+    }
+    const order = this.#limitQueueOf(profile);
+    const from = order.indexOf(sessionId);
+    const to = action === "first" ? 0 : Math.max(
+      0,
+      Math.min(order.length - 1, from + (action === "up" ? -1 : 1)),
+    );
+    order.splice(from, 1);
+    order.splice(to, 0, sessionId);
+    this.#resumeOrder.set(profile, order);
+    for (const id of order) {
+      const session = this.#store.session(id);
+      if (session) {
+        this.#notify({ type: "session", session: this.#report(session) });
+      }
+    }
+    // Where the due ones stand in the queue follows.
+    void this.#waits.tick();
+  }
+
   /**
    * Of the usage-limit pauses that fell due, those that may resume now: per
    * account, a few at a time, the user's order first, then the user's own
@@ -9406,15 +9475,7 @@ export class AgentHost implements HostApi {
     }
     const all = this.limits();
     for (const [profile, items] of byProfile) {
-      const ordered = orderQueue(
-        items.map(({ sessionId, wait }) => ({
-          sessionId,
-          profile,
-          topLevel: (this.#store.session(sessionId)?.parentId ?? null) === null,
-          pausedAt: Date.parse(wait.parkedAt) || 0,
-        })),
-        this.#resumeOrder.get(profile),
-      );
+      const ordered = this.#limitOrder(profile, items);
       const limits = all.filter((limit) => limit.profile === profile);
       const held = blockedUntil(limits, now) !== null
         ? "the account is at its limit again"

@@ -58,7 +58,7 @@ time (`src/host/resume-queue.ts`, `limitGate` in the wait watch):
 - At most `limitResume.concurrent` (2) of the ones it let go work at once; when
   one's turn ends, the next goes. One more goes `limitResume.spacingMinutes` (3)
   after the last even if both still work, so long turns do not stall it.
-- The order: any order the user set for the account, then the user's own
+- The order: the user's order for the account (below), then the user's own
   sessions before sub-agents, then the oldest stop first.
 - Before each, the account is looked at: while it is blocked again, or on pace
   to hit its 5-hour limit (docs/quota-forecast.md), the rest are held, and go
@@ -67,6 +67,15 @@ time (`src/host/resume-queue.ts`, `limitGate` in the wait watch):
   held" while the account holds them). A message from the user, **Resume now**
   and **Don't resume** act at once, as before. A pause held past its deadline (a
   day after the reset) asks the user, as any wait.
+
+### The queue under Usage
+
+Under each account's usage, while sessions are paused there, a muted line reads
+"Resuming at 12:03p · 5 sessions" ("Resuming · 3 queued" once due, amber "·
+held" while the account holds them). It opens to the list in the order they
+resume, with ↑ and ↓ to move one and ✕ for Don't resume. The moves are the wait
+command's `up`, `down` and `first`; helm keeps the order until it restarts. Each
+pause's place is on its wait as `limit.place`.
 
 ## The account is blocked
 

@@ -182,6 +182,7 @@ import {
   resetFull,
   resetGlance,
   resetTime,
+  resumeQueue,
   shortProfile,
   shortRisk,
   shortRiskGlance,
@@ -442,6 +443,8 @@ export class HelmApp extends LitElement {
   #factsOpen = false;
   #focusComposer = false;
   #busy = new Set<string>();
+  /** Accounts whose resume queue is open in the Usage panel. */
+  #openQueues = new Set<string>();
   /** The user's edits of drafts to send, by their card's key. */
   #sendEdits = new Map<string, string>();
   #showFeedback = false;
@@ -4809,6 +4812,7 @@ export class HelmApp extends LitElement {
                 ? html`<span class="usage-none">no usage yet</span>`
                 : this.#usageBar(row)}
             </button>
+            ${this.#resumeQueueView(row.profile)}
           `
         )}
         ${reserveLine}
@@ -5301,6 +5305,81 @@ export class HelmApp extends LitElement {
               </div>
             `
           )}
+        ${this.#resumeQueueView(row.profile)}
+      </div>
+    `;
+  }
+
+  /**
+   * An account's sessions a usage limit paused, under its usage: one line,
+   * "Resuming at 12:03p · 5 sessions", that opens to the list in the order
+   * they resume, each with Move up, Move down and Don't resume
+   * (docs/limit-stop.md).
+   */
+  #resumeQueueView(profile: string): TemplateResult | typeof nothing {
+    const queue = resumeQueue(this.#sessions.values(), profile);
+    if (!queue) return nothing;
+    const open = this.#openQueues.has(profile);
+    const act = (id: string, action: "up" | "down" | "stop") =>
+      this.#command({ kind: "wait", sessionId: id, action }, `wait:${id}`);
+    return html`
+      <div class="resume-queue ${queue.held ? "held" : ""}">
+        <button
+          type="button"
+          class="resume-queue-head"
+          aria-expanded="${open}"
+          title="${queue.held
+            ? "Held: the account is at its limit again, or on pace to be. "
+            : ""}Paused sessions resume a few at a time once the limit lifts, in this order. Open to reorder or skip."}"
+          @click="${() => {
+            if (open) this.#openQueues.delete(profile);
+            else this.#openQueues.add(profile);
+            this.requestUpdate();
+          }}"
+        >
+          <span class="chevron" aria-hidden="true">▸</span>
+          ${queue.head}${queue.held ? " · held" : ""}
+        </button>
+        ${open
+          ? html`
+            <ol class="resume-queue-list">
+              ${queue.rows.map((row, index) =>
+                html`
+                  <li>
+                    <a class="resume-queue-title" href="#/s/${row.id}"
+                      title="${row.title}">${row.title}</a>
+                    <button
+                      type="button"
+                      class="resume-queue-move"
+                      title="Move up"
+                      aria-label="Move ${row.title} up"
+                      ?disabled="${index === 0 ||
+                        this.#busy.has(`wait:${row.id}`)}"
+                      @click="${() => act(row.id, "up")}"
+                    >↑</button>
+                    <button
+                      type="button"
+                      class="resume-queue-move"
+                      title="Move down"
+                      aria-label="Move ${row.title} down"
+                      ?disabled="${index === queue.rows.length - 1 ||
+                        this.#busy.has(`wait:${row.id}`)}"
+                      @click="${() => act(row.id, "down")}"
+                    >↓</button>
+                    <button
+                      type="button"
+                      class="resume-queue-skip"
+                      title="Don't resume: it stays stopped until you speak to it"
+                      aria-label="Don't resume ${row.title}"
+                      ?disabled="${this.#busy.has(`wait:${row.id}`)}"
+                      @click="${() => act(row.id, "stop")}"
+                    >✕</button>
+                  </li>
+                `
+              )}
+            </ol>
+          `
+          : nothing}
       </div>
     `;
   }

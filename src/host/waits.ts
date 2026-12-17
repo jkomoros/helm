@@ -178,6 +178,8 @@ export interface WaitPort {
    * Left out, all of them.
    */
   limitGate?(due: { sessionId: string; wait: WaitEvent }[]): LimitGate;
+  /** A usage-limit pause's place in its account's resume order, from 1. */
+  limitPlace?(sessionId: string): number | null;
   /**
    * Whether quiet mode's demo is on (docs/quiet.md): no command or gh is
    * run for a wait, and no wait ends at its deadline, until it is off.
@@ -591,6 +593,9 @@ export class WaitWatch {
             profile: wait.limit.profile,
             ...(this.#queued.has(session.id)
               ? { queued: this.#queued.get(session.id)! }
+              : {}),
+            ...(this.#port.limitPlace?.(session.id)
+              ? { place: this.#port.limitPlace(session.id)! }
               : {}),
           },
         }
@@ -1221,6 +1226,13 @@ export class WaitWatch {
       pending.flatMap(({ sessionId }) =>
         admitted.has(sessionId) ? [] : [sessionId]
       ),
+    );
+  }
+
+  /** Every open usage-limit pause. */
+  openLimits(): { sessionId: string; wait: WaitEvent }[] {
+    return [...this.#open].flatMap(([sessionId, { wait }]) =>
+      wait.limit ? [{ sessionId, wait }] : []
     );
   }
 

@@ -1535,18 +1535,21 @@ export class Store {
   /**
    * The agent's messages and the tool results of a session that contain
    * `needle`, newest first, with the tool calls those results answer: how
-   * the details rail finds the pull requests a session links to.
+   * the details rail finds the pull requests a session links to. Only those
+   * after `afterSeq`.
    */
   eventsContaining(
     sessionId: string,
     needle: string,
     limit: number,
+    afterSeq = 0,
   ): { events: EventRecord[]; calls: Map<string, EventRecord> } {
     const events = this.#all(
-      `SELECT * FROM events WHERE session_id = ?
+      `SELECT * FROM events WHERE session_id = ? AND seq > ?
          AND kind IN ('assistant', 'tool_result') AND instr(native, ?) > 0
        ORDER BY seq DESC LIMIT ?`,
       sessionId,
+      afterSeq,
       needle,
       limit,
     ).map(eventFromRow);

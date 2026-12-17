@@ -69,7 +69,12 @@ export const VERSION_HEADER = "x-helm-version";
  */
 const MAX_BUFFERED_BYTES = 8_000_000;
 
-/** The longest an overview's change waits, gathered with any that follow. */
+type RowNotification = Extract<HostNotification, { type: "session" }>;
+
+/**
+ * The longest an overview's or a session row's change waits, gathered with
+ * any that follow.
+ */
 const OVERVIEW_COALESCE_MS = 150;
 
 interface Connection {
@@ -159,7 +164,47 @@ export function createHandler(options: WebServerOptions) {
     }
   };
 
+  // A session's row goes out at once, then at most once per
+  // OVERVIEW_COALESCE_MS while it keeps changing, the newest winning: a busy
+  // session's row changes on many of its events, and every page is sent it.
+  const rows = new Map<
+    string,
+    {
+      timer: ReturnType<typeof setTimeout>;
+      pending: RowNotification | null;
+    }
+  >();
+  const sendRow = (notification: RowNotification) => {
+    for (const connection of connections) send(connection, notification);
+  };
+  const throttleRow = (id: string, notification: RowNotification) => {
+    const row = rows.get(id);
+    if (row) {
+      row.pending = notification;
+      return;
+    }
+    sendRow(notification);
+    const tick = () => {
+      const row = rows.get(id)!;
+      if (row.pending) {
+        sendRow(row.pending);
+        row.pending = null;
+        row.timer = setTimeout(tick, OVERVIEW_COALESCE_MS);
+      } else {
+        rows.delete(id);
+      }
+    };
+    rows.set(id, {
+      timer: setTimeout(tick, OVERVIEW_COALESCE_MS),
+      pending: null,
+    });
+  };
+
   const unsubscribe = host.subscribe((notification: HostNotification) => {
+    if (notification.type === "session") {
+      throttleRow(notification.session.id, notification);
+      return;
+    }
     if (notification.type === "overview") {
       for (const id of notification.sessionIds) changedOverviews.add(id);
       overviewTimer ??= setTimeout(flushOverviews, OVERVIEW_COALESCE_MS);
@@ -529,6 +574,7 @@ export function createHandler(options: WebServerOptions) {
     close() {
       unsubscribe();
       clearTimeout(overviewTimer);
+      for (const { timer } of rows.values()) clearTimeout(timer);
       unsubscribeAssets();
       unsubscribeUpdates?.();
       for (const { socket } of connections) {

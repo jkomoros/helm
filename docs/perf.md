@@ -88,6 +88,28 @@ The PR after #65 did three things:
     single task ran longer than 50 ms.
   - Switching was slow because the host was saturated, not because of rendering.
 
+## Follow-up: a CPU budget in the tests, and the link scan
+
+The PR after #67 did three things:
+
+- **A CPU budget in the tests.**
+  - `test/perf_budget_test.ts` builds a session log of 6,000 events (mostly 8 KB
+    tool results, plus 200 bus messages). It plays 20 turns into it and fails
+    above 10 ms of CPU per event.
+  - With the statistics removed, as before #62, it measures about 30 ms and
+    fails. Fixed, it measures about 1.8 ms.
+- **The link scan reads only what is new.**
+  - The budget test showed one more cost that grows with the log: at every
+    turn's end, the lifecycle watch searched every assistant message and tool
+    result in the session for `github.com/`, with `instr(native, …)`. The
+    details rail did the same on each look, and so did the red-CI check.
+  - On the orchestrator that search took 81 ms. The host now keeps each
+    session's linked pull requests and searches only what was appended since its
+    last look: 0.01 ms.
+  - The test went from 6.9 to 1.8 ms per event.
+- **Session rows throttled.** A session's row now goes to the pages at once,
+  then at most once per 150 ms while it keeps changing, the newest winning.
+
 ## Still worth doing, ranked
 
 1. **Move the bodies out of the index's way.** `native` holds 240 MB, mostly
@@ -116,9 +138,10 @@ The PR after #65 did three things:
    - The orchestrator's overview is about 15 KB, and the page is sent it again
      on about 60% of that session's events. That came to 2.7 MB of overviews for
      300 events, against 2.2 MB for the events themselves.
-   - Overviews are now coalesced (above). `session` rows, about 5 KB each for
-     the orchestrator, are not yet.
-   - Send a diff (sections keyed by id) rather than the whole overview.
+   - Overviews and `session` rows are now coalesced (above).
+   - The orchestrator's overview has since grown to about 40 KB: 27 KB of member
+     reports and 12 KB of mark text. Send a diff (sections keyed by id) rather
+     than the whole overview.
 4. **Fold less at startup.** `host.start` folds activity (`eventsAbout`) for all
    160 sessions, archived ones included, for about 290 ms. It needs the folds to
    record tasks a restart cut off, so this is low on the list.
@@ -131,10 +154,9 @@ The PR after #65 did three things:
    - Each watch should own its timer and be testable alone with a fake clock.
    - Then a perf problem shows up as one module's cost, not as
      `#onProviderEvent`.
-6. **A perf budget in CI.** Run `perf-replay` against a synthetic seeded
-   database (a few thousand events, large tool results) and fail the build if
-   CPU per event rises past a fixed bound. Today's regression came in through
-   ordinary feature work, with no signal until the user felt it.
+6. **Widen the CPU budget.** `test/perf_budget_test.ts` covers one busy session.
+   Add a family (an orchestrator with children, bus traffic between them), and a
+   page connected through the server.
 
 The periodic host work listed in the brief was checked for this problem:
 

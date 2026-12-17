@@ -155,6 +155,7 @@ import { codexWindows } from "./codex-driver.ts";
 import { leastUsedProfile } from "../client/usage.ts";
 import {
   PullFinder,
+  pullLinks,
   runCommand,
   type Runner,
   sessionPullLinks,
@@ -898,6 +899,8 @@ export class AgentHost implements HostApi {
    * first look: it is not looked at again until it links another.
    */
   #watchFirstLooked = new Map<string, string>();
+  /** Each session's linked pull requests, as of the log's `seq`. */
+  #links = new Map<string, { seq: number; links: string[] }>();
   /** The watch's looks, one at a time. */
   #watchQueue: Promise<void> = Promise.resolve();
   /**
@@ -1119,14 +1122,7 @@ export class AgentHost implements HostApi {
           reason: "red-ci",
         });
       },
-      hasPull: (sessionId) => {
-        const { events, calls } = this.#store.eventsContaining(
-          sessionId,
-          "github.com/",
-          LINK_SCAN,
-        );
-        return sessionPullLinks(events, calls).length > 0;
-      },
+      hasPull: (sessionId) => this.#linkedPulls(sessionId).length > 0,
       changed: (redCi) => this.#notify({ type: "red-ci", redCi }),
       waited: () => this.#waits.ciWaited(),
       green: (repo) => this.#waits.ciGreen(repo),
@@ -2100,14 +2096,7 @@ export class AgentHost implements HostApi {
     return await this.#pulls.details({
       sessionId,
       cwd: session.cwd,
-      linked: () => {
-        const { events, calls } = this.#store.eventsContaining(
-          sessionId,
-          "github.com/",
-          LINK_SCAN,
-        );
-        return sessionPullLinks(events, calls);
-      },
+      linked: () => this.#linkedPulls(sessionId),
     }, fresh);
   }
 
@@ -2501,14 +2490,28 @@ export class AgentHost implements HostApi {
     this.#watched(sessionId, session.cwd, member, stages, startedAt);
   }
 
-  /** The pull requests a session's log links, newest first. */
+  /**
+   * The pull requests a session's log links, newest first. Each look reads
+   * only what was appended since the last: a search of the whole log's text
+   * at every turn's end was tens of milliseconds on a long session
+   * (docs/perf.md).
+   */
   #linkedPulls(sessionId: string): string[] {
+    const known = this.#links.get(sessionId);
+    const seq = this.#store.session(sessionId)?.lastSeq ?? 0;
+    if (known && known.seq >= seq) return known.links;
     const { events, calls } = this.#store.eventsContaining(
       sessionId,
       "github.com/",
       LINK_SCAN,
+      known?.seq ?? 0,
     );
-    return sessionPullLinks(events, calls);
+    const links = pullLinks([
+      ...sessionPullLinks(events, calls),
+      ...(known?.links ?? []),
+    ]);
+    this.#links.set(sessionId, { seq, links });
+    return links;
   }
 
   /**

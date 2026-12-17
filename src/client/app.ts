@@ -90,6 +90,7 @@ import {
   templateDrafts,
 } from "./templates.ts";
 import { matchTemplates } from "./template-match.ts";
+import { type AdvancedChip, advancedChips } from "./advanced-summary.ts";
 import { Tab } from "./tab.ts";
 import { type BannerText, checkoutText, updateText } from "./banner-text.ts";
 import { newlyRed, offFor, redCardText, redWaiting } from "./red-ci.ts";
@@ -5145,6 +5146,19 @@ export class HelmApp extends LitElement {
     const other = this.#otherFolder || folders.length === 0 ||
       !folders.includes(cwd);
     const instructions = this.#drafts.get("new:instructions");
+    const changed = advancedChips({
+      template: this.#pickedTemplate()?.name ?? null,
+      provider,
+      defaultProvider: this.#providerOf(null) ?? provider,
+      profile,
+      autoProfile: leastUsed ?? provider.defaultProfile,
+      models: description.models[profile] ?? [],
+      model: this.#drafts.get(`new:model:${profile}`),
+      mode: this.#drafts.get(`new:mode:${provider.id}`),
+      sandbox: this.#drafts.get("new:sandbox"),
+      defaultSandbox: description.defaultSandbox,
+      instructions,
+    });
     const advanced = html`
       ${description.providers.length > 1
         ? html`
@@ -5295,6 +5309,7 @@ export class HelmApp extends LitElement {
             <form
               class="new-session"
               @submit="${this.#start}"
+              @change="${() => this.requestUpdate()}"
               @dragover="${dropTarget}"
               @drop="${(event: DragEvent) =>
                 this.#dropped(event, this.#newFiles)}"
@@ -5338,6 +5353,7 @@ export class HelmApp extends LitElement {
                     <summary>Advanced: template, agent, model, permissions</summary>
                     ${this.#templateBar(description.templates)} ${advanced}
                   </details>
+                  ${this.#advancedChips(changed)}
               ${this.#templateMatches(description.templates, cwd)}
               <button
                 class="primary"
@@ -5353,6 +5369,57 @@ export class HelmApp extends LitElement {
           `,
         )}
       </main>
+    `;
+  }
+
+  /**
+   * What is set under Advanced and not its default, shown while it is
+   * folded: a chip opens it at that field; the template's also clears it.
+   */
+  #advancedChips(chips: AdvancedChip[]): TemplateResult | typeof nothing {
+    if (chips.length === 0) return nothing;
+    const open = (field: string) => {
+      const section = this.querySelector<HTMLDetailsElement>(
+        ".new-session details.advanced",
+      );
+      if (!section) return;
+      section.open = true;
+      const prompt = section.querySelector<HTMLDetailsElement>(
+        "details.system-prompt",
+      );
+      if (field === "instructions" && prompt) prompt.open = true;
+      const target = section.querySelector<HTMLElement>(
+        field === "template" ? ".template-bar select" : `[name=${field}]`,
+      );
+      target?.scrollIntoView({ block: "center" });
+      target?.focus({ preventScroll: true });
+    };
+    return html`
+      <div class="advanced-chips">
+        ${chips.map((chip) =>
+          html`
+            <span class="advanced-chip">
+              <button
+                type="button"
+                class="plain"
+                title="Change in Advanced"
+                @click="${() => open(chip.field)}"
+              >${chip.label}</button>
+              ${chip.field === "template"
+                ? html`
+                  <button
+                    type="button"
+                    class="plain clear"
+                    title="Use no template"
+                    aria-label="Use no template"
+                    @click="${() => this.#pickTemplate("")}"
+                  >×</button>
+                `
+                : nothing}
+            </span>
+          `
+        )}
+      </div>
     `;
   }
 

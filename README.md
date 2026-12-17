@@ -959,6 +959,10 @@ a suggestion until the human picks it and presses Start; the permission mode it
 names is still checked at the start, so `bypassPermissions` still needs
 `allowBypassPermissions`.
 
+Once there are templates, **+ New** in the sidebar has a ▾ beside it (or a
+right-click on it) listing them: one opens the form with it put in, and **Blank
+form** with none.
+
 A session's menu has **Save as template…**, which saves where and how that
 session works: its directory (its repository, with a new worktree, for a session
 in a linked worktree), agent, profile, model (as the form names it, not the full

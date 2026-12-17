@@ -3323,19 +3323,50 @@ export class HelmApp extends LitElement {
             </svg>
           </button>
           ${this.#claimsNext()} ${this.#headerMore()}
-          <button
-            class="primary new-button"
-            title="${tip("New session", "new-session")}"
-            aria-label="New session"
-            aria-keyshortcuts="c"
-            @click="${() => {
-              this.#openNew();
-              location.hash = "";
-              this.requestUpdate();
-            }}"
-          ><span aria-hidden="true">+</span> New ${keycap(
-            "new-session",
-          )}</button>
+          <div class="new-split">
+            <button
+              class="primary new-button"
+              title="${tip("New session", "new-session")}"
+              aria-label="New session"
+              aria-keyshortcuts="c"
+              @click="${() => this.#newFrom(null)}"
+              @contextmenu="${(event: MouseEvent) => {
+                if (!this.#description?.templates.length) return;
+                event.preventDefault();
+                this.#templateMenu(
+                  { x: event.clientX, y: event.clientY },
+                  event.currentTarget as HTMLElement,
+                );
+              }}"
+            ><span aria-hidden="true">+</span> New ${keycap(
+              "new-session",
+            )}</button>
+            ${this.#description?.templates.length
+              ? html`
+                <button
+                  class="primary new-templates"
+                  title="New session from a template"
+                  aria-label="New session from a template"
+                  aria-haspopup="menu"
+                  aria-expanded="${this.#menuFor === "new-templates"}"
+                  @click="${(event: MouseEvent) => {
+                    const button = event.currentTarget as HTMLElement;
+                    this.#templateMenu(button.getBoundingClientRect(), button);
+                  }}"
+                ><svg
+                  viewBox="0 0 10 10"
+                  width="10"
+                  height="10"
+                  aria-hidden="true"
+                ><path
+                  d="M2 3.5l3 3 3-3"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.5"
+                /></svg></button>
+              `
+              : nothing}
+          </div>
         </header>
         ${this.#quietBanner()} ${this.#checkoutBanner()} ${this.#updateBanner()}
         ${this.#redCiCards()}
@@ -5048,9 +5079,11 @@ export class HelmApp extends LitElement {
           (each) => this.#isReserve(each) || this.#isPaused(each),
           { preferred: provider.defaultProfile, login: this.#login },
         ) ?? provider.defaultProfile);
+    // The box if the form is shown; else what was typed in it before.
+    const draft = this.#drafts.get("new:prompt");
     const typed = this.querySelector<HTMLTextAreaElement>(
       ".new-session textarea[name=prompt]",
-    )?.value ?? "";
+    )?.value ?? (typeof draft === "string" ? draft : "");
     // A model named loosely ("opus") is put in as the form offers it.
     const offered = this.#description?.models[profile] ?? [];
     const model = template?.model
@@ -5384,6 +5417,45 @@ export class HelmApp extends LitElement {
       this.#showNew = false;
       location.hash = `#/s/${receipt.sessionId}`;
     }
+  }
+
+  /**
+   * Opens the new-session form, from a saved template or (null) as it was.
+   */
+  #newFrom(templateId: string | null): void {
+    this.#openNew();
+    location.hash = "";
+    if (templateId !== null) this.#pickTemplate(templateId);
+    this.requestUpdate();
+  }
+
+  /** The saved templates, to open the new-session form from one. */
+  #templateMenu(at: Point | DOMRect, opener: HTMLElement): void {
+    const templates = this.#description?.templates ?? [];
+    this.#showMenu(
+      [
+        { kind: "heading", label: "New session from" },
+        ...templates.map((template): MenuItem => ({
+          kind: "action",
+          label: template.name,
+          ...(template.description ? { title: template.description } : {}),
+          run: () => this.#newFrom(template.id),
+        })),
+        { kind: "separator" },
+        {
+          kind: "action",
+          label: "Blank form",
+          run: () => {
+            this.#newFrom(null);
+            if (this.#drafts.get("new:template")) this.#pickTemplate("");
+          },
+        },
+      ],
+      at,
+      "new-templates",
+      "New session from a template",
+      opener,
+    );
   }
 
   /**

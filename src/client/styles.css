@@ -613,6 +613,29 @@ pre code {
   white-space: nowrap;
 }
 
+/* + New, and beside it the templates to start from, as one button. */
+.new-split {
+  display: flex;
+  flex: none;
+}
+
+.new-split .new-button:not(:last-child) {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.new-templates {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 32px;
+  padding: 0;
+  border-left: 1px solid rgb(255 255 255 / 35%);
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
 @media (pointer: coarse) {
   .icon-button {
     width: 44px;
@@ -622,6 +645,11 @@ pre code {
   .new-button {
     height: 44px;
     padding: 0 14px;
+  }
+
+  .new-templates {
+    width: 32px;
+    height: 44px;
   }
 }
 

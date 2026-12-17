@@ -229,6 +229,48 @@ export function newestReply(
 }
 
 /**
+ * A session held unstarted for the user's yes: a child's brief on a paused
+ * account, or a session an agent proposed outside its own repository. What
+ * the page needs to ask it anywhere: who asked, where, and the brief.
+ */
+export interface HeldStart {
+  messageId: string;
+  from: string;
+  fromTitle: string;
+  /** The directory it is proposed in, outside the proposer's repository. */
+  proposed?: string;
+  /** The paused account it would run on. */
+  paused?: string;
+  /** The brief it starts with once the user says yes. */
+  brief: string;
+}
+
+/** The open held start in the open session's transcript, if there is one. */
+export function heldStart(transcript: Transcript | null): HeldStart | null {
+  if (!transcript) return null;
+  const items = transcript.items(MAIN_SCOPE);
+  for (let index = items.length - 1; index >= 0; index--) {
+    const vet = items[index];
+    if (
+      vet.type !== "bus-vet" || !vet.open || (!vet.proposed && !vet.paused)
+    ) continue;
+    const brief = items.find((each) =>
+      each.type === "bus" && each.direction === "in" &&
+      each.messageId === vet.messageId
+    );
+    return {
+      messageId: vet.messageId,
+      from: vet.from,
+      fromTitle: vet.fromTitle,
+      ...(vet.proposed ? { proposed: vet.proposed } : {}),
+      ...(vet.paused ? { paused: vet.paused } : {}),
+      brief: brief?.type === "bus" ? brief.text : "",
+    };
+  }
+  return null;
+}
+
+/**
  * The newest thing the user said on the session's own thread, so the
  * overview can show it beside the reply it is waiting for or got.
  */

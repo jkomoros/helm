@@ -113,6 +113,7 @@ import {
   type CommentDraft,
   CommentDrafts,
   forHelm,
+  heldStart,
   lastSaid,
   newestReply,
   type SessionView,
@@ -6322,6 +6323,8 @@ export class HelmApp extends LitElement {
       this.#actionDecision(session),
       this.#deadlineDecision(session),
       view === "chat" ? this.#markDecision(session) : null,
+      // The chat draws it in the transcript, under the brief.
+      view === "overview" ? this.#startDecision(session) : null,
       this.#questionDecision(session),
     ].filter((each): each is Decision => each !== null);
   }
@@ -6408,6 +6411,84 @@ export class HelmApp extends LitElement {
             { kind: "dismiss-archive-request", sessionId: session.id },
             busy,
           ),
+      }],
+      busy: this.#busy.has(busy),
+    };
+  }
+
+  /**
+   * A session held unstarted for the user's yes, on the overview: one an
+   * agent proposed outside its own repository, or a child's brief on a
+   * paused account. The same question the chat asks under the brief, with
+   * the brief folded in. It takes no words: nothing reaches it unstarted.
+   */
+  #startDecision(session: SessionRecord): Decision | null {
+    if (!session.busVets || this.#currentId !== session.id) return null;
+    const held = heldStart(this.#transcript);
+    if (!held) return null;
+    const busy = `vet:${held.messageId}`;
+    const vet = (allow: boolean) => () =>
+      this.#command({
+        kind: "vet-bus-message",
+        sessionId: session.id,
+        messageId: held.messageId,
+        allow,
+      }, busy);
+    const who = html`<a href="#/s/${held.from}">${
+      held.fromTitle ||
+      held.from
+    }</a>`;
+    const briefKey = `start:${held.messageId}:brief`;
+    const briefOpen = this.#overviewOpen.has(briefKey);
+    return {
+      key: `start:${held.messageId}`,
+      tone: "action",
+      label: held.proposed
+        ? "Start a proposed session?"
+        : "Start it on a paused account?",
+      ask: html`
+        <p>${held.proposed
+          ? html`${who} proposes this session, in <code>${held.proposed}</code>, outside its own repository. Nothing has
+            started: it starts only if you say so, as a child that reports
+            back to it, never with wider permissions. Starting it also trusts
+            that directory's own instructions, settings and hooks, as you
+            would when first starting a session there. If you say no, it is
+            archived and the proposer is told.${
+            held.paused
+              ? html`
+                It would run on ${held.paused}, an account you paused.
+              `
+              : nothing
+          }`
+          : html`${who} asked for this session on ${held.paused}, an account
+            you paused. It starts only if you say so; if not, it is archived
+            and its parent is told.`}</p>
+        ${held.brief
+          ? html`
+            <button class="plain decision-more" aria-expanded="${briefOpen}"
+              @click="${() => {
+                if (!this.#overviewOpen.delete(briefKey)) {
+                  this.#overviewOpen.add(briefKey);
+                }
+                this.requestUpdate();
+              }}">${briefOpen ? "Hide its brief" : "Read its brief"}</button>
+            ${briefOpen
+              ? html`<div class="start-brief">${markdown(held.brief)}</div>`
+              : nothing}
+          `
+          : nothing}
+      `,
+      answers: [{
+        label: "Start it",
+        title: "Give it its brief: it starts now",
+        primary: true,
+        key: "y",
+        run: vet(true),
+      }, {
+        label: "Don't start",
+        title: "Archive it unstarted; the proposer is told",
+        key: "x",
+        run: vet(false),
       }],
       busy: this.#busy.has(busy),
     };
@@ -7477,6 +7558,9 @@ export class HelmApp extends LitElement {
       landing: this.#landing.get(id) ?? null,
       landingPending: this.#landingPending.has(id),
       reply: this.#currentId === id ? newestReply(this.#transcript) : null,
+      heldBrief: this.#currentId === id
+        ? heldStart(this.#transcript)?.brief || null
+        : null,
       said: this.#currentId === id ? lastSaid(this.#transcript) : null,
       open: this.#overviewOpen,
       toggle: (key) => {

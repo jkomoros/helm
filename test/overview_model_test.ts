@@ -2,6 +2,7 @@ import { assertEquals } from "@std/assert";
 import { attachedHref } from "../src/client/sent-files.ts";
 import {
   foldedMembers,
+  heldStart,
   landingSummary,
   lastSaid,
   marked,
@@ -234,4 +235,74 @@ Deno.test("archived members fold, unless a live one hangs below them", () => {
     member("d", 1, true),
   ]);
   assertEquals([...folded].sort(), ["a", "a1", "d"]);
+});
+
+Deno.test("a session held unstarted shows who proposed it, where, and its brief, until answered", () => {
+  const event = (
+    seq: number,
+    kind: string,
+    native: Record<string, unknown>,
+  ): EventRecord => ({
+    sessionId: "s",
+    seq,
+    ts: "",
+    source: "helm",
+    kind,
+    role: kind === "helm.bus.received" ? "user" : "system",
+    text: String(native.text ?? ""),
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native,
+  });
+  const transcript = new Transcript();
+  assertEquals(heldStart(transcript), null);
+  transcript.add([
+    event(1, "helm.bus.received", {
+      messageId: "m1",
+      type: "spawn",
+      from: "p0",
+      fromTitle: "Lead",
+      text: "Fix the date parser.",
+      delivery: "prompt",
+    }),
+    event(2, "helm.bus.vet", {
+      messageId: "m1",
+      from: "p0",
+      fromTitle: "Lead",
+      senderMode: "default",
+      receiverMode: "default",
+      proposed: "~/Code/app",
+    }),
+  ], false);
+  assertEquals(heldStart(transcript), {
+    messageId: "m1",
+    from: "p0",
+    fromTitle: "Lead",
+    proposed: "~/Code/app",
+    brief: "Fix the date parser.",
+  });
+  // Answered, nothing is held any more.
+  transcript.add([
+    event(3, "helm.bus.vetted", { messageId: "m1", allow: true }),
+  ], false);
+  assertEquals(heldStart(transcript), null);
+});
+
+Deno.test("a peer's message held for the user's yes is no held start", () => {
+  const transcript = new Transcript();
+  transcript.add([{
+    sessionId: "s",
+    seq: 1,
+    ts: "",
+    source: "helm",
+    kind: "helm.bus.vet",
+    role: "system",
+    text: "",
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native: { messageId: "m1", from: "p0", fromTitle: "Peer" },
+  }], false);
+  assertEquals(heldStart(transcript), null);
 });

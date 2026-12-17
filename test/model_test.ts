@@ -502,6 +502,7 @@ Deno.test("bus messages are items of their own, never the user's", () => {
     peer: "c1",
     peerTitle: "Part one",
     text: "do the part",
+    messageId: "m1",
     delivery: null,
     withheld: false,
     relay: null,

@@ -71,6 +71,8 @@ export type Item =
     peer: string;
     peerTitle: string;
     text: string;
+    /** The bus message's id, which a `bus-vet` item names. */
+    messageId: string;
     /** For a message in: how it reached the agent. */
     delivery: string | null;
     /**
@@ -778,6 +780,7 @@ export class Transcript {
           peer: text(incoming ? data.from : data.to),
           peerTitle: text(incoming ? data.fromTitle : data.toTitle),
           text: text(data.text) || event.text || "",
+          messageId: text(data.messageId),
           delivery: incoming ? text(data.delivery) || null : null,
           relay: isRecord(data.relay) && isRecord(data.relay.saidTo)
             ? {

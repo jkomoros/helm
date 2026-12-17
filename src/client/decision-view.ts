@@ -42,7 +42,8 @@ export interface Decision {
   answers: DecisionAnswer[];
   /** Adds "Something else…", which focuses the box. */
   other?: boolean;
-  box: SteerBox;
+  /** Left out where words could not reach it yet (a session not started). */
+  box?: SteerBox;
   /** Quiet ways out, last. */
   quiet?: { label: string; title: string; run: () => void }[];
   busy: boolean;
@@ -190,7 +191,7 @@ export function decisionCard(
             </div>
           `
           : nothing}
-        ${steerBox(box, decision.busy)}
+        ${box ? steerBox(box, decision.busy) : nothing}
         ${decision.quiet?.length
           ? html`<div class="decision-quiet">${
             decision.quiet.map((quiet) =>

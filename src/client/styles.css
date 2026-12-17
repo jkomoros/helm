@@ -4942,6 +4942,26 @@ helm-info[open] .info-bubble {
   border-left-style: dashed;
 }
 
+.ov-goal.held-brief {
+  border-left-style: dashed;
+}
+
+/* A held session's brief stands in for its goal: kept short, scrolls. */
+.ov-goal.held-brief .goal-text {
+  max-height: 7.5em;
+  overflow-y: auto;
+  cursor: auto;
+}
+
+/* The brief inside the overview's held-start card, opened on request. */
+.decision-card .start-brief {
+  margin-top: 6px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--line);
+  max-height: 20em;
+  overflow-y: auto;
+}
+
 .ov-goal .goal-empty {
   padding: 0;
   font-size: 13px;

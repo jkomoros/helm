@@ -63,6 +63,8 @@ export interface OverviewContext {
   reply: ReturnType<typeof newestReply>;
   /** What the open transcript holds of the user's newest message. */
   said: ReturnType<typeof lastSaid>;
+  /** The brief of a session held unstarted for the user's yes. */
+  heldBrief?: string | null;
   /** Parts the user opened, by key. */
   open: Set<string>;
   toggle: (key: string) => void;
@@ -1204,6 +1206,15 @@ function goalSection(
           <span class="muted">The agent is told.</span>
         </span>
       </form>
+    `;
+  }
+  if (!goal && context.heldBrief) {
+    // Held unstarted: its brief is what it will do, once the user says yes.
+    return html`
+      <div class="ov-goal held-brief">
+        <span class="mark-label">will do · if you start it</span>
+        <div class="goal-text">${markdown(context.heldBrief)}</div>
+      </div>
     `;
   }
   if (!goal) {

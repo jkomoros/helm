@@ -42,11 +42,12 @@ No smoothing beyond that. Pure, in `src/host/forecast.ts`.
 Per provider, over its everyday accounts (not reserve, not signed out): the
 demand is the sum of their rates, the user's pace wherever it lands. A short
 simulation steps a week ahead in 15-minute steps; each step's demand is drawn
-from the least-used account with room, spilling to the next, as helm itself
-chooses an account. An account resets to 0 at its reset, then every 7 days
-after; one with no figures is fresh, its week starting when first drawn on. A
-step whose demand cannot be met is dry; consecutive dry steps are a gap, ending
-when some account resets.
+from the least-used account with room, spilling to the next (a simpler rule than
+`chooseProfile`, which helm picks by: enough to see whether the accounts
+together last). An account resets to 0 at its reset, then every 7 days after;
+one with no figures is fresh, its week starting when first drawn on. A step
+whose demand cannot be met is dry; consecutive dry steps are a gap, ending when
+some account resets.
 
 ## Left out, on purpose
 

@@ -196,7 +196,7 @@ import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import { claudeSpendsCredits, codexSpendsCredits } from "./overage.ts";
 import { claudeScopeLimit, SCOPE_WINDOW } from "./usage-scope.ts";
 import { codexWindows } from "./codex-driver.ts";
-import { leastUsedProfile } from "../client/usage.ts";
+import { chooseProfile } from "../client/usage.ts";
 import {
   PullFinder,
   pullLinks,
@@ -2103,14 +2103,15 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * The profile a new session starts on when none is named: the least used
-   * of the provider's everyday profiles signed in, by the limits it last
-   * reported (`leastUsedProfile`, the same rule the page's form follows).
+   * The profile a new session starts on when none is named: of the
+   * provider's everyday profiles signed in, the one whose quota is most at
+   * risk of going unused, by the limits it last reported and their pace
+   * (`chooseProfile`, the same rule the page's form follows).
    */
   #startProfile(provider: ProviderId): string {
-    return leastUsedProfile(
+    return chooseProfile(
       this.#profiles(provider),
-      this.#store.limits(),
+      this.limits(),
       (profile) => !this.#everyday(profile),
       {
         preferred: this.#defaultProfile(provider),
@@ -2121,7 +2122,7 @@ export class AgentHost implements HostApi {
             ? "signed-in"
             : "unknown",
       },
-    ) ?? this.#defaultProfile(provider);
+    )?.profile ?? this.#defaultProfile(provider);
   }
 
   #isReserve(profile: string): boolean {
@@ -2407,7 +2408,7 @@ export class AgentHost implements HostApi {
       const provider = this.#providerOfProfile(profile);
       if (!provider || !this.#everyday(profile)) continue;
       // The provider's everyday accounts: a rush of the user's lands on
-      // whichever is least used, which may be this one.
+      // whichever `chooseProfile` picks, which may be this one.
       const peers = new Set(
         this.#profiles(provider).filter((each) => this.#everyday(each)),
       );
@@ -5879,8 +5880,8 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * Starts a child session for the bus, on its provider's least used
-   * everyday profile. It takes its parent's permission mode and sandbox
+   * Starts a child session for the bus, on the everyday profile of its
+   * provider that `chooseProfile` picks. It takes its parent's permission mode and sandbox
    * setting as they stand: nothing an agent passes can make a child wider
    * than the session that asked for it. The
    * directory was checked by the bus, and is still refused here if no
@@ -5902,7 +5903,7 @@ export class AgentHost implements HostApi {
     const model = across
       ? undefined
       : await this.#childModel(parent, request.model);
-    // Every child runs on its provider's least used everyday profile, on
+    // Every child runs on the everyday profile `#startProfile` picks, on
     // the parent's provider as on another: the quota a family spends is
     // spread across the user's accounts. The human let the parent use a
     // reserve profile, not its children, so a reserve one is never picked.

@@ -3,9 +3,9 @@ import type { ProfileLimit } from "../src/host/types.ts";
 import { TOP_TIER_MARK } from "../src/client/top-tier.ts";
 import { claudeScopeLimit, SCOPE_WINDOW } from "../src/host/usage-scope.ts";
 import {
+  chooseProfile,
   current,
   isExpired,
-  leastUsedProfile,
   loginCommand,
   loginState,
   nextReset,
@@ -195,6 +195,9 @@ const on = (
   extra: Partial<ProfileLimit> = {},
 ) => limit(window, used, { profile, resetsAt: LATER, ...extra });
 const none = () => false;
+/** The profile `chooseProfile` picks, or null. */
+const pickOf = (...args: Parameters<typeof chooseProfile>) =>
+  chooseProfile(...args)?.profile ?? null;
 
 Deno.test("a profile's load is its tightest window still running", () => {
   assertEquals(
@@ -232,7 +235,7 @@ Deno.test("a new session starts on the least used profile", () => {
     on("c", "seven_day", 0.3),
   ];
   assertEquals(
-    leastUsedProfile(["a", "b", "c"], limits, none, { now: NOW }),
+    pickOf(["a", "b", "c"], limits, none, { now: NOW }),
     "c",
   );
 });
@@ -241,26 +244,26 @@ Deno.test("a reserve profile is never the least used", () => {
   const limits = [on("a", "five_hour", 0.9), on("r", "five_hour", 0)];
   const reserve = (profile: string) => profile === "r";
   assertEquals(
-    leastUsedProfile(["a", "r"], limits, reserve, { now: NOW }),
+    pickOf(["a", "r"], limits, reserve, { now: NOW }),
     "a",
   );
-  assertEquals(leastUsedProfile(["r"], limits, reserve, { now: NOW }), null);
-  assertEquals(leastUsedProfile([], limits, reserve, { now: NOW }), null);
+  assertEquals(pickOf(["r"], limits, reserve, { now: NOW }), null);
+  assertEquals(pickOf([], limits, reserve, { now: NOW }), null);
 });
 
 Deno.test("a profile with no figures comes between roomy and tight", () => {
   const roomy = [on("a", "five_hour", 0.79)];
-  assertEquals(leastUsedProfile(["a", "u"], roomy, none, { now: NOW }), "a");
+  assertEquals(pickOf(["a", "u"], roomy, none, { now: NOW }), "a");
   const tight = [on("a", "five_hour", 0.8)];
-  assertEquals(leastUsedProfile(["a", "u"], tight, none, { now: NOW }), "u");
+  assertEquals(pickOf(["a", "u"], tight, none, { now: NOW }), "u");
   // Unknown ones tie: the first listed.
-  assertEquals(leastUsedProfile(["u", "v"], [], none, { now: NOW }), "u");
+  assertEquals(pickOf(["u", "v"], [], none, { now: NOW }), "u");
 });
 
 Deno.test("ties go to the profile listed first", () => {
   const limits = [on("b", "five_hour", 0.2), on("a", "five_hour", 0.2)];
-  assertEquals(leastUsedProfile(["a", "b"], limits, none, { now: NOW }), "a");
-  assertEquals(leastUsedProfile(["b", "a"], limits, none, { now: NOW }), "b");
+  assertEquals(pickOf(["a", "b"], limits, none, { now: NOW }), "a");
+  assertEquals(pickOf(["b", "a"], limits, none, { now: NOW }), "b");
 });
 
 Deno.test("a window past its reset no longer counts against a profile", () => {
@@ -268,10 +271,10 @@ Deno.test("a window past its reset no longer counts against a profile", () => {
     on("a", "five_hour", 0.95, { resetsAt: EARLIER }),
     on("b", "five_hour", 0.3),
   ];
-  assertEquals(leastUsedProfile(["a", "b"], limits, none, { now: NOW }), "a");
+  assertEquals(pickOf(["a", "b"], limits, none, { now: NOW }), "a");
   // Until then, it does.
   assertEquals(
-    leastUsedProfile(["a", "b"], limits, none, { now: EARLIER * 1000 - 1 }),
+    pickOf(["a", "b"], limits, none, { now: EARLIER * 1000 - 1 }),
     "b",
   );
 });
@@ -284,7 +287,7 @@ Deno.test("each provider picks among its own profiles", () => {
     on("~/.codex-b", "five_hour", 0.1),
   ];
   assertEquals(
-    leastUsedProfile(
+    pickOf(
       ["~/.claude-primary", "~/.claude-second"],
       limits,
       none,
@@ -293,7 +296,7 @@ Deno.test("each provider picks among its own profiles", () => {
     "~/.claude-second",
   );
   assertEquals(
-    leastUsedProfile(
+    pickOf(
       ["~/.codex-a", "~/.codex-b"],
       limits,
       none,
@@ -305,29 +308,151 @@ Deno.test("each provider picks among its own profiles", () => {
 
 Deno.test("ties, and no figures at all, go to the configured default", () => {
   assertEquals(
-    leastUsedProfile(["a", "b"], [], none, { preferred: "b", now: NOW }),
+    pickOf(["a", "b"], [], none, { preferred: "b", now: NOW }),
     "b",
   );
   const even = [on("a", "five_hour", 0.2), on("b", "five_hour", 0.2)];
   assertEquals(
-    leastUsedProfile(["a", "b"], even, none, { preferred: "b", now: NOW }),
+    pickOf(["a", "b"], even, none, { preferred: "b", now: NOW }),
     "b",
   );
   const less = [on("a", "five_hour", 0.1), on("b", "five_hour", 0.2)];
   assertEquals(
-    leastUsedProfile(["a", "b"], less, none, { preferred: "b", now: NOW }),
+    pickOf(["a", "b"], less, none, { preferred: "b", now: NOW }),
     "a",
   );
   // A reserve default is passed over; an unlisted one is ignored.
   const reserve = (profile: string) => profile === "b";
   assertEquals(
-    leastUsedProfile(["a", "b"], [], reserve, { preferred: "b", now: NOW }),
+    pickOf(["a", "b"], [], reserve, { preferred: "b", now: NOW }),
     "a",
   );
   assertEquals(
-    leastUsedProfile(["a", "b"], [], none, { preferred: "z", now: NOW }),
+    pickOf(["a", "b"], [], none, { preferred: "z", now: NOW }),
     "a",
   );
+});
+
+const DAY = 86_400;
+/** A weekly window at `used`, resetting `days` from NOW, at `rate` an hour. */
+const week = (
+  profile: string,
+  used: number,
+  days: number,
+  rate?: number | null,
+) =>
+  on(profile, "seven_day", used, {
+    resetsAt: NOW / 1000 + days * DAY,
+    ...(rate === undefined ? {} : { rate }),
+  });
+
+Deno.test("new work goes where quota would otherwise go unused", () => {
+  const cases: {
+    name: string;
+    limits: ProfileLimit[];
+    want: string;
+    reason?: string;
+    profiles?: string[];
+    preferred?: string;
+  }[] = [
+    {
+      name: "same use: the one resetting tomorrow, not in five days",
+      limits: [week("a", 0.21, 5), week("b", 0.21, 28 / 24)],
+      want: "b",
+      reason: "resets-soonest",
+    },
+    {
+      name: "same use and pace: still the one resetting sooner",
+      limits: [week("a", 0.21, 5, 0.002), week("b", 0.21, 1, 0.002)],
+      want: "b",
+      reason: "resets-soonest",
+    },
+    {
+      name: "near its limit on the 5-hour window: skipped",
+      limits: [
+        week("a", 0.21, 5),
+        week("b", 0.21, 1),
+        on("b", "five_hour", 0.9),
+      ],
+      want: "a",
+      reason: "most-to-spare",
+    },
+    {
+      name: "refusing: skipped however soon it resets",
+      limits: [
+        week("a", 0.5, 5),
+        week("b", 0.1, 1, 0.001),
+        on("b", "five_hour", 0.3, { status: "rejected" }),
+      ],
+      want: "a",
+    },
+    {
+      name: "projected to run dry before its reset: loses to a slower one",
+      // b would run out in ~16h at its pace, a day before its reset.
+      limits: [week("a", 0.3, 4, 0.002), week("b", 0.6, 2, 0.025)],
+      want: "a",
+      reason: "most-to-spare",
+    },
+    {
+      name: "all projected dry: the one that falls least short",
+      limits: [week("a", 0.3, 4, 0.02), week("b", 0.6, 2, 0.025)],
+      want: "a",
+    },
+    {
+      name: "no resets known: the less used, as before",
+      limits: [
+        on("a", "seven_day", 0.4, { resetsAt: null }),
+        on("b", "seven_day", 0.2, { resetsAt: null }),
+      ],
+      want: "b",
+      reason: "most-to-spare",
+    },
+    {
+      name: "no figures for one: after one known to have room to last",
+      limits: [week("a", 0.5, 3)],
+      want: "a",
+    },
+    {
+      name: "a dead tie: the configured default",
+      limits: [week("a", 0.3, 2, 0.001), week("b", 0.3, 2, 0.001)],
+      preferred: "b",
+      want: "b",
+    },
+    {
+      name: "a dead tie without a default: the one listed first",
+      limits: [week("a", 0.3, 2, 0.001), week("b", 0.3, 2, 0.001)],
+      want: "a",
+    },
+  ];
+  for (const each of cases) {
+    const pick = chooseProfile(
+      each.profiles ?? ["a", "b"],
+      each.limits,
+      none,
+      { now: NOW, preferred: each.preferred },
+    );
+    assertEquals(pick?.profile, each.want, each.name);
+    if (each.reason) assertEquals(pick?.reason, each.reason, each.name);
+  }
+});
+
+Deno.test("the pick says why, with the numbers", () => {
+  const pick = chooseProfile(
+    ["a", "b"],
+    [week("a", 0.21, 5), week("b", 0.21, 28 / 24)],
+    none,
+    { now: NOW },
+  );
+  assertEquals(
+    pick?.detail,
+    "21% of the week used, resets in 28h; at its pace ~75% would go unused",
+  );
+  // Knowing nothing, it goes by the default and says nothing more.
+  assertEquals(chooseProfile(["a", "b"], [], none, { now: NOW }), {
+    profile: "a",
+    reason: "default",
+    detail: null,
+  });
 });
 
 Deno.test("a window past its reset stands fresh, without a reset", () => {
@@ -443,11 +568,14 @@ Deno.test("the panel tells signed out, figures and no figures apart", () => {
 
 Deno.test("a signed-in profile with no figures counts as unused", () => {
   const none = () => false;
-  const limits = [on("used", "seven_day", 0.04)];
+  // At 4% with most of its week to run: nothing of it is about to be lost.
+  const limits = [
+    on("used", "seven_day", 0.04, { resetsAt: NOW / 1000 + 6 * 86_400 }),
+  ];
   // Known signed in: 0%, before one at 4%.
   const login = () => "signed-in" as const;
   assertEquals(
-    leastUsedProfile(["used", "fresh"], limits, none, {
+    pickOf(["used", "fresh"], limits, none, {
       preferred: "used",
       login,
       now: NOW,
@@ -456,7 +584,7 @@ Deno.test("a signed-in profile with no figures counts as unused", () => {
   );
   // Login unknown: the middle rank, after one known to have room.
   assertEquals(
-    leastUsedProfile(["used", "fresh"], limits, none, {
+    pickOf(["used", "fresh"], limits, none, {
       preferred: "used",
       now: NOW,
     }),
@@ -470,7 +598,7 @@ Deno.test("a signed-out profile is never picked", () => {
     profile === "out" ? "signed-out" as const : "unknown" as const;
   const tight = [on("a", "five_hour", 0.99)];
   assertEquals(
-    leastUsedProfile(["out", "a"], tight, none, {
+    pickOf(["out", "a"], tight, none, {
       preferred: "out",
       login,
       now: NOW,
@@ -478,7 +606,7 @@ Deno.test("a signed-out profile is never picked", () => {
     "a",
   );
   assertEquals(
-    leastUsedProfile(["out"], [], none, { login, now: NOW }),
+    pickOf(["out"], [], none, { login, now: NOW }),
     null,
   );
 });
@@ -504,10 +632,15 @@ Deno.test("the login command names the profile unless it is the default", () => 
 });
 
 Deno.test("the form says when helm picked the profile, until one is chosen", () => {
-  assertEquals(pickedProfileLabel(false, 3, true), "Least used");
-  assertEquals(pickedProfileLabel(false, 3, false), "Default");
-  assertEquals(pickedProfileLabel(true, 3, true), null);
-  assertEquals(pickedProfileLabel(false, 1, true), null);
+  assertEquals(
+    pickedProfileLabel(false, 3, "resets-soonest"),
+    "Resets soonest",
+  );
+  assertEquals(pickedProfileLabel(false, 3, "most-to-spare"), "Most to spare");
+  assertEquals(pickedProfileLabel(false, 3, "default"), "Default");
+  assertEquals(pickedProfileLabel(false, 3, null), "Default");
+  assertEquals(pickedProfileLabel(true, 3, "most-to-spare"), null);
+  assertEquals(pickedProfileLabel(false, 1, "most-to-spare"), null);
 });
 
 Deno.test("the bar always fills with the week; Fable near full is a flag", () => {

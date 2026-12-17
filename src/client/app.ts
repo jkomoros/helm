@@ -148,18 +148,17 @@ import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { lifecycleChime, Sounds } from "./sounds.ts";
 import { NOT_QUIET, quietBanner, quietSheet } from "./quiet-view.ts";
 import {
+  chooseProfile,
   current as currentLimit,
   type ForecastLine,
   forecastLine,
   KIND_TAG,
-  leastUsedProfile,
   loginCommand,
   type LoginState,
   loginState,
   nextReset,
   percentOf,
   pickedProfileLabel,
-  profileLoad,
   type ProfileUsage,
   profileUsage,
   providerGlyph,
@@ -5068,34 +5067,27 @@ export class HelmApp extends LitElement {
     const provider = this.#providerOf(this.#newProvider);
     if (!description || !provider) return html`<main class="pane"></main>`;
     // A reserve profile is chosen only by hand, never kept as the choice.
-    // Left unchosen, the least used of the provider's everyday profiles.
+    // Left unchosen, the everyday profile whose quota is most at risk of
+    // going unused (`chooseProfile`, as helm picks for every new session).
     const chosen = this.#newProfile &&
         provider.profiles.includes(this.#newProfile) &&
         !this.#isReserve(this.#newProfile)
       ? this.#newProfile
       : null;
-    const leastUsed = leastUsedProfile(
+    const pick = chooseProfile(
       provider.profiles,
       this.#limits,
       (each) => this.#isReserve(each) || this.#isPaused(each),
       { preferred: provider.defaultProfile, login: this.#login },
     );
-    const profile = chosen ?? leastUsed ?? provider.defaultProfile;
-    // Said only when helm knows how used it is (signed in with no figures is
-    // unused), not when it was first of several it knows nothing of.
-    const marked = !chosen && leastUsed !== null &&
-        provider.profiles.length > 1 &&
-        (this.#login(leastUsed) === "signed-in" ||
-          profileLoad(
-              this.#limits.filter((limit) => limit.profile === leastUsed),
-            ) !== null)
-      ? leastUsed
-      : null;
+    const auto = pick?.profile ?? null;
+    const profile = chosen ?? auto ?? provider.defaultProfile;
     const pickedLabel = pickedProfileLabel(
       chosen !== null,
       provider.profiles.length,
-      marked !== null,
+      pick?.reason ?? null,
     );
+    const pickedDetail = chosen === null ? pick?.detail ?? null : null;
     const newReserve = `new:${provider.id}`;
     const folders = description.recentDirectories;
     const cwd = String(
@@ -5110,7 +5102,7 @@ export class HelmApp extends LitElement {
       template: this.#pickedTemplate()?.name ?? null,
       provider,
       profile,
-      autoProfile: leastUsed ?? provider.defaultProfile,
+      autoProfile: auto ?? provider.defaultProfile,
       models: description.models[profile] ?? [],
       model: this.#drafts.get(`new:model:${profile}`),
       mode: this.#drafts.get(`new:mode:${provider.id}`),
@@ -5128,6 +5120,7 @@ export class HelmApp extends LitElement {
               <select
                 name="profile"
                 data-draft="new:profile:${provider.id}"
+                title="${pickedDetail ?? nothing}"
                 @change="${(event: Event) => {
                   const select = event
                     .currentTarget as HTMLSelectElement;
@@ -5155,6 +5148,9 @@ export class HelmApp extends LitElement {
                     html`
                       <option
                         value="${each}"
+                        title="${each === profile && pickedDetail
+                          ? pickedDetail
+                          : nothing}"
                         ?selected="${each === profile}"
                         class="${this.#isReserve(each) ? "reserve" : ""} ${this
                           .#profileTone(each)}"
@@ -5540,12 +5536,12 @@ export class HelmApp extends LitElement {
       (typeof saved === "string" && provider.profiles.includes(saved) &&
           !this.#isReserve(saved)
         ? saved
-        : leastUsedProfile(
+        : chooseProfile(
           provider.profiles,
           this.#limits,
           (each) => this.#isReserve(each) || this.#isPaused(each),
           { preferred: provider.defaultProfile, login: this.#login },
-        ) ?? provider.defaultProfile);
+        )?.profile ?? provider.defaultProfile);
     // The box if the form is shown; else what was typed in it before.
     const draft = this.#drafts.get("new:prompt");
     const typed = this.querySelector<HTMLTextAreaElement>(

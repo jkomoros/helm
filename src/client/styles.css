@@ -6502,6 +6502,76 @@ button.plain.parked-chip {
 }
 
 /* What is set under Advanced, while it is folded. */
+/* Which agent the form starts: always shown, one tap to switch. */
+.new-session .agent-switch {
+  display: flex;
+  align-self: flex-start;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.new-session .agent-switch label:not(.check) {
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 12px;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.new-session .agent-switch label + label {
+  border-left: 1px solid var(--line);
+}
+
+.new-session .agent-switch input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+}
+
+.new-session .agent-switch label:hover {
+  color: var(--text);
+}
+
+.new-session .agent-switch label:has(input:checked) {
+  background: var(--raised);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.new-session .agent-switch label:has(input:focus-visible) {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.new-session .agent-switch .mark {
+  font-weight: normal;
+}
+
+.new-session .agent-switch .provider-claude .mark {
+  color: var(--provider-claude);
+}
+
+.new-session .agent-switch .provider-codex .mark {
+  color: var(--provider-codex);
+}
+
+.new-session .agent-switch .provider-antigravity .mark {
+  color: var(--provider-antigravity);
+}
+
+.new-session .agent-switch .paused-note {
+  font-size: 11px;
+  font-weight: normal;
+  color: var(--muted);
+}
+
 .new-session .advanced-chips {
   display: flex;
   flex-wrap: wrap;

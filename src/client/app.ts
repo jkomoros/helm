@@ -5174,7 +5174,6 @@ export class HelmApp extends LitElement {
     const changed = advancedChips({
       template: this.#pickedTemplate()?.name ?? null,
       provider,
-      defaultProvider: this.#providerOf(null) ?? provider,
       profile,
       autoProfile: leastUsed ?? provider.defaultProfile,
       models: description.models[profile] ?? [],
@@ -5185,33 +5184,6 @@ export class HelmApp extends LitElement {
       instructions,
     });
     const advanced = html`
-      ${description.providers.length > 1
-        ? html`
-          <label>
-            Agent
-            <select
-              name="provider"
-              data-draft="new:provider"
-              @change="${(event: Event) => {
-                const id = (event.currentTarget as HTMLSelectElement).value;
-                this.#newProvider = this.#providerOf(id)?.id ?? null;
-                const saved = this.#drafts.get(`new:profile:${id}`);
-                this.#newProfile = typeof saved === "string" ? saved : null;
-                this.requestUpdate();
-              }}"
-            >
-              ${description.providers.map((each) =>
-                html`
-                  <option
-                    value="${each.id}"
-                    ?selected="${each.id === provider.id}"
-                  >${each.label}</option>
-                `
-              )}
-            </select>
-          </label>
-        `
-        : html`<input type="hidden" name="provider" value="${provider.id}">`}
       ${keyed(
         provider.id,
         html`
@@ -5374,8 +5346,9 @@ export class HelmApp extends LitElement {
                     How <span class="muted">(optional: context, constraints, where to look)</span>
                     <textarea name="how" data-draft="new:how" rows="3"></textarea>
                   </label>
+                  ${this.#agentSwitch(description.providers, provider)}
                   <details class="advanced">
-                    <summary>Advanced: template, agent, model, permissions</summary>
+                    <summary>Advanced: template, model, permissions</summary>
                     ${this.#templateBar(description.templates)} ${advanced}
                   </details>
                   ${this.#advancedChips(changed)}
@@ -5394,6 +5367,55 @@ export class HelmApp extends LitElement {
           `,
         )}
       </main>
+    `;
+  }
+
+  /**
+   * Which agent the form starts, always in sight: one tap switches it. A
+   * provider whose every profile is paused says so, and can still be chosen,
+   * as its profiles can.
+   */
+  #agentSwitch(
+    providers: ProviderDescription[],
+    chosen: ProviderDescription,
+  ): TemplateResult {
+    if (providers.length < 2) {
+      return html`<input type="hidden" name="provider" value="${chosen.id}">`;
+    }
+    const pick = (id: string) => {
+      this.#newProvider = this.#providerOf(id)?.id ?? null;
+      this.#drafts.set("new:provider", id);
+      const saved = this.#drafts.get(`new:profile:${id}`);
+      this.#newProfile = typeof saved === "string" ? saved : null;
+      this.requestUpdate();
+    };
+    return html`
+      <div class="agent-switch" role="radiogroup" aria-label="Agent">
+        ${providers.map((each) => {
+          const paused = each.profiles.length > 0 &&
+            each.profiles.every((profile) => this.#isPaused(profile));
+          return html`
+            <label
+              class="${providerClass(each.id)} ${paused ? "paused" : ""}"
+              title="${paused
+                ? `${each.agent}: every profile is paused`
+                : each.agent}"
+            >
+              <input
+                type="radio"
+                name="provider"
+                value="${each.id}"
+                .checked="${each.id === chosen.id}"
+                @change="${() => pick(each.id)}"
+              >
+              <span class="mark">${providerGlyph(each.id)}</span>
+              ${each.label}${paused
+                ? html`<span class="paused-note">paused</span>`
+                : nothing}
+            </label>
+          `;
+        })}
+      </div>
     `;
   }
 

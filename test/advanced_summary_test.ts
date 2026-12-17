@@ -51,7 +51,6 @@ const models = [model("default", "Default", true), model("opus", "Opus")];
 const defaults: AdvancedState = {
   template: null,
   provider: claude,
-  defaultProvider: claude,
   profile: "alice",
   autoProfile: "alice",
   models,
@@ -104,8 +103,8 @@ Deno.test("advancedChips: names each setting that is not its default", () => {
   );
 });
 
-Deno.test("advancedChips: another agent; its sandbox switch does not apply", () => {
-  assertEquals(labels({ provider: codex, sandbox: false }), ["Codex"]);
+Deno.test("advancedChips: another agent has no chip (its switch is always shown); its sandbox switch does not apply", () => {
+  assertEquals(labels({ provider: codex, sandbox: false }), []);
 });
 
 Deno.test("advancedChips: a model the profile no longer offers is not shown", () => {

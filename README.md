@@ -450,6 +450,14 @@ checkout itself, except in helm's own. A bus child inherits its parent's
 directory, so the children of a session in a worktree work there too, and
 `spawn_session` takes a `worktree` to give a child one of its own.
 
+A repository whose sessions belong in the checkout itself (one whose work is
+committed on main by something else) can say so: untick "New worktree" there and
+press **Make default for this repo**, and the form starts its sessions unticked
+from then on (`set-repo-worktree`, kept in helm's database), or list it in the
+config as `"repos": { "~/Code/notes": { "worktree": false } }`. The form's
+setting wins over the config's, and a box ticked by hand wins over both. helm's
+own checkout always takes a worktree.
+
 **Picking the directory.** A path typed in the new-session form is offered the
 folders it could go on to (`folderSuggestions` in `src/host/folders.ts`, shown
 as the field's autocomplete). One that is not there is said so at the field,

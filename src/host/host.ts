@@ -11,6 +11,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -397,6 +398,7 @@ import {
   type SetProfilePausedCommand,
   type SetQuietCommand,
   type SetReadCommand,
+  type SetRepoWorktreeCommand,
   type SetSpareAutoCommand,
   type SpendSpareCommand,
   type StartCommand,
@@ -452,6 +454,11 @@ export interface HostConfig {
    * `~/Code/worktrees`.
    */
   worktreesRoot?: string;
+  /**
+   * Settings for a repository, keyed by its primary checkout
+   * (`HelmConfig.repos`). Left out, none.
+   */
+  repos?: Record<string, { worktree?: boolean }>;
   /**
    * Whether `start` continues the turns the previous process was cut off in.
    * Never on a copy of a database whose own helm is running: both would then
@@ -2075,7 +2082,66 @@ export class AgentHost implements HostApi {
       helm: this.#inHelm(dir),
       linkedWorktree: !primary && linkedWorktreeTop(dir) !== null,
       worktreePlace: place,
+      worktreeDefault: this.#inHelm(dir) ||
+        (repoRoot !== null &&
+          (this.#repoWorktree(repoRoot) ?? primary)),
     };
+  }
+
+  /**
+   * Whether a new session in a repository starts in a new worktree by
+   * default, as the user said: on the form, else in the config. Undefined
+   * when neither says.
+   */
+  #repoWorktree(repoRoot: string): boolean | undefined {
+    const set = this.#store.repoWorktree(repoRoot);
+    if (set !== undefined) return set;
+    for (const [path, repo] of Object.entries(this.#config.repos ?? {})) {
+      if (repo.worktree === undefined) continue;
+      let real = path;
+      try {
+        real = realpathSync(path);
+      } catch {
+        // Gone, or never there: compared as written.
+      }
+      if (real === repoRoot || path === repoRoot) return repo.worktree;
+    }
+    return undefined;
+  }
+
+  /**
+   * The user makes a new worktree the default, or not, for a repository's
+   * new sessions on the form. helm's own checkout always takes one.
+   */
+  #setRepoWorktree(
+    command: SetRepoWorktreeCommand,
+  ): Record<string, unknown> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-human",
+        "Only the user sets where a repository's sessions start.",
+      );
+    }
+    const info = this.directoryInfo(command.repoRoot);
+    if (!info?.repoRoot || info.repoRoot !== info.dir) {
+      throw new CommandError(
+        "not-a-repository",
+        `${command.repoRoot} is not the top of a repository's checkout.`,
+      );
+    }
+    if (info.helm) {
+      throw new CommandError(
+        "helm-checkout",
+        "Sessions on helm's own checkout always start in a worktree.",
+      );
+    }
+    this.#store.setRepoWorktree(
+      info.repoRoot,
+      command.worktree,
+      command.issuedBy,
+    );
+    return { repoRoot: info.repoRoot, worktree: command.worktree };
   }
 
   folderSuggestions(typed: string): string[] {
@@ -3519,6 +3585,7 @@ export class AgentHost implements HostApi {
         (command.kind === "red-ci" && command.action !== "fix") ||
         command.kind === "check-profile" ||
         command.kind === "set-profile-paused" || isTemplateCommand(command) ||
+        command.kind === "set-repo-worktree" ||
         command.kind === "save-dream" || command.kind === "rank-dreams" ||
         command.kind === "remove-allow-rule" ||
         command.kind === "set-spare-auto" ||
@@ -3588,6 +3655,10 @@ export class AgentHost implements HostApi {
       // Belongs to no session: what is sent to an account from now on.
       outcome = (async () =>
         await Promise.resolve(this.#setProfilePaused(command)))();
+    } else if (command.kind === "set-repo-worktree") {
+      // Belongs to no session: where the form starts a repository's next.
+      outcome = (async () =>
+        await Promise.resolve(this.#setRepoWorktree(command)))();
     } else if (command.kind === "set-quiet") {
       // Belongs to no session: the user's own, as a refill is.
       outcome = (async () => {
@@ -4499,6 +4570,7 @@ export class AgentHost implements HostApi {
       | RedCiCommand
       | CheckProfileCommand
       | SetProfilePausedCommand
+      | SetRepoWorktreeCommand
       | TemplateCommand
       | SetQuietCommand
       | SaveDreamCommand

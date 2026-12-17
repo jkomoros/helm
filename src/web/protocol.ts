@@ -595,6 +595,16 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         profile: text(raw.profile, "profile", 4096),
         paused: raw.paused,
       };
+    case "set-repo-worktree":
+      if (typeof raw.worktree !== "boolean") {
+        throw new Error("worktree must be true or false");
+      }
+      return {
+        ...base,
+        kind: "set-repo-worktree",
+        repoRoot: text(raw.repoRoot, "repoRoot", 4096),
+        worktree: raw.worktree,
+      };
     case "set-quiet": {
       const until = raw.until;
       if (

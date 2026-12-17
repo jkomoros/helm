@@ -161,6 +161,9 @@ CREATE TABLE IF NOT EXISTS limit_samples (
 );
 CREATE INDEX IF NOT EXISTS limit_samples_by_window
   ON limit_samples (profile, window, at);
+-- The forecast reads a window across every profile.
+CREATE INDEX IF NOT EXISTS limit_samples_by_window_at
+  ON limit_samples (window, at);
 -- Accounts (profiles) the user paused: nothing new goes there unasked.
 CREATE TABLE IF NOT EXISTS paused_profiles (
   profile TEXT PRIMARY KEY,

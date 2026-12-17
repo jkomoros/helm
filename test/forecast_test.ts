@@ -173,3 +173,14 @@ Deno.test("the store keeps a figure when it moves, and prunes old ones", () => {
   );
   store.close();
 });
+
+Deno.test("the forecast's read of a window uses an index", () => {
+  const store = new Store(":memory:");
+  const plan = store.database.prepare(
+    `EXPLAIN QUERY PLAN SELECT * FROM limit_samples WHERE window = ? AND at >= ?
+     ORDER BY at`,
+  ).all("five_hour", 0).map((row) => String(row.detail)).join("\n");
+  assert(plan.includes("USING INDEX limit_samples_by_window_at"), plan);
+  assert(!plan.includes("TEMP B-TREE"), plan);
+  store.close();
+});

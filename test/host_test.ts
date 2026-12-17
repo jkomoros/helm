@@ -895,6 +895,33 @@ Deno.test("files sent with feedback are kept, and the agent is told where", asyn
   Deno.removeSync(dataDir, { recursive: true });
 });
 
+Deno.test("files sent with a prompt are not kept in the command's record", async () => {
+  const dataDir = Deno.makeTempDirSync({ prefix: "helm-test-data-" });
+  const { host, store, start } = await rig(
+    undefined,
+    undefined,
+    false,
+    dataDir,
+  );
+  const id = await start();
+  const receipt = await host.execute({
+    id: "p1",
+    kind: "prompt",
+    issuedBy: "local",
+    sessionId: id,
+    text: "see this",
+    files: [{ name: "shot.png", data: btoa("SCREENSHOT-BYTES") }],
+  });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  const row = store.database.prepare(
+    "SELECT payload FROM commands WHERE id = 'p1'",
+  ).get() as { payload: string };
+  assert(!row.payload.includes(btoa("SCREENSHOT-BYTES")), row.payload);
+  assert(row.payload.includes("shot.png"), row.payload);
+  await host.stop();
+  Deno.removeSync(dataDir, { recursive: true });
+});
+
 Deno.test("an ordinary session has no role and none of the orchestrator's instructions", async () => {
   const helm = Deno.makeTempDirSync({ prefix: "helm-checkout-" });
   const { host, driver, start } = await rig(undefined, helm);

@@ -1465,15 +1465,13 @@ export class AgentHost implements HostApi {
       this.#settleHeldAct(act.id, "orphaned", null, null);
     }
     const interrupted = new Map<string, CutOffAs>();
-    for (const session of this.#store.listSessions()) {
+    const sessions = this.#store.listSessions();
+    for (const session of sessions) {
       // Stopped by the coordinator's throttle, which still holds: it is
       // not carried on, but waits for the user as the throttle does.
       const throttled = session.status !== "idle" &&
         session.status !== "error" &&
-        (this.#coordinator?.heldAtRestart(
-          session,
-          this.#store.listSessions(),
-        ) ?? false);
+        (this.#coordinator?.heldAtRestart(session, sessions) ?? false);
       // Background tasks end with the provider process that ran them.
       if (session.status === "listening") {
         if (!throttled) interrupted.set(session.id, "listening");
@@ -3087,12 +3085,14 @@ export class AgentHost implements HostApi {
       ? this.#store.orchestrator()?.id ?? this.#newId()
       : command.sessionId;
     // The files themselves are kept in the data directory, not in the log.
-    const recorded = command.kind === "feedback" && command.files
-      ? {
-        ...command,
-        files: command.files.map(({ name }) => ({ name, data: "" })),
-      }
-      : command;
+    const recorded =
+      (command.kind === "feedback" || command.kind === "prompt") &&
+        command.files
+        ? {
+          ...command,
+          files: command.files.map(({ name }) => ({ name, data: "" })),
+        }
+        : command;
     if (!this.#store.recordCommand(recorded, sessionId)) {
       // A command sent twice (a page resending after its connection
       // dropped) runs once; the second sending gets the first one's outcome.
@@ -8007,7 +8007,13 @@ export class AgentHost implements HostApi {
         this.#scheduleRelease(sessionId, "idle");
         return;
       }
-      this.#drivers.get(session.provider)?.release(sessionId).catch((error) =>
+      // In the session's queue, so a prompt never meets a closing process:
+      // one queued first finds it working, and one sent meanwhile waits.
+      this.#enqueue(sessionId, async () => {
+        const now = this.#store.session(sessionId);
+        if (now?.status !== "idle" || this.#stopped) return;
+        await this.#drivers.get(now.provider)?.release(sessionId);
+      }).catch((error) =>
         console.error("helm: releasing an idle session failed", error)
       );
     }, minutes * 60_000);

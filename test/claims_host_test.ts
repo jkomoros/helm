@@ -567,14 +567,14 @@ async function gardenerPass(
   return call.id;
 }
 
-Deno.test("the gardener is a session in view, which the human can read but not type to", async () => {
+Deno.test("the gardener is archived from the start, a session the human can read but not type to", async () => {
   const rigged = await rig();
   const { host, driver, run } = rigged;
   const id = await gardenerPass(rigged);
   const session = host.listSessions().find((s) => s.id === id)!;
   assertEquals(
     [session.role, session.archived, session.parentId, session.title],
-    ["claims", false, null, "Claims gardener"],
+    ["claims", true, null, "Claims gardener"],
   );
   assertEquals(session.status, "working");
   // Still no tools, no settings, its own model; still refused if it asks.
@@ -651,14 +651,23 @@ Deno.test("archiving the gardener stops its run, and the next pass is a new sess
   driver.emit(first, claudeEvents.result(JSON.stringify({})));
   await host.claimsEngine.settled();
 
-  // The next pass reads the claims afresh, in a session of its own; the
-  // last one goes to the archive, so one gardener is in view.
+  // The next pass reads the claims afresh, in a session of its own, and
+  // like every claims session it is archived from the start.
   const second = await gardenerPass(rigged, false);
   assert(second !== first);
   const sessions = () => host.listSessions();
   assertEquals(sessions().find((s) => s.id === first)!.archived, true);
-  assertEquals(sessions().find((s) => s.id === second)!.archived, false);
+  assertEquals(sessions().find((s) => s.id === second)!.archived, true);
+  // Its run on the Claims page links it, so the human can still find it.
+  assertEquals(host.claims().runs[0].sessionId, second);
 
+  // Brought back to read, then put away again: that stops the run.
+  const opened = await run({
+    kind: "archive",
+    sessionId: second,
+    archived: false,
+  });
+  assertEquals(opened.status, "succeeded", JSON.stringify(opened));
   const archived = await run({
     kind: "archive",
     sessionId: second,

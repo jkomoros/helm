@@ -198,7 +198,7 @@ export const CLAIMS_CONFIG_BOUNDS: Record<
   runTimeoutMinutes: [1, 60],
 };
 
-/** The title of the gardener's session, the one claims session in view. */
+/** The title of every gardener pass's session. */
 export const GARDENER_TITLE = "Claims gardener";
 
 /** One call to an agent, as the host is asked to make it. */
@@ -2289,7 +2289,7 @@ export class ClaimsEngine {
         this.#store.questions(),
         sortedByHuman(claims),
       ),
-      // One name for every pass: the session in the sidebar is the gardener.
+      // One name for every pass, so each reads as the gardener.
       title: GARDENER_TITLE,
     };
     if (batch.length < 2) {

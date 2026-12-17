@@ -79,7 +79,6 @@ import {
   type ClaimsConfig,
   ClaimsEngine,
   ClaimsError,
-  GARDENER_TITLE,
 } from "./claims/engine.ts";
 import { ClaimsStore } from "./claims/store.ts";
 import type { ClaimsSnapshot, ClaimsSummary } from "./claims/types.ts";
@@ -5252,13 +5251,12 @@ export class AgentHost implements HostApi {
    * permission request it somehow makes is refused. It runs on the default
    * profile's login, through the driver, like every other session.
    *
-   * A gardener pass is the one claims session in view: it is left
-   * unarchived, at the top level, so the human can read it, stop it and
-   * archive it like any other (and stopping or archiving it ends the run as
-   * stopped). Each pass is a session of its own, which reads the claims
-   * afresh, and the previous pass goes to the archive as it starts. The
-   * extractor and the writer stay archived from the start: there is one of
-   * those per batch, and nothing in them to watch.
+   * Every one of them is archived from the start, the gardener's passes
+   * too: they are helm's own work, kept out of the sessions the human works
+   * in. Each run on the Claims page links its session, where the human can
+   * still read it and stop it (stopping it, or archiving it again after
+   * bringing it back, ends the run as stopped). Each gardener pass is a
+   * session of its own, which reads the claims afresh.
    *
    * None of them is on the bus: none has tools, so it could not use the bus,
    * and what it says goes back to the engine, not to another agent. A claims
@@ -5293,18 +5291,8 @@ export class AgentHost implements HostApi {
       sandboxWritePaths: [],
       role: "claims",
     });
-    const inView = call.kind === "garden";
-    for (const before of this.#store.listSessions()) {
-      // One gardener in view: the last pass is put away as this one starts.
-      // Any other claims session the human brought back to read stays.
-      if (
-        inView && before.id !== sessionId && before.role === "claims" &&
-        before.title === GARDENER_TITLE && !before.archived
-      ) this.#updateSession(before.id, { archived: true }, false);
-    }
-    // The extractor and the writer are kept out of the way of the sessions
-    // the human works in.
-    if (!inView) this.#updateSession(sessionId, { archived: true }, false);
+    // Kept out of the way of the sessions the human works in.
+    this.#updateSession(sessionId, { archived: true }, false);
     this.#recordPrompt(session, call.prompt, HELM_ISSUER, {
       kind: "system",
       reason: call.kind === "templates" || call.kind === "coordinator" ||

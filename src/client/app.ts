@@ -4036,6 +4036,7 @@ export class HelmApp extends LitElement {
       moving: this.#busy.has(`move:${session.id}`),
       groups: this.#groups(),
       machines: this.#description?.machines ?? [],
+      home: location.origin,
       template: this.#templateOf(session)?.name,
       actions: {
         setMachine: (machine, allowed) =>

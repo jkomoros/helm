@@ -65,20 +65,28 @@ export class Enrolment {
 
   /** Links a machine, and returns the code to give it. It is not kept. */
   async add(name: string): Promise<string> {
-    if (!MACHINE_NAME.test(name)) {
-      throw new Error("A name is lower-case letters, digits and dashes.");
-    }
+    const code = newCode(name);
+    if (this.linkedAt(name) !== null) throw alreadyLinked(name);
+    await this.enrol(code);
+    return code;
+  }
+
+  /**
+   * Links a machine by a code it made itself. Asking again with the same code
+   * changes nothing, so a machine that lost the answer can ask again.
+   */
+  async enrol(code: string): Promise<void> {
+    const { name, key } = parseCode(code);
+    if (!MACHINE_NAME.test(name)) throw new Error(NAME_RULE);
+    const keyHash = await hash(key);
+    // Nothing waits between the read and the write: two may join at once.
     const entries = this.#read();
     if (Object.hasOwn(entries, name)) {
-      throw new Error(`${name} is already linked. Remove it first.`);
+      if (keyMatches(keyHash, entries[name].keyHash)) return;
+      throw alreadyLinked(name);
     }
-    const key = crypto.getRandomValues(new Uint8Array(32)).toHex();
-    entries[name] = {
-      keyHash: await hash(key),
-      addedAt: new Date().toISOString(),
-    };
+    entries[name] = { keyHash, addedAt: new Date().toISOString() };
     this.#write(entries);
-    return `${name}.${key}`;
   }
 
   remove(name: string): boolean {
@@ -95,6 +103,21 @@ export class Enrolment {
     return Object.hasOwn(entries, name) &&
       keyMatches(await hash(key), entries[name].keyHash);
   }
+}
+
+const NAME_RULE =
+  "A machine's name is lower-case letters, digits and dashes, 31 at most.";
+
+const alreadyLinked = (name: string) =>
+  new Error(
+    `${name} is already linked. Remove it first, where helm runs, with ` +
+      `\`deno task machine remove ${name}\`, or use another name.`,
+  );
+
+/** A fresh code for a machine: its name, and a key nobody has seen. */
+export function newCode(name: string): string {
+  if (!MACHINE_NAME.test(name)) throw new Error(NAME_RULE);
+  return `${name}.${crypto.getRandomValues(new Uint8Array(32)).toHex()}`;
 }
 
 /** Splits a code into the name and key it holds. */

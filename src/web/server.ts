@@ -19,6 +19,7 @@ import {
   SOCKET_PROTOCOL,
   socketKey,
 } from "./auth.ts";
+import { JOIN_HEADER, joinAddress, joinScript } from "../machines/join.ts";
 import { MACHINE_HEADER, MACHINE_KEY_HEADER } from "../machines/protocol.ts";
 import {
   MAX_CATCH_UP,
@@ -40,6 +41,10 @@ export interface Updates {
 export interface MachineDoor {
   authenticate(name: string | null, key: string | null): Promise<boolean>;
   attach(name: string, socket: WebSocket): void;
+  /** Links a new machine by the code it made. Throws with why not. */
+  enrol(code: string): Promise<void>;
+  /** helm's code as a gzipped tar, for a Mac that is joining. */
+  source(): Promise<Uint8Array<ArrayBuffer>>;
 }
 
 export interface WebServerOptions {
@@ -408,6 +413,57 @@ export function createHandler(options: WebServerOptions) {
     return response;
   };
 
+  /**
+   * A new Mac joining (`machines/join.ts`). The Tailscale login is what lets
+   * it: linking a Mac lets home act on that Mac, and lets it do nothing here.
+   */
+  const join = async (
+    request: Request,
+    door: MachineDoor,
+    path: string,
+    local: boolean,
+    needsKey: boolean,
+  ): Promise<Response> => {
+    if (request.headers.has("origin")) {
+      return new Response("Not for pages", { status: 403 });
+    }
+    if (
+      needsKey &&
+      !keyMatches(request.headers.get(KEY_HEADER), options.localKey!)
+    ) {
+      return new Response("A machine joins over the tailnet", { status: 403 });
+    }
+    const plain = { "cache-control": "no-store", "content-type": "text/plain" };
+    if (path === "/join/enrol") {
+      if (
+        request.method !== "POST" || request.headers.get(JOIN_HEADER) !== "1"
+      ) {
+        return new Response("Run the script from /join", { status: 405 });
+      }
+      try {
+        await door.enrol((await request.text()).slice(0, 200));
+        return new Response("linked", { headers: plain });
+      } catch (error) {
+        return new Response(
+          error instanceof Error ? error.message : String(error),
+          { status: 409 },
+        );
+      }
+    }
+    if (request.method !== "GET") {
+      return new Response("Method not allowed", { status: 405 });
+    }
+    if (path === "/join/source") {
+      return new Response(await door.source(), {
+        headers: { ...plain, "content-type": "application/gzip" },
+      });
+    }
+    const home = joinAddress(request.headers, local);
+    return home === null
+      ? new Response("Open this at helm's tailnet address", { status: 400 })
+      : new Response(joinScript(home, Deno.version.deno), { headers: plain });
+  };
+
   /** A linked machine connecting. `authorize()` has already passed it. */
   const machine = async (
     request: Request,
@@ -548,15 +604,26 @@ export function createHandler(options: WebServerOptions) {
   const handler = (request: Request): Response | Promise<Response> => {
     const auth = authorize(request.headers, options.allowedLogins);
     if (!auth.ok) return new Response(auth.reason, { status: 403 });
-    if (request.method !== "GET") {
-      return new Response("Method not allowed", { status: 405 });
-    }
     const url = new URL(request.url);
     const hostHeader = request.headers.get("host");
     const { localKey } = options;
     // A Tailscale login is its own proof. The local user has none, so it
     // presents the key.
     const needsKey = auth.user === "local" && localKey !== undefined;
+    if (
+      options.machines && /^\/join(\/source|\/enrol)?$/.test(url.pathname)
+    ) {
+      return join(
+        request,
+        options.machines,
+        url.pathname,
+        auth.user === "local",
+        needsKey,
+      );
+    }
+    if (request.method !== "GET") {
+      return new Response("Method not allowed", { status: 405 });
+    }
     const { version } = assets;
     const files = assets.files;
     switch (url.pathname) {

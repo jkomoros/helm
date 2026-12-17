@@ -21,6 +21,7 @@ import {
   watchHead,
 } from "./src/deploy.ts";
 import {
+  archiveCommit,
   checkoutOf,
   deployedCommit,
   exportCommit,
@@ -58,7 +59,8 @@ const deploys = Deno.env.get("HELM_START") === "deploy";
 
 Deno.mkdirSync(config.dataDir, { recursive: true });
 const store = new Store(join(config.dataDir, "helm.db"));
-const machines = new Machines(new Enrolment(config.dataDir));
+const enrolment = new Enrolment(config.dataDir);
+const machines = new Machines(enrolment);
 // helm's own tools for Codex and Antigravity sessions, over a Unix socket.
 const toolSocket = new ToolSocket();
 await toolSocket.start();
@@ -184,7 +186,12 @@ const unwatch = trial ? () => {} : watchHead(projectDir, () => {
 
 const server = serve({
   host,
-  machines,
+  machines: {
+    authenticate: (name, key) => machines.authenticate(name, key),
+    attach: (name, socket) => machines.attach(name, socket),
+    enrol: (code) => enrolment.enrol(code),
+    source: () => archiveCommit(projectDir, running),
+  },
   updates: deployer,
   port: config.port,
   allowedLogins: config.allowedLogins,

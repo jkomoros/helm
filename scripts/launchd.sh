@@ -40,6 +40,15 @@ case "${1:-}" in
       exit 1
     }
     mkdir -p "$root/data" "$(dirname "$plist")"
+    # A link already kept running from here only has to start again. launchd
+    # does that by itself, so it works for a command that came over the link
+    # too, which ends with it.
+    if [ -z "$deploy" ] && launchctl print "$domain/$label" >/dev/null 2>&1 &&
+      grep -qF "<key>WorkingDirectory</key><string>$(escape "$root")</string>" "$plist" 2>/dev/null; then
+      echo "Restarting $label, serving $root. Log: $root/data/$log"
+      launchctl kickstart -k "$domain/$label"
+      exit 0
+    fi
     if [ -n "$deploy" ]; then
       # The deploy helm last restarted onto, or the checkout before there is
       # one. HELM_START tells helm that a restart starts `current`.
@@ -49,8 +58,12 @@ case "${1:-}" in
       program=("$deno" task $task)
       start=""
     fi
-    # Replace a previous install rather than fail on it.
-    launchctl bootout "$domain/$label" 2>/dev/null || true
+    # Replace a previous install rather than fail on it. The link's is waited
+    # for, where launchctl can: launchd refuses a job whose last is ending.
+    if [ -n "$deploy" ] ||
+      ! launchctl bootout --wait "$domain/$label" 2>/dev/null; then
+      launchctl bootout "$domain/$label" 2>/dev/null || true
+    fi
     cat >"$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

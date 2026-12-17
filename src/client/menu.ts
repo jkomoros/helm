@@ -113,6 +113,8 @@ export interface SessionMenuContext {
   groups: string[];
   /** The other Macs linked to helm; left out when none. */
   machines?: MachineDescription[];
+  /** Where another Mac reaches helm, for the line that links one. */
+  home?: string;
   /** The saved template it was started from, by name, while it exists. */
   template?: string;
   actions: SessionActions;
@@ -326,6 +328,23 @@ export function sessionMenu(
       );
     },
   );
+
+  // Another Mac reaches helm at its tailnet address only, which is HTTPS.
+  const home = context.home;
+  if (home?.startsWith("https://")) {
+    machineItems.push(
+      separator,
+      action(
+        "Copy the line that links a Mac",
+        () =>
+          actions.copy(`curl -fsSL ${home}/join | bash`, "the line to paste"),
+        {
+          title: "Paste it into Terminal on that Mac, once it is signed in " +
+            "to your tailnet. It does the rest.",
+        },
+      ),
+    );
+  }
 
   const finished = everyNode(context.rail)
     .filter((node) => node.agent.state !== "running" && !node.cleared)

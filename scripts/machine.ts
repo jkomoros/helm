@@ -55,6 +55,14 @@ function readLink(): LinkConfig {
     fail("This Mac is not linked. Run `deno task machine join` first.");
 }
 
+/** What its owner calls this Mac; its hostname can be whatever a router says. */
+function computerName(): string {
+  const { success, stdout } = new Deno.Command("/usr/sbin/scutil", {
+    args: ["--get", "ComputerName"],
+  }).outputSync();
+  return success ? new TextDecoder().decode(stdout).trim() : hostname();
+}
+
 function saveLink(config: LinkConfig): void {
   Deno.mkdirSync(dirname(LINK_FILE), { recursive: true, mode: 0o700 });
   Deno.writeTextFileSync(LINK_FILE, `${JSON.stringify(config, null, 2)}\n`, {
@@ -127,7 +135,7 @@ ${config.name} can now run commands on this Mac while this runs:
       const response = await fetch(`${home}/join/enrol`, {
         method: "POST",
         headers: { [JOIN_HEADER]: "1" },
-        body: wanted || machineName(hostname()),
+        body: wanted || machineName(computerName()),
         redirect: "error",
       });
       const text = await response.text();

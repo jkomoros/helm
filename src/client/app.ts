@@ -305,15 +305,7 @@ import {
 } from "./quick-route.ts";
 import "./quick-route.ts";
 import { NeedsGrace } from "./needs-grace.ts";
-import {
-  chipText,
-  chipTitle,
-  heavyLoad,
-  listed,
-  machineLine,
-  memory,
-  percent,
-} from "./load.ts";
+import { chipText, chipTitle, heavyLoad, machineLine } from "./load.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",

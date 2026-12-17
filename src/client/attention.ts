@@ -10,6 +10,7 @@
  */
 
 import type { SessionRecord, SessionStatus } from "../host/types.ts";
+import { plainInline } from "./inline-markdown.ts";
 
 export type RowTone = SessionStatus | "asks" | "unread";
 
@@ -40,16 +41,16 @@ export function asksLabel(
     case "action":
       if (session.awaits.send) {
         const { to, via } = session.awaits.send;
-        return `Send to ${to} · ${via}`;
+        return `Send to ${plainInline(to)} · ${plainInline(via)}`;
       }
-      return `Waiting on you: ${session.awaits.action.replaceAll("`", "")}`;
+      return `Waiting on you: ${plainInline(session.awaits.action)}`;
     case "pitch":
       return "Pitch to approve";
     case "plan":
       return "Plan to approve";
     case "deadline":
       return `Nothing it waited on happened in ${session.awaits.days}d: ` +
-        session.awaits.summary;
+        plainInline(session.awaits.summary);
     default:
       return session.question
         ? `Asks you: “${clip(session.question)}”`
@@ -159,12 +160,13 @@ export function waitLine(
   /** How many under it are working. */
   working = 0,
 ): string {
-  if (wait.owed) return `waiting: ${wait.summary} · woke, held`;
-  if (working > 0) return `waiting: ${wait.summary} · ${working} working below`;
+  const summary = plainInline(wait.summary);
+  if (wait.owed) return `waiting: ${summary} · woke, held`;
+  if (working > 0) return `waiting: ${summary} · ${working} working below`;
   // What keeps helm from seeing it, such as a check failing: not silence.
-  if (wait.problem) return `waiting: ${wait.summary} · ${wait.problem}`;
-  if (!wait.next) return `waiting: ${wait.summary} · watching`;
-  return `waiting: ${wait.summary} · next check ${clockShort(wait.next, now)}`;
+  if (wait.problem) return `waiting: ${summary} · ${wait.problem}`;
+  if (!wait.next) return `waiting: ${summary} · watching`;
+  return `waiting: ${summary} · next check ${clockShort(wait.next, now)}`;
 }
 
 /** "6p", "6:30a", or "Thu 6p" beyond today. */

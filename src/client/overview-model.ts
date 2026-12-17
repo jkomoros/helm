@@ -17,6 +17,7 @@ import type {
 } from "../host/types.ts";
 import { markStale } from "../host/mark-stale.ts";
 import { MAIN_SCOPE, type SentFile, type Transcript } from "./model.ts";
+import { plainInline } from "./inline-markdown.ts";
 
 export type SessionView = "overview" | "chat";
 
@@ -213,7 +214,7 @@ export function waitingOnTitle(
   if (short) lines.push(short.join(" · "), detail!);
   else if (detail) lines.push(detail);
   if (wait) {
-    lines.push(`Parked until: ${wait.summary}`);
+    lines.push(`Parked until: ${plainInline(wait.summary)}`);
     for (const each of wait.conditions ?? []) lines.push(`· ${each.text}`);
   }
   return lines.length > 0 ? lines.join("\n") : null;

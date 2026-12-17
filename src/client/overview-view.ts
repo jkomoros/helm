@@ -27,6 +27,7 @@ import { pullBadges } from "./details.ts";
 import { lifecycleStrip } from "./lifecycle-view.ts";
 import { copyButton } from "./copy.ts";
 import { renderMarkdown } from "./markdown.ts";
+import { inlineMarkdown } from "./inline-markdown.ts";
 import { busGist } from "./model.ts";
 import {
   findQuote,
@@ -706,7 +707,7 @@ function assumptionRow(
   return html`
     <li class="assumption ${assumption.state}">
       <span class="assumption-id">${assumption.id}</span>
-      <span class="assumption-text">${assumption.text}</span>
+      <span class="assumption-text">${inlineMarkdown(assumption.text)}</span>
       ${assumption.state === "open" && !correcting
         ? html`
           <span class="assumption-actions">
@@ -1384,7 +1385,7 @@ function waitSection(
   return html`
     <section class="ov-wait">
       <h2>Waiting for</h2>
-      <p class="wait-summary">${wait.summary}
+      <p class="wait-summary">${inlineMarkdown(wait.summary)}
         <span class="muted">· since ${parked.toLocaleString([], {
           weekday: "short",
           hour: "numeric",

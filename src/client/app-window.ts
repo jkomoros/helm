@@ -6,7 +6,11 @@
  */
 
 interface MacApp {
-  postMessage(message: { type: "open-in-browser"; url: string }): void;
+  postMessage(
+    message:
+      | { type: "open-in-browser"; url: string }
+      | { type: "badge"; label: string; color: string },
+  ): void;
 }
 
 /** The Mac app's bridge, which it puts on every page it shows. */
@@ -33,4 +37,12 @@ export function openInBrowser(url: string): void {
   const app = macApp();
   if (app) app.postMessage({ type: "open-in-browser", url });
   else open(url, "_blank", "noopener");
+}
+
+/**
+ * Shows the Mac app's Dock icon with a pill saying `label`, in `color`, or
+ * with none when `label` is empty. Nothing outside the Mac app.
+ */
+export function showDockBadge(label: string, color: string): void {
+  macApp()?.postMessage({ type: "badge", label, color });
 }

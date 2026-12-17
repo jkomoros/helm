@@ -98,8 +98,9 @@ the system's window management treats it as any other app.
   Open in Browser give the address of what is open. A link to one of helm's own
   pages opens in the same window, even one meant for a new tab (File › New
   Window alone makes another); a link anywhere else, and an attached image,
-  opens in the default browser. Safari's File › Add to Dock does nearly as well
-  without building anything.
+  opens in the default browser. Its Dock icon carries a pill in helm's amber
+  with how many things wait on you, the count the tab's title shows. Safari's
+  File › Add to Dock does nearly as well without building anything.
 - **iPhone and iPad:** open helm's tailnet address in Safari, then Share › Add
   to Home Screen. It opens full screen, with no browser around it.
 

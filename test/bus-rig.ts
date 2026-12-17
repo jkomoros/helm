@@ -41,6 +41,8 @@ export interface Options {
   bus?: Partial<BusConfig>;
   sandbox?: boolean;
   resume?: boolean;
+  /** A trial start of new code (`trial` in `HostConfig`). */
+  trial?: boolean;
   /** The worktrees the repository lists, read afresh at each asking. */
   linkedWorktrees?: () => string[];
   helmDir?: string;
@@ -89,6 +91,7 @@ export async function rig(options: Options = {}) {
       defaultSandbox: options.sandbox ?? true,
       idleReleaseMinutes: 0,
       resumeInterrupted: options.resume ?? false,
+      ...(options.trial ? { trial: true } : {}),
       bus: { ...DEFAULT_BUS_CONFIG, ...options.bus },
       ...(options.helmDir ? { helmDir: options.helmDir } : {}),
       ...(options.coordinator ? { coordinator: options.coordinator } : {}),

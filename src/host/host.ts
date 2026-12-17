@@ -381,6 +381,14 @@ export interface HostConfig {
    * drive the same sessions.
    */
   resumeInterrupted?: boolean;
+  /**
+   * A trial start of new code, on a copy of the database of a helm that is
+   * really running (`preflightCheckout` in `deploy.ts`). It serves pages and
+   * nothing else: no session is started or woken, no background watch runs,
+   * and nothing outside its data directory is changed. It overrides every
+   * setting that would.
+   */
+  trial?: boolean;
   /** The agent bus and its limits. Left out, the defaults. */
   bus?: BusConfig;
   /** The resource coordinator. Left out, it is off. */
@@ -870,6 +878,35 @@ const LOGIN_RECHECK_MS = 10 * 60_000;
 /** How often helm looks for sessions whose directory is gone. */
 const HEAL_SWEEP_MS = 5 * 60_000;
 
+/** A trial start's settings: everything that would act on the world, off. */
+function trialConfig(config: HostConfig): HostConfig {
+  return {
+    ...config,
+    resumeInterrupted: false,
+    suggestTemplates: false,
+    nameSessions: false,
+    reapWorktrees: false,
+    lifecycleWatch: {
+      ...(config.lifecycleWatch ?? DEFAULT_WATCH_CONFIG),
+      max: 0,
+    },
+    claims: { ...config.claims, agents: false },
+    selfPark: {
+      ...(config.selfPark ?? DEFAULT_SELF_PARK_CONFIG),
+      enabled: false,
+    },
+    redCi: {
+      ...(config.redCi ?? { pollMinutes: 5, off: [] }),
+      enabled: false,
+    },
+    // Nor reads the battery.
+    quiet: { ...(config.quiet ?? DEFAULT_QUIET_CONFIG), lowBattery: 0 },
+    ...(config.coordinator
+      ? { coordinator: { ...config.coordinator, enabled: false } }
+      : {}),
+  };
+}
+
 /** The bus events that change a root's burn flag. */
 const BURN_KINDS = new Set([BUS_BURN, BUS_BURN_OK, BUS_PARKED, BUS_REFILLED]);
 
@@ -1046,6 +1083,9 @@ export class AgentHost implements HostApi {
   #checkoutSeen = "";
 
   constructor(options: HostOptions) {
+    if (options.config.trial) {
+      options = { ...options, config: trialConfig(options.config) };
+    }
     this.#store = options.store;
     for (const driver of options.drivers) {
       this.#drivers.set(driver.source.id as ProviderId, driver);
@@ -1501,6 +1541,12 @@ export class AgentHost implements HostApi {
     // A trial start leaves the copy's waits alone: it would wake its agents.
     if ((this.#config.selfPark ?? DEFAULT_SELF_PARK_CONFIG).enabled) {
       this.#startWaits();
+    }
+    // A trial start's sessions belong to the helm really running: it neither
+    // remakes their directories nor gives what the bus owes them.
+    if (this.#config.trial) {
+      this.#cutOff.clear();
+      return;
     }
     // Sessions that failed because their directory went away are healed
     // now; any other whose directory is gone is healed when next spoken to.

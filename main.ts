@@ -64,6 +64,8 @@ const toolSocket = new ToolSocket();
 await toolSocket.start();
 // Made once the host is: until then helm's own "deployed" is not known.
 const live: { deployer?: Deployer } = {};
+// A trial start of new code (`preflightCheckout` in `deploy.ts`).
+const trial = config.port === 0;
 const host = new AgentHost({
   store,
   machines,
@@ -101,32 +103,10 @@ const host = new AgentHost({
     ...config,
     helmDir: projectDir,
     // Port 0 is a trial start, on a copy of a database whose sessions belong
-    // to the helm that is really running.
-    resumeInterrupted: config.port !== 0,
-    // A trial start's copy of the database is not the human's to look at.
-    suggestTemplates: config.suggestTemplates && config.port !== 0,
-    // Nor are its changes the trial's to watch and announce.
-    lifecycleWatch: config.port !== 0
-      ? config.lifecycleWatch
-      : { ...config.lifecycleWatch, max: 0 },
-    // Nor does a trial start spend quota reading that copy's queue.
-    claims: {
-      ...config.claims,
-      agents: config.claims.agents && config.port !== 0,
-    },
-    // Nor wakes the copy's waiting sessions, or judges their waits.
-    selfPark: { ...config.selfPark, enabled: config.port !== 0 },
-    // A trial start's copy never removes a worktree the live helm serves.
-    reapWorktrees: config.port !== 0,
-    // Nor polls GitHub for red builds.
-    redCi: {
-      ...config.redCi,
-      enabled: config.redCi.enabled && config.port !== 0,
-    },
-    // Nor reads the battery.
-    quiet: config.port !== 0
-      ? config.quiet
-      : { ...config.quiet, lowBattery: 0 },
+    // to the helm that is really running: it serves pages and does nothing
+    // else (`trial` in `HostConfig`).
+    trial,
+    resumeInterrupted: !trial,
   },
   power: readPower,
 });
@@ -196,7 +176,7 @@ const deployer: Deployer = new Deployer({
 });
 live.deployer = deployer;
 // A trial start of a newer version has no business looking for one itself.
-const unwatch = config.port === 0 ? () => {} : watchHead(projectDir, () => {
+const unwatch = trial ? () => {} : watchHead(projectDir, () => {
   host.inspectCheckout();
   deployer.consider();
 });
@@ -229,7 +209,7 @@ if (config.backupRemote) {
 }
 
 // One may have landed while this was starting.
-if (config.port !== 0) deployer.consider();
+if (!trial) deployer.consider();
 
 let stopping = false;
 async function stop() {

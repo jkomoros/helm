@@ -7,6 +7,8 @@
 import { PROVIDERS } from "../host/providers.ts";
 import type { Gap, ProviderForecast } from "../host/forecast.ts";
 import { type Spare, spareOf } from "../host/spare.ts";
+import { SCOPE_WINDOW } from "../host/usage-scope.ts";
+import { TOP_TIER_MARK } from "./top-tier.ts";
 import type { ProfileLimit, ProviderId } from "../host/types.ts";
 
 /** The windows the page shows, by their full names. Others are left out. */
@@ -15,6 +17,8 @@ export const WINDOW_LABEL: Record<string, string> = {
   seven_day: "Weekly",
   seven_day_opus: "Weekly Opus",
   seven_day_sonnet: "Weekly Sonnet",
+  // Claude's weekly limit on its top-tier model alone (src/host/usage-scope.ts).
+  [SCOPE_WINDOW]: `Weekly Fable ${TOP_TIER_MARK}`,
   // Antigravity's, for the models it offers that are not Google's.
   "3p_five_hour": "5-hour other models",
   "3p_seven_day": "Weekly other models",
@@ -98,6 +102,8 @@ export function profileLoad(
 ): number | null {
   let load: number | null = null;
   for (const limit of shownLimits(limits)) {
+    // One model's own limit: a session on any other model is not held to it.
+    if (limit.window === SCOPE_WINDOW) continue;
     const used = usedOf(current(limit, now));
     if (used === null) continue;
     load = Math.max(load ?? 0, used);
@@ -193,6 +199,58 @@ export function pickedProfileLabel(
 }
 
 export type UsageLevel = "ok" | "warn" | "full";
+
+/** Which kind of window a tick on the bar stands for, by its shape. */
+export type WindowKind = "five-hour" | "week" | "top-tier";
+
+export function windowKind(window: string): WindowKind {
+  if (window === SCOPE_WINDOW) return "top-tier";
+  return window.includes("five_hour") ? "five-hour" : "week";
+}
+
+/** A window's tag beside the percentage: `5h`, `wk`, or the top-tier mark. */
+export const KIND_TAG: Record<WindowKind, string> = {
+  "five-hour": "5h",
+  week: "wk",
+  "top-tier": TOP_TIER_MARK,
+};
+
+/**
+ * One profile's bar: the window that binds fills it, coloured by how near
+ * its limit; every other window is a tick on the same 0 to 100 scale, its
+ * kind told by its shape. Null when no window has said how used it is.
+ */
+export interface UsageBar {
+  binding: ProfileLimit;
+  /** 0 to 100. */
+  fill: number;
+  level: UsageLevel;
+  tag: string;
+  kind: WindowKind;
+  ticks: { kind: WindowKind; at: number; window: string }[];
+}
+
+export function usageBar(limits: readonly ProfileLimit[]): UsageBar | null {
+  const binding = tightest(limits);
+  if (!binding) return null;
+  const at = (limit: ProfileLimit) =>
+    Math.min(100, Math.max(0, (usedOf(limit) ?? 0) * 100));
+  const kind = windowKind(binding.window);
+  return {
+    binding,
+    fill: at(binding),
+    level: usageLevel(binding),
+    tag: KIND_TAG[kind],
+    kind,
+    ticks: shownLimits(limits)
+      .filter((limit) => limit !== binding && usedOf(limit) !== null)
+      .map((limit) => ({
+        kind: windowKind(limit.window),
+        at: at(limit),
+        window: limit.window,
+      })),
+  };
+}
 
 /** Warn from 80%, alarm from 95% or once the provider refuses. */
 export function usageLevel(limit: ProfileLimit | null): UsageLevel {

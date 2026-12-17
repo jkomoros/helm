@@ -1,6 +1,7 @@
 import { assertEquals } from "@std/assert";
 import type { ProfileLimit } from "../src/host/types.ts";
 import { TOP_TIER_MARK } from "../src/client/top-tier.ts";
+import { claudeScopeLimit, SCOPE_WINDOW } from "../src/host/usage-scope.ts";
 import {
   current,
   isExpired,
@@ -18,6 +19,7 @@ import {
   shortProfile,
   shortWindowLabel,
   tightest,
+  usageBar,
   usageLevel,
   UsagePreference,
   usageState,
@@ -506,4 +508,84 @@ Deno.test("the form says when helm picked the profile, until one is chosen", () 
   assertEquals(pickedProfileLabel(false, 3, false), "Default");
   assertEquals(pickedProfileLabel(true, 3, true), null);
   assertEquals(pickedProfileLabel(false, 1, true), null);
+});
+
+Deno.test("the bar fills with the binding window and ticks the others", () => {
+  const bar = usageBar([
+    limit("five_hour", 0.2),
+    limit("seven_day", 0.48),
+    limit(SCOPE_WINDOW, 0.79),
+  ])!;
+  assertEquals(bar.binding.window, SCOPE_WINDOW);
+  assertEquals(bar.fill, 79);
+  assertEquals(bar.level, "ok");
+  assertEquals(bar.tag, TOP_TIER_MARK);
+  assertEquals(bar.kind, "top-tier");
+  assertEquals(
+    bar.ticks.map(({ kind, at }) => [kind, Math.round(at)]),
+    [["five-hour", 20], ["week", 48]],
+  );
+});
+
+Deno.test("a refusing window binds the bar full; unknown ones are no tick", () => {
+  const bar = usageBar([
+    limit("five_hour", 0.6, { status: "rejected" }),
+    limit("seven_day", null),
+  ])!;
+  assertEquals(bar.binding.window, "five_hour");
+  assertEquals(bar.fill, 100);
+  assertEquals(bar.level, "full");
+  assertEquals(bar.tag, "5h");
+  assertEquals(bar.ticks, []);
+  assertEquals(usageBar([limit("seven_day", null)]), null);
+});
+
+Deno.test("the top-tier model's own limit is labelled, and not a profile's load", () => {
+  assertEquals(shortWindowLabel(SCOPE_WINDOW), `Weekly Fable ${TOP_TIER_MARK}`);
+  // A session on any other model is not held to it.
+  assertEquals(
+    profileLoad([limit("seven_day", 0.3), limit(SCOPE_WINDOW, 0.9)]),
+    0.3,
+  );
+});
+
+Deno.test("Claude's scoped weekly limit is read whether claimed or not", () => {
+  const claimed = {
+    usageScopes: {
+      claimed: {
+        usage_scope: "abc",
+        utilization: 0.13,
+        resets_at: 1797627600,
+        at_limit: false,
+      },
+      others: {},
+    },
+  };
+  assertEquals(claudeScopeLimit(claimed), {
+    status: "allowed",
+    utilization: 0.13,
+    resetsAt: 1797627600,
+  });
+  const other = {
+    usageScopes: {
+      others: {
+        abc: { utilization: 1, resets_at: 1797811200, at_limit: true },
+      },
+    },
+  };
+  assertEquals(claudeScopeLimit(other), {
+    status: "rejected",
+    utilization: 1,
+    resetsAt: 1797811200,
+  });
+  assertEquals(claudeScopeLimit({ status: "allowed" }), null);
+  // Two scopes among the others: which is which is not known.
+  assertEquals(
+    claudeScopeLimit({
+      usageScopes: {
+        others: { a: { utilization: 0.1 }, b: { utilization: 0.2 } },
+      },
+    }),
+    null,
+  );
 });

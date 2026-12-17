@@ -184,6 +184,7 @@ import type { Machines } from "../machines/machines.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import { claudeSpendsCredits, codexSpendsCredits } from "./overage.ts";
+import { claudeScopeLimit, SCOPE_WINDOW } from "./usage-scope.ts";
 import { codexWindows } from "./codex-driver.ts";
 import { leastUsedProfile } from "../client/usage.ts";
 import {
@@ -8277,6 +8278,9 @@ export class AgentHost implements HostApi {
         if (isRecord(data)) write(window, data);
       }
     }
+    // The weekly limit on one model, which every event reports.
+    const scope = claudeScopeLimit(info);
+    if (scope) write(SCOPE_WINDOW, scope);
     this.#notify({ type: "limits", limits: this.limits() });
   }
 

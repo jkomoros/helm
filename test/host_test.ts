@@ -515,6 +515,31 @@ Deno.test("rate limits are kept per profile and the provider's mode is tracked",
   await host.stop();
 });
 
+Deno.test("Claude's scoped weekly limit is kept as a window of its own", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  driver.emit(id, {
+    type: "rate_limit_event",
+    rate_limit_info: {
+      status: "allowed",
+      rateLimitType: "seven_day",
+      utilization: 0.48,
+      resetsAt: 1800000000,
+      usageScopes: {
+        others: {
+          abc: { utilization: 0.79, resets_at: 1800000000, at_limit: false },
+        },
+      },
+    },
+  });
+  const scope = host.limits().find((limit) =>
+    limit.window === "seven_day_scope"
+  );
+  assertEquals(scope?.utilization, 0.79);
+  assertEquals(scope?.resetsAt, 1800000000);
+  await host.stop();
+});
+
 Deno.test("canonical JSON ignores key order, so equal inputs share a digest", () => {
   assertEquals(
     canonicalJson({ b: [1, { d: 1, c: 2 }], a: "x" }),

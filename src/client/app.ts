@@ -153,6 +153,7 @@ import {
   shortWindowLabel,
   spareLine,
   tightest,
+  usageBar,
   usageLevel,
   type UsageLevelShown,
   UsagePreference,
@@ -4612,7 +4613,7 @@ export class HelmApp extends LitElement {
                 ? html`<span class="usage-signin">Sign in</span>`
                 : row.state === "unused"
                 ? html`<span class="usage-none">no usage yet</span>`
-                : this.#usageMeter(row.tightest)}
+                : this.#usageBar(row)}
             </button>
           `
         )}
@@ -4830,6 +4831,36 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /**
+   * A profile's one bar: the window that binds fills it; each other window
+   * is a tick on the same scale (5-hour hanging from the top, the week
+   * standing below, the top-tier model's a tall violet one); the percentage
+   * is the binding window's, tagged with its kind.
+   */
+  #usageBar(row: ProfileUsage): TemplateResult {
+    const bar = usageBar(row.limits);
+    if (!bar) return this.#usageMeter(row.tightest);
+    const percent = bar.binding.status === "allowed"
+      ? percentOf(bar.binding)
+      : 100;
+    return html`
+      <span class="usage-bar-row">
+        <span class="meter"><span style="width:${bar.fill}%"></span></span>
+        ${bar.ticks.map((tick) =>
+          html`
+            <span class="usage-tick ${tick.kind}" style="left:${tick.at}%"
+            ></span>
+          `
+        )}
+      </span>
+      <span
+        class="usage-pct">${percent === null
+          ? "—"
+          : `${percent}%`}<span class="usage-tag ${bar.kind}">${bar.tag}</span
+      ></span>
+    `;
+  }
+
   /** Who the profile is, and each window with when it resets. */
   #usageTitle(row: ProfileUsage): string {
     if (row.state === "signed-out") {
@@ -4838,7 +4869,9 @@ export class HelmApp extends LitElement {
     return [
       this.#accountTitle(row.profile),
       "",
-      ...row.limits.map((limit) => this.#windowTitle(limit)),
+      ...row.limits.map((limit) =>
+        `${limit === row.tightest ? "▸ " : "   "}${this.#windowTitle(limit)}`
+      ),
       row.state === "unused" ? `No usage seen yet. ${UNUSED_ABOUT}` : "",
     ].join("\n").trim();
   }

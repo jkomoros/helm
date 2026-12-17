@@ -1449,7 +1449,7 @@ button.plain.show-done.open .chevron {
 
 .usage-line {
   display: grid;
-  grid-template-columns: 14px minmax(0, 1fr) auto 56px 32px;
+  grid-template-columns: 14px minmax(0, 1fr) auto 56px 40px;
   align-items: center;
   gap: 6px;
   min-height: 18px;
@@ -1551,6 +1551,7 @@ option.reserve {
 
 .usage-pct {
   text-align: right;
+  white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1561,6 +1562,60 @@ option.reserve {
   color: var(--muted);
   white-space: pre-line;
   padding: 0 0 6px;
+}
+
+/*
+ * A profile's one bar: the binding window fills it; each other window is a
+ * tick on the same scale, told by shape, not colour alone: the 5-hour hangs
+ * from the top, the week stands below, the top-tier model's is tall violet.
+ */
+.usage-bar-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 12px;
+}
+
+.usage-bar-row .meter {
+  flex: 1;
+  height: 6px;
+}
+
+.usage-tick {
+  position: absolute;
+  width: 2px;
+  height: 5px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--text) 70%, transparent);
+}
+
+.usage-tick.five-hour {
+  top: 0;
+}
+
+.usage-tick.week {
+  bottom: 0;
+}
+
+.usage-tick.top-tier {
+  top: 0;
+  height: 12px;
+  width: 3px;
+  margin-left: -1.5px;
+  background: var(--top-tier);
+  box-shadow: 0 0 0 1px var(--panel);
+}
+
+/* The binding window's kind, after its percentage. */
+.usage-tag {
+  margin-left: 1px;
+  font-size: 9.5px;
+  color: var(--muted);
+}
+
+.usage-tag.top-tier {
+  color: var(--top-tier);
 }
 
 /* When the window shown resets: tiny, muted, read at a glance. */

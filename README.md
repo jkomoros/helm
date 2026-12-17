@@ -899,7 +899,9 @@ new-session form's profile, and the profile of a session started without one
 the provider's everyday profile with the most room: `leastUsedProfile` in
 `src/client/usage.ts`, one rule for the page and the host. A profile's load is
 its fullest usage window still running, a refusing window counting as full and
-one past its reset as spent. Profiles known to be under 80% come first, least
+one past its reset as spent; Claude's weekly limit on its top-tier model alone
+(`seven_day_scope`, `src/host/usage-scope.ts`) is left out, as a session on any
+other model is not held to it. Profiles known to be under 80% come first, least
 used first, one signed in with no figures counting as 0% (it has very likely not
 been used); then those helm knows nothing of, neither figures nor login (fresh,
 used elsewhere, or signed out: it cannot tell); then those at 80% or more. One
@@ -911,6 +913,11 @@ afresh, so a family's work spreads across the everyday accounts; spawn_session
 cannot name a profile. The provider's own in-process sub-agents (Claude's Agent
 tool, Codex's collaboration threads) run inside their session and stay on its
 profile.
+
+In the sidebar each profile has one usage bar: the window that binds fills it,
+and every other window is a tick on the same scale (the 5-hour hanging from the
+top, the week standing below, the top-tier model's tall and violet), with the
+binding window's kind after its percentage.
 
 Where this should grow:
 

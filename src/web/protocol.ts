@@ -16,6 +16,7 @@ import {
   type Effect,
   LINK_TYPES,
 } from "../host/claims/types.ts";
+import type { AllowRule } from "../host/allow-rules.ts";
 import type { Dream } from "../host/dreams.ts";
 import type { SpareRun } from "../host/spare-run.ts";
 import {
@@ -119,6 +120,8 @@ export type ServerMessage =
   | { type: "templates"; templates: SessionTemplate[] }
   /** The dreams changed; here they all are. */
   | { type: "dreams"; dreams: Dream[] }
+  /** The allow rules changed; here they all are. */
+  | { type: "allow-rules"; rules: AllowRule[] }
   /** A spare-quota run started, moved on or ended; here are the latest. */
   | { type: "spare-runs"; runs: SpareRun[]; auto: boolean }
   /** Suggested templates, or the look for them, changed. */
@@ -329,6 +332,18 @@ function panelData(value: unknown): string {
   return data;
 }
 
+/** "Always allow…" with an allow: the rule's words and its directory. */
+function allowRuleOf(
+  value: unknown,
+): { prefix: string; directory: string | null } {
+  if (!isRecord(value)) throw new Error("allowRule must be an object");
+  return {
+    prefix: text(value.prefix, "allowRule.prefix", 500),
+    directory: optionalText(value.directory, "allowRule.directory", 4096) ??
+      null,
+  };
+}
+
 function optionalText(
   value: unknown,
   name: string,
@@ -512,6 +527,12 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         ...base,
         kind: "spend-spare",
         profile: text(raw.profile, "profile", 500),
+      };
+    case "remove-allow-rule":
+      return {
+        ...base,
+        kind: "remove-allow-rule",
+        ruleId: text(raw.ruleId, "ruleId", 100),
       };
     case "rank-dreams": {
       if (!Array.isArray(raw.order) || raw.order.length > 1000) {
@@ -854,6 +875,9 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         answers,
         ...(raw.panelData !== undefined
           ? { panelData: panelData(raw.panelData) }
+          : {}),
+        ...(raw.allowRule !== undefined
+          ? { allowRule: allowRuleOf(raw.allowRule) }
           : {}),
       };
     }

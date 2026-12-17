@@ -8,6 +8,7 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type { HeldAct } from "../host/types.ts";
+import type { RuleSuggestion } from "../host/allow-rules.ts";
 import {
   COLLAPSE_LINES,
   type DiffLine,
@@ -37,7 +38,20 @@ export interface HeldCardContext {
   /** Which collapsed parts the human opened, by key. */
   expanded: ReadonlySet<string>;
   toggle(key: string): void;
-  answer(decision: "allow" | "deny", card: HTMLElement): void;
+  /**
+   * With `always`, the allow saves the rule the card's "Always allow…" form
+   * holds.
+   */
+  answer(
+    decision: "allow" | "deny",
+    card: HTMLElement,
+    always?: boolean,
+  ): void;
+  /**
+   * The rule "Always allow…" offers, for a Codex or Antigravity shell
+   * command a rule could cover; left out, it is not offered.
+   */
+  alwaysAllow?: RuleSuggestion;
   /** What the human has entered and not sent, by `data-draft` key. */
   draft(key: string): string | boolean | undefined;
   setDraft(key: string, value: string | boolean): void;
@@ -149,6 +163,17 @@ export function heldCard(
           ?disabled="${context.busy}"
           @click="${(event: Event) => context.answer("deny", card(event))}"
         >${buttons.deny}</button>
+        ${context.alwaysAllow
+          ? html`
+            <button
+              class="held-always"
+              aria-expanded="${context.expanded.has(alwaysKey(act.id))}"
+              ?disabled="${context.busy}"
+              title="Allow this, and from now on every command that begins the same way"
+              @click="${() => context.toggle(alwaysKey(act.id))}"
+            >Always allow…</button>
+          `
+          : nothing}
         <button
           class="primary held-allow"
           data-sends
@@ -156,7 +181,76 @@ export function heldCard(
           @click="${(event: Event) => context.answer("allow", card(event))}"
         >${buttons.allow}</button>
       </div>
+      ${context.alwaysAllow && context.expanded.has(alwaysKey(act.id))
+        ? alwaysForm(act, context.alwaysAllow, context, card)
+        : nothing}
     </section>
+  `;
+}
+
+function alwaysKey(id: string): string {
+  return `${id}:always`;
+}
+
+/**
+ * "Always allow…": the words a command must begin with, which the user can
+ * edit, and the directory it must run in, which they can drop.
+ */
+function alwaysForm(
+  act: HeldAct,
+  suggestion: RuleSuggestion,
+  context: HeldCardContext,
+  card: (event: Event) => HTMLElement,
+): TemplateResult {
+  return html`
+    <div class="held-always-form">
+      <label class="held-label" for="always-${act.id}">
+        Always allow commands that begin with
+      </label>
+      <input
+        id="always-${act.id}"
+        class="held-rule-prefix"
+        data-draft="held:${act.id}:rule-prefix"
+        .defaultValue="${suggestion.prefix}"
+        autocomplete="off"
+        spellcheck="false"
+        @keydown="${(event: KeyboardEvent) => {
+          if (event.key !== "Enter" || event.isComposing) return;
+          event.preventDefault();
+          if (!context.busy) context.answer("allow", card(event), true);
+        }}"
+      >
+      ${suggestion.directory
+        ? html`<label class="held-rule-scope">
+          <input
+            type="checkbox"
+            class="held-rule-dir"
+            data-draft="held:${act.id}:rule-dir"
+            .defaultChecked="${true}"
+            data-directory="${suggestion.directory}"
+          >
+          only in <code>${suggestion.directory}</code> and below
+        </label>`
+        : nothing}
+      <div class="held-hint">
+        Each part of a command joined by <code>&&</code>, <code>;</code> or
+        <code>|</code> must begin so, or be a <code>cd</code>. One with
+        <code>$(…)</code>, a variable or a redirection to a file is still asked
+        about. You can remove the rule under More → Allowed commands.
+      </div>
+      <div class="held-actions">
+        <span class="spacer"></span>
+        <button
+          @click="${() => context.toggle(alwaysKey(act.id))}"
+        >Cancel</button>
+        <button
+          class="primary held-always-allow"
+          ?disabled="${context.busy}"
+          @click="${(event: Event) =>
+            context.answer("allow", card(event), true)}"
+        >Allow and always allow</button>
+      </div>
+    </div>
   `;
 }
 

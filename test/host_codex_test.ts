@@ -305,3 +305,124 @@ Deno.test("a Codex session's context use reaches its record, its own thread's on
   assertEquals(context?.window, 258_400);
   await host.stop();
 });
+
+Deno.test("Always allow saves a rule, and the rule allows the next such command unasked", async () => {
+  const { host, store, codex, claude, start } = await rig();
+  const id = (await start()).sessionId!;
+  const first = codex.ask(id, "Shell", {
+    command: `cd ${cwd} && deno task -q tool mention a`,
+  }, "c1");
+  const [act] = host.pendingHeldActs();
+  const answer = (extra: Record<string, unknown>) =>
+    host.execute({
+      id: `a-${Math.random()}`,
+      kind: "answer-held-act",
+      issuedBy: "local",
+      sessionId: id,
+      heldActId: act.id,
+      digest: act.digest,
+      decision: "allow",
+      ...extra,
+    });
+  // A rule that is more than plain words is refused, and nothing released.
+  const bad = await answer({
+    allowRule: { prefix: "deno; rm", directory: null },
+  });
+  assertEquals(bad.error?.code, "bad-rule");
+  assertEquals(host.pendingHeldActs().length, 1);
+  // One an agent sends is refused too.
+  const agent = await answer({
+    issuedBy: "session:other",
+    allowRule: { prefix: "deno task -q tool", directory: null },
+  });
+  assertEquals(agent.error?.code, "bad-rule");
+  assertEquals(store.allowRules(), []);
+  const good = await answer({
+    allowRule: { prefix: " deno  task -q tool ", directory: `${cwd}/` },
+  });
+  assertEquals(good.status, "succeeded", JSON.stringify(good));
+  assertEquals((await first).outcome, "allow");
+  const [rule] = host.describe().allowRules;
+  assertEquals(rule.prefix, "deno task -q tool");
+  assertEquals(rule.directory, cwd);
+  assertEquals(rule.provider, "codex");
+
+  // The next such command runs unasked, and the log says which rule let it.
+  const second = await codex.ask(id, "Shell", {
+    command: "deno task -q tool mention b",
+    cwd,
+  }, "c2");
+  assertEquals(second.outcome, "allow");
+  assertEquals(host.pendingHeldActs(), []);
+  const resolved = host.eventsAfter(id, 0).filter((event) =>
+    event.kind === "helm.held_act_resolved"
+  ).at(-1)!;
+  const held = (resolved.native as { heldAct: Record<string, unknown> })
+    .heldAct;
+  assertEquals(held.status, "allowed");
+  assertEquals(held.resolvedBy, "rule “deno task -q tool”");
+  assertEquals(held.toolUseId, "c2");
+
+  // What it does not cover is asked, as before.
+  for (
+    const [command, at] of [
+      ["deno task -q tool; rm -rf ~", cwd],
+      ["deno task -q tool $(id)", cwd],
+      ["deno task -q toolX", cwd],
+      ["deno task -q tool", "/elsewhere"],
+    ]
+  ) {
+    codex.ask(id, "Shell", { command, cwd: at }, `c-${command}`);
+    assertEquals(host.pendingHeldActs().length, 1, command);
+    const [pending] = host.pendingHeldActs();
+    await host.execute({
+      id: `d-${command}`,
+      kind: "answer-held-act",
+      issuedBy: "local",
+      sessionId: id,
+      heldActId: pending.id,
+      digest: pending.digest,
+      decision: "deny",
+    });
+  }
+
+  // A Claude session is never allowed by a rule, nor can it save one.
+  const claudeId = (await start({ provider: "claude" })).sessionId!;
+  claude.ask(claudeId, "Shell", { command: "deno task -q tool", cwd });
+  const [claudeAct] = host.pendingHeldActs();
+  assertEquals(claudeAct.sessionId, claudeId);
+  const refused = await host.execute({
+    id: "c-rule",
+    kind: "answer-held-act",
+    issuedBy: "local",
+    sessionId: claudeId,
+    heldActId: claudeAct.id,
+    digest: claudeAct.digest,
+    decision: "allow",
+    allowRule: { prefix: "deno", directory: null },
+  });
+  assertEquals(refused.error?.code, "bad-rule");
+
+  // Only the user removes a rule; then the command is asked again.
+  const byAgent = await host.execute({
+    id: "r0",
+    kind: "remove-allow-rule",
+    issuedBy: "session:other",
+    ruleId: rule.id,
+  });
+  assertEquals(byAgent.error?.code, "not-the-user");
+  const removed = await host.execute({
+    id: "r1",
+    kind: "remove-allow-rule",
+    issuedBy: "local",
+    ruleId: rule.id,
+  });
+  assertEquals(removed.status, "succeeded");
+  assertEquals(host.describe().allowRules, []);
+  codex.ask(id, "Shell", { command: "deno task -q tool", cwd }, "c3");
+  assertEquals(
+    host.pendingHeldActs().filter((each) => each.sessionId === id).length,
+    1,
+  );
+  await host.stop();
+});

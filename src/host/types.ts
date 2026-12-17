@@ -5,6 +5,7 @@
  * socket and outlive web server restarts.
  */
 
+import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
 import type { SpareRun } from "./spare-run.ts";
 import type {
@@ -1867,6 +1868,12 @@ export interface AnswerHeldActCommand extends CommandBase {
   answers?: Record<string, string>;
   /** For a panel: the JSON text its script sent, which the human confirmed. */
   panelData?: string;
+  /**
+   * With an allow of a Codex or Antigravity shell command: the user's
+   * "Always allow…", a rule saved before the act is released
+   * (`allow-rules.ts`). Only the user's own command can carry one.
+   */
+  allowRule?: { prefix: string; directory: string | null };
 }
 
 /**
@@ -2140,6 +2147,12 @@ export interface SaveDreamCommand extends CommandBase {
   status?: string;
 }
 
+/** The user removes one of their allow rules (`allow-rules.ts`). */
+export interface RemoveAllowRuleCommand extends CommandBase {
+  kind: "remove-allow-rule";
+  ruleId: string;
+}
+
 /** The user's order for dreams: the ids given first, in that order. */
 export interface RankDreamsCommand extends CommandBase {
   kind: "rank-dreams";
@@ -2163,6 +2176,7 @@ export interface SetSpareAutoCommand extends CommandBase {
 
 export type Command =
   | StartCommand
+  | RemoveAllowRuleCommand
   | SpendSpareCommand
   | SetSpareAutoCommand
   | SaveDreamCommand
@@ -2378,6 +2392,10 @@ export interface HostDescription {
   templates: SessionTemplate[];
   /** The dreams, the backlog spare quota is spent on. */
   dreams: Dream[];
+  /** The user's allow rules for Codex and Antigravity shell commands. */
+  allowRules: AllowRule[];
+  /** The home directory `~` names on this machine, for a rule's `cd ~/…`. */
+  homeDir?: string;
   /** The latest spare-quota runs, newest first. */
   spareRuns: SpareRun[];
   /** The user's switch: helm starts runs by itself. */
@@ -2454,6 +2472,8 @@ export type HostNotification =
   | { type: "templates"; templates: SessionTemplate[] }
   /** The dreams changed; here they all are. */
   | { type: "dreams"; dreams: Dream[] }
+  /** The allow rules changed; here they all are. */
+  | { type: "allow-rules"; rules: AllowRule[] }
   /** A spare-quota run started, moved on or ended; here are the latest. */
   | { type: "spare-runs"; runs: SpareRun[]; auto: boolean }
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }

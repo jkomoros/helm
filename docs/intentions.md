@@ -1,7 +1,7 @@
-# Intentions (experiment)
+# Intentions
 
-Status: experiment, 2026-12-16. Off unless turned on, per browser, in the
-sidebar's ⋯ menu: **Intentions (experiment)**. It may be undone.
+Status: built, 2026-12-16; on for everyone, with no switch. If it does not earn
+its keep it is removed, not turned off.
 
 ## Why
 
@@ -29,7 +29,7 @@ also when it would move to Tool.
 Waking on change is helm's already: `park_until` (CI green, a merge, a landing,
 a time, another session) and the red-CI watcher.
 
-## What the switch changes
+## What it changes
 
 All of it is in the page (`src/client/intentions.ts`), apart from one small host
 record.
@@ -50,17 +50,16 @@ record.
   in sight, and the host keeps `visit_at` and `visit_from` on the session
   (`Store.recordVisit`); looks less than 30 minutes apart are one visit.
 - **The sidebar** lists root sessions by where their intention stands, not by
-  repository: **Moving** (it or something below works, or it waits on something
-  other than the user), **Open**, **Stalled** (nothing for three days), **Done**
-  (landed or further, or it asked to be archived). Needs you is above, as
-  always.
-
-Off, none of this shows and no `visit` is sent. The two columns stay, unused.
+  repository (each row names its repository): **Moving** (it or something below
+  works, or it waits on something other than the user), **Open**, **Stalled**
+  (nothing for three days), **Done** (landed or further, or it asked to be
+  archived). Needs you is above, as always.
 
 ## To undo
 
-Revert the pull request. The `visit_at` and `visit_from` columns may be left in
-the database; nothing else reads them.
+Revert the pull requests that made it (#82, then the one that made it the
+default). The `visit_at` and `visit_from` columns may stay in the database;
+nothing else reads them.
 
 ## Not built
 

@@ -1,8 +1,6 @@
 /**
- * The intentions experiment: helm read as intentions (what the user wants
- * achieved) rather than sessions. One switch in the sidebar's ⋯ menu, kept
- * per browser. Off, nothing here is used and helm is as it was. See
- * docs/intentions.md.
+ * Intentions: helm read as what the user wants achieved rather than as
+ * sessions. See docs/intentions.md.
  *
  * An intention is a family's root session: its goal is the intention's
  * words, its family the work on it. Everything here is a view over what the
@@ -11,26 +9,6 @@
 
 import { html, nothing, type TemplateResult } from "lit";
 import type { SessionOverview, SessionRecord } from "../host/types.ts";
-
-const KEY = "helm.intentions";
-
-/** Whether this browser has the experiment on. */
-export function intentionsOn(): boolean {
-  try {
-    return localStorage.getItem(KEY) === "on";
-  } catch {
-    return false;
-  }
-}
-
-export function setIntentions(on: boolean): void {
-  try {
-    if (on) localStorage.setItem(KEY, "on");
-    else localStorage.removeItem(KEY);
-  } catch {
-    // Storage refused: the switch lasts as long as the page.
-  }
-}
 
 /**
  * What the steward of an intention is told, as its system prompt: the

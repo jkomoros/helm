@@ -212,8 +212,6 @@ import {
   type IntentionBucket,
   intentionBucket,
   intentionPrompt,
-  intentionsOn,
-  setIntentions,
   sinceItems,
   sinceView,
   STEWARD_BRIEF,
@@ -481,8 +479,6 @@ export class HelmApp extends LitElement {
   #keptUnread: string | null = null;
   /** The last "seen" sent, as session and seq, so it is sent once. */
   #seenSent = "";
-  /** The intentions experiment, on in this browser (docs/intentions.md). */
-  #intentions = intentionsOn();
   /** The last visit sent, as session and minute, so it is sent once. */
   #visitSent = "";
   /** The session feedback is about, when it was asked for from its menu. */
@@ -670,7 +666,7 @@ export class HelmApp extends LitElement {
 
   /** The header's "⋯": what is used now and then. */
   /**
-   * The intentions experiment's sidebar: root sessions by where their
+   * The sidebar's intentions: root sessions by where their
    * intention stands, not by repository. Needs you is above, as ever.
    */
   #intentionSections(
@@ -731,12 +727,6 @@ export class HelmApp extends LitElement {
                 this.requestUpdate();
               },
               showShortcuts: () => this.#toggleHelp(true),
-              intentions: this.#intentions,
-              toggleIntentions: () => {
-                this.#intentions = !this.#intentions;
-                setIntentions(this.#intentions);
-                this.requestUpdate();
-              },
               copyLink: () => this.#copy(location.href, "the link"),
               openInBrowser: inAppWindow()
                 ? () => openInBrowser(location.href)
@@ -2336,21 +2326,18 @@ export class HelmApp extends LitElement {
     const ownInstructions = String(data.get("instructions") ?? "").trim();
     // An intention: the want and its context are the first prompt, and the
     // steward's brief goes before any system prompt of the user's.
-    const intent = this.#intentions;
     const command: NewCommand = {
       kind: "start",
       cwd: String(data.get("cwd") ?? ""),
-      prompt: intent
-        ? intentionPrompt(typed, String(data.get("how") ?? ""))
-        : typed,
+      prompt: intentionPrompt(typed, String(data.get("how") ?? "")),
       provider: provider?.id,
       profile: String(data.get("profile") ?? "") || undefined,
       mode: String(data.get("mode") ?? "") || undefined,
       model: String(data.get("model") ?? "") || undefined,
       sandbox: data.get("sandbox") === "on",
-      instructions: intent
-        ? [STEWARD_BRIEF, ownInstructions].filter(Boolean).join("\n\n")
-        : ownInstructions || undefined,
+      instructions: [STEWARD_BRIEF, ownInstructions].filter(Boolean).join(
+        "\n\n",
+      ),
       templateId: this.#pickedTemplate()?.id,
     };
     const info = this.#directoryFor(command.cwd);
@@ -3168,7 +3155,12 @@ export class HelmApp extends LitElement {
     const row = (session: SessionRecord, depth = 0): TemplateResult => {
       const held = this.#heldCount(session);
       const needs = this.#needs(session);
-      const where = session.cwd === session.group ? "" : baseName(session.cwd);
+      // Listed by where its intention stands, not by repository: the row
+      // names the repository, and the directory when it is another.
+      const where = [
+        depth === 0 ? baseName(session.group) : "",
+        session.cwd === session.group ? "" : baseName(session.cwd),
+      ].filter(Boolean).join(" › ");
       const details = [
         serviceAndModel(
           session,
@@ -3574,17 +3566,7 @@ export class HelmApp extends LitElement {
               </section>
             `
             : nothing}
-          ${this.#intentions
-            ? this.#intentionSections(groups, spawned, row)
-            : nothing}
-          ${(this.#intentions ? [] : [...groups]).map(([root, list]) =>
-            html`
-              <section>
-                <h2 title="${root}">${baseName(root)}</h2>
-                ${list.map((session) => row(session))}
-              </section>
-            `
-          )}
+          ${this.#intentionSections(groups, spawned, row)}
           ${archived.length > 0
             ? html`
               <section>
@@ -4984,7 +4966,6 @@ export class HelmApp extends LitElement {
     const other = this.#otherFolder || folders.length === 0 ||
       !folders.includes(cwd);
     const instructions = this.#drafts.get("new:instructions");
-    const intent = this.#intentions;
     const advanced = html`
       ${description.providers.length > 1
         ? html`
@@ -5126,25 +5107,6 @@ export class HelmApp extends LitElement {
           : html`<span class="hint">Attach files, or paste or drop them</span>`}
       </div>
     `;
-    const firstPrompt = html`
-      <label>
-        First prompt
-        <textarea
-          name="prompt"
-          data-draft="new:prompt"
-          required
-          rows="5"
-          @paste="${(event: ClipboardEvent) =>
-            this.#pasted(event, this.#newFiles)}"
-          @input="${() => {
-            // The branch it proposes, and the templates it offers,
-            // follow the prompt.
-            this.requestUpdate();
-          }}"
-        ></textarea>
-      </label>
-      ${promptFiles}
-    `;
     // Made anew when a template is put in, so every field is filled again.
     return html`
       <main class="pane">
@@ -5167,14 +5129,11 @@ export class HelmApp extends LitElement {
                     this.requestUpdate();
                   }}"
                 >Sessions</button>
-                <h1>${intent ? "New intention" : "New session"}</h1>
+                <h1>New intention</h1>
               </div>
-              ${intent ? nothing : this.#templateBar(description.templates)}
               ${this.#folderField(folders, cwd, other)}
               ${this.#worktreeOption(cwd)}
-              ${intent
-                ? html`
-                  <label>
+              <label>
                     What do you want?
                     <textarea
                       name="prompt"
@@ -5182,6 +5141,11 @@ export class HelmApp extends LitElement {
                       required
                       rows="4"
                       placeholder="The outcome, not the steps"
+                      @input="${() => {
+                        // The branch it proposes, and the templates it
+                        // offers, follow the want.
+                        this.requestUpdate();
+                      }}"
                       @paste="${(event: ClipboardEvent) =>
                         this.#pasted(event, this.#newFiles)}"
                     ></textarea>
@@ -5195,8 +5159,6 @@ export class HelmApp extends LitElement {
                     <summary>Advanced: template, agent, model, permissions</summary>
                     ${this.#templateBar(description.templates)} ${advanced}
                   </details>
-                `
-                : html`${advanced} ${firstPrompt}`}
               ${this.#templateMatches(description.templates, cwd)}
               <button
                 class="primary"
@@ -6084,7 +6046,6 @@ export class HelmApp extends LitElement {
    * at most once a minute: where "since you last looked" starts next time.
    */
   #markVisit(): void {
-    if (!this.#intentions) return;
     const session = this.#currentId
       ? this.#sessions.get(this.#currentId)
       : undefined;
@@ -7367,7 +7328,7 @@ export class HelmApp extends LitElement {
       decisions: view === "overview"
         ? this.#decisionCards(session, view)
         : nothing,
-      since: this.#intentions && !session.parentId && this.#overviews.get(id)
+      since: !session.parentId && this.#overviews.get(id)
         ? sinceView(
           sinceItems(this.#overviews.get(id)!, session.visitFrom ?? null),
           session.visitFrom ?? null,

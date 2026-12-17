@@ -653,9 +653,6 @@ export interface HeaderMenuContext {
   quiet?: boolean;
   /** Opens the sheet a demo's quiet starts from, or ends it. */
   toggleQuiet?: () => void;
-  /** Whether this browser has the intentions experiment on. */
-  intentions?: boolean;
-  toggleIntentions?: () => void;
 }
 
 /**
@@ -699,17 +696,6 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
           ? "Let helm and its agents carry on as usual"
           : "No chimes, updates, tests or builds until a time you pick",
         run: context.toggleQuiet,
-      }]
-      : []),
-    ...(context.toggleIntentions
-      ? [{
-        kind: "action" as const,
-        label: "Intentions (experiment)",
-        checked: !!context.intentions,
-        title: context.intentions
-          ? "Back to plain sessions"
-          : "Start from what you want; see what changed since you last looked",
-        run: context.toggleIntentions,
       }]
       : []),
     {

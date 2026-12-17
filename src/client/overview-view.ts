@@ -71,7 +71,7 @@ export interface OverviewContext {
   pushBack: (mark: OverviewMark, text: string) => Promise<boolean>;
   /** What else waits on the user, as decision cards, under the goal. */
   decisions: unknown;
-  /** The intentions experiment's "since you last looked", under the goal. */
+  /** "Since you last looked" (docs/intentions.md), under the goal. */
   since?: unknown;
   /** The seq of the pitch or plan the session waits on a decision on. */
   awaited: number | null;

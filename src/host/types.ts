@@ -1624,7 +1624,7 @@ export interface MoveCommand extends CommandBase {
  * read, and its question dealt with without an answer.
  */
 /**
- * The human is looking at a session's overview: the intentions experiment's
+ * The human is looking at a session's overview: the intentions'
  * "since you last looked" starts from the visit before. See
  * docs/intentions.md.
  */

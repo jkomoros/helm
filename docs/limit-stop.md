@@ -16,6 +16,19 @@ limit", "rate limit", "hit your limit", "5-hour/weekly limit", "quota reached",
 the reset if it is given: `Resets in 2h20m13s`, `try again in 3 days 1 hour`,
 `resets 3pm (Europe/London)`, `try again at 3:04 PM`, a trailing `|<epoch>`.
 
+Gemini's CLI does not report its limit as an error: it ends the turn normally,
+its last words being "⚠ Individual quota reached … Resets in 2h21m55s."
+(`limitNoticeText`). A turn's last words that start with that warning sign and
+are short count as the error would. A reset given as a span counts from when the
+words were logged.
+
+At startup helm looks once at every idle or errored session with no wait, past
+its last prompt and wait, so a stop logged before helm recognised it (under an
+older helm, or one it missed) is paused as a fresh one is. A reset already past
+resumes it two minutes on. A session paused since, resumed, cancelled or spoken
+to is left alone, so a second restart does nothing new. A paused session waits
+on its own, not on the user, so it is out of Needs you.
+
 ## Pausing and resuming
 
 The resume time (`resumeAt`) is the reset the error gave, else the latest reset

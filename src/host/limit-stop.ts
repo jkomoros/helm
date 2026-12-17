@@ -86,6 +86,17 @@ export function turnErrorText(kind: string, native: unknown): string | null {
   }
 }
 
+/**
+ * A provider's notice of its usage limit given as the turn's own last words
+ * rather than as an error: Gemini's CLI ends the turn normally on
+ * "⚠ Individual quota reached … Resets in 2h21m55s." The warning sign and
+ * the shortness keep an agent's own words about some limit from counting.
+ */
+export function limitNoticeText(text: string | null): string | null {
+  const trimmed = text?.trim() ?? "";
+  return trimmed.startsWith("\u26a0") && trimmed.length <= 500 ? trimmed : null;
+}
+
 /** Words that say a usage limit stopped it, not a context or other limit. */
 const LIMIT_WORDS = new RegExp(
   [
@@ -259,6 +270,11 @@ export function resumeAt(
     }, null);
   if (known !== null && known > now) {
     return { at: known + RESUME_MARGIN_MS, backoffMs: null };
+  }
+  // The error gave a reset that has already passed (a stop helm only now
+  // looks at, from before it was restarted): resume shortly.
+  if (stop.resetsAt !== null) {
+    return { at: now + RESUME_MARGIN_MS, backoffMs: null };
   }
   const backoffMs = previousBackoff === null
     ? FIRST_BACKOFF_MS

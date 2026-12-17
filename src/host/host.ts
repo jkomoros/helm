@@ -204,6 +204,7 @@ import { claudeSpendsCredits, codexSpendsCredits } from "./overage.ts";
 import {
   blockedRefusal,
   LIMIT_STOP_WINDOW,
+  limitNoticeText,
   type LimitStop,
   parseLimitStop,
   RESUME_MARGIN_MS,
@@ -1727,6 +1728,17 @@ export class AgentHost implements HostApi {
     // end on the sweep.
     this.unparkDue();
     this.#unparkTimer = setInterval(() => this.unparkDue(), UNPARK_SWEEP_MS);
+    // A turn a usage limit cut off before this helm recognised it (stopped
+    // under an older one, or while it was down) is paused now as a fresh
+    // stop is. Each is looked at only past its last prompt and wait, so a
+    // session paused, resumed, cancelled or spoken to since is left alone.
+    for (const session of this.#store.listSessions()) {
+      if (
+        !session.archived && !interrupted.has(session.id) &&
+        (session.status === "idle" || session.status === "error") &&
+        !this.#waits.openOf(session.id)
+      ) this.#limitStopCheck(session.id);
+    }
     if (!this.#config.resumeInterrupted) {
       this.#cutOff.clear();
       // What the bus owes is owed whether or not cut-off turns are resumed.
@@ -9240,19 +9252,28 @@ export class AgentHost implements HostApi {
       this.#store.lastEventOfKind(sessionId, WAIT_KIND)?.seq ?? 0,
       this.#limitChecked.get(sessionId) ?? 0,
     );
-    const ends = this.#store.eventsOfKinds(
+    const events = this.#store.eventsOfKinds(
       sessionId,
-      ["result", "error", "helm.error"],
+      ["result", "error", "helm.error", "assistant"],
       after,
     ).filter((event) => event.parentToolUseId === null);
+    const ends = events.filter((event) => event.kind !== "assistant");
     if (ends.length === 0) return;
     this.#limitChecked.set(sessionId, ends.at(-1)!.seq);
     const now = this.#now();
+    // A reset given as a span ("Resets in 2h") counts from when it was
+    // said, which for a stop looked at after a restart is not now.
+    const parse = (text: string, event: EventRecord) =>
+      parseLimitStop(text, Math.min(now, Date.parse(event.ts) || now));
     let stop: LimitStop | null = null;
     for (const event of ends) {
       const text = turnErrorText(event.kind, event.native);
-      stop = text ? parseLimitStop(text, now) ?? stop : stop;
+      stop = text ? parse(text, event) ?? stop : stop;
     }
+    // Or the turn's last words are the provider's notice of the limit.
+    const last = events.findLast((event) => event.kind === "assistant");
+    const notice = last ? limitNoticeText(last.text) : null;
+    if (!stop && last && notice) stop = parse(notice, last);
     const profile = session.profile;
     if (!stop) {
       const blocked = this.#store.limits().find((limit) =>

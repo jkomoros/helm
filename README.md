@@ -330,7 +330,11 @@ Two halves with a narrow boundary between them, in one process for now.
   child, and Approve gives the agent the user's words "Approved: <act>", which
   widen no permission. A turn that ends saying it "needs your go" in prose alone
   gets the same card, guessed from its words (`awaitingGo` in `attention.ts`).
-  `docs/self-park.md` has the design.
+  One that hands the user a step to do by hand ("copy this brief to your
+  agents", "run this on your machine"; `awaitingStep`) gets a "Seems to wait for
+  you" card: **Done**, a box, **Not waiting on me**, and for a brief left to
+  copy, **Propose as a session**, which asks the agent to propose it with
+  `spawn_session` instead. `docs/self-park.md` has the design.
 
 - `spare.ts`, `dreams.ts`, `spare-run.ts`: spare quota. Usage shows how much of
   each account would go unused at its reset even if the user came in now with

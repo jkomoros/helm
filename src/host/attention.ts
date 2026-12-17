@@ -22,6 +22,9 @@
  *     the go is the human's to give;
  *   - its last words say it waits on the human's go ("that needs your
  *     go"), and it called neither: a guessed approval, for any session;
+ *   - its last words hand the human a step to do by hand ("copy this brief
+ *     to your agents", "run this on your machine"), and it called no tool:
+ *     a guessed step, for any session, dismissed as the guessed go is;
  *   - its agent marked a pitch or plan, which waits on the human's decision.
  *     A decision on it also clears it, and so does dismissing it from the
  *     overview, with any question its message ended on. A sub-agent's too:
@@ -147,13 +150,30 @@ function attentionOfWords(
   const go = words && !working && open(words.seq)
     ? awaitingGo(words.text)
     : null;
-  return go === null ? { unread, asks: false } : {
+  if (go !== null) {
+    return {
+      unread,
+      asks: true,
+      awaits: {
+        kind: "action",
+        action: "Give it your go",
+        approve: { act: go, guessed: true },
+      },
+    };
+  }
+  // Its words hand the user a step to do by hand ("copy this to…", "run
+  // this on your machine"): it waits on them as surely, though it called
+  // no tool to say so.
+  const step = words && !working && open(words.seq)
+    ? awaitingStep(words.text)
+    : null;
+  return step === null ? { unread, asks: false } : {
     unread,
     asks: true,
     awaits: {
       kind: "action",
-      action: "Give it your go",
-      approve: { act: go, guessed: true },
+      action: "Do the step it gave you",
+      approve: { act: step, guessed: true, step: true },
     },
   };
 }
@@ -191,6 +211,57 @@ export function awaitingGo(text: string): string | null {
   return sentence === undefined
     ? null
     : sentence.replace(LIST_ITEM, "").replaceAll("**", "");
+}
+
+/**
+ * Words that hand the user something to do by hand. Not when the agent says
+ * it does it itself ("I'll send this to…"). Kept narrow, as `AWAITS_GO` is.
+ */
+const NOT_MINE = String
+  .raw`(?<!\b(?:I|I'll|I’ll|I will|I'd|I’d|I can|we|we'll|we’ll|to|will|helm)\s)`;
+const THIS = String
+  .raw`(?:it|this|that|these|them|the (?:\w+[ -]){0,2}?(?:brief|prompt|text|message|command|block|snippet))`;
+/** Copy or paste a thing somewhere: read in the opening paragraph too. */
+const HANDS_OVER = new RegExp(
+  String.raw`\b${NOT_MINE}(?:(?:copy|paste|forward)\s+${THIS}\s+` +
+    String.raw`(?:[\w-]+\s+){0,3}?(?:to|into|in)|send\s+${THIS}\s+` +
+    String.raw`(?:[\w-]+\s+){0,3}?to)\b`,
+  "i",
+);
+const MANUAL_STEP = [
+  HANDS_OVER,
+  new RegExp(
+    String.raw`\b${NOT_MINE}run\b.{0,80}?\b(?:on your (?:machine|mac|laptop|` +
+      String.raw`computer)|in your (?:terminal|shell)|locally)\b`,
+    "i",
+  ),
+  /\byou(?:'ll| will|’ll) need to\b/i,
+  /\b(?:once|when|after) you(?:'ve| have|’ve)\b.*\b(?:tell me|let me know|ping me)\b/i,
+];
+
+/**
+ * The sentence that hands the user a step to do by hand ("copy this brief
+ * to your agents", "run this on your machine", "once you've signed in, tell
+ * me"), or null. Read in the last paragraph, and, for a thing to copy or
+ * paste, in the first, which may lead into what is to be copied. Code and
+ * quoted lines are not read.
+ */
+export function awaitingStep(text: string): string | null {
+  const prose = text
+    .replace(/```[\s\S]*?(?:```|$)/g, "\n\n")
+    .replace(/^\s*>.*$/gm, "");
+  const paragraphs = prose.split(/\n\s*\n/).map((each) => each.trim())
+    .filter((each) => each.length > 0);
+  const sentences = (paragraph: string | undefined) =>
+    (paragraph ?? "").split(/(?<=[.!?])\s+|\n+/).map((each) => each.trim());
+  const found = sentences(paragraphs.at(-1))
+    .find((each) => MANUAL_STEP.some((pattern) => pattern.test(each))) ??
+    (paragraphs.length > 1
+      ? sentences(paragraphs[0]).find((each) => HANDS_OVER.test(each))
+      : undefined);
+  return found === undefined
+    ? null
+    : found.replace(LIST_ITEM, "").replaceAll("**", "");
 }
 
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/;

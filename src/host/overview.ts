@@ -618,6 +618,7 @@ export function composeOverview(
           }
           : null,
         ...(fold.goal.text() ? { goal: fold.goal.text()! } : {}),
+        startedAt: session.createdAt,
       });
       walk(session.id, depth + 1);
     }

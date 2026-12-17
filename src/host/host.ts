@@ -3207,6 +3207,7 @@ export class AgentHost implements HostApi {
         command.kind === "panel-close" ||
         // The sidebar's own bookkeeping, which a turn need not finish first.
         command.kind === "clear-subagents" || command.kind === "set-read" ||
+        command.kind === "visit" ||
         command.kind === "set-parked" ||
         // Its wake goes into the session's queue itself.
         command.kind === "wait" ||
@@ -3719,6 +3720,13 @@ export class AgentHost implements HostApi {
         return Promise.resolve(this.#setGroup(command, sessionId));
       case "set-read":
         return Promise.resolve(this.#setRead(command, sessionId));
+      case "visit": {
+        this.#requireSession(sessionId);
+        this.#store.recordVisit(sessionId, new Date().toISOString());
+        const now = this.#store.session(sessionId);
+        if (now) this.#notify({ type: "session", session: this.#report(now) });
+        return Promise.resolve({});
+      }
       case "set-parked":
         return Promise.resolve(this.#setParked(command, sessionId));
       case "wait":

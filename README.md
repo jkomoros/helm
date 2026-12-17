@@ -532,6 +532,13 @@ from its log (`src/host/overview.ts`) and looks landing up in git on demand
 (`src/host/landing.ts`). `docs/overview.md` has the design and what is not
 built.
 
+**Intentions (experiment).** The sidebar's ⋯ menu turns on, in that browser, a
+reading of helm as intentions: a new one starts from "What do you want?" and
+"How", with a steward's brief as its system prompt; a root session's overview
+opens with what happened since the user last looked; the sidebar lists root
+sessions as Moving, Open, Stalled and Done. An intention is a family's root
+session, not a record of its own. `docs/intentions.md` has the design.
+
 **Lifecycle.** Under the status line, and small on each Work row, a change reads
 left to right as stages: PR → CI → landed → deployed → active, each ✓ done, ○
 not yet or ✗ failed (red, with why), and left out where it does not apply (no

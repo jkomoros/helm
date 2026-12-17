@@ -685,6 +685,8 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         state: raw.state,
       };
+    case "visit":
+      return { ...base, kind: "visit", sessionId: sessionId() };
     case "wait":
       if (
         raw.action !== "check" && raw.action !== "wake" &&

@@ -71,6 +71,8 @@ export interface OverviewContext {
   pushBack: (mark: OverviewMark, text: string) => Promise<boolean>;
   /** What else waits on the user, as decision cards, under the goal. */
   decisions: unknown;
+  /** The intentions experiment's "since you last looked", under the goal. */
+  since?: unknown;
   /** The seq of the pitch or plan the session waits on a decision on. */
   awaited: number | null;
   /** Takes a mark off the overview; the page offers Undo. */
@@ -1389,7 +1391,8 @@ export function overviewView(context: OverviewContext): TemplateResult {
   const bottom = new Set(["said", "reply"]);
   return html`
     <section class="overview">
-      ${goalSection(overview, context)} ${context.decisions}
+      ${goalSection(overview, context)} ${context.since ?? nothing}
+      ${context.decisions}
       <div class="ov-status" role="status">
         <span class="dot ${overview.status.status}"></span>
         ${line.map((part, index) =>

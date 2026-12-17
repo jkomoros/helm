@@ -90,6 +90,11 @@ CREATE TABLE IF NOT EXISTS sessions (
   instructions TEXT,
   -- 1: started to make session templates, with the tools that save them.
   makes_templates INTEGER NOT NULL DEFAULT 0,
+  -- When the human last visited it (visit_at), and when the visit before
+  -- that one began (visit_from): "since you last looked" (the intentions
+  -- experiment, docs/intentions.md). Null until visited.
+  visit_at TEXT,
+  visit_from TEXT,
   -- 1: the user parked it ("not now"). The changes are in the log
   -- (helm.parked).
   parked INTEGER NOT NULL DEFAULT 0
@@ -378,6 +383,9 @@ function receiptFromRow(row: Row): Receipt {
   };
 }
 
+/** Looks at a session closer together than this are one visit. */
+export const VISIT_GAP_MS = 30 * 60_000;
+
 const SESSION_COLUMNS = `s.*, (
   SELECT count(*) FROM held_acts h
   WHERE h.session_id = s.id AND h.status = 'pending'
@@ -411,6 +419,8 @@ function sessionFromRow(row: Row): StoredSession {
     instructions: (row.instructions as string | null) ?? null,
     makesTemplates: row.makes_templates === 1,
     parked: row.parked === 1,
+    visitAt: (row.visit_at as string | null) ?? null,
+    visitFrom: (row.visit_from as string | null) ?? null,
   };
 }
 
@@ -557,6 +567,10 @@ export class Store {
       this.#db.exec(
         "ALTER TABLE sessions ADD COLUMN parked INTEGER NOT NULL DEFAULT 0",
       );
+    }
+    if (!columns.has("visit_at")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN visit_at TEXT");
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN visit_from TEXT");
     }
     if (!columns.has("makes_templates")) {
       this.#db.exec(
@@ -952,6 +966,28 @@ export class Store {
         : null,
       decidedSeq: (decided?.seq as number | undefined) ?? 0,
     };
+  }
+
+  /**
+   * Records that the human is looking at a session now. Looks less than
+   * `VISIT_GAP_MS` apart are one visit, so `visitFrom` stays where the
+   * visit before this one ended until the human has been away a while.
+   */
+  recordVisit(id: string, at: string): void {
+    const row = this.#statement(
+      "SELECT visit_at FROM sessions WHERE id = ?",
+    ).get(id) as { visit_at: string | null } | undefined;
+    if (!row) return;
+    const last = row.visit_at;
+    if (last && Date.parse(at) - Date.parse(last) < VISIT_GAP_MS) {
+      this.#run("UPDATE sessions SET visit_at = ? WHERE id = ?", at, id);
+    } else {
+      this.#run(
+        "UPDATE sessions SET visit_from = visit_at, visit_at = ? WHERE id = ?",
+        at,
+        id,
+      );
+    }
   }
 
   /** Records how far the human has seen a session and dealt with it. */

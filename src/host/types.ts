@@ -197,6 +197,13 @@ export interface StoredSession {
    * docs/parking.md.
    */
   parked: boolean;
+  /**
+   * When the human last looked at it, and when the visit before that one
+   * ended: the start of "since you last looked". Null until visited. See
+   * docs/intentions.md.
+   */
+  visitAt?: string | null;
+  visitFrom?: string | null;
 }
 
 /**
@@ -1088,6 +1095,8 @@ export interface OverviewMember {
   report: { text: string; at: string; outcome?: "completed" | "failed" } | null;
   /** Its goal's text, if it has one. */
   goal?: string;
+  /** When it was started (ISO). */
+  startedAt?: string;
 }
 
 export type OverviewNeed =
@@ -1602,6 +1611,16 @@ export interface MoveCommand extends CommandBase {
  * does. `unread`: its newest words again, and any question they ask. `done`:
  * read, and its question dealt with without an answer.
  */
+/**
+ * The human is looking at a session's overview: the intentions experiment's
+ * "since you last looked" starts from the visit before. See
+ * docs/intentions.md.
+ */
+export interface VisitCommand extends CommandBase {
+  kind: "visit";
+  sessionId: string;
+}
+
 export interface SetReadCommand extends CommandBase {
   kind: "set-read";
   sessionId: string;
@@ -2068,6 +2087,7 @@ export type Command =
   | MoveCommand
   | SetGroupCommand
   | SetReadCommand
+  | VisitCommand
   | SetParkedCommand
   | WaitCommand
   | SetMachineCommand

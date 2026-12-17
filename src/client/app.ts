@@ -204,6 +204,18 @@ import {
 import { inAppWindow, openInBrowser } from "./app-window.ts";
 import { phaseChip } from "./phase.ts";
 import {
+  BUCKET_LABEL,
+  type IntentionBucket,
+  intentionBucket,
+  intentionPrompt,
+  intentionsOn,
+  setIntentions,
+  sinceItems,
+  sinceView,
+  STEWARD_BRIEF,
+  workingBelow,
+} from "./intentions.ts";
+import {
   asksLabel,
   parkedLast,
   quiet,
@@ -439,6 +451,10 @@ export class HelmApp extends LitElement {
   #keptUnread: string | null = null;
   /** The last "seen" sent, as session and seq, so it is sent once. */
   #seenSent = "";
+  /** The intentions experiment, on in this browser (docs/intentions.md). */
+  #intentions = intentionsOn();
+  /** The last visit sent, as session and minute, so it is sent once. */
+  #visitSent = "";
   /** The session feedback is about, when it was asked for from its menu. */
   #feedbackAbout: string | null = null;
   /** The set-aside claim the feedback box was filled from, if it was. */
@@ -623,6 +639,39 @@ export class HelmApp extends LitElement {
   }
 
   /** The header's "⋯": what is used now and then. */
+  /**
+   * The intentions experiment's sidebar: root sessions by where their
+   * intention stands, not by repository. Needs you is above, as ever.
+   */
+  #intentionSections(
+    groups: Map<string, SessionRecord[]>,
+    spawned: Map<string, SessionRecord[]>,
+    row: (session: SessionRecord) => TemplateResult,
+  ): TemplateResult[] {
+    const buckets = new Map<IntentionBucket, SessionRecord[]>();
+    const now = Date.now();
+    const roots = [...groups.values()].flat().sort((a, b) =>
+      b.updatedAt.localeCompare(a.updatedAt)
+    );
+    for (const session of roots) {
+      const bucket = intentionBucket(
+        session,
+        workingBelow(session.id, (id) => spawned.get(id) ?? []),
+        now,
+      );
+      buckets.set(bucket, [...(buckets.get(bucket) ?? []), session]);
+    }
+    const order: IntentionBucket[] = ["moving", "open", "stalled", "done"];
+    return order.filter((each) => buckets.has(each)).map((each) =>
+      html`
+        <section class="intentions ${each}">
+          <h2>${BUCKET_LABEL[each]}</h2>
+          ${buckets.get(each)!.map((session) => row(session))}
+        </section>
+      `
+    );
+  }
+
   #headerMore(): TemplateResult {
     const key = "header";
     const waiting = this.#claims?.next ?? 0;
@@ -651,6 +700,12 @@ export class HelmApp extends LitElement {
                 this.requestUpdate();
               },
               showShortcuts: () => this.#toggleHelp(true),
+              intentions: this.#intentions,
+              toggleIntentions: () => {
+                this.#intentions = !this.#intentions;
+                setIntentions(this.#intentions);
+                this.requestUpdate();
+              },
               copyLink: () => this.#copy(location.href, "the link"),
               openInBrowser: inAppWindow()
                 ? () => openInBrowser(location.href)
@@ -2229,17 +2284,25 @@ export class HelmApp extends LitElement {
     const form = event.currentTarget as HTMLFormElement;
     const data = new FormData(form);
     const provider = this.#providerOf(String(data.get("provider") ?? ""));
+    const typed = String(data.get("prompt") ?? "");
+    const ownInstructions = String(data.get("instructions") ?? "").trim();
+    // An intention: the want and its context are the first prompt, and the
+    // steward's brief goes before any system prompt of the user's.
+    const intent = this.#intentions;
     const command: NewCommand = {
       kind: "start",
       cwd: String(data.get("cwd") ?? ""),
-      prompt: String(data.get("prompt") ?? ""),
+      prompt: intent
+        ? intentionPrompt(typed, String(data.get("how") ?? ""))
+        : typed,
       provider: provider?.id,
       profile: String(data.get("profile") ?? "") || undefined,
       mode: String(data.get("mode") ?? "") || undefined,
       model: String(data.get("model") ?? "") || undefined,
       sandbox: data.get("sandbox") === "on",
-      instructions: String(data.get("instructions") ?? "").trim() ||
-        undefined,
+      instructions: intent
+        ? [STEWARD_BRIEF, ownInstructions].filter(Boolean).join("\n\n")
+        : ownInstructions || undefined,
     };
     const info = this.#directoryFor(command.cwd);
     if (
@@ -3396,7 +3459,10 @@ export class HelmApp extends LitElement {
               </section>
             `
             : nothing}
-          ${[...groups].map(([root, list]) =>
+          ${this.#intentions
+            ? this.#intentionSections(groups, spawned, row)
+            : nothing}
+          ${(this.#intentions ? [] : [...groups]).map(([root, list]) =>
             html`
               <section>
                 <h2 title="${root}">${baseName(root)}</h2>
@@ -4756,6 +4822,152 @@ export class HelmApp extends LitElement {
     const other = this.#otherFolder || folders.length === 0 ||
       !folders.includes(cwd);
     const instructions = this.#drafts.get("new:instructions");
+    const intent = this.#intentions;
+    const advanced = html`
+      ${description.providers.length > 1
+        ? html`
+          <label>
+            Agent
+            <select
+              name="provider"
+              data-draft="new:provider"
+              @change="${(event: Event) => {
+                const id = (event.currentTarget as HTMLSelectElement).value;
+                this.#newProvider = this.#providerOf(id)?.id ?? null;
+                const saved = this.#drafts.get(`new:profile:${id}`);
+                this.#newProfile = typeof saved === "string" ? saved : null;
+                this.requestUpdate();
+              }}"
+            >
+              ${description.providers.map((each) =>
+                html`
+                  <option
+                    value="${each.id}"
+                    ?selected="${each.id === provider.id}"
+                  >${each.label}</option>
+                `
+              )}
+            </select>
+          </label>
+        `
+        : html`<input type="hidden" name="provider" value="${provider.id}">`}
+      ${keyed(
+        provider.id,
+        html`
+          <div class="row">
+            <label>
+              Profile
+              <select
+                name="profile"
+                data-draft="new:profile:${provider.id}"
+                @change="${(event: Event) => {
+                  const select = event
+                    .currentTarget as HTMLSelectElement;
+                  if (select.value === RESERVE_TOGGLE) {
+                    // Not a choice: puts the last one back.
+                    select.value = this.#newProfile &&
+                        provider.profiles.includes(this.#newProfile)
+                      ? this.#newProfile
+                      : profile;
+                    this.#toggleReserve(
+                      newReserve,
+                      !this.#showingReserve.has(newReserve),
+                    );
+                    return;
+                  }
+                  this.#newProfile = select.value;
+                  this.requestUpdate();
+                }}"
+              >
+                ${this.#profileOptions(
+                  provider.profiles,
+                  newReserve,
+                  (each) => each === profile,
+                  (each) =>
+                    html`
+                      <option
+                        value="${each}"
+                        ?selected="${each === profile}"
+                        class="${this.#isReserve(each) ? "reserve" : ""} ${this
+                          .#profileTone(each)}"
+                      >${[
+                        each,
+                        this.#accountLabel(each),
+                        this.#isReserve(each) && "reserve",
+                        this.#isPaused(each) && "paused",
+                        each === marked && "least used",
+                      ].filter(Boolean).join(" · ")}</option>
+                    `,
+                )}
+              </select>
+            </label>
+            <label>
+              Model
+              ${this.#newModelSelect(provider, profile)}
+            </label>
+            <label>
+              Permissions
+              <select name="mode" data-draft="new:mode:${provider.id}">
+                ${provider.modes.map((mode) =>
+                  html`
+                    <option
+                      value="${mode.id}"
+                      ?selected="${mode.id === provider.defaultMode}"
+                      title="${mode.description}"
+                    >${mode.label}</option>
+                  `
+                )}
+              </select>
+            </label>
+          </div>
+          ${provider.sandbox
+            ? html`
+              <label class="check">
+                <input
+                  type="checkbox"
+                  name="sandbox"
+                  data-draft="new:sandbox"
+                  ?checked="${description.defaultSandbox}"
+                >
+                Sandbox commands (Claude Code's own sandbox)
+              </label>
+            `
+            : html`<p class="hint">${provider.confinement}</p>`}
+        `,
+      )}
+      <details
+        class="system-prompt"
+        ?open="${typeof instructions === "string" &&
+          instructions !== ""}"
+      >
+        <summary>System prompt</summary>
+        <label>
+          Added to ${provider.agent}'s own, for the whole session
+          <textarea
+            name="instructions"
+            data-draft="new:instructions"
+            rows="5"
+            placeholder="You review code for…"
+          ></textarea>
+        </label>
+      </details>
+    `;
+    const firstPrompt = html`
+      <label>
+        First prompt
+        <textarea
+          name="prompt"
+          data-draft="new:prompt"
+          required
+          rows="5"
+          @input="${() => {
+            // The branch it proposes, and the templates it offers,
+            // follow the prompt.
+            this.requestUpdate();
+          }}"
+        ></textarea>
+      </label>
+    `;
     // Made anew when a template is put in, so every field is filled again.
     return html`
       <main class="pane">
@@ -4772,156 +4984,33 @@ export class HelmApp extends LitElement {
                     this.requestUpdate();
                   }}"
                 >Sessions</button>
-                <h1>New session</h1>
+                <h1>${intent ? "New intention" : "New session"}</h1>
               </div>
-              ${this.#templateBar(description.templates)}
+              ${intent ? nothing : this.#templateBar(description.templates)}
               ${this.#folderField(folders, cwd, other)}
               ${this.#worktreeOption(cwd)}
-              ${description.providers.length > 1
+              ${intent
                 ? html`
                   <label>
-                    Agent
-                    <select
-                      name="provider"
-                      data-draft="new:provider"
-                      @change="${(event: Event) => {
-                        const id =
-                          (event.currentTarget as HTMLSelectElement).value;
-                        this.#newProvider = this.#providerOf(id)?.id ?? null;
-                        const saved = this.#drafts.get(`new:profile:${id}`);
-                        this.#newProfile = typeof saved === "string"
-                          ? saved
-                          : null;
-                        this.requestUpdate();
-                      }}"
-                    >
-                      ${description.providers.map((each) =>
-                        html`
-                          <option
-                            value="${each.id}"
-                            ?selected="${each.id === provider.id}"
-                          >${each.label}</option>
-                        `
-                      )}
-                    </select>
+                    What do you want?
+                    <textarea
+                      name="prompt"
+                      data-draft="new:prompt"
+                      required
+                      rows="4"
+                      placeholder="The outcome, not the steps"
+                    ></textarea>
                   </label>
+                  <label>
+                    How <span class="muted">(optional: context, constraints, where to look)</span>
+                    <textarea name="how" data-draft="new:how" rows="3"></textarea>
+                  </label>
+                  <details class="advanced">
+                    <summary>Advanced: template, agent, model, permissions</summary>
+                    ${this.#templateBar(description.templates)} ${advanced}
+                  </details>
                 `
-                : html`<input type="hidden" name="provider" value="${provider.id}">`}
-              ${keyed(
-                provider.id,
-                html`
-                  <div class="row">
-                    <label>
-                      Profile
-                      <select
-                        name="profile"
-                        data-draft="new:profile:${provider.id}"
-                        @change="${(event: Event) => {
-                          const select = event
-                            .currentTarget as HTMLSelectElement;
-                          if (select.value === RESERVE_TOGGLE) {
-                            // Not a choice: puts the last one back.
-                            select.value = this.#newProfile &&
-                                provider.profiles.includes(this.#newProfile)
-                              ? this.#newProfile
-                              : profile;
-                            this.#toggleReserve(
-                              newReserve,
-                              !this.#showingReserve.has(newReserve),
-                            );
-                            return;
-                          }
-                          this.#newProfile = select.value;
-                          this.requestUpdate();
-                        }}"
-                      >
-                        ${this.#profileOptions(
-                          provider.profiles,
-                          newReserve,
-                          (each) => each === profile,
-                          (each) =>
-                            html`
-                              <option
-                                value="${each}"
-                                ?selected="${each === profile}"
-                                class="${this.#isReserve(each)
-                                  ? "reserve"
-                                  : ""} ${this.#profileTone(each)}"
-                              >${[
-                                each,
-                                this.#accountLabel(each),
-                                this.#isReserve(each) && "reserve",
-                                this.#isPaused(each) && "paused",
-                                each === marked && "least used",
-                              ].filter(Boolean).join(" · ")}</option>
-                            `,
-                        )}
-                      </select>
-                    </label>
-                    <label>
-                      Model
-                      ${this.#newModelSelect(provider, profile)}
-                    </label>
-                    <label>
-                      Permissions
-                      <select name="mode" data-draft="new:mode:${provider.id}">
-                        ${provider.modes.map((mode) =>
-                          html`
-                            <option
-                              value="${mode.id}"
-                              ?selected="${mode.id === provider.defaultMode}"
-                              title="${mode.description}"
-                            >${mode.label}</option>
-                          `
-                        )}
-                      </select>
-                    </label>
-                  </div>
-                  ${provider.sandbox
-                    ? html`
-                      <label class="check">
-                        <input
-                          type="checkbox"
-                          name="sandbox"
-                          data-draft="new:sandbox"
-                          ?checked="${description.defaultSandbox}"
-                        >
-                        Sandbox commands (Claude Code's own sandbox)
-                      </label>
-                    `
-                    : html`<p class="hint">${provider.confinement}</p>`}
-                `,
-              )}
-              <details
-                class="system-prompt"
-                ?open="${typeof instructions === "string" &&
-                  instructions !== ""}"
-              >
-                <summary>System prompt</summary>
-                <label>
-                  Added to ${provider.agent}'s own, for the whole session
-                  <textarea
-                    name="instructions"
-                    data-draft="new:instructions"
-                    rows="5"
-                    placeholder="You review code for…"
-                  ></textarea>
-                </label>
-              </details>
-              <label>
-                First prompt
-                <textarea
-                  name="prompt"
-                  data-draft="new:prompt"
-                  required
-                  rows="5"
-                  @input="${() => {
-                    // The branch it proposes, and the templates it offers,
-                    // follow the prompt.
-                    this.requestUpdate();
-                  }}"
-                ></textarea>
-              </label>
+                : html`${advanced} ${firstPrompt}`}
               ${this.#templateMatches(description.templates, cwd)}
               <button
                 class="primary"
@@ -5673,6 +5762,26 @@ export class HelmApp extends LitElement {
     this.#seenSent = key;
     this.#command(
       { kind: "set-read", sessionId: session.id, state: "read" },
+      undefined,
+      "no-session",
+    );
+  }
+
+  /**
+   * With intentions on, tells helm the user is looking at the open session,
+   * at most once a minute: where "since you last looked" starts next time.
+   */
+  #markVisit(): void {
+    if (!this.#intentions) return;
+    const session = this.#currentId
+      ? this.#sessions.get(this.#currentId)
+      : undefined;
+    if (!session || !this.#looking(session)) return;
+    const key = `${session.id}:${Math.floor(Date.now() / 60_000)}`;
+    if (this.#visitSent === key) return;
+    this.#visitSent = key;
+    this.#command(
+      { kind: "visit", sessionId: session.id },
       undefined,
       "no-session",
     );
@@ -6996,6 +7105,19 @@ export class HelmApp extends LitElement {
       decisions: view === "overview"
         ? this.#decisionCards(session, view)
         : nothing,
+      since: this.#intentions && !session.parentId && this.#overviews.get(id)
+        ? sinceView(
+          sinceItems(this.#overviews.get(id)!, session.visitFrom ?? null),
+          session.visitFrom ?? null,
+          this.#overviewOpen.has("since"),
+          () => {
+            if (!this.#overviewOpen.delete("since")) {
+              this.#overviewOpen.add("since");
+            }
+            this.requestUpdate();
+          },
+        )
+        : nothing,
       awaited: session.asks &&
           (session.awaits?.kind === "pitch" || session.awaits?.kind === "plan")
         ? session.awaits.mark
@@ -7486,6 +7608,7 @@ export class HelmApp extends LitElement {
     this.#showTab();
     this.#paintComments();
     this.#markSeen();
+    this.#markVisit();
     for (
       const field of this.querySelectorAll<HTMLElement>("[data-draft]")
     ) {

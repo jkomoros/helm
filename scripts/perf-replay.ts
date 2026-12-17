@@ -60,17 +60,31 @@ host.eventsTail(sessionId, 200);
 host.sessionOverview(sessionId);
 let bytes = 0;
 const kinds = new Map<string, number>();
+const sizes = new Map<string, number>();
+const last = new Map<string, string>();
+let repeats = 0;
+const sent = (type: string, value: unknown) => {
+  const json = JSON.stringify(value);
+  const key = type === "session"
+    ? `session:${(value as { session: { id: string } }).session.id}`
+    : type;
+  if (last.get(key) === json) repeats++;
+  last.set(key, json);
+  const size = json.length;
+  bytes += size;
+  sizes.set(type, (sizes.get(type) ?? 0) + size);
+};
 host.subscribe((notification) => {
   kinds.set(notification.type, (kinds.get(notification.type) ?? 0) + 1);
   if (notification.type === "overview") {
     if (notification.sessionIds.includes(sessionId)) {
-      bytes += JSON.stringify(host.sessionOverview(sessionId)).length;
+      sent("overview", host.sessionOverview(sessionId));
     }
   } else if (
     notification.type !== "event" ||
     notification.event.sessionId === sessionId
   ) {
-    bytes += JSON.stringify(notification).length;
+    sent(notification.type, notification);
   }
 });
 
@@ -89,7 +103,13 @@ console.log(
     ms.toFixed(0)
   } ms, ${(ms / natives.length).toFixed(2)} ms/event, sent ${
     (bytes / 1024).toFixed(0)
-  } KiB, ${JSON.stringify([...kinds])}`,
+  } KiB (${repeats} sends repeat the last), ${
+    JSON.stringify([...kinds])
+  }, KiB by type ${
+    JSON.stringify(
+      [...sizes].map(([type, size]) => [type, Math.round(size / 1024)]),
+    )
+  }`,
 );
 await host.stop();
 store.close();

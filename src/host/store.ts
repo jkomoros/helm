@@ -1284,26 +1284,39 @@ export class Store {
    * pass on (`helm.bus.vetted` with `allow` false). Oldest first.
    */
   undeliveredBus(sessionId: string): EventRecord[] {
+    // Three reads by kind, joined here: a correlated NOT EXISTS over
+    // json_extract was quadratic in the session's bus traffic, and this runs
+    // on every status change (docs/perf.md).
+    const delivered = this.#messageIds(sessionId, ["helm.bus.delivered"]);
+    const declined = new Set(
+      this.#all(
+        `SELECT json_extract(native, '$.messageId') AS id FROM events
+         WHERE session_id = ? AND kind = 'helm.bus.vetted'
+           AND NOT json_extract(native, '$.allow')`,
+        sessionId,
+      ).map((row) => row.id),
+    );
     return this.#all(
-      `SELECT * FROM events r
-       WHERE r.session_id = ? AND r.kind = 'helm.bus.received'
-         AND json_extract(r.native, '$.delivery') IN ('prompt', 'logged')
-         AND NOT EXISTS (
-           SELECT 1 FROM events d
-           WHERE d.session_id = r.session_id AND d.kind = 'helm.bus.delivered'
-             AND json_extract(d.native, '$.messageId') =
-               json_extract(r.native, '$.messageId')
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM events v
-           WHERE v.session_id = r.session_id AND v.kind = 'helm.bus.vetted'
-             AND json_extract(v.native, '$.messageId') =
-               json_extract(r.native, '$.messageId')
-             AND NOT json_extract(v.native, '$.allow')
-         )
-       ORDER BY r.seq`,
+      `SELECT * FROM events WHERE session_id = ? AND kind = 'helm.bus.received'
+         AND json_extract(native, '$.delivery') IN ('prompt', 'logged')
+       ORDER BY seq`,
       sessionId,
-    ).map(eventFromRow);
+    ).map(eventFromRow).filter((event) => {
+      const id = (event.native as { messageId?: unknown })?.messageId;
+      return !delivered.has(id) && !declined.has(id);
+    });
+  }
+
+  /** The `native.messageId`s of a session's events of these kinds. */
+  #messageIds(sessionId: string, kinds: string[]): Set<unknown> {
+    return new Set(
+      this.#all(
+        `SELECT json_extract(native, '$.messageId') AS id FROM events
+         WHERE session_id = ? AND kind IN (${kinds.map(() => "?").join(", ")})`,
+        sessionId,
+        ...kinds,
+      ).map((row) => row.id),
+    );
   }
 
   /**
@@ -1349,18 +1362,15 @@ export class Store {
 
   /** How many messages helm holds for the user's yes, still unanswered. */
   busVetsOpen(sessionId: string): number {
-    return this.#get(
-      `SELECT count(*) AS n FROM events a
-       WHERE a.session_id = ? AND a.kind = 'helm.bus.vet'
-         AND NOT EXISTS (
-           SELECT 1 FROM events d
-           WHERE d.session_id = a.session_id
-             AND d.kind IN ('helm.bus.vetted', 'helm.bus.delivered')
-             AND json_extract(d.native, '$.messageId') =
-               json_extract(a.native, '$.messageId')
-         )`,
+    const answered = this.#messageIds(sessionId, [
+      "helm.bus.vetted",
+      "helm.bus.delivered",
+    ]);
+    return this.#all(
+      `SELECT json_extract(native, '$.messageId') AS id FROM events
+       WHERE session_id = ? AND kind = 'helm.bus.vet'`,
       sessionId,
-    )!.n as number;
+    ).filter((row) => !answered.has(row.id)).length;
   }
 
   /** Whether helm has already asked the user about a message it holds. */

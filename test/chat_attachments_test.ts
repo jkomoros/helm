@@ -1,4 +1,5 @@
 import { assert, assertEquals } from "@std/assert";
+import { join } from "node:path";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import { textInput } from "../src/host/codex-driver.ts";
@@ -119,6 +120,65 @@ Deno.test("files sent to a Claude session are saved and named for its Read tool"
   // The page can have the image back, and nothing else.
   assertEquals(host.attachedImage(files[0].ref)?.type, "image/png");
   assertEquals(host.attachedImage(files[1].ref), undefined);
+  await stop();
+});
+
+Deno.test("files attached to the first prompt reach the first turn, and not the command log", async () => {
+  const { store, dataDir, drivers, host, stop } = await rig();
+  const receipt = await host.execute({
+    id: "start-files",
+    kind: "start",
+    trustDirectory: true,
+    issuedBy: "local",
+    cwd,
+    prompt: "what is wrong here?",
+    provider: "claude",
+    files: [
+      { name: "Screen Shot.png", data: PNG },
+      { name: "notes.txt", data: btoa("some notes") },
+    ],
+  });
+  assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+  const call = drivers.claude.calls.findLast((call) =>
+    call.method === "startSession"
+  );
+  assert(call?.method === "startSession");
+  const { text, images } = call.input;
+  assert(text.startsWith("what is wrong here?\n\n"), text);
+  assert(text.includes("[Attached, to open with your Read tool:\n"), text);
+  const paths = text.split("\n").map((line) => line.replace(/\]$/, ""))
+    .filter((line) => line.startsWith(dataDir));
+  assertEquals(paths.length, 2);
+  assertEquals(Deno.readTextFileSync(paths[1]), "some notes");
+  assertEquals(images, [paths[0]]);
+
+  const id = receipt.sessionId!;
+  const event = store.eventsTail(id, 5).events.find((event) =>
+    event.kind === "helm.prompt"
+  )!;
+  const native = event.native as Record<string, unknown>;
+  assertEquals(native.typed, "what is wrong here?");
+  assertEquals(
+    (native.attachments as { name: string }[]).map((file) => file.name),
+    ["Screen Shot.png", "notes.txt"],
+  );
+  // Saved once: a start the human must first agree to saves nothing.
+  const refused = await host.execute({
+    id: "start-untrusted",
+    kind: "start",
+    issuedBy: "local",
+    cwd: Deno.makeTempDirSync({ prefix: "helm-test-new-" }),
+    prompt: "here too",
+    provider: "claude",
+    files: [{ name: "notes.txt", data: btoa("some notes") }],
+  });
+  assertEquals(refused.error?.code, "untrusted-directory");
+  assertEquals([...Deno.readDirSync(join(dataDir, "attachments"))].length, 1);
+  const row = store.database.prepare(
+    "SELECT payload FROM commands WHERE id = 'start-files'",
+  ).get() as { payload: string };
+  assert(!row.payload.includes(PNG), row.payload);
+  assert(row.payload.includes("notes.txt"), row.payload);
   await stop();
 });
 

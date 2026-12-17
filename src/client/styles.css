@@ -5556,6 +5556,22 @@ helm-info[open] .info-bubble {
   max-height: 20vh;
 }
 
+.prompt-files {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: -4px;
+}
+
+.prompt-files .attach {
+  padding: 6px;
+}
+
+.prompt-files .attachments {
+  flex: 1;
+}
+
 .composer .attach {
   align-self: center;
   padding: 6px;

@@ -1318,6 +1318,12 @@ export interface StartCommand extends CommandBase {
   /** Added to the agent's system prompt, at its start and every resume. */
   instructions?: string;
   /**
+   * Files the human attached to the first prompt, as to a later one
+   * (`PromptCommand.files`): saved in the data directory, and named to the
+   * agent after the prompt.
+   */
+  files?: AttachedFile[];
+  /**
    * The session is for making session templates with: it is told how, and
    * given the tools that list the choices and save one.
    */

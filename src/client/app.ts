@@ -322,6 +322,11 @@ function baseName(path: string): string {
 
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
+/** Lets files be dropped here: without it the browser would open them. */
+function dropTarget(event: DragEvent): void {
+  if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
+}
+
 export class HelmApp extends LitElement {
   #connection: Connection;
   #connected = false;
@@ -430,6 +435,12 @@ export class HelmApp extends LitElement {
   /** Sessions whose comments are on their way to helm. */
   #sendingComments = new Set<string>();
   #attachments = new Attachments(tabStorage(), () => this.requestUpdate());
+  /** The files attached to the new-session form's first prompt. */
+  #newFiles = new Attachments(
+    tabStorage(),
+    () => this.requestUpdate(),
+    "new:prompt",
+  );
   #outbox = new Outbox(this.#attachments.tab);
   /** Each session's composer's files, made as the session is first shown. */
   #chatFiles = new Map<string, Attachments>();
@@ -2314,7 +2325,12 @@ export class HelmApp extends LitElement {
       // Left blank, the host names it from the prompt.
       command.worktree = String(data.get("branch") ?? "").trim();
     }
+    // Taken off the form while it starts, and put back if it does not.
+    const files = await this.#newFiles.take();
+    if (files.length > 0) command.files = sentFiles(files);
     const receipt = await this.#startWith(command, provider);
+    if (receipt?.status === "succeeded") this.#newFiles.sent();
+    else if (files.length > 0) await this.#newFiles.restore(files);
     // A session that failed to start still exists, with the error in it.
     if (receipt?.sessionId && this.#sessions.has(receipt.sessionId)) {
       form.reset();
@@ -2769,6 +2785,67 @@ export class HelmApp extends LitElement {
     if (files.length === 0) return;
     const refused = await into.add(files);
     if (refused) this.#fail(refused);
+  }
+
+  /** Attaches the files dropped, if files were. */
+  #dropped(event: DragEvent, into: Attachments): void {
+    if (!event.dataTransfer?.types.includes("Files")) return;
+    event.preventDefault();
+    this.#attach([...event.dataTransfer.files], into);
+  }
+
+  /** Attaches the files pasted, if files were: a paste of text stays text. */
+  #pasted(event: ClipboardEvent, into: Attachments): void {
+    const files = filesIn(event.clipboardData);
+    if (files.length === 0) return;
+    event.preventDefault();
+    this.#attach(files, into);
+  }
+
+  /** The files attached and not yet sent, each with a ✕. */
+  #attachedList(from: Attachments): TemplateResult | typeof nothing {
+    if (from.files.length === 0) return nothing;
+    return html`
+      <ul class="attachments">
+        ${from.files.map((file) => this.#attachment(file, from))}
+      </ul>
+    `;
+  }
+
+  /** The paperclip, and the file picker it opens. */
+  #attachButton(into: Attachments): TemplateResult {
+    return html`
+      <input
+        type="file"
+        multiple
+        hidden
+        @change="${(event: Event) => {
+          const input = event.currentTarget as HTMLInputElement;
+          this.#attach([...input.files ?? []], into);
+          // So that the same file can be chosen again.
+          input.value = "";
+        }}"
+      >
+      <button
+        type="button"
+        class="attach plain"
+        title="Attach files, or paste or drop them here"
+        aria-label="Attach files"
+        @click="${(event: Event) =>
+          ((event.currentTarget as HTMLElement)
+            .previousElementSibling as HTMLInputElement | null)?.click()}"
+      >
+        <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
+          <path
+            d="M10.5 4.5 5.4 9.6a1.5 1.5 0 0 0 2.1 2.1l5.3-5.3a3 3 0 0 0-4.2-4.2L3.3 7.5a4.5 4.5 0 0 0 6.4 6.4l4.1-4.1"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.3"
+            stroke-linecap="round"
+          />
+        </svg>
+      </button>
+    `;
   }
 
   /**
@@ -4980,6 +5057,16 @@ export class HelmApp extends LitElement {
         </label>
       </details>
     `;
+    // Files go with the first prompt as with any later one: dropped on the
+    // form, pasted into the prompt, or picked.
+    const promptFiles = html`
+      <div class="prompt-files">
+        ${this.#attachButton(this.#newFiles)} ${this.#newFiles.files.length >
+            0
+          ? this.#attachedList(this.#newFiles)
+          : html`<span class="hint">Attach files, or paste or drop them</span>`}
+      </div>
+    `;
     const firstPrompt = html`
       <label>
         First prompt
@@ -4988,6 +5075,8 @@ export class HelmApp extends LitElement {
           data-draft="new:prompt"
           required
           rows="5"
+          @paste="${(event: ClipboardEvent) =>
+            this.#pasted(event, this.#newFiles)}"
           @input="${() => {
             // The branch it proposes, and the templates it offers,
             // follow the prompt.
@@ -4995,6 +5084,7 @@ export class HelmApp extends LitElement {
           }}"
         ></textarea>
       </label>
+      ${promptFiles}
     `;
     // Made anew when a template is put in, so every field is filled again.
     return html`
@@ -5002,7 +5092,13 @@ export class HelmApp extends LitElement {
         ${keyed(
           this.#formKey,
           html`
-            <form class="new-session" @submit="${this.#start}">
+            <form
+              class="new-session"
+              @submit="${this.#start}"
+              @dragover="${dropTarget}"
+              @drop="${(event: DragEvent) =>
+                this.#dropped(event, this.#newFiles)}"
+            >
               <div class="pane-head">
                 <button
                   type="button"
@@ -5027,8 +5123,11 @@ export class HelmApp extends LitElement {
                       required
                       rows="4"
                       placeholder="The outcome, not the steps"
+                      @paste="${(event: ClipboardEvent) =>
+                        this.#pasted(event, this.#newFiles)}"
                     ></textarea>
                   </label>
+                  ${promptFiles}
                   <label>
                     How <span class="muted">(optional: context, constraints, where to look)</span>
                     <textarea name="how" data-draft="new:how" rows="3"></textarea>
@@ -7035,59 +7134,13 @@ export class HelmApp extends LitElement {
           : html`
             <div
               class="composer"
-              @dragover="${(event: DragEvent) => {
-                // Without this the browser would open the file in helm's place.
-                if (event.dataTransfer?.types.includes("Files")) {
-                  event.preventDefault();
-                }
-              }}"
-              @drop="${(event: DragEvent) => {
-                if (!event.dataTransfer?.types.includes("Files")) return;
-                event.preventDefault();
-                this.#attach([...event.dataTransfer.files], attachments);
-              }}"
+              @dragover="${dropTarget}"
+              @drop="${(event: DragEvent) => this.#dropped(event, attachments)}"
             >
               ${this.#chipsView(session.id)}
-              ${attachments.files.length > 0
-                ? html`
-                  <ul class="attachments">
-                    ${attachments.files.map((file) =>
-                      this.#attachment(file, attachments)
-                    )}
-                  </ul>
-                `
-                : nothing}
-              <input
-                type="file"
-                multiple
-                hidden
-                @change="${(event: Event) => {
-                  const input = event.currentTarget as HTMLInputElement;
-                  this.#attach([...input.files ?? []], attachments);
-                  // So that the same file can be chosen again.
-                  input.value = "";
-                }}"
-              >
-              <button
-                type="button"
-                class="attach plain"
-                title="Attach files, or paste or drop them here"
-                aria-label="Attach files"
-                @click="${(event: Event) =>
-                  (event.currentTarget as HTMLElement).parentElement
-                    ?.querySelector<HTMLInputElement>("input[type=file]")
-                    ?.click()}"
-              >
-                <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
-                  <path
-                    d="M10.5 4.5 5.4 9.6a1.5 1.5 0 0 0 2.1 2.1l5.3-5.3a3 3 0 0 0-4.2-4.2L3.3 7.5a4.5 4.5 0 0 0 6.4 6.4l4.1-4.1"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.3"
-                    stroke-linecap="round"
-                  />
-                </svg>
-              </button>
+              ${this.#attachedList(attachments)} ${this.#attachButton(
+                attachments,
+              )}
               <textarea
                 rows="1"
                 data-draft="message:${session.id}"
@@ -7097,12 +7150,8 @@ export class HelmApp extends LitElement {
                 @input="${(event: Event) =>
                   this.#autosize(event.currentTarget as HTMLTextAreaElement)}"
                 @keydown="${this.#composerKey}"
-                @paste="${(event: ClipboardEvent) => {
-                  const files = filesIn(event.clipboardData);
-                  if (files.length === 0) return;
-                  event.preventDefault();
-                  this.#attach(files, attachments);
-                }}"
+                @paste="${(event: ClipboardEvent) =>
+                  this.#pasted(event, attachments)}"
               ></textarea>
               ${active
                 ? html`

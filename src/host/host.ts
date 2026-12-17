@@ -259,6 +259,7 @@ import {
   ARCHIVED_KIND,
   type ArchivedEvent,
   type ArchiveRequestEvent,
+  type AttachedFile,
   type BurnFlag,
   type BusReceived,
   CARRY_FAILED_KIND,
@@ -3141,8 +3142,8 @@ export class AgentHost implements HostApi {
       : command.sessionId;
     // The files themselves are kept in the data directory, not in the log.
     const recorded =
-      (command.kind === "feedback" || command.kind === "prompt") &&
-        command.files
+      (command.kind === "feedback" || command.kind === "prompt" ||
+          command.kind === "start") && command.files
         ? {
           ...command,
           files: command.files.map(({ name }) => ({ name, data: "" })),
@@ -3617,7 +3618,7 @@ export class AgentHost implements HostApi {
     }
     switch (command.kind) {
       case "start":
-        return this.#startSession(command, sessionId);
+        return this.#startAttached(command, sessionId);
       case "prompt":
         return this.#message(command, sessionId);
       case "feedback":
@@ -4896,6 +4897,29 @@ export class AgentHost implements HostApi {
     );
   }
 
+  /**
+   * A start from the page, with any files the human attached to the first
+   * prompt: saved once the start is sure to go ahead, and named after the
+   * prompt, as a later message's are.
+   */
+  #startAttached(
+    { files = [], ...command }: StartCommand,
+    sessionId: string,
+  ): Promise<Record<string, unknown>> {
+    if (files.length > 0 && !this.#config.dataDir) {
+      throw new CommandError("no-attachments", "This helm cannot keep files.");
+    }
+    return this.#startSession(
+      command,
+      sessionId,
+      null,
+      undefined,
+      files.length > 0 ? command.prompt.trim() : undefined,
+      [],
+      files,
+    );
+  }
+
   async #startSession(
     command: StartCommand,
     sessionId: string,
@@ -4905,8 +4929,13 @@ export class AgentHost implements HostApi {
     typed?: string,
     /** Files the person attached, which `command.prompt` names. */
     attached: SavedAttachment[] = [],
+    /**
+     * Files the person attached that are not saved yet: saved once nothing
+     * stands in the start's way, and named after the prompt.
+     */
+    files: AttachedFile[] = [],
   ): Promise<Record<string, unknown>> {
-    const prompt = command.prompt.trim();
+    let prompt = command.prompt.trim();
     if (!prompt) throw new CommandError("empty-prompt", "Write a prompt.");
     const named = this.#directory(command.cwd);
     // Blank asks helm to name the branch, from the prompt, once it is known
@@ -5005,10 +5034,15 @@ export class AgentHost implements HostApi {
           `above this one.`,
       );
     }
+    const title = oneLine(command.title ?? "") || titleFrom(prompt);
+    if (files.length > 0 && this.#config.dataDir) {
+      attached = saveAttachments(this.#config.dataDir, files);
+      prompt = `${prompt}\n\n${attachedNote(attached, provider)}`;
+    }
     const session = this.#store.createSession({
       id: sessionId,
       provider,
-      title: oneLine(command.title ?? "") || titleFrom(prompt),
+      title,
       cwd: real,
       repoRoot: repo.repoRoot,
       profile,

@@ -712,6 +712,40 @@ Deno.test({
   },
 });
 
+Deno.test("a claims session left in view is archived when helm starts", async () => {
+  const rigged = await rig(true, { maxGardenerRunsPerDay: 4 });
+  const { host, driver, store, run } = rigged;
+  const id = await gardenerPass(rigged);
+  driver.emit(id, claudeEvents.result(JSON.stringify({})));
+  await host.claimsEngine.settled();
+  // As a helm from before every pass was archived left it: in view, idle.
+  await run({ kind: "archive", sessionId: id, archived: false });
+  const human = await rigged.start("Keep it short.");
+  await host.stop();
+  assertEquals(store.session(id)!.archived, false);
+
+  const next = new AgentHost({
+    store,
+    drivers: [new FakeDriver()],
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: true,
+      idleReleaseMinutes: 0,
+      dataDir,
+      resumeInterrupted: false,
+      claims: { agents: false },
+    },
+    resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: "/repo/.git" }),
+  });
+  await next.start();
+  assertEquals(store.session(id)!.archived, true);
+  // The human's own sessions stay where they were.
+  assertEquals(store.session(human)!.archived, false);
+  await next.stop();
+});
+
 Deno.test("a stop that races the gardener's release still succeeds once the run is stopped", async () => {
   const rigged = await rig(true, { maxGardenerRunsPerDay: 4 });
   const { host, driver, run } = rigged;

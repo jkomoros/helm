@@ -5253,7 +5253,9 @@ export class HelmApp extends LitElement {
     const folders = description.recentDirectories;
     const cwd = String(
       this.#drafts.get("new:cwd") ??
-        readLastDirectory(browserStorage())?.cwd ?? folders[0] ?? "",
+        readLastDirectory(browserStorage(), description.directoryAliases)
+          ?.cwd ??
+        folders[0] ?? "",
     );
     this.#askDirectory(cwd);
     const other = this.#otherFolder || folders.length === 0 ||
@@ -6134,7 +6136,10 @@ export class HelmApp extends LitElement {
     const from = this.#currentId
       ? this.#sessions.get(this.#currentId)
       : undefined;
-    const last = readLastDirectory(browserStorage());
+    const last = readLastDirectory(
+      browserStorage(),
+      this.#description?.directoryAliases,
+    );
     const cwd = openingDirectory(
       last,
       from && from.role !== "claims" ? from.repoRoot : null,

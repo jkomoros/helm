@@ -58,3 +58,18 @@ Deno.test("the form opens on the last choice, else the open session's", () => {
   assertEquals(openingDirectory(null, "~/Code/site"), "~/Code/site");
   assertEquals(openingDirectory(null, null), null);
 });
+
+Deno.test("a last directory now a symlink reads as the folder it stands for", () => {
+  const storage = memory();
+  writeLastDirectory(storage, { cwd: "/Users/alice/Code/app-old" });
+  assertEquals(
+    readLastDirectory(storage, {
+      "/Users/alice/Code/app-old": "/Users/alice/Code/app",
+    }),
+    { cwd: "/Users/alice/Code/app" },
+  );
+  assertEquals(
+    readLastDirectory(storage, {})?.cwd,
+    "/Users/alice/Code/app-old",
+  );
+});

@@ -16,6 +16,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { validBranchName } from "../branch-name.ts";
+import { realDir } from "./real-dir.ts";
 
 /** The branch helm's checkout is meant to be on. */
 export const HOME_BRANCH = "main";
@@ -80,25 +81,49 @@ export function linkedWorktreeTop(dir: string): string | null {
 
 /**
  * The folders a new session is offered, from the repositories sessions ran
- * in (most recent first): each once, only those still there, and never a
- * linked worktree or anything under the directory helm makes worktrees in.
+ * in (most recent first): each once by its real path (a repository renamed
+ * with a symlink left at its old name is offered once, under the new name,
+ * as recent as either), only those still there, and never a linked worktree
+ * or anything under the directory helm makes worktrees in.
  */
 export function folderChoices(
   roots: Iterable<string>,
   worktreesRoot: string,
   limit: number,
-  exists: (dir: string) => boolean = existsSync,
+  real: (dir: string) => string | null = realDir,
   linked: (dir: string) => boolean = isLinkedWorktree,
 ): string[] {
-  const under = worktreesRoot.replace(/\/+$/, "");
-  const chosen: string[] = [];
+  const trimmed = worktreesRoot.replace(/\/+$/, "");
+  const unders = new Set([trimmed, real(trimmed) ?? trimmed]);
+  const inWorktrees = (dir: string) =>
+    [...unders].some((under) => dir === under || dir.startsWith(`${under}/`));
+  const chosen = new Set<string>();
   for (const root of new Set(roots)) {
-    if (chosen.length >= limit) break;
-    if (root === under || root.startsWith(`${under}/`)) continue;
-    if (!exists(root) || linked(root)) continue;
-    chosen.push(root);
+    if (chosen.size >= limit) break;
+    if (inWorktrees(root)) continue;
+    const resolved = real(root);
+    if (!resolved || chosen.has(resolved) || inWorktrees(resolved)) continue;
+    if (linked(resolved)) continue;
+    chosen.add(resolved);
   }
-  return chosen;
+  return [...chosen];
+}
+
+/**
+ * The paths among `roots` that are symlinks to another folder, each with
+ * the real path it stands for: what the page needs to show an old name it
+ * kept (its last directory) as the new one.
+ */
+export function folderAliases(
+  roots: Iterable<string>,
+  real: (dir: string) => string | null = realDir,
+): Record<string, string> {
+  const aliases: Record<string, string> = {};
+  for (const root of new Set(roots)) {
+    const resolved = real(root);
+    if (resolved && resolved !== root) aliases[root] = resolved;
+  }
+  return aliases;
 }
 
 /** The linked worktrees git lists for a repository, without the primary. */

@@ -6879,3 +6879,47 @@ button.plain.parked-chip {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/*
+ * An account blocked by its usage limit (docs/limit-stop.md): unmistakable.
+ * The reset's place says "blocked · lifts 12:02p" in the alert colour, and
+ * the bar is dimmed and striped.
+ */
+.usage-when.blocked,
+.usage-blocked,
+.usage-blocked-inline {
+  color: var(--error);
+  font-weight: 600;
+}
+
+.usage-blocked {
+  font-size: var(--rail-small);
+  margin: 2px 0 4px;
+}
+
+button.usage-line.blocked .meter {
+  opacity: 0.6;
+  background: repeating-linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--error) 30%, transparent) 0 3px,
+    transparent 3px 6px
+  );
+}
+
+.new-session .agent-switch .blocked-note {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--error);
+}
+
+.new-session .agent-switch label.blocked .mark {
+  opacity: 0.6;
+}
+
+.parked-mark.limit {
+  color: var(--error);
+}
+
+.ov-limit > h2 {
+  color: var(--error);
+}

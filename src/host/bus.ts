@@ -845,7 +845,13 @@ The user can pause an account. helm puts a child only on an active one:
 where every account of a provider is paused, spawn_session refuses a
 child there unless you name its \`provider\`, and then helm holds the
 child for the user's yes. Name such a provider only when the user asked
-for it; otherwise use one with an active account.`;
+for it; otherwise use one with an active account.
+
+An account at its usage limit takes no new work: where every account of a
+provider is blocked, spawn_session refuses a child there until the limit
+resets, and says when. Use another provider, or wait. A session whose turn a
+usage limit cut off, yours or a child's, is paused, and helm resumes it on
+its own once the limit resets.`;
 }
 
 /**
@@ -1328,7 +1334,9 @@ export class Bus {
         "Starts a sub-agent: a new helm session that works on `prompt` on " +
           "its own, with your permission mode and sandbox. It sees only " +
           "what the prompt says. Returns its session id at once; its final " +
-          "message is delivered to you when its turn ends.",
+          "message is delivered to you when its turn ends. A provider whose " +
+          "every account is at its usage limit is refused until the limit " +
+          "resets.",
         {
           prompt: {
             type: "string",

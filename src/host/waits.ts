@@ -27,11 +27,13 @@ import {
   type WaitEvent,
   WAITING_ON_USER_KIND,
   type WaitingOnUserEvent,
+  type WaitLimit,
   type WaitView,
   WAKE_REASON,
 } from "./types.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { oneLine } from "../lines.ts";
+import { providerLabel, resumePrompt } from "./limit-stop.ts";
 import { existsSync } from "node:fs";
 import type { Runner, RunResult } from "./pulls.ts";
 import { type CheckRunner, githubName } from "./lifecycle.ts";
@@ -566,6 +568,15 @@ export class WaitWatch {
           )),
       ].sort()[0] ?? null,
       ...(owed ? { owed } : {}),
+      ...(wait.limit
+        ? {
+          limit: {
+            resumesAt: wait.limit.resumesAt,
+            provider: wait.limit.provider,
+            profile: wait.limit.profile,
+          },
+        }
+        : {}),
       ...(this.#problemOf(session.id, owed ? null : open as Open)
         ? { problem: this.#problemOf(session.id, open as Open)! }
         : {}),
@@ -606,6 +617,51 @@ export class WaitWatch {
       }
     }
     return problems.length > 0 ? problems.join("; ") : null;
+  }
+
+  /**
+   * helm's own pause of a session a usage limit cut off: a wait whose one
+   * condition is the time it resumes, replacing any wait of the agent's
+   * (the agent's turn did not end by its choice). Its wake is the carry-on
+   * prompt; a message from the user ends it as any wait.
+   */
+  pauseForLimit(session: StoredSession, limit: WaitLimit): void {
+    const now = this.#port.now();
+    if (this.#open.has(session.id)) this.end(session.id, "replaced");
+    const wait: WaitEvent = {
+      id: this.#port.newId(),
+      conditions: [{ kind: "time", at: limit.resumesAt }],
+      summary: "Paused by its usage limit",
+      // A day past the resume: a wake held longer than that asks the user.
+      deadline: new Date(
+        Math.max(Date.parse(limit.resumesAt), now) + 86_400_000,
+      ).toISOString(),
+      parkedAt: new Date(now).toISOString(),
+      cwd: session.cwd,
+      limit,
+    };
+    const record = this.#port.append(
+      session.id,
+      helmEvent(
+        WAIT_KIND,
+        `Paused by ${
+          providerLabel(limit.provider)
+        }'s usage limit: helm resumes it at ` +
+          `${shortTime(limit.resumesAt)}. ${limit.text}`,
+        wait,
+      ),
+    );
+    this.#open.set(session.id, { seq: record.seq, wait });
+    this.#port.changed(session.id);
+  }
+
+  /**
+   * The newest pause for a usage limit, open or ended, for the backoff of
+   * the next: null when the newest wait is not one.
+   */
+  lastLimit(sessionId: string): WaitLimit | null {
+    return (this.#open.get(sessionId)?.wait ??
+      this.#ended.get(sessionId)?.wait)?.limit ?? null;
   }
 
   /**
@@ -1050,6 +1106,13 @@ export class WaitWatch {
           (ended?.end.why === "deadline" ? ended.wait : null);
         if (!wait) return;
         if (open) this.end(sessionId, "user", { issuedBy });
+        if (wait.limit) {
+          await this.#port.wake(
+            sessionId,
+            resumePrompt(wait.limit.provider, true),
+          );
+          return;
+        }
         await this.#port.wake(
           sessionId,
           `Woken by the user, before anything you waited on happened${
@@ -1733,8 +1796,10 @@ export class WaitWatch {
     const what = condition
       ? conditionText(condition, titleOf, this.#dreamTitle)
       : "a condition";
-    const text = `Woken: ${what} — ${end.evidence ?? "met"}. You parked ` +
-      `for: ${wait.summary}`;
+    const text = wait.limit
+      ? resumePrompt(wait.limit.provider, false)
+      : `Woken: ${what} — ${end.evidence ?? "met"}. You parked ` +
+        `for: ${wait.summary}`;
     this.#waking.add(sessionId);
     this.#port.wake(sessionId, text)
       .catch((error) => {

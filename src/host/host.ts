@@ -196,9 +196,19 @@ import type { Machines } from "../machines/machines.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import { claudeSpendsCredits, codexSpendsCredits } from "./overage.ts";
+import {
+  blockedRefusal,
+  LIMIT_STOP_WINDOW,
+  type LimitStop,
+  parseLimitStop,
+  RESUME_MARGIN_MS,
+  resumeAt,
+  turnErrorText,
+} from "./limit-stop.ts";
+import { turnSucceeded } from "./dialect.ts";
 import { claudeScopeLimit, SCOPE_WINDOW } from "./usage-scope.ts";
 import { codexWindows } from "./codex-driver.ts";
-import { chooseProfile } from "../client/usage.ts";
+import { blockedUntil, chooseProfile } from "../client/usage.ts";
 import {
   PullFinder,
   pullLinks,
@@ -386,6 +396,7 @@ import {
   type TemplateSuggestions,
   TO_SUBAGENT_KIND,
   type ToSubagentEvent,
+  WAIT_KIND,
   type WaitCommand,
   WAITING_ON_USER_KIND,
   type WaitingOnUserEvent,
@@ -1088,6 +1099,8 @@ export class AgentHost implements HostApi {
    * first look: it is not looked at again until it links another.
    */
   #watchFirstLooked = new Map<string, string>();
+  /** The newest turn end each session's limit check has looked at. */
+  readonly #limitChecked = new Map<string, number>();
   /** Each session's linked pull requests, as of the log's `seq`. */
   #links = new Map<string, { seq: number; links: string[] }>();
   /** The watch's looks, one at a time. */
@@ -2189,6 +2202,14 @@ export class AgentHost implements HostApi {
             : "unknown",
       },
     )?.profile ?? this.#defaultProfile(provider);
+  }
+
+  /** When a profile's usage limit lifts, ms; null if it is not blocked. */
+  #blockedUntil(profile: string): number | null {
+    return blockedUntil(
+      this.#store.limits().filter((limit) => limit.profile === profile),
+      this.#now(),
+    );
   }
 
   #isReserve(profile: string): boolean {
@@ -6064,6 +6085,12 @@ export class AgentHost implements HostApi {
       );
     }
     const profile = run ? run.profile : this.#startProfile(provider);
+    // Nothing new goes into a usage limit: `#startProfile` skips a blocked
+    // account, so one picked blocked means every one is.
+    const blocked = run ? null : this.#blockedUntil(profile);
+    if (blocked !== null) {
+      throw new BusError(blockedRefusal(provider, blocked, this.#now()));
+    }
     // Nothing new goes to an account the user paused unasked. A provider
     // whose every everyday account is paused takes a child only when the
     // agent named it, and then the child waits for the user's yes.
@@ -9130,6 +9157,90 @@ export class AgentHost implements HostApi {
       status,
     );
     this.#waits.statusChanged({ ...session, status, statusDetail: detail });
+    if (status === "idle" || status === "error") {
+      this.#limitStopCheck(sessionId);
+    }
+  }
+
+  /**
+   * A turn just ended: if its provider's usage limit cut it off, the account
+   * is recorded as blocked until the limit lifts, and the session is paused
+   * to be resumed then (docs/limit-stop.md). A turn that ran to its end on
+   * an account helm thought blocked unblocks it. Each turn is looked at
+   * once: only what came after its prompt and after the last pause.
+   */
+  #limitStopCheck(sessionId: string): void {
+    const session = this.#store.session(sessionId);
+    if (!session || session.archived || session.role === "claims") return;
+    const after = Math.max(
+      this.#store.lastEventOfKind(sessionId, "helm.prompt")?.seq ?? 0,
+      this.#store.lastEventOfKind(sessionId, WAIT_KIND)?.seq ?? 0,
+      this.#limitChecked.get(sessionId) ?? 0,
+    );
+    const ends = this.#store.eventsOfKinds(
+      sessionId,
+      ["result", "error", "helm.error"],
+      after,
+    ).filter((event) => event.parentToolUseId === null);
+    if (ends.length === 0) return;
+    this.#limitChecked.set(sessionId, ends.at(-1)!.seq);
+    const now = this.#now();
+    let stop: LimitStop | null = null;
+    for (const event of ends) {
+      const text = turnErrorText(event.kind, event.native);
+      stop = text ? parseLimitStop(text, now) ?? stop : stop;
+    }
+    const profile = session.profile;
+    if (!stop) {
+      const blocked = this.#store.limits().find((limit) =>
+        limit.profile === profile && limit.window === LIMIT_STOP_WINDOW &&
+        limit.status === "rejected"
+      );
+      if (blocked && ends.some((event) => turnSucceeded(event.native))) {
+        this.#store.writeLimit({
+          profile,
+          window: LIMIT_STOP_WINDOW,
+          status: "allowed",
+          utilization: null,
+          resetsAt: null,
+        });
+        this.#notify({ type: "limits", limits: this.limits() });
+      }
+      return;
+    }
+    const refusing = this.#store.limits().filter((limit) =>
+      limit.profile === profile && limit.status === "rejected" &&
+      limit.window !== LIMIT_STOP_WINDOW
+    );
+    const previous = this.#waits.lastLimit(sessionId);
+    const { at, backoffMs } = resumeAt(
+      stop,
+      refusing,
+      now,
+      previous?.backoffMs ?? null,
+    );
+    this.#store.writeLimit({
+      profile,
+      window: LIMIT_STOP_WINDOW,
+      status: "rejected",
+      utilization: null,
+      resetsAt: Math.ceil(
+        (at - (backoffMs === null ? RESUME_MARGIN_MS : 0)) /
+          1000,
+      ),
+    });
+    this.#notify({ type: "limits", limits: this.limits() });
+    this.#waits.pauseForLimit(session, {
+      provider: session.provider,
+      profile,
+      text: stop.text,
+      resumesAt: new Date(at).toISOString(),
+      backoffMs,
+    });
+    // Paused, not failed: the wait says what happened and when it resumes.
+    if (this.#store.session(sessionId)?.status === "error") {
+      this.#setStatus(sessionId, "idle");
+    }
   }
 
   /**

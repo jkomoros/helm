@@ -1385,6 +1385,7 @@ function waitSection(
   // above, among the decisions.
   const awaits = context.session.asks ? context.session.awaits : undefined;
   const draft = awaits?.kind === "action" && awaits.send ? awaits.send : null;
+  if (wait.limit) return limitSection(context, wait.limit, wait.owed, busy);
   return html`
     <section class="ov-wait">
       <h2>Waiting for</h2>
@@ -1445,6 +1446,48 @@ function waitSection(
             @click="${() => context.waitCommand("wake")}">Wake now</button>
           <button ?disabled="${busy}" title="Leave it be: it waits on nothing"
             @click="${() => context.waitCommand("stop")}">Stop waiting</button>
+        </div>
+      `}
+    </section>
+  `;
+}
+
+/**
+ * A session helm paused because its provider's usage limit cut a turn off:
+ * when it resumes, and the user's two ways out, Resume now or Don't resume.
+ */
+function limitSection(
+  context: OverviewContext,
+  limit: { resumesAt: string; provider: string },
+  owed: string | undefined,
+  busy: boolean,
+): TemplateResult {
+  const at = new Date(limit.resumesAt).toLocaleString([], {
+    weekday: "short",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  return html`
+    <section class="ov-wait ov-limit">
+      <h2>Paused by usage limit</h2>
+      <p class="wait-summary">Its turn was cut off by its account's usage
+        limit. ${owed
+          ? html`The limit has lifted; it resumes when ${
+            owed.replace(
+              /^it wakes /,
+              "",
+            )
+          }.`
+          : html`helm resumes it on the same account at ~${at}, with a
+            prompt to carry on.`} A message from you resumes it at once.</p>
+      ${owed ? nothing : html`
+        <div class="wait-actions">
+          <button ?disabled="${busy}"
+            title="Resume it now, though the limit may not have lifted"
+            @click="${() => context.waitCommand("wake")}">Resume now</button>
+          <button ?disabled="${busy}"
+            title="Leave it stopped: helm will not resume it"
+            @click="${() => context.waitCommand("stop")}">Don't resume</button>
         </div>
       `}
     </section>

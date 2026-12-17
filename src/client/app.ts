@@ -1061,6 +1061,7 @@ export class HelmApp extends LitElement {
         if (message.sessionId !== this.#currentId) return;
         if (message.reset || !this.#transcript) {
           this.#transcript = new Transcript();
+          this.#transcript.sessionId = message.sessionId;
           this.#transcript.add(message.events);
           // An answer that follows on from a seq does not say.
           this.#transcript.hasMoreBefore = message.hasMoreBefore ??

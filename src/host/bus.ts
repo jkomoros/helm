@@ -585,6 +585,10 @@ When a pitch or report you marked is superseded, or what it asked of the
 user is done, mark a new one or let it fold away as it ages: never let an
 old "Needs you" stand as if it were still owed.
 
+To show the user an image (a screenshot, a mockup), put it in your message
+as \`![caption](/absolute/path.png)\`: helm draws it there, from a file in
+your working directory or repository.
+
 ## One place for each status and question
 
 The Overview already shows the user each child's status and report, so do

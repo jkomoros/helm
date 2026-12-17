@@ -7,7 +7,7 @@
 import { type HostApi, type HostNotification } from "../host/types.ts";
 import { PANEL_CSP, panelPage } from "./panel-page.ts";
 import { SERVICE_WORKER } from "./service-worker.ts";
-import { ATTACHED_IMAGES } from "../host/images.ts";
+import { ATTACHED_IMAGES, LOCAL_IMAGES } from "../host/images.ts";
 import type { PageAssets } from "./assets.ts";
 import {
   authorize,
@@ -517,6 +517,34 @@ export function createHandler(options: WebServerOptions) {
     });
   };
 
+  /**
+   * An image an agent's message names by its path, for the transcript to
+   * show. Only helm's own page may load it, and the host serves it only
+   * from the directories that session works in.
+   */
+  const local = (request: Request, url: URL): Response => {
+    if (request.headers.get("sec-fetch-site") !== "same-origin") {
+      return new Response("Images load only in helm's page", { status: 403 });
+    }
+    const sessionId = decodeURIComponent(
+      url.pathname.slice(LOCAL_IMAGES.length),
+    );
+    const path = url.searchParams.get("path");
+    const image = path ? host.localImage(sessionId, path) : undefined;
+    if (!image) return new Response("Not found", { status: 404 });
+    return new Response(image.data, {
+      headers: {
+        "content-type": image.type,
+        // The file may change under the same path.
+        "cache-control": "private, no-cache",
+        "x-content-type-options": "nosniff",
+        "content-security-policy":
+          "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        "referrer-policy": "no-referrer",
+      },
+    });
+  };
+
   const handler = (request: Request): Response | Promise<Response> => {
     const auth = authorize(request.headers, options.allowedLogins);
     if (!auth.ok) return new Response(auth.reason, { status: 403 });
@@ -596,6 +624,7 @@ export function createHandler(options: WebServerOptions) {
     }
     if (url.pathname.startsWith("/panel/")) return panel(request, url);
     if (url.pathname.startsWith(ATTACHED_IMAGES)) return attached(request, url);
+    if (url.pathname.startsWith(LOCAL_IMAGES)) return local(request, url);
     return new Response("Not found", { status: 404 });
   };
 

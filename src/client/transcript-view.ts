@@ -588,7 +588,11 @@ export class TranscriptView extends LitElement {
                 item.text,
                 "msg-corner",
               )}${unsafeHTML(
-                renderMarkdown(item.text),
+                renderMarkdown(
+                  item.text,
+                  true,
+                  this.transcript?.sessionId || undefined,
+                ),
               )}</div>
         `;
       case "note":

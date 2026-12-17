@@ -245,8 +245,11 @@ export function quoteRange(root: Element, quote: string): Range | null {
 /** Labels drawn as their own kind of card; any other label is open text. */
 const KNOWN_CARDS = new Set(["pitch", "plan", "report", "done-when"]);
 
-function markdown(text: string): TemplateResult {
-  return html`<div class="md">${unsafeHTML(renderMarkdown(text))}</div>`;
+/** `session`, when given, draws the local images the text names. */
+function markdown(text: string, session?: string): TemplateResult {
+  return html`<div class="md">${
+    unsafeHTML(renderMarkdown(text, true, session))
+  }</div>`;
 }
 
 const progressCache = new Map<string, string>();
@@ -259,13 +262,14 @@ const progressCache = new Map<string, string>();
 function markdownWithProgress(
   text: string,
   progress: OverviewProgress,
+  session: string,
 ): TemplateResult {
   const states = progress.items.map((item) => item.state).join(",");
-  const key = `${states}\u0000${text}`;
+  const key = `${session}\u0000${states}\u0000${text}`;
   let out = progressCache.get(key);
   if (out === undefined) {
     const box = document.createElement("div");
-    box.innerHTML = renderMarkdown(text);
+    box.innerHTML = renderMarkdown(text, true, session);
     const items = box.querySelectorAll("li");
     // Where the page reads the list otherwise than helm numbered it, no item
     // is drawn: a mark on the wrong item would mislead.
@@ -504,8 +508,8 @@ function markCard(
             : ""
         }">${
           mark.progress?.at
-            ? markdownWithProgress(mark.text, mark.progress)
-            : markdown(mark.text)
+            ? markdownWithProgress(mark.text, mark.progress, context.session.id)
+            : markdown(mark.text, context.session.id)
         }</div>`}
       ${mark.progress?.note
         ? html`<p class="progress-note muted">${mark.progress.note}</p>`
@@ -616,6 +620,7 @@ function replyCard(
         <div class="ov-text ${long && !open ? "clamped" : ""}"
           data-comment-on="reply" data-reply="${reply.seq}">${markdown(
             reply.text,
+            context.session.id,
           )}</div>
       `}
       ${long && !reply.streaming
@@ -896,7 +901,7 @@ function memberRow(
               ${member.goal
                 ? html`<p class="member-goal muted">Goal: ${member.goal}</p>`
                 : nothing}
-              ${markdown(member.report.text)}
+              ${markdown(member.report.text, member.sessionId)}
               ${failed ? nothing : html`
                 <button class="plain" @click="${() => context.toggle(key)}">
                   Less

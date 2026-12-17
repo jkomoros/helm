@@ -2527,6 +2527,15 @@ export interface HostApi {
   attachedImage(
     ref: string,
   ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined;
+  /**
+   * An image an agent's message names by its absolute path, for the page to
+   * show: only from a directory the session, its repository or a child of it
+   * works in, or helm's attachments. Undefined for anything else.
+   */
+  localImage(
+    sessionId: string,
+    path: string,
+  ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined;
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }

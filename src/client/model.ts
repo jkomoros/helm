@@ -375,6 +375,8 @@ export function isSubagentTool(name: string): boolean {
 
 /** One session's log as the page holds it. */
 export class Transcript {
+  /** Whose it is: the page draws the images its messages name from there. */
+  sessionId = "";
   /** Sequence number of the newest event held; 0 when none. */
   lastSeq = 0;
   hasMoreBefore = false;

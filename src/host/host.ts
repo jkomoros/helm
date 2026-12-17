@@ -26,6 +26,7 @@ import {
   type SavedAttachment,
 } from "./attachments.ts";
 import { imageType } from "./images.ts";
+import { readLocalImage } from "./local-images.ts";
 import {
   Bus,
   BUS_BURN,
@@ -1868,6 +1869,26 @@ export class AgentHost implements HostApi {
   ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined {
     const { dataDir } = this.#config;
     return dataDir ? readAttachedImage(dataDir, ref) : undefined;
+  }
+
+  localImage(
+    sessionId: string,
+    path: string,
+  ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined {
+    const session = this.#store.session(sessionId);
+    if (!session) return undefined;
+    // Where it works, its repository, and where its children work: a parent
+    // shows the user what a child made.
+    const roots = [
+      session.cwd,
+      session.repoRoot,
+      ...this.#store.listSessions()
+        .filter((other) => other.parentId === sessionId)
+        .map((child) => child.cwd),
+    ];
+    const { dataDir } = this.#config;
+    if (dataDir) roots.push(join(dataDir, "attachments"));
+    return readLocalImage(path, roots);
   }
 
   directoryInfo(named: string): DirectoryInfo | undefined {

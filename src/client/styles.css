@@ -6513,3 +6513,31 @@ button.plain.parked-chip {
   width: auto;
   margin: 0;
 }
+
+/*
+ * Images a message names by path. A row of thumbnails under the paragraph
+ * or item: a fixed height, so a tall mockup is no wall; whole on a click.
+ */
+.md .md-images {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.md a.md-image {
+  display: inline-block;
+  line-height: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--raised);
+}
+
+.md a.md-image img {
+  display: block;
+  height: 160px;
+  width: auto;
+  max-width: min(320px, 100%);
+  object-fit: contain;
+}

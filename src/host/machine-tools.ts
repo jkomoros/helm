@@ -59,14 +59,17 @@ export function machineTools(options: MachineToolsOptions): SessionTool[] {
       name: "run_on_machine",
       asksPermission: true,
       description:
-        "Runs a shell command on another of the user's Macs, such as the " +
-        "laptop they are sitting at, and returns its output when it ends. " +
-        "Use it for work that is about that Mac: installing an app there, " +
-        "looking after a service running there. Everything else belongs on " +
-        "this Mac, with your ordinary tools. The command runs as the user, " +
-        "in zsh, with no terminal and no input. That Mac has its own files: " +
-        "a path here is not the same file there. The user chooses which " +
-        "machines this session may use; check_machines lists them.",
+        "Runs a shell command on another of the user's Macs and returns its " +
+        "output when it ends. Use it only for work the user has sent there, " +
+        "or that is plainly about that Mac (they said the thing runs there; " +
+        "install an app on the laptop they sit at). Everything else belongs " +
+        "on this Mac, with your ordinary tools. A linked Mac is not where " +
+        "missing things are: if you cannot find something here, do not " +
+        "guess it is on another Mac, and do not ask the user to let you use " +
+        "one; ask them where it is, or go without. The command runs as the " +
+        "user, in zsh, with no terminal and no input. That Mac has its own " +
+        "files: a path here is not the same file there. The user chooses " +
+        "which machines this session may use; check_machines lists them.",
       parameters: {
         machine: { type: "string", description: "The machine's name" },
         command: { type: "string", description: "The command, for zsh -lc" },
@@ -91,7 +94,9 @@ export function machineTools(options: MachineToolsOptions): SessionTool[] {
           return refused(
             `The user has not let this session use ${machine}. Only they ` +
               "can, in helm: the session's ⋯ menu, under “Machines it may " +
-              "use”. Ask them if you need it.",
+              "use”. Ask them only if they sent you to work there; if you " +
+              "are looking for something you could not find here, ask them " +
+              "where it is instead.",
           );
         }
         const command = String(args.command);
@@ -139,18 +144,19 @@ export function machineTools(options: MachineToolsOptions): SessionTool[] {
     {
       name: "check_machines",
       description:
-        "Lists the user's other Macs that are linked to helm, whether this " +
-        "session may use each and whether it is connected, and reports " +
-        "commands this session ran there whose results it has not had: " +
-        "after a lost connection, or a restart of helm. A result is reported " +
-        "once.",
+        "Lists the user's other Macs that are linked to helm, with the " +
+        "user's note on each, whether this session may use each and whether " +
+        "it is connected, and reports commands this session ran there whose " +
+        "results it has not had: after a lost connection, or a restart of " +
+        "helm. A result is reported once. Being linked does not mean a Mac " +
+        "has what you are looking for: use one only where the user sent you.",
       parameters: {},
       run() {
         const mine = allowed();
-        const lines = machines.list().map(({ name, connected, host }) =>
-          `- ${name}${host ? ` (${host})` : ""}: ${
-            connected ? "connected" : "not connected"
-          }, ${
+        const lines = machines.list().map(({ name, connected, host, note }) =>
+          `- ${name}${host ? ` (${host})` : ""}${
+            note ? ` [the user's note: ${note}]` : ""
+          }: ${connected ? "connected" : "not connected"}, ${
             mine.includes(name)
               ? "this session may use it"
               : "the user has not let this session use it"

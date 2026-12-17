@@ -4,6 +4,7 @@
  *   deno task machine add <name>       links a Mac, and prints its code
  *   deno task machine remove <name>
  *   deno task machine list
+ *   deno task machine note <name> [text]   what agents are told of it
  *
  * On the other Mac:
  *
@@ -99,9 +100,29 @@ ${argument}:
     }
     console.log(`${argument} is no longer linked.`);
     break;
-  case "list":
-    console.log(enrolment().names().join("\n") || "No machine is linked.");
+  case "list": {
+    const linked = enrolment();
+    console.log(
+      linked.names().map((name) => {
+        const note = linked.note(name);
+        return note ? `${name}: ${note}` : name;
+      }).join("\n") || "No machine is linked.",
+    );
     break;
+  }
+  case "note": {
+    // The rest of the line, so the note needs no quotes.
+    const text = Deno.args.slice(2).join(" ");
+    if (!argument || !enrolment().setNote(argument, text)) {
+      fail(`No machine is linked as ${argument ?? "(no name given)"}.`);
+    }
+    console.log(
+      text.trim()
+        ? `Agents are told of ${argument}: ${text.trim()}`
+        : `${argument} has no note.`,
+    );
+    break;
+  }
   case "join": {
     if (!argument) fail("Give home's address, as you open helm in a browser.");
     try {
@@ -169,7 +190,8 @@ ${config.name} can now run commands on this Mac while this runs:
   }
   default:
     console.error(
-      "deno task machine add|remove <name> | list | join <address> | run",
+      "deno task machine add|remove <name> | note <name> [text] | list | " +
+        "join <address> | run",
     );
     Deno.exit(2);
 }

@@ -6967,7 +6967,8 @@ export class HelmApp extends LitElement {
    */
   #decisions(session: SessionRecord, view: SessionView): Decision[] {
     return [
-      this.#archiveDecision(session),
+      // The chat offers it under the closing words instead: `#archiveLine`.
+      view === "overview" ? this.#archiveDecision(session) : null,
       this.#actionDecision(session),
       this.#deadlineDecision(session),
       view === "chat" ? this.#markDecision(session) : null,
@@ -7065,6 +7066,48 @@ export class HelmApp extends LitElement {
       }],
       busy: this.#busy.has(busy),
     };
+  }
+
+  /**
+   * In the chat, a session's request to be archived, when it is the user's
+   * to answer: one line right under its closing words, where the eye is
+   * when the turn ends, with Archive and Keep. Words that say not yet go in
+   * the composer; the request stands through them, as on the overview.
+   */
+  #archiveLine(session: SessionRecord): TemplateResult | typeof nothing {
+    const reason = archiveAsk(session);
+    if (reason === null) return nothing;
+    const busy = `archive-ask:${session.id}`;
+    const working = this.#busy.has(busy);
+    return html`
+      <div class="item archive-line" role="group" aria-label="Asks to be archived">
+        <span
+          class="archive-line-text"><strong>Ready to archive</strong>${reason
+            ? html`
+              · <span title="${plainInline(reason)}">${inlineMarkdown(
+                reason,
+              )}</span>
+            `
+            : nothing}</span>
+        <span class="archive-line-actions">
+          <button
+            class="primary"
+            ?disabled="${working}"
+            title="Archive it. You can unarchive it later."
+            @click="${() => this.#archive(session, true, busy)}"
+          >Archive</button>
+          <button
+            ?disabled="${working}"
+            title="Keep it: turn the request down"
+            @click="${() =>
+              this.#command(
+                { kind: "dismiss-archive-request", sessionId: session.id },
+                busy,
+              )}"
+          >Keep</button>
+        </span>
+      </div>
+    `;
   }
 
   /**
@@ -9019,6 +9062,17 @@ export class HelmApp extends LitElement {
       : undefined;
     const running = (session?.subagents ?? [])
       .filter((agent) => agent.state === "running").map((agent) => agent.id);
+    // The offer to archive, under the closing words: redrawn when it changes.
+    const tailKey = session && archiveAsk(session) !== null
+      ? `${session.id}\n${archiveAsk(session)}\n${
+        this.#busy.has(`archive-ask:${session.id}`)
+      }`
+      : "";
+    if (main && main.tailKey !== tailKey) {
+      main.tailKey = tailKey;
+      main.tail = session ? this.#archiveLine(session) : nothing;
+      main.requestUpdate();
+    }
     for (const view of [main, nested]) {
       if (!view || [...view.runningCalls].join() === running.join()) continue;
       view.runningCalls = new Set(running);

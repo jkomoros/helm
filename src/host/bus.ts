@@ -583,7 +583,12 @@ sessions at once. ${choice}
   child's turn.
 - When your work is done and nothing of it is left uncommitted, propose
   any follow-ups (see propose_dream below), call request_archive with a
-  one-line reason, then end your turn. With a parent,
+  one-line reason, then end your turn. Be quick to ask: when the user
+  tells you to stop or stand down, says that is all, or thanks you for
+  what you did, or the purpose of the conversation is met (a chat that
+  wrote no code too), call it in that same turn, and say in your closing
+  words that you asked to be archived. Any turn you end with nothing left
+  for you to do should ask. With a parent,
   it is asked along with your report and may archive you; otherwise, or if
   it does not, the user is offered a button. Do not ask while work of yours
   is still running or waiting on someone, nor (the user's rule) before
@@ -1537,7 +1542,11 @@ export class Bus {
       tool(
         "request_archive",
         "Asks for this session to be archived, once its work is done and " +
-          "nothing of it is left uncommitted. The user's rule: ask only " +
+          "nothing of it is left uncommitted. Be quick to ask: when the " +
+          "user tells you to stop or stand down, says that is all, or " +
+          "thanks you, or the conversation's purpose is met (a chat with " +
+          "no code too), call it in that same turn, and any turn you end " +
+          "with nothing left to do. The user's rule: ask only " +
           "once your pull requests are merged and CI on main is green; helm " +
           "refuses while one is open or its merge is not yet green, and " +
           "withdraws a standing request if that changes (park_until the " +
@@ -3626,7 +3635,8 @@ export class Bus {
           `not, the user is offered a button.`
         : `Asked. When this turn ends, the user is offered a button to ` +
           `archive this session.`) +
-      ` End your turn now. The offer stands through later turns until ` +
+      ` End your turn now, and say in your closing words that you asked ` +
+      `to be archived. The offer stands through later turns until ` +
       `it is taken up or turned down; if you are given real new work, ` +
       `withdraw it (withdraw: true) first.${dirt}${dream}`;
   }

@@ -133,6 +133,13 @@ export class TranscriptView extends LitElement {
    * alone cannot say.
    */
   runningCalls: ReadonlySet<string> = new Set();
+  /**
+   * Drawn under the last item of the session's own scope while it is not
+   * working: the page's offer to archive it, right under its closing words.
+   */
+  tail: unknown = nothing;
+  /** What `tail` was drawn for, so the page redraws it only on a change. */
+  tailKey = "";
   #limit = WINDOW;
   #stuck = true;
   #open = new Set<string>();
@@ -765,6 +772,9 @@ export class TranscriptView extends LitElement {
       ${draft.map((block) => this.#draft(block))}
       ${this.working && draft.length === 0
         ? html`<div class="item working-line"><span></span><span></span><span></span></div>`
+        : nothing}
+      ${this.scope === "" && !this.working && draft.length === 0
+        ? this.tail
         : nothing}
     `;
   }

@@ -88,22 +88,45 @@
   box-sizing: border-box;
 }
 
+/*
+ * The page never scrolls, nor pans sideways, nor bounces: it is pinned to the
+ * screen, and only the panes inside it scroll. On a phone anything else lets
+ * a drag, the keyboard or one wide line carry the whole page off screen.
+ */
 html,
 body {
   height: 100%;
   margin: 0;
+  overflow: hidden;
   background: var(--bg);
   color: var(--text);
   overscroll-behavior: none;
 }
 
+body {
+  position: fixed;
+  inset: 0;
+}
+
+/*
+ * The visible screen, every pixel of it: with the iOS keyboard up, the part
+ * above the keyboard (app.ts follows the visual viewport into --app-top and
+ * --app-height). clip, not hidden, so nothing can scroll it, not even a
+ * scrollIntoView.
+ */
 helm-app {
   display: block;
-  height: 100dvh;
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: var(--app-top, 0px);
+  height: var(--app-height, 100dvh);
+  overflow: clip;
 }
 
 .app {
   display: grid;
+  overflow: clip;
   grid-template-columns: 300px minmax(0, 1fr);
   /*
    * One row, the whole height. Anything else put in the grid gets a row of
@@ -1950,6 +1973,23 @@ option.reserve {
 
 .banner.error {
   color: var(--error);
+}
+
+/*
+ * The panes that scroll do so up and down only: what is too wide (code, a
+ * table) scrolls sideways on its own. At its end a pane does not hand the
+ * drag on to the page.
+ */
+.sidebar,
+.sidebar .groups,
+.transcript,
+.overview,
+.details-rail,
+.new-session,
+.claims-body,
+.dreams-body {
+  overflow-x: hidden;
+  overscroll-behavior: contain;
 }
 
 /* Transcript */

@@ -409,9 +409,24 @@ Deno.test("an interrupt withdraws held acts instead of leaving them pending", as
     issuedBy: "local",
     sessionId: id,
   });
-  assertEquals((await decision).outcome, "deny");
+  const denied = await decision;
+  assertEquals(denied.outcome, "deny");
+  // helm ended it, not the user, and the agent is told so.
+  assert(denied.message?.includes("the user did not decline it"));
   assertEquals(store.heldAct(act.id)!.status, "cancelled");
   assertEquals(host.listSessions()[0].heldCount, 0);
+  await host.stop();
+});
+
+Deno.test("a held act ended with its process says helm ended it, not the user", async () => {
+  const { host, driver, start } = await rig();
+  const id = await start();
+  const decision = driver.ask(id, "Bash", { command: "deno fmt" });
+  driver.close(id);
+  const denied = await decision;
+  assertEquals(denied.outcome, "deny");
+  assert(denied.message?.startsWith("helm cancelled this request"));
+  assert(denied.message?.includes("the user did not decline it"));
   await host.stop();
 });
 
@@ -1100,6 +1115,65 @@ Deno.test("a resumed agent is told which permission request was dropped", async 
     assert(call.method === "prompt");
     assert(call.input.text.includes("dropped unanswered"));
     assert(call.input.text.includes('- Bash {"command":"rm -r build"}'));
+    await shutDown(second);
+  });
+});
+
+Deno.test("a call the restart cancelled is told to the agent as helm's, not the user's", async () => {
+  await acrossRestarts(async (open) => {
+    const first = await open();
+    const id = await first.start();
+    first.driver.emit(id, claudeEvents.init());
+    first.driver.emit(
+      id,
+      claudeEvents.toolUse("Bash", "toolu_fmt", { command: "deno fmt" }),
+    );
+    // What Claude Code writes when the restart cancels the pending prompt.
+    first.driver.emit(id, {
+      type: "user",
+      parent_tool_use_id: null,
+      message: {
+        role: "user",
+        content: [{
+          type: "tool_result",
+          tool_use_id: "toolu_fmt",
+          is_error: true,
+          content: "The user doesn't want to take this action right now. " +
+            "STOP what you are doing and wait for the user to tell you how " +
+            "to proceed.",
+        }],
+      },
+    });
+    await shutDown(first);
+
+    const second = await open();
+    await settle();
+    const call = second.driver.calls[0];
+    assert(call.method === "prompt");
+    assert(call.input.text.includes("did not finish before the restart"));
+    assert(call.input.text.includes('- Bash {"command":"deno fmt"}'));
+    assert(call.input.text.includes("the user did not decline it"));
+    await shutDown(second);
+  });
+});
+
+Deno.test("a call that finished before the restart is not told as cut off", async () => {
+  await acrossRestarts(async (open) => {
+    const first = await open();
+    const id = await first.start();
+    first.driver.emit(id, claudeEvents.init());
+    first.driver.emit(
+      id,
+      claudeEvents.toolUse("Bash", "toolu_ls", { command: "ls" }),
+    );
+    first.driver.emit(id, claudeEvents.toolResult("toolu_ls", "README.md"));
+    await shutDown(first);
+
+    const second = await open();
+    await settle();
+    const call = second.driver.calls[0];
+    assert(call.method === "prompt");
+    assert(!call.input.text.includes("did not finish"));
     await shutDown(second);
   });
 });

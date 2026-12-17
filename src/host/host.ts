@@ -652,6 +652,57 @@ interface CutOff {
   running: string[];
   /** Permission requests that were open, which the restart dropped. */
   dropped: string[];
+  /**
+   * The agent's last tool calls that did not finish well: no result, or an
+   * error, which may be the provider's own "the user doesn't want" text
+   * written as the restart cancelled a pending permission.
+   */
+  unfinished?: string[];
+}
+
+/** What helm tells an agent of a permission request helm itself ended. */
+export function helmCancelled(reason: string): string {
+  return `helm cancelled this request (${reason}); the user did not decline ` +
+    "it. If you still need it, try it again: it asks for permission as usual.";
+}
+
+/** A tool call in a line, for an agent told that it was cut off. */
+function describeCall(name: string, input: unknown): string {
+  const text = JSON.stringify(input ?? {});
+  return `${name} ${
+    text.length > DROPPED_INPUT_LENGTH
+      ? `${text.slice(0, DROPPED_INPUT_LENGTH)}…`
+      : text
+  }`;
+}
+
+/** Whether a Claude tool result event reports an error. */
+function toolResultFailed(native: unknown): boolean {
+  const message = isRecord(native) ? native.message : undefined;
+  const content = isRecord(message) ? message.content : undefined;
+  return Array.isArray(content) &&
+    content.some((block) =>
+      isRecord(block) && block.type === "tool_result" && block.is_error === true
+    );
+}
+
+/**
+ * The tool calls of the agent's last message (Claude's shape) whose result
+ * was an error or never came, given the results recorded after it.
+ */
+function unfinishedCalls(
+  last: EventRecord,
+  results: Map<string, boolean>,
+  skip: Set<string>,
+): string[] {
+  const message = isRecord(last.native) ? last.native.message : undefined;
+  const content = isRecord(message) ? message.content : undefined;
+  if (!Array.isArray(content)) return [];
+  return content.filter((block): block is Record<string, unknown> =>
+    isRecord(block) && block.type === "tool_use" &&
+    typeof block.name === "string" && typeof block.id === "string" &&
+    !skip.has(block.id) && results.get(block.id) !== true
+  ).map((block) => describeCall(block.name as string, block.input));
 }
 
 const DROPPED_INPUT_LENGTH = 200;
@@ -696,6 +747,16 @@ function resumeText(
   if (cutOff.dropped.length > 0) {
     text += `\n\nThese permission requests were open and were dropped ` +
       `unanswered; ask again if you still need them:\n${list(cutOff.dropped)}`;
+  }
+  if (cutOff.unfinished?.length) {
+    text += "\n\nThese tool calls of yours did not finish before the " +
+      `restart:\n${list(cutOff.unfinished)}`;
+  }
+  if (as === "working") {
+    text += "\n\nIf a tool call came back refused, cancelled, or as " +
+      "something the user doesn't want, around when helm restarted, the " +
+      "restart did that, not the user: the user did not decline it. Run it " +
+      "again if you still need it; it asks for permission as usual.";
   }
   if (bus) {
     text += "\n\nSessions you started with spawn_session are not lost: helm " +
@@ -1479,13 +1540,30 @@ export class AgentHost implements HostApi {
     // any other delivery; one it holds stays in its ledger.
     const again: EventRecord[] = [];
     const fromHelm: string[] = [];
+    // Tool results seen after the agent last spoke: whether each succeeded.
+    const results = new Map<string, boolean>();
+    const droppedIds = new Set<string>();
+    let unfinished: string[] = [];
     let fruitless = 0;
     for (
       const event of this.#store.eventsTail(sessionId, RESUME_LOOKBACK).events
         .reverse()
     ) {
-      // Anything the agent said shows that it had what came before.
-      if (event.source === "provider" && event.kind === "assistant") break;
+      // Anything the agent said shows that it had what came before. Its
+      // last tool calls that did not finish well were cut off by the
+      // restart, whatever their result says of the user.
+      if (event.source === "provider" && event.kind === "assistant") {
+        if (as === "working") {
+          unfinished = unfinishedCalls(event, results, droppedIds);
+        }
+        break;
+      }
+      if (
+        event.source === "provider" && event.kind === "tool_result" &&
+        event.toolUseId
+      ) {
+        results.set(event.toolUseId, !toolResultFailed(event.native));
+      }
       if (event.kind === "helm.resumed") fruitless++;
       // A permission request the restart dropped, by either process.
       if (
@@ -1493,9 +1571,9 @@ export class AgentHost implements HostApi {
         isRecord(event.native.heldAct) &&
         event.native.heldAct.status === "orphaned"
       ) {
-        dropped.unshift(
-          describeAct(event.native.heldAct as unknown as HeldAct),
-        );
+        const act = event.native.heldAct as unknown as HeldAct;
+        dropped.unshift(describeAct(act));
+        if (act.toolUseId) droppedIds.add(act.toolUseId);
       }
       if (event.kind === "helm.prompt" && isRecord(event.native)) {
         // What helm wrote itself is not told back as the user's.
@@ -1511,6 +1589,7 @@ export class AgentHost implements HostApi {
     const cutOff = {
       running: this.#cutOff.get(sessionId) ?? [],
       dropped,
+      unfinished,
     };
     this.#cutOff.delete(sessionId);
     // Something about this session may be what stops helm. Trying for ever
@@ -7018,7 +7097,9 @@ export class AgentHost implements HostApi {
     const sessionId = request.nativeSessionId;
     const withdrawn: PermissionDecision = {
       outcome: "deny",
-      message: "The request was withdrawn before it was answered.",
+      message: helmCancelled(
+        "the turn was interrupted or helm stopped before it was answered",
+      ),
     };
     const asking = this.#store.session(sessionId);
     if (signal.aborted || !asking) return Promise.resolve(withdrawn);
@@ -7446,7 +7527,10 @@ export class AgentHost implements HostApi {
         null,
         null,
       );
-      waiter?.({ outcome: "deny", message: "The session ended." });
+      waiter?.({
+        outcome: "deny",
+        message: helmCancelled("the session's process ended"),
+      });
     }
     // Its background work ended with its process. While helm stops, the
     // next start records that instead.

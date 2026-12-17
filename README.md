@@ -897,8 +897,8 @@ priority (`profilePriorities` in its `desktop/config.json`), is a fallback used
 only with the user's say-so. It is marked "reserve" in every picker, in the
 usage panel, the session header and the details rail, and it is never the
 default profile, the starting choice in a picker, a sub-agent's profile (a child
-of a session on one runs on the least used everyday profile, as every child
-does) or the profile helm's own calls (naming, claims) run on. Starting a
+of a session on one runs on the everyday profile `chooseProfile` picks, as every
+child does) or the profile helm's own calls (naming, claims) run on. Starting a
 session on one, or moving one there, is refused unless the command says the user
 agreed (`useReserve`), which the page sends only after asking "… is a reserve
 account, used only with your permission. Use it for this session?". A session
@@ -908,7 +908,7 @@ already there needs no new question for each message.
 panel has Pause / Resume (`set-profile-paused`, kept in the `paused_profiles`
 table; only the user's own command changes it). A paused account is shown
 "paused" (dimmed when the panel is folded), and is passed over as a reserve one
-is: it is never the default profile, the form's starting choice, a least-used
+is: it is never the default profile, the form's starting choice, an automatic
 pick or a sub-agent's profile while its provider has an active account. You can
 still pick it by hand, with no question, and sessions already running there go
 on. Where every everyday account of a provider is paused, `spawn_session`
@@ -933,23 +933,35 @@ later message to the session too, so nothing outside the repository starts
 without the user's tap. Agents are told to propose such a session rather than
 ask the user to paste a brief into one.
 
-**A new session starts on the least used account.** Left unchosen, the
-new-session form's profile, and the profile of a session started without one
+**A new session starts where quota would otherwise go unused.** Left unchosen,
+the new-session form's profile, and the profile of a session started without one
 (every sub-agent spawned over the bus, on its parent's provider or another), is
-the provider's everyday profile with the most room: `leastUsedProfile` in
-`src/client/usage.ts`, one rule for the page and the host. A profile's load is
-its fullest usage window still running, a refusing window counting as full and
-one past its reset as spent; Claude's weekly limit on its top-tier model alone
-(`seven_day_scope`, `src/host/usage-scope.ts`) is left out, as a session on any
-other model is not held to it. Profiles known to be under 80% come first, least
-used first, one signed in with no figures counting as 0% (it has very likely not
-been used); then those helm knows nothing of, neither figures nor login (fresh,
-used elsewhere, or signed out: it cannot tell); then those at 80% or more. One
-known to be signed out is never chosen. Ties go to the configured default, then
-to the order profiles are listed in, so with no figures at all the configured
-default stands. A reserve profile is never chosen. The form marks its pick
-"least used", and keeps a profile chosen by hand. A sub-agent is picked for
-afresh, so a family's work spreads across the everyday accounts; spawn_session
+the provider's everyday profile whose quota is most at risk of going unused:
+`chooseProfile` in `src/client/usage.ts`, one rule for the page and the host.
+Two accounts at the same use are not equal: one whose week resets tomorrow loses
+what it has left, one resetting in five days does not. So a profile's week is
+read for its expected leftover at its reset: its room, less what its own pace
+(the forecast's `rate`, else the week's average so far, docs/quota-forecast.md)
+uses before then. Spread over the hours to the reset, that is how fast it must
+be spent not to be lost, and the largest wins: at equal use, the one resetting
+soonest. A profile with no week running, or no figures for it, counts its room
+by its tightest window over a whole week, so without resets profiles rank by use
+as before. In order: profiles with room (every window still running under 80%, a
+refusing window counting as full and one past its reset as spent) that are not
+projected to run out before their reset, one signed in with no figures counting
+as unused; then those helm knows nothing of, neither figures nor login (fresh,
+used elsewhere, or signed out: it cannot tell); then those with room that their
+own pace runs dry before their reset, the one falling least short first; then
+those at 80% or more, least used first. Claude's weekly limit on its top-tier
+model alone (`seven_day_scope`, `src/host/usage-scope.ts`) is left out, as a
+session on any other model is not held to it. One known to be signed out is
+never chosen. Ties go to the configured default, then to the order profiles are
+listed in, so with no figures at all the configured default stands. A reserve
+profile is never chosen. The form marks its pick "Resets soonest" (it resets
+first of those with room to last) or "Most to spare", or "Default" when it knew
+nothing; its hover gives the numbers ("21% of the week used, resets in 28h; at
+its pace ~75% would go unused"). It keeps a profile chosen by hand. A sub-agent
+is picked for afresh, so a family's work goes where the quota is; spawn_session
 cannot name a profile. The provider's own in-process sub-agents (Claude's Agent
 tool, Codex's collaboration threads) run inside their session and stay on its
 profile.
@@ -1276,31 +1288,32 @@ account.
   other session, but to one that is neither its parent nor its child the message
   is a request, and where that session may do more unasked than the sender, helm
   holds it until the user says on that session's page that it may pass. A child
-  runs on its provider's least used everyday profile, never a reserve one, takes
-  its parent's permission mode and sandbox setting, and works in its parent's
-  repository, or elsewhere only once the user starts it as proposed; no bus tool
-  answers a held act, changes a mode or trusts a directory, so a child's
-  permission requests are held for a human like any other. A bus message is
-  logged under its own event kinds with a `bus` origin, never as a
-  `helm.prompt`, which only the human and helm itself produce. The user's words
-  reach another session as the user's only when helm copies them from its log at
-  an agent's reference (a `relay` origin); relayed, they answer no held act and
-  carry no permission with them. Depth, live children, live sessions and send
-  rate are capped. The one thing a parent may do to a child beyond directing and
-  stopping it is archive it (`archive_child`), and only once the child is done
-  (nothing working, waiting or running, nothing held for it, no descendant at
-  work) and clean (nothing uncommitted in the linked worktree it works in).
-  Archiving is reversible and logged with who did it. A session may ask to be
-  archived (`request_archive`); without a parent, or when the parent does not or
-  cannot, the user is offered a button. Any session may search the archive
-  (`find_archived_sessions`), read what it finds, and bring a session back
-  (`revive_session`) for a reason the user is shown, unless that session may do
-  more unasked than it may itself. An agent may rename its own session, and no
-  other (`rename_session`), when the title is wrong or too ambiguous for what it
-  now does: never once the user has named it, at most once an hour, to 60
-  characters, with a reason. Every rename, the user's or an agent's, is a
-  `helm.renamed` event saying who and drawn as a quiet note; the small model's
-  name for a new session gives way to either (`src/host/rename.ts`).
+  runs on the everyday profile of its provider that `chooseProfile` picks, never
+  a reserve one, takes its parent's permission mode and sandbox setting, and
+  works in its parent's repository, or elsewhere only once the user starts it as
+  proposed; no bus tool answers a held act, changes a mode or trusts a
+  directory, so a child's permission requests are held for a human like any
+  other. A bus message is logged under its own event kinds with a `bus` origin,
+  never as a `helm.prompt`, which only the human and helm itself produce. The
+  user's words reach another session as the user's only when helm copies them
+  from its log at an agent's reference (a `relay` origin); relayed, they answer
+  no held act and carry no permission with them. Depth, live children, live
+  sessions and send rate are capped. The one thing a parent may do to a child
+  beyond directing and stopping it is archive it (`archive_child`), and only
+  once the child is done (nothing working, waiting or running, nothing held for
+  it, no descendant at work) and clean (nothing uncommitted in the linked
+  worktree it works in). Archiving is reversible and logged with who did it. A
+  session may ask to be archived (`request_archive`); without a parent, or when
+  the parent does not or cannot, the user is offered a button. Any session may
+  search the archive (`find_archived_sessions`), read what it finds, and bring a
+  session back (`revive_session`) for a reason the user is shown, unless that
+  session may do more unasked than it may itself. An agent may rename its own
+  session, and no other (`rename_session`), when the title is wrong or too
+  ambiguous for what it now does: never once the user has named it, at most once
+  an hour, to 60 characters, with a reason. Every rename, the user's or an
+  agent's, is a `helm.renamed` event saying who and drawn as a quiet note; the
+  small model's name for a new session gives way to either
+  (`src/host/rename.ts`).
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
   every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,

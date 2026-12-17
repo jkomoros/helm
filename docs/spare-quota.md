@@ -207,12 +207,12 @@ the cutoff. It fills the tail with `think` and `review` items, which are small,
 safe and need no landing. A `risk: ask` item only gets its design: a pitch
 marked for the user, which the next run can build once the user says yes.
 
-**The run stays on its account.** Today a child runs on the least-used everyday
-account, not its parent's (README, "A reserve account is never chosen for you").
-A spender family is therefore pinned: `spendOn: profile` on the root, which
-every child of the family inherits. A family on `spendOn` is never moved to
-another account. When that account runs dry, the family stops; it does not fall
-over to another account.
+**The run stays on its account.** Today a child runs on the automatically picked
+everyday account, not its parent's (README, "A reserve account is never chosen
+for you"). A spender family is therefore pinned: `spendOn: profile` on the root,
+which every child of the family inherits. A family on `spendOn` is never moved
+to another account. When that account runs dry, the family stops; it does not
+fall over to another account.
 
 **Gemini plans only under a sandbox.** On a Gemini account, the run prefers
 `think` and `review` items (designs, critiques, research notes). Those suit it

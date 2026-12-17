@@ -782,8 +782,8 @@ between providers:
 - **Cost.** No provider says what its models cost against another's, so a child
   of another provider runs on its provider's default model, and a `model` named
   for one is refused. The user can change it.
-- **Login.** It runs on its provider's least used everyday profile, as a child
-  on its parent's provider does.
+- **Login.** It runs on the everyday profile of its provider that
+  `chooseProfile` picks, as a child on its parent's provider does.
 - **Directory.** A provider loads its own settings, hooks and MCP servers from
   the directory (`.gemini/`, `.codex/`), which a session of another provider
   never vetted. So the repository must already be known to that provider: the

@@ -292,8 +292,8 @@ minutes. Not in v1.
   config is the other way, and `redCi.enabled: false` turns the whole watch off.
   A trial start (port 0) never polls.
 - **The fixer** is a root session started by `#startSession` with the click's
-  `issuedBy`, so only the user's own command can start one, on the least-used
-  non-reserve account as any start is, in the user's default mode.
+  `issuedBy`, so only the user's own command can start one, on the automatically
+  picked non-reserve account as any start is, in the user's default mode.
 
 Left out of v1: the hint of a session's PR opened since the break (section 3),
 and the one line sent to a running fixer when another workflow goes red. A key

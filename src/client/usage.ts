@@ -5,7 +5,11 @@
  */
 
 import { PROVIDERS } from "../host/providers.ts";
-import type { Gap, ProviderForecast } from "../host/forecast.ts";
+import {
+  type Gap,
+  type ProviderForecast,
+  usageRate,
+} from "../host/forecast.ts";
 import { type Spare, spareOf } from "../host/spare.ts";
 import { SCOPE_WINDOW } from "../host/usage-scope.ts";
 import { TOP_TIER_MARK } from "./top-tier.ts";
@@ -158,60 +162,183 @@ export interface ProfileChoice {
 }
 
 /**
- * The profile a new session starts on when none is chosen: of `profiles`,
- * not the reserve ones and not one signed out, the one with the most room by
- * its tightest window still running. One signed in that helm has no figures
- * for has very likely not been used, so it counts as 0%. One helm knows
- * nothing of, neither figures nor login, comes after any known to be under
- * `ROOMY` and before any known to be over: it may be fresh, or used
- * elsewhere, or signed out. Ties go to `preferred` (the configured default),
- * then to the one listed first, so with nothing known at all the configured
- * default stands. Null when none can be chosen: the caller falls back to its
- * default.
+ * Why a profile was chosen, for the form to say: `resets-soonest` when its
+ * week ends first of those with room to last it, so its quota is the one
+ * that would go unused; `most-to-spare` when it is chosen for the room it
+ * has; `default` when helm knew nothing and went by the configured default.
  */
-export function leastUsedProfile(
+export type PickReason = "resets-soonest" | "most-to-spare" | "default";
+
+export interface ProfilePick {
+  profile: string;
+  reason: PickReason;
+  /** One line with the numbers, for a hover. Null when nothing is known. */
+  detail: string | null;
+}
+
+const HOUR_MS = 3_600_000;
+const WEEK_HOURS = 7 * 24;
+
+/** How one profile stands as a place to start new work. */
+interface Standing {
+  profile: string;
+  /** 0 known room that lasts, 1 nothing known, 2 runs dry first, 3 tight. */
+  tier: 0 | 1 | 2 | 3;
+  /** Higher is better within a tier. */
+  score: number;
+  /** Ms, the week's reset when known and still to come. */
+  resetsAt: number | null;
+  detail: string | null;
+}
+
+/**
+ * Where a profile stands: its tightest window (`profileLoad`) decides if it
+ * is tight; its week decides how much of its quota would go unused. The
+ * expected leftover at the week's reset is its room less what its own pace
+ * (`rate`, else the week's average so far) uses before then; spread over the
+ * hours left, that is how fast the quota must be spent not to lose it. With
+ * no week running (or no figures for it), the room by its tightest window
+ * over a whole week, so profiles without resets rank by how used they are.
+ */
+function standing(
+  profile: string,
+  limits: readonly ProfileLimit[],
+  state: LoginState,
+  now: number,
+): Standing {
+  const own = limits.filter((limit) => limit.profile === profile);
+  const known = profileLoad(own, now);
+  const load = known ?? (state === "signed-in" ? 0 : null);
+  if (load === null) {
+    return { profile, tier: 1, score: 0, resetsAt: null, detail: null };
+  }
+  if (load >= ROOMY) {
+    return {
+      profile,
+      tier: 3,
+      score: -load,
+      resetsAt: null,
+      detail: `${Math.round(load * 100)}% used of its tightest limit`,
+    };
+  }
+  const raw = own.find((limit) => limit.window === PRIMARY_WINDOW);
+  const week = raw && current(raw, now);
+  const weekUsed = week ? usedOf(week) : null;
+  if (!week || weekUsed === null || week.resetsAt === null) {
+    return {
+      profile,
+      tier: 0,
+      score: (1 - load) / WEEK_HOURS,
+      resetsAt: null,
+      detail: known === null
+        ? "signed in, no use yet"
+        : `${Math.round(load * 100)}% used`,
+    };
+  }
+  const resetsAt = week.resetsAt * 1000;
+  const hours = Math.max((resetsAt - now) / HOUR_MS, 1);
+  const rate = week.rate ?? usageRate([], week, now) ?? 0;
+  const leftover = 1 - weekUsed - rate * hours;
+  const until = hours < 48
+    ? `${Math.round(hours)}h`
+    : `${Math.round(hours / 24)} days`;
+  const head = `${Math.round(weekUsed * 100)}% of the week used, resets in ` +
+    until;
+  return {
+    profile,
+    tier: leftover < 0 ? 2 : 0,
+    score: leftover / hours,
+    resetsAt,
+    detail: leftover < 0
+      ? `${head}; at its pace it runs out first`
+      : `${head}; at its pace ~${Math.round(leftover * 100)}% would go unused`,
+  };
+}
+
+/**
+ * The profile new work starts on when none is chosen, and why: of
+ * `profiles`, not the reserve ones and not one signed out, the one whose
+ * quota is most at risk of going unused. In order:
+ *
+ * 1. Known room under `ROOMY` on every window, and not projected to run out
+ *    of its week before it resets: the largest expected leftover at the
+ *    reset per hour left (`standing`). Two at the same use go to the one
+ *    resetting sooner; one about to reset beats a fresher one resetting late.
+ * 2. One helm knows nothing of, neither figures nor login: it may be fresh,
+ *    or used elsewhere, or signed out. One signed in with no figures has
+ *    very likely not been used, and counts as 0% with no week running.
+ * 3. Known room, but at its own pace out before its reset: the one that
+ *    falls least short.
+ * 4. At `ROOMY` or over on some window, or refusing: the least used.
+ *
+ * Ties go to `preferred` (the configured default), then to the one listed
+ * first, so with nothing known at all the configured default stands. Null
+ * when none can be chosen: the caller falls back to its default. The one
+ * rule for every path that picks an account: the new-session form, a bus
+ * child, helm's own calls.
+ */
+export function chooseProfile(
   profiles: readonly string[],
   limits: readonly ProfileLimit[],
   isReserve: (profile: string) => boolean,
   { preferred, login = () => "unknown", now = Date.now() }: ProfileChoice = {},
-): string | null {
-  const rank = (load: number | null): [number, number] =>
-    load === null ? [1, 0] : load < ROOMY ? [0, load] : [2, load];
-  let best: { profile: string; rank: [number, number] } | null = null;
+): ProfilePick | null {
   const order = preferred !== undefined && profiles.includes(preferred)
     ? [preferred, ...profiles.filter((profile) => profile !== preferred)]
     : profiles;
+  const open: Standing[] = [];
   for (const profile of order) {
     if (isReserve(profile)) continue;
     const state = login(profile);
     if (state === "signed-out") continue;
-    const own = limits.filter((limit) => limit.profile === profile);
-    const load = profileLoad(own, now) ??
-      (state === "signed-in" ? 0 : null);
-    const mine = rank(load);
+    open.push(standing(profile, limits, state, now));
+  }
+  let best: Standing | null = null;
+  for (const each of open) {
     if (
-      !best || mine[0] < best.rank[0] ||
-      (mine[0] === best.rank[0] && mine[1] < best.rank[1])
+      !best || each.tier < best.tier ||
+      (each.tier === best.tier && each.score > best.score)
     ) {
-      best = { profile, rank: mine };
+      best = each;
     }
   }
-  return best?.profile ?? null;
+  if (!best) return null;
+  if (best.tier === 1) {
+    return { profile: best.profile, reason: "default", detail: null };
+  }
+  const soonest = best.tier === 0 && best.resetsAt !== null &&
+    open.some((each) => each !== best && each.tier === 0) &&
+    open.every((each) =>
+      each.tier !== 0 || each.resetsAt === null ||
+      each.resetsAt >= best!.resetsAt!
+    );
+  return {
+    profile: best.profile,
+    reason: soonest ? "resets-soonest" : "most-to-spare",
+    detail: best.detail,
+  };
 }
 
 /**
  * What the new-session form's Profile select says before the account it
- * shows, so it is plain at a glance that helm picked it: "Least used" when
- * helm knows how used it is, "Default" when it went by the configured
+ * shows, so it is plain at a glance that helm picked it and why: "Resets
+ * soonest", "Most to spare", or "Default" when it went by the configured
  * default. Nothing once the user chose one by hand, or with only one.
  */
 export function pickedProfileLabel(
   chosenByHand: boolean,
   profiles: number,
-  knownLeastUsed: boolean,
+  reason: PickReason | null,
 ): string | null {
   if (chosenByHand || profiles < 2) return null;
-  return knownLeastUsed ? "Least used" : "Default";
+  switch (reason) {
+    case "resets-soonest":
+      return "Resets soonest";
+    case "most-to-spare":
+      return "Most to spare";
+    default:
+      return "Default";
+  }
 }
 
 export type UsageLevel = "ok" | "warn" | "full";

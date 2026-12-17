@@ -333,6 +333,7 @@ import {
  */
 const RANK_SETTLE_MS = 2 * 60_000;
 import { shownDir } from "./real-dir.ts";
+import { MAX_RELATED, relatedNote } from "./related-note.ts";
 import {
   type AcceptSuggestionCommand,
   type AnswerHeldActCommand,
@@ -6232,6 +6233,19 @@ export class AgentHost implements HostApi {
         ? command.templateId
         : null,
     });
+    // Sessions the form thought may own this work, that the human started
+    // a new one beside: named in a note of helm's after the prompt, so the
+    // agent checks with them. What the human typed stays theirs.
+    const related = (command.related ?? []).slice(0, MAX_RELATED)
+      .filter((id) => id !== sessionId)
+      .map((id) => this.#store.session(id))
+      .filter((each): each is StoredSession => each !== undefined);
+    const note = relatedNote(related, this.#bus?.hasTools(session) ?? false);
+    const toName = prompt;
+    if (note) {
+      typed ??= prompt;
+      prompt = `${prompt}\n\n${note}`;
+    }
     // The brief is a bus message: in the parent's log as sent, and in the
     // child's as received from a peer, not as a prompt of the user's.
     const brief = spawn
@@ -6291,7 +6305,7 @@ export class AgentHost implements HostApi {
       this.#requireSucceeded(result);
       this.#refreshModels(provider, profile);
     }
-    if (!command.title?.trim()) this.#name(session, prompt);
+    if (!command.title?.trim()) this.#name(session, toName);
     if (!spawn && role === null && !command.makesTemplates) {
       this.#maybeLookForTemplates();
     }

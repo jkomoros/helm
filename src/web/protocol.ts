@@ -19,6 +19,7 @@ import {
 import type { AllowRule } from "../host/allow-rules.ts";
 import type { Dream } from "../host/dreams.ts";
 import type { SpareRun } from "../host/spare-run.ts";
+import { MAX_RELATED } from "../host/related-note.ts";
 import {
   type AttachedFile,
   type CheckoutReport,
@@ -477,6 +478,14 @@ function templateFields(raw: unknown): TemplateFields {
   ) as unknown as TemplateFields;
 }
 
+/** Session ids a start names as related: a few at most. */
+function relatedIds(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length > MAX_RELATED) {
+    throw new Error(`related must be a list of at most ${MAX_RELATED} ids`);
+  }
+  return raw.map((each, i) => text(each, `related[${i}]`, 100));
+}
+
 function parseCommand(raw: unknown, issuedBy: string): Command {
   if (!isRecord(raw)) throw new Error("command must be an object");
   const id = text(raw.id, "command.id", 100);
@@ -506,6 +515,9 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         makesTemplates: raw.makesTemplates === true,
         templateId: optionalText(raw.templateId, "templateId", 100),
         files: attachedFiles(raw.files),
+        ...(raw.related === undefined
+          ? {}
+          : { related: relatedIds(raw.related) }),
       };
     }
     case "save-template":

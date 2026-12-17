@@ -1493,6 +1493,12 @@ export interface StartCommand extends CommandBase {
   makesTemplates?: boolean;
   /** The template the form was filled from, if one was. */
   templateId?: string;
+  /**
+   * Sessions the form offered as maybe owning this work already, that the
+   * human started a new one beside: the agent is told of them in a note of
+   * helm's after the first prompt (`relatedNote`).
+   */
+  related?: string[];
 }
 
 /**

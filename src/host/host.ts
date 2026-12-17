@@ -271,6 +271,7 @@ import {
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
 import { type Attention, attentionOf } from "./attention.ts";
+import { quoteAnswer, Relays } from "./relays.ts";
 import {
   DEFAULT_SELF_PARK_CONFIG,
   type RefReader,
@@ -1010,6 +1011,8 @@ export class AgentHost implements HostApi {
   #listeners = new Set<(notification: HostNotification) => void>();
   /** The provider's pending permission promises, by held act id. */
   #waiters = new Map<string, (decision: PermissionDecision) => void>();
+  /** Questions asked again above a session that asked them first. */
+  #relays = new Relays();
   /** Per-session tails of the ordered command queue. */
   #chains = new Map<string, Promise<unknown>>();
   /**
@@ -4129,6 +4132,7 @@ export class AgentHost implements HostApi {
     // Acting on a parked session puts it back in play.
     if (REPLIES.has(command.kind) && fromHuman(command.issuedBy)) {
       this.#unparkFor(sessionId, "replied");
+      this.#settleRelays(command, sessionId);
     }
     switch (command.kind) {
       case "start":
@@ -4861,6 +4865,7 @@ export class AgentHost implements HostApi {
       ),
     );
     this.#unparkFor(sessionId, "new");
+    this.#relays.link(sessionId, this.#asksBelow(sessionId), act.id);
     return new Promise<PanelAnswer>((resolve) => {
       this.#waiters.set(act.id, (decision) => {
         const native = decision.native ?? {};
@@ -7991,6 +7996,9 @@ export class AgentHost implements HostApi {
       ),
     );
     this.#unparkFor(sessionId, "new");
+    if (act.toolName === "AskUserQuestion") {
+      this.#relays.link(sessionId, this.#asksBelow(sessionId), act.id);
+    }
     return new Promise<PermissionDecision>((resolve) => {
       this.#waiters.set(act.id, resolve);
       this.#heldChanged(sessionId);
@@ -8006,6 +8014,160 @@ export class AgentHost implements HostApi {
         resolve(withdrawn);
       }, { once: true });
     });
+  }
+
+  // Questions asked twice (see relays.ts)
+
+  /** Whether a held act asks the user something: a question or a panel. */
+  static #asks(act: HeldAct): boolean {
+    return act.toolName === "AskUserQuestion" || act.toolName === PANEL_ACT;
+  }
+
+  /**
+   * The sessions below `sessionId` with a question open for the user: one
+   * held, or the pitch, plan or question their turn ended on. One waiting on
+   * the user to act outside helm asks nothing to answer.
+   */
+  #asksBelow(sessionId: string): string[] {
+    return (this.#bus?.descendants(sessionId) ?? []).filter((below) => {
+      if (below.archived) return false;
+      if (this.#store.pendingHeldActs(below.id).some(AgentHost.#asks)) {
+        return true;
+      }
+      const words = attentionOf(
+        { ...below, parentId: null },
+        this.#store.attention(below.id),
+      );
+      return words.asks && words.awaits?.kind !== "action";
+    }).map((below) => below.id);
+  }
+
+  /** A turn that ended asking the user, while a session below asked too. */
+  #linkTurnRelays(sessionId: string): void {
+    const session = this.#store.session(sessionId);
+    if (!session) return;
+    const words = attentionOf(
+      { ...session, status: "idle" },
+      this.#store.attention(sessionId),
+    );
+    const asks = words.asks && words.awaits?.kind !== "action";
+    this.#relays.link(sessionId, asks ? this.#asksBelow(sessionId) : [], null);
+  }
+
+  /**
+   * The user answers a session: what was asked again above it, or below the
+   * held question they answered, is resolved with their answer.
+   */
+  #settleRelays(command: Command, sessionId: string): void {
+    let answer: string;
+    let act: HeldAct | undefined;
+    switch (command.kind) {
+      case "prompt":
+        answer = command.text;
+        break;
+      case "decide":
+        answer = `${
+          command.verdict === "approve" ? "approved" : "asked to revise"
+        } its pitch or plan${command.note ? `: ${command.note}` : ""}`;
+        break;
+      case "answer-held-act": {
+        act = this.#store.heldAct(command.heldActId);
+        if (
+          !act || act.sessionId !== sessionId || act.status !== "pending" ||
+          act.digest !== command.digest || !AgentHost.#asks(act)
+        ) return;
+        const answers = Object.entries(command.answers ?? {});
+        answer = answers.length > 0
+          ? answers.map(([question, chosen]) => `${question} → ${chosen}`)
+            .join("; ")
+          : command.panelData ??
+            `${command.decision === "allow" ? "answered" : "declined"}${
+              command.note ? `: ${command.note}` : ""
+            }`;
+        break;
+      }
+      default:
+        return;
+    }
+    const quoted = quoteAnswer(answer);
+    const title = (id: string) => {
+      const session = this.#store.session(id);
+      return session ? `"${session.title}" (${id})` : id;
+    };
+    // Answered below: the question asked again above is stale.
+    for (const link of this.#relays.answeredBelow(sessionId)) {
+      const asked = link.actId ? this.#store.heldAct(link.actId) : undefined;
+      if (asked?.status === "pending") {
+        this.#relays.answeredAct(asked.id);
+        this.#withdrawAct(
+          asked,
+          `The user answered this in ${title(sessionId)}, which asked it ` +
+            `first, so helm withdrew your question. Their answer there: ` +
+            `"${quoted}". Do not ask it again: read_session that session ` +
+            `for more. Only if yours was a different question, ask it ` +
+            `again, saying how it differs.`,
+        );
+      } else if (link.actId === null) this.#doneAsking(link.parentId);
+    }
+    // Answered above, as the held question that passed it on.
+    if (!act || command.kind !== "answer-held-act") return;
+    if (command.decision !== "allow") return;
+    for (const link of this.#relays.answeredAct(act.id)) {
+      for (const held of this.#store.pendingHeldActs(link.childId)) {
+        if (!AgentHost.#asks(held)) continue;
+        this.#withdrawAct(
+          held,
+          `The user answered this in ${title(sessionId)}, which asked them ` +
+            `again, so helm withdrew your question. Their answer there: ` +
+            `"${quoted}". Go on with it; do not ask it again.`,
+        );
+      }
+      this.#doneAsking(link.childId, command.issuedBy);
+    }
+  }
+
+  /**
+   * helm takes back a held question the user answered elsewhere, and tells
+   * its agent why, as the answer to its call.
+   */
+  #withdrawAct(act: HeldAct, message: string): void {
+    const waiter = this.#waiters.get(act.id);
+    this.#settleHeldAct(act.id, "cancelled", HELM_ISSUER, "answered elsewhere");
+    waiter?.(
+      act.toolName === PANEL_ACT
+        ? { outcome: "deny", native: { note: message } }
+        : { outcome: "deny", message },
+    );
+  }
+
+  /**
+   * A session's question was answered elsewhere: what its turn ended asking
+   * is done, and with the user's answer above it (`issuedBy`), its pitch or
+   * plan is off their overview, where Undo puts it back.
+   */
+  #doneAsking(sessionId: string, issuedBy?: string): void {
+    const session = this.#store.session(sessionId);
+    const state = this.#store.attention(sessionId);
+    if (!session || !state) return;
+    const marked = state.marked;
+    if (
+      issuedBy && marked?.byAgent && !marked.dismissed &&
+      marked.seq > (state.decidedSeq ?? 0)
+    ) {
+      try {
+        const native = dismissalOf(
+          this.#store.event(sessionId, marked.seq),
+          true,
+          issuedBy,
+        );
+        this.#append(sessionId, markDismissedEvent(native, marked.label));
+      } catch (error) {
+        if (!(error instanceof MarkError)) throw error;
+      }
+    }
+    this.#store.setSeen(sessionId, { doneSeq: session.lastSeq });
+    const now = this.#store.session(sessionId);
+    if (now) this.#notify({ type: "session", session: this.#report(now) });
   }
 
   /** Records a held act's outcome, in its row and in the event log. */
@@ -8090,6 +8252,7 @@ export class AgentHost implements HostApi {
     // A result that lands after the session went idle is a turn end the
     // status change could not have reported.
     if (view.kind === "result") {
+      this.#linkTurnRelays(session.id);
       this.#bus?.turnEnded(session.id);
       this.#redCi.turnEnded(
         session.id,

@@ -557,6 +557,20 @@ from its log (`src/host/overview.ts`) and looks landing up in git on demand
 (`src/host/landing.ts`). `docs/overview.md` has the design and what is not
 built.
 
+**One question, one place.** Something the user answered in one session shows as
+a question in no other. A descendant's pitch leaves the family's Needs you once
+the user has typed to that session. When a session asks the user (a held
+`AskUserQuestion` or panel, or a turn that ends asking) while a session below it
+has a question of its own open, helm links the two (`src/host/relays.ts`). When
+the user answers the one below, the one above is resolved: its held question is
+withdrawn, and its agent is told the answer and not to ask again; or its turn's
+question is done. When the user answers the held question above, the one below
+has its held questions withdrawn with the answer, and its pitch or plan is
+dismissed from the overview. helm cannot tell whether two questions are the
+same, so it treats them as one. A wrong link costs one withdrawn question, which
+the agent is told to ask again if it was another. Links are kept in memory, as
+held acts do not outlast a restart.
+
 **Intentions.** helm reads as intentions, what the user wants achieved: a new
 one starts from "What do you want?" and "How", with a steward's brief as its
 system prompt; a root session's overview opens with what happened since the user

@@ -604,7 +604,9 @@ its questions. If you need it back, ask the user in your own session.
 
 Never re-ask a question a child asked the user. A child's AskUserQuestion
 and its panels are held in its own session, and the Overview's Needs you
-lists them for the user.
+lists them for the user. If you ask the user while a session below you has a
+question open, helm takes yours to be the same one: once the user answers
+either, helm withdraws the other and gives its agent the answer.
 Set your session's goal with set_goal early on: one to three sentences of
 what must be true before this session is done. Re-read it before ending a
 turn, and keep your work within it, or update it if the user widened the

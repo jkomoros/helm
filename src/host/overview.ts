@@ -657,9 +657,12 @@ export function composeOverview(
     }
     // The session's own pitch is decided on its card; a descendant's is
     // listed here, with the way to it.
-    // A stale one is history, not something the user owes.
+    // A stale one is history, not something the user owes, nor is one
+    // the user has answered in words, typing to it since.
     const pitch = fold.view().find((mark) => mark.label === "pitch");
-    if (pitch && !pitch.decision && !markStale(pitch)) {
+    if (
+      pitch && !pitch.decision && !pitch.repliedSince && !markStale(pitch)
+    ) {
       needs.push({
         kind: "decide",
         sessionId: session.id,

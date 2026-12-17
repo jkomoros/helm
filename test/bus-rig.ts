@@ -12,6 +12,7 @@ import type { RedCiConfig } from "../src/host/red-ci.ts";
 import { Store } from "../src/host/store.ts";
 import type { CoordinatorConfig } from "../src/host/coordinator.ts";
 import type { ProviderId } from "../src/host/types.ts";
+import type { Machines } from "../src/machines/machines.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 
 export const cwd = Deno.realPathSync(
@@ -70,6 +71,8 @@ export interface Options {
   redCi?: RedCiConfig;
   /** Claude's profiles. Left out, `~/.claude` alone. */
   profiles?: string[];
+  /** The user's other machines. Left out, none. */
+  machines?: Machines;
 }
 
 export async function rig(options: Options = {}) {
@@ -122,6 +125,7 @@ export async function rig(options: Options = {}) {
     ...(options.checker ? { lifecycle: options.checker } : {}),
     ...(options.liveCommit ? { liveCommit: options.liveCommit } : {}),
     ...(options.waitCheck ? { waitCheck: options.waitCheck } : {}),
+    ...(options.machines ? { machines: options.machines } : {}),
   });
   await host.start();
   // Unlike across rigs on one store: a receipt answers a repeated command id.

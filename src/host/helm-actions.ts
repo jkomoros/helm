@@ -1,0 +1,229 @@
+/**
+ * What a session may wait on the user to do in helm itself: let it use a
+ * machine, start a session it proposed, change its mode or model, accept a
+ * dream, accept an Update. Each is read from state only the user's own
+ * commands change, never an agent's tool, so a wait on one is woken by the
+ * user doing it and by nothing else (docs/self-park.md, `helm`).
+ *
+ * A condition is checked against that state, not against an event: so one
+ * already true when the agent parks is not parked on, and a restart (an
+ * accepted Update is one) loses nothing. Where the action has no target to
+ * reach ("change my mode", "let me use a machine"), the state at park time
+ * is kept as `was`, and a change from it is the action.
+ */
+
+import type { StoredSession, WaitCondition } from "./types.ts";
+
+export const HELM_ACTIONS = [
+  "machine-granted",
+  "session-started",
+  "mode-changed",
+  "model-changed",
+  "dream-accepted",
+  "update-accepted",
+] as const;
+
+export type HelmAction = typeof HELM_ACTIONS[number];
+
+export type HelmCondition = Extract<WaitCondition, { kind: "helm" }>;
+
+/** What helm knows that the user's actions change. The host gives it. */
+export interface HelmState {
+  /** The machines the user lets a session use. */
+  granted(sessionId: string): string[];
+  /** The machines linked to helm. */
+  linked(): string[];
+  session(sessionId: string): StoredSession | undefined;
+  /** Whether a session waits on the user's yes to start. */
+  held(sessionId: string): boolean;
+  /** A dream, as far as a wait on it needs. */
+  dream(id: string):
+    | { title: string; accepted: boolean; dropped: boolean }
+    | null;
+  /** The commit the running helm runs; null if it does not know. */
+  live(): string | null;
+  /** Whether `live` includes `commit`; null if that cannot be told. */
+  includes(commit: string, live: string): Promise<boolean | null>;
+}
+
+/** A condition, from the agent's arguments, or why it is refused. */
+export function helmCondition(
+  state: HelmState,
+  caller: StoredSession,
+  fields: Record<string, unknown>,
+  where: string,
+): HelmCondition | { refused: string } {
+  const action = String(fields.action ?? "") as HelmAction;
+  const given = (name: string) =>
+    typeof fields[name] === "string" && (fields[name] as string).trim()
+      ? (fields[name] as string).trim()
+      : undefined;
+  switch (action) {
+    case "machine-granted": {
+      const linked = state.linked();
+      if (linked.length === 0) {
+        return {
+          refused: `${where}: no machine is linked to helm, so the user ` +
+            "cannot let you use one. Ask them to link one (waiting_on_user).",
+        };
+      }
+      const machine = given("machine");
+      if (machine && !linked.includes(machine)) {
+        return {
+          refused: `${where}: machine must be one linked to helm: ` +
+            `${linked.join(", ")}.`,
+        };
+      }
+      return machine ? { kind: "helm", action, subject: machine } : {
+        kind: "helm",
+        action,
+        was: state.granted(caller.id).join(","),
+      };
+    }
+    case "session-started": {
+      const id = given("sessionId");
+      const target = id ? state.session(id) : undefined;
+      if (!id || !target) {
+        return {
+          refused: `${where}: sessionId must be the session you proposed, ` +
+            "held for the user's yes.",
+        };
+      }
+      return { kind: "helm", action, subject: id };
+    }
+    case "mode-changed": {
+      const mode = given("mode");
+      return mode
+        ? { kind: "helm", action, subject: mode }
+        : { kind: "helm", action, was: caller.mode };
+    }
+    case "model-changed": {
+      const model = given("model");
+      return model
+        ? { kind: "helm", action, subject: model }
+        : { kind: "helm", action, was: caller.model ?? "" };
+    }
+    case "dream-accepted": {
+      const id = given("id");
+      if (!id || !state.dream(id)) {
+        return {
+          refused: `${where}: id must be a dream's, as propose_dream ` +
+            "returned it.",
+        };
+      }
+      return { kind: "helm", action, subject: id };
+    }
+    case "update-accepted": {
+      const live = state.live();
+      if (!live) {
+        return {
+          refused: `${where}: this helm does not know which version it ` +
+            "runs, so it cannot see an Update land.",
+        };
+      }
+      const commit = given("commit");
+      if (commit && !/^[0-9a-f]{7,40}$/i.test(commit)) {
+        return {
+          refused: `${where}: commit must be a commit's sha, 7 to 40 hex ` +
+            "digits.",
+        };
+      }
+      return commit
+        ? { kind: "helm", action, subject: commit.toLowerCase() }
+        : { kind: "helm", action, was: live };
+    }
+    default:
+      return {
+        refused: `${where}: action must be one of ${HELM_ACTIONS.join(", ")}.`,
+      };
+  }
+}
+
+/** What the user is to do, in the words of the Needs-you card. */
+export function helmActionText(
+  condition: HelmCondition,
+  titleOf: (sessionId: string) => string,
+  dreamTitle: (id: string) => string = (id) => id,
+): string {
+  const { subject } = condition;
+  switch (condition.action) {
+    case "machine-granted":
+      return `allow it ${
+        subject ?? "a machine"
+      } (its ⋯ menu, Machines it may use)`;
+    case "session-started":
+      return `start ${titleOf(subject!)}, held for your yes`;
+    case "mode-changed":
+      return subject
+        ? `set its permission mode to ${subject}`
+        : "change its permission mode";
+    case "model-changed":
+      return subject ? `set its model to ${subject}` : "change its model";
+    case "dream-accepted":
+      return `accept or drop the dream “${dreamTitle(subject!)}”`;
+    case "update-accepted":
+      return subject
+        ? `accept helm's Update, to run ${subject.slice(0, 7)}`
+        : "accept helm's Update";
+  }
+}
+
+/** Whether the user has done it: what shows it, or null. */
+export async function helmHolds(
+  state: HelmState,
+  session: StoredSession,
+  condition: HelmCondition,
+): Promise<string | null> {
+  const { subject, was } = condition;
+  switch (condition.action) {
+    case "machine-granted": {
+      const granted = state.granted(session.id);
+      if (subject) {
+        return granted.includes(subject) ? `you allowed it ${subject}` : null;
+      }
+      const before = new Set((was ?? "").split(",").filter(Boolean));
+      const added = granted.find((machine) => !before.has(machine));
+      return added ? `you allowed it ${added}` : null;
+    }
+    case "session-started": {
+      const target = state.session(subject!);
+      if (!target) return "the session is gone";
+      if (state.held(target.id)) return null;
+      return target.archived
+        ? `you declined ${target.title}`
+        : `you started ${target.title}`;
+    }
+    case "mode-changed": {
+      const mode = state.session(session.id)?.mode ?? session.mode;
+      if (subject ? mode === subject : mode !== was) {
+        return `its permission mode is ${mode}`;
+      }
+      return null;
+    }
+    case "model-changed": {
+      const model = state.session(session.id)?.model ?? session.model ?? "";
+      if (subject ? model === subject : model !== was) {
+        return `its model is ${model || "the default"}`;
+      }
+      return null;
+    }
+    case "dream-accepted": {
+      const dream = state.dream(subject!);
+      if (!dream) return "the dream is gone";
+      if (dream.dropped) return `you dropped “${dream.title}”`;
+      return dream.accepted ? `you accepted “${dream.title}”` : null;
+    }
+    case "update-accepted": {
+      const live = state.live();
+      if (!live) return null;
+      if (!subject) {
+        return live !== was ? `helm now runs ${live.slice(0, 7)}` : null;
+      }
+      return await state.includes(subject, live)
+        ? `helm now runs ${live.slice(0, 7)}, which includes ${
+          subject.slice(0, 7)
+        }`
+        : null;
+    }
+  }
+}

@@ -2326,6 +2326,17 @@ export interface SpendSpareCommand extends CommandBase {
   profile: string;
 }
 
+/**
+ * The user's "Something happened": find the session that should hear the
+ * news, or propose a new one (route.ts). It only answers: the user sends.
+ */
+export interface RouteCommand extends CommandBase {
+  kind: "route";
+  text: string;
+  /** The names of files the user attached; the files stay with the page. */
+  files?: string[];
+}
+
 /** The user's switch: helm starts spare-quota runs by itself, or not. */
 export interface SetSpareAutoCommand extends CommandBase {
   kind: "set-spare-auto";
@@ -2337,6 +2348,7 @@ export type Command =
   | RemoveAllowRuleCommand
   | SpendSpareCommand
   | SetSpareAutoCommand
+  | RouteCommand
   | SaveDreamCommand
   | RankDreamsCommand
   | SetProfilePausedCommand

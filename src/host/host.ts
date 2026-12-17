@@ -326,6 +326,15 @@ import {
   readQueueState,
   type ResumeQueueState,
 } from "./resume-rank.ts";
+import {
+  parseRoute,
+  ROUTE_MODEL,
+  ROUTE_SYSTEM,
+  ROUTE_TIMEOUT_MS,
+  type RouteCandidate,
+  routePrompt,
+} from "./route.ts";
+import { routeCandidates } from "../client/session-match.ts";
 
 /**
  * A ranker waits this long after a queue's newest stop, for the burst of
@@ -401,6 +410,7 @@ import {
   type RedCiCommand,
   type RemoveAllowRuleCommand,
   type RescueCheckoutCommand,
+  type RouteCommand,
   type SaveDreamCommand,
   type SaveTemplateCommand,
   type SessionDetails,
@@ -3648,7 +3658,7 @@ export class AgentHost implements HostApi {
         command.kind === "save-dream" || command.kind === "rank-dreams" ||
         command.kind === "remove-allow-rule" ||
         command.kind === "set-spare-auto" ||
-        command.kind === "set-quiet"
+        command.kind === "set-quiet" || command.kind === "route"
       ? null
       : command.kind === "start" || command.kind === "red-ci" ||
           command.kind === "spend-spare"
@@ -3773,6 +3783,9 @@ export class AgentHost implements HostApi {
         this.#notifySpareRuns();
         return await Promise.resolve({ on: command.on });
       })();
+    } else if (command.kind === "route") {
+      // Belongs to no session: it only answers, and the user sends.
+      outcome = this.#route(command);
     } else if (command.kind === "remove-allow-rule") {
       // Allow rules belong to no session.
       outcome = (async () =>
@@ -4639,6 +4652,7 @@ export class AgentHost implements HostApi {
       | RemoveAllowRuleCommand
       | SpendSpareCommand
       | SetSpareAutoCommand
+      | RouteCommand
     >,
     sessionId: string,
   ): Promise<Record<string, unknown>> {
@@ -5905,7 +5919,8 @@ export class AgentHost implements HostApi {
     this.#recordPrompt(session, call.prompt, HELM_ISSUER, {
       kind: "system",
       reason: call.kind === "templates" || call.kind === "coordinator" ||
-          call.kind === "wait-judge" || call.kind === "resume-rank"
+          call.kind === "wait-judge" || call.kind === "resume-rank" ||
+          call.kind === "route"
         ? call.kind
         : "claims",
     });
@@ -9707,6 +9722,109 @@ export class AgentHost implements HostApi {
         continue;
       }
       this.#rankQueue(profile, items.map(({ sessionId }) => sessionId), config);
+    }
+  }
+
+  /**
+   * The user's "Something happened" (route.ts): the sessions the news may
+   * be for, cut short by word overlap and recency, then read by a router
+   * agent on a cheap model, which picks one (and up to two more) or
+   * proposes a new session. With no account for it, or no answer, the word
+   * match stands in. It sends nothing: the page shows the pick, and the
+   * user sends.
+   */
+  async #route(command: RouteCommand): Promise<Record<string, unknown>> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (
+      promptOrigin(command.issuedBy).kind !== "human" ||
+      command.issuedBy.startsWith("session:")
+    ) {
+      throw new CommandError("not-the-user", "Only the user routes news.");
+    }
+    const files = command.files ?? [];
+    const news = command.text.trim() ||
+      (files.length > 0 ? "(only the attached files)" : "");
+    if (!news) throw new CommandError("empty", "Say what happened first.");
+    const found = routeCandidates(
+      `${command.text} ${files.join(" ")}`,
+      this.listSessions(),
+      this.#now(),
+    );
+    const directories = this.#folders();
+    const byWords = (why: string) => {
+      const picks = found.filter((each) => each.score > 0).slice(0, 3).map((
+        each,
+      ) => ({
+        sessionId: each.session.id,
+        reason: "Shares words with its title or goal",
+      }));
+      return {
+        via: "words",
+        why,
+        picks,
+        proposed: picks.length > 0 ? null : {
+          cwd: null,
+          title: "",
+          reason: "No session's title or goal shares words with it",
+        },
+      };
+    };
+    if (found.length === 0) return byWords("No sessions to choose from.");
+    const on = this.#rankerProfile();
+    if (!on) return byWords("No account is free to run the router.");
+    const candidates: RouteCandidate[] = found.map(({ session }) => {
+      const fold = this.#overviewOf(session.id);
+      const marked = ["pitch", "plan", "report"]
+        .map((label) => fold.current(label))
+        .filter((mark) => mark?.native.op === "mark" && mark.native.text)
+        .sort((a, b) => b!.seq - a!.seq)[0];
+      return {
+        id: session.id,
+        title: session.title,
+        repo: basename(session.repoRoot),
+        cwd: session.cwd,
+        state: session.archived ? "archived" : session.status,
+        updatedAt: session.updatedAt,
+        goal: fold.goal.text(),
+        marked: marked
+          ? { label: marked.native.label, text: marked.native.text }
+          : null,
+        lastWords: this.#lastAgentText(session.id),
+      };
+    });
+    let call: { sessionId: string; result: Promise<AgentAnswer> };
+    try {
+      call = this.#callAgent({
+        kind: "route",
+        model: ROUTE_MODEL,
+        system: ROUTE_SYSTEM,
+        prompt: routePrompt(news, files, candidates, directories),
+        title: `Route: ${news.replace(/\s+/g, " ").slice(0, 60)}`,
+        timeoutMs: ROUTE_TIMEOUT_MS,
+        profile: on,
+      });
+    } catch (error) {
+      console.error("helm: starting the router failed", error);
+      return byWords("The router could not start.");
+    }
+    try {
+      const answer = await call.result;
+      const read = parseRoute(
+        answer.text,
+        candidates.map((each) => each.id),
+        directories,
+      );
+      if (read) return { via: "agent", routerId: call.sessionId, ...read };
+      return {
+        ...byWords("The router's answer made no sense."),
+        routerId: call.sessionId,
+      };
+    } catch (error) {
+      console.error("helm: the router did not answer", error);
+      return {
+        ...byWords("The router did not answer."),
+        routerId: call.sessionId,
+      };
     }
   }
 

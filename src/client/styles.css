@@ -7153,3 +7153,62 @@ helm-browser-view {
 .browser-stage canvas:focus {
   border-color: var(--accent);
 }
+
+/* "Find its session": the start row, and the router's answer above it. */
+.new-session .start-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.new-session .route-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 32px 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.new-session .route-card p {
+  margin: 0;
+}
+
+.new-session .route-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+
+.new-session .route-pick:not(.first) {
+  font-size: 13px;
+}
+
+.new-session .route-pick.first a {
+  font-weight: 600;
+}
+
+.new-session .route-reason {
+  color: var(--muted);
+}
+
+.new-session .route-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.new-session .route-dismiss {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+}
+
+.new-session .route-card .hint {
+  margin: 0;
+}

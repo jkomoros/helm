@@ -573,6 +573,24 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         kind: "remove-allow-rule",
         ruleId: text(raw.ruleId, "ruleId", 100),
       };
+    case "route": {
+      if (
+        raw.files !== undefined &&
+        (!Array.isArray(raw.files) || raw.files.length > 50)
+      ) {
+        throw new Error("files must be a list of names");
+      }
+      return {
+        ...base,
+        kind: "route",
+        text: text(raw.text, "text", 20_000),
+        ...(raw.files === undefined ? {} : {
+          files: (raw.files as unknown[]).map((name, index) =>
+            text(name, `files[${index}]`, 300)
+          ),
+        }),
+      };
+    }
     case "rank-dreams": {
       if (!Array.isArray(raw.order) || raw.order.length > 1000) {
         throw new Error("order must be a list of ids");

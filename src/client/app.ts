@@ -374,6 +374,17 @@ function baseName(path: string): string {
 
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
+/** The router's answer, as the form shows it (route.ts). */
+interface Routed {
+  /** The news it was asked about, so an edit since shows it is stale. */
+  text: string;
+  /** "agent", or "words" when the word match stood in, and why. */
+  via: string;
+  why: string | null;
+  picks: { sessionId: string; reason: string }[];
+  proposed: { cwd: string | null; title: string; reason: string } | null;
+}
+
 export class HelmApp extends LitElement {
   #connection: Connection;
   #connected = false;
@@ -435,6 +446,12 @@ export class HelmApp extends LitElement {
   #newProfile: string | null = null;
   /** Counts templates put in the new-session form, which then is made anew. */
   #formKey = 0;
+  /** What the router answered for the form's news, until the form is reset. */
+  #routed: Routed | null = null;
+  /** The title the router proposed, for the start the form sends next. */
+  #routeTitle: string | null = null;
+  /** Sessions the router offered, of which the next start is told. */
+  #routeRelated: string[] = [];
   #showArchived = false;
   #renaming = false;
   /**
@@ -2610,9 +2627,15 @@ export class HelmApp extends LitElement {
     };
     // Started beside sessions the form offered to continue in instead: the
     // agent is told of them, to check with them before doing it twice.
-    const related = rankSessions(typed, this.#sessions.values(), command.cwd)
-      .map(({ session }) => session.id);
+    const related = [
+      ...new Set([
+        ...this.#routeRelated,
+        ...rankSessions(typed, this.#sessions.values(), command.cwd)
+          .map(({ session }) => session.id),
+      ]),
+    ];
     if (related.length > 0) command.related = related;
+    if (this.#routeTitle) command.title = this.#routeTitle;
     const info = this.#directoryFor(command.cwd);
     if (
       info?.repoRoot && (info.helm || data.get("worktree") === "on")
@@ -2644,6 +2667,7 @@ export class HelmApp extends LitElement {
       this.#folderNote = null;
       this.#drafts.clear("new:");
       this.#showNew = false;
+      this.#clearRoute();
       location.hash = `#/s/${receipt.sessionId}`;
     }
   }
@@ -5737,15 +5761,27 @@ export class HelmApp extends LitElement {
                   ${this.#advancedChips(changed)}
               ${this.#templateMatches(description.templates, cwd)}
               ${this.#sessionMatches(cwd)}
-              <button
-                class="primary"
-                title="${tip("Start", "send")}"
-                ?disabled="${this.#busy.has("start")}"
-              >
-                ${this.#busy.has("start")
-                  ? "Starting…"
-                  : html`Start ${keycap("send")}`}
-              </button>
+              ${this.#routeCard()}
+              <div class="start-row">
+                <button
+                  class="primary"
+                  title="${tip("Start", "send")}"
+                  ?disabled="${this.#busy.has("start")}"
+                >
+                  ${this.#busy.has("start")
+                    ? "Starting…"
+                    : html`Start ${keycap("send")}`}
+                </button>
+                <button
+                  type="button"
+                  class="route-button"
+                  title="Something happened (a message, a screenshot, a link)? Find the session that should hear it, or one to start"
+                  ?disabled="${this.#busy.has("route")}"
+                  @click="${() => void this.#routeNews()}"
+                >${this.#busy.has("route")
+                  ? "Finding its session…"
+                  : "Find its session"}</button>
+              </div>
               ${this.#suggestionsView()}
             </form>
           `,
@@ -6019,6 +6055,210 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  #clearRoute(): void {
+    this.#routed = null;
+    this.#routeTitle = null;
+    this.#routeRelated = [];
+  }
+
+  /**
+   * "Find its session": asks helm's router which session the typed news
+   * (and the names of the files attached) is for. It only answers; the
+   * card it draws sends, or starts, at the user's tap.
+   */
+  async #routeNews(): Promise<void> {
+    const form = this.querySelector<HTMLFormElement>("form.new-session");
+    if (!form) return;
+    const data = new FormData(form);
+    const typed = String(data.get("prompt") ?? "").trim();
+    const how = String(data.get("how") ?? "").trim();
+    const text = how ? `${typed}\n\n${how}` : typed;
+    const files = this.#newFiles.files.map((file) => file.name);
+    if (!text && files.length === 0) {
+      form.querySelector<HTMLTextAreaElement>("textarea[name=prompt]")
+        ?.focus();
+      this.#fail("Say what happened first.");
+      return;
+    }
+    this.#clearRoute();
+    const receipt = await this.#command(
+      { kind: "route", text, ...(files.length > 0 ? { files } : {}) },
+      "route",
+    );
+    if (receipt.status !== "succeeded" || !receipt.result) return;
+    const result = receipt.result as Partial<Routed>;
+    this.#routed = {
+      text: typed,
+      via: String(result.via ?? "words"),
+      why: typeof result.why === "string" ? result.why : null,
+      picks: (result.picks ?? []).filter((pick) =>
+        this.#sessions.has(pick.sessionId)
+      ),
+      proposed: result.proposed ?? null,
+    };
+    this.requestUpdate();
+  }
+
+  /**
+   * The router's answer in the form: the session to send the news to, with
+   * its reason, and any others that might fit; or a new session to start.
+   * Nothing goes anywhere until the user taps.
+   */
+  #routeCard(): TemplateResult | typeof nothing {
+    const routed = this.#routed;
+    if (!routed) {
+      return this.#routeTitle
+        ? html`<p class="hint route-title">
+          Titled <strong>${this.#routeTitle}</strong>
+          <button
+            type="button"
+            class="plain"
+            title="Let helm name it from what you typed"
+            @click="${() => {
+          this.#routeTitle = null;
+          this.requestUpdate();
+        }}"
+          >×</button>
+        </p>`
+        : nothing;
+    }
+    const typed = this.#drafts.get("new:prompt");
+    const stale = typeof typed === "string" && typed.trim() !== routed.text;
+    const busy = this.#busy.has("continue") || this.#busy.has("start");
+    const line = (
+      pick: { sessionId: string; reason: string },
+      first: boolean,
+    ) => {
+      const session = this.#sessions.get(pick.sessionId)!;
+      return html`
+        <div class="route-pick${first ? " first" : ""}">
+          <span>
+            ${first ? "Send to" : "Or"}
+            <a href="#/s/${session.id}" title="Open it">${session.title}</a>
+            <span class="muted">(${session.archived
+              ? "archived"
+              : session.status} · ${ago(session.updatedAt)})</span>
+            ${pick.reason
+              ? html`<span class="route-reason">— ${pick.reason}</span>`
+              : nothing}
+          </span>
+          <button
+            type="button"
+            class="${first ? "primary" : "template-chip"}"
+            title="Send what you typed, and the files, to that session as your message${session
+                .archived
+              ? "; it is brought back from the archive"
+              : ""}"
+            ?disabled="${busy}"
+            @click="${() => this.#continueThere(session)}"
+          >Send</button>
+        </div>
+      `;
+    };
+    const via = routed.via === "words"
+      ? html`<p class="hint">Matched by words only${
+        routed.why ? `: ${routed.why}` : ""
+      }</p>`
+      : nothing;
+    const staleNote = stale
+      ? html`<p class="hint">You changed the text since: find again to be sure.</p>`
+      : nothing;
+    const dismiss = html`
+      <button
+        type="button"
+        class="plain route-dismiss"
+        title="Put this away"
+        @click="${() => {
+          this.#clearRoute();
+          this.requestUpdate();
+        }}"
+      >×</button>
+    `;
+    if (routed.picks.length > 0) {
+      return html`
+        <div class="route-card" role="status">
+          ${dismiss}
+          ${routed.picks.map((pick, i) => line(pick, i === 0))}
+          <div class="route-actions">
+            <button
+              type="button"
+              class="plain"
+              title="Start a new session with it instead; it is told of these"
+              ?disabled="${busy}"
+              @click="${() =>
+                void this.#startRouted(
+                  null,
+                  routed.picks.map((pick) => pick.sessionId),
+                  true,
+                )}"
+            >New session instead</button>
+          </div>
+          ${via} ${staleNote}
+        </div>
+      `;
+    }
+    const proposed = routed.proposed;
+    const where = proposed?.cwd ?? null;
+    return html`
+      <div class="route-card" role="status">
+        ${dismiss}
+        <p>
+          No session owns this. Start ${proposed?.title
+            ? html`<strong>${proposed.title}</strong>`
+            : "a new one"}${where
+            ? html`
+              in <code>${where}</code>
+            `
+            : nothing}?
+          ${proposed?.reason
+            ? html`<span class="route-reason">${proposed.reason}</span>`
+            : nothing}
+        </p>
+        <div class="route-actions">
+          <button
+            type="button"
+            class="primary"
+            ?disabled="${busy}"
+            @click="${() => void this.#startRouted(proposed, [], true)}"
+          >Start</button>
+          <button
+            type="button"
+            title="Put its directory and title in the form, to change before you start"
+            @click="${() => void this.#startRouted(proposed, [], false)}"
+          >Edit</button>
+        </div>
+        ${via} ${staleNote}
+      </div>
+    `;
+  }
+
+  /**
+   * Starts the form's news as a new session: in the directory and with the
+   * title the router proposed, if any, told of the sessions it offered.
+   * With `go` false, only fills the form in for the user to change.
+   */
+  async #startRouted(
+    proposed: Routed["proposed"],
+    related: string[],
+    go: boolean,
+  ): Promise<void> {
+    if (proposed?.cwd) {
+      const folders = this.#description?.recentDirectories ?? [];
+      this.#drafts.set("new:cwd", proposed.cwd);
+      this.#otherFolder = folders.length > 0 &&
+        !folders.includes(proposed.cwd);
+      this.#folderNote = null;
+      this.#askDirectory(proposed.cwd);
+    }
+    this.#routed = null;
+    this.#routeTitle = proposed?.title || null;
+    this.#routeRelated = related;
+    this.requestUpdate();
+    await this.updateComplete;
+    if (!go) return;
+    this.querySelector<HTMLFormElement>("form.new-session")?.requestSubmit();
+  }
+
   /**
    * Sends the new-session form's want to `session` as the user's message,
    * which brings it back if archived, and opens it.
@@ -6049,6 +6289,7 @@ export class HelmApp extends LitElement {
     this.#folderNote = null;
     this.#drafts.clear("new:");
     this.#showNew = false;
+    this.#clearRoute();
     location.hash = `#/s/${session.id}`;
   }
 

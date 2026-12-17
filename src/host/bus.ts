@@ -348,6 +348,8 @@ export interface BusPort {
   ): Promise<string>;
   /** The deployments a `deployed` wait may name. Left out, none. */
   deployTargets?(): string[];
+  /** The names of the configured releases (`selfPark.releaseTargets`). */
+  releaseTargets?(): string[];
 }
 
 /**
@@ -1300,6 +1302,12 @@ export class Bus {
     const deployTargets = targets.length > 0
       ? `the configured targets: ${targets.join(", ")}`
       : "none is configured in this helm";
+    const releases = this.#port.releaseTargets?.() ?? [];
+    const releaseTargets = releases.length > 0
+      ? `; or "target": one of the configured releases, ${
+        releases.join(", ")
+      }, in place of repo, tag and asset`
+      : "";
     const tool = (
       name: string,
       description: string,
@@ -1710,7 +1718,8 @@ export class Bus {
           "wakes it then with a prompt saying which: a time, another " +
           "session's turn ending or its archiving, the user doing " +
           "something (in helm, or outside it), CI going green, a pull " +
-          "request merging, a commit landing or a deployment running it. " +
+          "request merging, a commit landing, a release shipping or a " +
+          "deployment running it. " +
           "Any one condition wakes you. Call it before you end a " +
           "turn that is blocked on something that will happen later, then " +
           "end your turn; do not poll. A second call replaces the wait; " +
@@ -1731,7 +1740,13 @@ export class Bus {
               '"landed", "ref": a commit or branch} (on its main, in this ' +
               'repository); {"kind": "deployed", "target": name, "commit": ' +
               "sha} (a deployment runs a version that includes the commit; " +
-              `${deployTargets}); {"kind": "helm", "action": the user doing ` +
+              `${deployTargets}); {"kind": "release", "repo"?: owner/name, ` +
+              '"tag"?: glob such as "app-*", "asset"?: glob such as ' +
+              '"*.dmg" (only once a matching asset is fully uploaded), ' +
+              '"after"?: a tag (newer than it; left out, newer than now), ' +
+              `"prerelease"?: true${releaseTargets}} (a published ` +
+              'GitHub release, never a draft); {"kind": "helm", "action": ' +
+              "the user doing " +
               'something in helm: "machine-granted" (optional "machine": ' +
               'they let you use it), "session-started" ("sessionId": a ' +
               "session you proposed, held for their yes, is started or " +

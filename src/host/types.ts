@@ -394,6 +394,26 @@ export type WaitCondition =
    * includes `commit`: its configured check says so.
    */
   | { kind: "deployed"; target: string; commit: string }
+  /**
+   * A published release of `repo` whose tag matches the glob `tag` (null:
+   * any) and is newer than `after`: published after `since` (the `after`
+   * release's date, or the park's if no `after` was named), or, where
+   * `after` named no release helm could read (`since` null), a higher
+   * version than it. Drafts never count; prereleases only if `prerelease`.
+   * With `asset`, a glob, only once an asset it matches is fully uploaded:
+   * the build is shipped, not just tagged. `target`: the
+   * `selfPark.releaseTargets` entry these were read from at park time.
+   */
+  | {
+    kind: "release";
+    repo: string;
+    tag: string | null;
+    asset: string | null;
+    after: string | null;
+    since: string | null;
+    prerelease: boolean;
+    target: string | null;
+  }
   | { kind: "text"; criteria: string; refs: string[]; everyHours: number }
   /**
    * The user does something in helm (`helm-actions.ts`): `subject` is what

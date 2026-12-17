@@ -248,7 +248,18 @@ runs the checks, pushes and opens the PR with the usual body, and marks the item
   with items) has items and every one is accepted and `safe` (`landRefusal` in
   `spare-run.ts`). The flag is `accepted` on the dream; older rows count as
   accepted only if the user added them.
+- That check runs only where helm sees each command before it runs: Claude's
+  PreToolUse hook (the driver's `commandCheck` capability). Codex and
+  Antigravity turns have no such hook. A Codex or Antigravity command reaches
+  helm only if the agent asks permission for it, and whether it asks is up to
+  the agent's own sandbox and settings. So a run on one of those accounts takes
+  only dreams the user accepted and marked `safe` (`runnableOn`). Whatever it
+  merges was landable anyway. With none, no run starts there, by **Spend it** or
+  by itself.
 - A run's "open" on an item never accepted puts it back to `proposed`.
+- An accepted item left at an open PR has **Land it** on the Dreams page: the
+  user's tap starts a session of theirs in a worktree of the item's repository,
+  which lands the PR by that repository's usual rules, and marks the item done.
 
 Nothing is built on a `risk: ask` item.
 
@@ -276,9 +287,10 @@ are three samples.
   worked on, but never lands until the user accepts it.
 - Nothing lands without the user's sign-off, given beforehand (Accept, or the
   user's own item) or later. helm refuses `gh pr merge` in a spender family for
-  any session whose items are not all accepted and safe. Everything a run did is
-  in `spare_runs`, the root's marked report, and the sessions themselves, which
-  the user can open, steer or stop like any other.
+  any session whose items are not all accepted and safe. On a provider whose
+  commands helm cannot check, the run is given only accepted, safe items.
+  Everything a run did is in `spare_runs`, the root's marked report, and the
+  sessions themselves, which the user can open, steer or stop like any other.
 
 ## Seed list (helm itself)
 

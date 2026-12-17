@@ -68,13 +68,15 @@ Deno.test("a run wraps up at its cutoff and ends at its reset or when spent", ()
   ]);
 });
 
-async function spareHost() {
+async function spareHost(codex = false) {
   const app = tempRepo("app");
   const clock = { now: NOW };
   const store = new Store(":memory:", () => new Date(clock.now));
   // Two hours of a quiet account, then its figure now: most of its
   // 5-hour window is spare, and its week has plenty.
-  for (const [profile, used] of [["~/.claude-a", 0.5], ["~/.claude-b", 0.02]]) {
+  const accounts = [["~/.claude-a", 0.5], ["~/.claude-b", 0.02]];
+  if (codex) accounts.push(["~/.codex-b", 0.02]);
+  for (const [profile, used] of accounts) {
     const resetsAt = (NOW + 2 * HOUR) / 1000;
     const week = (NOW + 100 * HOUR) / 1000;
     store.database.prepare(
@@ -106,15 +108,17 @@ async function spareHost() {
     });
   }
   const driver = new FakeDriver();
+  const codexDriver = new FakeDriver("codex");
   let next = 0;
   const host = new AgentHost({
     store,
-    drivers: [driver],
+    drivers: codex ? [driver, codexDriver] : [driver],
     config: {
       // ~/.claude-a is the more used: a child would go to b anyway, so the
       // run is pinned to a, the account with the reset coming.
       profiles: ["~/.claude-a", "~/.claude-b"],
       defaultProfile: "~/.claude-a",
+      ...(codex ? { codexProfiles: ["~/.codex-b"] } : {}),
       defaultMode: "auto",
       defaultSandbox: false,
       idleReleaseMinutes: 0,
@@ -142,7 +146,7 @@ async function spareHost() {
     fields: { title: "Make it faster", repo: app.dir, risk: "safe" },
   });
   assertEquals(dream.status, "succeeded", JSON.stringify(dream));
-  return { app, clock, store, driver, host, execute };
+  return { app, clock, store, driver, codexDriver, host, execute };
 }
 
 Deno.test("Spend it: only the user, only with spare, and the run stays on its account", async () => {
@@ -275,6 +279,79 @@ Deno.test("Spend it: only the user, only with spare, and the run stays on its ac
       session: earlier.id,
     });
     assertEquals(outside.isError, true);
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});
+
+Deno.test("a run on a provider whose commands helm cannot check takes only accepted, safe dreams", async () => {
+  const h = await spareHost(true);
+  try {
+    // Only an agent's proposal, not accepted: nothing a Codex run may take.
+    const mine = h.host.describe().dreams[0];
+    await h.execute({
+      kind: "save-dream",
+      dreamId: mine.id,
+      fields: {},
+      status: "dropped",
+    });
+    const earlier = h.host.listSessions()[0];
+    const proposed = await h.driver.tool(earlier.id, "propose_dream", {
+      title: "Tidy the parser",
+      repo: h.app.dir,
+      risk: "safe",
+    });
+    assertEquals(proposed.isError, false, proposed.text);
+    const refused = await h.execute({
+      kind: "spend-spare",
+      profile: "~/.codex-b",
+    });
+    assertEquals(refused.error?.code, "no-dreams", JSON.stringify(refused));
+    // A Claude run, whose merges helm checks, may still work on it.
+    const claude = await h.execute({
+      kind: "spend-spare",
+      profile: "~/.claude-b",
+    });
+    assertEquals(claude.status, "succeeded", JSON.stringify(claude));
+
+    // Accepted and safe, and one the user marked "ask first": the Codex run
+    // is briefed with the first alone.
+    const theirs = h.host.describe().dreams.find((d) =>
+      d.title === "Tidy the parser"
+    )!;
+    const accepted = await h.execute({
+      kind: "save-dream",
+      dreamId: theirs.id,
+      fields: {},
+      status: "open",
+    });
+    assertEquals(accepted.status, "succeeded", JSON.stringify(accepted));
+    await h.execute({
+      kind: "save-dream",
+      fields: { title: "Rework the schema", repo: h.app.dir, risk: "ask" },
+    });
+    // The user has run Codex there before.
+    const trusted = await h.execute({
+      kind: "start",
+      cwd: h.app.dir,
+      provider: "codex",
+      profile: "~/.codex-b",
+      prompt: "hello",
+      trustDirectory: true,
+    });
+    assertEquals(trusted.status, "succeeded", JSON.stringify(trusted));
+    const started = await h.execute({
+      kind: "spend-spare",
+      profile: "~/.codex-b",
+    });
+    assertEquals(started.status, "succeeded", JSON.stringify(started));
+    const brief = JSON.stringify(
+      h.codexDriver.calls.filter((call) => call.id === started.sessionId),
+    );
+    assertStringIncludes(brief, "Tidy the parser");
+    assertStringIncludes(brief, "helm cannot check this account's commands");
+    assert(!brief.includes("Rework the schema"));
   } finally {
     await h.host.stop();
     h.app.remove();

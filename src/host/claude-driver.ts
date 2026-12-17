@@ -366,6 +366,7 @@ export class ClaudeDriver implements AgentDriver {
           ? [...CLAUDE_MODES, BYPASS_MODE]
           : [...CLAUDE_MODES],
         sandbox: true,
+        commandCheck: true,
         sessionTools: true,
         midTurnInput: true,
         callerSessionId: true,

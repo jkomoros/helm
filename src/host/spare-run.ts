@@ -61,6 +61,17 @@ export function runnable(dream: Dream): boolean {
 }
 
 /**
+ * The dreams a run on a provider may take. Where helm cannot check each
+ * command before it runs (no `commandCheck`: Codex, Antigravity), it cannot
+ * refuse a run's `gh pr merge`, so such a run takes only what may land:
+ * items the user accepted, and safe.
+ */
+export function runnableOn(dream: Dream, checked: boolean): boolean {
+  return runnable(dream) &&
+    (checked || (isAccepted(dream) && dream.risk === "safe"));
+}
+
+/**
  * Why a session of a run may not merge, or null if it may. `mine` are the
  * items recorded as that session's (or, failing that, its nearest
  * ancestor's in the run). It may merge only if it has items, and every one
@@ -289,6 +300,7 @@ export function spareBrief(
   dreams: readonly Dream[],
   geminiPlansOnly: boolean,
   past = "",
+  checked = true,
 ): string {
   const percent = Math.round(spare.spendable * 100);
   const window = spare.window === "five_hour" ? "5-hour window" : "week";
@@ -334,6 +346,10 @@ out (for example because the user came back and is using it).
 - This account's agents can only plan under a sandbox: prefer think and
   review items (designs, critiques, research), which need no writes.`
       : ""
+  }${
+    checked ? "" : `
+- helm cannot check this account's commands, so this run has only items
+  the user accepted as safe. Work on nothing else, and merge nothing else.`
   }
 - An item marked "ask first" gets only its design: a doc or a pitch for the
   user, no code.

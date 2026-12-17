@@ -26,6 +26,12 @@ export interface DriverCapabilities {
   modes: string[];
   /** Whether the provider can confine a session's commands itself. */
   sandbox: boolean;
+  /**
+   * Whether `SessionContext.commandCheck` sees each command before it runs
+   * (Claude's PreToolUse hook). Without it, helm learns of a command only
+   * if the agent asks permission for it.
+   */
+  commandCheck?: boolean;
   /** Whether a session can be given helm's own tools (`tools`). */
   sessionTools?: boolean;
   /** Whether `prompt()` can reach a running turn. */

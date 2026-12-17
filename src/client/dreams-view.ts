@@ -50,6 +50,12 @@ function clock(ms: number): string {
 export interface DreamsPaneOptions {
   /** Sends a command; resolves true when it succeeded. */
   command: (command: Record<string, unknown>) => Promise<boolean>;
+  /**
+   * The user's "Land it" on an accepted item left at a PR: starts a session
+   * that lands it by its repository's usual rules. Resolves true once it
+   * started.
+   */
+  land: (dream: Dream) => Promise<boolean>;
   update: () => void;
 }
 
@@ -203,7 +209,18 @@ export class DreamsPane {
                 title="Accept it, so a run may land it"
                 @click="${() => this.#save(dream.id, {}, dream.status)}"
               >Accept</button>
-            `}${actions}</span>
+            `}${dream.status === "ready" && dream.pr && isAccepted(dream)
+            ? html`
+              <button
+                title="Start a session that lands its pull request by the repository's usual rules"
+                @click="${async () => {
+                  if (await this.#options.land(dream)) {
+                    await this.#save(dream.id, {}, "done");
+                  }
+                }}"
+              >Land it</button>
+            `
+            : nothing}${actions}</span>
         </div>
         ${open
           ? html`

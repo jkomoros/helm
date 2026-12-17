@@ -115,6 +115,7 @@ import {
   landRefusal,
   pastRunsText,
   runnable,
+  runnableOn,
   spareBrief,
   type SpareRun,
   SpareRuns,
@@ -3806,11 +3807,19 @@ export class AgentHost implements HostApi {
         `${profile} has nothing spare to spend before its reset.`,
       );
     }
-    const dreams = this.#dreams.list().filter(runnable);
+    const checked = this.#commandsChecked(provider);
+    const dreams = this.#dreams.list().filter((dream) =>
+      runnableOn(dream, checked)
+    );
     if (dreams.length === 0) {
       throw new CommandError(
         "no-dreams",
-        "No dreams to spend it on: add some first.",
+        checked
+          ? "No dreams to spend it on: add some first."
+          : `helm cannot check a ${
+            PROVIDERS[provider].label
+          } session's commands, so its runs take only dreams you accepted ` +
+            "as safe, and there are none.",
       );
     }
     const stamp = new Date(this.#now()).toISOString().slice(0, 16)
@@ -3868,6 +3877,7 @@ export class AgentHost implements HostApi {
               ),
               (each) => PROVIDERS[each.provider as ProviderId].label,
             ),
+            checked,
           ),
         },
         sessionId,
@@ -3903,6 +3913,15 @@ export class AgentHost implements HostApi {
       id = this.#store.session(id)?.parentId ?? null;
     }
     return [];
+  }
+
+  /**
+   * Whether helm sees a provider's commands before they run, and so can
+   * refuse a spare run's merge (`runnableOn`).
+   */
+  #commandsChecked(provider: string): boolean {
+    return this.#drivers.get(provider as ProviderId)?.source.capabilities
+      .commandCheck === true;
   }
 
   /** The active spare-quota run a session's family belongs to, if any. */
@@ -4001,6 +4020,15 @@ export class AgentHost implements HostApi {
         this.#everyday(profile) && !this.#signedOut.has(profile)
       )
       .flatMap((profile) => {
+        // A provider helm cannot check takes only accepted, safe dreams:
+        // without any, nothing starts there (`runnableOn`).
+        const provider = this.#providerOfProfile(profile);
+        if (
+          !provider ||
+          !this.#dreams.list().some((dream) =>
+            runnableOn(dream, this.#commandsChecked(provider))
+          )
+        ) return [];
         const spare = spareOf(
           limits.filter((limit) => limit.profile === profile),
           now,

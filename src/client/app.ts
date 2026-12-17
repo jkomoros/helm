@@ -32,6 +32,7 @@ import type {
   TemplateSuggestion,
 } from "../host/types.ts";
 import type { ClaimsSummary } from "../host/claims/types.ts";
+import type { Dream } from "../host/dreams.ts";
 import type { ServerMessage, UpdateStatus } from "../web/protocol.ts";
 import {
   type Attachment,
@@ -416,6 +417,7 @@ export class HelmApp extends LitElement {
   #dreamsPane = new DreamsPane({
     command: async (command) =>
       (await this.#command(command as NewCommand)).status === "succeeded",
+    land: (dream) => this.#landDream(dream),
     update: () => this.requestUpdate(),
   });
   #claims: ClaimsSummary | null = null;
@@ -2469,6 +2471,32 @@ export class HelmApp extends LitElement {
       this.#showNew = false;
       location.hash = `#/s/${receipt.sessionId}`;
     }
+  }
+
+  /**
+   * The user's "Land it" on a dream left at a pull request: a session of
+   * their own, in a worktree of the item's repository, that lands it by
+   * that repository's usual rules. Opens it once it started.
+   */
+  async #landDream(dream: Dream): Promise<boolean> {
+    const provider = this.#providerOf("");
+    const command: Extract<NewCommand, { kind: "start" }> = {
+      kind: "start",
+      cwd: dream.repo,
+      title: `Land: ${dream.title}`,
+      prompt: `Land ${dream.pr} ("${dream.title}") by this repository's ` +
+        "usual rules (its CLAUDE.md, if it has one): bring it up to date " +
+        "with main if it needs it, get its checks green, then merge it. " +
+        "If something stops it from landing, say what, and leave it open.",
+      provider: provider?.id,
+    };
+    if (this.#directoryFor(dream.repo)?.repoRoot) command.worktree = "";
+    const receipt = await this.#startWith(command, provider);
+    if (!receipt?.sessionId || !this.#sessions.has(receipt.sessionId)) {
+      return false;
+    }
+    location.hash = `#/s/${receipt.sessionId}`;
+    return receipt.status === "succeeded";
   }
 
   /**

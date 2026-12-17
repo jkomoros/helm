@@ -1984,6 +1984,7 @@ export class Bus {
       this.#caller(callerId),
       args.to,
       "to",
+      true,
     );
     // Telling a parent something is not directing it, nor is asking a peer;
     // starting or steering a child is.
@@ -2338,6 +2339,7 @@ export class Bus {
     const others = sessions.filter((session) =>
       reachable(session) && session.id !== caller.id &&
       session.id !== parent?.id && session.parentId !== caller.id &&
+      !this.#keptFrom(session, caller, sessions) &&
       !this.#lineage(session, sessions).some((above) => above.archived)
     );
     const family = [
@@ -2427,6 +2429,7 @@ export class Bus {
     const found = sessions
       .filter((session) =>
         session.role !== "claims" && session.id !== caller.id &&
+        !this.#keptFrom(session, caller, sessions) &&
         this.#lineage(session, sessions).some((above) => above.archived) &&
         (!query ||
           [session.title, session.cwd, session.repoRoot, session.id].some((
@@ -2474,7 +2477,10 @@ export class Bus {
     const target = typeof args.sessionId === "string"
       ? store.session(args.sessionId.trim())
       : undefined;
-    if (!target || target.role === "claims" || target.id === caller.id) {
+    if (
+      !target || target.role === "claims" || target.id === caller.id ||
+      this.#keptFrom(target, caller, store.listSessions())
+    ) {
       throw new BusError(
         `${
           typeof args.sessionId === "string"
@@ -3439,6 +3445,8 @@ export class Bus {
     caller: StoredSession,
     id: unknown,
     name: string,
+    /** To send to it: a private session may be answered, never read. */
+    answering = false,
   ): { target: StoredSession; relation: BusRelation } {
     if (typeof id !== "string" || !id.trim()) {
       throw new BusError(`${name} must be a session id or "parent".`);
@@ -3461,8 +3469,16 @@ export class Bus {
     if (wanted === caller.id) {
       throw new BusError("that is this session itself.");
     }
-    // A call helm made for its claims is no session to an agent.
-    if (!target || target.role === "claims") {
+    // A call helm made for its claims is no session to an agent. Nor is one
+    // the user keeps private: it gets the answer a session that does not
+    // exist gets, so the tool does not tell that it is there. The one way
+    // in is an answer to a message it sent.
+    if (
+      !target || target.role === "claims" ||
+      (this.#keptFrom(target, caller, this.#port.store.listSessions()) &&
+        !(answering &&
+          this.#port.store.busHeardFrom(caller.id, target.id)))
+    ) {
       throw new BusError(
         `helm has no session ${oneLine(agentWritten(wanted)).slice(0, 80)}. ` +
           `list_sessions shows your parent and children, and with scope ` +
@@ -3470,6 +3486,25 @@ export class Bus {
       );
     }
     return { target, relation: "peer" };
+  }
+
+  /**
+   * Whether `target` is kept from `caller`: it, or a session above it, is
+   * one the user keeps private, and the caller is neither inside what that
+   * session started nor above the target itself. A private session's own
+   * family reaches it as ever; nobody else finds it.
+   */
+  #keptFrom(
+    target: StoredSession,
+    caller: StoredSession,
+    sessions: StoredSession[],
+  ): boolean {
+    const mine = new Set(
+      this.#lineage(caller, sessions).map((one) => one.id),
+    );
+    const above = this.#lineage(target, sessions);
+    return !above.some((one) => one.id === caller.id) &&
+      above.some((one) => one.private && !mine.has(one.id));
   }
 
   /**

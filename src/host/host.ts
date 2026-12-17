@@ -3354,7 +3354,7 @@ export class AgentHost implements HostApi {
         // The sidebar's own bookkeeping, which a turn need not finish first.
         command.kind === "clear-subagents" || command.kind === "set-read" ||
         command.kind === "visit" ||
-        command.kind === "set-parked" ||
+        command.kind === "set-parked" || command.kind === "set-private" ||
         // Its wake goes into the session's queue itself.
         command.kind === "wait" ||
         // A record of the user's about the log, which no turn need finish.
@@ -4205,6 +4205,32 @@ export class AgentHost implements HostApi {
       }
       case "set-parked":
         return Promise.resolve(this.#setParked(command, sessionId));
+      case "set-private": {
+        const session = this.#requireSession(sessionId);
+        // The user's own choice of who may see a session: never an agent's.
+        if (!fromHuman(command.issuedBy)) {
+          throw new CommandError(
+            "not-the-user",
+            "Only the user keeps a session private, or no longer.",
+          );
+        }
+        if ((session.private === true) !== command.private) {
+          this.#append(
+            sessionId,
+            helmEvent(
+              "helm.private",
+              "system",
+              command.private
+                ? "Kept private: no other session can find, read or " +
+                  "message it, or what it started, except to answer it"
+                : "No longer private: other sessions can find it again",
+              { private: command.private, issuedBy: command.issuedBy },
+            ),
+          );
+          this.#updateSession(sessionId, { private: command.private }, false);
+        }
+        return Promise.resolve({});
+      }
       case "wait":
         return this.#waitCommand(command, sessionId);
       case "clear-subagents":

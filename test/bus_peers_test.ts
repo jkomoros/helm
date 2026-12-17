@@ -492,3 +492,95 @@ Deno.test("the archive has a tool of its own: found there, read, and brought bac
   assertStringIncludes(given(driver, old)[0], "why was the grammar changed?");
   await host.stop();
 });
+
+Deno.test("a session the user keeps private is found, read and messaged by nobody outside it, except in answer", async () => {
+  const { host, driver, start, spawn, finish, execute } = await rig();
+  const quiet = await start("the private work");
+  const helper = await spawn(quiet, { name: "its helper" });
+  const seeker = await start("build the client");
+  for (const id of [quiet, helper, seeker]) finish(id, "idle");
+  await settle();
+  finish(quiet, "idle again");
+  await settle();
+  // Only the user says so.
+  const no = await execute({
+    kind: "set-private",
+    sessionId: quiet,
+    private: true,
+    issuedBy: `session:${seeker}`,
+  });
+  assertEquals(no.status, "failed");
+  const yes = await execute({
+    kind: "set-private",
+    sessionId: quiet,
+    private: true,
+  });
+  assertEquals(yes.status, "succeeded", JSON.stringify(yes));
+  assertEquals(
+    host.listSessions().find((s) => s.id === quiet)!.private,
+    true,
+  );
+  // To an outsider it, and what it started, are not there at all.
+  const all = await driver.tool(seeker, "list_sessions", { scope: "all" });
+  assert(!all.text.includes(quiet) && !all.text.includes(helper), all.text);
+  const missing = await driver.tool(seeker, "read_session", {
+    sessionId: "no-such-session",
+  });
+  for (const target of [quiet, helper]) {
+    for (
+      const [name, args] of [
+        ["read_session", { sessionId: target }],
+        ["send_message", { to: target, text: "hello?" }],
+      ] as const
+    ) {
+      const refused = await driver.tool(seeker, name, args);
+      assertEquals(refused.isError, true, name);
+      // The answer a session that does not exist gets.
+      assertEquals(
+        refused.text,
+        missing.text.replace("no-such-session", target),
+      );
+    }
+  }
+  // Its own family reaches it as ever.
+  const mine = await driver.tool(helper, "send_message", {
+    to: "parent",
+    text: "a question",
+  });
+  assertEquals(mine.isError, false, mine.text);
+  const down = await driver.tool(quiet, "read_session", { sessionId: helper });
+  assertEquals(down.isError, false, down.text);
+  finish(quiet, "answered the helper");
+  await settle();
+  // It can still ask, and the one it asked can answer: not read it.
+  const asked = await driver.tool(quiet, "send_message", {
+    to: seeker,
+    text: "which port?",
+  });
+  assertEquals(asked.isError, false, asked.text);
+  const answer = await driver.tool(seeker, "send_message", {
+    to: quiet,
+    text: "8787",
+  });
+  assertEquals(answer.isError, false, answer.text);
+  const peek = await driver.tool(seeker, "read_session", { sessionId: quiet });
+  assertEquals(peek.isError, true);
+  // Archived, it is not in the archive's listing either, nor revived.
+  finish(quiet, "done");
+  finish(seeker, "done");
+  await settle();
+  await execute({ kind: "archive", sessionId: quiet, archived: true });
+  const dug = await driver.tool(seeker, "find_archived_sessions", {});
+  assert(!dug.text.includes(quiet), dug.text);
+  const back = await driver.tool(seeker, "revive_session", {
+    sessionId: quiet,
+    reason: "I need it",
+  });
+  assertEquals(back.isError, true);
+  await execute({ kind: "archive", sessionId: quiet, archived: false });
+  // Let go, it is found again.
+  await execute({ kind: "set-private", sessionId: quiet, private: false });
+  const again = await driver.tool(seeker, "list_sessions", { scope: "all" });
+  assertStringIncludes(again.text, `(${quiet})`);
+  await host.stop();
+});

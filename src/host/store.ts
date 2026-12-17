@@ -91,6 +91,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   instructions TEXT,
   -- 1: started to make session templates, with the tools that save them.
   makes_templates INTEGER NOT NULL DEFAULT 0,
+  -- The user keeps it from other sessions: see docs/agent-bus.md.
+  private INTEGER NOT NULL DEFAULT 0,
   -- When the human last visited it (visit_at), and when the visit before
   -- that one began (visit_from): "since you last looked" (the intentions
   -- experiment, docs/intentions.md). Null until visited.
@@ -432,6 +434,7 @@ function sessionFromRow(row: Row): StoredSession {
     makesTemplates: row.makes_templates === 1,
     templateId: (row.template_id as string | null) ?? null,
     parked: row.parked === 1,
+    ...(row.private === 1 ? { private: true } : {}),
     visitAt: (row.visit_at as string | null) ?? null,
     visitFrom: (row.visit_from as string | null) ?? null,
   };
@@ -587,6 +590,11 @@ export class Store {
     }
     if (!columns.has("template_id")) {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN template_id TEXT");
+    }
+    if (!columns.has("private")) {
+      this.#db.exec(
+        "ALTER TABLE sessions ADD COLUMN private INTEGER NOT NULL DEFAULT 0",
+      );
     }
     if (!columns.has("makes_templates")) {
       this.#db.exec(
@@ -1059,6 +1067,7 @@ export class Store {
         | "statusDetail"
         | "archived"
         | "parked"
+        | "private"
         | "provider"
         | "profile"
         | "sandbox"
@@ -1089,6 +1098,9 @@ export class Store {
     }
     if (changes.parked !== undefined) {
       columns.push(["parked", changes.parked ? 1 : 0]);
+    }
+    if (changes.private !== undefined) {
+      columns.push(["private", changes.private ? 1 : 0]);
     }
     if (changes.provider !== undefined) {
       columns.push(["provider", changes.provider]);
@@ -1462,6 +1474,18 @@ export class Store {
        WHERE session_id = ? AND kind = 'helm.bus.vet'`,
       sessionId,
     ).filter((row) => !answered.has(row.id)).length;
+  }
+
+  /** Whether a session was ever sent a message, not a report, by another. */
+  busHeardFrom(sessionId: string, from: string): boolean {
+    return this.#get(
+      `SELECT 1 AS n FROM events
+       WHERE session_id = ? AND kind = 'helm.bus.received'
+         AND json_extract(native, '$.type') = 'message'
+         AND json_extract(native, '$.from') = ? LIMIT 1`,
+      sessionId,
+      from,
+    ) !== undefined;
   }
 
   /** Whether helm has already asked the user about a message it holds. */

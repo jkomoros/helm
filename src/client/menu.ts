@@ -72,6 +72,8 @@ export interface SessionActions {
   archive(archived: boolean): void;
   /** Parks it ("not now") or unparks it. See docs/parking.md. */
   park(parked: boolean): void;
+  /** Keeps it from other sessions, or lets them find it again. */
+  setPrivate(isPrivate: boolean): void;
   /** Lets it run commands on a linked machine, or no longer. */
   setMachine(machine: string, allowed: boolean): void;
   /** Clears these sub-agents from the sidebar. */
@@ -458,6 +460,19 @@ export function sessionMenu(
             : "Not now: keep it, dimmed, out of Needs you and the next key " +
               "until something new needs you.",
           ...key("park"),
+        },
+      ),
+    ]),
+    ...(claims ? [] : [
+      action(
+        session.private ? "Let other sessions find it" : "Keep private",
+        () => actions.setPrivate(!session.private),
+        {
+          title: session.private
+            ? "Other sessions can list it, read it and message it again."
+            : "No other session can find it, read it or message it, or " +
+              "what it started, except to answer a message it sent. Its " +
+              "own parent and children still reach it.",
         },
       ),
     ]),

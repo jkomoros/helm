@@ -849,6 +849,12 @@ export class Transcript {
         }, `${open}`);
         return;
       }
+      case "helm.private":
+        note(
+          event.text ??
+            (data.private === true ? "Kept private" : "No longer private"),
+        );
+        return;
       case "helm.bus.revived":
         push({
           type: "note",

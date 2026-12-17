@@ -245,6 +245,7 @@ Deno.test("an idle session's menu offers what helm can do with it", () => {
     "Save as template…",
     "Feedback about this session…",
     "Park",
+    "Keep private",
     "Archive",
   ]);
 });

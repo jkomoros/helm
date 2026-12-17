@@ -759,6 +759,16 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         action: raw.action,
       };
+    case "set-private":
+      if (typeof raw.private !== "boolean") {
+        throw new Error("private must be true or false");
+      }
+      return {
+        ...base,
+        kind: "set-private",
+        sessionId: sessionId(),
+        private: raw.private,
+      };
     case "set-parked":
       if (typeof raw.parked !== "boolean") {
         throw new Error("parked must be true or false");

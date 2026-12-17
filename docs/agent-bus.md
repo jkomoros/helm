@@ -215,6 +215,18 @@ hold what is needed now, and each step toward one is a separate, deliberate act:
    one, and from there it is a session like any other, reached as a peer or a
    child by the rules above.
 
+**A session the user keeps private.** "Keep private" on a session's row (the
+`set-private` command, the user's alone; `private` on the session, and
+`helm.private` in its log) takes it, and everything it started, out of other
+sessions' reach: it is in no listing, the archive's neither, and `read_session`,
+`send_message` and `revive_session` answer for it exactly as for an id that does
+not exist, so no tool tells that it is there. Its own family is untouched: its
+parent, its children and the sessions under it reach it and one another as
+before. It can still ask other sessions, and a session it has sent a message to
+can answer it by `send_message`, and still cannot read it. A sender's id is in
+the envelope it sends, so a private session that writes to another has told that
+one it exists.
+
 **A peer's message is a request.** The envelope's first line says the sender is
 neither the receiver's parent nor its child, that the receiver does not work for
 it, and how to answer (`send_message` to its id), since nothing the receiver
@@ -868,8 +880,8 @@ link, where a child of its was taken over.
 - A detached child cannot be given back to its parent.
 - A sender whose held message the user lets pass is not told so; the answer, if
   one comes, is what tells it.
-- Every session can be found and read by every other, an archived one through
-  `find_archived_sessions`. There is no way to keep one out.
+- A session is found and read by every other unless the user keeps it private,
+  one at a time: there is no setting that starts sessions private.
 - An agent can bring back a session the user archived, without the user's yes.
   The user is shown who and why, and can archive it again; a session that was
   wider than the caller is the user's alone to bring back.

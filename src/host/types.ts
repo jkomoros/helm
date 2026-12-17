@@ -202,6 +202,12 @@ export interface StoredSession {
    */
   parked: boolean;
   /**
+   * The user keeps it private: no session outside it, and outside what it
+   * started, can find it, read it or message it, except to answer a message
+   * it sent. Left out when it is not. See docs/agent-bus.md.
+   */
+  private?: boolean;
+  /**
    * When the human last looked at it, and when the visit before that one
    * ended: the start of "since you last looked". Null until visited. See
    * docs/intentions.md.
@@ -1640,6 +1646,16 @@ export interface SetReadCommand extends CommandBase {
 }
 
 /**
+ * The user keeps a session private from other sessions, or no longer. Only
+ * the user: no agent hides a session or uncovers one.
+ */
+export interface SetPrivateCommand extends CommandBase {
+  kind: "set-private";
+  sessionId: string;
+  private: boolean;
+}
+
+/**
  * The user parks a session ("not now") or unparks it. Only the user: agents
  * cannot park or unpark one.
  */
@@ -2138,6 +2154,7 @@ export type Command =
   | SetReadCommand
   | VisitCommand
   | SetParkedCommand
+  | SetPrivateCommand
   | WaitCommand
   | SetMachineCommand
   | ClearSubagentsCommand

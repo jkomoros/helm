@@ -3985,6 +3985,12 @@ export class HelmApp extends LitElement {
         updateTemplate: () => this.#updateTemplateFrom(session),
         archive: (archived) => this.#archive(session, archived),
         park: (parked) => this.#park(session, parked),
+        setPrivate: (isPrivate) =>
+          this.#command({
+            kind: "set-private",
+            sessionId: session.id,
+            private: isPrivate,
+          }),
         clearSubagents: (ids) => this.#clearSubagents(session.id, ids, true),
         showCleared: (show) => this.#setShowCleared(session.id, show),
         setRead: (state) => this.#setRead(session, state),
@@ -7078,6 +7084,20 @@ export class HelmApp extends LitElement {
                   ?disabled="${this.#busy.has(`park:${session.id}`)}"
                   @click="${() => this.#park(session, false)}"
                 >Parked · Unpark ${keycap("park")}</button>
+              `
+              : nothing}
+            ${session.private
+              ? html`
+                <button
+                  class="plain parked-chip"
+                  title="Private: no other session can find it, read it or message it, except to answer a message it sent. Let them find it again."
+                  @click="${() =>
+                    this.#command({
+                      kind: "set-private",
+                      sessionId: session.id,
+                      private: false,
+                    })}"
+                >Private · Undo</button>
               `
               : nothing}
             ${session.parentId

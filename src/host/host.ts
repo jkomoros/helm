@@ -8330,8 +8330,16 @@ export class AgentHost implements HostApi {
         { ...below, parentId: null },
         this.#store.attention(below.id),
       );
-      return words.asks && words.awaits?.kind !== "action";
+      return words.asks && AgentHost.#answerable(words);
     }).map((below) => below.id);
+  }
+
+  /**
+   * Whether what a session waits on is answered in words: a question, a
+   * pitch or plan, a go to approve. Not something to do outside helm.
+   */
+  static #answerable(words: Attention): boolean {
+    return words.awaits?.kind !== "action" || !!words.awaits.approve;
   }
 
   /** A turn that ended asking the user, while a session below asked too. */
@@ -8342,7 +8350,7 @@ export class AgentHost implements HostApi {
       { ...session, status: "idle" },
       this.#store.attention(sessionId),
     );
-    const asks = words.asks && words.awaits?.kind !== "action";
+    const asks = words.asks && AgentHost.#answerable(words);
     this.#relays.link(sessionId, asks ? this.#asksBelow(sessionId) : [], null);
   }
 

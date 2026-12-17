@@ -14,6 +14,11 @@
  *   - its agent said, with `waiting_on_user`, that it is blocked on the human
  *     doing something outside helm. Any session may: what it waits on is
  *     the human's to do, not its parent's;
+ *   - its agent asked, with `request_approval`, for the human's go on an
+ *     act (a `waiting_on_user` with an act to approve). Any session may, as
+ *     the go is the human's to give;
+ *   - its last words say it waits on the human's go ("that needs your
+ *     go"), and it called neither: a guessed approval, for any session;
  *   - its agent marked a pitch or plan, which waits on the human's decision.
  *     A decision on it also clears it, and so does dismissing it from the
  *     overview, with any question its message ended on. As with a
@@ -98,6 +103,7 @@ function attentionOfWords(
         kind: "action",
         action: waiting.action,
         ...(waiting.send ? { send: waiting.send } : {}),
+        ...(waiting.approve ? { approve: waiting.approve } : {}),
       },
     };
   }
@@ -126,9 +132,56 @@ function attentionOfWords(
       open(words.seq)
     ? askingSentence(words.text)
     : null;
-  return question === null
-    ? { unread, asks: false }
-    : { unread, asks: true, question };
+  if (question !== null) return { unread, asks: true, question };
+  // Its last words say it waits on the user's go, and it did not call
+  // `request_approval`: the go is the user's to give, parent or not.
+  const go = words && !working && open(words.seq)
+    ? awaitingGo(words.text)
+    : null;
+  return go === null ? { unread, asks: false } : {
+    unread,
+    asks: true,
+    awaits: {
+      kind: "action",
+      action: "Give it your go",
+      approve: { act: go, guessed: true },
+    },
+  };
+}
+
+/**
+ * Words that say a session waits on the user's go: "needs your go",
+ * "waiting for your approval", "awaits your OK". Kept narrow: a wrong
+ * reading puts a card in Needs you that the user must dismiss.
+ */
+const AWAITS_GO = new RegExp(
+  String
+    .raw`\b(?:needs?|awaits?|awaiting|waits? (?:on|for)|waiting (?:on|for)|` +
+    String.raw`requires?|pending|until I have|until I get)\s+` +
+    String.raw`(?:your|the user's|the user’s)\s+(?:explicit\s+|final\s+)?` +
+    String.raw`(?:go(?:-ahead| ahead)?|approval|OK|okay|sign-?off|say-?so|` +
+    String.raw`green light)(?![\w-])`,
+  "i",
+);
+
+/**
+ * The sentence of a message's last paragraph that says it waits on the
+ * user's go (see `AWAITS_GO`), or null. Code and quoted lines are not read.
+ */
+export function awaitingGo(text: string): string | null {
+  const prose = text
+    .replace(/```[\s\S]*?(?:```|$)/g, "\n\n")
+    .replace(/^\s*>.*$/gm, "");
+  const last = prose.split(/\n\s*\n/).map((each) => each.trim())
+    .filter((each) => each.length > 0).at(-1);
+  if (last === undefined) return null;
+  const sentence = last
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((each) => each.trim())
+    .find((each) => AWAITS_GO.test(each));
+  return sentence === undefined
+    ? null
+    : sentence.replace(LIST_ITEM, "").replaceAll("**", "");
 }
 
 const LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s/;

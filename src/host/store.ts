@@ -24,6 +24,7 @@ import { DELTA_KIND, DELTA_SUPERSEDING_KINDS } from "./normalize.ts";
 import { spokenText } from "./dialect.ts";
 import type { WatchEntry } from "./lifecycle-watch.ts";
 import {
+  type ApprovalAsk,
   type ArchiveRequest,
   type Command,
   type EventPage,
@@ -310,7 +311,9 @@ export interface AttentionState {
   /** The newest input it was given, by anyone; 0 for none. */
   lastPromptSeq: number;
   /** Its agent's newest `waiting_on_user` call. */
-  waiting?: { seq: number; action: string; send?: SendDraft } | null;
+  waiting?:
+    | { seq: number; action: string; send?: SendDraft; approve?: ApprovalAsk }
+    | null;
   /**
    * The newest mark of a pitch or a plan, and the newest decision on any
    * mark: a pitch or plan its agent marked waits on the user until either
@@ -943,7 +946,8 @@ export class Store {
     );
     const waiting = this.#get(
       `SELECT seq, json_extract(native, '$.action') AS action,
-         json_extract(native, '$.send') AS send FROM events
+         json_extract(native, '$.send') AS send,
+         json_extract(native, '$.approve') AS approve FROM events
        WHERE session_id = ? AND kind = 'helm.waiting-on-user'
        ORDER BY seq DESC LIMIT 1`,
       id,
@@ -1006,6 +1010,9 @@ export class Store {
           action: String(waiting.action ?? ""),
           ...(typeof waiting.send === "string"
             ? { send: JSON.parse(waiting.send) as SendDraft }
+            : {}),
+          ...(typeof waiting.approve === "string"
+            ? { approve: JSON.parse(waiting.approve) as ApprovalAsk }
             : {}),
         }
         : null,

@@ -14,6 +14,7 @@
 
 import type { EventRecord } from "./types.ts";
 import {
+  type ApprovalAsk,
   type SendDraft,
   type StoredSession,
   WAIT_CHECK_KIND,
@@ -614,7 +615,11 @@ export class WaitWatch {
   async park(
     caller: StoredSession,
     args: Record<string, unknown>,
-    options: { approvedCommand?: boolean; send?: SendDraft } = {},
+    options: {
+      approvedCommand?: boolean;
+      send?: SendDraft;
+      approve?: ApprovalAsk;
+    } = {},
   ): Promise<string> {
     const raw = args.conditions;
     if (!Array.isArray(raw)) {
@@ -700,6 +705,7 @@ export class WaitWatch {
           {
             action,
             ...(options.send ? { send: options.send } : {}),
+            ...(options.approve ? { approve: options.approve } : {}),
           } satisfies WaitingOnUserEvent,
         ),
       );

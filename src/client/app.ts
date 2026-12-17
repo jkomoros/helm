@@ -7,6 +7,7 @@ import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
 import type {
+  ApprovalAsk,
   CheckoutReport,
   DirectoryInfo,
   FamilyLanding,
@@ -6763,6 +6764,9 @@ export class HelmApp extends LitElement {
     if (session.awaits.send) {
       return this.#sendDecision(session, session.awaits.send);
     }
+    if (session.awaits.approve) {
+      return this.#approvalDecision(session, session.awaits.approve);
+    }
     const action = session.awaits.action;
     const busy = `waiting:${session.id}`;
     const parts = action.split(/`([^`\n]+)`/);
@@ -6803,6 +6807,77 @@ export class HelmApp extends LitElement {
             files,
           ),
       },
+      busy: this.#busy.has(busy),
+    };
+  }
+
+  /**
+   * An act the agent stopped short of for the user's go
+   * (`request_approval`), or helm guessed it waits on their go from its
+   * last words: Approve, which gives it the user's words "Approved: <act>"
+   * and nothing more, Don't, and a box to tell it something else.
+   */
+  #approvalDecision(session: SessionRecord, ask: ApprovalAsk): Decision {
+    const busy = `approve:${session.id}`;
+    const words = this.#newestWords(session);
+    // A guessed act is the agent's sentence: quoted, not repeated. One it
+    // asked for is named in the words themselves.
+    const quoted = ask.guessed ? { quote: ask.act, seq: words.seq } : undefined;
+    const say = (text: string) => () => {
+      this.#tell(session, text, busy, quoted);
+    };
+    const answers: DecisionAnswer[] = [{
+      label: "Approve",
+      title: "Give it your go, as your message",
+      primary: true,
+      key: "y",
+      run: say(ask.guessed ? "Approved: go ahead." : `Approved: ${ask.act}`),
+    }, {
+      label: "Don't",
+      title: "Tell it no",
+      key: "x",
+      run: say(
+        ask.guessed
+          ? "Not approved: don't do it."
+          : `Not approved: don't ${ask.act}`,
+      ),
+    }];
+    if (ask.link) {
+      const link = ask.link;
+      answers.push({
+        label: "Open ↗",
+        title: `Open ${link}`,
+        run: () => void open(link, "_blank", "noopener"),
+      });
+    }
+    return {
+      key: `approve:${session.id}:${ask.act}`,
+      tone: "pitch",
+      label: ask.guessed ? "Seems to wait for your go" : "Wants your go to",
+      ask: ask.guessed
+        ? html`<blockquote class="approve-act">${
+          markdown(ask.act)
+        }</blockquote>`
+        : html`<p class="approve-act"><strong>${ask.act}</strong></p>${
+          ask.detail ? markdown(ask.detail) : nothing
+        }`,
+      answers,
+      box: {
+        placeholder: "No, or tell it something else…",
+        send: "Send",
+        title: "Send it these words",
+        attach: this.#replyFiles(`approve:${session.id}`),
+        run: (text, files) => this.#tell(session, text, busy, quoted, files),
+      },
+      ...(ask.guessed
+        ? {
+          quiet: [{
+            label: "Not waiting on me",
+            title: "helm read it wrong: mark it done, as Mark as done does",
+            run: () => this.#setRead(session, "done"),
+          }],
+        }
+        : {}),
       busy: this.#busy.has(busy),
     };
   }

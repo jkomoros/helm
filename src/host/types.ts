@@ -291,6 +291,28 @@ export interface WaitingOnUserEvent {
   action: string;
   /** A message the agent drafted for the user to send (`ask_user_to_send`). */
   send?: SendDraft;
+  /** An act the agent waits on the user's go for (`request_approval`). */
+  approve?: ApprovalAsk;
+}
+
+/**
+ * An act an agent stopped short of because it needs the user's go: merge
+ * this pull request, deploy, send, delete. The user's Approve is their
+ * words "Approved: <act>", given to the agent as their message, and nothing
+ * more: it widens no permission.
+ */
+export interface ApprovalAsk {
+  /** One line: the act, as the agent put it ("Merge PR #12 in acme/app"). */
+  act: string;
+  /** A sentence or two more, if the agent gave them. */
+  detail?: string;
+  /** A link to what it is about: the pull request, the deploy. */
+  link?: string;
+  /**
+   * helm read it from the agent's last words, which said it waits on the
+   * user's go, as the agent did not call `request_approval`.
+   */
+  guessed?: boolean;
 }
 
 /**
@@ -317,7 +339,7 @@ export interface SendDraft {
  * with nothing it waited on having happened (docs/self-park.md).
  */
 export type Awaits =
-  | { kind: "action"; action: string; send?: SendDraft }
+  | { kind: "action"; action: string; send?: SendDraft; approve?: ApprovalAsk }
   | { kind: "pitch" | "plan"; mark: number }
   | { kind: "deadline"; summary: string; days: number };
 
@@ -618,6 +640,11 @@ export interface BusReceived {
    * this reason. An agent's words.
    */
   archiveAsk?: string;
+  /**
+   * On a report: the child ended the turn waiting on the user's go for this
+   * act (`request_approval`, or guessed from its words). An agent's words.
+   */
+  awaitsApproval?: string;
   /**
    * On a brief: the profile the child is on, which the user paused; the
    * agent named its provider. It is given only on the user's yes

@@ -91,14 +91,14 @@ Deno.test("a pitch marked by the agent waits on the user's decision", async () =
   await r.host.stop();
 });
 
-Deno.test("a sub-agent's plan goes to its parent, not Needs you", async () => {
+Deno.test("a sub-agent's plan waits on the user, as its parent may not relay it", async () => {
   const r = await rig();
   const parent = await r.start();
   const child = await r.spawn(parent);
   await r.driver.tool(child, "mark_message", { label: "plan" });
   r.finish(child, "1. a\n2. b");
   await settle();
-  assertEquals(record(r, child).asks, false);
+  assertEquals(record(r, child).asks, true);
   await r.host.stop();
 });
 

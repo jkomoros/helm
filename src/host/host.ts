@@ -1607,7 +1607,11 @@ export class AgentHost implements HostApi {
     status: SessionStatus = session.status,
   ): Attention {
     const state = this.#store.attention(session.id);
-    const base = attentionOf({ ...session, status }, state);
+    const base = attentionOf(
+      { ...session, status },
+      state,
+      this.#parentIdle(session),
+    );
     // A question by its last words while a session it proposed waits for
     // the user's tap is that same decision ("can you start it?"): the
     // proposal's own row carries it, so Needs you shows it once.
@@ -1629,6 +1633,16 @@ export class AgentHost implements HostApi {
         awaits: { kind: "deadline", ...deadline },
       }
       : base;
+  }
+
+  /**
+   * Whether a session's parent has let its question by last words stand:
+   * not working (it took the report and did not answer), or gone.
+   */
+  #parentIdle(session: StoredSession): boolean {
+    if (session.parentId === null) return false;
+    const parent = this.#store.session(session.parentId);
+    return !parent || parent.archived || parent.status !== "working";
   }
 
   /** The red CI watch, for tests. Pages go through `HostApi`. */
@@ -9268,6 +9282,14 @@ export class AgentHost implements HostApi {
       this.#unparkFor(sessionId, "new");
     }
     this.#updateSession(sessionId, { status, statusDetail: detail }, true);
+    // A parent starting or ending work moves whether its children's
+    // questions by last words wait on the user.
+    if ((session.status === "working") !== (status === "working")) {
+      for (const child of this.#store.childrenOf(sessionId)) {
+        if (child.archived) continue;
+        this.#notify({ type: "session", session: this.#report(child) });
+      }
+    }
     this.#bus?.statusChanged(
       { ...session, status, statusDetail: detail },
       session.status,

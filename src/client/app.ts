@@ -713,25 +713,29 @@ export class HelmApp extends LitElement {
     ) => TemplateResult,
   ): TemplateResult[] {
     const now = Date.now();
-    return railSections(roots, this.#railView, (session) =>
-      intentionBucket(
-        session,
-        workingBelow(session.id, (id) => spawned.get(id) ?? []),
-        now,
-      )).map((section) =>
-        html`
-          <section class="${this.#railView.group === "state"
-            ? `intentions ${section.key}`
-            : this.#railView.group}">
-            ${section.label
-              ? html`<h2 title="${
-                section.title ?? nothing
-              }">${section.label}</h2>`
-              : nothing}
-            ${section.rows.map((session) => row(session, 0, section.named))}
-          </section>
-        `
-      );
+    const below = (session: SessionRecord) =>
+      workingBelow(session.id, (id) => spawned.get(id) ?? []);
+    return railSections(
+      roots,
+      this.#railView,
+      (session) => intentionBucket(session, below(session), now),
+      // At work first; those only waiting on something outside after them.
+      (session) =>
+        !!session.wait && session.status !== "working" && !below(session),
+    ).map((section) =>
+      html`
+        <section class="${this.#railView.group === "state"
+          ? `intentions ${section.key}`
+          : this.#railView.group}">
+          ${section.label
+            ? html`<h2 title="${
+              section.title ?? nothing
+            }">${section.label}</h2>`
+            : nothing}
+          ${section.rows.map((session) => row(session, 0, section.named))}
+        </section>
+      `
+    );
   }
 
   /** Sets how the sidebar groups and sorts, and keeps it in this browser. */

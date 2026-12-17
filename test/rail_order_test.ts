@@ -124,3 +124,30 @@ Deno.test("none: one list with no heading", () => {
     [],
   );
 });
+
+Deno.test("those only waiting sink below those at work, above the parked", () => {
+  const list: Row[] = [
+    row("w", { updated: 9, created: 1, bucket: "moving" }),
+    row("x", { updated: 5, created: 2, bucket: "moving" }),
+    row("y", { updated: 7, created: 3, bucket: "moving" }),
+    row("v", { updated: 3, created: 4, bucket: "moving" }),
+    row("p", { updated: 8, created: 5, bucket: "moving", parked: true }),
+  ];
+  const waiting = (each: Row) => each.id === "w" || each.id === "v";
+  assertEquals(ids(sortRows(list, "recent", waiting)), [
+    "y",
+    "x",
+    "w",
+    "v",
+    "p",
+  ]);
+  for (const group of ["state", "project", "none"] as const) {
+    const [section] = railSections(
+      list,
+      { group, sort: "recent" },
+      (each) => each.bucket,
+      waiting,
+    );
+    assertEquals(ids(section.rows), ["y", "x", "w", "v", "p"]);
+  }
+});

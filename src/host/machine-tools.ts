@@ -15,6 +15,8 @@ export interface MachineToolsOptions {
   sessionId: string;
   /** The machines the session may use at this moment. */
   allowed(): string[];
+  /** Why quiet mode defers this command now (docs/quiet.md), or null. */
+  deferred?(command: string): string | null;
   newId(): string;
 }
 
@@ -53,7 +55,7 @@ function describeReport(report: CommandReport): string {
 }
 
 export function machineTools(options: MachineToolsOptions): SessionTool[] {
-  const { machines, sessionId, allowed, newId } = options;
+  const { machines, sessionId, allowed, deferred, newId } = options;
   return [
     {
       name: "run_on_machine",
@@ -100,6 +102,8 @@ export function machineTools(options: MachineToolsOptions): SessionTool[] {
           );
         }
         const command = String(args.command);
+        const held = deferred?.(command);
+        if (held) return refused(held);
         const seconds = Math.min(
           Math.max(Number(args.timeout_seconds ?? DEFAULT_LIMIT_SECONDS), 1),
           MAX_LIMIT_SECONDS,

@@ -255,6 +255,15 @@ export function heavyCommand(
   command: string,
   config: Pick<QuietConfig, "heavy" | "light"> = DEFAULT_QUIET_CONFIG,
 ): string | null {
+  for (const raw of simpleCommands(command)) {
+    const found = heavySimple(unwrapped(raw), config);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** The words of each simple command of a shell line. */
+function simpleCommands(command: string): string[][] {
   let tokens;
   try {
     tokens = tokenize(command);
@@ -271,9 +280,120 @@ export function heavyCommand(
     }
   }
   if (words.length > 0) simple.push(words);
-  for (const raw of simple) {
-    const found = heavySimple(unwrapped(raw), config);
+  return simple;
+}
+
+// Commands that change systems elsewhere
+
+/** Remote shells and copies, and installers: any use changes something. */
+const ELSEWHERE_ALWAYS = new Set([
+  "ssh",
+  "scp",
+  "sftp",
+  "mosh",
+  "softwareupdate",
+  "installer",
+  "ansible-playbook",
+  "vercel",
+]);
+
+/** Tools whose first verbs (as words, in order) change a remote system. */
+const ELSEWHERE_VERBS: Record<string, string[]> = {
+  kubectl: [
+    "apply",
+    "rollout",
+    "delete",
+    "create",
+    "replace",
+    "patch",
+    "scale",
+    "set",
+    "edit",
+    "exec",
+    "cp",
+  ],
+  helm: ["upgrade", "install", "uninstall", "rollback"],
+  terraform: ["apply", "destroy", "import"],
+  tofu: ["apply", "destroy", "import"],
+  pulumi: ["up", "destroy"],
+  fly: ["deploy"],
+  flyctl: ["deploy"],
+  firebase: ["deploy"],
+  netlify: ["deploy"],
+  wrangler: ["deploy", "publish"],
+  railway: ["up"],
+  heroku: ["deploy"],
+  brew: ["install", "upgrade", "reinstall", "uninstall"],
+  mas: ["install", "upgrade"],
+  launchctl: ["load", "unload", "bootstrap", "bootout", "kickstart"],
+  npm: ["publish"],
+  cargo: ["publish"],
+};
+
+/** `gh` subcommands that change what others run. */
+const GH_ELSEWHERE = /^(workflow run|release (create|upload|edit|delete))$/;
+
+/** Cloud CLIs: any of these verbs anywhere among their words. */
+const CLOUD_CLIS = new Set(["gcloud", "az", "aws", "doctl"]);
+const CLOUD_VERBS =
+  /^(deploy|ssh|scp|create|delete|update|start|stop|restart|reset|reboot|apply|upload|sync|cp|mv|rm|send-command|terminate-instances|run-instances|(update|create|delete|put|start|stop|reboot)-.+)$/;
+
+/**
+ * The first part of a shell command that changes a system other than this
+ * checkout, as the user would see it ("gcloud compute ssh"), or null: a
+ * remote shell or copy, a deploy, a cluster or cloud change, an install or
+ * upgrade of software. During a demo, nothing should change what is being
+ * shown. The config's `light` list lets one through.
+ */
+export function elsewhereCommand(
+  command: string,
+  config: Pick<QuietConfig, "light"> = DEFAULT_QUIET_CONFIG,
+): string | null {
+  for (const raw of simpleCommands(command)) {
+    const found = elsewhereSimple(unwrapped(raw), config);
     if (found) return found;
+  }
+  return null;
+}
+
+function elsewhereSimple(
+  words: string[],
+  config: Pick<QuietConfig, "light">,
+): string | null {
+  if (words.length === 0) return null;
+  const name = basename(words[0]);
+  const line = [name, ...words.slice(1)].join(" ");
+  const starts = (prefix: string) =>
+    line === prefix.trim() || line.startsWith(`${prefix.trim()} `);
+  if (config.light.some(starts)) return null;
+  if (name === "bash" || name === "sh" || name === "zsh") {
+    const index = words.indexOf("-c");
+    return index > 0 && words[index + 1] !== undefined
+      ? elsewhereCommand(words[index + 1], config)
+      : null;
+  }
+  const args = words.slice(1).filter((word) => !word.startsWith("-"));
+  if (ELSEWHERE_ALWAYS.has(name)) {
+    // `ssh -V`, `vercel --version`: asking a tool about itself.
+    const only = words.length === 2 ? words[1] : "";
+    if (LIGHT_TASKS.test(only) || only === "-V") return null;
+    return name;
+  }
+  // rsync to or from a host; a local copy is not elsewhere.
+  if (name === "rsync") {
+    return args.some((arg) => /^[^/]*:/.test(arg)) ? name : null;
+  }
+  if (name === "gh") {
+    const verb = args.slice(0, 2).join(" ");
+    return GH_ELSEWHERE.test(verb) ? `gh ${verb}` : null;
+  }
+  if (CLOUD_CLIS.has(name)) {
+    const at = args.findIndex((arg) => CLOUD_VERBS.test(arg));
+    return at < 0 ? null : [name, ...args.slice(0, at + 1)].join(" ");
+  }
+  const verbs = ELSEWHERE_VERBS[name];
+  if (verbs && args[0] !== undefined && verbs.includes(args[0])) {
+    return `${name} ${args[0]}`;
   }
   return null;
 }
@@ -333,14 +453,15 @@ function unwrapped(words: string[]): string[] {
     if (
       name === "env" || name === "command" || name === "time" ||
       name === "nohup" || name === "exec" || name === "nice" ||
-      name === "builtin" || name === "caffeinate" || name === "taskpolicy"
+      name === "builtin" || name === "caffeinate" || name === "taskpolicy" ||
+      name === "sudo"
     ) {
       rest = rest.slice(1);
       while (rest[0]?.startsWith("-")) {
         // `nice -n 10`, `taskpolicy -c background`: an option's value too.
         const option = rest[0];
         rest = rest.slice(1);
-        if (/^-[nc]$/.test(option)) rest = rest.slice(1);
+        if (/^-[ncuUgh]$/.test(option)) rest = rest.slice(1);
       }
       continue;
     }
@@ -356,12 +477,23 @@ export function clockTime(ms: number): string {
   });
 }
 
-/** The command guard's answer to a heavy command during a demo. */
-export function deferredText(what: string, until: number): string {
+/**
+ * The command guard's answer to a heavy command, or one that changes a
+ * system elsewhere, during a demo.
+ */
+export function deferredText(
+  what: string,
+  until: number,
+  kind: "heavy" | "elsewhere" = "heavy",
+): string {
   const at = new Date(until).toISOString();
+  const why = kind === "heavy"
+    ? "is heavy or may open windows or make sound"
+    : "changes a system elsewhere (a remote machine, a deployment or " +
+      "installed software), and nothing being demoed may change";
   return `helm's resource coordinator: deferred. The user is giving a demo ` +
-    `until ${clockTime(until)}, and \`${what}\` is heavy or may open windows ` +
-    `or make sound. Do not run it, nor work around this with another ` +
+    `until ${clockTime(until)}, and \`${what}\` ${why}. ` +
+    `Do not run it, nor work around this with another ` +
     `command that does the same. Do what you can without it; then call ` +
     `park_until with {"kind": "time", "at": "${at}"} and end your turn, ` +
     `saying what is left. You will be woken after the demo.`;

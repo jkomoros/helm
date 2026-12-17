@@ -85,7 +85,11 @@ function attentionOfWords(
     return {
       unread,
       asks: true,
-      awaits: { kind: "action", action: waiting.action },
+      awaits: {
+        kind: "action",
+        action: waiting.action,
+        ...(waiting.send ? { send: waiting.send } : {}),
+      },
     };
   }
   const marked = state.marked;

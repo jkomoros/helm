@@ -102,6 +102,7 @@ import {
   type PromotedEvent,
   type ProviderId,
   type RelayedWords,
+  type SendDraft,
   type SessionStatus,
   type StoredSession,
 } from "./types.ts";
@@ -326,7 +327,7 @@ export interface BusPort {
   park(
     caller: StoredSession,
     args: Record<string, unknown>,
-    options?: { approvedCommand?: boolean },
+    options?: { approvedCommand?: boolean; send?: SendDraft },
   ): Promise<string>;
 }
 
@@ -354,6 +355,25 @@ export const FOLLOW_UP_NUDGE = " If you noticed worthwhile follow-ups you " +
   "did not do, propose them with propose_dream before you end your turn; " +
   "none is fine.";
 const MAX_WAITING_ACTION = 300;
+/** The longest `to` or `via` of a message for the user to send. */
+const MAX_SEND_NAME = 60;
+/** The longest draft: a short message, not a report. */
+const MAX_SEND_MESSAGE = 1_000;
+/** Schemes a link to send a message in must not have. */
+const UNSAFE_SCHEMES = new Set(["javascript:", "data:", "file:", "vbscript:"]);
+
+/**
+ * A link for the user to open to send a message: a URL of the web or of an
+ * app's own scheme, never one that runs or reads something. Null otherwise.
+ */
+export function sendLink(text: string): string | null {
+  try {
+    const url = new URL(text);
+    return UNSAFE_SCHEMES.has(url.protocol) ? null : url.href;
+  } catch {
+    return null;
+  }
+}
 const MAX_REPORT = 20_000;
 const NAME_LENGTH = 60;
 const DEFAULT_WAIT_SECONDS = 300;
@@ -550,6 +570,11 @@ sessions at once. ${choice}
   (sign in, run a command on their machine, change a setting), call
   waiting_on_user with that one action first, not only say so in prose:
   helm then lists you under Needs you until they reply or press Done.
+- When the user will want to tell someone else about the work (point a
+  collaborator at an issue, PR or doc you filed and ask their view), draft
+  one short message for them with ask_user_to_send: a sentence or two in
+  their voice, with the link. Never send it yourself. Then carry on, or end
+  your turn: the user relays the answer as a message of theirs.
 - When you end a turn blocked on something outside you that will happen
   later (a pull request merging, CI going green, a commit landing, another
   session finishing, a time), call park_until with what would let you continue, then end your
@@ -1480,6 +1505,40 @@ export class Bus {
           },
         },
         (args) => this.#waitingOnUser(sessionId, args),
+      ),
+      tool(
+        "ask_user_to_send",
+        "Drafts a short message for the user to send someone outside helm " +
+          "(point a collaborator at an issue, pull request or doc, and ask " +
+          "their view), and lists this session under Needs you with it: " +
+          "the draft to edit and copy, a button to open the link you give, " +
+          "Sent, and a box where the user pastes the reply back to you. " +
+          "helm never sends it: the user does. Their reply comes back as a " +
+          "message from the user. Call it before you end your turn.",
+        {
+          to: {
+            type: "string",
+            description: 'Who to send it to, as the user would say: "bob".',
+          },
+          via: {
+            type: "string",
+            description: 'Where, in a word or two: "chat", "email".',
+          },
+          message: {
+            type: "string",
+            description: "The draft, SHORT: one to three sentences in the " +
+              "user's voice, with the link to what you filed, ending on " +
+              "what you want to know.",
+          },
+          link: {
+            type: "string",
+            description: "A URL that opens the app or thread to send it " +
+              "in, if you know one. Not the link to what you filed: that " +
+              "goes in the message.",
+            optional: true,
+          },
+        },
+        (args) => this.#askUserToSend(sessionId, args),
       ),
       tool(
         "wait_for_green",
@@ -3368,7 +3427,7 @@ export class Bus {
   async #parkUntil(
     callerId: string,
     args: Record<string, unknown>,
-    options: { approvedCommand?: boolean } = {},
+    options: { approvedCommand?: boolean; send?: SendDraft } = {},
   ): Promise<string> {
     const caller = this.#caller(callerId);
     try {
@@ -3394,6 +3453,43 @@ export class Bus {
     return "Noted. When this turn ends, helm lists this session under Needs " +
       "you with that action, until the user replies or presses Done. Say " +
       "what you are waiting on in your final message too, and end your turn.";
+  }
+
+  /** A wait on the user, with a message for them to send. */
+  async #askUserToSend(
+    callerId: string,
+    args: Record<string, unknown>,
+  ): Promise<string> {
+    const caller = this.#caller(callerId);
+    const to = oneLine(this.#text(args.to, "to")).slice(0, MAX_SEND_NAME);
+    const via = oneLine(this.#text(args.via, "via")).slice(0, MAX_SEND_NAME);
+    const message = this.#text(args.message, "message").trim();
+    if (message.length > MAX_SEND_MESSAGE) {
+      throw new BusError(
+        `message is ${message.length} characters; keep it to a couple of ` +
+          `sentences (at most ${MAX_SEND_MESSAGE}).`,
+      );
+    }
+    let link: string | undefined;
+    if (typeof args.link === "string" && args.link.trim()) {
+      link = sendLink(args.link.trim()) ?? undefined;
+      if (!link) {
+        throw new BusError(
+          "link must be a URL that opens the app or thread: https:, or the " +
+            "app's own scheme.",
+        );
+      }
+    }
+    const action = `Send ${to} a message on ${via}`;
+    await this.#parkUntil(caller.id, {
+      conditions: [{ kind: "user", action }],
+      summary: action.slice(0, MAX_SUMMARY),
+    }, { send: { to, via, message, ...(link ? { link } : {}) } });
+    return "Noted. When this turn ends, helm lists this session under Needs " +
+      "you with your draft, for the user to send. You do not send it. " +
+      "Their reply, if they pass it on, comes to you as a message from " +
+      "the user. Say in your final message that a message waits to be " +
+      "sent, and end your turn.";
   }
 
   #archiveChild(callerId: string, args: Record<string, unknown>): string {

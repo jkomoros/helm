@@ -24,6 +24,7 @@ import type {
   Receipt,
   RedCiCard,
   RedCiStatus,
+  SendDraft,
   SessionDetails,
   SessionOverview,
   SessionRecord,
@@ -250,7 +251,7 @@ import {
 } from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
-import { copyable, copyButton } from "./copy.ts";
+import { copyable, copyButton, writeClipboard } from "./copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { isSwitchKey } from "./switch-rank.ts";
@@ -418,6 +419,8 @@ export class HelmApp extends LitElement {
   #factsOpen = false;
   #focusComposer = false;
   #busy = new Set<string>();
+  /** The user's edits of drafts to send, by their card's key. */
+  #sendEdits = new Map<string, string>();
   #showFeedback = false;
   #showClaims = false;
   /** The Dreams page (`#/dreams`) is showing. */
@@ -6664,6 +6667,9 @@ export class HelmApp extends LitElement {
    */
   #actionDecision(session: SessionRecord): Decision | null {
     if (!session.asks || session.awaits?.kind !== "action") return null;
+    if (session.awaits.send) {
+      return this.#sendDecision(session, session.awaits.send);
+    }
     const action = session.awaits.action;
     const busy = `waiting:${session.id}`;
     const parts = action.split(/`([^`\n]+)`/);
@@ -6696,6 +6702,82 @@ export class HelmApp extends LitElement {
         title: "Send, with what it asked quoted",
         run: (text) =>
           this.#tell(session, text, busy, { quote: action, seq: words.seq }),
+      },
+      busy: this.#busy.has(busy),
+    };
+  }
+
+  /**
+   * A message the agent drafted for the user to send someone
+   * (`ask_user_to_send`): the draft to edit, Copy, Open where it gave a
+   * link, and Sent, which takes it out of Needs you. The box passes their
+   * reply back to the agent, as the user's own message. helm sends nothing
+   * anywhere: the user does.
+   */
+  #sendDecision(session: SessionRecord, draft: SendDraft): Decision {
+    const busy = `send:${session.id}`;
+    const key = `send:${session.id}:${draft.message}`;
+    const text = () => this.#sendEdits.get(key) ?? draft.message;
+    const answers: DecisionAnswer[] = [{
+      label: "Copy",
+      title: "Copy the message, to paste where you send it",
+      primary: true,
+      key: "y",
+      run: () =>
+        writeClipboard(text()).then(
+          () => this.#note("Copied the message"),
+          () => this.#note("Could not copy: select the text and copy it"),
+        ),
+    }];
+    if (draft.link) {
+      const link = draft.link;
+      answers.push({
+        label: "Open ↗",
+        title: `Open ${link}`,
+        run: () => void open(link, "_blank", "noopener"),
+      });
+    }
+    answers.push({
+      label: "Sent",
+      title: "You sent it: take it out of Needs you",
+      key: "x",
+      run: () => {
+        this.#sendEdits.delete(key);
+        this.#setRead(session, "done");
+        this.#note(`Marked the message to ${draft.to} sent`);
+      },
+    });
+    return {
+      key,
+      tone: "action",
+      label: `Send to ${draft.to} · ${draft.via}`,
+      ask: html`
+        <textarea
+          class="send-draft"
+          rows="3"
+          aria-label="The message to send ${draft.to}"
+          .value="${text()}"
+          @input="${(event: Event) =>
+            this.#sendEdits.set(
+              key,
+              (event.target as HTMLTextAreaElement).value,
+            )}"
+        ></textarea>
+      `,
+      answers,
+      box: {
+        placeholder: `${draft.to}'s reply, to pass on…`,
+        send: "Pass to agent",
+        title: `Send it ${draft.to}'s reply, as your message`,
+        run: async (reply) => {
+          const sent = await this.#tell(
+            session,
+            `${draft.to} replied on ${draft.via}:\n\n${reply}`,
+            busy,
+          );
+          if (sent) this.#sendEdits.delete(key);
+          return sent;
+        },
       },
       busy: this.#busy.has(busy),
     };

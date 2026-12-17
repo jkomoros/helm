@@ -133,3 +133,121 @@ Deno.test("waiting_on_user needs an action", async () => {
   assertStringIncludes(call.text, "action");
   await r.host.stop();
 });
+
+const DRAFT = "Filed acme/app#12 on the flaky login test: " +
+  "https://example.com/acme/app/issues/12. Does the retry look right to you?";
+
+Deno.test("ask_user_to_send puts a draft to send in Needs you", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const call = await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT,
+    link: "https://chat.example.com/channels/42",
+  });
+  assertEquals(call.isError, false, call.text);
+  assertStringIncludes(call.text, "You do not send it");
+  r.finish(id, "Filed it; a message to bob waits for you to send.");
+  await settle();
+  const after = record(r, id);
+  assertEquals(after.asks, true);
+  assertEquals(after.awaits, {
+    kind: "action",
+    action: "Send bob a message on chat",
+    send: {
+      to: "bob",
+      via: "chat",
+      message: DRAFT,
+      link: "https://chat.example.com/channels/42",
+    },
+  });
+  assertEquals(waitsOnYou(after, 0), true);
+  assertEquals(asksLabel(after), "Send to bob · chat");
+  // It waits on the user: in Needs you, not quiet.
+  assertEquals(after.wait?.user, true);
+  await r.host.stop();
+});
+
+Deno.test("Sent takes the draft out of Needs you", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT,
+  });
+  r.finish(id, "A message to bob waits for you.");
+  await settle();
+  assertEquals(record(r, id).awaits?.kind, "action");
+  const prompts = r.driver.calls.filter((c) => c.method === "prompt").length;
+  // Sent is Mark as done: no prompt to the agent.
+  await r.execute({ kind: "set-read", sessionId: id, state: "done" });
+  const after = record(r, id);
+  assertEquals(after.asks, false);
+  assertEquals(waitsOnYou(after, 0), false);
+  assertEquals(
+    r.driver.calls.filter((c) => c.method === "prompt").length,
+    prompts,
+  );
+  await r.host.stop();
+});
+
+Deno.test("a reply passed to the agent arrives as the user's message", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT,
+  });
+  r.finish(id, "A message to bob waits for you.");
+  await settle();
+  // What the card's Pass to agent sends: the normal prompt, as the user.
+  const text = "bob replied on chat:\n\nLooks right, ship it.";
+  await r.execute({ kind: "prompt", sessionId: id, text });
+  await settle();
+  const typed = r.host.eventsAfter(id, 0).findLast((e) =>
+    e.kind === "helm.prompt"
+  )!;
+  assertEquals((typed.native as { typed?: string }).typed, text);
+  const given = r.driver.calls.findLast((c) =>
+    c.method === "prompt" && c.id === id
+  );
+  assert(given?.method === "prompt");
+  assertStringIncludes(given.input.text, "Looks right, ship it.");
+  assertEquals((given.input.origin as { kind: string }).kind, "human");
+  r.finish(id, "Shipping.");
+  await settle();
+  assertEquals(record(r, id).asks, false);
+  await r.host.stop();
+});
+
+Deno.test("ask_user_to_send refuses a link that runs something, and a long draft", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const bad = await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT,
+    link: "javascript:alert(1)",
+  });
+  assertEquals(bad.isError, true);
+  assertStringIncludes(bad.text, "link");
+  const long = await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: "x".repeat(1_001),
+  });
+  assertEquals(long.isError, true);
+  assertStringIncludes(long.text, "couple of sentences");
+  // An app's own scheme is fine.
+  const app = await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT,
+    link: "chatapp://channels/42",
+  });
+  assertEquals(app.isError, false, app.text);
+  await r.host.stop();
+});

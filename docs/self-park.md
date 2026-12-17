@@ -62,6 +62,9 @@ avoid finishing."
 
 `waiting_on_user(action)` stays, and becomes shorthand for
 `park_until({conditions: [{kind: "user", action}], summary: action})`.
+`ask_user_to_send(to, via, message, link?)` is the same wait, its
+`helm.waiting-on-user` event carrying the draft (`send`), so the card shows the
+message to copy and send, and a box for the reply.
 
 A condition whose kind needs a shell command (`command`) is given only through
 `park_until_command`, the same tool with permission asked (section 4).

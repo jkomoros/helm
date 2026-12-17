@@ -14,6 +14,7 @@
 
 import type { EventRecord } from "./types.ts";
 import {
+  type SendDraft,
   type StoredSession,
   WAIT_CHECK_KIND,
   WAIT_END_KIND,
@@ -24,6 +25,7 @@ import {
   type WaitEndWhy,
   type WaitEvent,
   WAITING_ON_USER_KIND,
+  type WaitingOnUserEvent,
   type WaitView,
   WAKE_REASON,
 } from "./types.ts";
@@ -548,7 +550,7 @@ export class WaitWatch {
   async park(
     caller: StoredSession,
     args: Record<string, unknown>,
-    options: { approvedCommand?: boolean } = {},
+    options: { approvedCommand?: boolean; send?: SendDraft } = {},
   ): Promise<string> {
     const raw = args.conditions;
     if (!Array.isArray(raw)) {
@@ -621,9 +623,14 @@ export class WaitWatch {
       // Needs you lists it with the action, as `waiting_on_user` does.
       this.#port.append(
         caller.id,
-        helmEvent(WAITING_ON_USER_KIND, `Waiting on you: ${user.action}`, {
-          action: user.action,
-        }),
+        helmEvent(
+          WAITING_ON_USER_KIND,
+          `Waiting on you: ${user.action}`,
+          {
+            action: user.action,
+            ...(options.send ? { send: options.send } : {}),
+          } satisfies WaitingOnUserEvent,
+        ),
       );
     }
     const record = this.#port.append(

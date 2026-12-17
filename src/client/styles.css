@@ -2597,6 +2597,18 @@ details.bus[open] .bus-who {
   margin: 0;
 }
 
+/* A message to send: the draft, for the user to edit before they copy it. */
+.decision-ask .send-draft {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 4.5em;
+  resize: vertical;
+  font: inherit;
+  font-size: 14.5px;
+  padding: 8px 10px;
+}
+
 .decision-ask.clamped {
   max-height: 11em;
   overflow: hidden;
@@ -2675,6 +2687,10 @@ details.bus[open] .bus-who {
 @media (max-width: 760px) {
   .decision-card {
     padding: 12px;
+  }
+
+  .decision-ask .send-draft {
+    min-height: 8.5em;
   }
 
   .decision-answers button {

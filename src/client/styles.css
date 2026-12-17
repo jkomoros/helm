@@ -5435,6 +5435,18 @@ helm-info[open] .info-bubble {
   text-decoration: none;
 }
 
+/* The session's own open pull requests, atop Work: green once checks pass. */
+.dot.passing {
+  background: var(--working);
+}
+
+.pull-row .pull-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ov-needs > h2 {
   margin-bottom: 6px;
 }

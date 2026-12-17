@@ -1,21 +1,27 @@
 import { assertEquals } from "@std/assert";
 import { attachedHref } from "../src/client/sent-files.ts";
 import {
+  backgroundWait,
   foldedMembers,
   heldStart,
   landingSummary,
   lastSaid,
+  liftedMark,
   marked,
   newestReply,
+  openPulls,
   redline,
   statusLine,
   turnsAgo,
   ViewChoice,
+  waitingOnTitle,
 } from "../src/client/overview-model.ts";
 import { Transcript } from "../src/client/model.ts";
 import type {
   EventRecord,
+  OverviewMark,
   OverviewMember,
+  PullSummary,
   SessionOverview,
 } from "../src/host/types.ts";
 import { claudeEvents } from "./fake-driver.ts";
@@ -305,4 +311,114 @@ Deno.test("a peer's message held for the user's yes is no held start", () => {
     native: { messageId: "m1", from: "p0", fromTitle: "Peer" },
   }], false);
   assertEquals(heldStart(transcript), null);
+});
+
+Deno.test("a listening session's status line says what it waits on", () => {
+  const listening = overview({ status: "listening" });
+  assertEquals(
+    statusLine(
+      listening,
+      "Waiting on a background task: cd ~/Code/app && gh pr checks 123 --watch",
+    ),
+    ["Waiting on CI", "PR #123"],
+  );
+  assertEquals(
+    statusLine(listening, "Waiting on a background task: gh run watch 99"),
+    ["Waiting on CI"],
+  );
+  assertEquals(
+    statusLine(listening, "Waiting on a background task: cd /tmp && npm test"),
+    ["Waiting on a background task", "npm test"],
+  );
+  assertEquals(
+    backgroundWait(
+      "Waiting on 2 background tasks: gh pr checks 7 --watch; sleep 60",
+    ),
+    ["Waiting on CI", "PR #7", "and 1 more background task"],
+  );
+  assertEquals(
+    backgroundWait("Waiting on 3 background tasks: a; b; c"),
+    ["Waiting on 3 background tasks"],
+  );
+  // Without a detail it says what it always did.
+  assertEquals(statusLine(listening), ["Listening"]);
+  assertEquals(statusLine(listening, "something else"), ["Listening"]);
+  // Only a listening session's detail is read so.
+  assertEquals(
+    statusLine(overview({}), "Waiting on a background task: gh pr checks 1"),
+    ["Idle"],
+  );
+});
+
+Deno.test("the status's tooltip names the wait in short, then whole", () => {
+  const detail = "Waiting on a background task: gh pr checks 5 --watch";
+  assertEquals(
+    waitingOnTitle(detail),
+    `Waiting on CI · PR #5\n${detail}`,
+  );
+  assertEquals(
+    waitingOnTitle(null, {
+      summary: "PR #5 merged",
+      conditions: [{ text: "acme/app#5 merges" }],
+    }),
+    "Parked until: PR #5 merged\n· acme/app#5 merges",
+  );
+  assertEquals(waitingOnTitle(null), null);
+});
+
+const pull = (
+  number: number,
+  state: PullSummary["state"],
+  updatedAt: string,
+): PullSummary => ({
+  number,
+  title: `change ${number}`,
+  url: `https://github.com/acme/app/pull/${number}`,
+  repo: "acme/app",
+  branch: null,
+  state,
+  review: null,
+  conflicting: false,
+  checks: "pending",
+  passed: 0,
+  failed: 0,
+  pending: 1,
+  updatedAt,
+});
+
+Deno.test("Work lists the session's own open pull requests, newest first", () => {
+  const landing = {
+    sessionId: "s",
+    checkedAt: "2026-01-01T00:00:00Z",
+    members: [{
+      sessionId: "s",
+      branch: null,
+      state: "shared" as const,
+      ahead: 0,
+      pulls: [
+        pull(1, "open", "2026-01-01T00:00:00Z"),
+        pull(2, "merged", "2026-01-03T00:00:00Z"),
+        pull(3, "draft", "2026-01-02T00:00:00Z"),
+      ],
+    }, {
+      sessionId: "child",
+      branch: null,
+      state: "nothing" as const,
+      ahead: 0,
+      pulls: [pull(4, "open", "2026-01-04T00:00:00Z")],
+    }],
+  };
+  assertEquals(openPulls(landing, "s").map((each) => each.number), [3, 1]);
+  assertEquals(openPulls(null, "s"), []);
+});
+
+Deno.test("with no mark open, the newest closed one stays in view", () => {
+  const mark = (seq: number) => ({ seq } as OverviewMark);
+  assertEquals(liftedMark([], [mark(3), mark(7)], [])?.seq, 7);
+  // One still open is what shows.
+  assertEquals(liftedMark([mark(9)], [mark(7)], []), null);
+  // The user dismissed a newer one: they put it away.
+  assertEquals(liftedMark([], [mark(7)], [mark(8)]), null);
+  assertEquals(liftedMark([], [mark(7)], [mark(2)])?.seq, 7);
+  assertEquals(liftedMark([], [], []), null);
 });

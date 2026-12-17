@@ -11,6 +11,7 @@ import type {
   OverviewMark,
   OverviewMember,
   OverviewReply,
+  PullSummary,
   SessionOverview,
   SessionStatus,
 } from "../host/types.ts";
@@ -136,9 +137,14 @@ export function staleNote(mark: OverviewMark): string {
  * rests, which session below it is working and on what; then how the family
  * below stands. Made from the overview alone: deterministic, no model.
  */
-export function statusLine(overview: SessionOverview): string[] {
+export function statusLine(
+  overview: SessionOverview,
+  /** The session's status detail, which says what a listening one awaits. */
+  detail: string | null = null,
+): string[] {
   const { status } = overview;
-  const parts = [STATE[status.status]];
+  const waits = status.status === "listening" ? backgroundWait(detail) : null;
+  const parts = waits ?? [STATE[status.status]];
   if (status.activity) parts.push(status.activity);
   const [first, ...rest] = status.working;
   if (first) {
@@ -159,6 +165,88 @@ export function statusLine(overview: SessionOverview): string[] {
   ].filter(Boolean);
   if (below.length > 0) parts.push(`below: ${below.join(", ")}`);
   return parts;
+}
+
+/** A command clipped to its first line and `max` characters. */
+function clip(text: string, max: number): string {
+  const line = text.split("\n")[0].trim();
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/**
+ * What a listening session waits on, from the detail the host gives it
+ * ("Waiting on a background task: <command>"), in the status line's words:
+ * CI on a pull request when the command watches one, else the command,
+ * short. Null when the detail says nothing of a background task.
+ */
+export function backgroundWait(detail: string | null): string[] | null {
+  const match = detail
+    ? /^Waiting on (?:a background task|(\d+) background tasks): ([\s\S]*)$/
+      .exec(detail)
+    : null;
+  if (!match) return null;
+  const many = match[1] ? Number(match[1]) : 1;
+  const command = match[2];
+  const more = many > 1
+    ? [`and ${many - 1} more background task${many > 2 ? "s" : ""}`]
+    : [];
+  const checks = /\bgh pr checks\s+(?:\S*\/pull\/)?#?(\d+)/.exec(command);
+  if (checks) return ["Waiting on CI", `PR #${checks[1]}`, ...more];
+  if (/\bgh run watch\b/.test(command)) return ["Waiting on CI", ...more];
+  if (many > 1) return [`Waiting on ${many} background tasks`];
+  // The step that matters, not the `cd` before it.
+  const step = command.replace(/^\s*cd\s+\S+\s*(?:&&|;)\s*/, "");
+  return ["Waiting on a background task", clip(step, 60)];
+}
+
+/**
+ * What a session listens or waits on, for a tooltip on its status: the
+ * background task in short, then the command whole, then what it parked
+ * on. Null when it says of neither.
+ */
+export function waitingOnTitle(
+  detail: string | null,
+  wait: { summary: string; conditions?: { text: string }[] } | null = null,
+): string | null {
+  const lines: string[] = [];
+  const short = backgroundWait(detail);
+  if (short) lines.push(short.join(" · "), detail!);
+  else if (detail) lines.push(detail);
+  if (wait) {
+    lines.push(`Parked until: ${wait.summary}`);
+    for (const each of wait.conditions ?? []) lines.push(`· ${each.text}`);
+  }
+  return lines.length > 0 ? lines.join("\n") : null;
+}
+
+/**
+ * The pull requests a session itself has open (or in draft), for rows of
+ * their own atop Work: newest-updated first. Its descendants' are on their
+ * own rows.
+ */
+export function openPulls(
+  landing: FamilyLanding | null,
+  sessionId: string,
+): PullSummary[] {
+  const own = landing?.members.find((each) => each.sessionId === sessionId);
+  return (own?.pulls ?? [])
+    .filter((pull) => pull.state === "open" || pull.state === "draft")
+    .sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+}
+
+/**
+ * The closed mark kept in view when no mark is open: the newest the agent
+ * marked, so where it last stood is never only behind "N earlier". None if
+ * the user dismissed a newer one, or one is still open.
+ */
+export function liftedMark(
+  open: OverviewMark[],
+  closed: OverviewMark[],
+  dismissed: OverviewMark[],
+): OverviewMark | null {
+  if (open.length > 0 || closed.length === 0) return null;
+  const newest = closed.reduce((a, b) => b.seq > a.seq ? b : a);
+  return dismissed.some((each) => each.seq > newest.seq) ? null : newest;
 }
 
 export interface RedlinePart {

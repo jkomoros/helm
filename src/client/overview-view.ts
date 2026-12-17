@@ -16,6 +16,7 @@ import type {
   OverviewMark,
   OverviewMember,
   OverviewProgress,
+  PullSummary,
   SessionOverview,
   SessionRecord,
   SubagentSummary,
@@ -34,8 +35,10 @@ import {
   landingSummary,
   lastSaid,
   latestReply,
+  liftedMark,
   markOrder,
   newestReply,
+  openPulls,
   overviewLayout,
   redline,
   settledLine,
@@ -43,6 +46,7 @@ import {
   statusLine,
   tail,
   turnsAgo,
+  waitingOnTitle,
 } from "./overview-model.ts";
 import { keycap, tip } from "./keycaps.ts";
 import { steerBox } from "./decision-view.ts";
@@ -565,12 +569,27 @@ function markCards(
   const open = marks.filter((each) => !each.settled);
   const closed = marks.filter((each) => each.settled);
   const dismissed = overview.dismissed ?? [];
-  const count = closed.length + dismissed.length;
-  if (open.length === 0 && count === 0) return nothing;
+  // With nothing open, the newest stays in view as its one line.
+  const lifted = liftedMark(
+    open.map((each) => each.mark),
+    closed.map((each) => each.mark),
+    dismissed,
+  );
+  const liftedEntry = closed.find((each) => each.mark === lifted);
+  const earlier = closed.filter((each) => each !== liftedEntry);
+  const count = earlier.length + dismissed.length;
+  if (open.length === 0 && closed.length === 0 && count === 0) return nothing;
   const key = `earlier:${overview.sessionId}`;
   const showing = context.open.has(key);
   return html`<div class="ov-marks">${
     open.map(({ mark }) => keyed(mark.seq, markCard(mark, context)))
+  }${
+    liftedEntry
+      ? keyed(
+        liftedEntry.mark.seq,
+        settledCard(liftedEntry.mark, liftedEntry.stale, context),
+      )
+      : nothing
   }${
     count > 0
       ? html`
@@ -581,7 +600,7 @@ function markCards(
         >${count} earlier ${showing ? "▾" : "▸"}</button>
         ${showing
           ? html`${
-            closed.map(({ mark, stale }) =>
+            earlier.map(({ mark, stale }) =>
               keyed(mark.seq, settledCard(mark, stale, context))
             )
           }${
@@ -954,6 +973,31 @@ function nativeRows(
   }`;
 }
 
+/** The colour of a pull request's dot, by its checks. */
+const PULL_DOT: Record<PullSummary["checks"], string> = {
+  failing: "error",
+  pending: "waiting",
+  passing: "passing",
+  none: "idle",
+};
+
+/** One of the session's own open pull requests, with its checks and review. */
+function pullRow(pull: PullSummary): TemplateResult {
+  return html`
+    <li class="member pull-row" style="--depth: 0">
+      <div class="member-line">
+        <span class="dot ${PULL_DOT[pull.checks] ?? "idle"}"></span>
+        <a href="${pull.url}" target="_blank" rel="noopener"
+          title="${pull.title}">${pull.repo}#${pull.number}</a>
+        <span class="pull-title muted">${pull.title}</span>
+        ${pullBadges(pull).map((badge) =>
+          html`<span class="badge ${badge.tone}" title="${badge.title}">${badge.label}</span>`
+        )}
+      </div>
+    </li>
+  `;
+}
+
 function workSection(
   overview: SessionOverview,
   context: OverviewContext,
@@ -964,7 +1008,11 @@ function workSection(
   );
   const ownLabel = landingLabel(own);
   const native = session.subagents.filter((agent) => !agent.cleared);
-  if (overview.members.length === 0 && native.length === 0 && !ownLabel) {
+  const pulls = openPulls(context.landing, session.id);
+  if (
+    overview.members.length === 0 && native.length === 0 && !ownLabel &&
+    pulls.length === 0
+  ) {
     return nothing;
   }
   const summary = landingSummary(context.landing);
@@ -1004,6 +1052,7 @@ function workSection(
         }.</p>`
         : nothing}
       <ul class="members">
+        ${pulls.map(pullRow)}
         ${members.map((member) => memberRow(member, context))}
         ${nativeRows(agents, session)}
       </ul>
@@ -1387,7 +1436,7 @@ export function overviewView(context: OverviewContext): TemplateResult {
       </section>
     `;
   }
-  const line = statusLine(overview);
+  const line = statusLine(overview, context.session.statusDetail);
   const layout = overviewLayout(
     overview,
     context.reply,
@@ -1409,7 +1458,10 @@ export function overviewView(context: OverviewContext): TemplateResult {
     <section class="overview">
       ${goalSection(overview, context)} ${context.since ?? nothing}
       ${context.decisions}
-      <div class="ov-status" role="status">
+      <div class="ov-status" role="status" title="${waitingOnTitle(
+        context.session.statusDetail,
+        context.session.wait ?? null,
+      ) ?? nothing}">
         <span class="dot ${overview.status.status}"></span>
         ${line.map((part, index) =>
           html`${index > 0 ? html`<span class="sep">·</span>` : nothing}<span

@@ -6489,6 +6489,48 @@ button.plain.parked-chip {
   margin-top: 10px;
 }
 
+/* What is set under Advanced, while it is folded. */
+.new-session .advanced-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: -8px;
+}
+
+.new-session details.advanced[open] + .advanced-chips {
+  display: none;
+}
+
+.new-session .advanced-chip {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  font-size: 12px;
+  color: var(--muted);
+  max-width: 100%;
+}
+
+.new-session .advanced-chip button {
+  padding: 2px 9px;
+  font-size: inherit;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.new-session .advanced-chip button:hover {
+  color: var(--text);
+}
+
+.new-session .advanced-chip button.clear {
+  padding: 2px 8px 2px 2px;
+  font-size: 14px;
+  line-height: 1;
+}
+
 .ov-since {
   margin: 0 0 12px;
   padding: 6px 10px;

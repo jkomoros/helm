@@ -5,6 +5,7 @@ import { Store } from "../src/host/store.ts";
 import type { InputOrigin, ProfileLimit } from "../src/host/types.ts";
 import {
   LIMIT_STOP_WINDOW,
+  limitNoticeText,
   parseLimitStop,
   RESUME_MARGIN_MS,
   resumeAt,
@@ -15,7 +16,7 @@ import {
   chooseProfile,
   providerBlockedUntil,
 } from "../src/client/usage.ts";
-import { waitLine } from "../src/client/attention.ts";
+import { waitLine, waitsOnYou } from "../src/client/attention.ts";
 import { acpEvents, claudeEvents, codexEvents } from "./fake-driver.ts";
 import { cwd, rig, settle } from "./bus-rig.ts";
 
@@ -343,4 +344,136 @@ Deno.test("a child on a provider whose every account is blocked is refused, sayi
   const child = await r.spawn(parent, { provider: "antigravity" });
   assert(child);
   await r.host.stop();
+});
+
+// Gemini's notice, and stops from before helm recognised them
+
+const GEMINI_NOTICE = "\n⚠ Individual quota reached. Please upgrade your " +
+  "subscription to increase your limits. Resets in 2h.\n";
+
+Deno.test("only a short warning as the last words is a provider's notice", () => {
+  assertEquals(limitNoticeText(GEMINI_NOTICE), GEMINI_NOTICE.trim());
+  assertEquals(limitNoticeText("I hit the GitHub rate limit; retrying."), null);
+  assertEquals(limitNoticeText(`⚠ ${"x".repeat(600)}`), null);
+  // A reset that passed while nobody looked resumes shortly.
+  const stop = parseLimitStop(GEMINI_NOTICE, NOW - 3 * HOUR)!;
+  assertEquals(resumeAt(stop, [], NOW, null), {
+    at: NOW + RESUME_MARGIN_MS,
+    backoffMs: null,
+  });
+});
+
+/** Gemini's message as its driver hands on the whole of it. */
+const geminiSaid = (text: string) =>
+  acpEvents.update("agent_message_chunk", {
+    messageId: "step-1",
+    content: { type: "text", text },
+    _meta: { helm: { assembledFrom: 1 } },
+  });
+
+async function geminiRig(store?: Store) {
+  const r = await rig({ sandbox: false, providers: ["antigravity"], store });
+  const start = async () => {
+    const receipt = await r.execute({
+      kind: "start",
+      trustDirectory: true,
+      cwd,
+      prompt: "work",
+      provider: "antigravity",
+    });
+    assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+    return receipt.sessionId!;
+  };
+  return { r, start };
+}
+
+Deno.test("Gemini's quota notice, given as its last words, pauses the session", async () => {
+  const { r, start } = await geminiRig();
+  const id = await start();
+  r.other("antigravity").emit(id, geminiSaid(GEMINI_NOTICE));
+  r.other("antigravity").emit(id, acpEvents.ended());
+  await settle();
+  const paused = record(r, id);
+  assertEquals(
+    paused.wait?.limit?.resumesAt,
+    new Date(NOW + 2 * HOUR + RESUME_MARGIN_MS).toISOString(),
+  );
+  assertEquals(waitsOnYou(paused, 0), false);
+  // Any other error is not a limit's: it is not paused.
+  const broke = await start();
+  r.other("antigravity").emit(broke, acpEvents.failed("Something broke"));
+  await settle();
+  assertEquals(record(r, broke).wait, undefined);
+  await r.host.stop();
+});
+
+Deno.test("a stop already in the log when helm starts is paused then, once, and resumed at its reset", async () => {
+  const store = new Store(":memory:", () => new Date(NOW));
+  const first = await geminiRig(store);
+  const id = await first.start();
+  const spoken = await first.start();
+  await first.r.host.stop();
+  // As an older helm logged it: the notice and a normal end of the turn.
+  for (const each of [id, spoken]) {
+    store.appendEvent(each, {
+      source: "provider",
+      kind: "assistant",
+      role: "assistant",
+      text: GEMINI_NOTICE,
+      toolName: null,
+      toolUseId: null,
+      parentToolUseId: null,
+      native: geminiSaid(GEMINI_NOTICE),
+    });
+    store.appendEvent(each, {
+      source: "provider",
+      kind: "result",
+      role: "system",
+      text: "end_turn",
+      toolName: null,
+      toolUseId: null,
+      parentToolUseId: null,
+      native: acpEvents.ended(),
+    });
+    store.updateSession(each, { status: "idle" });
+  }
+  // The user spoke to one since: that one is theirs, not paused.
+  store.appendEvent(spoken, {
+    source: "helm",
+    kind: "helm.prompt",
+    role: "user",
+    text: "carry on",
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native: { text: "carry on" },
+  });
+
+  const second = await geminiRig(store);
+  second.r.clock.now = NOW + HOUR;
+  await second.r.host.stop();
+  const third = await geminiRig(store);
+  third.r.clock.now = NOW + HOUR;
+  const paused = record(third.r, id);
+  // The reset counts from when it was said, not from the restart.
+  assertEquals(
+    paused.wait?.limit?.resumesAt,
+    new Date(NOW + 2 * HOUR + RESUME_MARGIN_MS).toISOString(),
+  );
+  assertEquals(waitsOnYou(paused, 0), false);
+  assertEquals(record(third.r, spoken).wait, undefined);
+  // Restarted again, it was paused once only.
+  assertEquals(
+    store.eventsOfKinds(id, ["helm.wait"], 0).length,
+    1,
+  );
+  third.r.clock.now = NOW + 2 * HOUR + RESUME_MARGIN_MS;
+  await third.r.host.waitWatch.tick();
+  await settle();
+  const woke = third.r.other("antigravity").calls.flatMap((call) =>
+    call.method === "prompt" && call.id === id ? [call.input] : []
+  );
+  assertEquals(woke.length, 1);
+  assertStringIncludes(woke[0].text, "cut off by Antigravity's usage limit");
+  await third.r.host.stop();
 });

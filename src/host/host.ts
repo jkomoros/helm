@@ -1540,6 +1540,14 @@ export class AgentHost implements HostApi {
     const interrupted = new Map<string, CutOffAs>();
     const sessions = this.#store.listSessions();
     for (const session of sessions) {
+      // Every claims call is archived as it starts. One left in view (by a
+      // helm from before that, or brought back to read) is put away now:
+      // nothing of it runs on across a restart.
+      if (session.role === "claims" && !session.archived) {
+        this.#store.updateSession(session.id, { archived: true }, {
+          touch: false,
+        });
+      }
       // Stopped by the coordinator's throttle, which still holds: it is
       // not carried on, but waits for the user as the throttle does.
       const throttled = session.status !== "idle" &&

@@ -15,6 +15,7 @@ import { basename } from "node:path";
 import { ASSUMPTION_KINDS, AssumptionFold } from "./assumptions.ts";
 import { checksProgress } from "./checks.ts";
 import { GOAL_KINDS, GoalFold } from "./goal.ts";
+import { KEEPER_KIND, type KeeperEvent } from "./keepers.ts";
 import { markStale } from "./mark-stale.ts";
 import {
   DECIDED_KIND,
@@ -32,6 +33,7 @@ import type {
   BusSent,
   EventRecord,
   MemberLanding,
+  OverviewKeeper,
   OverviewMark,
   OverviewMember,
   OverviewNeed,
@@ -56,6 +58,7 @@ export const OVERVIEW_KINDS = [
   DECIDED_KIND,
   MARK_PROGRESS_KIND,
   MARK_DISMISSED_KIND,
+  KEEPER_KIND,
   "result",
   "helm.error",
   "helm.prompt",
@@ -240,6 +243,8 @@ export class OverviewFold {
   assumptions = new AssumptionFold();
   /** What must be true before it is done, and who last said so. */
   goal = new GoalFold();
+  /** The words the user kept and has not taken off, by their keep's seq. */
+  keepers = new Map<number, OverviewKeeper>();
   #open = new Map<string, OpenTool>();
 
   /** Takes one event in; true if anything an overview shows changed. */
@@ -269,6 +274,20 @@ export class OverviewFold {
         if (native.dismissed) this.dismissed.add(native.mark);
         else this.dismissed.delete(native.mark);
         return true;
+      }
+      case KEEPER_KIND: {
+        const native = event.native as KeeperEvent;
+        if (native?.op === "keep" && typeof native.text === "string") {
+          this.keepers.set(event.seq, {
+            seq: event.seq,
+            text: native.text,
+            source: native.source ?? null,
+            at: event.ts,
+          });
+          return true;
+        }
+        if (native?.op === "unkeep") return this.keepers.delete(native.keeper);
+        return false;
       }
       case DECIDED_KIND:
         this.decisions.push(
@@ -691,6 +710,9 @@ export function composeOverview(
     needs,
     assumptions: root.fold.assumptions.view(),
     goal: root.fold.goal.view(),
+    ...(root.fold.keepers.size > 0
+      ? { keepers: [...root.fold.keepers.values()] }
+      : {}),
   };
 }
 

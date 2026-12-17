@@ -747,6 +747,21 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         ...(op === "mark" ? { seq: seq(raw.seq, "seq") } : {}),
       };
     }
+    case "keep":
+      return {
+        ...base,
+        kind: "keep",
+        sessionId: sessionId(),
+        text: text(raw.text, "text", 20_000),
+        ...(raw.seq === undefined ? {} : { seq: seq(raw.seq, "seq") }),
+      };
+    case "unkeep":
+      return {
+        ...base,
+        kind: "unkeep",
+        sessionId: sessionId(),
+        keeper: seq(raw.keeper, "keeper"),
+      };
     case "decide": {
       if (raw.verdict !== "approve" && raw.verdict !== "revise") {
         throw new Error("verdict must be approve or revise");

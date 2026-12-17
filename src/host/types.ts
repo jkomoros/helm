@@ -1153,6 +1153,20 @@ export interface SessionOverview {
   assumptions: OverviewAssumption[];
   /** The session's goal as it stands; null until one is set. */
   goal: OverviewGoal | null;
+  /**
+   * The words the user kept, oldest first (`keepers.ts`). Left out, none.
+   */
+  keepers?: OverviewKeeper[];
+}
+
+/** Words the user kept from a notes session, for its Keepers list. */
+export interface OverviewKeeper {
+  /** The `helm.keeper` event that kept them. */
+  seq: number;
+  text: string;
+  /** The event they were kept from, if any. */
+  source: number | null;
+  at: string;
 }
 
 /**
@@ -1890,6 +1904,24 @@ export interface DecideCommand extends CommandBase {
 }
 
 /**
+ * The user keeps words of the agent's on a notes session's Keepers list
+ * (`keepers.ts`): the words, and the event they were kept from, if any.
+ */
+export interface KeepCommand extends CommandBase {
+  kind: "keep";
+  sessionId: string;
+  text: string;
+  seq?: number;
+}
+
+/** The user takes a keeper off the list: the seq of its keep. */
+export interface UnkeepCommand extends CommandBase {
+  kind: "unkeep";
+  sessionId: string;
+  keeper: number;
+}
+
+/**
  * The user takes a mark off their overview, or with `dismissed: false` puts
  * it back. Their view only: the agent is not told.
  */
@@ -2466,6 +2498,8 @@ export type Command =
   | MarkMessageCommand
   | DecideCommand
   | DismissMarkCommand
+  | KeepCommand
+  | UnkeepCommand
   | SettleAssumptionCommand
   | SetGoalCommand
   | RedCiCommand

@@ -305,6 +305,7 @@ import {
 } from "./tasks.ts";
 import { type Attention, attentionOf, byWords } from "./attention.ts";
 import { NOTES_INSTRUCTIONS } from "./notes.ts";
+import { KeeperError, keeperEvent, keepOf, unkeepOf } from "./keepers.ts";
 import { quoteAnswer, Relays } from "./relays.ts";
 import {
   DEFAULT_SELF_PARK_CONFIG,
@@ -3975,6 +3976,7 @@ export class AgentHost implements HostApi {
         command.kind === "settle-assumption" ||
         command.kind === "set-goal" ||
         command.kind === "dismiss-mark" ||
+        command.kind === "keep" || command.kind === "unkeep" ||
         // It queues behind the target's turn itself, not this one's.
         command.kind === "handoff";
       // The feedback that starts the orchestrator creates its session before
@@ -4858,6 +4860,9 @@ export class AgentHost implements HostApi {
         return Promise.resolve(this.#setGoal(command, sessionId));
       case "dismiss-mark":
         return Promise.resolve(this.#dismissMark(command, sessionId));
+      case "keep":
+      case "unkeep":
+        return Promise.resolve(this.#keep(command, sessionId));
       case "dismiss-archive-request": {
         const session = this.#requireSession(sessionId);
         this.#heldArchive.delete(sessionId);
@@ -7808,6 +7813,33 @@ export class AgentHost implements HostApi {
       return { seq: record.seq };
     } catch (error) {
       if (error instanceof MarkError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The user keeps words on a session's Keepers list, or takes a keeper off
+   * it. A record of theirs: the agent is not told.
+   */
+  #keep(
+    command: Extract<Command, { kind: "keep" | "unkeep" }>,
+    sessionId: string,
+  ): Record<string, unknown> {
+    this.#requireSession(sessionId);
+    try {
+      const native = command.kind === "keep"
+        ? keepOf(command.text, command.seq ?? null, command.issuedBy)
+        : unkeepOf(
+          command.keeper,
+          this.#overviewOf(sessionId).keepers.has(command.keeper),
+          command.issuedBy,
+        );
+      const record = this.#append(sessionId, keeperEvent(native));
+      return { seq: record.seq };
+    } catch (error) {
+      if (error instanceof KeeperError) {
         throw new CommandError(error.code, error.message);
       }
       throw error;

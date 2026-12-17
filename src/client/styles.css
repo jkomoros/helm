@@ -7219,9 +7219,21 @@ helm-browser-view {
   padding: 8px 16px 0;
 }
 
-.browser-bar .browser-address {
+.browser-bar .browser-address,
+.browser-bar .browser-typed {
   flex: 1;
   min-width: 0;
+}
+
+/* A canvas raises no keyboard: with a finger, text is typed in a field. */
+.browser-type {
+  display: none;
+}
+
+@media (pointer: coarse) {
+  .browser-type {
+    display: flex;
+  }
 }
 
 .browser-note {
@@ -7242,6 +7254,8 @@ helm-browser-view {
   border-radius: 6px;
   outline: none;
   cursor: default;
+  /* A finger on it is the tab's: a tap clicks, a drag scrolls the page. */
+  touch-action: none;
 }
 
 .browser-stage canvas:focus {

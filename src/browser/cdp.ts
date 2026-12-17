@@ -104,6 +104,9 @@ export function chromeArgs(profileDir: string): string[] {
     "--disable-blink-features=AutomationControlled",
     "--no-first-run",
     "--no-default-browser-check",
+    // A window Chrome opens as it starts comes to the front of the Mac,
+    // over whatever the user is doing. helm opens the tab itself, behind.
+    "--no-startup-window",
   ];
 }
 

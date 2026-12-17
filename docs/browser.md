@@ -23,6 +23,10 @@ session they allow then acts there as them, whichever provider it runs on.
 - **By helm's own tools** (`src/host/browser-tools.ts`), which every provider
   gets the way it gets helm's other tools. They speak the DevTools protocol
   directly (`src/browser/page.ts`); there is no automation library.
+- **Started behind what the user is doing.** Chrome is started with no window
+  (`--no-startup-window`) and helm opens the one tab in the background, so the
+  Mac's front app stays in front. A window Chrome opens by itself as it starts
+  comes to the front.
 - **Off unless the config turns it on** (`"browser": { "enabled": true }`), and
   started only when a session first uses it.
 
@@ -113,10 +117,12 @@ from pixels.
 
 The header menu's **Browser** opens the tab in helm's page
 (`src/client/browser-view.ts`): Chrome's own screencast of it, drawn as it
-changes, with the user's mouse, keys and pasted text sent back. So a user who is
-not at the Mac helm runs on can watch what a session does there, and can sign in
-to a site. Opening it starts Chrome if it is not running; watching is not
-holding, and the user can act in the tab whichever session holds it.
+changes, with the user's mouse, keys and pasted text sent back. On a touch
+screen a tap is a click and a drag scrolls, and a field under the address bar
+takes what is typed, since a picture raises no keyboard. So a user who is not at
+the Mac helm runs on can watch what a session does there, and can sign in to a
+site. Opening it starts Chrome if it is not running; watching is not holding,
+and the user can act in the tab whichever session holds it.
 
 It goes over a WebSocket of its own, `/browser`, which passes `authorize()`, the
 same-origin check and the local key as the page's own socket does, and reaches
@@ -135,5 +141,5 @@ Only the tab in front is drawn, which is why the browser has one tab.
 
 - **Sites from the menu.** The menu's grant is every site; only a session's own
   request names them.
-- **Touch.** The view in helm's page takes a mouse and keys, not yet a finger.
-- **Focus.** Chrome takes focus on the Mac when it starts.
+- **Pinch and long press.** A finger taps and drags; it does not zoom or open a
+  context menu.

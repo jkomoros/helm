@@ -7,7 +7,9 @@
 import { PROVIDERS } from "../host/providers.ts";
 import {
   type Gap,
+  isShortWindow,
   type ProviderForecast,
+  shortHitAt,
   usageRate,
 } from "../host/forecast.ts";
 import { type Spare, spareOf } from "../host/spare.ts";
@@ -152,6 +154,77 @@ export function blockedUntil(
   return until;
 }
 
+/** A short window on pace to reach its limit before it resets. */
+export interface ShortRisk {
+  window: string;
+  /** Ms: when it reaches its limit at its pace. */
+  hitsAt: number;
+  /** Ms: when it resets. */
+  resetsAt: number;
+}
+
+/**
+ * The short window of a profile that, at its pace of the last 45 minutes
+ * (`rate`, docs/quota-forecast.md), reaches its limit soonest before it
+ * resets. Null when none is on pace to, or the profile is blocked already.
+ */
+export function shortRisk(
+  limits: readonly ProfileLimit[],
+  now = Date.now(),
+): ShortRisk | null {
+  if (blockedUntil(limits, now) !== null) return null;
+  let first: ShortRisk | null = null;
+  for (const limit of limits) {
+    if (!isShortWindow(limit.window)) continue;
+    const hitsAt = shortHitAt(limit, now);
+    if (hitsAt === null || (first && first.hitsAt <= hitsAt)) continue;
+    first = { window: limit.window, hitsAt, resetsAt: limit.resetsAt! * 1000 };
+  }
+  return first;
+}
+
+/** "5h limit ~11:40a": a short risk in the room of a rail row. */
+export function shortRiskGlance(risk: ShortRisk, now = Date.now()): string {
+  const tag = risk.window.startsWith("3p_") ? "5h other" : "5h";
+  return `${tag} limit ~${whenGlance(risk.hitsAt, now)}`;
+}
+
+/** The hover for a short risk: when it hits, when it resets, what helm does. */
+export function shortRiskTitle(risk: ShortRisk, now = Date.now()): string {
+  const name = WINDOW_LABEL[risk.window] ?? risk.window;
+  return `On pace to hit its ${name} limit ~${whenGlance(risk.hitsAt, now)}` +
+    `, before it resets ${whenGlance(risk.resetsAt, now)} (at the pace of ` +
+    "the last 45 minutes). helm starts new work on other accounts first.";
+}
+
+/**
+ * The Usage head's warning that accounts are on pace to hit a short limit:
+ * each such account, soonest first, by `name`. Null when none is.
+ */
+export function shortRiskLine(
+  limits: readonly ProfileLimit[],
+  profiles: readonly string[],
+  name: (profile: string) => string,
+  now = Date.now(),
+): { text: string; title: string } | null {
+  const risks = profiles.flatMap((profile) => {
+    const risk = shortRisk(
+      limits.filter((limit) => limit.profile === profile),
+      now,
+    );
+    return risk ? [{ profile, risk }] : [];
+  }).sort((a, b) => a.risk.hitsAt - b.risk.hitsAt);
+  if (risks.length === 0) return null;
+  return {
+    text: risks.map(({ profile, risk }) =>
+      `${name(profile)} ${shortRiskGlance(risk, now)}`
+    ).join(" · "),
+    title: risks.map(({ profile, risk }) =>
+      `${name(profile)}: ${shortRiskTitle(risk, now)}`
+    ).join("\n"),
+  };
+}
+
 /** The windows that block a profile now, by their names, for a hover. */
 export function blockingWindows(
   limits: readonly ProfileLimit[],
@@ -284,6 +357,18 @@ function standing(
       detail: `${Math.round(load * 100)}% used of its tightest limit`,
     };
   }
+  // On pace to hit a short limit soon: after every account with room, and
+  // (its score being its load) after one only running short of its week.
+  const risk = shortRisk(own, now);
+  if (risk) {
+    return {
+      profile,
+      tier: 2,
+      score: -load,
+      resetsAt: null,
+      detail: shortRiskTitle(risk, now).replace(/\. helm .*$/, ""),
+    };
+  }
   const raw = own.find((limit) => limit.window === PRIMARY_WINDOW);
   const week = raw && current(raw, now);
   const weekUsed = week ? usedOf(week) : null;
@@ -330,7 +415,8 @@ function standing(
  * 2. One helm knows nothing of, neither figures nor login: it may be fresh,
  *    or used elsewhere, or signed out. One signed in with no figures has
  *    very likely not been used, and counts as 0% with no week running.
- * 3. Known room, but at its own pace out before its reset: the one that
+ * 3. Known room, but at its own pace out before its reset (its week, or a
+ *    5-hour window on pace to hit its limit, `shortRisk`): the one that
  *    falls least short.
  * 4. At `ROOMY` or over on some window, or refusing: the least used.
  *

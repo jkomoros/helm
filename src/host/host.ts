@@ -131,7 +131,12 @@ import {
   withItem,
   wrapUpText,
 } from "./spare-run.ts";
-import { FORECAST_WINDOW, usageRate } from "./forecast.ts";
+import {
+  FORECAST_WINDOW,
+  isShortWindow,
+  shortRate,
+  usageRate,
+} from "./forecast.ts";
 import {
   SPARE_WINDOWS,
   spareOf,
@@ -2200,6 +2205,7 @@ export class AgentHost implements HostApi {
       (profile) => !this.#everyday(profile),
       {
         preferred: this.#defaultProfile(provider),
+        now: this.#now(),
         login: (profile) =>
           this.#signedOut.has(profile)
             ? "signed-out"
@@ -2498,7 +2504,8 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * The newest limits: each weekly one with its pace for the forecast, and
+   * The newest limits: each weekly and 5-hour one with its pace, for the
+   * forecast and the short-window warning, and
    * each 5-hour and weekly window of an everyday account with what may be
    * spent of it before its reset (docs/spare-quota.md).
    */
@@ -2511,17 +2518,42 @@ export class AgentHost implements HostApi {
         this.#store.limitSamples(now - 8 * 24 * 3_600_000, window),
       ]),
     );
-    const paced = this.#store.limits().map((limit) =>
-      limit.window !== FORECAST_WINDOW ? limit : {
-        ...limit,
-        rate: usageRate(
-          history.get(FORECAST_WINDOW)!.filter((sample) =>
-            sample.profile === limit.profile
+    // Each short window's recent samples, for its pace now (the warning
+    // that an account is on pace to hit its 5-hour limit).
+    const stored = this.#store.limits();
+    const recent = new Map<string, LimitSample[]>(
+      [...new Set(stored.map((limit) => limit.window))]
+        .filter(isShortWindow)
+        .map((window) => [
+          window,
+          history.get(window as SpareWindow) ??
+            this.#store.limitSamples(now - 6 * 3_600_000, window),
+        ]),
+    );
+    const paced = stored.map((limit) =>
+      isShortWindow(limit.window)
+        ? {
+          ...limit,
+          rate: shortRate(
+            recent.get(limit.window)!.filter((sample) =>
+              sample.profile === limit.profile
+            ),
+            limit,
+            now,
           ),
-          limit,
-          now,
-        ),
-      }
+        }
+        : limit.window !== FORECAST_WINDOW
+        ? limit
+        : {
+          ...limit,
+          rate: usageRate(
+            history.get(FORECAST_WINDOW)!.filter((sample) =>
+              sample.profile === limit.profile
+            ),
+            limit,
+            now,
+          ),
+        }
     );
     const spendable = new Map<string, Map<SpareWindow, number | null>>();
     for (const profile of new Set(paced.map((limit) => limit.profile))) {

@@ -853,7 +853,9 @@ An account at its usage limit takes no new work: where every account of a
 provider is blocked, spawn_session refuses a child there until the limit
 resets, and says when. Use another provider, or wait. A session whose turn a
 usage limit cut off, yours or a child's, is paused, and helm resumes it on
-its own once the limit resets.`;
+its own once the limit resets. An account on pace to hit its 5-hour limit
+before that window resets is not refused, but helm starts new work on other
+accounts first; the Usage panel warns of it.`;
 }
 
 /**
@@ -1338,7 +1340,8 @@ export class Bus {
           "what the prompt says. Returns its session id at once; its final " +
           "message is delivered to you when its turn ends. A provider whose " +
           "every account is at its usage limit is refused until the limit " +
-          "resets.",
+          "resets; helm puts a child on an account not about to hit its " +
+          "5-hour limit when it can.",
         {
           prompt: {
             type: "string",

@@ -6897,6 +6897,22 @@ button.plain.parked-chip {
   margin: 2px 0 4px;
 }
 
+/*
+ * An account on pace to hit its 5-hour limit before that window resets
+ * (docs/quota-forecast.md): the warning colour, not the alert's red.
+ */
+.usage-when.risk,
+.usage-risk,
+.usage-risk-inline {
+  color: var(--waiting);
+  font-weight: 600;
+}
+
+.usage-risk {
+  font-size: var(--rail-small);
+  margin: 2px 0 4px;
+}
+
 button.usage-line.blocked .meter {
   opacity: 0.6;
   background: repeating-linear-gradient(

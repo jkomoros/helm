@@ -181,6 +181,10 @@ import {
   resetGlance,
   resetTime,
   shortProfile,
+  shortRisk,
+  shortRiskGlance,
+  shortRiskLine,
+  shortRiskTitle,
   shortWindowLabel,
   spareLine,
   tightest,
@@ -4705,6 +4709,7 @@ export class HelmApp extends LitElement {
     };
     const forecast = this.#forecastLine();
     const blockedLine = this.#blockedLine();
+    const riskLine = this.#riskLine();
     if (level === "compact") return this.#usageCompact(rows, forecast, show);
     const expanded = level === "detail";
     const showing = expanded && this.#showingReserve.has("usage");
@@ -4732,27 +4737,32 @@ export class HelmApp extends LitElement {
         >
           <span class="usage-title">Usage</span>
           <span class="chevron" aria-hidden="true">▸</span>
-          ${blockedLine || forecast
+          ${blockedLine || riskLine || forecast
             ? html`<span class="usage-summary-text">${
-              blockedLine
-                ? html`
-                  <span class="usage-blocked-inline"
-                    title="${blockedLine.title}">⛔ ${blockedLine.text}</span>
-                `
-                : nothing
-            }${
-              blockedLine && forecast
-                ? html`<span class="usage-dot">·</span>`
-                : nothing
-            }${
-              forecast
-                ? html`
-                  <span
-                    class="usage-forecast-inline ${forecast.level}"
-                    title="${forecast.title}"
-                  >${forecast.text}</span>
-                `
-                : nothing
+              [
+                blockedLine
+                  ? html`
+                    <span class="usage-blocked-inline"
+                      title="${blockedLine.title}">⛔ ${blockedLine.text}</span>
+                  `
+                  : null,
+                riskLine
+                  ? html`
+                    <span class="usage-risk-inline"
+                      title="${riskLine.title}">⚠ ${riskLine.text}</span>
+                  `
+                  : null,
+                forecast
+                  ? html`
+                    <span
+                      class="usage-forecast-inline ${forecast.level}"
+                      title="${forecast.title}"
+                    >${forecast.text}</span>
+                  `
+                  : null,
+              ].filter((part) => part !== null).map((part, i) =>
+                i === 0 ? part : html`<span class="usage-dot">·</span>${part}`
+              )
             }</span>`
             : nothing}
         </button>
@@ -4774,7 +4784,9 @@ export class HelmApp extends LitElement {
                 : usageLevel(row.primary)} ${this.#isPaused(row.profile)
                 ? "paused"
                 : ""} ${this.#profileBlocked(row.profile) ? "blocked" : ""}"
-              title="${this.#blockedTitle(row.profile)}${this.#isPaused(
+              title="${this.#blockedTitle(row.profile)}${this.#riskTitle(
+                row.profile,
+              )}${this.#isPaused(
                   row.profile,
                 )
                 ? "Paused: nothing new goes here unless you ask.\n"
@@ -4783,6 +4795,8 @@ export class HelmApp extends LitElement {
             >
               ${this.#usageName(row)} ${this.#profileBlocked(row.profile)
                 ? this.#blockedGlance(row.profile)
+                : this.#profileRisk(row.profile)
+                ? this.#riskGlance(row.profile)
                 : this.#resetGlance(
                   row.state === "figures" ? row.primary : null,
                 )} ${row.state === "signed-out"
@@ -4823,6 +4837,12 @@ export class HelmApp extends LitElement {
         <span class="usage-blocked-inline">⛔ ${blockedLine.text}</span>
       `);
     }
+    const riskLine = this.#riskLine();
+    if (riskLine) {
+      parts.push(html`
+        <span class="usage-risk-inline">⚠ ${riskLine.text}</span>
+      `);
+    }
     if (forecast) {
       parts.push(html`
         <span class="usage-forecast-inline ${forecast.level}"
@@ -4844,6 +4864,7 @@ export class HelmApp extends LitElement {
     }
     const title = [
       blockedLine?.title ?? "",
+      riskLine?.title ?? "",
       forecast?.title ?? "",
       "",
       ...rows.map((row) =>
@@ -5052,6 +5073,43 @@ export class HelmApp extends LitElement {
       "work here until then, and resumes sessions the limit stopped.\n\n";
   }
 
+  /** A 5-hour window of a profile on pace to hit its limit before reset. */
+  #profileRisk(profile: string) {
+    return shortRisk(
+      this.#limits.filter((limit) => limit.profile === profile),
+    );
+  }
+
+  /** In the reset's place, in the warning colour: "5h limit ~11:40a". */
+  #riskGlance(profile: string): TemplateResult {
+    const risk = this.#profileRisk(profile);
+    return html`<span class="usage-when risk">${
+      risk ? shortRiskGlance(risk) : ""
+    }</span>`;
+  }
+
+  /** The hover's first lines for a profile at risk; empty if it is not. */
+  #riskTitle(profile: string): string {
+    const risk = this.#profileRisk(profile);
+    return risk ? `${shortRiskTitle(risk)}\n\n` : "";
+  }
+
+  /**
+   * The Usage head's warning, after any block: each account helm may pick
+   * on pace to hit a 5-hour limit before it resets. Null when none is.
+   */
+  #riskLine(): { text: string; title: string } | null {
+    const profiles = [...new Set(this.#limits.map((limit) => limit.profile))]
+      .filter((profile) =>
+        !this.#isReserve(profile) && this.#login(profile) !== "signed-out"
+      );
+    return shortRiskLine(
+      this.#limits,
+      profiles,
+      (profile) => shortProfile(profile),
+    );
+  }
+
   /** When the window shown resets, tiny and muted; blank when unknown. */
   #resetGlance(limit: ProfileLimit | null): TemplateResult {
     const label = resetGlance(limit?.resetsAt ?? null);
@@ -5212,6 +5270,12 @@ export class HelmApp extends LitElement {
               row.profile,
             )
           }">${this.#blockedGlance(row.profile)}</div>`
+          : this.#profileRisk(row.profile)
+          ? html`<div class="usage-risk" title="${
+            this.#riskTitle(
+              row.profile,
+            )
+          }">${this.#riskGlance(row.profile)}</div>`
           : nothing}
         ${row.state === "signed-out"
           ? this.#signInView(row)

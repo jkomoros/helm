@@ -132,6 +132,7 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 | **`g t`** | The open session's Chat (transcript)                                                        |
 | `g p`     | The parent ("sub-agent of …")                                                               |
 | `g u`     | Usage: unfold it in the footer and scroll to it                                             |
+| `g r`     | Running: what every session is running, with Stop, Interrupt…, Park and Open                |
 | `g a`     | Show/hide archived                                                                          |
 
 ### The open session

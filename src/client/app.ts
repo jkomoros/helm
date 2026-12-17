@@ -295,6 +295,7 @@ import "./transcript-view.ts";
 import { copyable, copyButton, writeClipboard } from "./copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
+import { HEAVY_NOTE, runningPanel, runningRows } from "./running-view.ts";
 import { isSwitchKey } from "./switch-rank.ts";
 import {
   isRouteKey,
@@ -486,6 +487,8 @@ export class HelmApp extends LitElement {
   /** The session the Interrupt-with-message box is open for. */
   #interruptFor: string | null = null;
   #interruptError: string | null = null;
+  /** The Running panel is open. */
+  #showRunning = false;
   #showClaims = false;
   /** The Dreams page (`#/dreams`) is showing. */
   #showDreams = false;
@@ -624,7 +627,6 @@ export class HelmApp extends LitElement {
   #quiet: QuietStatus = NOT_QUIET;
   /** What helm and its sessions use of the CPU; null where unsampled. */
   #load: LoadStatus | null = null;
-  #loadOpen = false;
   /** The system notifications of a demo's end (src/client/quiet-alerts.ts). */
   #quietAlerts = new QuietAlerts();
   /** The sheet a demo's quiet starts from is open. */
@@ -935,6 +937,8 @@ export class HelmApp extends LitElement {
               ).length,
               toggleSounds: () =>
                 this.#sounds.toggle(),
+              openRunning: () => this.#openRunning(),
+              running: this.#runningCount(),
               quiet: this.#quiet.demo !== null,
               toggleQuiet: () => {
                 if (this.#quiet.demo) this.#setQuiet(null);
@@ -1617,6 +1621,10 @@ export class HelmApp extends LitElement {
         open: () => this.#dirDialog !== null,
         close: () => this.#closeDirDialog(),
       },
+      running: {
+        open: () => this.#showRunning,
+        close: () => this.#showRunning = false,
+      },
       "interrupt-dialog": {
         open: () => this.#interruptFor !== null,
         close: () => {
@@ -2002,6 +2010,10 @@ export class HelmApp extends LitElement {
         });
       },
     },
+    "go-running": {
+      enabled: () => true,
+      run: () => this.#openRunning(),
+    },
     "go-archived": {
       enabled: () => true,
       run: () => {
@@ -2122,6 +2134,7 @@ export class HelmApp extends LitElement {
       location.hash = `#/s/${id}`;
     };
     switcher.onInterrupt = (id) => this.#openInterrupt(id);
+    switcher.onRunning = () => this.#openRunning();
     switcher.open();
     this.requestUpdate();
   }
@@ -3334,6 +3347,83 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /** How many sessions have a turn running now, for the header's button. */
+  #runningCount(): number {
+    let count = 0;
+    for (const session of this.#sessions.values()) {
+      if (
+        !session.archived &&
+        (session.status === "working" || session.status === "waiting")
+      ) count++;
+    }
+    return count;
+  }
+
+  /**
+   * Whether something heavy runs, or quiet holds something: only then does
+   * the header carry a Running button of its own, so it keeps to one row.
+   */
+  #somethingHeavy(): boolean {
+    return (this.#load?.sessions.some((each) => each.heavy) ?? false) ||
+      (this.#quiet.held?.length ?? 0) > 0;
+  }
+
+  #openRunning(): void {
+    this.#menu()?.close(false);
+    this.#switcher()?.close();
+    this.#showRunning = true;
+    this.requestUpdate();
+  }
+
+  #runningPanel(): TemplateResult | typeof nothing {
+    if (!this.#showRunning) return nothing;
+    const close = () => {
+      this.#showRunning = false;
+      this.requestUpdate();
+    };
+    const stop = (sessionId: string, text?: string) =>
+      this.#command({
+        kind: "interrupt",
+        sessionId,
+        ...(text ? { text } : {}),
+      });
+    return runningPanel(
+      runningRows(this.#sessions.values(), this.#load, this.#quiet),
+      this.#load,
+      this.#quiet,
+      {
+        close,
+        open: (id) => {
+          close();
+          location.hash = `#/s/${id}`;
+        },
+        stop: (id) => void stop(id),
+        interruptWith: (id) => this.#openInterrupt(id),
+        park: (session) => void this.#park(session, true),
+        stopHeavy: (rows) => {
+          // Each told why, so it waits rather than starting it again.
+          for (const row of rows) void stop(row.session.id, HEAVY_NOTE);
+          this.#note(
+            `Stopped heavy work in ${rows.length} ${
+              rows.length === 1 ? "session" : "sessions"
+            }`,
+          );
+        },
+        stopAll: (rows) => {
+          if (
+            !confirm(
+              `Stop the turns of all ${rows.length} working ${
+                rows.length === 1 ? "session" : "sessions"
+              }?`,
+            )
+          ) return;
+          for (const row of rows) void stop(row.session.id);
+          this.#note(`Stopped ${rows.length} turns`);
+        },
+      },
+    );
+  }
+
   /** Opens the box that stops a session's turn and gives it the user's words. */
   #openInterrupt(sessionId: string): void {
     this.#interruptFor = sessionId;
@@ -4031,6 +4121,31 @@ export class HelmApp extends LitElement {
               />
             </svg>
           </button>
+          ${this.#somethingHeavy()
+            ? html`
+              <button
+                class="icon-button running-button busy"
+                title="${tip(
+                  "Running: see and stop what is running",
+                  "go-running",
+                )}"
+                aria-label="Running"
+                @click="${() => this.#openRunning()}"
+              >
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                  <path
+                    d="M1.5 8h3l2-4.5 3 9 2-4.5h3"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="1.4"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span class="running-count">${this.#runningCount()}</span>
+              </button>
+            `
+            : nothing}
           <button
             class="icon-button"
             title="${tip(
@@ -5792,50 +5907,18 @@ export class HelmApp extends LitElement {
    * and the agents use, and, opened, the sessions by CPU.
    */
   #loadView(): TemplateResult | typeof nothing {
-    const status = this.#load;
-    const line = machineLine(status);
-    if (!status || !line) return nothing;
-    const rows = listed(status);
+    const line = machineLine(this.#load);
+    if (!line) return nothing;
     return html`
-      <section class="cpu-line ${this.#loadOpen ? "open" : ""}">
+      <section class="cpu-line">
         <button
           class="cpu-head"
-          aria-expanded="${this.#loadOpen}"
-          title="What helm and its sessions use of this Mac's CPU, as a share of one core"
-          @click="${() => {
-            this.#loadOpen = !this.#loadOpen;
-            this.requestUpdate();
-          }}"
+          title="What helm and its sessions use of this Mac's CPU, as a share of one core. Open Running to see and stop it."
+          @click="${() => this.#openRunning()}"
         >
           <span>${line}</span>
           <span class="chevron" aria-hidden="true">▸</span>
         </button>
-        ${this.#loadOpen
-          ? html`
-            <ol class="cpu-list">
-              ${rows.map((load) => {
-                const session = this.#sessions.get(load.sessionId);
-                return html`
-                  <li>
-                    <a href="#/s/${load.sessionId}" title="${chipTitle(load)}">
-                      <span class="cpu-title">${session?.title ??
-                        load.sessionId}</span>
-                      <span class="cpu-what">${load.label ?? "agent"}</span>
-                      <span class="cpu-pct ${load.heavy
-                        ? "heavy"
-                        : ""}">${percent(load.cpu)}</span>
-                    </a>
-                  </li>
-                `;
-              })}
-              <li class="cpu-helm">
-                <span class="cpu-title">helm itself</span>
-                <span class="cpu-what">${memory(status.helm.rss)}</span>
-                <span class="cpu-pct">${percent(status.helm.cpu)}</span>
-              </li>
-            </ol>
-          `
-          : nothing}
       </section>
     `;
   }
@@ -9890,9 +9973,8 @@ export class HelmApp extends LitElement {
             </main>
           `}
         ${this.#showFeedback ? this.#feedbackPanel() : nothing}
-        ${this.#interruptPanel()} ${this.#dirDialogPanel()} ${this.#showHelp
-          ? this.#helpPanel()
-          : nothing}
+        ${this.#runningPanel()} ${this.#interruptPanel()} ${this
+          .#dirDialogPanel()} ${this.#showHelp ? this.#helpPanel() : nothing}
         ${this.#quietSheet
           ? quietSheet(this.#sessions.values(), Date.now(), {
             close: () => {

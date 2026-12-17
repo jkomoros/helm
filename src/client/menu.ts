@@ -771,6 +771,10 @@ export interface HeaderMenuContext {
   quiet?: boolean;
   /** Opens the sheet a demo's quiet starts from, or ends it. */
   toggleQuiet?: () => void;
+  /** Opens the Running panel: what is at work, and stopping it. */
+  openRunning?: () => void;
+  /** How many sessions have a turn running now. */
+  running?: number;
 }
 
 /**
@@ -780,6 +784,15 @@ export interface HeaderMenuContext {
 export function headerMenu(context: HeaderMenuContext): MenuItem[] {
   const waiting = context.claimsWaiting;
   return [
+    ...(context.openRunning
+      ? [{
+        kind: "action" as const,
+        label: context.running ? `Running (${context.running})` : "Running",
+        title: "See what every session is running, and stop it",
+        run: context.openRunning,
+        shortcut: "go-running" as const,
+      }]
+      : []),
     {
       kind: "action",
       label: waiting > 0 ? `Claims (${waiting} waiting)` : "Claims",

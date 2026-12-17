@@ -36,6 +36,8 @@ export class Switcher extends LitElement {
   onChoose: ((id: string) => void) | null = null;
   /** Called with a working session's id to interrupt it with a message. */
   onInterrupt: ((id: string) => void) | null = null;
+  /** Opens the Running panel, offered above the sessions. */
+  onRunning: (() => void) | null = null;
 
   protected override createRenderRoot() {
     return this;
@@ -111,15 +113,33 @@ export class Switcher extends LitElement {
     this.onInterrupt?.(id);
   }
 
+  /** Whether what is typed asks for the Running panel: "run", "stop", "cpu". */
+  #wantsRunning(): boolean {
+    const typed = this.#query.trim().toLowerCase();
+    return this.onRunning !== null && typed.length >= 2 &&
+      ["running", "stop", "cpu"].some((word) => word.startsWith(typed));
+  }
+
   #key(event: KeyboardEvent, hits: SwitchHit<SessionRecord>[]): void {
     if (event.isComposing) return;
+    // Asked for, the Running panel heads the list, and ↵ opens it.
+    if (this.#wantsRunning() && event.key === "Enter" && this.#selected === 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.#opener = null;
+      this.close();
+      this.onRunning?.();
+      return;
+    }
+    const offset = this.#wantsRunning() ? 1 : 0;
+    const total = hits.length + offset;
     const by = event.key === "ArrowDown" || (event.ctrlKey && event.key === "n")
       ? 1
       : event.key === "ArrowUp" || (event.ctrlKey && event.key === "p")
       ? -1
       : 0;
     if (by !== 0) {
-      this.#selected = moveSelection(this.#selected, by, hits.length);
+      this.#selected = moveSelection(this.#selected, by, total);
       this.requestUpdate();
       this.updateComplete.then(() =>
         this.querySelector(".switcher li.selected")?.scrollIntoView({
@@ -127,7 +147,7 @@ export class Switcher extends LitElement {
         })
       );
     } else if (event.key === "Enter") {
-      const hit = hits[this.#selected];
+      const hit = hits[this.#selected - offset];
       // ⇧↵ on one at work: stop it and say something, without opening it.
       if (hit && event.shiftKey && working(hit.session)) {
         this.#interrupt(hit.session.id);
@@ -146,8 +166,10 @@ export class Switcher extends LitElement {
   protected override render() {
     if (!this.#open) return nothing;
     const hits = this.#hits();
-    if (this.#selected >= hits.length) {
-      this.#selected = Math.max(0, hits.length - 1);
+    const running = this.#wantsRunning();
+    const offset = running ? 1 : 0;
+    if (this.#selected >= hits.length + offset) {
+      this.#selected = Math.max(0, hits.length + offset - 1);
     }
     const typed = this.#query.trim() !== "";
     return html`
@@ -165,8 +187,10 @@ export class Switcher extends LitElement {
             role="combobox"
             aria-expanded="true"
             aria-controls="switcher-list"
-            aria-activedescendant="${hits[this.#selected]
-              ? `switch-${hits[this.#selected].session.id}`
+            aria-activedescendant="${running && this.#selected === 0
+              ? "switch-running"
+              : hits[this.#selected - offset]
+              ? `switch-${hits[this.#selected - offset].session.id}`
               : ""}"
             autocomplete="off"
             spellcheck="false"
@@ -180,7 +204,31 @@ export class Switcher extends LitElement {
             @keydown="${(event: KeyboardEvent) => this.#key(event, hits)}"
           />
           <ul id="switcher-list" role="listbox">
-            ${hits.map((hit, at) => {
+            ${running
+              ? html`
+                <li
+                  id="switch-running"
+                  role="option"
+                  aria-selected="${this.#selected === 0}"
+                  class="${this.#selected === 0 ? "selected" : ""}"
+                  @mousemove="${() => {
+                    if (this.#selected === 0) return;
+                    this.#selected = 0;
+                    this.requestUpdate();
+                  }}"
+                  @click="${() => {
+                    this.#opener = null;
+                    this.close();
+                    this.onRunning?.();
+                  }}"
+                >
+                  <span class="switcher-title">Running</span>
+                  <span class="switcher-meta">See and stop what is running</span>
+                </li>
+              `
+              : nothing}
+            ${hits.map((hit, place) => {
+              const at = place + offset;
               const { session } = hit;
               const where = [
                 baseName(session.repoRoot),
@@ -188,7 +236,7 @@ export class Switcher extends LitElement {
                   ? [baseName(session.cwd)]
                   : []),
               ].filter(Boolean).join(" · ");
-              const first = hit.archived && !hits[at - 1]?.archived;
+              const first = hit.archived && !hits[place - 1]?.archived;
               return html`
                 ${first
                   ? html`<li class="switcher-divider" role="presentation">
@@ -231,7 +279,7 @@ export class Switcher extends LitElement {
                 </li>
               `;
             })}
-            ${hits.length === 0
+            ${hits.length === 0 && !running
               ? html`<li class="switcher-empty" role="presentation">
                 ${
                 !this.#settled

@@ -147,6 +147,13 @@ export const SHORTCUTS = [
     scope: "page",
   },
   {
+    id: "go-running",
+    keys: ["g", "r"],
+    label: "Running: see and stop what is running",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
     id: "go-archived",
     keys: ["g", "a"],
     label: "Show / hide archived",
@@ -553,6 +560,7 @@ export const ESCAPE_ORDER = [
   "fullscreen-panel",
   "directory-dialog",
   "interrupt-dialog",
+  "running",
   "feedback",
   "text-box",
   "subagent",

@@ -2269,11 +2269,18 @@ export class AgentHost implements HostApi {
   }
 
   /** What the bus holds for the human's yes, for a session's row. */
-  #busVets(session: StoredSession): { busVets?: number } {
+  #busVets(
+    session: StoredSession,
+  ): { busVets?: number; busVetProposed?: true } {
     const open = this.#bus && !session.archived
       ? this.#store.busVetsOpen(session.id)
       : 0;
-    return open > 0 ? { busVets: open } : {};
+    if (open === 0) return {};
+    const brief = this.#store.undeliveredBus(session.id)[0]
+      ?.native as BusReceived | undefined;
+    return brief?.proposed
+      ? { busVets: open, busVetProposed: true }
+      : { busVets: open };
   }
 
   eventsAfter(
@@ -5456,10 +5463,12 @@ export class AgentHost implements HostApi {
     // because the directory's own instructions, settings and hooks load
     // without asking. Their programmatic interfaces do not, so helm asks in
     // their place, once per provider. A bus child is not asked about: it
-    // works only in its parent's repository (`#childDirectory` in bus.ts),
+    // works in its parent's repository (`#childDirectory` in bus.ts),
     // which the user already trusted when a session above it first ran
     // there, and trusting it for one provider and not another guards
-    // nothing its parent could not already do there.
+    // nothing its parent could not already do there. Or it is proposed
+    // outside it, and held unstarted until the user says yes, which is
+    // their trust of the directory (`proposed` in bus.ts's `#held`).
     if (
       !spawn && !command.trustDirectory &&
       !this.#store.repoKnown(repo.repoRoot, provider)
@@ -5553,6 +5562,7 @@ export class AgentHost implements HostApi {
           relay: spawn.relay,
           reviews: spawn.reviews,
           ...(spawn.paused ? { paused: spawn.paused } : {}),
+          ...(spawn.proposed ? { proposed: real } : {}),
         },
       )
       : null;

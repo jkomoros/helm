@@ -2242,6 +2242,12 @@ details.bus[open] .bus-who {
 }
 
 /* Of those words, the lines the sending agent pointed to, and the rest. */
+/* A question helm asks: prose in markup, and its buttons always in view. */
+.bus-body.bus-ask {
+  white-space: normal;
+  max-height: none;
+}
+
 .bus-body:has(> .bus-chosen, > .bus-unchosen) {
   /* One block a line: the breaks between them in the markup are not text. */
   white-space: normal;

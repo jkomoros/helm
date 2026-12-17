@@ -577,10 +577,21 @@ export interface BusReceived {
    */
   paused?: string;
   /**
+   * On a brief: the directory, outside the sender's repository, the sender
+   * proposed the child for. It is given, and the child starts, only on the
+   * user's yes (`helm.bus.vet`), which is also their trust of the directory.
+   */
+  proposed?: string;
+  /**
    * On a `declined` notice: what the user declined was starting the child
    * on this profile, which they had paused.
    */
   declinedStart?: string;
+  /**
+   * On a `declined` notice: what the user declined was a session proposed
+   * in this directory.
+   */
+  declinedProposal?: string;
 }
 
 /** `native` of `helm.bus.delivered`, in the receiver's log: the agent has it. */
@@ -638,6 +649,11 @@ export interface BusVet {
    * it.
    */
   paused?: string;
+  /**
+   * The message is the brief of a session proposed in this directory,
+   * outside the sender's repository: the question is whether to start it.
+   */
+  proposed?: string;
 }
 
 /**
@@ -765,6 +781,8 @@ export interface SessionRecord extends StoredSession {
    * its agent is given them; left out when none.
    */
   busVets?: number;
+  /** The one held is the brief of a session an agent proposed: start it? */
+  busVetProposed?: true;
   /**
    * On a family's root: helm's burn watch flagged it, or throttled it for
    * burning fast, and the user has not answered. Left out otherwise.

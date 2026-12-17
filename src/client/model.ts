@@ -131,6 +131,11 @@ export type Item =
      * question is whether to start it there.
      */
     paused?: string;
+    /**
+     * The brief of a session an agent proposed in this directory, outside
+     * its own repository: the question is whether to start it at all.
+     */
+    proposed?: string;
   }
   | { type: "text"; key: string; seq: number; text: string }
   | { type: "thinking"; key: string; seq: number; text: string }
@@ -846,6 +851,9 @@ export class Transcript {
           receiver: reach(data.receiverMode, data.receiverSandbox),
           open,
           ...(typeof data.paused === "string" ? { paused: data.paused } : {}),
+          ...(typeof data.proposed === "string"
+            ? { proposed: data.proposed }
+            : {}),
         }, `${open}`);
         return;
       }

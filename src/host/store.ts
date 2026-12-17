@@ -1163,7 +1163,10 @@ export class Store {
   repoKnown(repoRoot: string, provider: StoredSession["provider"]): boolean {
     if (
       this.#get(
-        "SELECT 1 FROM sessions WHERE repo_root = ? AND provider = ? LIMIT 1",
+        // A child that never started does not count: one an agent proposed
+        // there and the user has not said yes to, or said no to.
+        `SELECT 1 FROM sessions WHERE repo_root = ? AND provider = ?
+           AND (parent_id IS NULL OR provider_started = 1) LIMIT 1`,
         repoRoot,
         provider,
       )

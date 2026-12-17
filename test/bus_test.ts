@@ -1,6 +1,6 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { Store } from "../src/host/store.ts";
-import { beneath, cwd, elsewhere, rig, settle, status } from "./bus-rig.ts";
+import { beneath, cwd, rig, settle, status } from "./bus-rig.ts";
 import { claudeEvents } from "./fake-driver.ts";
 
 /** helm's panel tools, which a Claude session has with or without the bus. */
@@ -515,7 +515,8 @@ Deno.test("a child's directory stays within what its parent may use", async () =
   const sandboxed = await rig();
   const parent = await sandboxed.start();
   // A directory beneath is a new project root, with settings of its own.
-  for (const dir of [elsewhere, beneath, "relative", `${cwd}/missing`, "/"]) {
+  // One outside the repository is only proposed (`propose_test.ts`).
+  for (const dir of [beneath, "relative", `${cwd}/missing`, "/"]) {
     const refused = await sandboxed.driver.tool(parent, "spawn_session", {
       prompt: "x",
       cwd: dir,
@@ -527,7 +528,7 @@ Deno.test("a child's directory stays within what its parent may use", async () =
 
   const open = await rig({ sandbox: false });
   const lead = await open.start();
-  for (const dir of [elsewhere, beneath]) {
+  for (const dir of [beneath]) {
     const refused = await open.driver.tool(lead, "spawn_session", {
       prompt: "x",
       cwd: dir,

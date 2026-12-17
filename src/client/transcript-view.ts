@@ -525,8 +525,26 @@ export class TranscriptView extends LitElement {
               <span class="bus-mark">bus</span>
               ${item.open ? "Held for your yes" : "Was held for your yes"}
             </div>
-            <div class="bus-body">
-              ${item.paused
+            <div class="bus-body bus-ask">
+              ${item.proposed
+                ? html`
+                  <a href="#/s/${item.from}">${item.fromTitle ||
+                    item.from}</a>
+                  proposes this session, in <code>${item.proposed}</code>,
+                  outside its own repository. Its brief is above. Nothing
+                  has started: it starts only if you say so, as a child that
+                  reports back to it, never with wider permissions. Starting
+                  it also trusts that directory's own instructions, settings
+                  and hooks, as you would when first starting a session
+                  there. If you say no, it is archived and the proposer is
+                  told.${item.paused
+                    ? html`
+                      It would run on ${item.paused}, an account you
+                                          paused.
+                    `
+                    : nothing}
+                `
+                : item.paused
                 ? html`
                   <a href="#/s/${item.from}">${item.fromTitle ||
                     item.from}</a>
@@ -545,10 +563,12 @@ export class TranscriptView extends LitElement {
               ${item.open
                 ? html`
                   <div>
-                    <button @click="${answer(true)}">${item.paused
+                    <button @click="${answer(true)}">${item.paused ||
+                        item.proposed
                       ? "Start it"
                       : "Pass it on"}</button>
-                    <button @click="${answer(false)}">${item.paused
+                    <button @click="${answer(false)}">${item.paused ||
+                        item.proposed
                       ? "Don't start"
                       : "Discard"}</button>
                   </div>

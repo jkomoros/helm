@@ -893,6 +893,22 @@ made with its brief held (`helm.bus.vet` with `paused`), and Needs you asks
 "start on a paused account?": **Start it** gives the brief, **Don't start**
 archives the child and tells its parent.
 
+**An agent proposes a session in another project; the user starts it.** A child
+works in its parent's repository. Asked for a directory outside it (another
+project), `spawn_session` does not refuse: helm makes the session as a child of
+the proposer, with its brief held (`helm.bus.vet` with `proposed`), and nothing
+starts. Needs you asks "start a proposed session?", and the card under the brief
+names the proposer and the directory: **Start it** gives the brief, and it runs
+as a child that reports back, in its parent's mode and sandbox, on the usual
+account rules; **Don't start** archives it and tells the proposer. The yes is
+also the user's trust of that directory, as the first start of a session there
+would ask; a held or declined proposal trusts nothing (`repoKnown` counts no
+child that never started). A proposal makes nothing in the directory beforehand
+(no `worktree`), is not refused for depth, and a held brief holds back every
+later message to the session too, so nothing outside the repository starts
+without the user's tap. Agents are told to propose such a session rather than
+ask the user to paste a brief into one.
+
 **A new session starts on the least used account.** Left unchosen, the
 new-session form's profile, and the profile of a session started without one
 (every sub-agent spawned over the bus, on its parent's provider or another), is
@@ -1130,10 +1146,11 @@ account.
   commands without asking. Claude Code and Codex ask the same in a terminal;
   their programmatic interfaces do not, so helm does. Trusting a directory for
   one provider does not trust it for the other, for the user's own sessions. A
-  bus child of any provider is not asked about: it works only in its parent's
+  bus child of any provider is not asked about: it works in its parent's
   repository, which the user trusted when the session above it first ran there,
   and its parent could already make that repository's settings and hooks load in
-  a child of its own provider.
+  a child of its own provider. One an agent proposes outside it starts only on
+  the user's tap, which is that trust.
 - Which modes can be asked for: Claude's `bypassPermissions` and Codex's "Full
   access" (no sandbox, approval policy `never`) are both refused unless
   `allowBypassPermissions` is set in the config file. Nothing in the UI sets it.
@@ -1205,30 +1222,30 @@ account.
   is a request, and where that session may do more unasked than the sender, helm
   holds it until the user says on that session's page that it may pass. A child
   runs on its provider's least used everyday profile, never a reserve one, takes
-  its parent's permission mode and sandbox setting, and works only in its
-  parent's repository; no bus tool answers a held act, changes a mode or trusts
-  a directory, so a child's permission requests are held for a human like any
-  other. A bus message is logged under its own event kinds with a `bus` origin,
-  never as a `helm.prompt`, which only the human and helm itself produce. The
-  user's words reach another session as the user's only when helm copies them
-  from its log at an agent's reference (a `relay` origin); relayed, they answer
-  no held act and carry no permission with them. Depth, live children, live
-  sessions and send rate are capped. The one thing a parent may do to a child
-  beyond directing and stopping it is archive it (`archive_child`), and only
-  once the child is done (nothing working, waiting or running, nothing held for
-  it, no descendant at work) and clean (nothing uncommitted in the linked
-  worktree it works in). Archiving is reversible and logged with who did it. A
-  session may ask to be archived (`request_archive`); without a parent, or when
-  the parent does not or cannot, the user is offered a button. Any session may
-  search the archive (`find_archived_sessions`), read what it finds, and bring a
-  session back (`revive_session`) for a reason the user is shown, unless that
-  session may do more unasked than it may itself. An agent may rename its own
-  session, and no other (`rename_session`), when the title is wrong or too
-  ambiguous for what it now does: never once the user has named it, at most once
-  an hour, to 60 characters, with a reason. Every rename, the user's or an
-  agent's, is a `helm.renamed` event saying who and drawn as a quiet note; the
-  small model's name for a new session gives way to either
-  (`src/host/rename.ts`).
+  its parent's permission mode and sandbox setting, and works in its parent's
+  repository, or elsewhere only once the user starts it as proposed; no bus tool
+  answers a held act, changes a mode or trusts a directory, so a child's
+  permission requests are held for a human like any other. A bus message is
+  logged under its own event kinds with a `bus` origin, never as a
+  `helm.prompt`, which only the human and helm itself produce. The user's words
+  reach another session as the user's only when helm copies them from its log at
+  an agent's reference (a `relay` origin); relayed, they answer no held act and
+  carry no permission with them. Depth, live children, live sessions and send
+  rate are capped. The one thing a parent may do to a child beyond directing and
+  stopping it is archive it (`archive_child`), and only once the child is done
+  (nothing working, waiting or running, nothing held for it, no descendant at
+  work) and clean (nothing uncommitted in the linked worktree it works in).
+  Archiving is reversible and logged with who did it. A session may ask to be
+  archived (`request_archive`); without a parent, or when the parent does not or
+  cannot, the user is offered a button. Any session may search the archive
+  (`find_archived_sessions`), read what it finds, and bring a session back
+  (`revive_session`) for a reason the user is shown, unless that session may do
+  more unasked than it may itself. An agent may rename its own session, and no
+  other (`rename_session`), when the title is wrong or too ambiguous for what it
+  now does: never once the user has named it, at most once an hour, to 60
+  characters, with a reason. Every rename, the user's or an agent's, is a
+  `helm.renamed` event saying who and drawn as a quiet note; the small model's
+  name for a new session gives way to either (`src/host/rename.ts`).
 - No API key: `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are stripped from a
   Claude session's environment, and `OPENAI_API_KEY`, `AZURE_OPENAI_API_KEY` and
   every `CODEX_*` variable (including `CODEX_API_KEY`) from a Codex session's,

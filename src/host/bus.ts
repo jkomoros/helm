@@ -16,8 +16,10 @@
 
 import { type Dream, DreamError, MAX_DREAM_TITLE } from "./dreams.ts";
 import { statSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { expandHome } from "../config.ts";
+import { within } from "./guard.ts";
 import { lines as linesOf, newlines, oneLine } from "../lines.ts";
 
 export { oneLine };
@@ -225,6 +227,11 @@ export interface SpawnRequest {
    * named its provider, so its brief waits for the user's yes.
    */
   paused?: string;
+  /**
+   * `cwd` is outside the parent's repository: the child is a proposal, and
+   * its brief waits for the user's yes, which also trusts the directory.
+   */
+  proposed?: true;
   /**
    * Refuses if the parent may no longer start it. Called as the session is
    * made: the user may have stopped, archived or narrowed the parent while
@@ -516,6 +523,11 @@ sessions at once. ${choice}
   started), with ids and status.
 - spawn_session starts a child. It knows only what your prompt says, so
   brief it fully. It is never given more permission than you have.
+- Work that belongs in another repository or directory: spawn_session
+  with that \`cwd\` proposes the session. helm holds it unstarted and asks
+  the user, who starts it with one tap; then it is your child and reports
+  to you. Propose it so; never ask the user to paste a brief into a new
+  session themselves.
 - send_message goes to "parent" or to a child's id. If the receiver is
   mid-turn, the message reaches it at its next step; if it is idle, the
   message starts a turn of its own.
@@ -938,7 +950,15 @@ function declinedNotice(
   target: Pick<StoredSession, "id" | "title">,
   start: string,
   paused?: string,
+  proposed?: string,
 ): string {
+  if (proposed) {
+    return `From helm, not the user's words: the user declined the session ` +
+      `you proposed, ${label(target)}, in ${proposed}. It was never ` +
+      `started, and is archived. Do not propose it again or ask the user ` +
+      `to start it by hand: do without, or say in your turn what you ` +
+      `needed, for the user to read.`;
+  }
   if (paused) {
     return `From helm, not the user's words: the user was asked whether ` +
       `helm session ${label(target)} might start on ${paused}, an account ` +
@@ -990,7 +1010,12 @@ function quoted(
 export function busEnvelope(
   message: Pick<
     BusReceived,
-    "type" | "text" | "relay" | "archiveAsk" | "declinedStart"
+    | "type"
+    | "text"
+    | "relay"
+    | "archiveAsk"
+    | "declinedStart"
+    | "declinedProposal"
   >,
   from: StoredSession,
   relation: BusRelation,
@@ -1004,7 +1029,12 @@ export function busEnvelope(
   if (type === "detached") return `${tag} ${detachedNotice(from)}`;
   if (type === "declined") {
     return `${tag} ${
-      declinedNotice(from, message.text, message.declinedStart)
+      declinedNotice(
+        from,
+        message.text,
+        message.declinedStart,
+        message.declinedProposal,
+      )
     }`;
   }
   const head = type === "spawn"
@@ -1225,7 +1255,9 @@ export class Bus {
             description: "Absolute directory to work in: yours (the " +
               "default), your repository's root, or the root of a linked " +
               "worktree of your repository that was there before the user " +
-              "started this work.",
+              "started this work. A directory outside your repository " +
+              "(another project) proposes the session instead: helm holds " +
+              "it unstarted until the user says yes.",
             optional: true,
           },
           worktree: {
@@ -1778,8 +1810,10 @@ export class Bus {
     const prompt = this.#text(args.prompt, "prompt");
     const { store } = this.#port;
     const sessions = store.listSessions();
+    const { cwd, proposed } = this.#childDirectory(parent, args.cwd);
     const depth = this.#lineage(parent, sessions).length - 1;
-    if (depth >= this.#config.maxDepth) {
+    // A proposal is the user's to start, so depth does not refuse it.
+    if (!proposed && depth >= this.#config.maxDepth) {
       throw new BusError(
         `this session is ${depth} generation(s) below the one the user ` +
           `started, and helm allows ${this.#config.maxDepth} ` +
@@ -1804,10 +1838,16 @@ export class Bus {
     const provider = this.#childProvider(parent, args.provider);
     const providerNamed = typeof args.provider === "string" &&
       args.provider.trim() !== "";
-    const cwd = this.#childDirectory(parent, args.cwd);
     const worktree = typeof args.worktree === "string" && args.worktree.trim()
       ? args.worktree.trim()
       : undefined;
+    if (worktree && proposed) {
+      throw new BusError(
+        `${cwd} is outside your repository, so the session is only ` +
+          `proposed, and helm makes nothing there before the user says ` +
+          `yes. Leave \`worktree\` out; the session can make one itself.`,
+      );
+    }
     if (worktree && parent.sandbox) {
       throw new BusError(
         `this session is sandboxed to ${parent.cwd}, so a child must work ` +
@@ -1853,6 +1893,7 @@ export class Bus {
         ...(relay ? { relay } : {}),
         ...(reviews ? { reviews } : {}),
         ...(providerNamed ? { providerNamed } : {}),
+        ...(proposed ? { proposed } : {}),
       });
     } finally {
       const held = (this.#spawning.get(parent.id) ?? 1) - 1;
@@ -1863,6 +1904,13 @@ export class Bus {
     const brief = store.undeliveredBus(childId)[0]?.native as
       | BusReceived
       | undefined;
+    if (brief?.proposed) {
+      return `Proposed session ${label(child)} in ${child.cwd}. It is ` +
+        `outside your repository, so it starts only when the user says ` +
+        `yes in Needs you; helm has not started it. When it starts it is ` +
+        `your child and reports to you. If the user says no, you are told. ` +
+        `Do not ask again, and do not tell the user to start it by hand.`;
+    }
     if (brief?.paused) {
       return `Created session ${label(child)} in ${child.cwd}, on a ` +
         `${PROVIDERS[child.provider].label} account the user has paused. ` +
@@ -1937,8 +1985,11 @@ export class Bus {
    * worktree the repository itself lists. With the sandbox on, only the
    * parent's own directory.
    */
-  #childDirectory(parent: StoredSession, asked: unknown): string {
-    if (typeof asked !== "string" || !asked.trim()) return parent.cwd;
+  #childDirectory(
+    parent: StoredSession,
+    asked: unknown,
+  ): { cwd: string; proposed?: true } {
+    if (typeof asked !== "string" || !asked.trim()) return { cwd: parent.cwd };
     const path = expandHome(asked.trim());
     if (!isAbsolute(path)) throw new BusError("cwd must be an absolute path.");
     let real: string;
@@ -1948,15 +1999,30 @@ export class Bus {
     } catch {
       throw new BusError(`${path} is not a directory.`);
     }
-    if (real === parent.cwd) return real;
+    if (real === parent.cwd) return { cwd: real };
+    const repo = this.#port.resolveRepo(real);
+    // Outside the repository altogether, it is another project: an agent
+    // may propose a session there, and the user starts it or not. Nothing
+    // starts there without their yes (`proposed` in `#held`).
+    if (
+      repo.repoRoot !== parent.repoRoot && !within(real, parent.repoRoot) &&
+      !within(real, parent.cwd)
+    ) {
+      if (real === "/" || real === homedir()) {
+        throw new BusError(
+          `${real} is not a project directory. Name the directory of the ` +
+            `project the session is to work on.`,
+        );
+      }
+      return { cwd: real, proposed: true };
+    }
     if (parent.sandbox) {
       throw new BusError(
         `this session is sandboxed to ${parent.cwd}, so a child must work ` +
           `in that directory.`,
       );
     }
-    if (real === parent.repoRoot) return real;
-    const repo = this.#port.resolveRepo(real);
+    if (real === parent.repoRoot) return { cwd: real };
     let worktreeRoot = false;
     try {
       // A linked worktree's root holds a `.git` file, and the repository
@@ -1989,7 +2055,7 @@ export class Bus {
           `the user to start a session in it.`,
       );
     }
-    return real;
+    return { cwd: real };
   }
 
   async #send(callerId: string, args: Record<string, unknown>) {
@@ -3597,9 +3663,10 @@ export class Bus {
     | null {
     // Stopped for spending usage credits, it waits on the human's answer.
     if (session.overage === "held") return "overage";
-    // A brief to a paused provider starts it only on the user's yes.
+    // A brief to a paused provider, or one proposed outside its sender's
+    // repository, starts it only on the user's yes.
     if (
-      message.paused && !counted &&
+      (message.paused || message.proposed) && !counted &&
       (this.#port.store.busVetted(session.id, message.messageId)
           ?.native as BusVetted | undefined)?.allow !== true
     ) {
@@ -3674,6 +3741,9 @@ export class Bus {
     if (held) {
       if (held === "parked") this.#park(this.#root(session, sessions));
       if (held === "vet") this.#askUser(session, message, sessions);
+      // A held brief holds all behind it: nothing may start the session
+      // before the user's yes.
+      if (message.type === "spawn") return "held";
       return aside(held) ? "aside" : "held";
     }
     const from = store.session(message.from);
@@ -3726,12 +3796,16 @@ export class Bus {
       receiverMode: session.mode,
       receiverSandbox: confined(session),
       ...(message.paused ? { paused: message.paused } : {}),
+      ...(message.proposed ? { proposed: message.proposed } : {}),
     };
     this.#port.append([[
       session.id,
       ledgerEvent(
         BUS_VET,
-        message.paused
+        message.proposed
+          ? `Held for your yes: “${oneLine(from.title)}” proposes this ` +
+            `session, in ${message.proposed}`
+          : message.paused
           ? `Held for your yes: “${oneLine(from.title)}” asked to start ` +
             `this session on ${message.paused}, an account you paused`
           : `Held for your yes: a message from “${oneLine(from.title)}”, ` +
@@ -3764,7 +3838,8 @@ export class Bus {
     ) {
       throw new BusError("that message was already answered, or given.");
     }
-    const { fromTitle, from, text, paused } = received.native as BusReceived;
+    const { fromTitle, from, text, paused, proposed } = received
+      .native as BusReceived;
     const target = store.session(sessionId);
     // Discarded, the sender is told, in helm's words and through the
     // ledger: or it waits on an answer that cannot come.
@@ -3778,6 +3853,7 @@ export class Bus {
         origin: { kind: "system", reason: "declined" },
         delivery: "prompt",
         ...(paused ? { declinedStart: paused } : {}),
+        ...(proposed ? { declinedProposal: proposed } : {}),
       }
       : null;
     this.#port.append([
@@ -3785,7 +3861,11 @@ export class Bus {
         sessionId,
         ledgerEvent(
           BUS_VETTED,
-          paused
+          proposed
+            ? allow
+              ? `You started the session proposed in ${proposed}`
+              : `You declined the session proposed in ${proposed}`
+            : paused
             ? allow
               ? `You let it start on ${paused}`
               : `You declined to start it on ${paused}`
@@ -3810,7 +3890,7 @@ export class Bus {
     ]);
     this.#port.changed(sessionId);
     // A child never started is of no use: it leaves the list.
-    if (!allow && paused && target && !target.archived) {
+    if (!allow && (paused || proposed) && target && !target.archived) {
       this.#port.archive(sessionId, issuedBy);
     }
     if (allow) this.#flushLater(sessionId);
@@ -5114,9 +5194,11 @@ export function busEvents(
     reviews?: BusReview;
     /** On a spawn: the paused profile the child is on; it waits on the user. */
     paused?: string;
+    /** On a spawn: the directory it is proposed in; it waits on the user. */
+    proposed?: string;
   } = {},
 ): [string, NewEvent][] {
-  const { outcome, relay, archiveAsk, reviews, paused } = extra;
+  const { outcome, relay, archiveAsk, reviews, paused, proposed } = extra;
   // A brief goes to a child, and a report to a parent.
   const relation = extra.relation ?? (type === "report" ? "parent" : "child");
   const sent: BusSent = {
@@ -5154,6 +5236,7 @@ export function busEvents(
     delivery,
     ...(archiveAsk !== undefined ? { archiveAsk } : {}),
     ...(paused ? { paused } : {}),
+    ...(proposed ? { proposed } : {}),
   };
   const event = (
     kind: string,

@@ -6243,6 +6243,10 @@ export class HelmApp extends LitElement {
     }
     // A message another session sent it, held for the human's yes.
     if (session.busVets) {
+      // A session an agent proposed outside its own repository.
+      if (session.busVetProposed) {
+        return { text: "start a proposed session?", more: 0 };
+      }
       // A child's brief held because its account is paused.
       if (this.#isPaused(session.profile) && session.parentId) {
         return { text: "start on a paused account?", more: 0 };

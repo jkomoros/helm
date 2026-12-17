@@ -3784,7 +3784,9 @@ export class AgentHost implements HostApi {
       : event.action === "to-user"
       ? `The request to be archived is the user's to answer: ${event.why}`
       : event.action === "withdrawn"
-      ? "Request to be archived withdrawn: it was given more to do"
+      ? `Request to be archived withdrawn: ${
+        event.why ?? "it was given more to do"
+      }`
       : "The user kept it, turning down its request to be archived";
     this.#append(
       sessionId,

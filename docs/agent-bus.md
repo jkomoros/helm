@@ -675,14 +675,18 @@ in ends:
   takes the child over, the request falls to the user (action `to-user`, with
   why).
 - **Without one**, it is the user's from the start.
-- More work withdraws it: a session that starts a turn again after asking
-  (anything given to it, or work it left running waking it) has its request
-  closed (`withdrawn`).
+- It stands through later turns: a session often wraps up, is asked a clarifying
+  question, and answers it, and is still done. It closes only when the session
+  is archived, when the user turns it down, or when the agent withdraws it with
+  `request_archive({ withdraw: true })` (`withdrawn`), which the tool and the
+  bus prompt tell it to do when it takes on real new work. helm does not try to
+  tell a question from new work itself: the agent can.
 
 The page offers a request that is the user's only once the session rests (idle,
-or stopped on an error): a quiet "Archive?" bar under its last message, with the
-reason, Archive and Keep, and a dashed "archive?" mark on its sidebar row. Keep
-closes the request (`dismissed`); Archive is the ordinary archive.
+or stopped on an error): an Archive card, with the reason, Archive, "Keep it,
+say nothing", and a box to say what is left, and a dashed "archive?" mark on its
+sidebar row. Keep closes the request (`dismissed`), and so does sending words
+from the box, once they are sent; Archive is the ordinary archive.
 
 `archive_child({ sessionId })` lets a parent archive a child of its own, whether
 or not it asked, so a child of another provider, which has no helm tools and

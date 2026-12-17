@@ -5711,7 +5711,9 @@ export class HelmApp extends LitElement {
   /**
    * A session's request to be archived, when it is the user's to answer:
    * Archive, where it can be brought back; or words that say not yet,
-   * which give it more to do and so withdraw the request.
+   * which give it more to do and then turn the request down. The request
+   * stands through later turns otherwise, so a question asked another way
+   * leaves it offered.
    */
   #archiveDecision(session: SessionRecord): Decision | null {
     const reason = archiveAsk(session);
@@ -5733,7 +5735,16 @@ export class HelmApp extends LitElement {
         placeholder: "Not yet: tell it what is left…",
         send: "Send",
         title: "Keep it, and tell it this",
-        run: (text) => this.#tell(session, text, busy),
+        run: async (text) => {
+          const sent = await this.#tell(session, text, busy);
+          if (sent) {
+            await this.#command(
+              { kind: "dismiss-archive-request", sessionId: session.id },
+              busy,
+            );
+          }
+          return sent;
+        },
       },
       quiet: [{
         label: "Keep it, say nothing",

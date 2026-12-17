@@ -222,7 +222,7 @@ export const ARCHIVE_REQUEST_KIND = "helm.archive.request";
 export interface ArchiveRequestEvent {
   /**
    * `requested`: the agent asked. `to-user`: it fell to the user. `withdrawn`:
-   * the session was given more to do. `dismissed`: the user said no.
+   * the agent withdrew it (before, a new turn did). `dismissed`: the user said no.
    */
   action: "requested" | "to-user" | "withdrawn" | "dismissed";
   reason?: string;

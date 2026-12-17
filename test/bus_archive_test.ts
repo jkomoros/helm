@@ -156,7 +156,24 @@ Deno.test("a parent waiting on its child is told of the request in the wait's re
   await r.host.stop();
 });
 
-Deno.test("more work withdraws a request", async () => {
+Deno.test("a request stands through a follow-up turn", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "request_archive", { reason: "all landed" });
+  r.finish(id, "wrap-up");
+  await settle();
+  // The user asks a clarifying question; the agent answers it.
+  await r.execute({ kind: "prompt", sessionId: id, text: "why that way?" });
+  assertEquals(session(r, id).status, "working");
+  assertEquals(session(r, id).archiveRequest?.reason, "all landed");
+  r.finish(id, "because");
+  await settle();
+  assertEquals(session(r, id).archiveRequest?.to, "user");
+  assertEquals(steps(r, id), ["requested"]);
+  await r.host.stop();
+});
+
+Deno.test("the agent withdraws its request when it takes on new work", async () => {
   const r = await rig();
   const { parent, child } = await asked(r);
   r.finish(child, "the part is done");
@@ -167,8 +184,24 @@ Deno.test("more work withdraws a request", async () => {
   });
   await settle();
   assertEquals(session(r, child).status, "working");
+  // A new turn alone leaves it standing.
+  assertEquals(session(r, child).archiveRequest?.to, "parent");
+  const outcome = await r.driver.tool(child, "request_archive", {
+    withdraw: true,
+  });
+  assertEquals(outcome.isError, false, outcome.text);
+  assertStringIncludes(outcome.text, "Withdrawn");
   assertEquals(session(r, child).archiveRequest, null);
   assertEquals(steps(r, child), ["requested", "withdrawn"]);
+  // Withdrawn twice: nothing to withdraw, and nothing logged.
+  const again = await r.driver.tool(child, "request_archive", {
+    withdraw: true,
+  });
+  assertStringIncludes(again.text, "nothing to withdraw");
+  assertEquals(steps(r, child), ["requested", "withdrawn"]);
+  // Without withdraw, a reason is still needed.
+  const bare = await r.driver.tool(child, "request_archive", {});
+  assertEquals(bare.isError, true);
   await r.host.stop();
 });
 

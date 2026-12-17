@@ -514,7 +514,10 @@ sessions at once. ${choice}
   request_archive with a one-line reason, then end your turn. With a parent,
   it is asked along with your report and may archive you; otherwise, or if
   it does not, the user is offered a button. Do not ask while work of yours
-  is still running or waiting on someone.
+  is still running or waiting on someone. The offer stands through later
+  turns: answering a question about the work leaves it. If you are given
+  real new work, call request_archive with withdraw: true first, and ask
+  again when that is done.
 - Whenever you end a turn waiting on the user to do something outside helm
   (sign in, run a command on their machine, change a setting), call
   waiting_on_user with that one action first, not only say so in prose:
@@ -1372,13 +1375,23 @@ export class Bus {
         "Asks for this session to be archived, once its work is done and " +
           "nothing of it is left uncommitted. With a parent, the parent is " +
           "asked with your report when this turn ends; otherwise, or if it " +
-          "does not archive you, the user is offered a button. More work " +
-          "given to you later withdraws the request.",
+          "does not archive you, the user is offered a button. The offer " +
+          "stands through later turns, until the session is archived, the " +
+          "user turns it down, or you withdraw it: answering a question " +
+          "leaves it standing; taking on real new work, withdraw it with " +
+          "withdraw: true, and ask again when that is done.",
         {
           reason: {
             type: "string",
             description: "One line: why there is nothing more for this " +
-              "session to do.",
+              "session to do. Not needed with withdraw.",
+            optional: true,
+          },
+          withdraw: {
+            type: "boolean",
+            description: "true: withdraw your standing request, because " +
+              "there is work to do again.",
+            optional: true,
           },
         },
         (args) => this.#requestArchive(sessionId, args),
@@ -3102,6 +3115,17 @@ export class Bus {
     if (caller.archived) {
       throw new BusError("this session is archived already.");
     }
+    if (args.withdraw === true) {
+      if (!caller.archiveRequest) {
+        return "You had no request to be archived standing; nothing to withdraw.";
+      }
+      this.#port.setArchiveRequest(caller.id, null, {
+        action: "withdrawn",
+        why: "the agent withdrew it",
+      });
+      return "Withdrawn: the user is no longer offered to archive this " +
+        "session. Call request_archive again when the work is done.";
+    }
     const reason = oneLine(this.#text(args.reason, "reason"))
       .slice(0, MAX_ARCHIVE_REASON);
     const parent = caller.parentId
@@ -3125,8 +3149,9 @@ export class Bus {
         `not, the user is offered a button.`
       : `Asked. When this turn ends, the user is offered a button to ` +
         `archive this session.`) +
-      ` End your turn now; anything you are given after this withdraws ` +
-      `the request.${dirt}`;
+      ` End your turn now. The offer stands through later turns until ` +
+      `it is taken up or turned down; if you are given real new work, ` +
+      `withdraw it (withdraw: true) first.${dirt}`;
   }
 
   async #parkUntil(
@@ -4730,16 +4755,10 @@ export class Bus {
     previous: SessionStatus,
     status: SessionStatus,
   ): void {
-    if (live(status) && !live(previous)) {
-      // Given more to do: whatever it asked before, it is not done now.
-      if (this.#port.store.session(session.id)?.archiveRequest) {
-        this.#port.setArchiveRequest(session.id, null, {
-          action: "withdrawn",
-          why: "it was given more to do",
-        });
-      }
-      return;
-    }
+    // A request to be archived stands through later turns (a question
+    // answered does not undo the work being done): the agent withdraws it
+    // when it takes on new work, or the user archives or turns it down.
+    if (live(status) && !live(previous)) return;
     if (live(status) || !live(previous)) return;
     this.#settleMarks(session.id);
     // A request it was told of, in the turn that just ended, and left: the

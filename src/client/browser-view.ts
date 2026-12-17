@@ -10,10 +10,13 @@
  */
 
 import { html, LitElement, nothing } from "lit";
+import { dragInput, keyInputs, tapInputs } from "../browser/view.ts";
 import { socketProtocols } from "./connection.ts";
 
 const BUTTONS = ["left", "middle", "right"] as const;
 const RETRY_MS = 2000;
+/** How far a finger moves, in screen pixels, before it is a drag, not a tap. */
+const TAP_SLOP = 8;
 
 /** CDP's modifier bits. */
 function modifiers(event: MouseEvent | KeyboardEvent): number {
@@ -28,6 +31,8 @@ export class BrowserViewElement extends LitElement {
   #size = { width: 1, height: 1 };
   #state: "connecting" | "live" | "lost" = "connecting";
   #drawn = false;
+  /** The finger on the tab: where it is, and whether it has dragged. */
+  #finger: { x: number; y: number; moved: number } | null = null;
 
   protected override createRenderRoot() {
     return this;
@@ -89,7 +94,7 @@ export class BrowserViewElement extends LitElement {
     }
   }
 
-  #send(input: Record<string, unknown>): void {
+  #send(input: object): void {
     if (this.#socket?.readyState === WebSocket.OPEN) {
       this.#socket.send(JSON.stringify(input));
     }
@@ -116,6 +121,58 @@ export class BrowserViewElement extends LitElement {
       modifiers: modifiers(event),
       ...more,
     });
+  }
+
+  /**
+   * A finger on the tab: a tap is a click, a drag scrolls. A touch screen
+   * has no mouse to send, and the events a browser makes up for one come
+   * late and without the drag.
+   */
+  #touch(type: "start" | "move" | "end", event: TouchEvent): void {
+    event.preventDefault();
+    const canvas = event.currentTarget as HTMLCanvasElement;
+    const box = canvas.getBoundingClientRect();
+    const scale = this.#size.width / box.width;
+    const touch = event.changedTouches[0];
+    const at = (x: number, y: number) =>
+      [(x - box.left) * scale, (y - box.top) * scale] as const;
+    if (type === "start") {
+      this.#finger = event.touches.length === 1
+        ? { x: touch.clientX, y: touch.clientY, moved: 0 }
+        : null;
+      return;
+    }
+    const finger = this.#finger;
+    if (!finger) return;
+    if (type === "move") {
+      const dx = touch.clientX - finger.x;
+      const dy = touch.clientY - finger.y;
+      finger.moved += Math.abs(dx) + Math.abs(dy);
+      if (finger.moved <= TAP_SLOP) return;
+      this.#send(
+        dragInput(...at(touch.clientX, touch.clientY), dx * scale, dy * scale),
+      );
+      finger.x = touch.clientX;
+      finger.y = touch.clientY;
+      return;
+    }
+    this.#finger = null;
+    if (finger.moved > TAP_SLOP) return;
+    for (const input of tapInputs(...at(finger.x, finger.y))) {
+      this.#send(input);
+    }
+  }
+
+  /** What was typed in the field under the bar goes to the tab, whole. */
+  #type(event: Event): void {
+    event.preventDefault();
+    const field = this.querySelector<HTMLInputElement>(".browser-typed")!;
+    if (field.value) this.#send({ kind: "text", text: field.value });
+    field.value = "";
+  }
+
+  #press(key: string, code: string, keyCode: number): void {
+    for (const input of keyInputs(key, code, keyCode)) this.#send(input);
   }
 
   #key(type: "keyDown" | "keyUp", event: KeyboardEvent): void {
@@ -192,10 +249,45 @@ export class BrowserViewElement extends LitElement {
             placeholder="Go to an address"
           >
         </form>
+        <form class="browser-bar browser-type" @submit="${(event: Event) =>
+          this.#type(event)}">
+          <input
+            class="browser-typed"
+            type="text"
+            autocapitalize="off"
+            autocomplete="off"
+            autocorrect="off"
+            spellcheck="false"
+            placeholder="Type into the page"
+          >
+          <button type="submit" title="Put the text in the page">Type</button>
+          <button
+            type="button"
+            title="Delete"
+            @click="${() => this.#press("Backspace", "Backspace", 8)}"
+          >
+            ⌫
+          </button>
+          <button
+            type="button"
+            title="Enter"
+            @click="${() => this.#press("Enter", "Enter", 13)}"
+          >
+            ⏎
+          </button>
+          <button
+            type="button"
+            title="Tab"
+            @click="${() => this.#press("Tab", "Tab", 9)}"
+          >
+            ⇥
+          </button>
+        </form>
         <p class="muted browser-note">
           This is helm's own Chrome. What you sign in to here, a session you let
           use the browser can use as you. Click the page to type in it; paste
-          works. A passkey, Touch ID or a file picker needs the Mac helm runs
+          works. On a touch screen, tap to click, drag to scroll, and type in
+          the field above. A passkey, Touch ID or a file picker needs the Mac helm runs
           on.
         </p>
         <div class="browser-stage">
@@ -217,6 +309,10 @@ export class BrowserViewElement extends LitElement {
               });
               event.preventDefault();
             }}"
+            @touchstart="${(event: TouchEvent) => this.#touch("start", event)}"
+            @touchmove="${(event: TouchEvent) => this.#touch("move", event)}"
+            @touchend="${(event: TouchEvent) => this.#touch("end", event)}"
+            @touchcancel="${() => this.#finger = null}"
             @contextmenu="${(event: Event) => event.preventDefault()}"
             @keydown="${(event: KeyboardEvent) => this.#key("keyDown", event)}"
             @keyup="${(event: KeyboardEvent) => this.#key("keyUp", event)}"

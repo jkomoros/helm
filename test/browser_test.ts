@@ -2,7 +2,13 @@ import { assert, assertEquals, assertRejects } from "@std/assert";
 import { Browser, BrowserBusy } from "../src/browser/browser.ts";
 import { Cdp, chromeArgs, type Launched } from "../src/browser/cdp.ts";
 import { type AxNode, outline, OUTLINE_MAX } from "../src/browser/page.ts";
-import { inputCommand, parseBrowserInput } from "../src/browser/view.ts";
+import {
+  dragInput,
+  inputCommand,
+  keyInputs,
+  parseBrowserInput,
+  tapInputs,
+} from "../src/browser/view.ts";
 import { DatabaseSync } from "node:sqlite";
 import { siteAllows, sitesOf } from "../src/browser/sites.ts";
 import { heldTitle } from "../src/client/held-model.ts";
@@ -969,5 +975,42 @@ Deno.test("a database from before sites keeps its grants, as every site", () => 
     assertEquals(store.sessionBrowser("s"), { sites: ["example.com"] });
   } finally {
     store.close();
+  }
+});
+
+Deno.test("Chrome is started with no window, and helm opens the tab behind", async () => {
+  assert(chromeArgs("/profiles/helm").includes("--no-startup-window"));
+  const chrome = fakeChrome({
+    "Target.getTargets": () => ({ targetInfos: [] }),
+    "Target.createTarget": () => ({ targetId: "made" }),
+  });
+  const browser = browserOn(chrome);
+  try {
+    await browser.page("one");
+    const made = chrome.sent.find(({ method }) =>
+      method === "Target.createTarget"
+    );
+    assertEquals(made?.params, { url: "about:blank", background: true });
+    const attached = chrome.sent.find(({ method }) =>
+      method === "Target.attachToTarget"
+    );
+    assertEquals(attached?.params.targetId, "made");
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("a finger's tap is a click and its drag a scroll, as input the server takes", () => {
+  const tap = tapInputs(10, 20);
+  assertEquals(tap.map((input) => input.kind === "mouse" && input.type), [
+    "mouseMoved",
+    "mousePressed",
+    "mouseReleased",
+  ]);
+  const drag = dragInput(10, 20, 0, -30);
+  assert(drag.kind === "mouse");
+  assertEquals(drag.deltaY, 30, "the page follows the finger");
+  for (const input of [...tap, drag, ...keyInputs("Enter", "Enter", 13)]) {
+    assertEquals(parseBrowserInput(JSON.parse(JSON.stringify(input))), input);
   }
 });

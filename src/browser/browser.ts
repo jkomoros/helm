@@ -34,7 +34,6 @@ export class BrowserBusy extends Error {
   }
 }
 
-const TAB_WAIT_MS = 10_000;
 const SETTLE_MS = 1000;
 
 interface Target {
@@ -335,28 +334,29 @@ export class Browser implements BrowserView {
 
   /** Attaches to the window's own first tab: the one in front is painted. */
   async #attach(launched: Launched): Promise<string> {
-    // Chrome swaps its first tab around as it starts; one attached to too
-    // early is not the one that stays.
+    // Chrome is started with no window (`chromeArgs`), so the tab is one
+    // helm opens: in the background, which leaves the Mac's front app as it
+    // was. A Chrome that did open a tab of its own is given a moment, since
+    // it swaps its first tab around as it starts.
     await new Promise((resolve) =>
       setTimeout(resolve, this.#options.settleMs ?? SETTLE_MS)
     );
-    const deadline = Date.now() + TAB_WAIT_MS;
-    for (;;) {
-      const { targetInfos } = await launched.cdp.send("Target.getTargets") as {
-        targetInfos: Target[];
-      };
-      const tab = targetInfos.find((target) =>
-        target.type === "page" && !target.url.startsWith("chrome-extension:")
-      );
-      if (tab) {
-        const { sessionId } = await launched.cdp.send(
-          "Target.attachToTarget",
-          { targetId: tab.targetId, flatten: true },
-        );
-        return String(sessionId);
-      }
-      if (Date.now() > deadline) throw new Error("Chrome opened no tab");
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
+    const { targetInfos } = await launched.cdp.send("Target.getTargets") as {
+      targetInfos: Target[];
+    };
+    const tab = targetInfos.find((target) =>
+      target.type === "page" && !target.url.startsWith("chrome-extension:")
+    );
+    const targetId = tab?.targetId ?? String(
+      (await launched.cdp.send("Target.createTarget", {
+        url: "about:blank",
+        background: true,
+      })).targetId,
+    );
+    const { sessionId } = await launched.cdp.send(
+      "Target.attachToTarget",
+      { targetId, flatten: true },
+    );
+    return String(sessionId);
   }
 }

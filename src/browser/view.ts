@@ -184,3 +184,54 @@ export function inputCommand(
     }
   }
 }
+
+/** What a tap of a finger at a point is to the tab: a click there. */
+export function tapInputs(x: number, y: number): BrowserInput[] {
+  const at = {
+    kind: "mouse" as const,
+    x,
+    y,
+    deltaX: 0,
+    deltaY: 0,
+    modifiers: 0,
+  };
+  return [
+    { ...at, type: "mouseMoved", button: "none", buttons: 0, clickCount: 0 },
+    { ...at, type: "mousePressed", button: "left", buttons: 1, clickCount: 1 },
+    { ...at, type: "mouseReleased", button: "left", buttons: 0, clickCount: 1 },
+  ];
+}
+
+/**
+ * What a finger dragged by (`dx`, `dy`) is to the tab: the page scrolled the
+ * way a touch screen scrolls, the content following the finger.
+ */
+export function dragInput(
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+): BrowserInput {
+  return {
+    kind: "mouse",
+    type: "mouseWheel",
+    x,
+    y,
+    button: "none",
+    buttons: 0,
+    clickCount: 0,
+    deltaX: -dx,
+    deltaY: -dy,
+    modifiers: 0,
+  };
+}
+
+/** A key pressed and let go, for a button that stands for it. */
+export function keyInputs(
+  key: string,
+  code: string,
+  keyCode: number,
+): BrowserInput[] {
+  const pressed = { kind: "key" as const, key, code, keyCode, modifiers: 0 };
+  return [{ ...pressed, type: "keyDown" }, { ...pressed, type: "keyUp" }];
+}

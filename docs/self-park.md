@@ -98,14 +98,15 @@ A condition whose kind needs a shell command (`command`) is given only through
 `helm` waits on the user doing something in helm itself, so the agent need not
 ask them to come back and say "done":
 
-| `action`          | Target               | Met when                                                        |
-| ----------------- | -------------------- | --------------------------------------------------------------- |
-| `machine-granted` | `machine?`           | the session may use it (left out: any machine it was not given) |
-| `session-started` | `sessionId`          | that session, held for the user's yes, is started or declined   |
-| `mode-changed`    | `mode?`              | its permission mode is `mode` (left out: differs from parking)  |
-| `model-changed`   | `model?`             | its model is `model` (left out: differs from parking)           |
-| `dream-accepted`  | `id`                 | the dream is accepted, or dropped                               |
-| `update-accepted` | `commit?` (7–40 hex) | helm runs a version with `commit` (left out: a new version)     |
+| `action`          | Target               | Met when                                                          |
+| ----------------- | -------------------- | ----------------------------------------------------------------- |
+| `machine-granted` | `machine?`           | the session may use it (left out: any machine it was not given)   |
+| `session-started` | `sessionId`          | that session, held for the user's yes, is started or declined     |
+| `mode-changed`    | `mode?`              | its permission mode is `mode` (left out: differs from parking)    |
+| `model-changed`   | `model?`             | its model is `model` (left out: differs from parking)             |
+| `dream-accepted`  | `id`                 | the dream is accepted, or dropped                                 |
+| `update-accepted` | `commit?` (7–40 hex) | helm runs a version with `commit` (left out: a new version)       |
+| `quiet-ended`     |                      | quiet mode's demo is over (docs/quiet.md); not a wait on the user |
 
 Each is read from state only the user's own commands change
 (`src/host/helm-actions.ts`), so no agent can meet one. It is looked at after

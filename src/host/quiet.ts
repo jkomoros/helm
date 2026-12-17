@@ -507,7 +507,6 @@ export function deferredText(
   until: number,
   kind: "heavy" | "elsewhere" = "heavy",
 ): string {
-  const at = new Date(until).toISOString();
   const why = kind === "heavy"
     ? "is heavy or may open windows or make sound"
     : "changes a system elsewhere (a remote machine, a deployment or " +
@@ -516,8 +515,8 @@ export function deferredText(
     `until ${clockTime(until)}, and \`${what}\` ${why}. ` +
     `Do not run it, nor work around this with another ` +
     `command that does the same. Do what you can without it; then call ` +
-    `park_until with {"kind": "time", "at": "${at}"} and end your turn, ` +
-    `saying what is left. You will be woken after the demo.`;
+    `park_until with {"kind": "helm", "action": "quiet-ended"} and end ` +
+    `your turn, saying what is left. You will be woken when the demo ends.`;
 }
 
 /** The note on a heavy command while the battery is low. */

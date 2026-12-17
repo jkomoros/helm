@@ -70,8 +70,10 @@ A task named `check`, `lint`, `fmt` and the like is light. `quiet.heavy` and
 light list wins.
 
 The deferral is logged in the session's transcript (`helm.quiet`). The agent is
-told to do what it can without the command, call `park_until` for the end, and
-end its turn. Its wake is held until quiet ends.
+told to do what it can without the command, call `park_until` with
+`{"kind": "helm", "action": "quiet-ended"}`, and end its turn. That wait is met
+when the demo is over, by End or by running out (at once if none is on), asks
+nothing of the user, and its wake goes out as the demo ends.
 
 ## Builds already running
 

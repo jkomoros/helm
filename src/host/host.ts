@@ -1579,6 +1579,7 @@ export class AgentHost implements HostApi {
             : null;
         },
         live: () => this.#liveCommit(),
+        quiet: () => this.#quiet.demo(),
         includes: async (commit, live) => {
           const { helmDir } = this.#config;
           if (!helmDir) return null;
@@ -3425,6 +3426,8 @@ export class AgentHost implements HostApi {
     this.#quietRoots.clear();
     this.#hold?.release(() => false);
     this.#bus?.flushAll();
+    // Waits on `quiet-ended` fire, and wakes held for the demo are given.
+    void this.#waits.tick();
     this.#claims.reschedule();
     void this.lookAtWatched();
     void this.#redCi.tick();

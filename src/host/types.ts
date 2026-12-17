@@ -432,7 +432,8 @@ export type WaitCondition =
       | "mode-changed"
       | "model-changed"
       | "dream-accepted"
-      | "update-accepted";
+      | "update-accepted"
+      | "quiet-ended";
     subject?: string;
     was?: string;
   };

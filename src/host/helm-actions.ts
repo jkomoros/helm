@@ -21,6 +21,7 @@ export const HELM_ACTIONS = [
   "model-changed",
   "dream-accepted",
   "update-accepted",
+  "quiet-ended",
 ] as const;
 
 export type HelmAction = typeof HELM_ACTIONS[number];
@@ -44,6 +45,17 @@ export interface HelmState {
   live(): string | null;
   /** Whether `live` includes `commit`; null if that cannot be told. */
   includes(commit: string, live: string): Promise<boolean | null>;
+  /** Whether quiet mode's demo holds now (docs/quiet.md). */
+  quiet(): boolean;
+}
+
+/**
+ * Whether a condition waits on the user: all do but `quiet-ended`, which
+ * the user's demo ends, by their End or by running out, and asks nothing.
+ */
+export function waitsOnUser(condition: WaitCondition): boolean {
+  return condition.kind === "user" ||
+    (condition.kind === "helm" && condition.action !== "quiet-ended");
 }
 
 /** A condition, from the agent's arguments, or why it is refused. */
@@ -132,6 +144,8 @@ export function helmCondition(
         ? { kind: "helm", action, subject: commit.toLowerCase() }
         : { kind: "helm", action, was: live };
     }
+    case "quiet-ended":
+      return { kind: "helm", action };
     default:
       return {
         refused: `${where}: action must be one of ${HELM_ACTIONS.join(", ")}.`,
@@ -165,6 +179,8 @@ export function helmActionText(
       return subject
         ? `accept helm's Update, to run ${subject.slice(0, 7)}`
         : "accept helm's Update";
+    case "quiet-ended":
+      return "end quiet mode, or let it run out";
   }
 }
 
@@ -225,5 +241,7 @@ export async function helmHolds(
         }`
         : null;
     }
+    case "quiet-ended":
+      return state.quiet() ? null : "quiet mode is over";
   }
 }

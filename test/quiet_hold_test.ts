@@ -2,7 +2,12 @@ import { assert, assertEquals } from "@std/assert";
 import { heavyGroups, heavyProcess } from "../src/host/quiet-hold.ts";
 import { parsePs } from "../src/host/load.ts";
 import { heavyCommand } from "../src/host/quiet.ts";
-import { heldFor, heldText, NOT_QUIET } from "../src/client/quiet-view.ts";
+import {
+  heldFor,
+  heldLine,
+  NOT_QUIET,
+  quietHeld,
+} from "../src/client/quiet-view.ts";
 import { Store } from "../src/host/store.ts";
 import { rig, settle } from "./bus-rig.ts";
 
@@ -80,10 +85,10 @@ Deno.test("quiet: the page says what is held", () => {
       what: "pytest",
     }],
   };
-  assertEquals(heldText(quiet), " 2 builds held.");
+  assertEquals(heldLine(quietHeld(quiet, [])), "2 builds are waiting.");
   assertEquals(heldFor(quiet, "s"), "xcodebuild");
   assertEquals(heldFor(quiet, "u"), null);
-  assertEquals(heldText(NOT_QUIET), "");
+  assertEquals(heldLine(quietHeld(NOT_QUIET, [])), "");
 });
 
 type Signal = "SIGSTOP" | "SIGCONT";

@@ -62,6 +62,7 @@ export function heldFor(quiet: QuietStatus, sessionId: string): string | null {
   );
   if (held.length === 0) return null;
   return [...new Set(held.map((each) => each.what))].join(", ");
+}
 
 /**
  * How loud the banner is, by how near quiet's next edge is: the user's
@@ -221,7 +222,7 @@ export function quietBanner(
     if (stage === "calm") {
       return html`
         <span>Quiet until ${clockTime(demo.until)}: no chimes, updates, tests
-          or builds, and agents' new work waits.</span>
+          or builds, and agents' new work waits. ${waiting}</span>
         ${buttons}
       `;
     }

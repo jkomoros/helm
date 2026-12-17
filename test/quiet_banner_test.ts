@@ -11,7 +11,7 @@ import type { SessionRecord, WaitView } from "../src/host/types.ts";
 const MIN = 60_000;
 /** A fake clock's noon, and a demo until 1pm with a 15-minute grace. */
 const until = Date.UTC(2026, 0, 1, 13);
-const demo = { until, endsAt: until + 15 * MIN };
+const demo = { until, endsAt: until + 15 * MIN, since: 0, setBy: "local" };
 
 Deno.test("the banner grows louder as quiet's end nears", () => {
   const at = (ms: number) => quietPhase(demo, ms);

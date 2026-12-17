@@ -3527,6 +3527,11 @@ details.bus[open] .bus-who {
   font-size: 14px;
 }
 
+.quiet-banner.loud button.plain {
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+}
+
 /* The last minute: pulsing. */
 .quiet-banner.quiet-imminent {
   animation: quiet-pulse 1s ease-in-out infinite;

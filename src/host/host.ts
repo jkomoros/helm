@@ -72,6 +72,7 @@ import {
   type Power,
   Quiet,
   type QuietConfig,
+  type QuietStatus,
 } from "./quiet.ts";
 import {
   CARRY_ON_TEXT,
@@ -231,6 +232,7 @@ import {
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
 import { LoadWatch } from "./load.ts";
+import { QuietHold } from "./quiet-hold.ts";
 import { type RedCiConfig, RedCiError, RedCiWatch } from "./red-ci.ts";
 import { archiveGate, gateWhy, MergeChecks } from "./archive-gate.ts";
 import {
@@ -576,7 +578,12 @@ export interface HostOptions {
    * Samples what the machine's CPU is spent on, by session (`load.ts`):
    * `ps` gives every process's line. Left out, nothing is sampled.
    */
-  load?: { ps: () => Promise<string>; pid: number };
+  load?: {
+    ps: () => Promise<string>;
+    pid: number;
+    /** Signals a process for quiet's hold. Left out, `Deno.kill`. */
+    signal?: (pid: number, signal: "SIGSTOP" | "SIGCONT") => void;
+  };
   /** One per provider offered, in the order the page lists them. */
   drivers: AgentDriver[];
   config: HostConfig;
@@ -1223,6 +1230,8 @@ export class AgentHost implements HostApi {
   /** Quiet mode: a demo, a low battery (docs/quiet.md). */
   #quiet: Quiet;
   #load: LoadWatch | null = null;
+  /** Builds held for a demo (`quiet-hold.ts`); with the load watch only. */
+  #hold: QuietHold | null = null;
   /**
    * The families (by their root) the user typed to during the demo: they
    * run as if there were none. In memory: after a restart the user types
@@ -1439,7 +1448,27 @@ export class AgentHost implements HostApi {
       onChange: (summary) => this.#notify({ type: "claims", summary }),
     });
     if (options.load && !options.config.trial) {
-      const { ps, pid } = options.load;
+      const { ps, pid, signal } = options.load;
+      this.#hold = new QuietHold({
+        db: options.store.database,
+        helmPid: pid,
+        ...(signal ? { signal } : {}),
+        logged: (sessionId, held, what) =>
+          this.#append(
+            sessionId,
+            helmEvent(
+              "helm.quiet",
+              "system",
+              held
+                ? `Held \`${what}\` for the demo: it is suspended until the ` +
+                  `demo ends`
+                : `Let \`${what}\` go on`,
+              { type: held ? "held" : "resumed", what },
+            ),
+          ),
+        changed: () =>
+          this.#notify({ type: "quiet", quiet: this.#quietStatus() }),
+      });
       this.#load = new LoadWatch({
         helmPid: pid,
         ps,
@@ -1454,6 +1483,11 @@ export class AgentHost implements HostApi {
             )
           ),
         changed: (load) => this.#notify({ type: "load", load }),
+        sampled: (procs, agents) => {
+          // Only a demo holds builds; a low battery does not.
+          if (!this.#quiet.demo() && this.#hold!.held().length === 0) return;
+          this.#hold!.sweep(procs, agents, (id) => this.#quietHolds(id));
+        },
       });
     }
     this.#quiet = new Quiet({
@@ -1461,9 +1495,11 @@ export class AgentHost implements HostApi {
       config: options.config.quiet ?? DEFAULT_QUIET_CONFIG,
       now: this.#now,
       ...(options.power ? { power: options.power } : {}),
-      changed: (quiet, ended) => {
-        this.#notify({ type: "quiet", quiet });
+      changed: (_quiet, ended) => {
         if (ended) this.#quietEnded();
+        this.#notify({ type: "quiet", quiet: this.#quietStatus() });
+        // A demo begun: look for builds to hold now, not at the next sample.
+        if (this.#quiet.demo()) void this.#load?.tick().catch(() => {});
       },
     });
     this.#redCi = new RedCiWatch({
@@ -1543,6 +1579,7 @@ export class AgentHost implements HostApi {
             : null;
         },
         live: () => this.#liveCommit(),
+        quiet: () => this.#quiet.demo(),
         includes: async (commit, live) => {
           const { helmDir } = this.#config;
           if (!helmDir) return null;
@@ -1858,6 +1895,9 @@ export class AgentHost implements HostApi {
     this.#claims.start();
     this.#redCi.start();
     this.#quiet.start();
+    // What a past run held mid-demo goes on; the next sample holds again
+    // what the demo still holds.
+    this.#hold?.resumeLeftover();
     this.#load?.start();
     // A trial start leaves the copy's waits alone: it would wake its agents.
     if ((this.#config.selfPark ?? DEFAULT_SELF_PARK_CONFIG).enabled) {
@@ -2101,6 +2141,7 @@ export class AgentHost implements HostApi {
     this.#redCi.stop();
     this.#quiet.stop();
     this.#load?.stop();
+    this.#hold?.release(() => false);
     this.#waits.stop();
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
     this.#idleTimers.clear();
@@ -2143,7 +2184,7 @@ export class AgentHost implements HostApi {
       spareAuto: this.#spareRuns.auto(),
       suggestions: this.#suggestions(),
       redCi: this.#redCi.status(),
-      quiet: this.#quiet.status(),
+      quiet: this.#quietStatus(),
       ...(this.#load ? { load: this.#load.status() } : {}),
     };
   }
@@ -3276,6 +3317,12 @@ export class AgentHost implements HostApi {
    * Looks at each watched change that is due, one at a time. Called every
    * half minute; a look still going on is not started again.
    */
+  /** Quiet's state as the pages see it, with the builds it holds. */
+  #quietStatus(): QuietStatus {
+    const held = this.#hold?.held() ?? [];
+    return { ...this.#quiet.status(), ...(held.length ? { held } : {}) };
+  }
+
   /** Quiet as it stands, for main's own timed work (deploy, backups). */
   quiet(): { demo: boolean; lowBattery: boolean } {
     return { demo: this.#quiet.demo(), lowBattery: this.#quiet.lowBattery() };
@@ -3362,10 +3409,25 @@ export class AgentHost implements HostApi {
     return deferredText(what, until, heavy ? "heavy" : "elsewhere");
   }
 
+  /**
+   * In a demo, the user typing a message to a family is the user using it:
+   * it runs as if there were no demo, and what was held of it goes on. Only
+   * a message they typed: answering a question, approving with a note or
+   * sending from a panel is clearing what waits on them, not asking for work.
+   */
+  #userTookUp(sessionId: string): void {
+    if (!this.#quiet.demo()) return;
+    this.#quietRoots.add(this.#rootOf(sessionId));
+    this.#hold?.release((id) => this.#quietHolds(id));
+  }
+
   /** A demo ended: what it held goes on. */
   #quietEnded(): void {
     this.#quietRoots.clear();
+    this.#hold?.release(() => false);
     this.#bus?.flushAll();
+    // Waits on `quiet-ended` fire, and wakes held for the demo are given.
+    void this.#waits.tick();
     this.#claims.reschedule();
     void this.lookAtWatched();
     void this.#redCi.tick();
@@ -3916,7 +3978,7 @@ export class AgentHost implements HostApi {
           if (!this.#quiet.demo()) this.#quietRoots.clear();
           this.#quiet.set(command.until, command.issuedBy);
         }
-        return await Promise.resolve({ quiet: this.#quiet.status() });
+        return await Promise.resolve({ quiet: this.#quietStatus() });
       })();
     } else if (command.kind === "check-profile") {
       // Asks the provider only; changes no session.
@@ -6342,6 +6404,9 @@ export class AgentHost implements HostApi {
     );
     const typed = command.text.trim();
     if (this.#store.session(sessionId)) {
+      if (promptOrigin(command.issuedBy).kind === "human") {
+        this.#userTookUp(sessionId);
+      }
       return await this.#prompt(
         sessionId,
         prompt,
@@ -6881,9 +6946,6 @@ export class AgentHost implements HostApi {
     // what the bus held for this session follows what they typed.
     if (origin.kind === "human") {
       this.#bus?.attended(session, issuedBy);
-      // In a demo, the user typing to a family is the user using it: it
-      // runs as if there were no demo.
-      if (this.#quiet.demo()) this.#quietRoots.add(this.#rootOf(session.id));
       this.#coordinator?.typed(session);
     }
     await this.#give(session, text, origin, attached);
@@ -6898,6 +6960,9 @@ export class AgentHost implements HostApi {
     command: PromptCommand,
     sessionId: string,
   ): Promise<Record<string, unknown>> {
+    if (promptOrigin(command.issuedBy).kind === "human") {
+      this.#userTookUp(sessionId);
+    }
     const files = command.files ?? [];
     const rejects = command.rejects;
     // A passage may come bare, with nothing written about it: "look at

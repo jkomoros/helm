@@ -42,6 +42,7 @@ import {
   helmCondition,
   helmHolds,
   type HelmState,
+  waitsOnUser,
 } from "./helm-actions.ts";
 
 /** A refusal, worded for the agent that asked. */
@@ -500,9 +501,7 @@ export class WaitWatch {
     const open = this.#open.get(sessionId);
     if (!open) return false;
     if (
-      open.wait.conditions.some((each) =>
-        each.kind === "user" || each.kind === "helm"
-      )
+      open.wait.conditions.some(waitsOnUser)
     ) return true;
     // The judge said it needs the user, and has not said otherwise since.
     return open.wait.conditions.some((each, index) =>
@@ -586,9 +585,7 @@ export class WaitWatch {
       parkedAt: wait.parkedAt,
       deadline: wait.deadline,
       user: !owed &&
-        wait.conditions.some((each) =>
-          each.kind === "user" || each.kind === "helm"
-        ),
+        wait.conditions.some(waitsOnUser),
       conditions: wait.conditions.map((condition, index) => {
         const logged = checks.findLast((check) => check.condition === index);
         const looked = this.#looks.get(`${wait.id}:${index}`);
@@ -812,7 +809,7 @@ export class WaitWatch {
     };
     const user = conditions.find((each) => each.kind === "user");
     const [inHelm] = conditions.flatMap((each) =>
-      each.kind === "helm" ? [each] : []
+      each.kind === "helm" && waitsOnUser(each) ? [each] : []
     );
     // Needs you lists it with the action, as `waiting_on_user` does.
     const action = user?.action ??

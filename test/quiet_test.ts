@@ -292,6 +292,7 @@ Deno.test("a demo defers an agent's heavy command; the family typed to runs", as
     deny: string;
   };
   assert(denied.deny.includes("park_until"), JSON.stringify(denied));
+  assert(denied.deny.includes(`"action": "quiet-ended"`));
   assertEquals(check("Bash", { command: "git status" }), null);
   assertEquals(check("Read", { file_path: "x" }), null);
   assert(r.kinds(root).includes("helm.quiet"));

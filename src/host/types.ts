@@ -432,7 +432,8 @@ export type WaitCondition =
       | "mode-changed"
       | "model-changed"
       | "dream-accepted"
-      | "update-accepted";
+      | "update-accepted"
+      | "quiet-ended";
     subject?: string;
     was?: string;
   };
@@ -2309,6 +2310,8 @@ export interface QuietStatus {
   } | null;
   /** The battery is low and not charging: its percentage. */
   lowBattery: number | null;
+  /** Builds and test runs suspended for the demo, one per build. */
+  held?: { sessionId: string; what: string }[];
 }
 
 /**

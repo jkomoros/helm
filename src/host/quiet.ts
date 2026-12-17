@@ -242,6 +242,12 @@ const ALWAYS = new Set([
   "afplay",
 ]);
 
+/** Interpreters a script is run by. */
+const INTERPRETERS = /^(python[\d.]*|node|ruby|perl)$/;
+/** A script's name that says it builds, tests or packages. */
+const WORK_SCRIPT =
+  /build|test|archive|bundle|compile|xcode|gradle|package|release|notari[sz]e/i;
+
 /** Task names that are light wherever they run: checks, not work. */
 const LIGHT_TASKS =
   /^(check|lint|fmt|format|typecheck|tsc|version|--version|-v|help|--help|list|ls|outdated|why)$/;
@@ -406,8 +412,12 @@ function heavySimple(
   const name = basename(words[0]);
   const named = [name, ...words.slice(1)];
   const line = named.join(" ");
+  // As named, or as typed: `./scripts/test.sh` as well as `test.sh`.
+  const typed = words.join(" ");
   const starts = (prefix: string) =>
-    line === prefix.trim() || line.startsWith(`${prefix.trim()} `);
+    [line, typed].some((each) =>
+      each === prefix.trim() || each.startsWith(`${prefix.trim()} `)
+    );
   if (config.light.some(starts)) return null;
   const mine = config.heavy.find(starts);
   if (mine) return mine.trim();
@@ -421,6 +431,17 @@ function heavySimple(
     return script ? `${name} ${script}` : null;
   }
   if (ALWAYS.has(name)) return named.slice(0, 2).join(" ");
+  // A script run by its path (`./scripts/test.sh`, `apple/scripts/build.sh`)
+  // or by an interpreter (`python3 tools/build.py`): its name says.
+  const script = words[0].includes("/")
+    ? words[0]
+    : INTERPRETERS.test(name)
+    ? words.slice(1).find((word) => !word.startsWith("-"))
+    : undefined;
+  if (script !== undefined && WORK_SCRIPT.test(basename(script))) {
+    return [INTERPRETERS.test(name) ? name : null, script].filter(Boolean)
+      .join(" ");
+  }
   const verbs = RUNNERS[name];
   if (verbs === undefined) return null;
   const args = words.slice(1).filter((word) => !word.startsWith("-"));
@@ -486,7 +507,6 @@ export function deferredText(
   until: number,
   kind: "heavy" | "elsewhere" = "heavy",
 ): string {
-  const at = new Date(until).toISOString();
   const why = kind === "heavy"
     ? "is heavy or may open windows or make sound"
     : "changes a system elsewhere (a remote machine, a deployment or " +
@@ -495,8 +515,8 @@ export function deferredText(
     `until ${clockTime(until)}, and \`${what}\` ${why}. ` +
     `Do not run it, nor work around this with another ` +
     `command that does the same. Do what you can without it; then call ` +
-    `park_until with {"kind": "time", "at": "${at}"} and end your turn, ` +
-    `saying what is left. You will be woken after the demo.`;
+    `park_until with {"kind": "helm", "action": "quiet-ended"} and end ` +
+    `your turn, saying what is left. You will be woken when the demo ends.`;
 }
 
 /** The note on a heavy command while the battery is low. */

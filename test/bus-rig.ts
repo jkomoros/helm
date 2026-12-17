@@ -73,6 +73,12 @@ export interface Options {
   profiles?: string[];
   /** The user's other machines. Left out, none. */
   machines?: Machines;
+  /** A fake `ps` and signal sender for the load watch and quiet's hold. */
+  load?: {
+    ps: () => Promise<string>;
+    pid: number;
+    signal: (pid: number, signal: "SIGSTOP" | "SIGCONT") => void;
+  };
   /** Per-repository settings, as the config's `repos`. */
   repos?: Record<string, { worktree?: boolean; kind?: "code" | "notes" }>;
 }
@@ -129,6 +135,7 @@ export async function rig(options: Options = {}) {
     ...(options.liveCommit ? { liveCommit: options.liveCommit } : {}),
     ...(options.waitCheck ? { waitCheck: options.waitCheck } : {}),
     ...(options.machines ? { machines: options.machines } : {}),
+    ...(options.load ? { load: options.load } : {}),
   });
   await host.start();
   // Unlike across rigs on one store: a receipt answers a repeated command id.

@@ -274,3 +274,34 @@ Deno.test("Done ends a wait on a helm action, as it ends one on the user", async
   assertEquals(ends(r, id).map((e) => e.why), ["cleared"]);
   await r.host.stop();
 });
+
+Deno.test("a wait on quiet-ended wakes when the demo is over", async () => {
+  const r = await rig();
+  const id = await r.start();
+  // No demo on: met already.
+  assertStringIncludes(
+    (await park(r, id, { action: "quiet-ended" })).text,
+    "Not parked",
+  );
+  await r.execute({ kind: "set-quiet", until: r.clock.now + 3_600_000 });
+  const parked = await park(r, id, { action: "quiet-ended" });
+  assertEquals(parked.isError, false, parked.text);
+  r.finish(id, "Parked.");
+  await settle();
+  // It asks nothing of the user.
+  assertEquals(record(r, id).wait?.user, false);
+  await r.host.waitWatch.tick();
+  assertEquals(ends(r, id), []);
+  // The demo runs out, grace and all: the wake goes out though quiet held it.
+  r.clock.now += 3_600_000 + 16 * 60_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(ends(r, id).map((e) => [e.why, e.evidence]), [
+    ["fired", "quiet mode is over"],
+  ]);
+  const wake = given(r, id).find((each) =>
+    (each.origin as { reason?: string }).reason === "wake"
+  )!;
+  assertStringIncludes(wake.text, "quiet mode is over");
+  await r.host.stop();
+});

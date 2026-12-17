@@ -1756,7 +1756,8 @@ export class Bus {
               'declined), "mode-changed" (optional "mode"), "model-changed" ' +
               '(optional "model"), "dream-accepted" ("id": accepted or ' +
               'dropped), "update-accepted" (optional "commit": helm runs a ' +
-              "version that includes it)}. repo left out is this session's " +
+              'version that includes it), "quiet-ended" (the user\'s demo ' +
+              "is over; met at once if none is on)}. repo left out is this session's " +
               "own. A shell command needs park_until_command.",
           },
           summary: {

@@ -3,8 +3,8 @@
  * the rest for its info bubble.
  */
 
-import type { CheckoutReport } from "../host/types.ts";
-import type { UpdateStatus } from "../web/protocol.ts";
+import type { CheckoutReport, SessionRecord } from "../host/types.ts";
+import type { UpdateFailure, UpdateStatus } from "../web/protocol.ts";
 
 export interface BannerText {
   /** What the banner says, in a few words. */
@@ -37,7 +37,7 @@ export function updateText(update: UpdateStatus): BannerText {
   }
   if (update.problem !== null) {
     return {
-      label: "Update failed its checks",
+      label: `Update ${update.commit.slice(0, 7)} failed its checks`,
       about: ["helm stays on this version."],
       list: update.problem.split("\n"),
       listHeading: "What failed",
@@ -159,4 +159,72 @@ export function checkoutText(
     ),
     listHeading: plural(checkout.files.length, "file", "files"),
   };
+}
+
+const FAILURES_SHOWN = 8;
+
+/**
+ * What failed, from what the checks printed: the tests `deno test` lists
+ * under FAILURES, or else the type checker's and the linter's errors.
+ */
+export function failingTests(output: string): string[] {
+  const all = output.split("\n");
+  const start = all.findIndex((line) => /^\s*FAILURES\s*$/.test(line));
+  if (start >= 0) {
+    const names: string[] = [];
+    for (const line of all.slice(start + 1)) {
+      if (/^\s*FAILED\b/.test(line)) break;
+      const at = line.indexOf(" => ");
+      if (at > 0) names.push(line.slice(0, at).trim());
+    }
+    if (names.length > 0) return names.slice(0, FAILURES_SHOWN);
+  }
+  return all
+    .map((line) => line.trim())
+    .filter((line) =>
+      /^error(\[[\w-]+\])?:/.test(line) || /\[ERROR\]:/.test(line)
+    )
+    .slice(0, FAILURES_SHOWN);
+}
+
+/**
+ * Who is fixing a failed update: the session it was handed to, or the first
+ * session that one started after the failure (an orchestrator hands it on).
+ * Null when none was, or it has been archived.
+ */
+export function failureFixer(
+  failure: UpdateFailure,
+  sessions: Iterable<SessionRecord>,
+): SessionRecord | null {
+  const all = [...sessions];
+  const handed = all.find((s) => s.id === failure.fixer);
+  if (!handed || handed.archived) return null;
+  const child = all
+    .filter((s) =>
+      s.parentId === handed.id && !s.archived &&
+      Date.parse(s.createdAt) >= failure.at
+    )
+    .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))[0];
+  return child ?? handed;
+}
+
+/** The info bubble's words for a failed update. */
+export function failureText(
+  failure: UpdateFailure,
+  offered: string | null,
+): { about: string[]; tests: string[] } {
+  const name = failure.commit.slice(0, 7);
+  const about = [
+    `${failure.title ? `“${failure.title}” (${name})` : name} failed the ` +
+    "checks before a restart, so helm did not deploy it.",
+  ];
+  const running = failure.running ? ` ${failure.running.slice(0, 7)}` : "";
+  about.push(
+    offered
+      ? `The running version is${running}; what passed (${
+        offered.slice(0, 7)
+      }) is still offered.`
+      : `helm stays on the running version${running}.`,
+  );
+  return { about, tests: failingTests(failure.problem) };
 }

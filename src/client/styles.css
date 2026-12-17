@@ -6826,3 +6826,45 @@ button.plain.parked-chip {
 .allowed-rule button {
   flex: none;
 }
+
+/* A failed update: who is fixing it, or Fix it. Wraps on a narrow screen. */
+.update.failed-update {
+  flex-wrap: wrap;
+}
+
+/* Its own line under the label, so neither squeezes the other. */
+.failed-update .failed-fixer {
+  display: inline-flex;
+  flex: 1 1 100%;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+  color: var(--accent);
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.failed-update .failed-fixer span:not(.dot) {
+  flex: initial;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.failed-update .failed-fixer .dot {
+  flex: none;
+}
+
+.failed-output summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.failed-output pre {
+  max-height: 40vh;
+  overflow: auto;
+  margin: 6px 0 0;
+  font-size: 11px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

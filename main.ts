@@ -138,6 +138,7 @@ const deployer: Deployer = new Deployer({
   deploys,
   head: () => headCommit(projectDir),
   changes: (from, to) => commitSubjects(projectDir, from, to),
+  checkout: projectDir,
   dirty: () => {
     const checkout = host.inspectCheckout();
     return checkout && describeCheckout(checkout);

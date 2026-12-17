@@ -34,7 +34,11 @@ import type {
 } from "../host/types.ts";
 import type { ClaimsSummary } from "../host/claims/types.ts";
 import type { Dream } from "../host/dreams.ts";
-import type { ServerMessage, UpdateStatus } from "../web/protocol.ts";
+import type {
+  ServerMessage,
+  UpdateFailure,
+  UpdateStatus,
+} from "../web/protocol.ts";
 import { type Attachment, Attachments } from "./attachments.ts";
 import {
   attachButton,
@@ -103,7 +107,13 @@ import {
   writeLastDirectory,
 } from "./last-directory.ts";
 import { Tab } from "./tab.ts";
-import { type BannerText, checkoutText, updateText } from "./banner-text.ts";
+import {
+  type BannerText,
+  checkoutText,
+  failureFixer,
+  failureText,
+  updateText,
+} from "./banner-text.ts";
 import { newlyRed, offFor, redCardText, redWaiting } from "./red-ci.ts";
 import "./info-bubble.ts";
 import {
@@ -450,6 +460,8 @@ export class HelmApp extends LitElement {
   #error: string | null = null;
   #errorTimer: ReturnType<typeof setTimeout> | undefined;
   #update: UpdateStatus | null = null;
+  /** The failed commit whose Fix it was pressed, until it has a fixer. */
+  #fixPressed: string | null = null;
   /** What is out of place in helm's own checkout, if anything. */
   #checkout: CheckoutReport | null = null;
   /** Red default branches, and repositories the watch is off for. */
@@ -942,6 +954,7 @@ export class HelmApp extends LitElement {
         break;
       case "update":
         this.#update = message.update;
+        this.#fixPressed = null;
         break;
       case "checkout":
         this.#checkout = message.checkout;
@@ -1138,6 +1151,7 @@ export class HelmApp extends LitElement {
       case "receipt":
         return;
       case "error":
+        this.#fixPressed = null;
         this.#fail(message.message);
         return;
     }
@@ -2394,6 +2408,11 @@ export class HelmApp extends LitElement {
         approved,
         now,
       });
+    const failure = update.failure;
+    // Failed, with nothing that passed on offer: the failure is the banner.
+    if (failure && update.problem !== null) {
+      return this.#failureBanner(failure, null, updateText(update).label);
+    }
     // Only the orchestrator's sub-agents, which are landing code, are waited
     // for. Every other session is resumed after the restart.
     const waiting = update.waitingFor;
@@ -2442,6 +2461,69 @@ export class HelmApp extends LitElement {
             </button>
           `
           : nothing}
+      </div>
+      ${failure
+        ? this.#failureBanner(
+          failure,
+          update.commit,
+          `Newer ${failure.commit.slice(0, 7)} failed its checks`,
+        )
+        : nothing}
+    `;
+  }
+
+  /**
+   * A commit that failed its checks: who is fixing it, or Fix it, with the
+   * commit, the failing tests and the output in its bubble.
+   */
+  #failureBanner(
+    failure: UpdateFailure,
+    offered: string | null,
+    label: string,
+  ): TemplateResult {
+    const fixer = failureFixer(failure, this.#sessions.values());
+    const { about, tests } = failureText(failure, offered);
+    const pressed = this.#fixPressed === failure.commit;
+    return html`
+      <div class="update failed-update" role="status">
+        <span>${label}</span>
+        <helm-info .content="${html`
+          ${about.map((line) => html`<p>${line}</p>`)}
+          ${tests.length > 0
+            ? html`
+              <p class="info-heading">What failed</p>
+              <ul>${tests.map((line) => html`<li>${line}</li>`)}</ul>
+            `
+            : nothing}
+          <details class="failed-output">
+            <summary>Show output</summary>
+            <pre>${failure.problem}</pre>
+          </details>
+        `}"></helm-info>
+        ${fixer
+          ? html`
+            <a class="failed-fixer" href="#/s/${fixer.id}"
+              title="Being fixed by ${fixer
+                .title}">
+              <span class="dot ${this.#toneOf(fixer)}"></span>
+              <span>Being fixed by ${fixer.title}</span> ↗
+            </a>
+          `
+          : html`
+            <button
+              class="primary"
+              ?disabled="${!this.#connected || pressed}"
+              title="Hand what the checks printed to the orchestrator, or with none to a new session in a worktree, to fix and land"
+              @click="${() => {
+                this.#fixPressed = failure.commit;
+                this.#connection.send({
+                  type: "fix-update",
+                  commit: failure.commit,
+                });
+                this.requestUpdate();
+              }}"
+            >${pressed ? "Handing over…" : "Fix it"}</button>
+          `}
       </div>
     `;
   }

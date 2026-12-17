@@ -857,6 +857,17 @@ export function whenGlance(at: number, now = Date.now()): string {
   return at <= now + 60_000 ? "now" : resetGlance(at / 1000, now);
 }
 
+/** A span of time as tightly as it reads: `45m`, `13h`, `1d 13h`. */
+export function durationGlance(ms: number): string {
+  const minutes = Math.max(Math.round(ms / 60_000), 1);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h`;
+  const days = Math.floor(hours / 24);
+  const rest = hours % 24;
+  return rest === 0 ? `${days}d` : `${days}d ${rest}h`;
+}
+
 /** The forecast's one line under the Usage head, and its hover. */
 export interface ForecastLine {
   level: "ok" | "warn" | "spare";
@@ -875,24 +886,35 @@ export function forecastLine(
   now = Date.now(),
 ): ForecastLine | null {
   if (forecasts.length === 0) return null;
-  const span = (gap: Gap) =>
-    gap.end === null
-      ? `from ${whenGlance(gap.start, now)}`
-      : `${whenGlance(gap.start, now)}–${whenGlance(gap.end, now)}`;
-  const hours = (gap: Gap) =>
-    gap.end === null
-      ? ""
-      : ` (${Math.round((gap.end - gap.start) / 3_600_000)}h)`;
+  // Lead with how long until it runs dry, then when it is back: a bare
+  // "Sat 3a–Tue 2p" read as "dry sometime between Sat and Tue".
+  const short = (gap: Gap) => {
+    const dry = gap.start <= now + 60_000
+      ? "dry now"
+      : `dry in ${durationGlance(gap.start - now)}`;
+    return gap.end === null ? dry : `${dry} · back ${whenGlance(gap.end, now)}`;
+  };
+  const full = (gap: Gap) => {
+    const out = gap.start <= now + 60_000
+      ? "is out now"
+      : `runs out ${resetFull(gap.start / 1000)}, in ` +
+        durationGlance(gap.start - now);
+    return gap.end === null
+      ? `${out}, and stays out past the week projected`
+      : `${out}; back when a weekly window resets ${
+        resetFull(gap.end / 1000)
+      }, ~${durationGlance(gap.end - Math.max(gap.start, now))} without it`;
+  };
   const details = forecasts.map((forecast) => {
     const pace = Math.round(forecast.demand * 24 * 100);
     const accounts = forecast.accounts === 1
       ? "1 account"
       : `${forecast.accounts} accounts`;
     const outlook = forecast.gap
-      ? `all out ${span(forecast.gap)}${hours(forecast.gap)}`
-      : "lasts to its resets";
+      ? `At that pace it ${full(forecast.gap)}.`
+      : "Lasts to its resets.";
     return `${label(forecast.provider)}: ~${pace}% of an account a day ` +
-      `across ${accounts}; ${outlook}`;
+      `across ${accounts}. ${outlook}`;
   });
   const title = [
     ...details,
@@ -905,7 +927,7 @@ export function forecastLine(
   if (!first) return { level: "ok", text: "On track", title };
   return {
     level: "warn",
-    text: `⚠ ${label(first.provider)} dry ${span(first.gap!)}`,
+    text: `⚠ ${label(first.provider)} ${short(first.gap!)}`,
     title,
   };
 }

@@ -11,6 +11,7 @@
 
 import { existsSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { headCommit } from "./version.ts";
 
 export const DEPLOY_DIR = ".deploy";
 const CURRENT = "current";
@@ -27,6 +28,15 @@ export function checkoutOf(codeDir: string): string {
 export function deployedCommit(codeDir: string): string | null {
   const real = realpathSync(codeDir);
   return basename(dirname(real)) === DEPLOY_DIR ? basename(real) : null;
+}
+
+/**
+ * The commit the code in a directory is: a copy's own, else its checkout's
+ * HEAD. Ask git in the checkout, never in the copy: inside `.deploy` git finds
+ * the checkout but sees only the ignored subdirectory, so it yields nothing.
+ */
+export function runningCommit(codeDir: string): string | null {
+  return deployedCommit(codeDir) ?? headCommit(checkoutOf(codeDir));
 }
 
 export function deployPath(checkout: string, commit: string): string {

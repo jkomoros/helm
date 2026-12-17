@@ -465,6 +465,26 @@ export class Store {
     // after. A larger page cache keeps the hot pages out of `pread`.
     this.#db.exec(`PRAGMA cache_size = -65536;
       PRAGMA analysis_limit = 1000; PRAGMA optimize = 0x10002;`);
+    // A new file, or one too small yet for `optimize` to analyse, has none:
+    // statistics of a long log, until real ones replace them, keep it on the
+    // index as it grows past a restart's notice.
+    this.#db.exec("ANALYZE sqlite_schema");
+    if (
+      !this.#db.prepare(
+        "SELECT 1 FROM sqlite_stat1 WHERE idx = 'events_by_kind'",
+      ).get()
+    ) {
+      this.#db.exec(`INSERT INTO sqlite_stat1 (tbl, idx, stat) VALUES
+        ('events', 'events_by_kind', '1000000 1000 30 1'),
+        ('events', 'events', '1000000 1000 1');
+        ANALYZE sqlite_schema;`);
+    }
+  }
+
+  /** How SQLite would run `sql`: for tests that pin a query to an index. */
+  queryPlan(sql: string, ...params: SQLInputValue[]): string[] {
+    return this.#db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all(...params)
+      .map((row) => String(row.detail));
   }
 
   /** Brings a file made by an earlier helm up to `SCHEMA`. */

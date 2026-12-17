@@ -66,18 +66,31 @@ The first start after #62 analyses the database once, in about 1.3 s. Later
 starts spend about 5 ms checking, and re-analyse a table only once it has grown
 tenfold.
 
+## Follow-up: holding the fix, and the page
+
+The PR after #65 did three things:
+
+- **Statistics that cannot go missing.**
+  - When `events` has no statistics yet (a new file, or a copy that lost them),
+    `Store` seeds `sqlite_stat1` with those of a long log. Real ones replace
+    them once `optimize` gets to the table.
+  - A test checks `EXPLAIN QUERY PLAN` for a lookup by kind, on a new file and
+    on one whose statistics were deleted.
+- **Overview pushes coalesced.** The server now sends a changed overview at most
+  once per 150 ms. Before, it put together and sent the whole overview (about 15
+  KB for the orchestrator's family) on about 60% of that session's events.
+- **The page, measured.**
+  - `scripts/perf-serve.ts` serves the page from a copy of the database, with
+    fake providers.
+  - A fresh headless Chrome, driven over CDP, switched through the 15 newest
+    sessions twice, the orchestrator included.
+  - The page's CPU came to about 0.65 s for 30 switches, some 20 ms each. No
+    single task ran longer than 50 ms.
+  - Switching was slow because the host was saturated, not because of rendering.
+
 ## Still worth doing, ranked
 
-1. **Don't depend on statistics for the hot queries.**
-   - A new database, or one restored from backup without `sqlite_stat1`, falls
-     back to the slow plans until helm restarts.
-   - Write `INDEXED BY events_by_kind` into the kind lookups (`lastEventOfKind`,
-     `attention`, the bus queries).
-   - Or seed `sqlite_stat1` for `events` when it is missing.
-   - Add a test that runs `EXPLAIN QUERY PLAN` on them against a fresh in-memory
-     store and asserts the index. That turns a silent 20× regression into a red
-     test.
-2. **Move the bodies out of the index's way.** `native` holds 240 MB, mostly
+1. **Move the bodies out of the index's way.** `native` holds 240 MB, mostly
    tool output. Anything that scans a session's rows (`eventsAbout`,
    `eventsContaining`'s `instr(native, …)`, `contextEvents`'s `json_extract`)
    drags it along.
@@ -90,7 +103,7 @@ tenfold.
      append.
    - The log stays append-only either way; this changes the physical layout, not
      the record.
-3. **Fold derived state on append, don't query it on read.**
+2. **Fold derived state on append, don't query it on read.**
    - `#report` runs several log queries per session per notification: attention,
      burn, bus vets, wait, phase.
    - The host already keeps incremental folds (`#activity`, `#contextUse`,
@@ -99,20 +112,17 @@ tenfold.
      `#append`.
    - After that, `listSessions()` (143 ms cold, about 10 ms warm, for 160
      sessions) and every `session` notification cost no I/O.
-4. **Send the page less.**
+3. **Send the page less.**
    - The orchestrator's overview is about 15 KB, and the page is sent it again
      on about 60% of that session's events. That came to 2.7 MB of overviews for
      300 events, against 2.2 MB for the events themselves.
-   - Coalesce overview and session pushes per session to at most one per 100–250
-     ms.
-   - Later, send a diff (sections keyed by id) rather than the whole overview.
-   - Page-side rendering was not profiled in this pass. Host relief made
-     switching fast again; profiling the page is the next step if it still drags
-     with many sessions.
-5. **Fold less at startup.** `host.start` folds activity (`eventsAbout`) for all
-   160 sessions, archived ones included, for about 290 ms. Fold archived
-   sessions lazily, on first report.
-6. **Split `host.ts` (7.6k lines) and `bus.ts` (4.9k).**
+   - Overviews are now coalesced (above). `session` rows, about 5 KB each for
+     the orchestrator, are not yet.
+   - Send a diff (sections keyed by id) rather than the whole overview.
+4. **Fold less at startup.** `host.start` folds activity (`eventsAbout`) for all
+   160 sessions, archived ones included, for about 290 ms. It needs the folds to
+   record tasks a restart cut off, so this is low on the list.
+5. **Split `host.ts` (7.6k lines) and `bus.ts` (4.9k).**
    - Split along their seams:
      - the derived-state folds (activity, context, overview, attention, burn) as
        one layer with a single `apply(record)` entry;
@@ -121,7 +131,7 @@ tenfold.
    - Each watch should own its timer and be testable alone with a fake clock.
    - Then a perf problem shows up as one module's cost, not as
      `#onProviderEvent`.
-7. **A perf budget in CI.** Run `perf-replay` against a synthetic seeded
+6. **A perf budget in CI.** Run `perf-replay` against a synthetic seeded
    database (a few thousand events, large tool results) and fail the build if
    CPU per event rises past a fixed bound. Today's regression came in through
    ordinary feature work, with no signal until the user felt it.

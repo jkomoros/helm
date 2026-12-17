@@ -307,3 +307,28 @@ Deno.test("a provider is trusted where a session of its ran before moving away",
   assertEquals(store.repoKnown("/b", "claude"), false);
   store.close();
 });
+
+Deno.test("lookups by kind use events_by_kind, on a new file and an old one", () => {
+  // Read through the primary key, one kind walked a session's whole log:
+  // 60 ms a lookup on a long one (docs/perf.md).
+  const dir = Deno.makeTempDirSync();
+  const path = `${dir}/helm.db`;
+  const byKind = (store: Store) =>
+    store.queryPlan(
+      `SELECT * FROM events WHERE session_id = ? AND kind = ?
+       ORDER BY seq DESC LIMIT 1`,
+      "s",
+      "k",
+    ).join(" ");
+  const fresh = new Store(path);
+  assertEquals(byKind(fresh).includes("events_by_kind"), true);
+  fresh.close();
+  // A file that lost its statistics, as one restored by a copy might.
+  const raw = new DatabaseSync(path);
+  raw.exec("DELETE FROM sqlite_stat1");
+  raw.close();
+  const reopened = new Store(path);
+  assertEquals(byKind(reopened).includes("events_by_kind"), true);
+  reopened.close();
+  Deno.removeSync(dir, { recursive: true });
+});

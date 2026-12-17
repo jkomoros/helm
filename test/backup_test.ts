@@ -96,7 +96,8 @@ function rig() {
 function allRows(path: string) {
   const db = new DatabaseSync(path, { readOnly: true });
   const tables = db.prepare(
-    "SELECT name, sql FROM sqlite_master ORDER BY name",
+    // SQLite's own statistics are not data: a restored file makes its own.
+    "SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name",
   ).all();
   const rows = tables.filter((t) => String(t.sql).startsWith("CREATE TABLE"))
     .map((t) => [t.name, db.prepare(`SELECT * FROM "${t.name}"`).all()]);

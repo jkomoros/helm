@@ -69,6 +69,9 @@ export const VERSION_HEADER = "x-helm-version";
  */
 const MAX_BUFFERED_BYTES = 8_000_000;
 
+/** The longest an overview's change waits, gathered with any that follow. */
+const OVERVIEW_COALESCE_MS = 150;
+
 interface Connection {
   socket: WebSocket;
   user: string;
@@ -132,26 +135,40 @@ export function createHandler(options: WebServerOptions) {
     socket.send(JSON.stringify(message));
   };
 
-  const unsubscribe = host.subscribe((notification: HostNotification) => {
+  // Overviews that changed, sent at most once per OVERVIEW_COALESCE_MS: a
+  // busy session's changes on most of its events, and a long family's
+  // overview is tens of kilobytes to put together and to draw
+  // (docs/perf.md).
+  const changedOverviews = new Set<string>();
+  let overviewTimer: ReturnType<typeof setTimeout> | undefined;
+  const flushOverviews = () => {
+    overviewTimer = undefined;
+    const changed = [...changedOverviews];
+    changedOverviews.clear();
     // Each overview is put together once, however many pages show it.
     const overviews = new Map<
       string,
       ReturnType<typeof host.sessionOverview>
     >();
-    const overviewOf = (id: string) => {
-      if (!overviews.has(id)) overviews.set(id, host.sessionOverview(id));
-      return overviews.get(id);
-    };
+    for (const connection of connections) {
+      const open = connection.openSession;
+      if (!open || !changed.includes(open)) continue;
+      if (!overviews.has(open)) overviews.set(open, host.sessionOverview(open));
+      const overview = overviews.get(open);
+      if (overview) send(connection, { type: "overview", overview });
+    }
+  };
+
+  const unsubscribe = host.subscribe((notification: HostNotification) => {
+    if (notification.type === "overview") {
+      for (const id of notification.sessionIds) changedOverviews.add(id);
+      overviewTimer ??= setTimeout(flushOverviews, OVERVIEW_COALESCE_MS);
+      return;
+    }
     for (const connection of connections) {
       if (notification.type === "event") {
         if (connection.openSession === notification.event.sessionId) {
           send(connection, notification);
-        }
-      } else if (notification.type === "overview") {
-        const open = connection.openSession;
-        if (open && notification.sessionIds.includes(open)) {
-          const overview = overviewOf(open);
-          if (overview) send(connection, { type: "overview", overview });
         }
       } else {
         send(connection, notification);
@@ -511,6 +528,7 @@ export function createHandler(options: WebServerOptions) {
     /** Closes every socket and stops listening to the host. */
     close() {
       unsubscribe();
+      clearTimeout(overviewTimer);
       unsubscribeAssets();
       unsubscribeUpdates?.();
       for (const { socket } of connections) {

@@ -43,6 +43,11 @@ export function asksLabel(
         const { to, via } = session.awaits.send;
         return `Send to ${plainInline(to)} · ${plainInline(via)}`;
       }
+      if (session.awaits.approve) {
+        return session.awaits.approve.guessed
+          ? "Waiting for your go"
+          : `Approve: ${clip(plainInline(session.awaits.approve.act))}`;
+      }
       return `Waiting on you: ${plainInline(session.awaits.action)}`;
     case "pitch":
       return "Pitch to approve";

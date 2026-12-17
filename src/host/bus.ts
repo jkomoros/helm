@@ -69,6 +69,7 @@ import type { RepoInfo } from "./host.ts";
 import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { MAX_SUMMARY, WaitError } from "./waits.ts";
+import { attentionOf } from "./attention.ts";
 import { type ArchiveGate, gateRefusal } from "./archive-gate.ts";
 import {
   assessBurn,
@@ -78,6 +79,7 @@ import {
   type UsageClimb,
 } from "./burn.ts";
 import {
+  type ApprovalAsk,
   type ArchiveRequest,
   type ArchiveRequestEvent,
   type BurnFlag,
@@ -338,7 +340,11 @@ export interface BusPort {
   park(
     caller: StoredSession,
     args: Record<string, unknown>,
-    options?: { approvedCommand?: boolean; send?: SendDraft },
+    options?: {
+      approvedCommand?: boolean;
+      send?: SendDraft;
+      approve?: ApprovalAsk;
+    },
   ): Promise<string>;
   /** The deployments a `deployed` wait may name. Left out, none. */
   deployTargets?(): string[];
@@ -372,6 +378,9 @@ const MAX_WAITING_ACTION = 300;
 const MAX_SEND_NAME = 60;
 /** The longest draft: a short message, not a report. */
 const MAX_SEND_MESSAGE = 1_000;
+/** An approval's act, and the detail beside it. */
+const MAX_APPROVAL_ACT = 200;
+const MAX_APPROVAL_DETAIL = 600;
 /** Schemes a link to send a message in must not have. */
 const UNSAFE_SCHEMES = new Set(["javascript:", "data:", "file:", "vbscript:"]);
 
@@ -592,6 +601,12 @@ sessions at once. ${choice}
   it instead, and end your turn: Needs you shows them the action, and helm
   wakes you as soon as they do it. Do not ask them to come back and say
   "done".
+- Whenever you stop short of an act because it needs the user's go
+  (merging a pull request, deploying, pushing, sending, deleting), call
+  request_approval with that act before you end your turn. Never end on
+  "that needs your go" in prose alone: the card is how the user sees it
+  and approves it, in your session and under Needs you, even when you
+  have a parent. Approve reaches you as the user's "Approved: <act>".
 - When the user will want to tell someone else about the work (point a
   collaborator at an issue, PR or doc you filed and ask their view), draft
   one short message for them with ask_user_to_send: a sentence or two in
@@ -654,6 +669,9 @@ and its panels are held in its own session, and the Overview's Needs you
 lists them for the user. If you ask the user while a session below you has a
 question open, helm takes yours to be the same one: once the user answers
 either, helm withdraws the other and gives its agent the answer.
+A child's report that says it awaits the user's approval is the same: the
+user has its Approve card already. Do not relay it or ask it again; carry
+on with other work, or end your turn.
 Set your session's goal with set_goal early on: one to three sentences of
 what must be true before this session is done. Re-read it before ending a
 turn, and keep your work within it, or update it if the user widened the
@@ -1067,6 +1085,7 @@ export function busEnvelope(
     | "text"
     | "relay"
     | "archiveAsk"
+    | "awaitsApproval"
     | "declinedStart"
     | "declinedProposal"
   >,
@@ -1124,6 +1143,15 @@ export function busEnvelope(
         `Otherwise leave it: once this turn of yours ends, the user is ` +
         `offered the choice.`,
       quoted(agentWritten(message.archiveAsk), ">"),
+    );
+  }
+  if (type === "report" && message.awaitsApproval !== undefined) {
+    lines.push(
+      `${tag} It ended this turn waiting on the user's go for the act ` +
+        `quoted below (an agent's words). helm shows the user an Approve ` +
+        `card for it, in that session and under Needs you: the go is the ` +
+        `user's to give, there. Do not relay it or ask the user again.`,
+      quoted(agentWritten(message.awaitsApproval), ">"),
     );
   }
   if (relay) {
@@ -1535,6 +1563,38 @@ export class Bus {
           },
         },
         (args) => this.#waitingOnUser(sessionId, args),
+      ),
+      tool(
+        "request_approval",
+        "Says this session stopped short of an act that needs the user's " +
+          "go: merging a pull request, deploying, pushing, sending, " +
+          "deleting. helm shows the user an Approve card for it, in this " +
+          "session and under Needs you, whether or not you have a parent: " +
+          "the user approves, not your parent. Approve reaches you as the " +
+          'user\'s message "Approved: <act>"; or they tell you something ' +
+          "else. Call it before you end a turn that waits on their go, and " +
+          "never leave that in prose alone. It grants no permission: you " +
+          "still act within your own.",
+        {
+          act: {
+            type: "string",
+            description: "One line: the act, e.g. Merge PR #12 (squash) " +
+              "in acme/app.",
+          },
+          detail: {
+            type: "string",
+            description: "A sentence or two the user needs to decide: " +
+              "what it changes, how it was checked.",
+            optional: true,
+          },
+          link: {
+            type: "string",
+            description: "A URL of what it is about: the pull request, " +
+              "the deploy.",
+            optional: true,
+          },
+        },
+        (args) => this.#requestApproval(sessionId, args),
       ),
       tool(
         "ask_user_to_send",
@@ -3530,7 +3590,11 @@ export class Bus {
   async #parkUntil(
     callerId: string,
     args: Record<string, unknown>,
-    options: { approvedCommand?: boolean; send?: SendDraft } = {},
+    options: {
+      approvedCommand?: boolean;
+      send?: SendDraft;
+      approve?: ApprovalAsk;
+    } = {},
   ): Promise<string> {
     const caller = this.#caller(callerId);
     try {
@@ -3556,6 +3620,42 @@ export class Bus {
     return "Noted. When this turn ends, helm lists this session under Needs " +
       "you with that action, until the user replies or presses Done. Say " +
       "what you are waiting on in your final message too, and end your turn.";
+  }
+
+  /** A wait on the user's go for one act. */
+  async #requestApproval(
+    callerId: string,
+    args: Record<string, unknown>,
+  ): Promise<string> {
+    const caller = this.#caller(callerId);
+    const act = oneLine(this.#text(args.act, "act")).slice(0, MAX_APPROVAL_ACT);
+    const detail = typeof args.detail === "string" && args.detail.trim()
+      ? args.detail.trim().slice(0, MAX_APPROVAL_DETAIL)
+      : undefined;
+    let link: string | undefined;
+    if (typeof args.link === "string" && args.link.trim()) {
+      const url = sendLink(args.link.trim());
+      if (!url || !/^https?:/.test(url)) {
+        throw new BusError("link must be an http(s) URL.");
+      }
+      link = url;
+    }
+    const action = `Approve: ${act}`;
+    await this.#parkUntil(caller.id, {
+      conditions: [{ kind: "user", action }],
+      summary: action.slice(0, MAX_SUMMARY),
+    }, {
+      approve: {
+        act,
+        ...(detail ? { detail } : {}),
+        ...(link ? { link } : {}),
+      },
+    });
+    return "Noted. When this turn ends, helm shows the user an Approve card " +
+      "for this, in this session and under Needs you. Approve comes to you " +
+      `as the user's message "Approved: ${act}"; do the act then, within ` +
+      "your own permissions. Say in your final message what waits on their " +
+      "go, and end your turn.";
   }
 
   /** A wait on the user, with a message for them to send. */
@@ -5175,6 +5275,13 @@ export class Bus {
     }
     const text = this.#finalText(fresh);
     const messageId = this.#port.newId();
+    const awaits = attentionOf(
+      { ...fresh, status: "idle" },
+      this.#port.store.attention(fresh.id),
+    ).awaits;
+    const awaitsApproval = awaits?.kind === "action" && awaits.approve
+      ? awaits.approve.act
+      : undefined;
     const carried = ask && !parent.archived ? ask : null;
     if (carried) {
       this.#port.setArchiveRequest(fresh.id, { ...carried, report: messageId });
@@ -5191,6 +5298,7 @@ export class Bus {
         {
           outcome: turn.outcome,
           ...(carried ? { archiveAsk: carried.reason } : {}),
+          ...(awaitsApproval !== undefined ? { awaitsApproval } : {}),
         },
       ),
       settle(messageId),
@@ -5432,6 +5540,7 @@ export function busEvents(
     outcome?: BusSent["outcome"];
     relay?: RelayedWords;
     archiveAsk?: string;
+    awaitsApproval?: string;
     /** What the receiver is to the sender. Left out, as the type has it. */
     relation?: BusRelation;
     /** On a spawn: the sender's mark the child reviews. */
@@ -5442,7 +5551,15 @@ export function busEvents(
     proposed?: string;
   } = {},
 ): [string, NewEvent][] {
-  const { outcome, relay, archiveAsk, reviews, paused, proposed } = extra;
+  const {
+    outcome,
+    relay,
+    archiveAsk,
+    awaitsApproval,
+    reviews,
+    paused,
+    proposed,
+  } = extra;
   // A brief goes to a child, and a report to a parent.
   const relation = extra.relation ?? (type === "report" ? "parent" : "child");
   const sent: BusSent = {
@@ -5479,6 +5596,7 @@ export function busEvents(
       : { kind: "bus", from: from.id, messageId },
     delivery,
     ...(archiveAsk !== undefined ? { archiveAsk } : {}),
+    ...(awaitsApproval !== undefined ? { awaitsApproval } : {}),
     ...(paused ? { paused } : {}),
     ...(proposed ? { proposed } : {}),
   };

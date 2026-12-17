@@ -65,6 +65,16 @@ avoid finishing."
 `ask_user_to_send(to, via, message, link?)` is the same wait, its
 `helm.waiting-on-user` event carrying the draft (`send`), so the card shows the
 message to copy and send, and a box for the reply.
+`request_approval(act, detail?, link?)` is the same wait again, its event
+carrying the act (`approve`): the card says what the agent would do, with
+**Approve** (the user's message "Approved: <act>"), **Don't**, and a box to tell
+it something else. It is listed under Needs you for the user even when the
+session has a parent, as `waiting_on_user` is: the go is the user's to give. The
+parent's report of that turn says so, and tells it not to ask again; a parent
+that asks anyway is linked to it as a relayed question, so answering either
+settles both. A turn that ends idle with words that say it awaits the user's go
+("that needs your go", "waiting for your approval"), having called neither, is
+listed with the same card, guessed (`awaitingGo` in `attention.ts`).
 
 A condition whose kind needs a shell command (`command`) is given only through
 `park_until_command`, the same tool with permission asked (section 4).

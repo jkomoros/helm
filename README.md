@@ -309,8 +309,13 @@ Two halves with a narrow boundary between them, in one process for now.
   user to send a collaborator (point them at an issue and ask their view): Needs
   you shows it as a card with the draft to edit, **Copy**, **Open** (a link the
   agent gave to the app or thread) and **Sent**, and a box that passes the reply
-  back as the user's own message. helm never sends it. `docs/self-park.md` has
-  the design.
+  back as the user's own message. helm never sends it. `request_approval` is one
+  too, for an act the agent stopped short of because it needs the user's go
+  (merge, deploy, send): Needs you shows an **Approve** card for it, even for a
+  child, and Approve gives the agent the user's words "Approved: <act>", which
+  widen no permission. A turn that ends saying it "needs your go" in prose alone
+  gets the same card, guessed from its words (`awaitingGo` in `attention.ts`).
+  `docs/self-park.md` has the design.
 
 - `spare.ts`, `dreams.ts`, `spare-run.ts`: spare quota. Usage shows how much of
   each account would go unused at its reset even if the user came in now with

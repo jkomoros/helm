@@ -624,6 +624,10 @@ export interface HeaderMenuContext {
   openInBrowser?: () => void;
   /** Opens the list of keyboard shortcuts. */
   showShortcuts(): void;
+  /** Whether the user's demo quiet holds now (docs/quiet.md). */
+  quiet?: boolean;
+  /** Opens the sheet a demo's quiet starts from, or ends it. */
+  toggleQuiet?: () => void;
 }
 
 /**
@@ -651,6 +655,16 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
       run: context.toggleSounds,
       shortcut: "sounds",
     },
+    ...(context.toggleQuiet
+      ? [{
+        kind: "action" as const,
+        label: context.quiet ? "End quiet" : "Quiet for a demo…",
+        title: context.quiet
+          ? "Let helm and its agents carry on as usual"
+          : "No chimes, updates, tests or builds until a time you pick",
+        run: context.toggleQuiet,
+      }]
+      : []),
     {
       kind: "action",
       label: "Keyboard shortcuts",

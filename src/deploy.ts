@@ -103,6 +103,12 @@ export interface DeployerOptions {
   restart: (commit: string) => void;
   /** The lane that reloads the page alone. Without it, every update restarts. */
   page?: PageLane;
+  /**
+   * Whether quiet mode holds updates now: a demo, or a low battery
+   * (docs/quiet.md). Nothing is checked, built or restarted while it does;
+   * the deployer looks again when the host says quiet changed.
+   */
+  held?: () => boolean;
 }
 
 /** How an update that changes only the page goes live without a restart. */
@@ -155,12 +161,18 @@ export class Deployer {
   #abort = new AbortController();
   /** The look under way, if any. */
   #looking: Promise<void> = Promise.resolve();
+  /** A look was put off for quiet mode. */
+  #heldBack = false;
 
   constructor(options: DeployerOptions) {
     this.#options = options;
     this.#running = options.running;
     this.#approved = options.automatic ?? false;
     this.#unsubscribe = options.host.subscribe((notification) => {
+      if (notification.type === "quiet") {
+        if (this.#heldBack && !this.#options.held?.()) this.consider();
+        return;
+      }
       // Refused for a checkout that is clean again: try it now.
       if (notification.type === "checkout") {
         if (notification.checkout === null && this.#refused?.dirty) {
@@ -325,6 +337,8 @@ export class Deployer {
   /** Looks at whether the checkout has moved, and does what follows. */
   consider(): void {
     if (this.#stopped) return;
+    this.#heldBack = this.#options.held?.() ?? false;
+    if (this.#heldBack) return;
     // With a deploy directory, what passed can start while newer code is
     // still being checked.
     this.#restartIfReady();

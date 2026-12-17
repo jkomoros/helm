@@ -27,6 +27,7 @@ import {
   setCurrent,
 } from "./src/deploy-dir.ts";
 import { AgentHost } from "./src/host/host.ts";
+import { readPower } from "./src/host/quiet.ts";
 import { Store } from "./src/host/store.ts";
 import { Enrolment } from "./src/machines/enrolment.ts";
 import { Machines } from "./src/machines/machines.ts";
@@ -122,7 +123,12 @@ const host = new AgentHost({
       ...config.redCi,
       enabled: config.redCi.enabled && config.port !== 0,
     },
+    // Nor reads the battery.
+    quiet: config.port !== 0
+      ? config.quiet
+      : { ...config.quiet, lowBattery: 0 },
   },
+  power: readPower,
 });
 await host.start();
 // What is out of place in this checkout is looked for now and then, and
@@ -160,6 +166,11 @@ const deployer: Deployer = new Deployer({
       signal,
     }),
   // launchd starts helm again when it exits, on `current`.
+  // A demo or a low battery holds updates: no tests, no restart.
+  held: () => {
+    const quiet = host.quiet();
+    return quiet.demo || quiet.lowBattery;
+  },
   restart: (commit) => {
     setCurrent(projectDir, commit);
     void stop();
@@ -211,7 +222,10 @@ if (config.allowedLogins.length === 0) {
   );
 }
 if (config.backupRemote) {
-  scheduleBackups(projectDir, config.backupIntervalMinutes);
+  scheduleBackups(projectDir, config.backupIntervalMinutes, () => {
+    const quiet = host.quiet();
+    return quiet.demo || quiet.lowBattery;
+  });
 }
 
 // One may have landed while this was starting.

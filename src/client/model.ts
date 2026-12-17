@@ -806,6 +806,10 @@ export class Transcript {
         // The resource coordinator's look at what the request spent.
         note(event.text ?? "");
         return;
+      case "helm.quiet":
+        // A heavy command quiet mode deferred (docs/quiet.md).
+        note(event.text ?? "");
+        return;
       case "helm.bus.chatter": {
         const from = typeof data.fromTitle === "string" ? data.fromTitle : "";
         const to = typeof data.toTitle === "string" ? data.toTitle : "";

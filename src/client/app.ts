@@ -20,6 +20,7 @@ import type {
   ProviderDescription,
   ProviderId,
   PullSummary,
+  QuietStatus,
   Receipt,
   RedCiCard,
   RedCiStatus,
@@ -122,6 +123,7 @@ import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { lifecycleChime, Sounds } from "./sounds.ts";
+import { NOT_QUIET, quietBanner, quietSheet } from "./quiet-view.ts";
 import {
   current as currentLimit,
   type ForecastLine,
@@ -454,6 +456,12 @@ export class HelmApp extends LitElement {
   #sounds = new Sounds(() => this.#currentId, () => this.requestUpdate());
   /** The keyboard shortcuts' list is open. */
   #showHelp = false;
+  /** Quiet mode as the host last said (docs/quiet.md). */
+  #quiet: QuietStatus = NOT_QUIET;
+  /** The sheet a demo's quiet starts from is open. */
+  #quietSheet = false;
+  /** A newer page was put off for the demo: load it when it ends. */
+  #reloadOwed = false;
   /** The first key of a shortcut sequence (`g`), while it waits. */
   #pendingKey: { key: string; at: number } | null = null;
   #pendingTimer: ReturnType<typeof setTimeout> | undefined;
@@ -564,6 +572,11 @@ export class HelmApp extends LitElement {
       document.documentElement.dataset.keyboard = "";
     }
     setTimeout(() => this.#startNudge(), NUDGE_DELAY_MS);
+    // A demo hushes every chime; its banner turns to "Demo over?" on time.
+    this.#sounds.hushed = () => this.#quiet.demo !== null;
+    setInterval(() => {
+      if (this.#quiet.demo) this.requestUpdate();
+    }, 30_000);
   }
 
   protected override createRenderRoot() {
@@ -617,6 +630,12 @@ export class HelmApp extends LitElement {
               sounds: this.#sounds.enabled,
               openClaims: () => location.hash = "#/claims",
               toggleSounds: () => this.#sounds.toggle(),
+              quiet: this.#quiet.demo !== null,
+              toggleQuiet: () => {
+                if (this.#quiet.demo) this.#setQuiet(null);
+                else this.#quietSheet = true;
+                this.requestUpdate();
+              },
               showShortcuts: () => this.#toggleHelp(true),
               copyLink: () => this.#copy(location.href, "the link"),
               openInBrowser: inAppWindow()
@@ -642,9 +661,18 @@ export class HelmApp extends LitElement {
     if (this.#reloading) return;
     switch (message.type) {
       case "version":
-        // helm rebuilt the page without restarting.
-        if (this.#outdated(message.version)) this.#reload();
+        // helm rebuilt the page without restarting. Not mid-demo.
+        if (!this.#outdated(message.version)) return;
+        if (this.#quiet.demo) this.#reloadOwed = true;
+        else this.#reload();
         return;
+      case "quiet":
+        this.#quiet = message.quiet;
+        if (!this.#quiet.demo && this.#reloadOwed) {
+          this.#reload();
+          return;
+        }
+        break;
       case "hello": {
         // A server on different code than this page: load the new page.
         if (this.#outdated(message.version)) {
@@ -674,6 +702,7 @@ export class HelmApp extends LitElement {
         this.#update = message.update;
         this.#checkout = message.description.checkout ?? null;
         this.#redCi = message.description.redCi ?? { cards: [], off: [] };
+        this.#quiet = message.description.quiet ?? NOT_QUIET;
         this.#directoryAsked = "";
         this.#claims = message.claims;
         // What it held may be from before the connection dropped.
@@ -887,7 +916,8 @@ export class HelmApp extends LitElement {
 
   /** Says in the tab what the page is on, and how much waits on the human. */
   #showTab(): void {
-    const held = waitingCount(
+    // Mid-demo the tab shows no count to the room.
+    const held = this.#quiet.demo ? 0 : waitingCount(
       this.#sessions.values(),
       (id) => this.#held.get(id)?.length ?? 0,
     ) + redWaiting(this.#redCi).length;
@@ -2064,7 +2094,26 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /** Quiet mode's line, with its End and +15m. */
+  #quietBanner(): TemplateResult | typeof nothing {
+    const demo = this.#quiet.demo;
+    return quietBanner(this.#quiet, Date.now(), {
+      disabled: !this.#connected,
+      end: () => this.#setQuiet(null),
+      extend: (minutes) =>
+        demo &&
+        this.#setQuiet(Math.max(demo.until, Date.now()) + minutes * 60_000),
+    });
+  }
+
+  /** Starts, moves or (with null) ends the demo's quiet. */
+  #setQuiet(until: number | null): void {
+    void this.#command({ kind: "set-quiet", until });
+  }
+
   #updateBanner(): TemplateResult | typeof nothing {
+    // Nothing offers an update in front of the room.
+    if (this.#quiet.demo) return nothing;
     const update = this.#update;
     // The checkout's own banner says why, with what to do about it.
     if (!update || (update.dirty && this.#checkout)) return nothing;
@@ -3274,7 +3323,8 @@ export class HelmApp extends LitElement {
             "new-session",
           )}</button>
         </header>
-        ${this.#checkoutBanner()} ${this.#updateBanner()} ${this.#redCiCards()}
+        ${this.#quietBanner()} ${this.#checkoutBanner()} ${this.#updateBanner()}
+        ${this.#redCiCards()}
         <div class="groups">
           ${orchestrators.length > 0
             ? html`<section class="pinned">${
@@ -6626,7 +6676,7 @@ export class HelmApp extends LitElement {
             >Details</button>
           </div>
         </div>
-        ${this.#checkoutBanner()} ${this.#updateBanner()}
+        ${this.#quietBanner()} ${this.#checkoutBanner()} ${this.#updateBanner()}
         ${session.statusDetail
           ? html`
             <div class="banner ${session.status === "error" ? "error" : ""}">
@@ -7397,6 +7447,30 @@ export class HelmApp extends LitElement {
         ${this.#showFeedback ? this.#feedbackPanel() : nothing}
         ${this.#dirDialogPanel()} ${this.#showHelp
           ? this.#helpPanel()
+          : nothing}
+        ${this.#quietSheet
+          ? quietSheet(this.#sessions.values(), Date.now(), {
+            close: () => {
+              this.#quietSheet = false;
+              this.requestUpdate();
+            },
+            start: (until, stop) => {
+              this.#quietSheet = false;
+              this.#setQuiet(until);
+              if (stop) {
+                for (const session of this.#sessions.values()) {
+                  if (session.status !== "working" || session.archived) {
+                    continue;
+                  }
+                  void this.#command({
+                    kind: "interrupt",
+                    sessionId: session.id,
+                  });
+                }
+              }
+              this.requestUpdate();
+            },
+          })
           : nothing}
         ${this.#pendingKey
           ? html`

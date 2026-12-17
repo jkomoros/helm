@@ -20,6 +20,7 @@ import {
 } from "./host/claims/engine.ts";
 import { type LifecycleConfig, lifecycleConfig } from "./host/lifecycle.ts";
 import { DEFAULT_RED_CI_CONFIG, type RedCiConfig } from "./host/red-ci.ts";
+import { DEFAULT_QUIET_CONFIG, type QuietConfig } from "./host/quiet.ts";
 import { DEFAULT_SELF_PARK_CONFIG, type SelfParkConfig } from "./host/waits.ts";
 import {
   DEFAULT_WATCH_CONFIG,
@@ -203,6 +204,8 @@ export interface HelmConfig {
    * and `off`, the `owner/name`s it never watches.
    */
   redCi: RedCiConfig;
+  /** Quiet mode, for demos and a low battery: see docs/quiet.md. */
+  quiet: QuietConfig;
   /**
    * The lifecycle watch (`src/host/lifecycle-watch.ts`): helm looks again,
    * now and then, at changes in flight (an open pull request, or one landed
@@ -385,6 +388,38 @@ function stringList(value: unknown, name: string): string[] | undefined {
     throw new Error(`helm config: ${name} must be a list of strings`);
   }
   return value as string[];
+}
+
+export function quietConfig(raw: unknown): QuietConfig {
+  if (raw === undefined) return { ...DEFAULT_QUIET_CONFIG };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("helm config: quiet must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  const config = { ...DEFAULT_QUIET_CONFIG };
+  for (const key of Object.keys(given)) {
+    if (!(key in config)) throw new Error(`helm config: unknown quiet.${key}`);
+  }
+  for (const key of ["graceMinutes", "lowBattery"] as const) {
+    const value = given[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+      throw new Error(`helm config: quiet.${key} must be a whole number`);
+    }
+    config[key] = value;
+  }
+  for (const key of ["heavy", "light"] as const) {
+    const value = given[key];
+    if (value === undefined) continue;
+    if (
+      !Array.isArray(value) ||
+      value.some((one) => typeof one !== "string" || !one.trim())
+    ) {
+      throw new Error(`helm config: quiet.${key} must be a list of commands`);
+    }
+    config[key] = value.map((one: string) => one.trim());
+  }
+  return config;
 }
 
 export function redCiConfig(raw: unknown): RedCiConfig {
@@ -771,6 +806,7 @@ export function resolveConfig(
     profileColors: profileColors(raw.profileColors),
     lifecycle: lifecycleConfig(raw.lifecycle),
     redCi: redCiConfig(raw.redCi),
+    quiet: quietConfig(raw.quiet),
     lifecycleWatch: watchConfig(raw.lifecycleWatch),
   };
 }

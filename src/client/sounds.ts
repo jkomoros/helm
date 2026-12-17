@@ -207,6 +207,8 @@ export class Sounds {
   #coalescer = new Coalescer();
   #open: () => string | null;
   #onChange: () => void;
+  /** Whether quiet mode hushes every chime now (docs/quiet.md). */
+  hushed: () => boolean = () => false;
 
   /**
    * `open` names the session open in this tab; `onChange` is told when
@@ -316,7 +318,7 @@ export class Sounds {
   }
 
   #play(chime: Chime): void {
-    if (!this.enabled) return;
+    if (!this.enabled || this.hushed()) return;
     const now = Date.now();
     if (chimer(this.#everyone(now), now) !== this.#id) return;
     const audio = this.#audio;

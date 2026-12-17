@@ -295,6 +295,13 @@ export interface BusPort {
    */
   released?(rootId: string, how: string): void;
   /**
+   * Whether quiet mode holds a session's family now: the user is giving a
+   * demo, and has not typed to that family since it began (docs/quiet.md).
+   * What it holds is given by `flushAll` when the demo ends. Left out,
+   * nothing is held for quiet.
+   */
+  quiet?(sessionId: string): boolean;
+  /**
    * The agent's `park_until`: begins, replaces or ends its own wait, and
    * returns the reply. Throws `WaitError` for a refusal.
    */
@@ -2039,6 +2046,8 @@ export class Bus {
         : why === "peer-user-driving"
         ? `the user is working with it now, and it is given your message ` +
           `when that turn ends.`
+        : why === "quiet"
+        ? `the user is giving a demo, and helm gives it when the demo ends.`
         : `helm gives it once the user lets that session go on.`) +
       ` ${answer}`;
   }
@@ -3398,6 +3407,7 @@ export class Bus {
     | "parked"
     | "peer-user-driving"
     | "vet"
+    | "quiet"
     | null {
     // Stopped for spending usage credits, it waits on the human's answer.
     if (session.overage === "held") return "overage";
@@ -3443,6 +3453,8 @@ export class Bus {
     }
     // One given before, and given again after a restart, is already counted.
     if (counted) return null;
+    // The user is giving a demo: nothing new starts until it ends.
+    if (this.#port.quiet?.(session.id)) return "quiet";
     const budget = this.#budget(session, sessions);
     return budget.left <= 0 || this.#isParked(budget.root) ? "parked" : null;
   }
@@ -4457,6 +4469,13 @@ export class Bus {
       if (!aside(held)) return false;
     }
     return false;
+  }
+
+  /** Gives every session what it is owed and nothing holds now. */
+  flushAll(): void {
+    for (const session of this.#port.store.listSessions()) {
+      if (!session.archived) this.#flushLater(session.id);
+    }
   }
 
   /** Flushes a session in its own queue, from outside it. */

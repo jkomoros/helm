@@ -104,6 +104,11 @@ export interface WaitPort {
   /** Whether the session's family is throttled: its wakes are held. */
   throttled(sessionId: string): boolean;
   /**
+   * Whether quiet mode's demo is on (docs/quiet.md): no command or gh is
+   * run for a wait, and no wait ends at its deadline, until it is off.
+   */
+  quiet?(): boolean;
+  /**
    * Gives a session the wake prompt, recorded with origin reason `wake`, in
    * its command queue. Rejects if its agent could not be given it.
    */
@@ -924,11 +929,11 @@ export class WaitWatch {
         continue;
       }
       if (this.#checkSessions(sessionId)) continue;
-      if (Date.parse(wait.deadline) <= now) {
+      if (Date.parse(wait.deadline) <= now && !this.#port.quiet?.()) {
         this.end(sessionId, "deadline");
       }
     }
-    if (now - this.#watchedAt >= WATCH_MS) {
+    if (now - this.#watchedAt >= WATCH_MS && !this.#port.quiet?.()) {
       this.#watchedAt = now;
       await this.#watch();
     }

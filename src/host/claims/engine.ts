@@ -266,6 +266,11 @@ export interface ClaimsEngineOptions {
   canSend?: () => boolean;
   onChange?: (summary: ClaimsSummary) => void;
   now?: () => Date;
+  /**
+   * Whether timed runs are held now (quiet mode's demo, docs/quiet.md).
+   * Nothing is armed while held; `reschedule` arms again when it ends.
+   */
+  held?: () => boolean;
 }
 
 /** A refusal the human should read, as opposed to a fault. */
@@ -388,6 +393,7 @@ export class ClaimsEngine {
   #seedCounted: { stamp: string; claims: number } | null = null;
   #startedAt: number;
   #stopped = false;
+  #isHeld: () => boolean;
 
   constructor(options: ClaimsEngineOptions) {
     this.#store = options.store;
@@ -400,6 +406,7 @@ export class ClaimsEngine {
     this.#onChange = options.onChange ?? (() => {});
     this.#now = options.now ?? (() => new Date());
     this.#startedAt = this.#now().getTime();
+    this.#isHeld = options.held ?? (() => false);
   }
 
   /** Settles what a previous process left open, and picks the work back up. */
@@ -1892,6 +1899,7 @@ export class ClaimsEngine {
     if (timer !== null) clearTimeout(timer);
     this.#timers[kind] = null;
     if (wait === null || this.#stopped || !this.#config.agents) return;
+    if (this.#held()) return;
     const armed = setTimeout(() => {
       this.#timers[kind] = null;
       try {
@@ -1908,6 +1916,15 @@ export class ClaimsEngine {
     }, Math.min(Math.max(0, wait), 0x7fffffff));
     unref(armed);
     this.#timers[kind] = armed;
+  }
+
+  /** Arms the timed runs again: whatever held them has let go. */
+  reschedule(): void {
+    this.#guard("scheduling claims", () => this.#schedule());
+  }
+
+  #held(): boolean {
+    return this.#isHeld();
   }
 
   #schedule(): void {

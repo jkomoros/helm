@@ -1959,6 +1959,31 @@ export interface RedCiCommand extends CommandBase {
   action: "fix" | "not-now" | "off" | "on";
 }
 
+/** Quiet mode as the pages are told it (docs/quiet.md). */
+export interface QuietStatus {
+  /** The user's demo, while it holds. */
+  demo: {
+    /** When the user said it ends (ms). */
+    until: number;
+    /** When it ends by itself: `until` and the grace (ms). */
+    endsAt: number;
+    since: number;
+    setBy: string;
+  } | null;
+  /** The battery is low and not charging: its percentage. */
+  lowBattery: number | null;
+}
+
+/**
+ * The user starts a demo's quiet, moves its end, or (`until` null) ends it
+ * (docs/quiet.md). Belongs to no session.
+ */
+export interface SetQuietCommand extends CommandBase {
+  kind: "set-quiet";
+  /** When it ends (ms since the epoch); null ends it now. */
+  until: number | null;
+}
+
 /** A workflow red on a repository's default branch, by its newest run. */
 export interface RedCiWorkflow {
   name: string;
@@ -2056,6 +2081,7 @@ export type Command =
   | SettleAssumptionCommand
   | SetGoalCommand
   | RedCiCommand
+  | SetQuietCommand
   | ClaimsCommand;
 
 /**
@@ -2218,6 +2244,8 @@ export interface HostDescription {
   suggestions: TemplateSuggestions;
   /** Red default branches, and repositories the watch is off for. */
   redCi: RedCiStatus;
+  /** Quiet mode: a demo, a low battery, or neither. */
+  quiet: QuietStatus;
 }
 
 /** A file out of place in helm's checkout, and who seems to have put it there. */
@@ -2284,7 +2312,8 @@ export type HostNotification =
   | { type: "overview"; sessionIds: string[] }
   | { type: "templates"; templates: SessionTemplate[] }
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
-  | { type: "red-ci"; redCi: RedCiStatus };
+  | { type: "red-ci"; redCi: RedCiStatus }
+  | { type: "quiet"; quiet: QuietStatus };
 
 export interface EventPage {
   events: EventRecord[];

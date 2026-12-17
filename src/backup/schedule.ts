@@ -7,8 +7,14 @@
 export function scheduleBackups(
   projectDir: string,
   intervalMinutes: number,
+  /** Whether quiet mode holds backups now; a held one is tried a minute on. */
+  held: () => boolean = () => false,
 ): void {
   async function run() {
+    if (held()) {
+      Deno.unrefTimer(setTimeout(run, 60_000));
+      return;
+    }
     try {
       const { success } = await new Deno.Command(Deno.execPath(), {
         args: ["task", "--quiet", "backup"],

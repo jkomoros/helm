@@ -262,6 +262,11 @@ export interface RedCiOptions {
   waited?: () => { repo: string; root: string }[];
   /** `repo`'s main was seen green: its waits fire. */
   green?: (repo: string) => void;
+  /**
+   * Quiet mode's demo holds the watch: no polling, no chime, no fixer
+   * (docs/quiet.md). It looks again once the demo ends.
+   */
+  held?: () => boolean;
 }
 
 export class RedCiError extends Error {
@@ -304,7 +309,9 @@ export class RedCiWatch {
 
   /** One look at every active repository. Never runs twice at once. */
   tick(): Promise<void> {
-    if (!this.#options.config.enabled) return Promise.resolve();
+    if (!this.#options.config.enabled || this.#options.held?.()) {
+      return Promise.resolve();
+    }
     this.#ticking ??= this.#tick()
       .catch((error) => console.error("helm: the red CI watch failed", error))
       .finally(() => this.#ticking = null);

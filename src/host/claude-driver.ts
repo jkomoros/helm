@@ -146,6 +146,37 @@ export function checkoutHook(guard: CheckoutGuard, sessionCwd: string) {
   };
 }
 
+/**
+ * The PreToolUse hook that asks the host about a tool call as it is made
+ * (`SessionContext.commandCheck`): quiet mode's deferral of heavy commands
+ * during a demo, and its note on them while the battery is low. It runs for
+ * the session's own sub-agents too, and in every permission mode. A check
+ * that throws lets the call run: quiet is a courtesy, not a guard.
+ */
+export function commandCheckHook(
+  check: NonNullable<SessionContext["commandCheck"]>,
+) {
+  return (input: Record<string, unknown>) => {
+    if (input.hook_event_name !== "PreToolUse") return Promise.resolve({});
+    let answer: ReturnType<typeof check> = null;
+    try {
+      answer = check(String(input.tool_name), input.tool_input);
+    } catch (error) {
+      console.error("helm: a command check threw", error);
+    }
+    if (answer === null) return Promise.resolve({});
+    return Promise.resolve({
+      hookSpecificOutput: "deny" in answer
+        ? {
+          hookEventName: "PreToolUse",
+          permissionDecision: "deny",
+          permissionDecisionReason: answer.deny,
+        }
+        : { hookEventName: "PreToolUse", additionalContext: answer.note },
+    });
+  };
+}
+
 /** The MCP server helm's own tools are offered under. */
 export const HELM_TOOL_SERVER = "helm";
 /** The built-in tool that starts a sub-agent inside the provider process. */
@@ -754,11 +785,18 @@ export class ClaudeDriver implements AgentDriver {
           // servers, sub-agents and permission rules all load as in the CLI.
           settingSources: ["user", "project", "local"],
           // Beside the settings' own hooks, which still run.
-          ...(this.#guard
+          ...(this.#guard || context.commandCheck
             ? {
               hooks: {
                 PreToolUse: [{
-                  hooks: [checkoutHook(this.#guard, context.cwd)],
+                  hooks: [
+                    ...(this.#guard
+                      ? [checkoutHook(this.#guard, context.cwd)]
+                      : []),
+                    ...(context.commandCheck
+                      ? [commandCheckHook(context.commandCheck)]
+                      : []),
+                  ],
                 }],
               },
             }

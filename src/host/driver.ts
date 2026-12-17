@@ -127,6 +127,15 @@ export interface SessionContext {
    * prompt. For calls helm makes on its own behalf.
    */
   bare?: boolean;
+  /**
+   * helm's own word on a tool call before it runs, read live on each call:
+   * refuse it with a reason the agent reads, or let it run with a note.
+   * Null: nothing to say. For quiet mode (docs/quiet.md).
+   */
+  commandCheck?: (
+    tool: string,
+    input: unknown,
+  ) => { deny: string } | { note: string } | null;
   /** helm's own tools for this session, already bound to it. */
   tools?: SessionTool[];
   /** How to use `tools`, told to the agent along with them. */

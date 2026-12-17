@@ -289,6 +289,14 @@ Two halves with a narrow boundary between them, in one process for now.
   second throttles the family and stops its running turns. `docs/coordinator.md`
   has the design.
 
+- `quiet.ts`: quiet mode. The user says "quiet for a demo until 3:30" from the
+  header's ⋯; helm stops chiming, updating, testing and polling, and holds
+  agents' new work and wakes until it ends. The Claude command guard defers an
+  agent's heavy or disruptive commands (tests, builds, `open`, simulators). A
+  family the user types to during the demo runs as usual. On a low battery,
+  updates and backups wait and agents are told to defer heavy commands.
+  `docs/quiet.md` has the design.
+
 - `waits.ts`: self-park. An agent blocked on something that will happen later
   calls `park_until` with what would let it continue (a time, another session's
   turn, the user), and ends its turn; helm watches, and wakes it with a prompt

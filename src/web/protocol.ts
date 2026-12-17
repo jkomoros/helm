@@ -34,6 +34,7 @@ import {
   type PromptComment,
   PROVIDER_IDS,
   type ProviderId,
+  type QuietStatus,
   type Receipt,
   type RedCiStatus,
   type SessionDetails,
@@ -122,6 +123,8 @@ export type ServerMessage =
   | { type: "checkout"; checkout: CheckoutReport | null }
   /** The red CI watch's cards changed. */
   | { type: "red-ci"; redCi: RedCiStatus }
+  /** Quiet mode changed. */
+  | { type: "quiet"; quiet: QuietStatus }
   /** The answer to `directory`; `info` is null for no directory. */
   | { type: "directory"; cwd: string; info: DirectoryInfo | null }
   /** One live event of the session this socket has open. */
@@ -485,6 +488,16 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         profile: text(raw.profile, "profile", 4096),
         paused: raw.paused,
       };
+    case "set-quiet": {
+      const until = raw.until;
+      if (
+        until !== null &&
+        (typeof until !== "number" || !Number.isFinite(until) || until <= 0)
+      ) {
+        throw new Error("until must be a time or null");
+      }
+      return { ...base, kind: "set-quiet", until };
+    }
     case "red-ci": {
       const action = raw.action;
       if (

@@ -1,16 +1,19 @@
 /**
  * The Dreams page (`#/dreams`): the backlog spare quota is spent on
  * (docs/spare-quota.md). The ranked list, with ↑ and ↓; agents' proposals,
- * each waiting for Accept or Drop; an add box; and what is done, folded.
+ * each with Accept or Drop; an add box; and what is done, folded. A run may
+ * work on any item, but lands only one the user accepted: Accept shows on
+ * every item not yet accepted, wherever it is.
  */
 
 import { html, nothing, type TemplateResult } from "lit";
-import type {
-  Dream,
-  DreamKind,
-  DreamRisk,
-  DreamSize,
-  DreamStatus,
+import {
+  type Dream,
+  type DreamKind,
+  type DreamRisk,
+  type DreamSize,
+  type DreamStatus,
+  isAccepted,
 } from "../host/dreams.ts";
 import type { SpareRun } from "../host/spare-run.ts";
 import type { Spare } from "../host/spare.ts";
@@ -191,7 +194,16 @@ export class DreamsPane {
               · ${STATUS_WORDS[dream.status]}
             `}
           </span>
-          <span class="dream-actions">${actions}</span>
+          <span class="dream-actions">${dream.status === "proposed" ||
+              dream.status === "done" || dream.status === "dropped" ||
+              isAccepted(dream)
+            ? nothing
+            : html`
+              <button
+                title="Accept it, so a run may land it"
+                @click="${() => this.#save(dream.id, {}, dream.status)}"
+              >Accept</button>
+            `}${actions}</span>
         </div>
         ${open
           ? html`
@@ -322,8 +334,8 @@ export class DreamsPane {
           <p class="muted">
             Work worth doing when an account would otherwise reset with quota
             unused. A run takes the highest-ranked item that fits the time
-            left, takes it as far as a ready pull request, and stops there for
-            you to say "land it".
+            left. One you accepted may land by the repo's usual rules; any
+            other stops at its pull request until you accept it.
           </p>
           ${this.#spare(
             context,
@@ -381,7 +393,10 @@ export class DreamsPane {
           ${proposed.length
             ? html`
               <h2>Proposed by agents</h2>
-              <p class="muted">No run takes one until you accept it.</p>
+              <p class="muted">
+                A run may work on one, but stops at its pull request until you
+                accept it.
+              </p>
               <ul class="dream-list">${proposed.map((dream) =>
                 this.#row(
                   dream,

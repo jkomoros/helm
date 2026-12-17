@@ -172,7 +172,7 @@ Deno.test("Spend it: only the user, only with spare, and the run stays on its ac
       h.driver.calls.filter((call) => call.id === rootId),
     );
     assertStringIncludes(brief, "Make it faster");
-    assertStringIncludes(brief, "Never merge it");
+    assertStringIncludes(brief, "accepted: may land");
     assertEquals(h.host.describe().spareRuns.length, 1);
 
     // A second on the same account is refused while the first goes.
@@ -193,7 +193,8 @@ Deno.test("Spend it: only the user, only with spare, and the run stays on its ac
     const child = h.host.listSessions().find((s) => s.parentId === rootId)!;
     assertEquals(child.profile, "~/.claude-b");
 
-    // Merging is refused in the run's family; other commands are not.
+    // Merging is refused for a session with no item of its own; other
+    // commands are not.
     const check = (h.driver.calls.findLast((call) =>
       call.method === "startSession" && call.id === child.id
     ) as unknown as {
@@ -222,6 +223,58 @@ Deno.test("Spend it: only the user, only with spare, and the run stays on its ac
       ),
       ["ready"],
     );
+    const merge = () =>
+      (check("Bash", { command: "gh pr merge --squash" }) as {
+        deny?: string;
+      } | null)?.deny;
+    // The user added that item, so it is accepted: its session may land it.
+    assertEquals(merge(), undefined);
+
+    // An agent's proposal the user never accepted may run, but not land.
+    const earlier = h.host.listSessions().find((s) =>
+      !s.parentId &&
+      s.id !== rootId
+    )!;
+    const proposed = await h.driver.tool(earlier.id, "propose_dream", {
+      title: "Tidy the parser",
+      repo: h.app.dir,
+      risk: "safe",
+    });
+    assertEquals(proposed.isError, false, proposed.text);
+    const theirs = h.host.describe().dreams.find((d) =>
+      d.title === "Tidy the parser"
+    )!;
+    const took = await h.driver.tool(rootId, "update_dream", {
+      id: theirs.id,
+      status: "running",
+      session: child.id,
+    });
+    assertEquals(took.isError, false, took.text);
+    assertStringIncludes(merge() ?? "", "not accepted by the user");
+    // Left unfinished, it goes back to waiting for the user, not ranked.
+    await h.driver.tool(child.id, "update_dream", {
+      id: theirs.id,
+      status: "open",
+    });
+    assertEquals(
+      h.host.describe().dreams.find((d) => d.id === theirs.id)!.status,
+      "proposed",
+    );
+    // Accepting it later makes it landable.
+    const accepted = await h.execute({
+      kind: "save-dream",
+      dreamId: theirs.id,
+      fields: {},
+      status: "open",
+    });
+    assertEquals(accepted.status, "succeeded", JSON.stringify(accepted));
+    assertEquals(merge(), undefined);
+    // A session outside the run cannot be named as an item's worker.
+    const outside = await h.driver.tool(rootId, "update_dream", {
+      id: theirs.id,
+      session: earlier.id,
+    });
+    assertEquals(outside.isError, true);
   } finally {
     await h.host.stop();
     h.app.remove();

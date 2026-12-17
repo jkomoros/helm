@@ -4,10 +4,12 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import {
   type Dream,
   DreamBook,
+  isAccepted,
   MAX_PROPOSED,
   SEED_DREAMS,
   similarTitles,
 } from "../src/host/dreams.ts";
+import { landRefusal, runnable } from "../src/host/spare-run.ts";
 import { FOLLOW_UP_NUDGE } from "../src/host/bus.ts";
 import { rig } from "./bus-rig.ts";
 
@@ -171,4 +173,43 @@ Deno.test("request_archive reminds a session that proposed nothing, once", async
   assertEquals(asked.isError, false, asked.text);
   assert(!asked.text.includes(FOLLOW_UP_NUDGE), asked.text);
   await r.host.stop();
+});
+
+Deno.test("what the user adds or accepts may land; an agent's proposal may not", () => {
+  const dreams = book();
+  const mine = dreams.save(undefined, { title: "Mine" }, "/r");
+  assert(isAccepted(mine));
+  const theirs = dreams.propose({ title: "Theirs" }, "s1", "/r");
+  assert(!isAccepted(theirs));
+  // A run may take a proposal; unfinished, it goes back to proposed.
+  assertEquals(
+    dreams.runUpdate(theirs.id, { status: "running" }).status,
+    "running",
+  );
+  assertEquals(
+    dreams.runUpdate(theirs.id, { status: "open" }).status,
+    "proposed",
+  );
+  // Accept on one a run has under way keeps its status and accepts it.
+  dreams.runUpdate(theirs.id, { status: "ready" });
+  const later = dreams.save(theirs.id, {}, "/r", "ready");
+  assertEquals([later.status, isAccepted(later)], ["ready", true]);
+  // Rows from before the flag: the user's own are accepted, no others.
+  const { accepted: _, ...old } = theirs;
+  assert(!isAccepted(old as Dream));
+  assert(isAccepted({ ...old, source: "user" } as Dream));
+});
+
+Deno.test("a run merges only the user's accepted, safe items", () => {
+  const dreams = book();
+  const safe = dreams.save(undefined, { title: "A", risk: "safe" }, "/r");
+  const ask = dreams.save(undefined, { title: "B", risk: "ask" }, "/r");
+  const theirs = dreams.propose({ title: "C", risk: "safe" }, "s", "/r");
+  assertEquals(landRefusal([safe]), null);
+  assertStringIncludes(landRefusal([])!, "No item");
+  assertStringIncludes(landRefusal([ask])!, "ask first");
+  assertStringIncludes(landRefusal([safe, theirs])!, "not accepted");
+  assert(runnable(theirs) && runnable(safe));
+  assert(!runnable({ ...theirs, status: "ready" }));
+  assert(runnable({ ...safe, status: "ready" }));
 });

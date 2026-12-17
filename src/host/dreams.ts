@@ -1,8 +1,9 @@
 /**
  * Dreams: the standing backlog of work worth doing when quota would
  * otherwise go unused at a reset (docs/spare-quota.md). The user adds and
- * ranks them; agents propose them, and a proposal waits for the user's tap
- * before any run may take it.
+ * ranks them; agents propose them. A run may work on any of them, but only
+ * one the user accepted (added it, or tapped Accept) may land: the rest
+ * stop at an open pull request.
  */
 
 export type DreamKind = "build" | "think" | "review";
@@ -49,6 +50,11 @@ export interface Dream extends DreamFields {
   source: string;
   /** A pull request or branch a run left it at. */
   pr: string | null;
+  /**
+   * The user added it or tapped Accept, so a run may land it. Left out on
+   * older rows: see `isAccepted`.
+   */
+  accepted?: boolean;
   /** Where a run got to, in a line or two. */
   note: string | null;
   createdAt: string;
@@ -59,7 +65,7 @@ export const MAX_DREAM_TITLE = 160;
 export const MAX_DREAM_BODY = 4000;
 export const MAX_DREAM_NOTE = 1000;
 /** How many an agent may have waiting for the user's tap at once. */
-export const MAX_PROPOSED = 30;
+export const MAX_PROPOSED = 100;
 
 export class DreamError extends Error {
   constructor(readonly code: string, message: string) {
@@ -167,6 +173,11 @@ export function similarTitles(a: string, b: string): boolean {
   return shared / (left.size + right.size - shared) >= 0.6;
 }
 
+/** Whether the user accepted a dream, so a run may land it. */
+export function isAccepted(dream: Dream): boolean {
+  return dream.accepted ?? dream.source === "user";
+}
+
 /** Where dreams are kept: one row each (`dreams` in `store.ts`). */
 export interface DreamStore {
   dreams(): Dream[];
@@ -211,7 +222,12 @@ export class DreamBook {
     return Math.max(0, ...this.store.dreams().map((dream) => dream.rank));
   }
 
-  #add(fields: DreamFields, status: DreamStatus, source: string): Dream {
+  #add(
+    fields: DreamFields,
+    status: DreamStatus,
+    source: string,
+    accepted = false,
+  ): Dream {
     const at = this.now().toISOString();
     const dream: Dream = {
       ...fields,
@@ -221,6 +237,7 @@ export class DreamBook {
       source,
       pr: null,
       note: null,
+      accepted,
       createdAt: at,
       updatedAt: at,
     };
@@ -264,8 +281,10 @@ export class DreamBook {
   }
 
   /**
-   * The user's word: a new dream (open at once, at the bottom), or an edit
-   * of one, which may also set its status (accepting a proposal is `open`).
+   * The user's word: a new dream (open at once, at the bottom, accepted),
+   * or an edit of one, which may also set its status. Setting it open,
+   * running or ready accepts it (Accept on a proposal is `open`; on one a
+   * run has under way, its own status), so a run may land it.
    */
   save(
     id: string | undefined,
@@ -275,7 +294,12 @@ export class DreamBook {
   ): Dream {
     if (status !== undefined) oneOf(status, DREAM_STATUSES, "status");
     if (id === undefined) {
-      return this.#add(dreamFields(raw, { repo }), status ?? "open", "user");
+      return this.#add(
+        dreamFields(raw, { repo }),
+        status ?? "open",
+        "user",
+        true,
+      );
     }
     const before = this.get(id);
     if (!before) throw new DreamError("unknown-dream", `No dream ${id}.`);
@@ -283,6 +307,9 @@ export class DreamBook {
       ...before,
       ...dreamFields(raw, before),
       ...(status ? { status } : {}),
+      ...(status && ["open", "running", "ready"].includes(status)
+        ? { accepted: true }
+        : {}),
       ...(raw.note !== undefined
         ? { note: words(raw.note, "note", MAX_DREAM_NOTE, true) || null }
         : {}),
@@ -297,21 +324,24 @@ export class DreamBook {
 
   /**
    * A spare-quota run's word on an item it took: running, ready (at a pull
-   * request) or back to open, with where it got to. Never done, dropped or
+   * request) or back to open, with where it got to. One the user never
+   * accepted goes back to proposed, not open. Never done, dropped or
    * accepted: those are the user's.
    */
   runUpdate(id: string, raw: Record<string, unknown>): Dream {
     const before = this.get(id);
     if (!before) throw new DreamError("unknown-dream", `No dream ${id}.`);
-    if (!["open", "running", "ready"].includes(before.status)) {
+    if (!["proposed", "open", "running", "ready"].includes(before.status)) {
       throw new DreamError(
         "not-yours",
-        `"${before.title}" is ${before.status}; a run takes only open items.`,
+        `"${before.title}" is ${before.status}; a run takes only open or ` +
+          "proposed items.",
       );
     }
-    const status = raw.status === undefined
+    const said = raw.status === undefined
       ? before.status
       : oneOf(raw.status, ["open", "running", "ready"] as const, "status");
+    const status = said === "open" && !isAccepted(before) ? "proposed" : said;
     const after: Dream = {
       ...before,
       status,

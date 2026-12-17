@@ -1686,9 +1686,10 @@ export class Bus {
         "update_dream",
         "In a spare-quota run only: records where an item of the user's " +
           'Dreams got to. "running" when its work starts, "ready" with the ' +
-          "pull request's link when one is ready for the user's \"land " +
-          'it", "open" with a note when it is not finished. Never merges ' +
-          "anything: the user lands it.",
+          'pull request\'s link when one is ready, "open" with a note ' +
+          "when it is not finished. Name the session working on it, so " +
+          "helm lets that session merge it if the user accepted it; an " +
+          "item the user did not accept stops at its PR.",
         {
           id: {
             type: "string",
@@ -1707,6 +1708,12 @@ export class Bus {
           pr: {
             type: "string",
             description: "The pull request (or branch) it was left at.",
+            optional: true,
+          },
+          session: {
+            type: "string",
+            description: "The id of the session working on it: the child " +
+              "you started for it. Left out, the one named before, else you.",
             optional: true,
           },
         },

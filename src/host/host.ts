@@ -111,7 +111,9 @@ import {
 } from "./dreams.ts";
 import {
   autoPick,
+  landRefusal,
   pastRunsText,
+  runnable,
   spareBrief,
   type SpareRun,
   SpareRuns,
@@ -2737,13 +2739,14 @@ export class AgentHost implements HostApi {
       ? input.command
       : null;
     if (!command) return null;
-    // A spare-quota run takes work to a ready PR; the user says when it lands.
-    if (/\bgh\s+pr\s+merge\b/.test(command) && this.#spareRunOf(sessionId)) {
-      return {
-        deny: "This is a spare-quota run: it stops at a ready pull " +
-          "request, and the user says when it lands. Leave the PR open, " +
-          'record it with update_dream (status "ready", pr), and go on.',
-      };
+    // A spare-quota run lands only what the user accepted; the rest stops
+    // at an open PR for the user to say.
+    if (/\bgh\s+pr\s+merge\b/.test(command)) {
+      const run = this.#spareRunOf(sessionId);
+      if (run) {
+        const deny = landRefusal(this.#runItemsOf(run, sessionId));
+        if (deny) return { deny };
+      }
     }
     const demo = this.#quietHolds(sessionId);
     const battery = this.#quiet.status().lowBattery;
@@ -3779,13 +3782,11 @@ export class AgentHost implements HostApi {
         `${profile} has nothing spare to spend before its reset.`,
       );
     }
-    const dreams = this.#dreams.list().filter((dream) =>
-      dream.status === "open"
-    );
+    const dreams = this.#dreams.list().filter(runnable);
     if (dreams.length === 0) {
       throw new CommandError(
         "no-dreams",
-        "No open dreams to spend it on: add or accept some first.",
+        "No dreams to spend it on: add some first.",
       );
     }
     const stamp = new Date(this.#now()).toISOString().slice(0, 16)
@@ -3858,6 +3859,26 @@ export class AgentHost implements HostApi {
       this.#notifySpareRuns();
       throw error;
     }
+  }
+
+  /**
+   * The dreams a run's session works on: those recorded as its own, or
+   * else its nearest ancestor's in the run.
+   */
+  #runItemsOf(run: SpareRun, sessionId: string): Dream[] {
+    let id: string | null = sessionId;
+    const seen = new Set<string>();
+    while (id !== null && !seen.has(id)) {
+      seen.add(id);
+      const ids = (run.items ?? []).filter((item) => item.sessionId === id)
+        .map((item) => item.id);
+      if (ids.length > 0) {
+        return ids.flatMap((each) => this.#dreams.get(each) ?? []);
+      }
+      if (id === run.rootId) break;
+      id = this.#store.session(id)?.parentId ?? null;
+    }
+    return [];
   }
 
   /** The active spare-quota run a session's family belongs to, if any. */
@@ -3968,7 +3989,7 @@ export class AgentHost implements HostApi {
       this.#spareRuns.recent(100),
       now,
       this.#quiet.demo() || this.#quiet.lowBattery(),
-      this.#dreams.list().filter((dream) => dream.status === "open").length,
+      this.#dreams.list().filter(runnable).length,
     );
     if (!pick) return;
     const id = this.#newId();
@@ -3996,15 +4017,28 @@ export class AgentHost implements HostApi {
       );
     }
     const id = typeof raw.id === "string" ? raw.id : "";
+    // Who works on it: named, else as before, else the caller. Only a
+    // session of this run's family.
+    const run = this.#spareRunOf(sessionId)!;
+    const named = typeof raw.session === "string" && raw.session !== ""
+      ? raw.session
+      : undefined;
+    if (named !== undefined && this.#spareRunOf(named)?.id !== run.id) {
+      throw new DreamError(
+        "not-in-run",
+        `${named} is not a session of this spare-quota run.`,
+      );
+    }
     const dream = this.#dreams.runUpdate(id, raw);
     // Kept on the run, so later runs can size their picks from it.
-    const run = this.#spareRunOf(sessionId)!;
+    const before = run.items?.find((item) => item.id === dream.id);
     this.#spareRuns.put(withItem(run, {
       id: dream.id,
       title: dream.title,
       size: dream.size,
       kind: dream.kind,
       status: dream.status,
+      sessionId: named ?? before?.sessionId ?? sessionId,
     }));
     this.#notifyDreams();
     return dream;

@@ -3,12 +3,13 @@
  * account whose quota would go unused at its reset, briefed with the budget,
  * the deadline and the ranked dreams. Its family stays on that account. helm,
  * not the agent, ends it: a wrap-up at the cutoff, and a stop at the reset or
- * when nothing is spendable any more. Work goes as far as a ready pull
- * request and never further: the user says when it lands.
+ * when nothing is spendable any more. Any dream may be worked on; only one
+ * the user accepted may land (`landRefusal`), the rest stop at an open pull
+ * request for the user to say.
  */
 
 import type { DatabaseSync } from "node:sqlite";
-import type { Dream } from "./dreams.ts";
+import { type Dream, isAccepted } from "./dreams.ts";
 import type { Spare, SpareWindow } from "./spare.ts";
 
 export interface SpareRun {
@@ -46,6 +47,44 @@ export interface SpareItem {
   size: string;
   kind: string;
   status: string;
+  /** The session working on it: the one whose `gh pr merge` may land it. */
+  sessionId?: string;
+}
+
+/**
+ * The dreams a run may take: open and proposed ones, and accepted ones
+ * left at a pull request, which may now land.
+ */
+export function runnable(dream: Dream): boolean {
+  return dream.status === "open" || dream.status === "proposed" ||
+    (dream.status === "ready" && isAccepted(dream));
+}
+
+/**
+ * Why a session of a run may not merge, or null if it may. `mine` are the
+ * items recorded as that session's (or, failing that, its nearest
+ * ancestor's in the run). It may merge only if it has items, and every one
+ * is accepted by the user and safe: anything else stays at an open PR.
+ */
+export function landRefusal(mine: readonly Dream[]): string | null {
+  const why = "This is a spare-quota run: an item lands only if the user " +
+    "accepted it and it is safe. ";
+  const after = "Leave the PR open, record it with update_dream (status " +
+    '"ready", pr), and go on.';
+  if (mine.length === 0) {
+    return why + "No item is recorded as this session's (update_dream " +
+      "with its session marks one). " + after;
+  }
+  const held = mine.filter((dream) =>
+    !isAccepted(dream) || dream.risk !== "safe"
+  );
+  if (held.length === 0) return null;
+  return why +
+    held.map((dream) =>
+      `"${dream.title}" is ${
+        isAccepted(dream) ? "ask first" : "not accepted by the user"
+      }`
+    ).join("; ") + ". " + after;
 }
 
 /** The run with an item's latest word recorded. */
@@ -259,6 +298,10 @@ export function spareBrief(
       `${index + 1}. [${dream.id}] ${dream.title}`,
       `   ${dream.kind}, size ${dream.size}, ${
         dream.risk === "safe" ? "safe" : "ask first"
+      }, ${
+        isAccepted(dream) ? "accepted: may land" : "not accepted: stops at a PR"
+      }${
+        dream.status === "ready" ? ", left at a PR: land it" : ""
       }, in ${dream.repo}`,
       ...(dream.body ? [`   ${dream.body.replace(/\s+/g, " ")}`] : []),
       ...(dream.note ? [`   Where it got to: ${dream.note}`] : []),
@@ -294,13 +337,16 @@ out (for example because the user came back and is using it).
   }
 - An item marked "ask first" gets only its design: a doc or a pitch for the
   user, no code.
-- A safe build item goes as far as a ready pull request and stops: commit,
-  rebase on origin's main, run the checks, push, and open the PR with the
-  usual body. Never merge it and never deploy: the user says when it lands.
-  helm refuses \`gh pr merge\` in this run.
-- Mark each item with update_dream: "running" when its child starts,
-  "ready" with the PR's link when one is ready, and "open" with a note on
-  where it got to when one is not finished.
+- A safe build item goes to a pull request: commit, rebase on origin's
+  main, run the checks, push, and open the PR with the usual body. One
+  "not accepted" stops there for the user to say: helm refuses
+  \`gh pr merge\` for it. One "accepted: may land" lands by the repo's
+  usual rules (its CLAUDE.md, checks green), and nothing further: no
+  deploy those rules do not call for.
+- Mark each item with update_dream: "running" with \`session\` the child
+  you started for it, "ready" with the PR's link when one is ready, and
+  "open" with a note on where it got to when one is not finished. helm
+  lets only the session working on an accepted, safe item merge it.
 - Follow-ups you find go to propose_dream.
 - When everything is done, or helm says to wrap up, end with a report
   marked "report": the PRs ready for the user's "land it", what else got

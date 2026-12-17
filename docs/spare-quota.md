@@ -70,9 +70,11 @@ Ways in:
   with the user's own quote) gets **To dreams**. That is the richest source of
   "things the user asked for once".
 - **Agents** call a new bus tool, `propose_dream`, typically at the end of their
-  work ("what I'd do next"). Their items land as `proposed`, and the user
-  accepts one with a single tap. A run never takes a `proposed` item; see
-  decision 3.
+  work ("what I'd do next"): helm's guidance asks for 0 to 3 real follow-ups as
+  each piece of work wraps up, `request_archive` reminds a session that proposed
+  none (once), and one titled like an item already in that repo is refused.
+  Their items land as `proposed`, and the user accepts one with a single tap. A
+  run may work on a `proposed` item but not land it; see decision 3.
 - **The spender itself** proposes what it found but did not have time for.
 
 The page is **Dreams** (`#/dreams`, in the header's ⋯ menu beside Claims). It
@@ -229,16 +231,26 @@ for this.
   budget B. It judges waste against that, not against "what the user typed", and
   its throttle still applies.
 
-**Ready, not landed (the user's call, 2026-12-17).** A run takes a `safe` build
-item right up to landing and stops there. It commits, rebases on origin's main,
-runs the checks, pushes and opens the PR with the usual body. Then it marks the
-item `ready` with the PR's link. It never merges, and so never deploys. The
-spender's report lists the ready PRs, and each one waits in Needs you for "yup,
-land it". On that word, the session that built it (or the orchestrator) merges
-through the CLAUDE.md flow, and the change then waits for **Update** as always.
-For Claude sessions, the spender family's PreToolUse hook refuses `gh pr merge`,
-so that holds even if an agent forgets. A PR that goes stale behind main is
-rebased by the next run, not merged. Nothing is built on a `risk: ask` item.
+**Landing only what the user accepted (the user's call, 2026-12-17).** Quota
+that would evaporate may be spent on anything; landing and shipping may not. A
+run takes a `safe` build item to a PR: it commits, rebases on origin's main,
+runs the checks, pushes and opens the PR with the usual body, and marks the item
+`ready` with the PR's link.
+
+- An item the user **accepted** (added it themselves, or tapped Accept) may then
+  land by the repo's usual rules: its CLAUDE.md flow, checks green.
+- Any other item stops at the open PR. Its Accept stays on the Dreams page
+  wherever it is; accepting it then makes it landable, and the next run lands an
+  accepted `ready` item (they are in its brief, "left at a PR: land it").
+- helm enforces it per item, not by trust: `update_dream` records which session
+  works on each item (`session`, else the caller), and the command check refuses
+  `gh pr merge` in a run's family unless the session (or its nearest ancestor
+  with items) has items and every one is accepted and `safe` (`landRefusal` in
+  `spare-run.ts`). The flag is `accepted` on the dream; older rows count as
+  accepted only if the user added them.
+- A run's "open" on an item never accepted puts it back to `proposed`.
+
+Nothing is built on a `risk: ask` item.
 
 **The record.** There is one `spare_runs` row per run: account, window, budget,
 the start, the end and why it ended, the window's utilization at start and end,
@@ -260,12 +272,13 @@ are three samples.
 - Hard stops come from helm, not the agent: a cutoff before the reset, a
   throttle at the reset or when nothing is spendable, a daily run cap, one run
   per account.
-- `risk: ask` items are only designed and pitched. A `proposed` item is never
-  run until the user accepts it.
-- Nothing lands or deploys without the user's sign-off. A run stops at a ready
-  PR, and the hook refuses `gh pr merge` in a spender family. Everything a run
-  did is in `spare_runs`, the root's marked report, and the sessions themselves,
-  which the user can open, steer or stop like any other.
+- `risk: ask` items are only designed and pitched. A `proposed` item may be
+  worked on, but never lands until the user accepts it.
+- Nothing lands without the user's sign-off, given beforehand (Accept, or the
+  user's own item) or later. helm refuses `gh pr merge` in a spender family for
+  any session whose items are not all accepted and safe. Everything a run did is
+  in `spare_runs`, the root's marked report, and the sessions themselves, which
+  the user can open, steer or stop like any other.
 
 ## Seed list (helm itself)
 
@@ -304,7 +317,9 @@ review, README "Permissions debt", and docs/quiet.md "Known gaps".
 
 1. **Headroom.** Decided: 1.25× the busiest stretch of the same length, and
    never less than 10%.
-2. **Landing without you.** Decided: a run stops at a ready PR, and nothing
-   lands or deploys until the user signs off.
-3. **What counts as eligible.** Decided: a run takes only items the user has
-   accepted. Proposed ones wait for the user's tap.
+2. **Landing without you.** Decided: nothing lands without the user's sign-off.
+   Revised 2026-12-17: an Accept given beforehand is that sign-off, and the item
+   lands by the repo's usual rules.
+3. **What counts as eligible.** Decided, then revised by the user on 2026-12-17:
+   a run may take any item, proposed or accepted, since the quota would
+   evaporate anyway; only accepted ones may land.

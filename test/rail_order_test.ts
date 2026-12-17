@@ -16,6 +16,7 @@ interface Row {
   createdAt: string;
   parked?: boolean;
   bucket: IntentionBucket;
+  kind?: "notes";
 }
 
 const at = (minute: number) =>
@@ -150,4 +151,42 @@ Deno.test("those only waiting sink below those at work, above the parked", () =>
     );
     assertEquals(ids(section.rows), ["y", "x", "w", "v", "p"]);
   }
+});
+
+Deno.test("notes sessions gather under Ideas by state, and mark their project", () => {
+  const notes: Row[] = [
+    row("x", { updated: 9, created: 1, group: "/code/app" }),
+    {
+      ...row("n1", { updated: 3, created: 1, group: "/code/notes" }),
+      kind: "notes",
+    },
+    {
+      ...row("n2", { updated: 7, created: 2, group: "/code/notes" }),
+      kind: "notes",
+    },
+  ];
+  const byState = railSections(
+    notes,
+    { group: "state", sort: "recent" },
+    (r) => r.bucket,
+  );
+  assertEquals(byState.map((s) => s.key), ["open", "ideas"]);
+  assertEquals(byState[1].label, "Ideas");
+  assertEquals(byState[1].notes, true);
+  assertEquals(byState[1].rows.map((r) => r.id), ["n2", "n1"]);
+  const byProject = railSections(
+    notes,
+    { group: "project", sort: "recent" },
+    (r) => r.bucket,
+  );
+  assertEquals(
+    byProject.map((s) => [s.label, s.notes ?? false]),
+    [["app", false], ["notes", true]],
+  );
+  const flat = railSections(
+    notes,
+    { group: "none", sort: "recent" },
+    (r) => r.bucket,
+  );
+  assertEquals(flat[0].rows.map((r) => r.id), ["x", "n2", "n1"]);
 });

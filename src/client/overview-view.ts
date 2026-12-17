@@ -67,6 +67,7 @@ import {
 import type { Attachment } from "./attachments.ts";
 import { placeHash } from "./subagents.ts";
 import { sentFilesView } from "./sent-files.ts";
+import { notesMark } from "./notes-mark.ts";
 
 export interface OverviewContext {
   session: SessionRecord;
@@ -1102,12 +1103,14 @@ function workSection(
             overview.members.length === 1 ? "" : "s"
           } below`
           : ""}${summary ? ` · ${summary}` : ""}</span>
-        <button
-          class="plain"
-          title="Look up commits and pull requests again"
-          ?disabled="${context.landingPending}"
-          @click="${context.refreshLanding}"
-        >${context.landingPending ? "Checking…" : "Refresh"}</button>
+        ${session.kind === "notes" ? nothing : html`
+          <button
+            class="plain"
+            title="Look up commits and pull requests again"
+            ?disabled="${context.landingPending}"
+            @click="${context.refreshLanding}"
+          >${context.landingPending ? "Checking…" : "Refresh"}</button>
+        `}
       </header>
       ${ownLabel
         ? html`<p class="muted">This session's own work: ${ownLabel}${
@@ -1557,7 +1560,10 @@ function saidBlock(
   `;
 }
 
-export function overviewView(context: OverviewContext): TemplateResult {
+export function overviewView(given: OverviewContext): TemplateResult {
+  // Notes have no commits, pull requests or CI to show.
+  const notes = given.session.kind === "notes";
+  const context = notes ? { ...given, landing: null } : given;
   const { overview } = context;
   if (!overview) {
     // Until helm sends it, what waits on the user is still shown.
@@ -1588,7 +1594,7 @@ export function overviewView(context: OverviewContext): TemplateResult {
   };
   const bottom = new Set(["said", "reply"]);
   return html`
-    <section class="overview">
+    <section class="overview ${notes ? "notes" : ""}">
       ${goalSection(overview, context)} ${context.since ?? nothing}
       ${context.decisions}
       <div class="ov-status" role="status" title="${waitingOnTitle(
@@ -1600,6 +1606,9 @@ export function overviewView(context: OverviewContext): TemplateResult {
           html`${index > 0 ? html`<span class="sep">·</span>` : nothing}<span
           >${part}</span>`
         )}
+        ${notes
+          ? html`<span class="notes-tag">${notesMark()}Ideas</span>`
+          : nothing}
       </div>
       ${lifecycleStrip(
         context.landing?.members.find((each) =>

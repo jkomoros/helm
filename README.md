@@ -477,6 +477,18 @@ config as `"repos": { "~/Code/notes": { "worktree": false } }`. The form's
 setting wins over the config's, and a box ticked by hand wins over both. helm's
 own checkout always takes a worktree.
 
+**A notes repository.** Some repositories hold notes and ideas, not code: their
+sessions riff and write, and open no pull requests. A session's menu, under Show
+under, says so for its whole repository with **<repo> is a notes repo**
+(`set-repo-kind`, kept in helm's database), or the config lists it as
+`"repos": { "~/Code/notes": { "kind": "notes" } }`; the page's setting wins. Its
+sessions carry `kind: "notes"`: they wear the ✎ mark and a green accent on their
+rows, header and overview, are listed by state under **Ideas** (by project,
+their project's heading wears the mark), start with no worktree unless
+`worktree` says otherwise, and show no pull requests or CI: the lifecycle watch
+skips them, and no CI notice puts them in Needs you. Questions, the bus and
+archive offers work as for any session.
+
 **Picking the directory.** A path typed in the new-session form is offered the
 folders it could go on to (`folderSuggestions` in `src/host/folders.ts`, shown
 as the field's autocomplete). One that is not there is said so at the field,

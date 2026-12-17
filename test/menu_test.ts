@@ -238,6 +238,8 @@ Deno.test("an idle session's menu offers what helm can do with it", () => {
     "  Other directory…",
     "  --",
     "  * Its own directory",
+    "  --",
+    "  app is a notes repo",
     "--",
     "Copy session ID",
     "Copy working directory",
@@ -923,4 +925,13 @@ Deno.test("a session started from a template can update it", () => {
   );
   choose(items, "Update “Reviewer” from this session…");
   assertEquals(calls, [["updateTemplate"]]);
+});
+
+Deno.test("a session's menu says its repository holds notes, or code again", () => {
+  const { calls, actions } = recorder();
+  choose(sessionMenu(session(), context(actions)), "app is a notes repo");
+  const notes = sessionMenu(session({ kind: "notes" }), context(actions));
+  assert(outline(notes).includes("  * app is a notes repo"));
+  choose(notes, "app is a notes repo");
+  assertEquals(calls, [["setNotes", true], ["setNotes", false]]);
 });

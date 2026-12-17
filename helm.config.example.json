@@ -15,7 +15,7 @@
   "backupIntervalMinutes": 5,
   "worktreesRoot": "~/Code/worktrees",
   "repos": {
-    "~/Code/notes": { "worktree": false }
+    "~/Code/notes": { "kind": "notes" }
   },
   "bus": {
     "enabled": true,

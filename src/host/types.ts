@@ -955,6 +955,12 @@ export interface SessionRecord extends StoredSession {
   phase?: SessionPhase;
   /** Its own open wait (`park_until`), if it has one. */
   wait?: WaitView;
+  /**
+   * "notes" when its repository holds notes and ideas, not code: the
+   * sidebar lists it under Ideas, and it shows no pull request or CI. Left
+   * out for code.
+   */
+  kind?: "notes";
 }
 
 /**
@@ -2342,6 +2348,16 @@ export interface SetRepoWorktreeCommand extends CommandBase {
 }
 
 /**
+ * What a repository holds: code, or notes and ideas (`SessionRecord.kind`).
+ * `repoRoot` is its primary checkout. Only the human's own command can.
+ */
+export interface SetRepoKindCommand extends CommandBase {
+  kind: "set-repo-kind";
+  repoRoot: string;
+  repoKind: "code" | "notes";
+}
+
+/**
  * The user adds a dream (no `dreamId`) or edits one: only the fields named
  * change, and `status` moves it (accepting a proposal is `open`). Only the
  * user's own command can (docs/spare-quota.md).
@@ -2401,6 +2417,7 @@ export type Command =
   | RankDreamsCommand
   | SetProfilePausedCommand
   | SetRepoWorktreeCommand
+  | SetRepoKindCommand
   | RescueCheckoutCommand
   | CheckProfileCommand
   | SaveTemplateCommand
@@ -2688,6 +2705,8 @@ export interface DirectoryInfo {
    * repository's top folder.
    */
   worktreeDefault: boolean;
+  /** "notes" in a repository of notes and ideas; left out for code. */
+  kind?: "notes";
 }
 
 export type HostNotification =

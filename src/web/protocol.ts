@@ -638,6 +638,16 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         repoRoot: text(raw.repoRoot, "repoRoot", 4096),
         worktree: raw.worktree,
       };
+    case "set-repo-kind":
+      if (raw.repoKind !== "code" && raw.repoKind !== "notes") {
+        throw new Error('repoKind must be "code" or "notes"');
+      }
+      return {
+        ...base,
+        kind: "set-repo-kind",
+        repoRoot: text(raw.repoRoot, "repoRoot", 4096),
+        repoKind: raw.repoKind,
+      };
     case "set-quiet": {
       const until = raw.until;
       if (

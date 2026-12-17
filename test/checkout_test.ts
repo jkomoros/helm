@@ -23,7 +23,9 @@ type NewCommand = Command extends infer C
 
 /** A host whose own checkout is a temporary repository named helm. */
 async function rig(
-  repos?: (other: string) => Record<string, { worktree?: boolean }>,
+  repos?: (
+    other: string,
+  ) => Record<string, { worktree?: boolean; kind?: "code" | "notes" }>,
 ) {
   const helm = tempRepo("helm");
   const other = tempRepo("app");
@@ -634,6 +636,103 @@ Deno.test("the config's repos can turn a repository's worktree default off, and 
     repoRoot: other.dir,
     worktree: true,
   });
+  assertEquals(host.directoryInfo(other.dir)?.worktreeDefault, true);
+  await stop();
+});
+
+/** A change's notice in a session's log, as the lifecycle watch writes it. */
+function ciFailed(store: Store, sessionId: string) {
+  store.appendEvent(sessionId, {
+    source: "helm",
+    kind: "helm.lifecycle.changed",
+    role: "system",
+    text: "CI failing on #34",
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native: { stage: "CI", from: "running", to: "failed", detail: null },
+  });
+}
+
+Deno.test("a notes repository's sessions carry kind notes, start with no worktree, and get no CI notice", async () => {
+  const { helm, other, host, store, execute, start, notifications, stop } =
+    await rig();
+  const first = await start(other.dir, { worktree: "before" });
+  assertEquals(first.status, "succeeded", JSON.stringify(first));
+  const id = host.listSessions()[0].id;
+  ciFailed(store, id);
+  assertEquals(host.listSessions()[0].kind, undefined);
+  assertEquals(host.listSessions()[0].lifecycle?.failed, true);
+  assertEquals(host.directoryInfo(other.dir)?.kind, undefined);
+
+  const pushed = notifications.length;
+  const set = await execute({
+    kind: "set-repo-kind",
+    repoRoot: other.dir,
+    repoKind: "notes",
+  });
+  assertEquals(set.status, "succeeded", JSON.stringify(set));
+  // Its sessions are pushed to the page again, as notes, worktree or not.
+  assert(
+    notifications.slice(pushed).some((n) =>
+      n.type === "session" && n.session.id === id && n.session.kind === "notes"
+    ),
+  );
+  const record = host.listSessions().find((s) => s.id === id)!;
+  assertEquals(record.kind, "notes");
+  // A CI notice does not put it in Needs you.
+  assertEquals(record.lifecycle, undefined);
+  // The form starts it with no worktree, and says it is notes.
+  assertEquals(host.directoryInfo(other.dir)?.worktreeDefault, false);
+  assertEquals(host.directoryInfo(other.dir)?.kind, "notes");
+  // A worktree asked for still overrides it, as does the repo's own say.
+  await execute({
+    kind: "set-repo-worktree",
+    repoRoot: other.dir,
+    worktree: true,
+  });
+  assertEquals(host.directoryInfo(other.dir)?.worktreeDefault, true);
+
+  // helm's checkout holds code; an agent cannot say.
+  const onHelm = await execute({
+    kind: "set-repo-kind",
+    repoRoot: helm.dir,
+    repoKind: "notes",
+  });
+  assertEquals(onHelm.error?.code, "helm-checkout");
+  const byAgent = await host.execute({
+    id: "agent-kind",
+    issuedBy: "session:someone",
+    kind: "set-repo-kind",
+    repoRoot: other.dir,
+    repoKind: "code",
+  });
+  assertEquals(byAgent.error?.code, "not-human");
+
+  // Back to code, the notice shows again.
+  await execute({
+    kind: "set-repo-kind",
+    repoRoot: other.dir,
+    repoKind: "code",
+  });
+  const back = host.listSessions().find((s) => s.id === id)!;
+  assertEquals(back.kind, undefined);
+  assertEquals(back.lifecycle?.failed, true);
+  await stop();
+});
+
+Deno.test("the config's repos can mark a repository as notes, and the page's setting wins", async () => {
+  const { other, host, execute, stop } = await rig((dir) => ({
+    [dir]: { kind: "notes" },
+  }));
+  assertEquals(host.directoryInfo(other.dir)?.kind, "notes");
+  assertEquals(host.directoryInfo(other.dir)?.worktreeDefault, false);
+  await execute({
+    kind: "set-repo-kind",
+    repoRoot: other.dir,
+    repoKind: "code",
+  });
+  assertEquals(host.directoryInfo(other.dir)?.kind, undefined);
   assertEquals(host.directoryInfo(other.dir)?.worktreeDefault, true);
   await stop();
 });

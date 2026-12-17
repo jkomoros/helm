@@ -208,8 +208,19 @@ import {
 import { inAppWindow, openInBrowser } from "./app-window.ts";
 import { phaseChip } from "./phase.ts";
 import {
-  BUCKET_LABEL,
-  type IntentionBucket,
+  GROUP_LABEL,
+  GROUP_SHORT,
+  loadView,
+  nextGroup,
+  RAIL_GROUPS,
+  RAIL_SORTS,
+  railSections,
+  type RailView,
+  saveView,
+  SORT_LABEL,
+  SORT_SHORT,
+} from "./rail-order.ts";
+import {
   intentionBucket,
   intentionPrompt,
   sinceItems,
@@ -219,7 +230,6 @@ import {
 } from "./intentions.ts";
 import {
   asksLabel,
-  parkedLast,
   quiet,
   rowTone,
   TONE_LABEL,
@@ -485,6 +495,8 @@ export class HelmApp extends LitElement {
   #seenSent = "";
   /** The last visit sent, as session and minute, so it is sent once. */
   #visitSent = "";
+  /** How the sidebar groups and sorts, as this browser keeps it. */
+  #railView: RailView = loadView();
   /** The session feedback is about, when it was asked for from its menu. */
   #feedbackAbout: string | null = null;
   /** The set-aside claim the feedback box was filled from, if it was. */
@@ -668,38 +680,109 @@ export class HelmApp extends LitElement {
     `;
   }
 
-  /** The header's "⋯": what is used now and then. */
   /**
-   * The sidebar's intentions: root sessions by where their
-   * intention stands, not by repository. Needs you is above, as ever.
+   * The sidebar's top-level rows, grouped and sorted as this browser chose
+   * (`rail-order.ts`). Needs you is above, as ever.
    */
-  #intentionSections(
-    groups: Map<string, SessionRecord[]>,
+  #railSections(
+    roots: SessionRecord[],
     spawned: Map<string, SessionRecord[]>,
-    row: (session: SessionRecord) => TemplateResult,
+    row: (
+      session: SessionRecord,
+      depth?: number,
+      named?: boolean,
+    ) => TemplateResult,
   ): TemplateResult[] {
-    const buckets = new Map<IntentionBucket, SessionRecord[]>();
     const now = Date.now();
-    const roots = [...groups.values()].flat().sort((a, b) =>
-      b.updatedAt.localeCompare(a.updatedAt)
-    );
-    for (const session of roots) {
-      const bucket = intentionBucket(
+    return railSections(roots, this.#railView, (session) =>
+      intentionBucket(
         session,
         workingBelow(session.id, (id) => spawned.get(id) ?? []),
         now,
+      )).map((section) =>
+        html`
+          <section class="${this.#railView.group === "state"
+            ? `intentions ${section.key}`
+            : this.#railView.group}">
+            ${section.label
+              ? html`<h2 title="${
+                section.title ?? nothing
+              }">${section.label}</h2>`
+              : nothing}
+            ${section.rows.map((session) => row(session, 0, section.named))}
+          </section>
+        `
       );
-      buckets.set(bucket, [...(buckets.get(bucket) ?? []), session]);
-    }
-    const order: IntentionBucket[] = ["moving", "open", "stalled", "done"];
-    return order.filter((each) => buckets.has(each)).map((each) =>
-      html`
-        <section class="intentions ${each}">
-          <h2>${BUCKET_LABEL[each]}</h2>
-          ${buckets.get(each)!.map((session) => row(session))}
-        </section>
-      `
-    );
+  }
+
+  /** Sets how the sidebar groups and sorts, and keeps it in this browser. */
+  #setRailView(view: Partial<RailView>): void {
+    this.#railView = { ...this.#railView, ...view };
+    saveView(this.#railView);
+    this.requestUpdate();
+  }
+
+  /** The small control over the grouped rows: how they are grouped, sorted. */
+  #railViewControl(): TemplateResult {
+    const key = "rail-view";
+    const { group, sort } = this.#railView;
+    const items = (): MenuItem[] => [
+      { kind: "heading", label: "Group" },
+      ...RAIL_GROUPS.map((each): MenuItem => ({
+        kind: "action",
+        label: GROUP_LABEL[each],
+        checked: each === group,
+        run: () => this.#setRailView({ group: each }),
+        ...(each === nextGroup(group)
+          ? { shortcut: "cycle-grouping" as const }
+          : {}),
+      })),
+      { kind: "separator" },
+      { kind: "heading", label: "Sort" },
+      ...RAIL_SORTS.map((each): MenuItem => ({
+        kind: "action",
+        label: SORT_LABEL[each],
+        checked: each === sort,
+        run: () => this.#setRailView({ sort: each }),
+      })),
+    ];
+    return html`
+      <div class="rail-view ${group === "none" ? "flat" : ""}">
+        <button
+          class="plain rail-view-button"
+          title="${tip(
+            `Grouped ${GROUP_LABEL[group].toLowerCase()}, sorted by ${
+              SORT_LABEL[sort].toLowerCase()
+            }. Change`,
+            "cycle-grouping",
+          )}"
+          aria-label="Group and sort the list"
+          aria-haspopup="menu"
+          aria-expanded="${this.#menuFor === key}"
+          @click="${(event: Event) => {
+            const button = event.currentTarget as HTMLElement;
+            if (this.#menu()?.justClosed(key)) return;
+            this.#showMenu(
+              items(),
+              button.getBoundingClientRect(),
+              key,
+              "Group and sort",
+              button,
+            );
+          }}"
+        >${GROUP_SHORT[group]} · ${SORT_SHORT[sort]}<svg
+          viewBox="0 0 10 10"
+          width="8"
+          height="8"
+          aria-hidden="true"
+        ><path
+          d="M2 3.5l3 3 3-3"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.5"
+        /></svg></button>
+      </div>
+    `;
   }
 
   #headerMore(): TemplateResult {
@@ -1596,6 +1679,14 @@ export class HelmApp extends LitElement {
           return;
         }
         this.#focusRow(".sidebar a.session-row", this.#currentId);
+      },
+    },
+    "cycle-grouping": {
+      enabled: () => true,
+      run: () => {
+        const group = nextGroup(this.#railView.group);
+        this.#setRailView({ group });
+        this.#note(`Sessions grouped ${GROUP_LABEL[group].toLowerCase()}.`);
       },
     },
     "go-claims": {
@@ -3109,7 +3200,8 @@ export class HelmApp extends LitElement {
   // Rendering
 
   #sidebar(): TemplateResult {
-    const groups = new Map<string, SessionRecord[]>();
+    // Top-level rows, grouped and sorted as this browser chose.
+    const roots: SessionRecord[] = [];
     const archived: SessionRecord[] = [];
     const orchestrators: SessionRecord[] = [];
     // Every session waiting on an answer, wherever it would otherwise be.
@@ -3153,23 +3245,21 @@ export class HelmApp extends LitElement {
           session,
         ]);
       } else if (session.archived) archived.push(session);
-      else {
-        groups.set(session.group, [
-          ...(groups.get(session.group) ?? []),
-          session,
-        ]);
-      }
+      else roots.push(session);
     }
-    for (const [root, list] of groups) groups.set(root, parkedLast(list));
     const parkedCount =
       sessions.filter((session) => session.parked && !session.archived).length;
-    const row = (session: SessionRecord, depth = 0): TemplateResult => {
+    const row = (
+      session: SessionRecord,
+      depth = 0,
+      named = false,
+    ): TemplateResult => {
       const held = this.#heldCount(session);
       const needs = this.#needs(session);
-      // Listed by where its intention stands, not by repository: the row
-      // names the repository, and the directory when it is another.
+      // A top-level row names its repository, unless its section does, and
+      // its directory when it is another.
       const where = [
-        depth === 0 ? baseName(session.group) : "",
+        depth === 0 && !named ? baseName(session.group) : "",
         session.cwd === session.group ? "" : baseName(session.cwd),
       ].filter(Boolean).join(" › ");
       const details = [
@@ -3577,7 +3667,8 @@ export class HelmApp extends LitElement {
               </section>
             `
             : nothing}
-          ${this.#intentionSections(groups, spawned, row)}
+          ${roots.length > 0 ? this.#railViewControl() : nothing}
+          ${this.#railSections(roots, spawned, row)}
           ${archived.length > 0
             ? html`
               <section>

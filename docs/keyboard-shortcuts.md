@@ -104,6 +104,7 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 | `o` / `↵`     | Open the focused row                              | When a row has keyboard focus (Tab, `g l`)                                                        |
 | `→` / `←`     | Unfold / fold the focused row's sub-agents        | Tree keys, on a focused row                                                                       |
 | `;`           | Fold / unfold the open session's sub-agents       | Gmail's `;` expands a thread                                                                      |
+| `⇧G`          | Group the list by state, by project, or not       | Cycles; the sidebar's "State · Recent" control also sorts. Kept in this browser                   |
 
 ### Jumps (`g` then a letter)
 

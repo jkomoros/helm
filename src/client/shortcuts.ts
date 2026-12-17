@@ -147,6 +147,13 @@ export const SHORTCUTS = [
     scope: "page",
   },
   {
+    id: "cycle-grouping",
+    keys: ["G"],
+    label: "Group the list by state, by project, or not",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
     id: "unfold-row",
     keys: ["ArrowRight"],
     label: "Unfold the focused row's sub-agents",

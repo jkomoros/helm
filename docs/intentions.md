@@ -54,7 +54,10 @@ record.
   repository (each row names its repository): **Moving** (it or something below
   works, or it waits on something other than the user), **Open**, **Stalled**
   (nothing for three days), **Done** (landed or further, or it asked to be
-  archived). Needs you is above, as always.
+  archived). Needs you is above, as always. That is the default view: a small
+  control on the first heading's line (or `⇧G`) groups the rows by project or
+  not at all instead, and sorts them by recent activity, name or when made; the
+  choice is kept per browser (`src/client/rail-order.ts`).
 
 ## To undo
 

@@ -706,6 +706,40 @@ pre code {
   color: var(--muted);
 }
 
+/* How the grouped rows are grouped and sorted: on the line of the first
+   group's heading, at its right; with no headings, a line of its own. */
+.rail-view {
+  position: relative;
+  height: 0;
+}
+
+.rail-view.flat {
+  height: 22px;
+}
+
+.rail-view-button.plain {
+  position: absolute;
+  top: 7px;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--muted);
+  opacity: 0.75;
+}
+
+.rail-view-button.plain:hover,
+.rail-view-button.plain:focus-visible,
+.rail-view-button.plain[aria-expanded="true"] {
+  opacity: 1;
+  color: var(--text);
+  background: var(--raised);
+}
+
 .session-row {
   display: flex;
   align-items: center;

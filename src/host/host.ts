@@ -214,7 +214,7 @@ import {
 import { turnSucceeded } from "./dialect.ts";
 import { claudeScopeLimit, SCOPE_WINDOW } from "./usage-scope.ts";
 import { codexWindows } from "./codex-driver.ts";
-import { blockedUntil, chooseProfile } from "../client/usage.ts";
+import { blockedUntil, chooseProfile, shortRisk } from "../client/usage.ts";
 import {
   PullFinder,
   pullLinks,
@@ -300,12 +300,19 @@ import { type Attention, attentionOf, byWords } from "./attention.ts";
 import { quoteAnswer, Relays } from "./relays.ts";
 import {
   DEFAULT_SELF_PARK_CONFIG,
+  type LimitGate,
   type RefReader,
   type SelfParkConfig,
   WaitError,
   WaitWatch,
 } from "./waits.ts";
 import { reapWorktree } from "./reap.ts";
+import {
+  admitCount,
+  DEFAULT_LIMIT_RESUME,
+  type LimitResumeConfig,
+  orderQueue,
+} from "./resume-queue.ts";
 import { shownDir } from "./real-dir.ts";
 import {
   type AcceptSuggestionCommand,
@@ -461,6 +468,11 @@ export interface HostConfig {
   trial?: boolean;
   /** The agent bus and its limits. Left out, the defaults. */
   bus?: BusConfig;
+  /**
+   * How sessions a usage limit paused resume once it lifts: a few at a
+   * time (`resume-queue.ts`). Left out, the defaults.
+   */
+  limitResume?: LimitResumeConfig;
   /** The resource coordinator. Left out, it is off. */
   coordinator?: CoordinatorConfig;
   /** Sessions' own waits. Left out, the defaults: on. */
@@ -1107,6 +1119,14 @@ export class AgentHost implements HostApi {
   #watchFirstLooked = new Map<string, string>();
   /** The newest turn end each session's limit check has looked at. */
   readonly #limitChecked = new Map<string, number>();
+  /**
+   * Sessions the limit queue let go whose turn has not ended yet, with
+   * their account and when; and when each account last let one go.
+   */
+  readonly #limitResumed = new Map<string, { profile: string; at: number }>();
+  readonly #limitLastAt = new Map<string, number>();
+  /** The user's order of each account's resume queue: session ids. */
+  readonly #resumeOrder = new Map<string, string[]>();
   /** Each session's linked pull requests, as of the log's `seq`. */
   #links = new Map<string, { seq: number; links: string[] }>();
   /** The watch's looks, one at a time. */
@@ -1408,6 +1428,7 @@ export class AgentHost implements HostApi {
       append: (sessionId, event) => this.#append(sessionId, event),
       throttled: (sessionId) =>
         (this.#bus?.parked(sessionId) ?? false) || this.#quietHolds(sessionId),
+      limitGate: (due) => this.#limitGate(due),
       quiet: () => this.#quiet.demo(),
       wake: (sessionId, text) => this.#wake(sessionId, text),
       changed: (sessionId) => {
@@ -9254,8 +9275,79 @@ export class AgentHost implements HostApi {
     );
     this.#waits.statusChanged({ ...session, status, statusDetail: detail });
     if (status === "idle" || status === "error") {
+      // A session the limit queue let go has ended its turn: a slot is free.
+      if (this.#limitResumed.delete(sessionId)) void this.#waits.tick();
       this.#limitStopCheck(sessionId);
     }
+  }
+
+  /**
+   * Of the usage-limit pauses that fell due, those that may resume now: per
+   * account, a few at a time, the user's order first, then the user's own
+   * sessions before sub-agents, then the oldest stop; none while the
+   * account is blocked again or on pace to be (docs/limit-stop.md).
+   */
+  #limitGate(
+    due: {
+      sessionId: string;
+      wait: { parkedAt: string; limit?: { profile: string } };
+    }[],
+  ): LimitGate {
+    const now = this.#now();
+    const config = this.#config.limitResume ?? DEFAULT_LIMIT_RESUME;
+    const admit: string[] = [];
+    const queued: LimitGate["queued"] = new Map();
+    // One that never got to end its turn (its wake was held, it was
+    // archived) stops counting after an hour.
+    for (const [id, { at }] of this.#limitResumed) {
+      const session = this.#store.session(id);
+      if (!session || session.archived || now - at > 3_600_000) {
+        this.#limitResumed.delete(id);
+      }
+    }
+    const byProfile = new Map<string, typeof due>();
+    for (const each of due) {
+      const profile = each.wait.limit?.profile ?? "";
+      byProfile.set(profile, [...byProfile.get(profile) ?? [], each]);
+    }
+    const all = this.limits();
+    for (const [profile, items] of byProfile) {
+      const ordered = orderQueue(
+        items.map(({ sessionId, wait }) => ({
+          sessionId,
+          profile,
+          topLevel: (this.#store.session(sessionId)?.parentId ?? null) === null,
+          pausedAt: Date.parse(wait.parkedAt) || 0,
+        })),
+        this.#resumeOrder.get(profile),
+      );
+      const limits = all.filter((limit) => limit.profile === profile);
+      const held = blockedUntil(limits, now) !== null
+        ? "the account is at its limit again"
+        : shortRisk(limits, now)
+        ? "the account is on pace to hit its 5-hour limit"
+        : null;
+      const working = [...this.#limitResumed.values()].filter((each) =>
+        each.profile === profile
+      ).length;
+      const count = admitCount(
+        ordered.length,
+        { working, lastAt: this.#limitLastAt.get(profile) ?? null },
+        held !== null,
+        now,
+        config,
+      );
+      for (const [index, { sessionId }] of ordered.entries()) {
+        if (index < count) {
+          admit.push(sessionId);
+          this.#limitResumed.set(sessionId, { profile, at: now });
+          this.#limitLastAt.set(profile, now);
+        } else {
+          queued.set(sessionId, { position: index - count + 1, held });
+        }
+      }
+    }
+    return { admit, queued };
   }
 
   /**

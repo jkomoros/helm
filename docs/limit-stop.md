@@ -48,6 +48,26 @@ running turn, not while the family is throttled or held for usage credits.
 - **Resume now** wakes it now; **Don't resume** ends the pause. The sidebar row
   reads "Paused by usage limit · resumes ~12:02p".
 
+## Resuming a few at a time
+
+Every session a limit stopped on an account falls due at the same moment, its
+reset. Resuming them all at once would spend the new window in a stampede and
+stop them again. So when pauses fall due, each account lets them go a few at a
+time (`src/host/resume-queue.ts`, `limitGate` in the wait watch):
+
+- At most `limitResume.concurrent` (2) of the ones it let go work at once; when
+  one's turn ends, the next goes. One more goes `limitResume.spacingMinutes` (3)
+  after the last even if both still work, so long turns do not stall it.
+- The order: any order the user set for the account, then the user's own
+  sessions before sub-agents, then the oldest stop first.
+- Before each, the account is looked at: while it is blocked again, or on pace
+  to hit its 5-hour limit (docs/quota-forecast.md), the rest are held, and go
+  once that clears.
+- The rest stay paused: their row reads "Paused by usage limit · queued #3" ("·
+  held" while the account holds them). A message from the user, **Resume now**
+  and **Don't resume** act at once, as before. A pause held past its deadline (a
+  day after the reset) asks the user, as any wait.
+
 ## The account is blocked
 
 The stop is also recorded as a refusing window of its own, `limit_stop`, reset

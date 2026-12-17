@@ -157,6 +157,13 @@ interface Look {
   at: string;
 }
 
+/** The limit gate's answer: who resumes now, and where the rest stand. */
+export interface LimitGate {
+  admit: string[];
+  /** Each held one's place in its account's queue, from 1, and why held. */
+  queued: Map<string, { position: number; held: string | null }>;
+}
+
 export interface WaitPort {
   store: Store;
   now(): number;
@@ -165,6 +172,12 @@ export interface WaitPort {
   append(sessionId: string, event: NewEvent): EventRecord;
   /** Whether the session's family is throttled: its wakes are held. */
   throttled(sessionId: string): boolean;
+  /**
+   * Of the usage-limit pauses that are due, which may resume now; the rest
+   * stay paused, queued (docs/limit-stop.md, "Resuming a few at a time").
+   * Left out, all of them.
+   */
+  limitGate?(due: { sessionId: string; wait: WaitEvent }[]): LimitGate;
   /**
    * Whether quiet mode's demo is on (docs/quiet.md): no command or gh is
    * run for a wait, and no wait ends at its deadline, until it is off.
@@ -369,6 +382,8 @@ export class WaitWatch {
   #again: Promise<void> | null = null;
   /** When the shared watch last looked; 0 for never. */
   #watchedAt = 0;
+  /** Due usage-limit pauses held in their account's queue, as last gated. */
+  #queued = new Map<string, { position: number; held: string | null }>();
   /** The newest look at each watched condition, by wait id and index. */
   readonly #looks = new Map<string, Look>();
   /** Each condition's error as last written to the log. */
@@ -574,6 +589,9 @@ export class WaitWatch {
             resumesAt: wait.limit.resumesAt,
             provider: wait.limit.provider,
             profile: wait.limit.profile,
+            ...(this.#queued.has(session.id)
+              ? { queued: this.#queued.get(session.id)! }
+              : {}),
           },
         }
         : {}),
@@ -1143,10 +1161,15 @@ export class WaitWatch {
 
   async #tick(): Promise<void> {
     const now = this.#port.now();
-    for (const [sessionId, { wait }] of [...this.#open]) {
-      const index = wait.conditions.findIndex((each) =>
+    const due = (wait: WaitEvent) =>
+      wait.conditions.findIndex((each) =>
         each.kind === "time" && Date.parse(each.at) <= now
       );
+    // Usage-limit pauses that fell due resume a few at a time.
+    const held = this.#gateLimits(due);
+    for (const [sessionId, { wait }] of [...this.#open]) {
+      const index = due(wait);
+      if (index >= 0 && held.has(sessionId)) continue;
       if (index >= 0) {
         const { at } = wait.conditions[index] as { at: string };
         this.#fire(sessionId, index, `it is ${shortTime(at)}`);
@@ -1171,6 +1194,39 @@ export class WaitWatch {
       }
     }
     for (const sessionId of this.#ended.keys()) this.#giveOwed(sessionId);
+  }
+
+  /**
+   * Asks the limit gate which due usage-limit pauses may resume now, and
+   * keeps where the rest stand for their rows. Returns those held.
+   */
+  #gateLimits(due: (wait: WaitEvent) => number): Set<string> {
+    const pending = [...this.#open].flatMap(([sessionId, { wait }]) =>
+      wait.limit && due(wait) >= 0 ? [{ sessionId, wait }] : []
+    );
+    const gate = this.#port.limitGate && pending.length > 0
+      ? this.#port.limitGate(pending)
+      : { admit: pending.map(({ sessionId }) => sessionId), queued: new Map() };
+    const before = this.#queued;
+    this.#queued = gate.queued;
+    for (const id of new Set([...before.keys(), ...gate.queued.keys()])) {
+      const was = before.get(id);
+      const is = gate.queued.get(id);
+      if (was?.position !== is?.position || was?.held !== is?.held) {
+        this.#port.changed(id);
+      }
+    }
+    const admitted = new Set(gate.admit);
+    return new Set(
+      pending.flatMap(({ sessionId }) =>
+        admitted.has(sessionId) ? [] : [sessionId]
+      ),
+    );
+  }
+
+  /** The usage-limit pauses held in a queue now, with their places. */
+  limitQueue(): Map<string, { position: number; held: string | null }> {
+    return new Map(this.#queued);
   }
 
   /** The user did something in helm: waits on it look at once. */

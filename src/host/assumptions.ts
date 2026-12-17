@@ -6,7 +6,9 @@
  * An agent notes one with the bus tool `note_assumption`, which may name an
  * earlier one it drops (`replaces`): that one is shown as superseded, never
  * deleted. The user locks one (a record, and a note on helm's channel to the
- * agent) or rejects one (with a message of their own, sent first). Only the
+ * agent) or rejects one (with a message of their own, sent first), or marks
+ * one seen: no opinion, no longer counted as open, and the agent is told
+ * nothing. A seen one can still be locked, rejected or replaced. Only the
  * user settles; an agent cannot replace what the user locked.
  * `docs/overview.md` has the design.
  */
@@ -42,7 +44,8 @@ export interface AssumptionEvent {
 /** `native` of a `helm.assumption.settled` event. Always the user's. */
 export interface AssumptionSettled {
   assumption: string;
-  verdict: "lock" | "reject";
+  /** `ack`: seen, with no opinion; a lock or reject may follow it. */
+  verdict: "lock" | "reject" | "ack";
   note?: string;
   issuedBy: string;
   origin: { kind: "human"; issuedBy: string };
@@ -88,8 +91,10 @@ export class AssumptionFold {
       }
       case ASSUMPTION_SETTLED_KIND: {
         const native = event.native as AssumptionSettled;
-        // The first settles it; the host refuses a second.
-        if (!this.#settled.has(native.assumption)) {
+        // The first settles it; the host refuses a second. Only a seen one
+        // may be settled again, by a lock or reject.
+        const before = this.#settled.get(native.assumption);
+        if (!before || before.native.verdict === "ack") {
           this.#settled.set(native.assumption, logged(event, native));
         }
         return true;
@@ -109,7 +114,12 @@ export class AssumptionFold {
     if (this.#supersededBy.has(id)) return "superseded";
     const settled = this.#settled.get(id);
     if (settled) {
-      return settled.native.verdict === "lock" ? "locked" : "rejected";
+      const verdict = settled.native.verdict;
+      return verdict === "lock"
+        ? "locked"
+        : verdict === "ack"
+        ? "acknowledged"
+        : "rejected";
     }
     return "open";
   }
@@ -233,7 +243,8 @@ export class AssumptionFold {
   }
 
   /**
-   * The user's lock or reject of an open assumption, or an AssumptionError.
+   * The user's lock, reject or ack of an open assumption (a lock or reject of
+   * a seen one too), or an AssumptionError.
    * Only a command of the user's settles one: never an agent, never helm.
    */
   settle(
@@ -248,14 +259,17 @@ export class AssumptionFold {
         "Only the user settles an assumption.",
       );
     }
-    if (verdict !== "lock" && verdict !== "reject") {
-      throw new AssumptionError("bad-verdict", "A verdict is lock or reject.");
+    if (verdict !== "lock" && verdict !== "reject" && verdict !== "ack") {
+      throw new AssumptionError(
+        "bad-verdict",
+        "A verdict is lock, reject or ack.",
+      );
     }
     if (typeof id !== "string" || !this.has(id)) {
       throw new AssumptionError("no-assumption", "No such assumption.");
     }
     const state = this.#state(id);
-    if (state !== "open") {
+    if (state !== "open" && !(state === "acknowledged" && verdict !== "ack")) {
       throw new AssumptionError(
         state === "superseded" ? "superseded" : "settled",
         state === "superseded"
@@ -342,6 +356,8 @@ export function settledEvent(native: AssumptionSettled): NewEvent {
     ASSUMPTION_SETTLED_KIND,
     native.verdict === "lock"
       ? `You locked assumption ${native.assumption}`
+      : native.verdict === "ack"
+      ? `You saw assumption ${native.assumption}, with no opinion`
       : `You rejected assumption ${native.assumption}`,
     native,
   );

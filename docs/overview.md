@@ -329,9 +329,11 @@ Nine event kinds, in the session's own log, append-only like every other:
   collapses the text to one line, and writes the origin. `replaces` names an
   earlier one the agent drops: that one reads as superseded from then on and
   stays in the log.
-- `helm.assumption.settled {assumption, verdict: "lock" | "reject", note?,
-  issuedBy, origin: {kind: "human", issuedBy}}`:
-  the user's, on an open one only; the first settles it. A lock comes from
+- `helm.assumption.settled {assumption, verdict: "lock" | "reject" | "ack",
+  note?, issuedBy, origin: {kind: "human", issuedBy}}`:
+  the user's, on an open one only; the first settles it, except that a seen one
+  (`ack`) may later be locked or rejected. An `ack` comes from
+  `settle-assumption` and tells the agent nothing. A lock comes from
   `settle-assumption`. A reject comes from a `prompt` with `rejects: "aN"`: helm
   checks the assumption is open before sending anything, sends the agent
   `[helm: the user rejects your assumption aN: “…”. What they want instead
@@ -406,18 +408,21 @@ wake, and at the top of the record a moved session's agent starts from
 brackets and curly quotes are made plain, so it cannot close the frame or open
 one of its own.
 
-**Assumptions.** Each is open, locked, rejected or superseded (replaced by a
-later one; a rejected one the agent replaced reads as superseded, with its
-reject kept). An agent may replace an open or rejected one, never a locked or
-already replaced one. A lock tells the agent, in a quiet note on helm's channel
-(`origin {kind: "system", reason: "assumption-locked"}`, never the user's input,
-starting no turn): "The user locked your assumption a2: “…” Hold to it. If one
-must change, ask the user." Only a running process takes a quiet note: one that
-is not running is told in helm's framing ahead of the input that next starts it
-(`[helm: The user locked …]`), so it knows before that turn's work; the logged
-prompt stays as the user typed it. What was told is logged, so a restart tells
-the rest and nothing twice. A reject tells the agent nothing of its own: the
-user's message is what it is told.
+**Assumptions.** Each is open, locked, rejected, acknowledged or superseded
+(replaced by a later one; a rejected one the agent replaced reads as superseded,
+with its reject kept). Acknowledged is the user's "Seen": no opinion, so it no
+longer counts as open (nor in the sidebar's "N assumptions open"), and sits in a
+"Seen (N)" fold where it can still be locked or rejected; the agent is told
+nothing of it. An agent may replace an open, acknowledged or rejected one, never
+a locked or already replaced one. A lock tells the agent, in a quiet note on
+helm's channel (`origin {kind: "system", reason: "assumption-locked"}`, never
+the user's input, starting no turn): "The user locked your assumption a2: “…”
+Hold to it. If one must change, ask the user." Only a running process takes a
+quiet note: one that is not running is told in helm's framing ahead of the input
+that next starts it (`[helm: The user locked …]`), so it knows before that
+turn's work; the logged prompt stays as the user typed it. What was told is
+logged, so a restart tells the rest and nothing twice. A reject tells the agent
+nothing of its own: the user's message is what it is told.
 
 On the overview an open one offers **🔒 Lock it** and **No, instead…**. The
 second opens a box under it ("What should it be instead?"): Reject and send (⌘↩)

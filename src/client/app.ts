@@ -8560,6 +8560,13 @@ export class HelmApp extends LitElement {
           assumption: assumption.id,
           verdict: "lock",
         }, `assume:${assumption.id}`),
+      acknowledge: (assumption) =>
+        this.#command({
+          kind: "settle-assumption",
+          sessionId: id,
+          assumption: assumption.id,
+          verdict: "ack",
+        }, `assume:${assumption.id}`),
       reject: async (assumption, words, files) =>
         (await this.#command({
           kind: "prompt",

@@ -941,7 +941,7 @@ export interface SessionRecord extends StoredSession {
 export interface SessionPhase {
   /** Its current pitch, unless the user dismissed it. */
   pitch?: { version: number; decided: boolean };
-  /** Assumptions the user has not locked or rejected. */
+  /** Assumptions the user has not locked, rejected or marked seen. */
   assumptions?: number;
   /** Its goal, for the row's tooltip; no chip shows it. */
   goal?: string;
@@ -1144,11 +1144,12 @@ export interface OverviewAssumption {
   /** The agent's words, never the user's. */
   text: string;
   at: string;
-  state: "open" | "locked" | "rejected" | "superseded";
+  /** `acknowledged`: the user saw it, with no opinion; no longer open. */
+  state: "open" | "locked" | "rejected" | "acknowledged" | "superseded";
   replaces?: string;
   supersededBy?: string;
   settled: {
-    verdict: "lock" | "reject";
+    verdict: "lock" | "reject" | "ack";
     note?: string;
     at: string;
   } | null;
@@ -1877,7 +1878,8 @@ export interface SettleAssumptionCommand extends CommandBase {
   sessionId: string;
   /** Its id, `a1`, `a2`, … */
   assumption: string;
-  verdict: "lock" | "reject";
+  /** `ack`: seen, with no opinion; the agent is told nothing. */
+  verdict: "lock" | "reject" | "ack";
   note?: string;
 }
 

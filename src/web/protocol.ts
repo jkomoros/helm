@@ -741,8 +741,11 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         dismissed: raw.dismissed,
       };
     case "settle-assumption": {
-      if (raw.verdict !== "lock" && raw.verdict !== "reject") {
-        throw new Error("verdict must be lock or reject");
+      if (
+        raw.verdict !== "lock" && raw.verdict !== "reject" &&
+        raw.verdict !== "ack"
+      ) {
+        throw new Error("verdict must be lock, reject or ack");
       }
       return {
         ...base,

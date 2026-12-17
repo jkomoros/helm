@@ -175,6 +175,7 @@ import {
   archiveAsk,
   contextGauge,
   contextRemaining,
+  fullModelId,
   nextAfterArchive,
   offeredModel,
   serviceAndModel,
@@ -7086,10 +7087,15 @@ export class HelmApp extends LitElement {
       models,
       this.#description?.topTierModels,
     );
+    const id = fullModelId(session, models);
+    const title = [
+      id && id !== name ? id : "",
+      tier === 4 ? "Top-tier model" : "",
+    ].filter(Boolean).join(" · ");
     return html`
       <span
         class="model-name"
-        title="${tier === 4 ? "Top-tier model" : ""}"
+        title="${title}"
       >${tier === 4
         ? html`<span class="top-tier">${TOP_TIER_MARK} </span>`
         : nothing}${modelSegments(name).map((segment) =>

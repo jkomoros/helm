@@ -1,6 +1,7 @@
 import { assertEquals } from "@std/assert";
 import {
   archiveAsk,
+  fullModelId,
   nextAfterArchive,
   serviceAndModel,
 } from "../src/client/session-model.ts";
@@ -34,6 +35,19 @@ Deno.test("a Codex session is named by its service and the model it reported", (
     serviceAndModel({ provider: "codex", model }, []);
   assertEquals(codex("gpt-6-astra"), "codex gpt-6-astra");
   assertEquals(codex(null), "codex");
+});
+
+Deno.test("an Antigravity session on a Gemini model is named just gemini", () => {
+  const agy = (model: string | null) =>
+    serviceAndModel({ provider: "antigravity", model }, []);
+  assertEquals(agy("gemini-4-canary-preview"), "gemini");
+  assertEquals(agy(null), "gemini");
+  // A model of another family it offers keeps its service and id.
+  assertEquals(agy("claude-sonnet-5-5"), "antigravity claude-sonnet-5-5");
+  assertEquals(
+    fullModelId({ model: "gemini-4-canary-preview" }, []),
+    "gemini-4-canary-preview",
+  );
 });
 
 Deno.test("the page offers a request to be archived only when it is the user's and the session rests", () => {

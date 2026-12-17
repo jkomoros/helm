@@ -149,10 +149,16 @@ Deno.test("a question waits until something is said to the session, or it is don
     asks: true,
     question: "Want me to push?",
   });
-  // Another session's child asks that one, not the human.
+  // Another session's child asks that one first, while it works.
   assertEquals(
     attentionOf({ ...idle, parentId: "p" }, store.attention("s")).asks,
     false,
+  );
+  // Once it does not, and did not answer, the question is the human's.
+  assertEquals(
+    attentionOf({ ...idle, parentId: "p" }, store.attention("s"), true)
+      .question,
+    "Want me to push?",
   );
   store.setSeen("s", { doneSeq: seen });
   assertEquals(attentionOf(idle, store.attention("s")).asks, false);
@@ -340,6 +346,12 @@ Deno.test("an action or a pitch it left open still asks while a message from ano
   assertEquals(during.asks, true);
   assertEquals(during.awaits?.kind, "pitch");
   assertEquals(during.unread, false);
+  // A sub-agent's pitch is the human's to decide, whatever its parent does.
+  assertEquals(
+    attentionOf({ ...working, parentId: "p" }, store.attention("s")).awaits
+      ?.kind,
+    "pitch",
+  );
   // The user's own answer clears it.
   store.appendEvent("s", prompt);
   assertEquals(attentionOf(working, store.attention("s")).asks, false);

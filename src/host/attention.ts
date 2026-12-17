@@ -9,8 +9,11 @@
  * - Asks: its turn has ended waiting on the human, and nobody has given it
  *   anything since. Seeing it does not clear it, as an answer is the task;
  *   replying does, and so does "Mark as done". It waits on them when
- *   - its last words end on a question. A session another one started asks
- *     that one, not the human, so this never counts for it;
+ *   - its last words end on a question. A session another one started
+ *     asks that one first: its question waits on the human only once its
+ *     parent is not working (it took the report and did not answer, as
+ *     parents are told never to ask the human again), or with no parent
+ *     in view (`parentIdle`). A parent's message to it answers it;
  *   - its agent said, with `waiting_on_user`, that it is blocked on the human
  *     doing something outside helm. Any session may: what it waits on is
  *     the human's to do, not its parent's;
@@ -21,8 +24,8 @@
  *     go"), and it called neither: a guessed approval, for any session;
  *   - its agent marked a pitch or plan, which waits on the human's decision.
  *     A decision on it also clears it, and so does dismissing it from the
- *     overview, with any question its message ended on. As with a
- *     question, a sub-agent's goes to its parent.
+ *     overview, with any question its message ended on. A sub-agent's too:
+ *     the decision is the human's, and its parent is told not to relay it.
  *
  * Neither shows for an archived session or a claims call. While it works
  * (on a message from another session, say), only an action or a pitch or
@@ -48,9 +51,14 @@ export interface Attention {
 export function attentionOf(
   session: Pick<StoredSession, "status" | "archived" | "role" | "parentId">,
   state: AttentionState | undefined,
+  /**
+   * For a session another started: its parent is not working, or is gone,
+   * so a question its last words end on is the human's to answer.
+   */
+  parentIdle = false,
 ): Attention {
   const notice = lifecycleNotice(session, state);
-  const attention = attentionOfWords(session, state);
+  const attention = attentionOfWords(session, state, parentIdle);
   return notice ? { ...attention, lifecycle: notice } : attention;
 }
 
@@ -76,6 +84,7 @@ export function lifecycleNotice(
 function attentionOfWords(
   session: Pick<StoredSession, "status" | "archived" | "role" | "parentId">,
   state: AttentionState | undefined,
+  parentIdle: boolean,
 ): Attention {
   const words = state?.lastWords;
   // An action or a mark it left open asks whether or not it has said
@@ -118,8 +127,8 @@ function attentionOfWords(
     return { unread, asks: false };
   }
   if (
-    marked && marked.byAgent && session.parentId === null &&
-    open(marked.seq) && marked.seq > (state.decidedSeq ?? 0) &&
+    marked && marked.byAgent && open(marked.seq) &&
+    marked.seq > (state.decidedSeq ?? 0) &&
     (marked.label === "pitch" || marked.label === "plan")
   ) {
     return {
@@ -128,8 +137,8 @@ function attentionOfWords(
       awaits: { kind: marked.label, mark: marked.seq },
     };
   }
-  const question = words && !working && session.parentId === null &&
-      open(words.seq)
+  const question = words && !working &&
+      (session.parentId === null || parentIdle) && open(words.seq)
     ? askingSentence(words.text)
     : null;
   if (question !== null) return { unread, asks: true, question };

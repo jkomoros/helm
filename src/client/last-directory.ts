@@ -16,15 +16,20 @@ export interface LastDirectory {
   worktree?: boolean;
 }
 
-/** The last choice kept, or null where there is none or it is unreadable. */
+/**
+ * The last choice kept, or null where there is none or it is unreadable. A
+ * path among `aliases` (an old name now a symlink) comes back as the real
+ * path it stands for.
+ */
 export function readLastDirectory(
   storage: Storage | null,
+  aliases: Record<string, string> = {},
 ): LastDirectory | null {
   try {
     const saved = JSON.parse(storage?.getItem(KEY) ?? "null");
     if (typeof saved?.cwd !== "string" || saved.cwd.trim() === "") return null;
     return {
-      cwd: saved.cwd,
+      cwd: Object.hasOwn(aliases, saved.cwd) ? aliases[saved.cwd] : saved.cwd,
       ...(typeof saved.worktree === "boolean"
         ? { worktree: saved.worktree }
         : {}),

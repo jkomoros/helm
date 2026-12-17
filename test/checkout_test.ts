@@ -1,6 +1,7 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { existsSync } from "node:fs";
 import {
+  folderAliases,
   folderChoices,
   inspectCheckout,
   isLinkedWorktree,
@@ -238,14 +239,39 @@ Deno.test("the folders offered are repositories, each once, newest first, never 
     ["/r/a", "/w/a/x", "/plain", "/r/a", "/gone", "/r/wt", "/w", "/r/b"],
     "/w/",
     10,
-    (dir) => there.has(dir),
+    (dir) => there.has(dir) ? dir : null,
     (dir) => dir === "/r/wt",
   );
   assertEquals(chosen, ["/r/a", "/plain", "/r/b"]);
   // The limit counts what is kept, not what was passed over.
   assertEquals(
-    folderChoices(["/w/x", "/r/a", "/r/b"], "/w", 1, () => true, () => false),
+    folderChoices(["/w/x", "/r/a", "/r/b"], "/w", 1, (d) => d, () => false),
     ["/r/a"],
+  );
+});
+
+Deno.test("a folder renamed with a symlink at its old name is offered once, by its new name", () => {
+  // /r/app-old -> /r/app; /w/old-name -> /w/x, under the worktrees root.
+  const links: Record<string, string> = {
+    "/r/app-old": "/r/app",
+    "/r/elsewhere": "/w/x",
+  };
+  const real = (dir: string) =>
+    links[dir] ?? (["/r/app", "/r/b", "/w/x"].includes(dir) ? dir : null);
+  assertEquals(
+    folderChoices(
+      ["/r/app-old", "/r/b", "/r/app", "/r/elsewhere", "/r/gone"],
+      "/w",
+      10,
+      real,
+      () => false,
+    ),
+    // As recent as the newer of its two names.
+    ["/r/app", "/r/b"],
+  );
+  assertEquals(
+    folderAliases(["/r/app-old", "/r/app", "/r/gone"], real),
+    { "/r/app-old": "/r/app" },
   );
 });
 
@@ -275,6 +301,69 @@ Deno.test("a new session is offered the repositories sessions ran in, not their 
   ]);
   Deno.removeSync(plain);
   await stop();
+});
+
+Deno.test("a repository renamed with a symlink left at its old name shows as one, by its new name", async () => {
+  const { other, host, store, start, stop } = await rig();
+  const old = `${other.dir}-old`;
+  Deno.symlinkSync(other.dir, old);
+  try {
+    // Sessions and a template from before the rename keep the old path.
+    store.createSession({
+      id: "before",
+      provider: "claude",
+      title: "before",
+      cwd: old,
+      repoRoot: old,
+      profile: "~/.claude",
+      mode: "auto",
+      sandbox: false,
+      sandboxWritePaths: [],
+    });
+    store.saveTemplate("t1", {
+      name: "app work",
+      description: "",
+      cwd: old,
+      provider: null,
+      profile: null,
+      model: null,
+      mode: null,
+      sandbox: null,
+      worktree: null,
+      instructions: "",
+      prompt: "",
+    }, "local");
+    // A session started through the old name runs in the new one.
+    const { sessionId } = await start(old);
+    const started = store.session(sessionId!)!;
+    assertEquals(started.cwd, other.dir);
+    assertEquals(started.repoRoot, other.dir);
+    // And so does one in a new worktree, beside the repository's others.
+    const { sessionId: wt } = await start(old, { worktree: "renamed-wt" });
+    assertEquals(store.session(wt!)!.repoRoot, other.dir);
+    const description = host.describe();
+    assertEquals(description.recentDirectories, [other.dir]);
+    assertEquals(description.directoryAliases, { [old]: other.dir });
+    assertEquals(description.templates[0].cwd, other.dir);
+    // The stored records are left as they were; what is shown is resolved.
+    assertEquals(store.session("before")!.cwd, old);
+    assertEquals(store.templates()[0].cwd, old);
+    const shown = host.listSessions().find((s) => s.id === "before")!;
+    assertEquals([shown.cwd, shown.repoRoot, shown.group], [
+      other.dir,
+      other.dir,
+      other.dir,
+    ]);
+    assertEquals(
+      new Set(
+        host.listSessions().map((s) => s.group),
+      ),
+      new Set([other.dir]),
+    );
+  } finally {
+    Deno.removeSync(old);
+    await stop();
+  }
 });
 
 Deno.test("what is out of place in a checkout is found, and what is ignored is not", () => {

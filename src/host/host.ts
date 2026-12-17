@@ -143,6 +143,7 @@ import { healCwd, healNote, healText, lostAction } from "./heal.ts";
 import {
   addWorktree,
   type CheckoutDirt,
+  folderAliases,
   folderChoices,
   GitError,
   HOME_BRANCH,
@@ -289,6 +290,7 @@ import {
   WaitWatch,
 } from "./waits.ts";
 import { reapWorktree } from "./reap.ts";
+import { shownDir } from "./real-dir.ts";
 import {
   type AcceptSuggestionCommand,
   type AnswerHeldActCommand,
@@ -365,6 +367,7 @@ import {
   type SessionRecord,
   type SessionRole,
   type SessionStatus,
+  type SessionTemplate,
   type SetGroupCommand,
   type SetMachineCommand,
   type SetParkedCommand,
@@ -1937,6 +1940,7 @@ export class AgentHost implements HostApi {
       signedOut: [...this.#signedOut],
       defaultSandbox: this.#config.defaultSandbox,
       recentDirectories: this.#folders(),
+      directoryAliases: folderAliases(this.#store.recentRepoRoots()),
       ...(this.#config.topTierModels
         ? { topTierModels: this.#config.topTierModels }
         : {}),
@@ -1944,7 +1948,7 @@ export class AgentHost implements HostApi {
         ? { profileColors: this.#config.profileColors }
         : {}),
       ...(this.#checkout ? { checkout: this.#checkout } : {}),
-      templates: this.#store.templates(),
+      templates: this.#templatesShown(),
       dreams: this.#dreams.list(),
       allowRules: this.#store.allowRules(),
       homeDir: homedir(),
@@ -2267,13 +2271,18 @@ export class AgentHost implements HostApi {
     const machines = this.#machinesOf(session.id);
     return {
       ...session,
+      // Shown by their real paths, so a repository renamed with a symlink
+      // left at its old name lists as one project; the stored session keeps
+      // the path it started in.
+      cwd: shownDir(session.cwd),
+      repoRoot: shownDir(session.repoRoot),
       ...(machines.length > 0 ? { machines } : {}),
       running: activity.running(),
       subagents: activity.subagents().map((agent) =>
         cleared.has(agent.id) ? { ...agent, cleared: true } : agent
       ),
       context: this.#contextOf(session).summary(),
-      group: session.groupRoot ?? session.repoRoot,
+      group: shownDir(session.groupRoot ?? session.repoRoot),
       ...this.#attentionOf(session),
       ...this.#waitOf(session),
       ...this.#busVets(session),
@@ -4326,7 +4335,17 @@ export class AgentHost implements HostApi {
   }
 
   #notifyTemplates(): void {
-    this.#notify({ type: "templates", templates: this.#store.templates() });
+    this.#notify({ type: "templates", templates: this.#templatesShown() });
+  }
+
+  /**
+   * The templates as the page shows them: a folder through a symlink (a
+   * repository renamed, its old name left as a link) as its real path.
+   */
+  #templatesShown(): SessionTemplate[] {
+    return this.#store.templates().map((template) =>
+      template.cwd ? { ...template, cwd: shownDir(template.cwd) } : template
+    );
   }
 
   /** What a template may choose among, as the new-session form offers it. */

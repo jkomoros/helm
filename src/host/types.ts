@@ -2437,6 +2437,12 @@ export interface HostDescription {
    * linked worktree.
    */
   recentDirectories: string[];
+  /**
+   * Old paths sessions ran in that are now symlinks to another folder (a
+   * repository renamed, its old name left as a link), each with its real
+   * path: so the page shows a directory it kept under its new name.
+   */
+  directoryAliases?: Record<string, string>;
   /** The other Macs linked to this helm; left out when none. */
   machines?: MachineDescription[];
   /**

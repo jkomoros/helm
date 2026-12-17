@@ -7279,22 +7279,46 @@ export class HelmApp extends LitElement {
     const say = (text: string) => () => {
       this.#tell(session, text, busy, quoted);
     };
-    const answers: DecisionAnswer[] = [{
-      label: "Approve",
-      title: "Give it your go, as your message",
-      primary: true,
-      key: "y",
-      run: say(ask.guessed ? "Approved: go ahead." : `Approved: ${ask.act}`),
-    }, {
-      label: "Don't",
-      title: "Tell it no",
-      key: "x",
-      run: say(
-        ask.guessed
-          ? "Not approved: don't do it."
-          : `Not approved: don't ${ask.act}`,
-      ),
-    }];
+    // A brief left for the user to copy belongs in a proposed session.
+    const copy = ask.step === true && /\b(?:copy|paste)\b/i.test(ask.act);
+    const answers: DecisionAnswer[] = ask.step
+      ? [
+        ...(copy
+          ? [{
+            label: "Propose as a session",
+            title: "Ask it to propose the session itself, for your one tap",
+            primary: true,
+            key: "y" as const,
+            run: say(
+              "Don't leave it for me to copy: propose it with " +
+                "spawn_session, its cwd set to the directory it is for, " +
+                "and I'll start it with one tap.",
+            ),
+          }]
+          : []),
+        {
+          label: "Done",
+          title: "Tell it you did it, as your message",
+          ...(copy ? {} : { primary: true, key: "y" as const }),
+          run: say("Done."),
+        },
+      ]
+      : [{
+        label: "Approve",
+        title: "Give it your go, as your message",
+        primary: true,
+        key: "y",
+        run: say(ask.guessed ? "Approved: go ahead." : `Approved: ${ask.act}`),
+      }, {
+        label: "Don't",
+        title: "Tell it no",
+        key: "x",
+        run: say(
+          ask.guessed
+            ? "Not approved: don't do it."
+            : `Not approved: don't ${ask.act}`,
+        ),
+      }];
     if (ask.link) {
       const link = ask.link;
       answers.push({
@@ -7306,7 +7330,11 @@ export class HelmApp extends LitElement {
     return {
       key: `approve:${session.id}:${ask.act}`,
       tone: "pitch",
-      label: ask.guessed ? "Seems to wait for your go" : "Wants your go to",
+      label: ask.step
+        ? "Seems to wait for you"
+        : ask.guessed
+        ? "Seems to wait for your go"
+        : "Wants your go to",
       ask: ask.guessed
         ? html`<blockquote class="approve-act">${
           markdown(ask.act)

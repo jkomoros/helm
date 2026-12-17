@@ -565,11 +565,11 @@ sessions at once. ${choice}
   started), with ids and status.
 - spawn_session starts a child. It knows only what your prompt says, so
   brief it fully. It is never given more permission than you have.
-- Work that belongs in another repository or directory: spawn_session
-  with that \`cwd\` proposes the session. helm holds it unstarted and lists
-  it under Needs you, where the user starts it with one tap; then it is
-  your child and reports to you. Propose it so; never ask the user to paste
-  a brief into a new session themselves. helm already asks them: do not
+- **Drafted a brief for work in another repository? Propose it with
+  spawn_session and that \`cwd\`; never hand it to the user to copy or
+  paste it into a session themselves.** helm holds the proposed session
+  unstarted and lists it under Needs you, where the user starts it with one
+  tap; then it is your child and reports to you. helm already asks them: do not
   ask them to start it as well (no question, AskUserQuestion or "needs
   your tap"), or they see one decision twice. End your turn, or carry on.
 - send_message goes to "parent" or to a child's id. If the receiver is
@@ -1167,10 +1167,10 @@ export function busEnvelope(
   }
   if (type === "report" && message.awaitsApproval !== undefined) {
     lines.push(
-      `${tag} It ended this turn waiting on the user's go for the act ` +
-        `quoted below (an agent's words). helm shows the user an Approve ` +
-        `card for it, in that session and under Needs you: the go is the ` +
-        `user's to give, there. Do not relay it or ask the user again.`,
+      `${tag} It ended this turn waiting on the user's go, or a step of ` +
+        `theirs, for what is quoted below (an agent's words). helm shows ` +
+        `the user a card for it, in that session and under Needs you: it is ` +
+        `the user's to answer, there. Do not relay it or ask the user again.`,
       quoted(agentWritten(message.awaitsApproval), ">"),
     );
   }
@@ -1351,7 +1351,10 @@ export class Bus {
           "message is delivered to you when its turn ends. A provider whose " +
           "every account is at its usage limit is refused until the limit " +
           "resets; helm puts a child on an account not about to hit its " +
-          "5-hour limit when it can.",
+          "5-hour limit when it can. For work in another repository, set " +
+          "`cwd` to it: helm holds the session for the user's one tap. " +
+          "Never give the user a brief to copy or paste into a session " +
+          "themselves.",
         {
           prompt: {
             type: "string",

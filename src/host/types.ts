@@ -315,6 +315,11 @@ export interface ApprovalAsk {
    */
   guessed?: boolean;
   /**
+   * Guessed too, but what the words hand the user is a step to do by hand
+   * ("copy this brief to your agents"), not a go: `act` is that sentence.
+   */
+  step?: boolean;
+  /**
    * A hand-off the agent proposed (`propose_handoff`): another session
    * should own this task. The user's Hand off sends that session this one's
    * original request, as the user's words, and archives this one.

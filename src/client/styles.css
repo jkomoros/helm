@@ -5411,10 +5411,12 @@ helm-info[open] .info-bubble {
 .ov-work,
 .ov-wait,
 .ov-needs,
+.ov-keepers,
 .ov-assumptions {
   margin: 0 0 12px;
 }
 
+.ov-keepers > header,
 .ov-assumptions > header {
   display: flex;
   flex-wrap: wrap;
@@ -7372,4 +7374,94 @@ helm-browser-view {
   border-radius: 999px;
   color: var(--notes);
   background: color-mix(in srgb, var(--notes) 14%, transparent);
+}
+
+/* A notes draft's open questions, as chips that open an answer box. */
+.draft-questions {
+  margin: 8px 0;
+}
+
+.draft-questions-title {
+  font-size: 11.5px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+
+.question-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.question-chip {
+  text-align: left;
+  white-space: normal;
+  max-width: 100%;
+  padding: 4px 11px;
+  border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--notes) 45%, transparent);
+  background: color-mix(in srgb, var(--notes) 9%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.question-chip:hover,
+.question-chip.open {
+  background: color-mix(in srgb, var(--notes) 20%, transparent);
+  border-color: var(--notes);
+}
+
+.draft-questions .decision-reply {
+  margin-top: 8px;
+}
+
+/* Words the user kept from a notes session, with copy and unkeep. */
+.ov-keepers > ul {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+
+.keeper {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--notes);
+  border-radius: 6px;
+  background: var(--raised);
+}
+
+.keeper-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.keeper-text.clamped {
+  max-height: 7.5em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black 70%, transparent);
+}
+
+.keeper-text > :first-child {
+  margin-top: 0;
+}
+
+.keeper-text > :last-child {
+  margin-bottom: 0;
+}
+
+.keeper-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
 }

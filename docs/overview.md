@@ -187,6 +187,14 @@ user. Nor does a question or a go read from its last words: those get the unread
 dot alone (`#notesQuiet` in the host). What it asks by a tool still goes to
 Needs you.
 
+The draft's **Open questions** list is drawn as chips (`draftQuestions`):
+tapping one opens an answer box under it, and Answer sends "Re: <question> —
+<answer>" as the user's message. **Keepers**: in a notes session, Keep on a
+selection (beside Comment), or "keep" in an agent message's ⋯ menu, pins the
+words to a Keepers list on the overview, each with copy and ✕ to unkeep. Each is
+a `helm.keeper` event (`src/host/keepers.ts`), folded by `OverviewFold`; the
+agent is not told.
+
 ## Lifecycle
 
 One line per change, read left to right: **PR → CI → landed → deployed →

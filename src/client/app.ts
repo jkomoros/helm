@@ -149,6 +149,7 @@ import {
   heldStart,
   lastSaid,
   newestReply,
+  questionAnswer,
   type SessionView,
   ViewChoice,
   waitingOnTitle,
@@ -710,6 +711,10 @@ export class HelmApp extends LitElement {
     this.addEventListener("mark-message", (event) => {
       const { seq, label } = (event as CustomEvent).detail;
       if (this.#currentId) this.#markMessage(this.#currentId, seq, label);
+    });
+    this.addEventListener("keep-message", (event) => {
+      const { seq, text } = (event as CustomEvent).detail;
+      if (this.#currentId) this.#keep(this.#currentId, text, seq);
     });
     this.addEventListener("vet-bus", (event) => {
       const sessionId = this.#currentId;
@@ -1439,6 +1444,29 @@ export class HelmApp extends LitElement {
 
   #markMessage(sessionId: string, seq: number, label: string): void {
     this.#command({ kind: "mark-message", sessionId, seq, label, op: "mark" });
+  }
+
+  /** Keeps words of a notes session's on its Keepers list. */
+  async #keep(sessionId: string, text: string, seq?: number): Promise<void> {
+    const receipt = await this.#command({
+      kind: "keep",
+      sessionId,
+      text,
+      ...(seq === undefined ? {} : { seq }),
+    }, `keep:${sessionId}`);
+    if (receipt.status === "succeeded") this.#note("Kept on the overview");
+  }
+
+  /** Keeps the selected words, from the chat or a card. */
+  #keepSelected(): void {
+    const spot = this.#selected;
+    if (!spot) return;
+    this.#keep(spot.sessionId, spot.quote, spot.seq);
+    this.#selected = null;
+    if (this.#selectionTimer) clearTimeout(this.#selectionTimer);
+    this.#selectionTimer = null;
+    document.getSelection()?.removeAllRanges();
+    this.requestUpdate();
   }
 
   /** Opens claims' add box with a locked assumption's words beside it. */
@@ -8782,6 +8810,7 @@ export class HelmApp extends LitElement {
           <helm-transcript
             class="transcript"
             .working="${session.status === "working"}"
+            .notes="${session.kind === "notes"}"
           ></helm-transcript>
         </div>
         ${session.overage === "held" ? this.#overageCard(session) : nothing}
@@ -8864,6 +8893,9 @@ export class HelmApp extends LitElement {
             : null,
           quote: () => this.#quoteSelected(),
           start: () => this.#startComment(),
+          ...(session.kind === "notes"
+            ? { keep: () => this.#keepSelected() }
+            : {}),
           send: () => this.#sendComment(),
           sending: this.#busy.has("comment-send"),
           add: () => this.#addComment(),
@@ -8931,6 +8963,18 @@ export class HelmApp extends LitElement {
           (session.awaits?.kind === "pitch" || session.awaits?.kind === "plan")
         ? session.awaits.mark
         : null,
+      answer: async (question, answer, files) =>
+        (await this.#command({
+          kind: "prompt",
+          sessionId: id,
+          text: questionAnswer(question, answer),
+          ...(files.length > 0 ? { files: sentFiles(files) } : {}),
+        }, `answer:${id}`)).status === "succeeded",
+      unkeep: (keeper) =>
+        this.#command(
+          { kind: "unkeep", sessionId: id, keeper },
+          `keep:${keeper}`,
+        ),
       dismiss: (mark) => this.#dismissMark(id, mark),
       restore: (mark) =>
         this.#command({

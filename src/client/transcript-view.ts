@@ -12,6 +12,8 @@ import { renderMarkdown } from "./markdown.ts";
 
 /** Labels the menu offers; any other can be typed. */
 const MARK_CHOICES = ["pitch", "plan", "report"] as const;
+/** The menu's choice that keeps a message, not a label. */
+const KEEP = "\u0000keep";
 
 /**
  * A small "⋯" menu to mark a message with a label: one the page knows, or
@@ -20,6 +22,8 @@ const MARK_CHOICES = ["pitch", "plan", "report"] as const;
 function markMenu(
   choose: (label: string) => void,
   labels: readonly string[] = MARK_CHOICES,
+  /** In a notes session: keeps the whole message on Keepers. */
+  keep?: () => void,
 ): TemplateResult {
   return html`
     <select
@@ -31,11 +35,13 @@ function markMenu(
         const select = event.currentTarget as HTMLSelectElement;
         let label = select.value;
         select.value = "";
+        if (label === KEEP) return keep?.();
         if (label === "other") label = prompt("Mark it as:")?.trim() ?? "";
         if (label) choose(label);
       }}"
     >
       <option value="" selected>⋯</option>
+      ${keep ? html`<option value="${KEEP}">keep</option>` : nothing}
       ${labels.map((label) =>
         html`<option value="${label}">mark as ${label}</option>`
       )}
@@ -127,6 +133,8 @@ export class TranscriptView extends LitElement {
   scope = "";
   /** Shown under the last item while the session is working. */
   working = false;
+  /** A notes session: the agent's messages offer Keep. */
+  notes = false;
   /**
    * Sub-agent calls still running, by the session's own account. A call
    * that started one in the background has its result at once, so the call
@@ -178,15 +186,27 @@ export class TranscriptView extends LitElement {
    * The agent marks its own pitches; this is the user's quiet override, a
    * "⋯" shown on hover, and faintly on touch.
    */
-  #markMenu(seq: number, labels?: readonly string[]) {
+  #markMenu(seq: number, labels?: readonly string[], keep?: string) {
     if (this.scope !== "") return nothing;
-    return markMenu((label) =>
-      this.dispatchEvent(
-        new CustomEvent("mark-message", {
-          bubbles: true,
-          detail: { seq, label },
-        }),
-      ), labels);
+    return markMenu(
+      (label) =>
+        this.dispatchEvent(
+          new CustomEvent("mark-message", {
+            bubbles: true,
+            detail: { seq, label },
+          }),
+        ),
+      labels,
+      keep !== undefined && this.notes
+        ? () =>
+          this.dispatchEvent(
+            new CustomEvent("keep-message", {
+              bubbles: true,
+              detail: { seq, text: keep },
+            }),
+          )
+        : undefined,
+    );
   }
 
   /** Shows a different transcript or scope from its end. */
@@ -591,7 +611,7 @@ export class TranscriptView extends LitElement {
             data-quote-seq="${item.seq}"
             data-quote-who="${this.scope ? "sub-agent" : "agent"}"
             data-key="${item.key}">${this
-              .#markMenu(item.seq)}${copyButton(
+              .#markMenu(item.seq, undefined, item.text)}${copyButton(
                 item.text,
                 "msg-corner",
               )}${unsafeHTML(

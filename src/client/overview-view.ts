@@ -13,6 +13,7 @@ import type {
   FamilyLanding,
   HeldAct,
   OverviewAssumption,
+  OverviewKeeper,
   OverviewMark,
   OverviewMember,
   OverviewProgress,
@@ -35,6 +36,7 @@ import {
 import { busGist } from "./model.ts";
 import {
   draftChanged,
+  draftQuestions,
   findQuote,
   foldedMembers,
   landingLabel,
@@ -105,6 +107,17 @@ export interface OverviewContext {
   since?: unknown;
   /** The seq of the pitch or plan the session waits on a decision on. */
   awaited: number | null;
+  /**
+   * Answers a notes draft's open question: sends "Re: <question> —
+   * <answer>" as the user's message; true once it has gone.
+   */
+  answer: (
+    question: string,
+    answer: string,
+    files: Attachment[],
+  ) => Promise<boolean>;
+  /** Takes a keeper off a notes session's Keepers list. */
+  unkeep: (keeper: number) => void;
   /** Takes a mark off the overview; the page offers Undo. */
   dismiss: (mark: OverviewMark) => void;
   /** Puts a dismissed mark back on the overview. */
@@ -171,6 +184,8 @@ export function commentPopover(options: {
   quote: () => void;
   /** Opens the box on the selection. */
   start: () => void;
+  /** Keeps the selection on a notes session's Keepers list. */
+  keep?: () => void;
   /** Sends the box's quote and words now. */
   send: () => void;
   sending: boolean;
@@ -183,7 +198,11 @@ export function commentPopover(options: {
   const width = globalThis.innerWidth ?? 800;
   const height = globalThis.innerHeight ?? 600;
   // Centred on the selection, kept whole inside the window.
-  const half = options.commenting ? Math.min(210, width / 2 - 8) + 8 : 110;
+  const half = options.commenting
+    ? Math.min(210, width / 2 - 8) + 8
+    : options.keep
+    ? 150
+    : 110;
   const left = Math.min(Math.max(spot.x, half), width - half);
   const top = Math.min(spot.y + 10, height - 70);
   if (!options.commenting) {
@@ -204,6 +223,14 @@ export function commentPopover(options: {
           aria-keyshortcuts="q"
           @click="${options.quote}"
         >Add to message</button>
+        ${options.keep
+          ? html`
+            <button
+              title="Keep these words on the overview's Keepers"
+              @click="${options.keep}"
+            >Keep</button>
+          `
+          : nothing}
       </div>
     `;
   }
@@ -541,6 +568,8 @@ function markCard(
             )}
           </div>
         `
+        : draft && !stale && !dismissed && draftQuestions(mark.text)
+        ? draftText(mark, draftQuestions(mark.text)!, context)
         : html`<div class="ov-text" data-comment-on="${
           mark.author ===
               "agent"
@@ -590,6 +619,119 @@ function markCard(
         `
         : nothing}
     </article>
+  `;
+}
+
+/**
+ * A notes draft with its open questions drawn as chips: tapping one opens a
+ * box under it, whose answer goes to the session as the user's message,
+ * "Re: <question> — <answer>".
+ */
+function draftText(
+  mark: OverviewMark,
+  cut: NonNullable<ReturnType<typeof draftQuestions>>,
+  context: OverviewContext,
+): TemplateResult {
+  const session = context.session.id;
+  const text = (part: string) =>
+    part.trim()
+      ? html`<div class="ov-text" data-comment-on="${mark.seq}">${
+        markdown(part, session)
+      }</div>`
+      : nothing;
+  const keyOf = (index: number) => `question:${mark.seq}:${index}`;
+  const opened = cut.questions.findIndex((_, index) =>
+    context.open.has(keyOf(index))
+  );
+  return html`
+    ${text(cut.before)}
+    <div class="draft-questions">
+      <div class="draft-questions-title">Open questions</div>
+      <div class="question-chips">${cut.questions.map((question, index) =>
+        html`
+          <button
+            class="question-chip ${index === opened ? "open" : ""}"
+            aria-expanded="${index === opened}"
+            title="Answer this question"
+            @click="${() => {
+              // One box at a time: opening one closes the other.
+              if (opened >= 0 && opened !== index) {
+                context.toggle(keyOf(opened));
+              }
+              context.toggle(keyOf(index));
+            }}"
+          >${inlineMarkdown(question)}</button>
+        `
+      )}</div>
+      ${opened >= 0
+        ? steerBox({
+          placeholder: "Your answer…",
+          main: true,
+          send: "Answer",
+          title: "Send your answer to this question",
+          attach: context.replyFiles(`question:${session}:${mark.seq}`),
+          run: async (answer, files) => {
+            const sent = await context.answer(
+              cut.questions[opened],
+              answer,
+              files,
+            );
+            if (sent) context.toggle(keyOf(opened));
+            return sent;
+          },
+        }, context.busy(`answer:${session}`))
+        : nothing}
+    </div>
+    ${text(cut.after)}
+  `;
+}
+
+/**
+ * The words the user kept from a notes session, oldest first, each with a
+ * copy button and a way to take it off the list.
+ */
+function keepersSection(
+  overview: SessionOverview,
+  context: OverviewContext,
+): TemplateResult | typeof nothing {
+  const keepers = overview.keepers ?? [];
+  if (keepers.length === 0) return nothing;
+  const row = (keeper: OverviewKeeper) => {
+    const key = `keeper:${keeper.seq}`;
+    const open = context.open.has(key);
+    // A whole message kept is clamped until opened.
+    const long = keeper.text.split("\n").length > 5 ||
+      keeper.text.length > 400;
+    return html`
+      <li class="keeper">
+        <div class="keeper-text md ${long && !open
+          ? "clamped"
+          : ""}">${markdown(keeper.text, context.session.id)}</div>
+        <div class="keeper-actions">
+          ${long
+            ? html`<button class="plain" @click="${() =>
+              context.toggle(key)}">${open ? "Less" : "More"}</button>`
+            : nothing}
+          ${copyButton(keeper.text, "keeper-copy")}
+          <button
+            class="plain keeper-unkeep"
+            aria-label="Unkeep"
+            title="Take it off Keepers"
+            ?disabled="${context.busy(`keep:${keeper.seq}`)}"
+            @click="${() => context.unkeep(keeper.seq)}"
+          >✕</button>
+        </div>
+      </li>
+    `;
+  };
+  return html`
+    <section class="ov-keepers">
+      <header>
+        <h2>Keepers</h2>
+        <span class="muted">${keepers.length}</span>
+      </header>
+      <ul>${keepers.map((keeper) => keyed(keeper.seq, row(keeper)))}</ul>
+    </section>
   `;
 }
 
@@ -1603,6 +1745,7 @@ export function overviewView(given: OverviewContext): TemplateResult {
   const said = context.said;
   const parts: Record<string, () => unknown> = {
     marks: () => markCards(overview, context),
+    keepers: () => keepersSection(overview, context),
     assumptions: () => assumptionsSection(overview, context),
     work: () => workSection(overview, context),
     needs: () => needsSection(overview, context),

@@ -652,7 +652,8 @@ export type OverviewSection =
   | "work"
   | "needs"
   | "said"
-  | "reply";
+  | "reply"
+  | "keepers";
 
 /**
  * The order of an overview, top to bottom: what the agent put to the user
@@ -677,6 +678,7 @@ export function overviewLayout(
     ...(overview.marks.length > 0 || (overview.dismissed?.length ?? 0) > 0
       ? ["marks" as const]
       : []),
+    ...(overview.keepers?.length ? ["keepers" as const] : []),
     "assumptions",
     "work",
     "needs",
@@ -738,4 +740,60 @@ export function draftChanged(
     draftLooks.set(sessionId, look);
   }
   return look.before !== null && look.before < seq;
+}
+
+/**
+ * A notes draft cut around its "Open questions" section: the Markdown before
+ * and after it, and the section's list items, each a question the user can
+ * answer by a tap. The section is a heading (or a line in bold, or ending in
+ * a colon) named "Open questions", and runs to the next heading; it is cut
+ * out only when it holds nothing but its list, so no words are lost. Null
+ * when there is none.
+ */
+export function draftQuestions(
+  text: string,
+): { before: string; questions: string[]; after: string } | null {
+  const lines = text.split("\n");
+  const title =
+    /^\s{0,3}(?:#{1,6}\s+|\*\*|__)?\s*open questions\s*(?:\*\*|__)?:?\s*(?:\*\*|__)?\s*#*\s*$/i;
+  const start = lines.findIndex((line) => title.test(line));
+  if (start < 0) return null;
+  const heading = /^\s{0,3}(?:#{1,6}\s|(?:\*\*|__)[^*_].*(?:\*\*|__):?\s*$)/;
+  let end = start + 1;
+  while (end < lines.length && !heading.test(lines[end])) end++;
+  const body = lines.slice(start + 1, end);
+  const item = /^(\s*)(?:[-*+]|\d{1,9}[.)])\s+(\S.*)$/;
+  const questions: string[] = [];
+  // The list ends at the first line of prose not under it: that, and what
+  // follows, stays in the draft after the chips.
+  let tail = body.length;
+  for (const [index, line] of body.entries()) {
+    if (!line.trim()) continue;
+    const found = line.match(item);
+    if (found && found[1].length < 2) {
+      questions.push(found[2].replace(/^\[[ xX]\]\s+/, "").trim());
+    } else if (questions.length > 0 && /^\s+\S/.test(line)) {
+      // A nested item or a continued line belongs to the question above.
+      questions[questions.length - 1] += ` ${
+        line.trim().replace(/^(?:[-*+]|\d{1,9}[.)])\s+/, "")
+      }`;
+    } else if (questions.length > 0) {
+      tail = index;
+      break;
+    } else {
+      // Prose before any question: leave the draft whole.
+      return null;
+    }
+  }
+  if (questions.length === 0) return null;
+  return {
+    before: lines.slice(0, start).join("\n"),
+    questions,
+    after: [...body.slice(tail), ...lines.slice(end)].join("\n"),
+  };
+}
+
+/** What a tapped open question sends: the question, then the answer. */
+export function questionAnswer(question: string, answer: string): string {
+  return `Re: ${question.replace(/\s+/g, " ").trim()} — ${answer.trim()}`;
 }

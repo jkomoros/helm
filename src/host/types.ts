@@ -2336,8 +2336,9 @@ export interface ProfileLimit {
   updatedAt: string;
   /**
    * How fast it is being used, in fraction of the window an hour, as the
-   * forecast estimates it (docs/quota-forecast.md). Only for the windows it
-   * forecasts, and only once there is anything to go on.
+   * forecast estimates it (docs/quota-forecast.md): the weekly window's over
+   * the last day, a 5-hour window's over the last 45 minutes. Only for those
+   * windows, and only once there is anything to go on.
    */
   rate?: number | null;
   /**

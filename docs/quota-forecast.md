@@ -49,11 +49,37 @@ one with no figures is fresh, its week starting when first drawn on. A step
 whose demand cannot be met is dry; consecutive dry steps are a gap, ending when
 some account resets.
 
+## The 5-hour warning
+
+The weekly forecast does not look at 5-hour windows, but an account can still
+hit one mid-afternoon with no warning. So each 5-hour window (any window named
+`five_hour`, other-models pools included) also gets a `rate`, over a shorter
+look-back (`shortRate` in `src/host/forecast.ts`):
+
+- The climb over the last 45 minutes of its current run, from the last sample
+  before then, else the first within it. Samples from before its last reset are
+  left out.
+- With under 10 minutes of that, its average since it began (reset less 5
+  hours), once it has run 15 minutes; before that, nothing.
+
+At that pace, `shortHitAt` says when it reaches 100%. If that is before its
+reset, and it is at least 20% used (less is noise), the account is **on pace to
+hit its limit**:
+
+- Its usage row says `5h limit ~11:40a` in the reset's place, amber (the blocked
+  red is kept for an account already at its limit); its hover says when it would
+  hit, when the window resets, and that helm starts new work elsewhere first.
+- The Usage head, open or folded, says `⚠ Gemini 5h limit ~11:40a`, after any
+  `⛔ … blocked` and before the weekly forecast.
+- `chooseProfile` ranks it with accounts that run short of their week: after
+  every account with room, so new sessions and sub-agents go elsewhere when they
+  can. It is not refused: alone, it is still chosen.
+
 ## Left out, on purpose
 
-- 5-hour windows: they refill within hours, and the usage rows already show
-  them. Model-specific weekly windows (Opus, Sonnet) and Gemini's other-models
-  pool likewise.
+- 5-hour windows in the weekly forecast: they refill within hours; the warning
+  above covers them. Model-specific weekly windows (Opus, Sonnet) and Gemini's
+  other-models weekly pool likewise.
 - Plans of different sizes: a percent of one account is taken as a percent of
   any other.
 - Reserve accounts and usage credits are not coverage.

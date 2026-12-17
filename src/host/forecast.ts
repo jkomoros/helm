@@ -167,3 +167,71 @@ export function forecastCoverage(
   }
   return forecasts;
 }
+
+/**
+ * A short window, one that refills within hours (5-hour, of any model pool):
+ * the windows the short-window warning watches.
+ */
+export function isShortWindow(window: string): boolean {
+  return window.includes("five_hour");
+}
+
+/** How far back a short window's pace looks: its recent burst of work. */
+const SHORT_LOOK_BACK_MS = 45 * 60_000;
+/** Less history than this, and the window's own average is the guess. */
+const SHORT_ENOUGH_MS = 10 * 60_000;
+/** A short window's length, for its average when history is thin. */
+const SHORT_WINDOW_MS = 5 * HOUR;
+/** Used less than this, and no warning: too little to go on. */
+export const SHORT_RISK_FLOOR = 0.2;
+
+/**
+ * How fast a short window is being used now, in fraction of it an hour: the
+ * climb over the last 45 minutes of its current run (samples from before
+ * its last reset are left out), from the last sample before then, else the
+ * first since. With under 10 minutes of that, its average since it began,
+ * once it has run 15 minutes. Null with nothing to go on.
+ */
+export function shortRate(
+  samples: readonly Pick<LimitSample, "utilization" | "resetsAt" | "at">[],
+  limit: Pick<ProfileLimit, "utilization" | "resetsAt">,
+  now: number,
+): number | null {
+  if (limit.utilization === null || limit.resetsAt === null) return null;
+  const resetsAt = limit.resetsAt * 1000;
+  if (resetsAt <= now) return null;
+  const began = resetsAt - SHORT_WINDOW_MS;
+  const since = now - SHORT_LOOK_BACK_MS;
+  const run = samples.filter((sample) =>
+    sample.at <= now && sample.resetsAt === limit.resetsAt
+  );
+  if (began < since) {
+    const baseline = run.filter((sample) => sample.at < since).at(-1);
+    const first = baseline ?? run.find((sample) => sample.at >= since);
+    const from = baseline ? since : first?.at;
+    if (first && from !== undefined && now - from >= SHORT_ENOUGH_MS) {
+      return Math.max(0, limit.utilization - first.utilization) /
+        ((now - from) / HOUR);
+    }
+  }
+  if (now - began < 15 * 60_000) return null;
+  return limit.utilization / ((now - began) / HOUR);
+}
+
+/**
+ * When, in ms, a short window reaches its limit at its pace (`rate`), if
+ * that is before it resets; null when it is not on pace to, is refusing
+ * already, is under `SHORT_RISK_FLOOR`, or has no pace.
+ */
+export function shortHitAt(
+  limit: Pick<ProfileLimit, "status" | "utilization" | "resetsAt" | "rate">,
+  now: number,
+): number | null {
+  if (limit.status !== "allowed" || limit.utilization === null) return null;
+  if (limit.resetsAt === null || !limit.rate || limit.rate <= 0) return null;
+  if (limit.utilization < SHORT_RISK_FLOOR) return null;
+  const resetsAt = limit.resetsAt * 1000;
+  if (resetsAt <= now) return null;
+  const hit = now + Math.max(0, 1 - limit.utilization) / limit.rate * HOUR;
+  return hit < resetsAt ? hit : null;
+}

@@ -955,20 +955,21 @@ refusing window counting as full and one past its reset as spent) that are not
 projected to run out before their reset, one signed in with no figures counting
 as unused; then those helm knows nothing of, neither figures nor login (fresh,
 used elsewhere, or signed out: it cannot tell); then those with room that their
-own pace runs dry before their reset, the one falling least short first; then
-those at 80% or more, least used first. Claude's weekly limit on its top-tier
-model alone (`seven_day_scope`, `src/host/usage-scope.ts`) is left out, as a
-session on any other model is not held to it. One known to be signed out is
-never chosen. Ties go to the configured default, then to the order profiles are
-listed in, so with no figures at all the configured default stands. A reserve
-profile is never chosen. The form marks its pick "Resets soonest" (it resets
-first of those with room to last) or "Most to spare", or "Default" when it knew
-nothing; its hover gives the numbers ("21% of the week used, resets in 28h; at
-its pace ~75% would go unused"). It keeps a profile chosen by hand. A sub-agent
-is picked for afresh, so a family's work goes where the quota is; spawn_session
-cannot name a profile. The provider's own in-process sub-agents (Claude's Agent
-tool, Codex's collaboration threads) run inside their session and stay on its
-profile.
+own pace runs dry before their reset, the one falling least short first, and
+those whose 5-hour window is on pace to hit its limit before it resets (the pace
+of its last 45 minutes, docs/quota-forecast.md); then those at 80% or more,
+least used first. Claude's weekly limit on its top-tier model alone
+(`seven_day_scope`, `src/host/usage-scope.ts`) is left out, as a session on any
+other model is not held to it. One known to be signed out is never chosen. Ties
+go to the configured default, then to the order profiles are listed in, so with
+no figures at all the configured default stands. A reserve profile is never
+chosen. The form marks its pick "Resets soonest" (it resets first of those with
+room to last) or "Most to spare", or "Default" when it knew nothing; its hover
+gives the numbers ("21% of the week used, resets in 28h; at its pace ~75% would
+go unused"). It keeps a profile chosen by hand. A sub-agent is picked for
+afresh, so a family's work goes where the quota is; spawn_session cannot name a
+profile. The provider's own in-process sub-agents (Claude's Agent tool, Codex's
+collaboration threads) run inside their session and stay on its profile.
 
 In the sidebar each profile has one usage bar, read the same on every row: the
 all-models week fills it and gives its percentage and reset (`primary` in
@@ -976,7 +977,9 @@ all-models week fills it and gives its percentage and reset (`primary` in
 window, tagged with its kind). Every other window is a tick on the same scale
 (the 5-hour hanging from the top, the top-tier model's tall and violet). One at
 80% or more turns its tick amber or red and adds its small tag (`5h`, `✦`) after
-the percentage, without taking the main number.
+the percentage, without taking the main number. An account on pace to hit its
+5-hour limit before that window resets says `5h limit ~11:40a` in amber where
+its reset would be, and the Usage head warns of it too, open or folded.
 
 Where this should grow:
 

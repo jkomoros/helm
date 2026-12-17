@@ -7,16 +7,21 @@
  *
  * On the other Mac:
  *
+ *   curl -fsSL <home's address>/join | bash    does all of it
+ *
+ * or, from a checkout of helm there:
+ *
  *   deno task machine join <home's address>    asks for the code
  *   deno task machine run                      the link itself
  *
  * See docs/machines.md.
  */
 
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { loadConfig } from "../src/config.ts";
 import { Enrolment, parseCode } from "../src/machines/enrolment.ts";
+import { JOIN_HEADER, machineName } from "../src/machines/join.ts";
 import {
   homeAddress,
   type LinkConfig,
@@ -37,15 +42,28 @@ function enrolment(): Enrolment {
   return new Enrolment(dataDir);
 }
 
-function readLink(): LinkConfig {
+function existingLink(): LinkConfig | null {
   try {
     return JSON.parse(Deno.readTextFileSync(LINK_FILE));
   } catch {
-    return fail("This Mac is not linked. Run `deno task machine join` first.");
+    return null;
   }
 }
 
-const [action, argument] = Deno.args;
+function readLink(): LinkConfig {
+  return existingLink() ??
+    fail("This Mac is not linked. Run `deno task machine join` first.");
+}
+
+function saveLink(config: LinkConfig): void {
+  Deno.mkdirSync(dirname(LINK_FILE), { recursive: true, mode: 0o700 });
+  Deno.writeTextFileSync(LINK_FILE, `${JSON.stringify(config, null, 2)}\n`, {
+    mode: 0o600,
+  });
+  Deno.chmodSync(LINK_FILE, 0o600);
+}
+
+const [action, argument, wanted] = Deno.args;
 switch (action) {
   case "add": {
     if (!argument) {
@@ -85,18 +103,38 @@ ${argument}:
       const config: LinkConfig = { home, ...parseCode(code ?? "") };
       const why = await whyRefused(config);
       if (why) fail(`Not linked. Home says: ${why}`);
-      Deno.mkdirSync(dirname(LINK_FILE), { recursive: true, mode: 0o700 });
-      Deno.writeTextFileSync(
-        LINK_FILE,
-        `${JSON.stringify(config, null, 2)}\n`,
-        { mode: 0o600 },
-      );
-      Deno.chmodSync(LINK_FILE, 0o600);
+      saveLink(config);
       console.log(`Linked as ${config.name}. Agents on ${home} that you let use
 ${config.name} can now run commands on this Mac while this runs:
 
   deno task machine run                  in this terminal
   scripts/launchd.sh install machine     always`);
+    } catch (error) {
+      fail((error as Error).message);
+    }
+    break;
+  }
+  case "enrol": {
+    // The join script's step: home links this Mac on the word of the
+    // Tailscale login it comes with, so there is no code to carry over.
+    try {
+      const home = homeAddress(argument ?? "");
+      const before = existingLink();
+      if (before?.home === home && await whyRefused(before) === null) {
+        console.log(`Already linked as ${before.name}.`);
+        break;
+      }
+      const response = await fetch(`${home}/join/enrol`, {
+        method: "POST",
+        headers: { [JOIN_HEADER]: "1" },
+        body: wanted || machineName(hostname()),
+        redirect: "error",
+      });
+      const text = await response.text();
+      if (!response.ok) fail(`Not linked. Home says: ${text}`);
+      const config: LinkConfig = { home, ...parseCode(text) };
+      saveLink(config);
+      console.log(`Linked as ${config.name}.`);
     } catch (error) {
       fail((error as Error).message);
     }

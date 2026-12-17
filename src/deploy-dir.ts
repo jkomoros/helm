@@ -100,6 +100,22 @@ export async function exportCommit(
   return path;
 }
 
+/** One commit's files as a gzipped tar: only what git tracks, so no data. */
+export async function archiveCommit(
+  checkout: string,
+  commit: string | null,
+): Promise<Uint8Array<ArrayBuffer>> {
+  if (commit === null) throw new Error("helm does not know its own commit");
+  const { success, stdout, stderr } = await new Deno.Command("git", {
+    args: ["-C", checkout, "archive", "--format=tar.gz", commit],
+    stdin: "null",
+  }).output();
+  if (!success) {
+    throw new Error(`git archive: ${new TextDecoder().decode(stderr).trim()}`);
+  }
+  return new Uint8Array(stdout);
+}
+
 /** Points `current` at a copy that passed its checks: launchd starts it. */
 export function setCurrent(checkout: string, commit: string): void {
   const root = join(checkout, DEPLOY_DIR);

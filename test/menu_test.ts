@@ -661,6 +661,11 @@ Deno.test("a session's menu gives it a linked machine and takes it back", () => 
   const items = (
     record: SessionRecord,
     provider: ProviderDescription = { ...claude, usesMachines: true },
+    home?: string,
+    machines = [
+      { name: "laptop", connected: true, host: "mbp" as string | null },
+      { name: "mini", connected: false, host: null },
+    ],
   ) => {
     const menu = sessionMenu(record, {
       current: false,
@@ -672,10 +677,8 @@ Deno.test("a session's menu gives it a linked machine and takes it back", () => 
       showingCleared: false,
       moving: false,
       groups: [],
-      machines: [
-        { name: "laptop", connected: true, host: "mbp" },
-        { name: "mini", connected: false, host: null },
-      ],
+      machines,
+      home,
       actions,
     }).find((item) =>
       item.kind === "submenu" && item.label === "Machines it may use"
@@ -696,6 +699,20 @@ Deno.test("a session's menu gives it a linked machine and takes it back", () => 
   assertEquals(items(session({ sandbox: true }))![0].disabled, true);
   // A provider whose sessions cannot use one is offered none.
   assertEquals(items(session(), claude), null);
+
+  // The line for linking a Mac is there before any is linked, where the
+  // page's own address is one another Mac can reach.
+  const able = { ...claude, usesMachines: true };
+  const [add, ...rest] = items(session(), able, "https://home.test:4780", [])!;
+  assertEquals(rest, []);
+  calls.length = 0;
+  add.run();
+  assertEquals(calls, [[
+    "copy",
+    "curl -fsSL https://home.test:4780/join | bash",
+    "the line to paste",
+  ]]);
+  assertEquals(items(session(), able, "http://127.0.0.1:4780", []), null);
 });
 
 Deno.test("the header menu leads to Claims, with its count, sounds and the link", () => {

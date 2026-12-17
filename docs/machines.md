@@ -60,6 +60,26 @@ for good, where the link gives it to one session at a time.
 
 ### Linking a Mac
 
+On the Mac to link, signed in to the tailnet as a login helm allows:
+
+```sh
+curl -fsSL https://<home>:4780/join | bash
+```
+
+That is all of it. The Mac needs no Deno, git, GitHub login or helm checkout:
+home serves the script and its own code. It installs both, with a Deno of its
+own, in `~/.local/share/helm-link`, links the Mac under its computer name
+(`| bash -s -- laptop` names it), and keeps the link running from launchd. Run
+it again to update it.
+
+There is no code to carry across because the Tailscale login already proves who
+is asking, and because of which way the trust goes: linking a Mac lets home's
+agents act on _that Mac_, and gives the Mac nothing on home. No session can use
+it until the human says so. The request that links must carry a header no web
+page can send it, and is refused with an `Origin`.
+
+By hand, from a helm checkout on the other Mac:
+
 1. On home: `deno task machine add laptop`. It prints a code, once.
 2. On the laptop, in a helm checkout:
    `deno task machine join https://<home>:4780`, and paste the code.
@@ -194,14 +214,10 @@ What has to change in the host first: it looks at the session's directory itself
 (that it exists, its repository, its pull requests), and asks a driver `isLive`
 synchronously. Those become questions for the session's machine.
 
-This waits for the agent bus and the claims work to land. All three rewrite the
-same parts of `host.ts`, and this one is worth little until a second Mac is in
-daily use.
+It is worth little until a second Mac is in daily use.
 
 ## Not done yet
 
-- Codex sessions have no machine tools. They come with the bus's transport for
-  Codex (a stdio MCP server).
 - Stopping a sub-agent does not stop a command it has running on a machine.
   Stopping the session does.
 - Copying files. An agent can have the machine fetch (`git`, `curl`, `scp`), but
@@ -209,4 +225,4 @@ daily use.
 - Output arrives when the command ends, not as it runs.
 - helm does not know which machine the page is open on, so "this Mac" means
   something to an agent only through the machine's name.
-- A machine's checkout of helm is updated by hand.
+- A machine's copy of helm is updated by running the join line again.

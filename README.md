@@ -145,9 +145,7 @@ a Mac that stays on, they can still install an app on the laptop you are at, or
 look after what runs there.
 
 ```sh
-deno task machine add laptop            # where helm runs; prints a code
-deno task machine join https://…:4780   # on the laptop, which asks for it
-scripts/launchd.sh install machine      # on the laptop, to keep it linked
+curl -fsSL https://<helm's tailnet address>:4780/join | bash   # on that Mac
 ```
 
 No session may use it until you say so, in the session's menu under **Machines

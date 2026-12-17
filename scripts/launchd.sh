@@ -21,8 +21,8 @@
 set -euo pipefail
 
 case "${2:-}" in
-  '') label="dev.helm.server" task="start" log="helm.log" deploy=1 ;;
-  machine) label="dev.helm.machine" task="machine run" log="machine.log" deploy= ;;
+  '') label="dev.helm.server" task="start" log="helm.log" deploy=1 wait= ;;
+  machine) label="dev.helm.machine" task="machine run" log="machine.log" deploy= wait=--wait ;;
   *) echo "the second argument is \`machine\` or nothing" >&2; exit 2 ;;
 esac
 plist="$HOME/Library/LaunchAgents/$label.plist"
@@ -49,8 +49,9 @@ case "${1:-}" in
       program=("$deno" task $task)
       start=""
     fi
-    # Replace a previous install rather than fail on it.
-    launchctl bootout "$domain/$label" 2>/dev/null || true
+    # Replace a previous install rather than fail on it. The link's is waited
+    # for: launchd refuses a job whose last one is still ending.
+    launchctl bootout ${wait:+"$wait"} "$domain/$label" 2>/dev/null || true
     cat >"$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

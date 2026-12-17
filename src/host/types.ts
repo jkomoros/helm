@@ -283,6 +283,25 @@ export const REAPED_KIND = "helm.reaped";
 export interface WaitingOnUserEvent {
   /** One line: what the user is to do, as the agent put it. */
   action: string;
+  /** A message the agent drafted for the user to send (`ask_user_to_send`). */
+  send?: SendDraft;
+}
+
+/**
+ * A short message an agent drafted for the user to send someone outside
+ * helm, by `ask_user_to_send`: to point a collaborator at an issue, pull
+ * request or doc and ask their view. helm never sends it: the user copies
+ * it, sends it themselves, and may pass the answer back.
+ */
+export interface SendDraft {
+  /** Who, as the agent named them: "bob". */
+  to: string;
+  /** Where, as the agent named it: "chat", "email". */
+  via: string;
+  /** The draft: a couple of sentences, with the link. */
+  message: string;
+  /** A link that opens the app or thread to send it in, if the agent had one. */
+  link?: string;
 }
 
 /**
@@ -292,7 +311,7 @@ export interface WaitingOnUserEvent {
  * with nothing it waited on having happened (docs/self-park.md).
  */
 export type Awaits =
-  | { kind: "action"; action: string }
+  | { kind: "action"; action: string; send?: SendDraft }
   | { kind: "pitch" | "plan"; mark: number }
   | { kind: "deadline"; summary: string; days: number };
 

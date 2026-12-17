@@ -38,6 +38,10 @@ export function asksLabel(
   if (!session.asks) return null;
   switch (session.awaits?.kind) {
     case "action":
+      if (session.awaits.send) {
+        const { to, via } = session.awaits.send;
+        return `Send to ${to} · ${via}`;
+      }
       return `Waiting on you: ${session.awaits.action.replaceAll("`", "")}`;
     case "pitch":
       return "Pitch to approve";

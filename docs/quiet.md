@@ -39,10 +39,13 @@ already starts:
 | Bus messages, a child's brief, peers' messages                          | bus `#held` reason `quiet`                    | held, given by `flushAll` at the end                |
 | Claims runs, template suggestions                                       | `ClaimsEngine.held`, `#maybeLookForTemplates` | not armed; re-armed at the end                      |
 | An agent's heavy commands                                               | Claude PreToolUse `commandCheck`              | denied, with "park_until the end"                   |
+| An agent's commands that change systems elsewhere                       | `commandCheck`; Codex/Antigravity approvals   | denied, with "park_until the end"                   |
+| `run_on_machine` (a command on another Mac)                             | `machineTools`' `deferred`                    | refused, with "park_until the end"                  |
+| Spawning or proposing a session                                         | bus `#held` reason `quiet`                    | the child's brief is held, given at the end         |
 
 A family the user types to during the demo is exempt (`#quietRoots`): what they
-asked for runs as usual, heavy commands included. The exemption ends with the
-demo.
+asked for runs as usual, heavy commands and changes elsewhere included. The
+exemption ends with the demo.
 
 ## Heavy commands
 
@@ -63,6 +66,36 @@ The deferral is logged in the session's transcript (`helm.quiet`). The agent is
 told to do what it can without the command, call `park_until` for the end, and
 end its turn. Its wake is held until quiet ends.
 
+## Changes elsewhere
+
+During a demo nothing may change the systems being shown, whatever an agent's
+own instructions say. `elsewhereCommand` reads a shell line the same way and
+flags what changes a system other than this checkout:
+
+- remote shells and copies: `ssh`, `scp`, `sftp`, `mosh`, `rsync` to or from a
+  `host:`;
+- deploys: `gcloud`, `az`, `aws` and `doctl` with a changing verb anywhere
+  (`deploy`, `ssh`, `scp`, `create`, `delete`, `update`, `restart`, `sync`,
+  `update-…` and the like), `kubectl apply|rollout|delete|…`,
+  `helm upgrade|install|…`, `terraform`/`tofu apply|destroy`, `pulumi up`,
+  `fly deploy`, `vercel`, `firebase|netlify|wrangler deploy`, `railway up`,
+  `ansible-playbook`, `gh workflow run`, `gh release create|upload|edit|delete`,
+  `npm|cargo publish`;
+- installs and upgrades of software, here or on the Mac being shown:
+  `brew install|upgrade|…`, `mas`, `softwareupdate`, `installer`,
+  `launchctl load|kickstart|…`.
+
+`sudo` is read past like the other wrappers. `quiet.light` lets one through (for
+example `"ssh build-box"`); `quiet.heavy` is for heavy commands only. A low
+battery does not touch this class: it is not about power.
+
+`run_on_machine` is deferred whatever its command: it changes another Mac.
+
+Codex and Antigravity have no per-command hook, but they ask helm before a shell
+command their sandbox does not allow. During a demo such a request for a heavy
+command or a change elsewhere is refused with the same text, before any "Always
+allow" rule could let it.
+
 ## Low battery
 
 On battery below `quiet.lowBattery` percent (30; 0 turns it off), read from
@@ -74,8 +107,9 @@ battery". A Mac without a battery is read once.
 ## Known gaps
 
 - Codex and Antigravity have no per-command hook. What would start their turns
-  (bus messages, wakes) is held like any other. But a turn already running when
-  the demo began can still run a heavy command.
+  (bus messages, wakes) is held like any other, and a command they ask about is
+  refused (above). But a turn already running when the demo began can still run
+  a command their sandbox or mode lets through without asking.
 - Work already running continues unless the user ticks the box to stop it.
 - Later: a local endpoint for Shortcuts or a Focus mode, the calendar, and an
   explicit `request_resource` tool.

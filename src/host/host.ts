@@ -66,6 +66,7 @@ import { renamedEvent } from "./rename.ts";
 import {
   DEFAULT_QUIET_CONFIG,
   deferredText,
+  elsewhereCommand,
   heavyCommand,
   lowBatteryNote,
   type Power,
@@ -3324,25 +3325,41 @@ export class AgentHost implements HostApi {
         if (deny) return { deny };
       }
     }
-    const demo = this.#quietHolds(sessionId);
+    const deny = this.#quietDeferral(sessionId, command);
+    if (deny) return { deny };
     const battery = this.#quiet.status().lowBattery;
-    if (!demo && battery === null) return null;
+    if (battery === null) return null;
     const what = heavyCommand(command, this.#quiet.config);
+    return what ? { note: lowBatteryNote(what, battery) } : null;
+  }
+
+  /**
+   * Why a demo defers this shell command, or null: it is heavy or
+   * disruptive, or it changes a system elsewhere (docs/quiet.md). Logged in
+   * the session's transcript when it is.
+   */
+  #quietDeferral(
+    sessionId: string,
+    command: string,
+    /** Set where any command is elsewhere: one run on another Mac. */
+    elsewhere?: string,
+  ): string | null {
+    if (!this.#quietHolds(sessionId)) return null;
+    const heavy = elsewhere ? null : heavyCommand(command, this.#quiet.config);
+    const what = heavy ?? elsewhere ??
+      elsewhereCommand(command, this.#quiet.config);
     if (!what) return null;
-    if (demo) {
-      const until = this.#quiet.status().demo!.until;
-      this.#append(
-        sessionId,
-        helmEvent(
-          "helm.quiet",
-          "system",
-          `Deferred \`${what}\` until the demo ends`,
-          { type: "deferred", what, command },
-        ),
-      );
-      return { deny: deferredText(what, until) };
-    }
-    return { note: lowBatteryNote(what, battery!) };
+    this.#append(
+      sessionId,
+      helmEvent(
+        "helm.quiet",
+        "system",
+        `Deferred \`${what}\` until the demo ends`,
+        { type: "deferred", what, command },
+      ),
+    );
+    const until = this.#quiet.status().demo!.until;
+    return deferredText(what, until, heavy ? "heavy" : "elsewhere");
   }
 
   /** A demo ended: what it held goes on. */
@@ -5727,6 +5744,9 @@ export class AgentHost implements HostApi {
           // Asked at each call: the human can change it while the agent
           // works.
           allowed: () => this.#usableMachines(session.id),
+          // A command on another Mac changes it: a demo defers it.
+          deferred: (command) =>
+            this.#quietDeferral(session.id, command, "run_on_machine"),
           newId: this.#newId,
         })
         : []),
@@ -8987,6 +9007,15 @@ export class AgentHost implements HostApi {
     // A shell command the user always allows runs unasked, and the log
     // says which rule let it (allow-rules.ts). Never for Claude.
     const command = shellCommand(request.tool, request.input);
+    // During a demo, what quiet defers is refused here for the providers
+    // with no per-command hook (Claude's is `commandCheck`), before any
+    // rule could let it.
+    if (command !== null && asking.provider !== "claude") {
+      const deferred = this.#quietDeferral(sessionId, command);
+      if (deferred) {
+        return Promise.resolve({ outcome: "deny", message: deferred });
+      }
+    }
     const rule = command === null || asking.provider === "claude"
       ? null
       : allowedBy(this.#store.allowRules(), asking.provider, command, {

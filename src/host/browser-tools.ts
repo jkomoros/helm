@@ -6,6 +6,7 @@
 
 import { type Browser, BrowserBusy } from "../browser/browser.ts";
 import { type Key, KEYS, type Page } from "../browser/page.ts";
+import { siteAllows, SITES_MAX, sitesOf } from "../browser/sites.ts";
 import type { SessionTool, ToolOutcome } from "./driver.ts";
 
 export interface BrowserToolsOptions {
@@ -17,6 +18,20 @@ export interface BrowserToolsOptions {
    * agent works.
    */
   refusal(): string | null;
+  /**
+   * The sites the human keeps this session to; `null` is every site. Asked
+   * at each call.
+   */
+  sites(): string[] | null;
+  /**
+   * Asks the human, with a card, to let this session use the browser on
+   * `sites`, and resolves with what the agent is told of their answer.
+   */
+  request(
+    sites: string[],
+    why: string,
+    signal?: AbortSignal,
+  ): Promise<ToolOutcome>;
   /** What to call another session, in a refusal. */
   titleOf(sessionId: string): string;
 }
@@ -26,7 +41,9 @@ export const BROWSER_INSTRUCTIONS =
   "The browser_* tools drive a Chrome of helm's own that the user may be " +
   "signed in to, so what you do there you do as them. Use it for a site " +
   "that needs their sign-in or real interaction; for a public page your " +
-  "own fetch and search are quicker. Never type a password or a one-time " +
+  "own fetch and search are quicker. The user says which sites you may " +
+  "use: ask with browser_request, naming the sites and why. Never type a " +
+  "password or a one-time " +
   "code: if a site asks the user to sign in, say so and ask them to do it. " +
   "One session holds the browser at a time; call browser_release when you " +
   "are done with it.";
@@ -38,7 +55,7 @@ function refused(text: string): ToolOutcome {
 const URL_MAX = 4000;
 
 export function browserTools(options: BrowserToolsOptions): SessionTool[] {
-  const { browser, sessionId, refusal, titleOf } = options;
+  const { browser, sessionId, refusal, sites, titleOf } = options;
 
   /** Runs `act` on the tab, or says why this session cannot. */
   async function onPage(
@@ -48,7 +65,7 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
     if (reason !== null) return refused(reason);
     let page: Page;
     try {
-      page = await browser.page(sessionId);
+      page = await browser.page(sessionId, sites());
     } catch (error) {
       if (error instanceof BrowserBusy) {
         return refused(
@@ -65,9 +82,17 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
       );
     }
     try {
-      return await act(page);
+      const outcome = await act(page);
+      // A click or a key may have sent the tab somewhere it may not go.
+      const stopped = browser.takeStopped();
+      return stopped
+        ? { ...outcome, text: `${outcome.text}\n\n${stopped}` }
+        : outcome;
     } catch (error) {
-      return refused(error instanceof Error ? error.message : String(error));
+      const stopped = browser.takeStopped();
+      return refused(
+        stopped ?? (error instanceof Error ? error.message : String(error)),
+      );
     }
   }
 
@@ -78,6 +103,47 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
   }
 
   return [
+    {
+      name: "browser_request",
+      description:
+        "Asks the user to let this session use helm's browser, which they " +
+        "may be signed in to, on the sites you name. They see a card with " +
+        "the sites and your reason, and answer it; this call returns when " +
+        "they do. Ask only when the task needs a site that wants their " +
+        "sign-in or real interaction, name only the sites it needs, and " +
+        "ask again later for one you did not foresee.",
+      parameters: {
+        sites: {
+          type: "string",
+          description:
+            "The sites' host names, with commas between: github.com, " +
+            "linear.app. A name covers the hosts under it",
+        },
+        why: {
+          type: "string",
+          description: "One sentence for the user: what you will do there",
+        },
+      },
+      run(args, signal) {
+        const asked = sitesOf(String(args.sites ?? ""));
+        if (asked.bad.length > 0) {
+          return Promise.resolve(refused(
+            `Not a site's host name: ${asked.bad.join(", ")}. Give names ` +
+              "such as github.com.",
+          ));
+        }
+        if (asked.sites.length === 0 || asked.sites.length > SITES_MAX) {
+          return Promise.resolve(
+            refused(`Name between 1 and ${SITES_MAX} sites.`),
+          );
+        }
+        const why = String(args.why ?? "").trim().slice(0, 500);
+        if (!why) {
+          return Promise.resolve(refused("Say why, for the user, in `why`."));
+        }
+        return options.request(asked.sites, why, signal);
+      },
+    },
     {
       name: "browser_navigate",
       asksPermission: true,
@@ -102,6 +168,14 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
           return Promise.resolve(
             refused("Only an http or https URL can be opened."),
           );
+        }
+        const allowed = sites();
+        if (refusal() === null && !siteAllows(allowed, parsed.href)) {
+          return Promise.resolve(refused(
+            `${parsed.host} is not one of the sites the user lets this ` +
+              `session use (${(allowed ?? []).join(", ")}). Ask for it ` +
+              "with browser_request if the task needs it.",
+          ));
         }
         return onPage(async (page) => {
           await page.navigate(parsed.href);

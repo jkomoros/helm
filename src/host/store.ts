@@ -251,7 +251,9 @@ CREATE TABLE IF NOT EXISTS session_machines (
 CREATE TABLE IF NOT EXISTS session_browser (
   session_id TEXT PRIMARY KEY,
   granted_by TEXT NOT NULL,
-  granted_at TEXT NOT NULL
+  granted_at TEXT NOT NULL,
+  -- A JSON list of the sites it is kept to; null is every site.
+  sites TEXT
 ) WITHOUT ROWID;
 -- Saved starts for a new session. A null field is the form's own default.
 CREATE TABLE IF NOT EXISTS templates (
@@ -650,6 +652,11 @@ export class Store {
         "ALTER TABLE sessions ADD COLUMN makes_templates " +
           "INTEGER NOT NULL DEFAULT 0",
       );
+    }
+    const browser = this.#db.prepare("PRAGMA table_info(session_browser)")
+      .all().map((column) => column.name);
+    if (!browser.includes("sites")) {
+      this.#db.exec("ALTER TABLE session_browser ADD COLUMN sites TEXT");
     }
   }
 
@@ -2152,12 +2159,18 @@ export class Store {
 
   // The browser
 
-  grantBrowser(sessionId: string, grantedBy: string): void {
+  /** Lets a session use the browser, on `sites` or with `null` on any. */
+  grantBrowser(
+    sessionId: string,
+    grantedBy: string,
+    sites: readonly string[] | null = null,
+  ): void {
     this.#run(
-      "INSERT OR REPLACE INTO session_browser VALUES (?, ?, ?)",
+      "INSERT OR REPLACE INTO session_browser VALUES (?, ?, ?, ?)",
       sessionId,
       grantedBy,
       this.#timestamp(),
+      sites === null ? null : JSON.stringify(sites),
     );
   }
 
@@ -2165,12 +2178,23 @@ export class Store {
     this.#run("DELETE FROM session_browser WHERE session_id = ?", sessionId);
   }
 
-  /** Whether a human lets the session use helm's browser. */
-  sessionBrowser(sessionId: string): boolean {
-    return this.#all(
-      "SELECT 1 FROM session_browser WHERE session_id = ?",
+  /**
+   * Whether a human lets the session use helm's browser, and on which
+   * sites (`null`: any). Undefined when they do not.
+   */
+  sessionBrowser(
+    sessionId: string,
+  ): { sites: string[] | null } | undefined {
+    const [row] = this.#all(
+      "SELECT sites FROM session_browser WHERE session_id = ?",
       sessionId,
-    ).length > 0;
+    );
+    if (!row) return undefined;
+    return {
+      sites: typeof row.sites === "string"
+        ? JSON.parse(row.sites) as string[]
+        : null,
+    };
   }
 
   /** The profiles the user paused (see `#setProfilePaused` in host.ts). */

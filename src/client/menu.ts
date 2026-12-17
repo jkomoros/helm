@@ -447,15 +447,19 @@ export function sessionMenu(
     ...(context.browser && provider?.usesMachines && !claims
       ? [
         action(
-          session.browser === "holding"
-            ? "May use the browser (using it now)"
-            : "May use the browser",
+          (session.browserSites
+            ? `May use the browser on ${sitesLabel(session.browserSites)}`
+            : "May use the browser") +
+            (session.browser === "holding" ? " (using it now)" : ""),
           () => actions.setBrowser(!session.browser),
           {
             checked: session.browser !== undefined,
             disabled: !session.browser && session.sandbox,
             title: session.browser
-              ? "Takes it back: this session can no longer act in helm's " +
+              ? (session.browserSites
+                ? `It asked for ${session.browserSites.join(", ")}. `
+                : "") +
+                "Takes it back: this session can no longer act in helm's " +
                 "browser."
               : session.sandbox
               ? "A sandboxed session cannot use the browser."
@@ -850,4 +854,11 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
       }]
       : []),
   ];
+}
+
+/** A session's sites, short enough for a menu's line. */
+function sitesLabel(sites: readonly string[]): string {
+  return sites.length > 2
+    ? `${sites[0]} and ${sites.length - 1} more`
+    : sites.join(" and ");
 }

@@ -8,7 +8,7 @@
  * this file does not know about is still shown.
  */
 
-import { type HeldAct, PANEL_ACT } from "../host/types.ts";
+import { BROWSER_ACT, type HeldAct, PANEL_ACT } from "../host/types.ts";
 
 export type Input = Record<string, unknown>;
 
@@ -569,6 +569,7 @@ const LOOKUPS: Record<string, { verb: string; key: string }> = {
 
 /** What the card's heading says. */
 export function heldTitle(act: Pick<HeldAct, "toolName" | "input">): string {
+  if (act.toolName === BROWSER_ACT) return "Use your browser";
   const view = heldView(act);
   switch (view.kind) {
     case "command":
@@ -610,6 +611,9 @@ export function heldTitle(act: Pick<HeldAct, "toolName" | "input">): string {
 export function heldButtons(
   act: Pick<HeldAct, "toolName" | "input">,
 ): { allow: string; deny: string } {
+  if (act.toolName === BROWSER_ACT) {
+    return { allow: "Allow on these sites", deny: "Don't allow" };
+  }
   const view = heldView(act);
   switch (view.kind) {
     case "command":
@@ -676,6 +680,10 @@ function baseName(path: string): string {
 export function needsLabel(
   act: Pick<HeldAct, "toolName" | "input">,
 ): NeedsLabel {
+  if (act.toolName === BROWSER_ACT) {
+    const sites = Array.isArray(act.input.sites) ? act.input.sites : [];
+    return { text: "use the browser", code: short(sites.join(", ")) };
+  }
   const view = heldView(act);
   switch (view.kind) {
     case "command":

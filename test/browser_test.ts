@@ -3,6 +3,10 @@ import { Browser, BrowserBusy } from "../src/browser/browser.ts";
 import { Cdp, chromeArgs, type Launched } from "../src/browser/cdp.ts";
 import { type AxNode, outline, OUTLINE_MAX } from "../src/browser/page.ts";
 import { inputCommand, parseBrowserInput } from "../src/browser/view.ts";
+import { DatabaseSync } from "node:sqlite";
+import { siteAllows, sitesOf } from "../src/browser/sites.ts";
+import { heldTitle } from "../src/client/held-model.ts";
+import { BROWSER_ACT } from "../src/host/types.ts";
 import { browserTools } from "../src/host/browser-tools.ts";
 import type { SessionTool } from "../src/host/driver.ts";
 import { AgentHost } from "../src/host/host.ts";
@@ -35,7 +39,7 @@ function fakeChrome(answers: Record<string, (params: Json) => Json> = {}) {
         }),
         "Target.attachToTarget": () => ({ sessionId: "tab-session" }),
         "Page.getFrameTree": () => ({
-          frameTree: { frame: { url: "https://example.com/" } },
+          frameTree: { frame: { id: "main", url: "https://example.com/" } },
         }),
         "Page.navigate": () => {
           queueMicrotask(() =>
@@ -112,12 +116,16 @@ function toolsFor(
   browser: Browser,
   sessionId: string,
   refusal: () => string | null = () => null,
+  sites: string[] | null = null,
 ): Map<string, SessionTool> {
   return new Map(
     browserTools({
       browser,
       sessionId,
       refusal,
+      sites: () => sites,
+      request: (asked, why) =>
+        Promise.resolve({ text: `${asked.join(" ")}: ${why}` }),
       titleOf: (id) => `the ${id} session`,
     }).map((tool) => [tool.name, tool]),
   );
@@ -540,11 +548,24 @@ async function rig(withBrowser = true) {
     assert(message.type === "command");
     return await host.execute(message.command);
   };
+  /** The human answers the one act that is held. */
+  const answer = async (decision: "allow" | "deny", note?: string) => {
+    const [act] = host.pendingHeldActs();
+    return await command({
+      kind: "answer-held-act",
+      sessionId: act.sessionId,
+      heldActId: act.id,
+      digest: act.digest,
+      decision,
+      ...(note ? { note } : {}),
+    });
+  };
   return {
     host,
     chrome,
     browser,
     command,
+    answer,
     async session(extra: Record<string, unknown> = {}) {
       const receipt = await command({
         kind: "start",
@@ -752,5 +773,201 @@ Deno.test("a helm with no browser has no view of one", async () => {
   } finally {
     await web.stop();
     await helm.stop();
+  }
+});
+
+Deno.test("a site is a host name, and stands for the hosts under it", () => {
+  assertEquals(sitesOf("GitHub.com, https://linear.app/team *.example.com"), {
+    sites: ["example.com", "github.com", "linear.app"],
+    bad: [],
+  });
+  assertEquals(sitesOf("com nope/ github.com").bad, ["com", "nope/"]);
+  assert(siteAllows(["example.com"], "https://app.example.com/x"));
+  assert(siteAllows(["example.com"], "http://example.com./"));
+  assert(!siteAllows(["example.com"], "https://example.com.evil.test/"));
+  assert(!siteAllows(["example.com"], "https://notexample.com/"));
+  assert(!siteAllows(["example.com"], "file:///etc/passwd"));
+  assert(siteAllows(null, "https://anything.test/"));
+  assert(!siteAllows(null, "chrome://settings"));
+});
+
+Deno.test("a session kept to sites is stopped on the network, wherever the tab was sent from", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  try {
+    const tools = toolsFor(browser, "one", () => null, ["example.com"]);
+    const off = await tools.get("browser_navigate")!.run({
+      url: "https://other.test/",
+    });
+    assert(off.isError);
+    assert(off.text.includes("other.test is not one of the sites"));
+    assertEquals(chrome.launches, 0, "refused before Chrome is started");
+
+    assert(
+      !(await tools.get("browser_navigate")!.run({
+        url: "https://app.example.com/",
+      })).isError,
+    );
+    const guard = chrome.sent.find(({ method }) => method === "Fetch.enable");
+    assertEquals(guard?.params, {
+      patterns: [{ urlPattern: "*", resourceType: "Document" }],
+    });
+
+    const answered = (requestId: string) =>
+      chrome.sent.find(({ method, params }) =>
+        method.startsWith("Fetch.") && params.requestId === requestId
+      );
+    // A link the page followed, to a site it may use, and to one it may not.
+    chrome.emit("Fetch.requestPaused", {
+      requestId: "ok",
+      frameId: "main",
+      request: { url: "https://example.com/next" },
+    });
+    chrome.emit("Fetch.requestPaused", {
+      requestId: "away",
+      frameId: "main",
+      request: { url: "https://other.test/landing" },
+    });
+    // What the page embeds is its own business.
+    chrome.emit("Fetch.requestPaused", {
+      requestId: "frame",
+      frameId: "inner",
+      request: { url: "https://widgets.test/captcha" },
+    });
+    await until(() => answered("frame") !== undefined);
+    assertEquals(answered("ok")?.method, "Fetch.continueRequest");
+    assertEquals(answered("away")?.method, "Fetch.failRequest");
+    assertEquals(answered("away")?.params.errorReason, "BlockedByClient");
+    assertEquals(answered("frame")?.method, "Fetch.continueRequest");
+
+    const told = await tools.get("browser_snapshot")!.run({});
+    assert(told.text.includes("other.test is not one of the sites"));
+    assert(
+      !(await tools.get("browser_snapshot")!.run({})).text.includes(
+        "other.test",
+      ),
+      "said once",
+    );
+
+    // Let go, the next session is not kept to them.
+    await browser.release("one");
+    assert(chrome.methods().includes("Fetch.disable"));
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("a window a page opens while a session holds the browser is closed", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  try {
+    const tools = toolsFor(browser, "one");
+    await tools.get("browser_snapshot")!.run({});
+    chrome.emit("Target.targetCreated", {
+      targetInfo: { targetId: "popup", type: "page", openerId: "tab" },
+    });
+    await until(() => chrome.methods().includes("Target.closeTarget"));
+    const told = await tools.get("browser_snapshot")!.run({});
+    assert(told.text.includes("opened a new window"));
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("a session asks for the browser on named sites, and the human's yes lets it onto those only", async () => {
+  const helm = await rig();
+  try {
+    const session = await helm.session();
+    const ask = session.tools.get("browser_request")!;
+    assert((await ask.run({ sites: "nope", why: "x" })).isError);
+    assert((await ask.run({ sites: "example.com", why: " " })).isError);
+
+    const asked = ask.run({ sites: "Example.com", why: "Read the invoice" });
+    await until(() => helm.host.pendingHeldActs().length === 1);
+    const [held] = helm.host.pendingHeldActs();
+    assertEquals(held.toolName, BROWSER_ACT);
+    assertEquals(held.input, {
+      sites: ["example.com"],
+      why: "Read the invoice",
+    });
+    assertEquals(heldTitle(held), "Use your browser");
+    assertEquals(session.view().browser, undefined);
+    assertEquals(
+      (await helm.answer("allow")).status,
+      "succeeded",
+    );
+    assert((await asked).text.includes("on example.com"));
+    assertEquals(session.view().browser, "granted");
+    assertEquals(session.view().browserSites, ["example.com"]);
+
+    const go = session.tools.get("browser_navigate")!;
+    assert((await go.run({ url: "https://other.test/" })).isError);
+    assert(!(await go.run({ url: "https://example.com/" })).isError);
+    // Covered already: no second card.
+    assert(
+      (await ask.run({ sites: "app.example.com", why: "More" })).text
+        .includes("already"),
+    );
+    assertEquals(helm.host.pendingHeldActs().length, 0);
+
+    // One more site is added to those it has.
+    const more = ask.run({ sites: "second.test", why: "Compare" });
+    await until(() => helm.host.pendingHeldActs().length === 1);
+    await helm.answer("allow");
+    await more;
+    assertEquals(session.view().browserSites, ["example.com", "second.test"]);
+
+    // The menu's own grant is every site.
+    await session.allow();
+    assertEquals(session.view().browserSites, undefined);
+    assert(!(await go.run({ url: "https://other.test/" })).isError);
+  } finally {
+    await helm.stop();
+  }
+});
+
+Deno.test("a request the human turns down gives the session nothing", async () => {
+  const helm = await rig();
+  try {
+    const session = await helm.session();
+    const asked = session.tools.get("browser_request")!.run({
+      sites: "example.com",
+      why: "Read the invoice",
+    });
+    await until(() => helm.host.pendingHeldActs().length === 1);
+    await helm.answer("deny", "not that account");
+    const outcome = await asked;
+    assert(outcome.isError);
+    assert(outcome.text.includes("not that account"));
+    assertEquals(session.view().browser, undefined);
+
+    const sandboxed = await helm.session({ sandbox: true });
+    const refused = await sandboxed.tools.get("browser_request")!.run({
+      sites: "example.com",
+      why: "x",
+    });
+    assert(refused.text.includes("sandboxed"));
+    assertEquals(helm.host.pendingHeldActs().length, 0);
+  } finally {
+    await helm.stop();
+  }
+});
+
+Deno.test("a database from before sites keeps its grants, as every site", () => {
+  const path = Deno.makeTempFileSync({ suffix: ".db" });
+  const old = new DatabaseSync(path);
+  old.exec(
+    "CREATE TABLE session_browser (session_id TEXT PRIMARY KEY, " +
+      "granted_by TEXT NOT NULL, granted_at TEXT NOT NULL) WITHOUT ROWID",
+  );
+  old.exec("INSERT INTO session_browser VALUES ('s', 'alice', 'then')");
+  old.close();
+  const store = new Store(path);
+  try {
+    assertEquals(store.sessionBrowser("s"), { sites: null });
+    store.grantBrowser("s", "alice", ["example.com"]);
+    assertEquals(store.sessionBrowser("s"), { sites: ["example.com"] });
+  } finally {
+    store.close();
   }
 });

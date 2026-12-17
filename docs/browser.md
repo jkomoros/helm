@@ -34,12 +34,26 @@ helm's data directory by default, so that no backup of helm's data copies it.
 
 As with another machine (`docs/machines.md`):
 
-- **Only the human lets a session use it**, per session, in the session's menu
-  ("May use the browser"). No tool grants it. Taking it back takes effect at the
-  agent's next call.
+- **Only the human lets a session use it**, per session. A session asks with
+  `browser_request`, naming the sites it wants and why; the human sees a card
+  ("Use your browser") and answers it, and a yes lets the session onto those
+  sites only. Or the human turns it on themselves in the session's menu ("May
+  use the browser"), which is every site. No tool grants it, and no other agent
+  can answer the card. Taking it back, in the menu, takes effect at the agent's
+  next call.
+- **Named sites are kept on the network.** A site is a host name and covers the
+  hosts under it (`src/browser/sites.ts`). While a session kept to sites holds
+  the browser, Chrome holds every place the tab would go until helm says
+  (`Fetch.enable` on documents, `src/browser/browser.ts`), so a redirect, a
+  clicked link or a form cannot step around the list as a check of the tool's
+  arguments could. Only where the tab itself goes is judged: what a page embeds
+  or loads is the page's. A later request adds sites; it never narrows a session
+  the human let onto every site.
+- **A window a page opens is closed** while a session holds the browser: nobody
+  would keep it to the sites, and it would cover the one tab.
 - **The tools are there either way.** A live process cannot be given tools
   later, so every session has them; one the human has not let in is refused, and
-  told that only the human can change that.
+  told to ask.
 - **A sub-agent starts without it.** The grant is the session's own.
 - **A sandboxed session is refused**: what it does in the browser happens
   outside its sandbox. **A session in a mode that asks for nothing is refused**:
@@ -85,9 +99,9 @@ hides more.
 
 ## The tools
 
-`browser_navigate`, `browser_snapshot`, `browser_click`, `browser_type`,
-`browser_key`, `browser_scroll`, `browser_screenshot`, `browser_click_at`,
-`browser_release`.
+`browser_request`, `browser_navigate`, `browser_snapshot`, `browser_click`,
+`browser_type`, `browser_key`, `browser_scroll`, `browser_screenshot`,
+`browser_click_at`, `browser_release`.
 
 A snapshot is the page's accessibility tree as an indented outline. A control
 ends in `[ref=N]`, which `browser_click` and `browser_type` take; any model can
@@ -119,9 +133,7 @@ Only the tab in front is drawn, which is why the browser has one tab.
 
 ## Not built yet
 
-- **Sites.** The grant is for the whole browser. Naming the sites a session may
-  use has to be kept on the browser's network traffic, where a redirect or a
-  clicked link cannot step around it.
-- **Asking.** A session cannot yet ask for the browser with a card; the human
-  turns it on in the menu.
+- **Sites from the menu.** The menu's grant is every site; only a session's own
+  request names them.
+- **Touch.** The view in helm's page takes a mouse and keys, not yet a finger.
 - **Focus.** Chrome takes focus on the Mac when it starts.

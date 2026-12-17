@@ -15,7 +15,9 @@
  * session is open. `claims`: while Claims shows Next, where its keys win
  * over the page's (`j`/`k` move between cards, not sessions). `typing`: in
  * a text box; listed in help, handled by the box itself or the Esc chain,
- * never by `match`.
+ * never by `match`. A ⌘ chord that works even while typing (⌘K) is
+ * `typing` too: `match` leaves every ⌘ key alone, and its own check
+ * handles it.
  */
 export type Scope = "page" | "session" | "claims" | "typing";
 
@@ -46,6 +48,13 @@ export interface Shortcut {
 
 export const SHORTCUTS = [
   // Getting around
+  {
+    id: "switch",
+    keys: ["Mod", "k"],
+    label: "Find a session by name and open it",
+    group: "Getting around",
+    scope: "typing",
+  },
   {
     id: "next-session",
     keys: ["j"],
@@ -462,7 +471,7 @@ export function match(state: KeyState, press: KeyPress): Match {
 }
 
 /** A key as a keycap shows it. */
-export function keyGlyph(key: string, mac: boolean): string {
+export function keyGlyph(key: string, mac: boolean, chord = false): string {
   switch (key) {
     case "Mod":
       return mac ? "⌘" : "Ctrl";
@@ -477,6 +486,8 @@ export function keyGlyph(key: string, mac: boolean): string {
     case "ArrowLeft":
       return "←";
   }
+  // In a chord a letter shows as on the key: ⌘K, not ⌘k.
+  if (chord && /^[a-z]$/.test(key)) return key.toUpperCase();
   // A capital letter is the letter with Shift.
   return /^[A-Z]$/.test(key) ? `⇧${key}` : key;
 }
@@ -485,9 +496,10 @@ export function keyGlyph(key: string, mac: boolean): string {
 export function keycapText(id: AnyShortcutId, mac: boolean): string {
   const entry = SHORTCUTS.find((each) => each.id === id);
   if (!entry) return "";
-  const glyphs = entry.keys.map((key) => keyGlyph(key, mac));
+  const chord = entry.keys[0] === "Mod";
+  const glyphs = entry.keys.map((key) => keyGlyph(key, mac, chord));
   // A chord is pressed at once; a sequence one after the other.
-  return entry.keys[0] === "Mod" ? glyphs.join("") : glyphs.join(" ");
+  return chord ? glyphs.join("") : glyphs.join(" ");
 }
 
 export interface HelpGroup {

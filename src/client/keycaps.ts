@@ -16,8 +16,8 @@ import {
 export const MAC = isMacPlatform(navigator.platform);
 
 /** One key as a keycap. */
-export function key(name: string): TemplateResult {
-  return html`<kbd class="key">${keyGlyph(name, MAC)}</kbd>`;
+export function key(name: string, chord = false): TemplateResult {
+  return html`<kbd class="key">${keyGlyph(name, MAC, chord)}</kbd>`;
 }
 
 /**
@@ -40,7 +40,7 @@ export function keycap(
           at > 0 && options.then && !chord
             ? html`<span class="then">then</span>`
             : nothing
-        }${key(name)}`
+        }${key(name, chord)}`
       )}</span>
   `;
 }

@@ -209,6 +209,9 @@ import {
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 import { copyable, writeClipboard } from "./copy.ts";
+import type { Switcher } from "./switcher.ts";
+import "./switcher.ts";
+import { isSwitchKey } from "./switch-rank.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
@@ -1082,6 +1085,13 @@ export class HelmApp extends LitElement {
   #onKey(event: KeyboardEvent): void {
     // A menu, a bubble, a held card or a field handled it already.
     if (event.defaultPrevented) return;
+    // ⌘K opens the switcher from anywhere, even a text box.
+    if (!event.repeat && isSwitchKey(event, MAC)) {
+      event.preventDefault();
+      this.#usedKeyboard();
+      this.#openSwitcher();
+      return;
+    }
     const scopes = new Set<"page" | "session" | "claims">(["page"]);
     if (this.#currentId) scopes.add("session");
     else if (this.#showClaims && this.#claimsPane.onNext()) {
@@ -1659,6 +1669,23 @@ export class HelmApp extends LitElement {
     },
   };
 
+  #switcher(): Switcher | null {
+    return this.querySelector<Switcher>("helm-switcher");
+  }
+
+  /** Opens the quick switcher, or selects what is typed in it if open. */
+  #openSwitcher(): void {
+    const switcher = this.#switcher();
+    if (!switcher) return;
+    this.#menu()?.close(false);
+    this.#showHelp = false;
+    switcher.onChoose = (id) => {
+      location.hash = `#/s/${id}`;
+    };
+    switcher.open();
+    this.requestUpdate();
+  }
+
   /**
    * Opens or closes the list of shortcuts. Once used, the first-run tip
    * has done its job and is not shown again.
@@ -1705,7 +1732,13 @@ export class HelmApp extends LitElement {
           </div>
           <p>Keys work when you are not typing. Keys with ${mac
             ? "⌘"
-            : "Ctrl"} or ${mac ? "⌥" : "Alt"} stay the browser's.</p>
+            : "Ctrl"} or ${mac
+            ? "⌥"
+            : "Alt"} stay the browser's, but for ${keycap(
+              "switch",
+            )} and ${keycap(
+              "send",
+            )}.</p>
         </section>
       </div>
     `;
@@ -3181,6 +3214,31 @@ export class HelmApp extends LitElement {
             class="link ${this.#connected ? "up" : "down"}"
             title="${this.#connected ? "Connected" : "Reconnecting"}"
           >${this.#connected ? "" : "reconnecting…"}</span>
+          <button
+            class="icon-button"
+            title="${tip("Find a session", "switch")}"
+            aria-label="Find a session"
+            aria-keyshortcuts="${MAC ? "Meta+K" : "Control+K"}"
+            @click="${() => this.#openSwitcher()}"
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+              <circle
+                cx="7"
+                cy="7"
+                r="4.25"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+              />
+              <path
+                d="M10.2 10.2l3.3 3.3"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+                stroke-linecap="round"
+              />
+            </svg>
+          </button>
           <button
             class="icon-button"
             title="${tip(
@@ -7386,6 +7444,9 @@ export class HelmApp extends LitElement {
           `
           : nothing}
         <helm-context-menu></helm-context-menu>
+        <helm-switcher .sessions="${[
+          ...this.#sessions.values(),
+        ]}"></helm-switcher>
       </div>
     `;
   }

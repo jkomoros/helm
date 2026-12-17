@@ -20,6 +20,19 @@ The design comes down to four rules:
    overlay, the menu keycaps and the button hints all read it, so they cannot
    drift apart.
 
+## Quick switcher (⌘K)
+
+Built (`src/client/switcher.ts`, ranking in `switch-rank.ts`). ⌘K (Ctrl-K off a
+Mac), from anywhere including a text box, or the magnifier in the sidebar header
+(for a phone), opens a box over the page. Each word typed must appear in a
+session's title, directory, repository, goal or id. Live sessions are listed
+first: a title equal to the query, then one starting with it, then one with a
+word starting with it, then any other match, ties by most lately active. Once
+typing pauses for 300 ms, archived sessions (and those under an archived one)
+join below an "Archived" divider. ↑ ↓ (or Ctrl-N / Ctrl-P) move, ↵ opens, Esc or
+a press outside closes. The page already holds every session, archived ones too,
+so it asks the server nothing.
+
 ## What exists today
 
 From reading `src/client`:

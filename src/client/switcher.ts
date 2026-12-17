@@ -1,0 +1,226 @@
+/**
+ * The quick switcher: ⌘K (Ctrl-K off a Mac), or the search button, opens a
+ * box over the page. Typing narrows a live list of sessions; once typing
+ * pauses, archived sessions join it, below the live ones. ↑ ↓ move, ↵ opens,
+ * Esc or a press outside closes. What it lists comes from `switch-rank.ts`.
+ */
+
+import { html, LitElement, nothing } from "lit";
+import type { SessionRecord } from "../host/types.ts";
+import {
+  ARCHIVED_PAUSE_MS,
+  moveSelection,
+  rankSessions,
+  type SwitchHit,
+} from "./switch-rank.ts";
+
+function baseName(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? path;
+}
+
+export class Switcher extends LitElement {
+  #sessions: readonly SessionRecord[] = [];
+  #open = false;
+  #query = "";
+  #selected = 0;
+  /** Typing has paused: archived sessions are listed too. */
+  #settled = false;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #opener: HTMLElement | null = null;
+  /** Called with the chosen session's id. */
+  onChoose: ((id: string) => void) | null = null;
+
+  protected override createRenderRoot() {
+    return this;
+  }
+
+  /** Every session on the page; the list follows as they change. */
+  set sessions(sessions: readonly SessionRecord[]) {
+    this.#sessions = sessions;
+    if (this.#open) this.requestUpdate();
+  }
+
+  get isOpen(): boolean {
+    return this.#open;
+  }
+
+  open(): void {
+    if (this.#open) {
+      this.#input()?.select();
+      return;
+    }
+    this.#opener = document.activeElement as HTMLElement | null;
+    this.#open = true;
+    this.#query = "";
+    this.#selected = 0;
+    this.#unsettle();
+    this.requestUpdate();
+    this.updateComplete.then(() => this.#input()?.focus());
+  }
+
+  close(): void {
+    if (!this.#open) return;
+    this.#open = false;
+    clearTimeout(this.#timer);
+    this.requestUpdate();
+    const opener = this.#opener;
+    this.#opener = null;
+    if (opener?.isConnected) opener.focus({ preventScroll: true });
+  }
+
+  toggle(): void {
+    if (this.#open) this.close();
+    else this.open();
+  }
+
+  #input(): HTMLInputElement | null {
+    return this.querySelector<HTMLInputElement>(".switcher input");
+  }
+
+  /** Typing again hides the archived until it pauses once more. */
+  #unsettle(): void {
+    this.#settled = false;
+    clearTimeout(this.#timer);
+    this.#timer = setTimeout(() => {
+      this.#settled = true;
+      this.requestUpdate();
+    }, ARCHIVED_PAUSE_MS);
+  }
+
+  #hits(): SwitchHit<SessionRecord>[] {
+    return rankSessions(this.#sessions, this.#query, this.#settled);
+  }
+
+  #choose(id: string): void {
+    // Not back to the opener: the session opened is where focus goes.
+    this.#opener = null;
+    this.close();
+    this.onChoose?.(id);
+  }
+
+  #key(event: KeyboardEvent, hits: SwitchHit<SessionRecord>[]): void {
+    if (event.isComposing) return;
+    const by = event.key === "ArrowDown" || (event.ctrlKey && event.key === "n")
+      ? 1
+      : event.key === "ArrowUp" || (event.ctrlKey && event.key === "p")
+      ? -1
+      : 0;
+    if (by !== 0) {
+      this.#selected = moveSelection(this.#selected, by, hits.length);
+      this.requestUpdate();
+      this.updateComplete.then(() =>
+        this.querySelector(".switcher li.selected")?.scrollIntoView({
+          block: "nearest",
+        })
+      );
+    } else if (event.key === "Enter") {
+      const hit = hits[this.#selected];
+      if (hit) this.#choose(hit.session.id);
+    } else if (event.key === "Escape") {
+      this.close();
+    } else if (event.key === "Tab") {
+      // The box is the only place focus goes while it is open.
+    } else {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  protected override render() {
+    if (!this.#open) return nothing;
+    const hits = this.#hits();
+    if (this.#selected >= hits.length) {
+      this.#selected = Math.max(0, hits.length - 1);
+    }
+    const typed = this.#query.trim() !== "";
+    return html`
+      <div
+        class="overlay switcher-overlay"
+        @click="${(event: Event) => {
+          if (event.target === event.currentTarget) this.close();
+        }}"
+      >
+        <section class="switcher" role="dialog" aria-label="Find a session">
+          <input
+            type="search"
+            placeholder="Find a session…"
+            aria-label="Find a session"
+            role="combobox"
+            aria-expanded="true"
+            aria-controls="switcher-list"
+            aria-activedescendant="${hits[this.#selected]
+              ? `switch-${hits[this.#selected].session.id}`
+              : ""}"
+            autocomplete="off"
+            spellcheck="false"
+            .value="${this.#query}"
+            @input="${(event: Event) => {
+              this.#query = (event.target as HTMLInputElement).value;
+              this.#selected = 0;
+              this.#unsettle();
+              this.requestUpdate();
+            }}"
+            @keydown="${(event: KeyboardEvent) => this.#key(event, hits)}"
+          />
+          <ul id="switcher-list" role="listbox">
+            ${hits.map((hit, at) => {
+              const { session } = hit;
+              const where = [
+                baseName(session.repoRoot),
+                ...(session.cwd !== session.repoRoot
+                  ? [baseName(session.cwd)]
+                  : []),
+              ].filter(Boolean).join(" · ");
+              const first = hit.archived && !hits[at - 1]?.archived;
+              return html`
+                ${first
+                  ? html`<li class="switcher-divider" role="presentation">
+                    Archived
+                  </li>`
+                  : nothing}
+                <li
+                  id="switch-${session.id}"
+                  role="option"
+                  aria-selected="${at === this.#selected}"
+                  class="${at === this.#selected ? "selected" : ""} ${hit
+                      .archived
+                    ? "archived"
+                    : ""}"
+                  @mousemove="${() => {
+                    if (this.#selected === at) return;
+                    this.#selected = at;
+                    this.requestUpdate();
+                  }}"
+                  @click="${() => this.#choose(session.id)}"
+                >
+                  <span class="switcher-title">${session.title}</span>
+                  <span class="switcher-meta">${where}${session.status ===
+                      "working"
+                    ? " · working"
+                    : ""}</span>
+                </li>
+              `;
+            })}
+            ${hits.length === 0
+              ? html`<li class="switcher-empty" role="presentation">
+                ${
+                !this.#settled
+                  ? "…"
+                  : typed
+                  ? "No session matches."
+                  : "No sessions."
+              }
+              </li>`
+              : nothing}
+          </ul>
+          <p class="switcher-hint">
+            ↑ ↓ to move · ↵ to open · Esc to close
+          </p>
+        </section>
+      </div>
+    `;
+  }
+}
+
+customElements.define("helm-switcher", Switcher);

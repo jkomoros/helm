@@ -109,8 +109,21 @@ import {
   DreamError,
   type DreamStatus,
 } from "./dreams.ts";
+import {
+  spareBrief,
+  type SpareRun,
+  SpareRuns,
+  type SpareStep,
+  spareStep,
+  wrapUpText,
+} from "./spare-run.ts";
 import { FORECAST_WINDOW, usageRate } from "./forecast.ts";
-import { SPARE_WINDOWS, type SpareWindow, spendableByWindow } from "./spare.ts";
+import {
+  SPARE_WINDOWS,
+  spareOf,
+  type SpareWindow,
+  spendableByWindow,
+} from "./spare.ts";
 import { acpUpdate } from "./acp.ts";
 import { healCwd, healNote, healText, lostAction } from "./heal.ts";
 import {
@@ -338,6 +351,7 @@ import {
   type SetProfilePausedCommand,
   type SetQuietCommand,
   type SetReadCommand,
+  type SpendSpareCommand,
   type StartCommand,
   type StopSubagentCommand,
   type StoredSession,
@@ -1073,6 +1087,9 @@ export class AgentHost implements HostApi {
   #claims: ClaimsEngine;
   /** The backlog spare quota is spent on (docs/spare-quota.md). */
   #dreams: DreamBook;
+  /** Spare-quota runs, going and past. */
+  #spareRuns: SpareRuns;
+  #spareTimer: ReturnType<typeof setInterval> | undefined;
   #redCi: RedCiWatch;
   /** Quiet mode: a demo, a low battery (docs/quiet.md). */
   #quiet: Quiet;
@@ -1117,6 +1134,7 @@ export class AgentHost implements HostApi {
       () => this.#newId(),
       () => new Date(this.#now()),
     );
+    this.#spareRuns = new SpareRuns(options.store.database);
     for (const driver of options.drivers) {
       this.#drivers.set(driver.source.id as ProviderId, driver);
     }
@@ -1184,6 +1202,7 @@ export class AgentHost implements HostApi {
           worktreeChanges: options.worktreeChanges ?? worktreeChanges,
           assumptions: (sessionId) => this.#overviewOf(sessionId).assumptions,
           proposeDream: (sessionId, raw) => this.#proposeDream(sessionId, raw),
+          updateDream: (sessionId, raw) => this.#runUpdateDream(sessionId, raw),
           overview: (sessionId) => this.#overviewOf(sessionId),
           retitle: (sessionId, title) =>
             this.#updateSession(sessionId, { title }, false),
@@ -1643,6 +1662,13 @@ export class AgentHost implements HostApi {
     if ((this.#config.lifecycleWatch ?? DEFAULT_WATCH_CONFIG).max > 0) {
       this.#watchTimer = setInterval(() => this.lookAtWatched(), 30_000);
     }
+    this.#spareTimer = setInterval(() => {
+      try {
+        this.checkSpareRuns();
+      } catch (error) {
+        console.error("helm: the spare-quota check failed", error);
+      }
+    }, 60_000);
   }
 
   /**
@@ -1780,6 +1806,7 @@ export class AgentHost implements HostApi {
     this.#stopped = true;
     clearInterval(this.#loginTimer);
     clearInterval(this.#burnTimer);
+    clearInterval(this.#spareTimer);
     clearInterval(this.#healTimer);
     clearInterval(this.#watchTimer);
     this.#bus?.stop();
@@ -1820,6 +1847,7 @@ export class AgentHost implements HostApi {
       ...(this.#checkout ? { checkout: this.#checkout } : {}),
       templates: this.#store.templates(),
       dreams: this.#dreams.list(),
+      spareRuns: this.#spareRuns.recent(10),
       suggestions: this.#suggestions(),
       redCi: this.#redCi.status(),
       quiet: this.#quiet.status(),
@@ -2695,6 +2723,14 @@ export class AgentHost implements HostApi {
       ? input.command
       : null;
     if (!command) return null;
+    // A spare-quota run takes work to a ready PR; the user says when it lands.
+    if (/\bgh\s+pr\s+merge\b/.test(command) && this.#spareRunOf(sessionId)) {
+      return {
+        deny: "This is a spare-quota run: it stops at a ready pull " +
+          "request, and the user says when it lands. Leave the PR open, " +
+          'record it with update_dream (status "ready", pr), and go on.',
+      };
+    }
     const demo = this.#quietHolds(sessionId);
     const battery = this.#quiet.status().lowBattery;
     if (!demo && battery === null) return null;
@@ -3172,7 +3208,8 @@ export class AgentHost implements HostApi {
         command.kind === "save-dream" || command.kind === "rank-dreams" ||
         command.kind === "set-quiet"
       ? null
-      : command.kind === "start" || command.kind === "red-ci"
+      : command.kind === "start" || command.kind === "red-ci" ||
+          command.kind === "spend-spare"
       ? this.#newId()
       : command.kind === "feedback"
       ? this.#store.orchestrator()?.id ?? this.#newId()
@@ -3271,6 +3308,9 @@ export class AgentHost implements HostApi {
         await this.#checkProfile(provider, command.profile);
         return { signedIn: !this.#signedOut.has(command.profile) };
       })();
+    } else if (command.kind === "spend-spare") {
+      // Starts a session of its own, the run's spender.
+      outcome = this.#spendSpare(command, sessionId!);
     } else if (
       command.kind === "save-dream" || command.kind === "rank-dreams"
     ) {
@@ -3654,6 +3694,231 @@ export class AgentHost implements HostApi {
     return dream;
   }
 
+  // Spare-quota runs (docs/spare-quota.md, §5)
+
+  /**
+   * The user's "Spend it": a spender session on the account, pinned there
+   * with its family, briefed with the budget, the deadline and the ranked
+   * dreams. Refused for a reserve, paused or signed-out account, during
+   * quiet, with a run already going there, or with nothing spare.
+   */
+  async #spendSpare(
+    command: SpendSpareCommand,
+    sessionId: string,
+  ): Promise<Record<string, unknown>> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (
+      promptOrigin(command.issuedBy).kind !== "human" ||
+      command.issuedBy.startsWith("session:")
+    ) {
+      throw new CommandError(
+        "not-the-user",
+        "Only the user starts a spare-quota run.",
+      );
+    }
+    const { profile } = command;
+    const provider = this.#providerOfProfile(profile);
+    if (!provider) {
+      throw new CommandError("unknown-profile", `${profile} is not helm's.`);
+    }
+    if (!this.#everyday(profile) || this.#signedOut.has(profile)) {
+      throw new CommandError(
+        "not-everyday",
+        `${profile} is reserve, paused or signed out: no run goes there.`,
+      );
+    }
+    if (this.#quiet.demo() || this.#quiet.lowBattery()) {
+      throw new CommandError(
+        "quiet",
+        "Quiet mode holds: no run starts during a demo or on low battery.",
+      );
+    }
+    if (this.#spareRuns.active().some((run) => run.profile === profile)) {
+      throw new CommandError(
+        "run-going",
+        `A spare-quota run is already going on ${profile}.`,
+      );
+    }
+    const limits = this.limits().filter((limit) => limit.profile === profile);
+    const spare = spareOf(limits, this.#now());
+    if (!spare) {
+      throw new CommandError(
+        "nothing-spare",
+        `${profile} has nothing spare to spend before its reset.`,
+      );
+    }
+    const dreams = this.#dreams.list().filter((dream) =>
+      dream.status === "open"
+    );
+    if (dreams.length === 0) {
+      throw new CommandError(
+        "no-dreams",
+        "No open dreams to spend it on: add or accept some first.",
+      );
+    }
+    const stamp = new Date(this.#now()).toISOString().slice(0, 16)
+      .replace(/[-:T]/g, "");
+    const run: SpareRun = {
+      id: this.#newId(),
+      rootId: sessionId,
+      profile,
+      provider,
+      window: spare.window,
+      budget: spare.spendable,
+      startUtilization:
+        limits.find((limit) => limit.window === spare.window)?.utilization ??
+          null,
+      cutoff: spare.cutoff,
+      resetsAt: spare.resetsAt,
+      startedAt: this.#now(),
+      startedBy: command.issuedBy,
+      wrappedAt: null,
+      endedAt: null,
+      endReason: null,
+      endUtilization: null,
+    };
+    // Recorded first, so the spender's own children are pinned from the start.
+    this.#spareRuns.put(run);
+    try {
+      const plansOnly = this.#drivers.get(provider)?.source.capabilities
+        .sandbox !== true;
+      const until = new Date(spare.resetsAt).toLocaleTimeString("en-US", {
+        hour: "numeric",
+        minute: "2-digit",
+      });
+      const started = await this.#startSession(
+        {
+          id: `spare-${command.id}`,
+          issuedBy: command.issuedBy,
+          kind: "start",
+          cwd: dreams[0].repo,
+          provider,
+          profile,
+          title: `Spare quota: ${PROVIDERS[provider].label} until ${until}`,
+          worktree: `spare/${stamp}`,
+          prompt: spareBrief(
+            spare,
+            PROVIDERS[provider].label,
+            dreams,
+            plansOnly,
+          ),
+        },
+        sessionId,
+      );
+      this.#notifySpareRuns();
+      return { ...started, run: run.id };
+    } catch (error) {
+      this.#spareRuns.put({
+        ...run,
+        endedAt: this.#now(),
+        endReason: "stopped",
+      });
+      this.#notifySpareRuns();
+      throw error;
+    }
+  }
+
+  /** The active spare-quota run a session's family belongs to, if any. */
+  #spareRunOf(sessionId: string): SpareRun | undefined {
+    return this.#spareRuns.forRoot(this.#rootOf(sessionId));
+  }
+
+  /**
+   * Moves each active run on: the wrap-up at its cutoff; the end at its
+   * reset, when nothing is spendable, or when its family stopped working.
+   * Ending interrupts the family and throttles it, so nothing spends the
+   * next window. Runs once a minute.
+   */
+  checkSpareRuns(): void {
+    const active = this.#spareRuns.active();
+    if (active.length === 0) return;
+    const now = this.#now();
+    const limits = this.limits();
+    for (const run of active) {
+      const limit = limits.find((each) =>
+        each.profile === run.profile && each.window === run.window
+      );
+      const root = this.#store.session(run.rootId);
+      const family = [
+        ...(root ? [root] : []),
+        ...(this.#bus?.descendants(run.rootId) ?? []),
+      ];
+      const busy = (status: string) =>
+        status === "working" || status === "waiting" ||
+        status === "listening" || status === "starting";
+      const working = family.some((session) => busy(session.status));
+      // A window renewed early has a new reset: that is the run's end.
+      const renewed = typeof limit?.resetsAt === "number" &&
+        limit.resetsAt * 1000 > run.resetsAt + 60_000;
+      const step: SpareStep = renewed
+        ? { kind: "end", reason: "reset" }
+        : spareStep(run, now, limit?.spendable ?? null, working);
+      if (!step) continue;
+      if (step.kind === "wrap") {
+        this.#spareRuns.put({ ...run, wrappedAt: now });
+        for (const session of family) {
+          if (!busy(session.status)) continue;
+          this.#give(session, wrapUpText(run), {
+            kind: "system",
+            reason: "spare-quota",
+          }).catch((error) =>
+            console.error("helm: telling a run to wrap up failed", error)
+          );
+        }
+      } else {
+        this.#spareRuns.put({
+          ...run,
+          endedAt: now,
+          endReason: step.reason,
+          endUtilization: limit?.utilization ?? null,
+        });
+        if (step.reason !== "finished" && working) {
+          // Nothing more starts or wakes, and what runs is stopped.
+          this.#bus?.throttle(
+            run.rootId,
+            step.reason === "reset"
+              ? "the spare-quota run reached its account's reset"
+              : "the spare-quota run used what was spare",
+            true,
+          );
+          this.#stopFamily(run.rootId);
+          if (root && busy(root.status)) {
+            this.#enqueue(
+              root.id,
+              () =>
+                this.#interrupt(root.id, HELM_ISSUER, {
+                  kind: "system",
+                  reason: "spare-quota",
+                }),
+            ).catch((error) =>
+              console.error("helm: stopping a spare-quota run failed", error)
+            );
+          }
+        }
+      }
+      this.#notifySpareRuns();
+    }
+  }
+
+  /** A run's word on an item it took (the bus tool `update_dream`). */
+  #runUpdateDream(sessionId: string, raw: Record<string, unknown>): Dream {
+    if (!this.#spareRunOf(sessionId)) {
+      throw new DreamError(
+        "not-a-run",
+        "Only a spare-quota run updates dreams; propose one with " +
+          "propose_dream instead.",
+      );
+    }
+    const id = typeof raw.id === "string" ? raw.id : "";
+    const dream = this.#dreams.runUpdate(id, raw);
+    this.#notifyDreams();
+    return dream;
+  }
+
+  #notifySpareRuns(): void {
+    this.#notify({ type: "spare-runs", runs: this.#spareRuns.recent(10) });
+  }
+
   #notifyDreams(): void {
     this.#notify({ type: "dreams", dreams: this.#dreams.list() });
   }
@@ -3701,6 +3966,7 @@ export class AgentHost implements HostApi {
       | SetQuietCommand
       | SaveDreamCommand
       | RankDreamsCommand
+      | SpendSpareCommand
     >,
     sessionId: string,
   ): Promise<Record<string, unknown>> {
@@ -5343,7 +5609,16 @@ export class AgentHost implements HostApi {
     // reserve profile, not its children, so a reserve one is never picked.
     // (The provider's own in-process sub-agents run inside the parent and
     // stay on its profile.)
-    const profile = this.#startProfile(provider);
+    // A spare-quota run's family stays on its account: that quota is the
+    // one going unused, and no other is spent.
+    const run = this.#spareRunOf(parent.id);
+    if (run && run.provider !== provider) {
+      throw new BusError(
+        `this is a spare-quota run on ${run.profile}: its children stay on ` +
+          `that account. Leave \`provider\` out.`,
+      );
+    }
+    const profile = run ? run.profile : this.#startProfile(provider);
     // Nothing new goes to an account the user paused unasked. A provider
     // whose every everyday account is paused takes a child only when the
     // agent named it, and then the child waits for the user's yes.

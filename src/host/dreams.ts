@@ -235,6 +235,38 @@ export class DreamBook {
     return after;
   }
 
+  /**
+   * A spare-quota run's word on an item it took: running, ready (at a pull
+   * request) or back to open, with where it got to. Never done, dropped or
+   * accepted: those are the user's.
+   */
+  runUpdate(id: string, raw: Record<string, unknown>): Dream {
+    const before = this.get(id);
+    if (!before) throw new DreamError("unknown-dream", `No dream ${id}.`);
+    if (!["open", "running", "ready"].includes(before.status)) {
+      throw new DreamError(
+        "not-yours",
+        `"${before.title}" is ${before.status}; a run takes only open items.`,
+      );
+    }
+    const status = raw.status === undefined
+      ? before.status
+      : oneOf(raw.status, ["open", "running", "ready"] as const, "status");
+    const after: Dream = {
+      ...before,
+      status,
+      ...(raw.note !== undefined
+        ? { note: words(raw.note, "note", MAX_DREAM_NOTE, true) || null }
+        : {}),
+      ...(raw.pr !== undefined
+        ? { pr: words(raw.pr, "pr", 500, true) || null }
+        : {}),
+      updatedAt: this.now().toISOString(),
+    };
+    this.store.putDream(after);
+    return after;
+  }
+
   /** The user's order: the ids given come first, in that order. */
   rank(order: readonly string[]): void {
     const all = this.store.dreams();

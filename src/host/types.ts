@@ -6,6 +6,7 @@
  */
 
 import type { Dream } from "./dreams.ts";
+import type { SpareRun } from "./spare-run.ts";
 import type {
   ClaimAction,
   ClaimClass,
@@ -2092,8 +2093,18 @@ export interface RankDreamsCommand extends CommandBase {
   order: string[];
 }
 
+/**
+ * The user's "Spend it": starts a spare-quota run on an account whose quota
+ * would go unused at its reset (docs/spare-quota.md, §5).
+ */
+export interface SpendSpareCommand extends CommandBase {
+  kind: "spend-spare";
+  profile: string;
+}
+
 export type Command =
   | StartCommand
+  | SpendSpareCommand
   | SaveDreamCommand
   | RankDreamsCommand
   | SetProfilePausedCommand
@@ -2306,6 +2317,8 @@ export interface HostDescription {
   templates: SessionTemplate[];
   /** The dreams, the backlog spare quota is spent on. */
   dreams: Dream[];
+  /** The latest spare-quota runs, newest first. */
+  spareRuns: SpareRun[];
   suggestions: TemplateSuggestions;
   /** Red default branches, and repositories the watch is off for. */
   redCi: RedCiStatus;
@@ -2378,6 +2391,8 @@ export type HostNotification =
   | { type: "templates"; templates: SessionTemplate[] }
   /** The dreams changed; here they all are. */
   | { type: "dreams"; dreams: Dream[] }
+  /** A spare-quota run started, moved on or ended; here are the latest. */
+  | { type: "spare-runs"; runs: SpareRun[] }
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "red-ci"; redCi: RedCiStatus }
   | { type: "quiet"; quiet: QuietStatus };

@@ -304,6 +304,16 @@ Two halves with a narrow boundary between them, in one process for now.
   and a deadline asks the user rather than waking the agent. `waiting_on_user`
   is a wait on the user. `docs/self-park.md` has the design.
 
+- `spare.ts`, `dreams.ts`, `spare-run.ts`: spare quota. Usage shows how much of
+  each account would go unused at its reset even if the user came in now with
+  their busiest stretch of work ("✦ Gemini ~90% spare until 6:42p"). Dreams
+  (`#/dreams`) is the ranked backlog to spend it on: the user's, and what agents
+  propose with `propose_dream`, which waits for the user's Accept. **Spend it**
+  starts a spender on that account, its family pinned there, told to wrap up
+  before the reset and stopped at it; its work stops at ready pull requests
+  (helm refuses `gh pr merge` in it) for the user to land. `docs/spare-quota.md`
+  has the design.
+
 - `reap.ts`: when a session is archived, helm removes the linked worktree it
   worked in, and its branch, if that loses nothing: clean, nothing untracked,
   its commits on a remote or its pull request merged, and no other live session

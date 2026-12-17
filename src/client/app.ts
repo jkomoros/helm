@@ -125,6 +125,7 @@ import {
   quoteRange,
 } from "./overview-view.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
+import { type Spare, spareOf } from "../host/spare.ts";
 import { DreamsPane } from "./dreams-view.ts";
 import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
@@ -933,6 +934,9 @@ export class HelmApp extends LitElement {
         break;
       case "dreams":
         if (this.#description) this.#description.dreams = message.dreams;
+        break;
+      case "spare-runs":
+        if (this.#description) this.#description.spareRuns = message.runs;
         break;
       case "template-suggestions":
         if (this.#description) {
@@ -4490,7 +4494,14 @@ export class HelmApp extends LitElement {
             : nothing}
         </button>
         ${expanded && forecast
-          ? html`<div class="usage-forecast-detail">${forecast.title}</div>`
+          ? html`<div class="usage-forecast-detail">${forecast.title}${
+            forecast
+                .level === "spare"
+              ? html`
+                <a href="#/dreams">Spend it in Dreams →</a>
+              `
+              : nothing
+          }</div>`
           : nothing}
         ${rows.map((row) =>
           expanded ? this.#usageDetail(row) : html`
@@ -4622,6 +4633,23 @@ export class HelmApp extends LitElement {
       text: spare.text,
       title: forecast ? `${spare.title}\n\n${forecast.title}` : spare.title,
     };
+  }
+
+  /** Each everyday account with a run's worth spare, soonest reset first. */
+  #spares(): Spare[] {
+    const now = Date.now();
+    return [...new Set(this.#limits.map((limit) => limit.profile))]
+      .filter((profile) =>
+        !this.#isReserve(profile) && !this.#isPaused(profile)
+      )
+      .flatMap((profile) => {
+        const spare = spareOf(
+          this.#limits.filter((limit) => limit.profile === profile),
+          now,
+        );
+        return spare ? [spare] : [];
+      })
+      .sort((a, b) => a.resetsAt - b.resetsAt);
   }
 
   #forecastOnly(): ForecastLine | null {
@@ -7931,7 +7959,13 @@ export class HelmApp extends LitElement {
           : this.#showClaims
           ? this.#claimsPane.render()
           : this.#showDreams
-          ? this.#dreamsPane.render(this.#description?.dreams ?? [])
+          ? this.#dreamsPane.render(this.#description?.dreams ?? [], {
+            spares: this.#spares(),
+            runs: this.#description?.spareRuns ?? [],
+            name: (profile) => shortProfile(profile),
+            open: (sessionId) => location.hash = `#/s/${sessionId}`,
+            now: Date.now(),
+          })
           : this.#showNew
           ? this.#newSession()
           : html`

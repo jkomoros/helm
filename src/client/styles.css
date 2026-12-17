@@ -6325,3 +6325,22 @@ button.plain.parked-chip {
   color: var(--muted);
   font-weight: normal;
 }
+
+.dreams-spare {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+  margin: 8px 0;
+}
+
+.dreams-spare-line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent);
+  min-height: 30px;
+}
+
+.dreams-spare-line button {
+  margin-left: auto;
+}

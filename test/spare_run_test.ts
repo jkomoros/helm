@@ -1,0 +1,284 @@
+// A spare-quota run (docs/spare-quota.md, §5): started only by the user on
+// an account with spare quota, pinned there with its family, refused a
+// merge, told to wrap up at the cutoff and stopped at the reset.
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import { AgentHost } from "../src/host/host.ts";
+import { Store } from "../src/host/store.ts";
+import type { Command } from "../src/host/types.ts";
+import {
+  childrenFor,
+  type SpareRun,
+  spareStep,
+} from "../src/host/spare-run.ts";
+import { FakeDriver } from "./fake-driver.ts";
+import { tempRepo } from "./git-repo.ts";
+import { settle } from "./bus-rig.ts";
+
+const HOUR = 3_600_000;
+const NOW = Date.parse("2026-12-16T15:00:00Z");
+
+function run(over: Partial<SpareRun> = {}): SpareRun {
+  return {
+    id: "r",
+    rootId: "root",
+    profile: "~/.claude-b",
+    provider: "claude",
+    window: "five_hour",
+    budget: 0.8,
+    startUtilization: 0.1,
+    cutoff: NOW + HOUR,
+    resetsAt: NOW + HOUR + 15 * 60_000,
+    startedAt: NOW,
+    startedBy: "alice",
+    wrappedAt: null,
+    endedAt: null,
+    endReason: null,
+    endUtilization: null,
+    ...over,
+  };
+}
+
+Deno.test("a run wraps up at its cutoff and ends at its reset or when spent", () => {
+  assertEquals(spareStep(run(), NOW, 0.5, true), null);
+  assertEquals(spareStep(run(), NOW + HOUR, 0.5, true), { kind: "wrap" });
+  assertEquals(
+    spareStep(run({ wrappedAt: NOW + HOUR }), NOW + HOUR + 60_000, 0.5, true),
+    null,
+  );
+  assertEquals(spareStep(run(), NOW + 2 * HOUR, 0.5, true), {
+    kind: "end",
+    reason: "reset",
+  });
+  assertEquals(spareStep(run(), NOW, 0, true), {
+    kind: "end",
+    reason: "spent",
+  });
+  assertEquals(spareStep(run(), NOW, 0.5, false), {
+    kind: "end",
+    reason: "finished",
+  });
+  assertEquals([childrenFor(0.05), childrenFor(0.3), childrenFor(0.9)], [
+    1,
+    2,
+    6,
+  ]);
+});
+
+async function spareHost() {
+  const app = tempRepo("app");
+  const clock = { now: NOW };
+  const store = new Store(":memory:", () => new Date(clock.now));
+  // Two hours of a quiet account, then its figure now: most of its
+  // 5-hour window is spare, and its week has plenty.
+  for (const [profile, used] of [["~/.claude-a", 0.5], ["~/.claude-b", 0.02]]) {
+    const resetsAt = (NOW + 2 * HOUR) / 1000;
+    const week = (NOW + 100 * HOUR) / 1000;
+    store.database.prepare(
+      `INSERT INTO limit_samples (profile, window, utilization, resets_at, at)
+       VALUES (?, 'five_hour', ?, ?, ?), (?, 'seven_day', ?, ?, ?)`,
+    ).run(
+      profile,
+      used,
+      resetsAt,
+      NOW - 2 * HOUR,
+      profile,
+      0.01,
+      week,
+      NOW - 2 * HOUR,
+    );
+    store.writeLimit({
+      profile: profile as string,
+      window: "five_hour",
+      status: "allowed",
+      utilization: used as number,
+      resetsAt,
+    });
+    store.writeLimit({
+      profile: profile as string,
+      window: "seven_day",
+      status: "allowed",
+      utilization: 0.01,
+      resetsAt: week,
+    });
+  }
+  const driver = new FakeDriver();
+  let next = 0;
+  const host = new AgentHost({
+    store,
+    drivers: [driver],
+    config: {
+      // ~/.claude-a is the more used: a child would go to b anyway, so the
+      // run is pinned to a, the account with the reset coming.
+      profiles: ["~/.claude-a", "~/.claude-b"],
+      defaultProfile: "~/.claude-a",
+      defaultMode: "auto",
+      defaultSandbox: false,
+      idleReleaseMinutes: 0,
+      nameSessions: false,
+      worktreesRoot: app.worktreesRoot,
+    },
+    newId: () => `id-${++next}`,
+    now: () => clock.now,
+  });
+  await host.start();
+  let commands = 0;
+  const execute = (command: object, issuedBy = "local") =>
+    host.execute({ id: `c${++commands}`, issuedBy, ...command } as Command);
+  // The user has worked in the repository before: it is trusted.
+  const trusted = await execute({
+    kind: "start",
+    cwd: app.dir,
+    prompt: "hello",
+    trustDirectory: true,
+    worktree: "earlier",
+  });
+  assertEquals(trusted.status, "succeeded", JSON.stringify(trusted));
+  const dream = await execute({
+    kind: "save-dream",
+    fields: { title: "Make it faster", repo: app.dir, risk: "safe" },
+  });
+  assertEquals(dream.status, "succeeded", JSON.stringify(dream));
+  return { app, clock, store, driver, host, execute };
+}
+
+Deno.test("Spend it: only the user, only with spare, and the run stays on its account", async () => {
+  const h = await spareHost();
+  try {
+    const spares = h.host.limits().filter((limit) =>
+      limit.window === "five_hour"
+    ).map((limit) => [limit.profile, limit.spendable]);
+    assert((spares.find(([p]) => p === "~/.claude-b")![1] as number) > 0.5);
+
+    const agent = await h.execute(
+      { kind: "spend-spare", profile: "~/.claude-b" },
+      "session:someone",
+    );
+    assertEquals(agent.status, "failed");
+
+    const started = await h.execute({
+      kind: "spend-spare",
+      profile: "~/.claude-b",
+    });
+    assertEquals(started.status, "succeeded", JSON.stringify(started));
+    const rootId = started.sessionId!;
+    const root = h.host.listSessions().find((s) => s.id === rootId)!;
+    assertEquals(root.profile, "~/.claude-b");
+    assertStringIncludes(root.title, "Spare quota: Claude until");
+    const brief = JSON.stringify(
+      h.driver.calls.filter((call) => call.id === rootId),
+    );
+    assertStringIncludes(brief, "Make it faster");
+    assertStringIncludes(brief, "Never merge it");
+    assertEquals(h.host.describe().spareRuns.length, 1);
+
+    // A second on the same account is refused while the first goes.
+    const again = await h.execute({
+      kind: "spend-spare",
+      profile: "~/.claude-b",
+    });
+    assertEquals(again.error?.code, "run-going");
+
+    // Its child stays on the spare account, even where helm would pick
+    // another; another provider is refused.
+    const spawned = await h.driver.tool(rootId, "spawn_session", {
+      prompt: "do item 1",
+      worktree: "item-1",
+    });
+    assertEquals(spawned.isError, false, spawned.text);
+    await settle();
+    const child = h.host.listSessions().find((s) => s.parentId === rootId)!;
+    assertEquals(child.profile, "~/.claude-b");
+
+    // Merging is refused in the run's family; other commands are not.
+    const check = (h.driver.calls.findLast((call) =>
+      call.method === "startSession" && call.id === child.id
+    ) as unknown as {
+      input: { commandCheck: (t: string, i: unknown) => unknown };
+    }).input.commandCheck;
+    assert(
+      (check("Bash", { command: "gh pr merge 12 --squash" }) as {
+        deny?: string;
+      }).deny,
+    );
+    assertEquals(check("Bash", { command: "gh pr create --fill" }), null);
+
+    // The run marks its item; an outsider may not.
+    const dreamId = h.host.describe().dreams[0].id;
+    const marked = await h.driver.tool(child.id, "update_dream", {
+      id: dreamId,
+      status: "ready",
+      pr: "https://github.com/acme/app/pull/1",
+    });
+    assertEquals(marked.isError, false, marked.text);
+    assertEquals(h.host.describe().dreams[0].status, "ready");
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});
+
+Deno.test("at the cutoff the family is told to wrap up; at the reset it stops", async () => {
+  const h = await spareHost();
+  try {
+    const started = await h.execute({
+      kind: "spend-spare",
+      profile: "~/.claude-b",
+    });
+    assertEquals(started.status, "succeeded", JSON.stringify(started));
+    const rootId = started.sessionId!;
+    await settle();
+    const run = h.host.describe().spareRuns[0];
+    h.clock.now = run.cutoff + 1000;
+    h.host.checkSpareRuns();
+    await settle();
+    assert(h.host.describe().spareRuns[0].wrappedAt !== null);
+    const told = h.driver.calls.some((call) =>
+      (call.method === "prompt" || call.method === "startSession") &&
+      call.id === rootId &&
+      JSON.stringify(call).includes("time is up")
+    );
+    assert(told, "the spender was told to wrap up");
+    h.clock.now = run.resetsAt + 1000;
+    h.host.checkSpareRuns();
+    await settle();
+    const ended = h.host.describe().spareRuns[0];
+    assert(ended.endedAt !== null);
+    assert(ended.endReason === "reset" || ended.endReason === "finished");
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});
+
+Deno.test("no run on a paused or unknown account, or during a demo", async () => {
+  const h = await spareHost();
+  try {
+    await h.execute({
+      kind: "set-profile-paused",
+      profile: "~/.claude-a",
+      paused: true,
+    });
+    const paused = await h.execute({
+      kind: "spend-spare",
+      profile: "~/.claude-a",
+    });
+    assertEquals(paused.error?.code, "not-everyday");
+    const unknown = await h.execute({
+      kind: "spend-spare",
+      profile: "~/.nowhere",
+    });
+    assertEquals(unknown.error?.code, "unknown-profile");
+    await h.execute({
+      kind: "set-quiet",
+      until: NOW + HOUR,
+    });
+    const quiet = await h.execute({
+      kind: "spend-spare",
+      profile: "~/.claude-b",
+    });
+    assertEquals(quiet.error?.code, "quiet");
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});

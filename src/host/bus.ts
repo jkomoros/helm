@@ -291,6 +291,11 @@ export interface BusPort {
    * DreamError for one it refuses.
    */
   proposeDream(sessionId: string, raw: Record<string, unknown>): Dream;
+  /**
+   * A spare-quota run's word on an item it took; throws a DreamError for a
+   * session outside a run, or a move a run may not make.
+   */
+  updateDream(sessionId: string, raw: Record<string, unknown>): Dream;
   /** A session's overview fold: its marks and their progress. */
   overview(sessionId: string): OverviewFold;
   /** Sets a session's title and tells the pages. */
@@ -1632,6 +1637,36 @@ export class Bus {
         (args) => this.#proposeDream(sessionId, args),
       ),
       tool(
+        "update_dream",
+        "In a spare-quota run only: records where an item of the user's " +
+          'Dreams got to. "running" when its work starts, "ready" with the ' +
+          "pull request's link when one is ready for the user's \"land " +
+          'it", "open" with a note when it is not finished. Never merges ' +
+          "anything: the user lands it.",
+        {
+          id: {
+            type: "string",
+            description: "The item's id, as the run's brief gives it.",
+          },
+          status: {
+            type: "string",
+            description: '"running", "ready" or "open".',
+            optional: true,
+          },
+          note: {
+            type: "string",
+            description: "Where it got to, in a line or two.",
+            optional: true,
+          },
+          pr: {
+            type: "string",
+            description: "The pull request (or branch) it was left at.",
+            optional: true,
+          },
+        },
+        (args) => this.#updateDream(sessionId, args),
+      ),
+      tool(
         "set_goal",
         "Sets this session's goal: what must be true before this session " +
           "is done, in one to three sentences. It heads your overview, so " +
@@ -2946,6 +2981,17 @@ export class Bus {
       const dream = this.#port.proposeDream(caller.id, args);
       return `Proposed as "${dream.title}". It waits in the user's Dreams ` +
         "for their tap.";
+    } catch (error) {
+      if (error instanceof DreamError) throw new BusError(error.message);
+      throw error;
+    }
+  }
+
+  #updateDream(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    try {
+      const dream = this.#port.updateDream(caller.id, args);
+      return `"${dream.title}" is ${dream.status}.`;
     } catch (error) {
       if (error instanceof DreamError) throw new BusError(error.message);
       throw error;

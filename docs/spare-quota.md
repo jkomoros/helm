@@ -1,8 +1,11 @@
 # Spare quota
 
 Status: approved. Built: spare detection and the usage line; the Dreams backlog
-(`src/host/dreams.ts`, the `#/dreams` page, `propose_dream`, the seed list). Not
-yet: Spend it, the run, the automatic trigger.
+(`src/host/dreams.ts`, the `#/dreams` page, `propose_dream`, the seed list); the
+run (`src/host/spare-run.ts`: **Spend it** on the Dreams page, the pinned
+family, `update_dream`, the merge refusal, the wrap-up and the stop). Not yet:
+the automatic trigger, a live pace update, telling the coordinator the run's
+budget, and sizing from history.
 
 ## The problem
 

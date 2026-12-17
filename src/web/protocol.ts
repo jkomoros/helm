@@ -17,6 +17,7 @@ import {
   LINK_TYPES,
 } from "../host/claims/types.ts";
 import type { Dream } from "../host/dreams.ts";
+import type { SpareRun } from "../host/spare-run.ts";
 import {
   type AttachedFile,
   type CheckoutReport,
@@ -118,6 +119,8 @@ export type ServerMessage =
   | { type: "templates"; templates: SessionTemplate[] }
   /** The dreams changed; here they all are. */
   | { type: "dreams"; dreams: Dream[] }
+  /** A spare-quota run started, moved on or ended; here are the latest. */
+  | { type: "spare-runs"; runs: SpareRun[] }
   /** Suggested templates, or the look for them, changed. */
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "account"; profile: string; account: ProfileAccount }
@@ -501,6 +504,12 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
           : { status: text(raw.status, "status", 20) }),
       };
     }
+    case "spend-spare":
+      return {
+        ...base,
+        kind: "spend-spare",
+        profile: text(raw.profile, "profile", 500),
+      };
     case "rank-dreams": {
       if (!Array.isArray(raw.order) || raw.order.length > 1000) {
         throw new Error("order must be a list of ids");

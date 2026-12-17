@@ -12,6 +12,35 @@ import type {
   DreamSize,
   DreamStatus,
 } from "../host/dreams.ts";
+import type { SpareRun } from "../host/spare-run.ts";
+import type { Spare } from "../host/spare.ts";
+
+/** What the Dreams page shows beside the dreams. */
+export interface DreamsContext {
+  /** Each everyday account with a run's worth spare, soonest reset first. */
+  spares: readonly Spare[];
+  /** The latest runs, newest first. */
+  runs: readonly SpareRun[];
+  /** A profile's short name. */
+  name: (profile: string) => string;
+  /** Opens a session. */
+  open: (sessionId: string) => void;
+  now: number;
+}
+
+const END_WORDS = {
+  reset: "stopped at the reset",
+  spent: "stopped: nothing left spare",
+  finished: "finished",
+  stopped: "stopped",
+} as const;
+
+function clock(ms: number): string {
+  return new Date(ms).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
 
 export interface DreamsPaneOptions {
   /** Sends a command; resolves true when it succeeded. */
@@ -178,7 +207,91 @@ export class DreamsPane {
     `;
   }
 
-  render(dreams: readonly Dream[]): TemplateResult {
+  #spare(context: DreamsContext, ranked: number): TemplateResult {
+    const going = context.runs.filter((run) => run.endedAt === null);
+    const offered = context.spares.filter((spare) =>
+      !going.some((run) => run.profile === spare.profile)
+    );
+    if (going.length === 0 && offered.length === 0) return html``;
+    return html`
+      <div class="dreams-spare">
+        ${going.map((run) =>
+          html`
+            <div class="dreams-spare-line">
+              ✦ Spending ${context.name(run.profile)}: stops ${clock(
+                run.wrappedAt ? run.resetsAt : run.cutoff,
+              )}
+              <button @click="${() => context.open(run.rootId)}">Open</button>
+            </div>
+          `
+        )} ${offered.map((spare) =>
+          html`
+            <div class="dreams-spare-line">
+              ✦ ${context.name(spare.profile)}: ~${Math.round(
+                spare.spendable * 100,
+              )}% spare until ${clock(spare.resetsAt)}
+              <button
+                ?disabled="${ranked === 0}"
+                title="${ranked === 0
+                  ? "Nothing ranked to spend it on"
+                  : "Start a run on this account: it works down the list " +
+                    "until " + clock(spare.cutoff) +
+                    ", and stops at ready pull requests"}"
+                @click="${() =>
+                  this.#options.command({
+                    kind: "spend-spare",
+                    profile: spare.profile,
+                  })}"
+              >Spend it</button>
+            </div>
+          `
+        )}
+      </div>
+    `;
+  }
+
+  #runs(context: DreamsContext): TemplateResult | typeof nothing {
+    const past = context.runs.filter((run) => run.endedAt !== null);
+    if (past.length === 0) return nothing;
+    return html`
+      <details class="dreams-past">
+        <summary>Last runs (${past.length})</summary>
+        <ul class="dream-list">${past.map((run) =>
+          html`
+            <li class="dream">
+              <div class="dream-line">
+                <button
+                  class="dream-title"
+                  @click="${() => context.open(run.rootId)}"
+                >
+                  ${context.name(run.profile)}, ${new Date(run.startedAt)
+                    .toLocaleString([], {
+                      month: "short",
+                      day: "numeric",
+                      hour: "numeric",
+                      minute: "2-digit",
+                    })}
+                </button>
+                <span class="dream-tags muted">
+                  ${run.endReason ? END_WORDS[run.endReason] : ""}${run
+                          .startUtilization !== null &&
+                      run.endUtilization !== null
+                    ? ` · used ${
+                      Math.round(
+                        (run.endUtilization - run.startUtilization) * 100,
+                      )
+                    }% of ${Math.round(run.budget * 100)}% spare`
+                    : ""}
+                </span>
+              </div>
+            </li>
+          `
+        )}</ul>
+      </details>
+    `;
+  }
+
+  render(dreams: readonly Dream[], context: DreamsContext): TemplateResult {
     const of = (...statuses: DreamStatus[]) =>
       dreams.filter((dream) => statuses.includes(dream.status));
     const ranked = of("open");
@@ -210,6 +323,10 @@ export class DreamsPane {
             left, takes it as far as a ready pull request, and stops there for
             you to say "land it".
           </p>
+          ${this.#spare(
+            context,
+            dreams.filter((d) => d.status === "open").length,
+          )}
           ${this.#addBox()}
           ${going.length
             ? html`
@@ -279,6 +396,7 @@ export class DreamsPane {
               </details>
             `
             : nothing}
+          ${this.#runs(context)}
         </div>
       </main>
     `;

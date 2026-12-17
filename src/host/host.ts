@@ -302,6 +302,7 @@ import {
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
 import { type Attention, attentionOf, byWords } from "./attention.ts";
+import { NOTES_INSTRUCTIONS } from "./notes.ts";
 import { quoteAnswer, Relays } from "./relays.ts";
 import {
   DEFAULT_SELF_PARK_CONFIG,
@@ -1700,6 +1701,13 @@ export class AgentHost implements HostApi {
     }
     // Notes have no change to ship: no lifecycle notice for them.
     if (base.lifecycle && this.#notes(session)) delete base.lifecycle;
+    if (this.#notes(session) && this.#notesQuiet(session.id, base)) {
+      return {
+        unread: base.unread,
+        asks: false,
+        ...(base.lifecycle ? { lifecycle: base.lifecycle } : {}),
+      };
+    }
     if (
       session.archived || status === "working" || !state || !this.#waits
     ) return base;
@@ -1715,6 +1723,24 @@ export class AgentHost implements HostApi {
         awaits: { kind: "deadline", ...deadline },
       }
       : base;
+  }
+
+  /**
+   * Whether what a notes session asks is only a riff's: a question or a go
+   * read from its words, which gets the unread dot alone; or a pitch or plan
+   * its agent has had a turn since, which has folded under "Earlier". What
+   * it asked by a tool still asks.
+   */
+  #notesQuiet(sessionId: string, attention: Attention): boolean {
+    if (byWords(attention)) return true;
+    const awaits = attention.awaits;
+    if (awaits?.kind !== "pitch" && awaits?.kind !== "plan") return false;
+    const mark = this.#store.event(sessionId, awaits.mark);
+    const source = (mark?.native as { source?: { to: number } } | undefined)
+      ?.source;
+    return this.#overviewOf(sessionId).turnsSince(
+      source?.to ?? awaits.mark,
+    ) >= 1;
   }
 
   /**
@@ -2594,13 +2620,15 @@ export class AgentHost implements HostApi {
     if (session.archived) return {};
     // Notes have no pull request or CI: only the overview's parts.
     if (this.#notes(session)) {
-      const phase = phaseFacts(
-        this.#overviewOf(session.id),
-        null,
-        null,
-        this.#now(),
-      );
-      return phase ? { phase } : {};
+      const fold = this.#overviewOf(session.id);
+      const phase = phaseFacts(fold, null, null, this.#now());
+      // A pitch its agent has had a turn since has folded under "Earlier":
+      // the row no longer asks for it.
+      const pitch = fold.view().find((mark) => mark.label === "pitch");
+      if (phase?.pitch && pitch?.origin === "agent" && pitch.turnsAgo >= 1) {
+        delete phase.pitch;
+      }
+      return phase && Object.keys(phase).length > 0 ? { phase } : {};
     }
     let newest: { member: MemberLanding; checkedAt: string } | null = null;
     for (const { landing } of this.#landing.values()) {
@@ -5868,6 +5896,8 @@ export class AgentHost implements HostApi {
         : session.parentId && session.role !== "claims"
         ? childInstructions()
         : "",
+      // A notes session keeps a living draft, not pitches to approve.
+      bus && this.#notes(session) ? NOTES_INSTRUCTIONS : "",
       told?.text ?? "",
       this.#browser && tools.some(({ name }) => name === "browser_navigate")
         ? BROWSER_INSTRUCTIONS

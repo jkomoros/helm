@@ -7341,3 +7341,21 @@ helm-browser-view {
   color: var(--notes);
   font-weight: 600;
 }
+
+/* A notes session's living draft (`markCard`), in the notes accent. */
+.ov-card.draft {
+  border-left: 3px solid var(--notes);
+}
+
+.ov-card.draft .mark-label {
+  color: var(--notes);
+}
+
+.draft-changed {
+  font-size: 12px;
+  font-weight: 600;
+  padding: 0 7px;
+  border-radius: 999px;
+  color: var(--notes);
+  background: color-mix(in srgb, var(--notes) 14%, transparent);
+}

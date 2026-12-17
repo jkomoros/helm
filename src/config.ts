@@ -623,6 +623,13 @@ export function limitResumeConfig(raw: unknown): LimitResumeConfig {
       given.spacingMinutes,
       DEFAULT_LIMIT_RESUME.spacingMinutes,
     ),
+    rankAbove: Math.floor(
+      positive(given.rankAbove, DEFAULT_LIMIT_RESUME.rankAbove),
+    ),
+    rankerModel: typeof given.rankerModel === "string" &&
+        given.rankerModel.trim()
+      ? given.rankerModel.trim()
+      : DEFAULT_LIMIT_RESUME.rankerModel,
   };
 }
 

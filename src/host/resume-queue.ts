@@ -13,11 +13,20 @@ export interface LimitResumeConfig {
   concurrent: number;
   /** A next one is let go this long after the last, even if both still work. */
   spacingMinutes: number;
+  /**
+   * An agent ranks an account's queue once it holds more than this many
+   * (resume-rank.ts).
+   */
+  rankAbove: number;
+  /** The model the ranker runs on: a cheap one. */
+  rankerModel: string;
 }
 
 export const DEFAULT_LIMIT_RESUME: LimitResumeConfig = {
   concurrent: 2,
   spacingMinutes: 3,
+  rankAbove: 3,
+  rankerModel: "haiku",
 };
 
 /** A due pause, waiting its turn. */

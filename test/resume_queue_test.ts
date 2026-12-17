@@ -92,6 +92,7 @@ Deno.test("how many go: the free slots, one more after the spacing, none held", 
   assertEquals(admitCount(5, { working: 0, lastAt: null }, true, 0, config), 0);
   assertEquals(limitResumeConfig(undefined), DEFAULT_LIMIT_RESUME);
   assertEquals(limitResumeConfig({ concurrent: 3, spacingMinutes: -1 }), {
+    ...DEFAULT_LIMIT_RESUME,
     concurrent: 3,
     spacingMinutes: 3,
   });

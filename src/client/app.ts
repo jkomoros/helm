@@ -5347,7 +5347,10 @@ export class HelmApp extends LitElement {
           aria-expanded="${open}"
           title="${queue.held
             ? "Held: the account is at its limit again, or on pace to be. "
-            : ""}Paused sessions resume a few at a time once the limit lifts, in this order. Open to reorder or skip."}"
+            : ""}Paused sessions resume a few at a time once the limit lifts, in this order${queue
+              .ranked
+            ? ", which an agent proposed from what each is doing"
+            : ""}. Open to reorder or skip."}"
           @click="${() => {
             if (open) this.#openQueues.delete(profile);
             else this.#openQueues.add(profile);
@@ -5355,7 +5358,9 @@ export class HelmApp extends LitElement {
           }}"
         >
           <span class="chevron" aria-hidden="true">▸</span>
-          ${queue.head}${queue.held ? " · held" : ""}
+          ${queue.head}${queue.held ? " · held" : ""}${queue.ranked
+            ? " · ranked by agent"
+            : ""}
         </button>
         ${open
           ? html`
@@ -5363,8 +5368,16 @@ export class HelmApp extends LitElement {
               ${queue.rows.map((row, index) =>
                 html`
                   <li>
-                    <a class="resume-queue-title" href="#/s/${row.id}"
-                      title="${row.title}">${row.title}</a>
+                    <div class="resume-queue-what">
+                      <a class="resume-queue-title" href="#/s/${row.id}"
+                        title="${row.title}">${row.title}</a>
+                      ${row.reason
+                        ? html`
+                          <span class="resume-queue-reason"
+                            title="${row.reason}">${row.reason}</span>
+                        `
+                        : nothing}
+                    </div>
                     <button
                       type="button"
                       class="resume-queue-move"

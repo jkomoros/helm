@@ -938,6 +938,8 @@ export interface ResumeRow {
   title: string;
   /** Due, but held in the queue: why, if the account holds it. */
   queued: { position: number; held: string | null } | null;
+  /** The resume ranker's line of reason for its place, if it gave one. */
+  reason: string | null;
 }
 
 /**
@@ -957,13 +959,20 @@ export function resumeQueue(
           resumesAt: string;
           place?: number;
           queued?: { position: number; held: string | null };
+          rank?: { reason: string | null; byHand: boolean };
         };
       };
     }
   >,
   profile: string,
   now = Date.now(),
-): { head: string; held: boolean; rows: ResumeRow[] } | null {
+): {
+  head: string;
+  held: boolean;
+  /** The order is the resume ranker's, not the user's by hand. */
+  ranked: boolean;
+  rows: ResumeRow[];
+} | null {
   const paused = [...sessions].filter((session) =>
     !session.archived && session.wait?.limit?.profile === profile
   ).sort((a, b) =>
@@ -982,10 +991,14 @@ export function resumeQueue(
   return {
     head,
     held: queued.some((session) => session.wait!.limit!.queued!.held),
+    ranked: paused.some((session) =>
+      session.wait!.limit!.rank && !session.wait!.limit!.rank.byHand
+    ),
     rows: paused.map((session) => ({
       id: session.id,
       title: session.title ?? "Untitled",
       queued: session.wait!.limit!.queued ?? null,
+      reason: session.wait!.limit!.rank?.reason ?? null,
     })),
   };
 }

@@ -180,6 +180,12 @@ export interface WaitPort {
   limitGate?(due: { sessionId: string; wait: WaitEvent }[]): LimitGate;
   /** A usage-limit pause's place in its account's resume order, from 1. */
   limitPlace?(sessionId: string): number | null;
+  /** What the resume ranker said of a usage-limit pause, if it ranked it. */
+  limitRank?(
+    sessionId: string,
+  ): { reason: string | null; byHand: boolean } | null;
+  /** Each tick, before the due pauses are gated: the queues' own upkeep. */
+  limitTick?(): void;
   /**
    * Whether quiet mode's demo is on (docs/quiet.md): no command or gh is
    * run for a wait, and no wait ends at its deadline, until it is off.
@@ -596,6 +602,9 @@ export class WaitWatch {
               : {}),
             ...(this.#port.limitPlace?.(session.id)
               ? { place: this.#port.limitPlace(session.id)! }
+              : {}),
+            ...(this.#port.limitRank?.(session.id)
+              ? { rank: this.#port.limitRank(session.id)! }
               : {}),
           },
         }
@@ -1171,6 +1180,7 @@ export class WaitWatch {
         each.kind === "time" && Date.parse(each.at) <= now
       );
     // Usage-limit pauses that fell due resume a few at a time.
+    this.#port.limitTick?.();
     const held = this.#gateLimits(due);
     for (const [sessionId, { wait }] of [...this.#open]) {
       const index = due(wait);

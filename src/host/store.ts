@@ -285,6 +285,14 @@ CREATE TABLE IF NOT EXISTS lifecycle_watch (
   -- A WatchEntry, as JSON.
   entry TEXT NOT NULL
 ) WITHOUT ROWID;
+-- Each account's queue of sessions a usage limit paused (resume-rank.ts):
+-- the user's order, the ranker's, and those let go. Not the log: a working
+-- state, kept so a restart keeps the order.
+CREATE TABLE IF NOT EXISTS resume_queues (
+  profile TEXT PRIMARY KEY,
+  -- A ResumeQueueState, as JSON.
+  state TEXT NOT NULL
+) WITHOUT ROWID;
 -- Each look an agent took for patterns, ended or not.
 CREATE TABLE IF NOT EXISTS template_looks (
   id TEXT PRIMARY KEY,
@@ -2290,6 +2298,33 @@ export class Store {
 
   dropLifecycleWatch(sessionId: string): void {
     this.#run("DELETE FROM lifecycle_watch WHERE session_id = ?", sessionId);
+  }
+
+  /** Each account's resume queue state, as JSON read back (unchecked). */
+  resumeQueues(): Map<string, unknown> {
+    return new Map(
+      this.#all("SELECT profile, state FROM resume_queues").flatMap((row) => {
+        try {
+          return [[row.profile as string, JSON.parse(row.state as string)]];
+        } catch {
+          return [];
+        }
+      }),
+    );
+  }
+
+  /** Keeps an account's resume queue state; null drops it. */
+  saveResumeQueue(profile: string, state: unknown | null): void {
+    if (state === null) {
+      this.#run("DELETE FROM resume_queues WHERE profile = ?", profile);
+      return;
+    }
+    this.#run(
+      `INSERT INTO resume_queues (profile, state) VALUES (?, ?)
+       ON CONFLICT (profile) DO UPDATE SET state = excluded.state`,
+      profile,
+      JSON.stringify(state),
+    );
   }
 }
 

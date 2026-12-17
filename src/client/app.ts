@@ -91,6 +91,11 @@ import {
 } from "./templates.ts";
 import { matchTemplates } from "./template-match.ts";
 import { type AdvancedChip, advancedChips } from "./advanced-summary.ts";
+import {
+  openingDirectory,
+  readLastDirectory,
+  writeLastDirectory,
+} from "./last-directory.ts";
 import { Tab } from "./tab.ts";
 import { type BannerText, checkoutText, updateText } from "./banner-text.ts";
 import { newlyRed, offFor, redCardText, redWaiting } from "./red-ci.ts";
@@ -2461,8 +2466,15 @@ export class HelmApp extends LitElement {
     const files = await this.#newFiles.take();
     if (files.length > 0) command.files = sentFiles(files);
     const receipt = await this.#startWith(command, provider);
-    if (receipt?.status === "succeeded") this.#newFiles.sent();
-    else if (files.length > 0) await this.#newFiles.restore(files);
+    if (receipt?.status === "succeeded") {
+      this.#newFiles.sent();
+      writeLastDirectory(browserStorage(), {
+        cwd: command.cwd.trim(),
+        ...(info?.repoRoot && !info.helm
+          ? { worktree: data.get("worktree") === "on" }
+          : {}),
+      });
+    } else if (files.length > 0) await this.#newFiles.restore(files);
     // A session that failed to start still exists, with the error in it.
     if (receipt?.sessionId && this.#sessions.has(receipt.sessionId)) {
       form.reset();
@@ -5151,7 +5163,10 @@ export class HelmApp extends LitElement {
     );
     const newReserve = `new:${provider.id}`;
     const folders = description.recentDirectories;
-    const cwd = String(this.#drafts.get("new:cwd") ?? folders[0] ?? "");
+    const cwd = String(
+      this.#drafts.get("new:cwd") ??
+        readLastDirectory(browserStorage())?.cwd ?? folders[0] ?? "",
+    );
     this.#askDirectory(cwd);
     const other = this.#otherFolder || folders.length === 0 ||
       !folders.includes(cwd);
@@ -6003,11 +6018,24 @@ export class HelmApp extends LitElement {
     const from = this.#currentId
       ? this.#sessions.get(this.#currentId)
       : undefined;
-    if (from && from.role !== "claims") {
-      this.#drafts.set("new:cwd", from.repoRoot);
-      this.#otherFolder = false;
+    const last = readLastDirectory(browserStorage());
+    const cwd = openingDirectory(
+      last,
+      from && from.role !== "claims" ? from.repoRoot : null,
+    );
+    if (cwd !== null) {
+      const folders = this.#description?.recentDirectories ?? [];
+      this.#drafts.set("new:cwd", cwd);
+      this.#otherFolder = folders.length > 0 && !folders.includes(cwd);
       this.#folderNote = null;
+      this.#askDirectory(cwd);
     }
+    // The worktree choice made with that directory last time, unless one
+    // has been made for it since.
+    if (
+      last?.cwd === cwd && last.worktree !== undefined &&
+      this.#drafts.get(`new:worktree:${cwd}`) === undefined
+    ) this.#drafts.set(`new:worktree:${cwd}`, last.worktree);
     this.#showNew = true;
   }
 

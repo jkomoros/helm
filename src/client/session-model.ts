@@ -19,15 +19,27 @@ export function offeredModel(
     models.find((model) => model.resolved === session.model);
 }
 
+/** The full model id a session is on, as the provider reports it. */
+export function fullModelId(
+  session: Pick<SessionRecord, "model">,
+  models: ModelDescription[],
+): string | null {
+  return offeredModel(session, models)?.resolved ?? session.model ?? null;
+}
+
 /**
  * The service and full model id in one name, such as `claude-opus-5-5`. Only
- * the service until the model is known.
+ * the service until the model is known. An Antigravity session on a Gemini
+ * model is just `gemini`: its ids are long, and the family says what matters.
  */
 export function serviceAndModel(
   session: Pick<SessionRecord, "model" | "provider">,
   models: ModelDescription[],
 ): string {
-  const id = offeredModel(session, models)?.resolved ?? session.model;
+  const id = fullModelId(session, models);
+  if (session.provider === "antigravity" && (!id || /^gemini\b/i.test(id))) {
+    return "gemini";
+  }
   if (!id) return session.provider;
   return id.startsWith(`${session.provider}-`)
     ? id

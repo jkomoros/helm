@@ -176,6 +176,7 @@ import type {
 import { machineTools } from "./machine-tools.ts";
 import { BROWSER_INSTRUCTIONS, browserTools } from "./browser-tools.ts";
 import type { Browser } from "../browser/browser.ts";
+import type { BrowserView } from "../browser/view.ts";
 import {
   type PanelAnswer,
   type PanelChange,
@@ -2622,6 +2623,10 @@ export class AgentHost implements HostApi {
 
   openPanels(): OpenPanel[] {
     return this.#store.openPanels();
+  }
+
+  browserView(): BrowserView | undefined {
+    return this.#browser ?? undefined;
   }
 
   panelHtml(id: string): string | undefined {

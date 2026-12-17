@@ -2,12 +2,15 @@ import { assert, assertEquals, assertRejects } from "@std/assert";
 import { Browser, BrowserBusy } from "../src/browser/browser.ts";
 import { Cdp, chromeArgs, type Launched } from "../src/browser/cdp.ts";
 import { type AxNode, outline, OUTLINE_MAX } from "../src/browser/page.ts";
+import { inputCommand, parseBrowserInput } from "../src/browser/view.ts";
 import { browserTools } from "../src/host/browser-tools.ts";
 import type { SessionTool } from "../src/host/driver.ts";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import { browserConfig } from "../src/config.ts";
 import { parseClientMessage } from "../src/web/protocol.ts";
+import { PageAssets } from "../src/web/assets.ts";
+import { serve } from "../src/web/server.ts";
 import { FakeDriver } from "./fake-driver.ts";
 
 type Json = Record<string, unknown>;
@@ -17,9 +20,10 @@ function fakeChrome(answers: Record<string, (params: Json) => Json> = {}) {
   const sent: { method: string; params: Json }[] = [];
   let launches = 0;
   let exit = () => {};
+  let current: Cdp | null = null;
   const launch = (): Launched => {
     launches++;
-    const cdp: Cdp = new Cdp((text) => {
+    const cdp: Cdp = current = new Cdp((text) => {
       const { id, method, params } = JSON.parse(text);
       sent.push({ method, params });
       const base: Record<string, (params: Json) => Json> = {
@@ -79,8 +83,20 @@ function fakeChrome(answers: Record<string, (params: Json) => Json> = {}) {
     },
     /** As the user closing the window. */
     quit: () => exit(),
+    /** An event from the tab. */
+    emit: (method: string, params: Json) =>
+      current?.receive(
+        JSON.stringify({ method, params, sessionId: "tab-session" }),
+      ),
     methods: () => sent.map(({ method }) => method),
   };
+}
+
+async function until(check: () => boolean): Promise<void> {
+  for (let tries = 0; !check(); tries++) {
+    if (tries > 200) throw new Error("it never happened");
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
 }
 
 function browserOn(chrome: ReturnType<typeof fakeChrome>): Browser {
@@ -331,6 +347,150 @@ Deno.test("a second session is told who holds the browser, and release frees it"
   await browser.close();
 });
 
+Deno.test("the user's view starts Chrome with no holder, and gets every frame", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  const frames: { data: string; width: number; height: number }[] = [];
+  const stop = browser.watch((frame) => frames.push(frame));
+  await until(() => chrome.methods().includes("Page.startScreencast"));
+  assertEquals(chrome.launches, 1);
+  assertEquals(browser.holder(), null, "watching is not holding");
+
+  chrome.emit("Page.screencastFrame", {
+    data: "AAAA",
+    sessionId: 7,
+    metadata: { deviceWidth: 800, deviceHeight: 600 },
+  });
+  assertEquals(frames, [{ data: "AAAA", width: 800, height: 600 }]);
+  await until(() => chrome.methods().includes("Page.screencastFrameAck"));
+  assertEquals(
+    chrome.sent.findLast(({ method }) => method === "Page.screencastFrameAck")
+      ?.params,
+    { sessionId: 7 },
+  );
+
+  // A second view opens on the picture there is, and starts nothing again.
+  const second: unknown[] = [];
+  const stopSecond = browser.watch((frame) => second.push(frame));
+  assertEquals(second.length, 1);
+  await browser.page("one");
+  assertEquals(
+    chrome.methods().filter((method) => method === "Page.startScreencast")
+      .length,
+    1,
+  );
+
+  stopSecond();
+  assert(!chrome.methods().includes("Page.stopScreencast"));
+  stop();
+  assert(chrome.methods().includes("Page.stopScreencast"));
+  await browser.close();
+});
+
+Deno.test("the user's mouse, keys and address reach the tab", async () => {
+  const chrome = fakeChrome({
+    "Page.getNavigationHistory": () => ({
+      currentIndex: 1,
+      entries: [{ id: 10 }, { id: 11 }],
+    }),
+  });
+  const browser = browserOn(chrome);
+  browser.input({ kind: "text", text: "dropped: Chrome is not running" });
+  assertEquals(chrome.launches, 0);
+  await browser.page("one");
+
+  browser.input({ kind: "text", text: "tea" });
+  browser.input({ kind: "navigate", url: "https://example.com/" });
+  browser.input({ kind: "back" });
+  await until(() => chrome.methods().includes("Page.navigateToHistoryEntry"));
+  const last = (method: string) =>
+    chrome.sent.findLast((each) => each.method === method)?.params;
+  assertEquals(last("Input.insertText"), { text: "tea" });
+  assertEquals(last("Page.navigate"), { url: "https://example.com/" });
+  assertEquals(last("Page.navigateToHistoryEntry"), { entryId: 10 });
+  await browser.close();
+});
+
+Deno.test("a key that types carries its text; one held with Command does not", () => {
+  const key = (
+    key: string,
+    modifiers = 0,
+    type: "keyDown" | "keyUp" = "keyDown",
+  ) =>
+    inputCommand({
+      kind: "key",
+      type,
+      key,
+      code: "",
+      keyCode: 65,
+      modifiers,
+    })[1];
+  assertEquals(key("a").type, "keyDown");
+  assertEquals(key("a").text, "a");
+  assertEquals(key("Enter").text, "\r");
+  assertEquals(key("a", 4).type, "rawKeyDown");
+  assertEquals(key("a", 4).text, undefined);
+  assertEquals(key("å", 1).text, "å", "Option types a letter of its own");
+  assertEquals(key("ArrowDown").type, "rawKeyDown");
+  assertEquals(key("a", 0, "keyUp").type, "keyUp");
+  assertEquals(key("a", 0, "keyUp").text, undefined);
+});
+
+Deno.test("only input is taken from a page, and only web addresses", () => {
+  assertEquals(parseBrowserInput({ kind: "text", text: "hi" }), {
+    kind: "text",
+    text: "hi",
+  });
+  assertEquals(
+    parseBrowserInput({
+      kind: "mouse",
+      type: "mousePressed",
+      x: 10.5,
+      y: 20,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+      modifiers: 0,
+      extra: "dropped",
+    }),
+    {
+      kind: "mouse",
+      type: "mousePressed",
+      x: 10.5,
+      y: 20,
+      button: "left",
+      buttons: 1,
+      clickCount: 1,
+      deltaX: 0,
+      deltaY: 0,
+      modifiers: 0,
+    },
+  );
+  assertEquals(
+    parseBrowserInput({ kind: "navigate", url: "https://example.com" }),
+    { kind: "navigate", url: "https://example.com/" },
+  );
+  for (
+    const bad of [
+      null,
+      "text",
+      { kind: "evaluate", expression: "1" },
+      { kind: "navigate", url: "file:///etc/passwd" },
+      { kind: "navigate", url: "javascript:alert(1)" },
+      { kind: "mouse", type: "mousePressed", x: "1", y: 2, button: "left" },
+      { kind: "mouse", type: "drag", x: 1, y: 2, button: "left" },
+      { kind: "key", type: "keyDown", key: 1, code: "" },
+      { kind: "text", text: "x".repeat(100_001) },
+    ]
+  ) {
+    assertEquals(
+      parseBrowserInput(bad),
+      null,
+      JSON.stringify(bad)?.slice(0, 60),
+    );
+  }
+});
+
 Deno.test("the browser is off unless the config turns it on, outside the data directory", () => {
   const config = browserConfig(undefined);
   assertEquals(config.enabled, false);
@@ -514,6 +674,83 @@ Deno.test("a helm with no browser offers no tools and refuses the grant", async 
     assert(!session.instructions.includes("browser_* tools"));
     assertEquals((await session.allow()).error?.code, "no-browser");
   } finally {
+    await helm.stop();
+  }
+});
+
+/** Serves a rig's host, and opens sockets to its browser as a page would. */
+function served(host: AgentHost) {
+  const server = serve({
+    host,
+    port: 0,
+    allowedLogins: ["alice@example.com"],
+    assets: new PageAssets({
+      script: "",
+      styles: "",
+      favicon: "<svg></svg>",
+      touchIcon: new Uint8Array([0x89]),
+    }, "test-1"),
+  });
+  const base = `127.0.0.1:${server.port}`;
+  return {
+    stop: () => server.stop(),
+    /** Resolves with the open socket, or rejects if helm refuses it. */
+    open(origin = `http://${base}`): Promise<WebSocket> {
+      // Deno's WebSocket takes request headers; the DOM types do not know it.
+      const socket = new WebSocket(
+        `ws://${base}/browser`,
+        { headers: { origin } } as unknown as string[],
+      );
+      return new Promise((resolve, reject) => {
+        socket.onopen = () => resolve(socket);
+        socket.onerror = () => reject(new Error("refused"));
+      });
+    },
+  };
+}
+
+Deno.test("the page's view of the browser: frames out as size then picture, input back", async () => {
+  const helm = await rig();
+  const web = served(helm.host);
+  try {
+    const socket = await web.open();
+    socket.binaryType = "arraybuffer";
+    const got: (string | ArrayBuffer)[] = [];
+    socket.onmessage = (event) => got.push(event.data);
+    await until(() => helm.chrome.methods().includes("Page.startScreencast"));
+    helm.chrome.emit("Page.screencastFrame", {
+      data: btoa("jpeg"),
+      sessionId: 1,
+      metadata: { deviceWidth: 800, deviceHeight: 600 },
+    });
+    await until(() => got.length === 2);
+    assertEquals(JSON.parse(got[0] as string), { width: 800, height: 600 });
+    assertEquals(new TextDecoder().decode(got[1] as ArrayBuffer), "jpeg");
+
+    socket.send(JSON.stringify({ kind: "text", text: "tea" }));
+    socket.send(JSON.stringify({ kind: "evaluate", expression: "1" }));
+    socket.send("not json");
+    await until(() => helm.chrome.methods().includes("Input.insertText"));
+    assert(
+      !helm.chrome.methods().some((method) => method.startsWith("Runtime")),
+    );
+
+    socket.close();
+    await until(() => helm.chrome.methods().includes("Page.stopScreencast"));
+    await assertRejects(() => web.open("http://elsewhere.example"));
+  } finally {
+    await web.stop();
+    await helm.stop();
+  }
+});
+
+Deno.test("a helm with no browser has no view of one", async () => {
+  const helm = await rig(false);
+  const web = served(helm.host);
+  try {
+    await assertRejects(() => web.open());
+  } finally {
+    await web.stop();
     await helm.stop();
   }
 });

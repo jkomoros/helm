@@ -42,6 +42,15 @@ function localKey(): string | null {
   }
 }
 
+/**
+ * The subprotocols a socket to helm offers: helm's own, and the local key if
+ * this page holds one, which is how a socket presents it.
+ */
+export function socketProtocols(): string[] {
+  const key = localKey();
+  return [SOCKET_PROTOCOL, ...(key ? [`${KEY_PROTOCOL_PREFIX}${key}`] : [])];
+}
+
 export class Connection {
   connected = false;
   /** helm wants a local key this page does not hold. */

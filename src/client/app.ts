@@ -156,6 +156,7 @@ import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { type Spare, spareOf } from "../host/spare.ts";
 import { DreamsPane } from "./dreams-view.ts";
 import { allowRulesPage } from "./allow-rules-view.ts";
+import "./browser-view.ts";
 import { shellCommand, shellCwd, suggestRule } from "../host/allow-rules.ts";
 import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
@@ -453,6 +454,8 @@ export class HelmApp extends LitElement {
   #showDreams = false;
   /** The Allowed commands page (`#/allowed`) is showing. */
   #showAllowed = false;
+  /** helm's browser (`#/browser`) is showing. */
+  #showBrowser = false;
   #dreamsPane = new DreamsPane({
     command: async (command) =>
       (await this.#command(command as NewCommand)).status === "succeeded",
@@ -867,6 +870,9 @@ export class HelmApp extends LitElement {
               openClaims: () => location.hash = "#/claims",
               openDreams: () => location.hash = "#/dreams",
               openAllowed: () => location.hash = "#/allowed",
+              ...(this.#description?.browser
+                ? { openBrowser: () => location.hash = "#/browser" }
+                : {}),
               dreamsProposed: (this.#description?.dreams ?? []).filter((d) =>
                 d.status === "proposed"
               ).length,
@@ -1274,8 +1280,12 @@ export class HelmApp extends LitElement {
     const showAllowed = !id && location.hash === "#/allowed";
     if (showAllowed && !this.#showAllowed) this.#showNew = false;
     this.#showAllowed = showAllowed;
+    const showBrowser = !id && location.hash === "#/browser";
+    if (showBrowser && !this.#showBrowser) this.#showNew = false;
+    this.#showBrowser = showBrowser;
     if (
-      !id && !showClaims && !showDreams && !showAllowed && this.#loaded &&
+      !id && !showClaims && !showDreams && !showAllowed && !showBrowser &&
+      this.#loaded &&
       this.#sessions.size === 0
     ) this.#showNew = true;
     this.requestUpdate();
@@ -9035,6 +9045,8 @@ export class HelmApp extends LitElement {
       ? "dreams"
       : this.#showAllowed
       ? "allowed"
+      : this.#showBrowser
+      ? "browser"
       : this.#showNew
       ? "new"
       : "list";
@@ -9057,6 +9069,10 @@ export class HelmApp extends LitElement {
             open: (sessionId) => location.hash = `#/s/${sessionId}`,
             now: Date.now(),
           })
+          : this.#showBrowser
+          ? html`
+            <helm-browser-view></helm-browser-view>
+          `
           : this.#showAllowed
           ? allowRulesPage(this.#description?.allowRules ?? [], {
             busy: this.#busy,

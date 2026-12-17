@@ -4757,6 +4757,7 @@ ol.dream-list > .dream::before {
   .app.showing-claims .sidebar,
   .app.showing-dreams .sidebar,
   .app.showing-allowed .sidebar,
+  .app.showing-browser .sidebar,
   .app.showing-new .sidebar {
     display: none;
   }
@@ -7048,4 +7049,50 @@ button.usage-line.blocked .meter {
 .resume-queue-skip:disabled {
   opacity: 0.3;
   cursor: default;
+}
+
+/* helm's browser (browser-view.ts): the tab, drawn to fit the pane. */
+helm-browser-view {
+  display: contents;
+}
+
+.pane.browser {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.browser-bar {
+  display: flex;
+  gap: 6px;
+  padding: 8px 16px 0;
+}
+
+.browser-bar .browser-address {
+  flex: 1;
+  min-width: 0;
+}
+
+.browser-note {
+  margin: 8px 16px;
+}
+
+.browser-stage {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 16px 16px;
+}
+
+.browser-stage canvas {
+  display: block;
+  max-width: 100%;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  outline: none;
+  cursor: default;
+}
+
+.browser-stage canvas:focus {
+  border-color: var(--accent);
 }

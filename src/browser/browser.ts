@@ -12,6 +12,12 @@
 
 import { launch, type Launched, type LaunchOptions } from "./cdp.ts";
 import { Page } from "./page.ts";
+import {
+  type BrowserFrame,
+  type BrowserInput,
+  type BrowserView,
+  inputCommand,
+} from "./view.ts";
 
 export interface BrowserOptions extends LaunchOptions {
   /** Starts Chrome; a test gives a stand-in. */
@@ -36,8 +42,18 @@ interface Target {
   url: string;
 }
 
-export class Browser {
+/** How often Chrome is asked again to start the screencast, and how many times. */
+const CAST_RETRY_MS = 250;
+const CAST_TRIES = 20;
+
+export class Browser implements BrowserView {
   #options: BrowserOptions;
+  /** The user's own views of the tab, each given every frame. */
+  #watchers = new Set<(frame: BrowserFrame) => void>();
+  /** The newest frame, for a view that opens on a still page. */
+  #lastFrame: BrowserFrame | null = null;
+  /** The tab Chrome is sending frames of now. */
+  #castOn: Page | null = null;
   #launched: Launched | null = null;
   #page: Page | null = null;
   #holder: string | null = null;
@@ -98,6 +114,75 @@ export class Browser {
     return turn;
   }
 
+  /**
+   * The user watches the tab: Chrome is started if it is not running, with
+   * no session holding it, and every frame goes to `onFrame`.
+   */
+  watch(onFrame: (frame: BrowserFrame) => void): () => void {
+    this.#watchers.add(onFrame);
+    if (this.#lastFrame) onFrame(this.#lastFrame);
+    const turn = this.#queue.then(async () => {
+      if (!this.#watchers.has(onFrame)) return;
+      await this.#cast(this.#page ?? await this.#start());
+    });
+    this.#queue = turn.catch(() => {});
+    return () => {
+      if (!this.#watchers.delete(onFrame) || this.#watchers.size > 0) return;
+      // Nobody is looking: Chrome need not encode what nobody sees.
+      this.#castOn = null;
+      this.#page?.cdp.send("Page.stopScreencast", {}, this.#page.session)
+        .catch(() => {});
+    };
+  }
+
+  /** The user's own mouse and keys, sent to the tab. */
+  input(input: BrowserInput): void {
+    const page = this.#page;
+    if (!page) return;
+    const send = (method: string, params: Record<string, unknown> = {}) =>
+      page.cdp.send(method, params, page.session);
+    if (input.kind === "back" || input.kind === "forward") {
+      const step = input.kind === "back" ? -1 : 1;
+      send("Page.getNavigationHistory").then((history) => {
+        const { currentIndex, entries } = history as {
+          currentIndex: number;
+          entries: { id: number }[];
+        };
+        const entry = entries[currentIndex + step];
+        if (entry) {
+          return send("Page.navigateToHistoryEntry", { entryId: entry.id });
+        }
+      }).catch(() => {});
+      return;
+    }
+    send(...inputCommand(input)).catch(() => {});
+  }
+
+  /**
+   * Has Chrome send frames of the tab. A navigation that changes process
+   * leaves the tab "not active" for a moment, and Chrome refuses then: it is
+   * asked until it takes.
+   */
+  async #cast(page: Page): Promise<void> {
+    if (this.#castOn === page) return;
+    await page.cdp.send("Page.enable", {}, page.session);
+    for (let attempt = 0;; attempt++) {
+      try {
+        await page.cdp.send("Page.startScreencast", {
+          format: "jpeg",
+          quality: 70,
+          maxWidth: 1600,
+          maxHeight: 1600,
+        }, page.session);
+        this.#castOn = page;
+        return;
+      } catch (error) {
+        if (attempt >= CAST_TRIES || this.#page !== page) throw error;
+        await new Promise((resolve) => setTimeout(resolve, CAST_RETRY_MS));
+      }
+    }
+  }
+
   /** Quits Chrome. The profile, and so the sign-ins, are kept. */
   async close(): Promise<void> {
     const launched = this.#launched;
@@ -123,6 +208,26 @@ export class Browser {
     try {
       const page = new Page(launched.cdp, await this.#attach(launched));
       this.#page = page;
+      this.#lastFrame = null;
+      launched.cdp.on("Page.screencastFrame", (params, from) => {
+        if (from !== page.session) return;
+        // Chrome sends the next frame only once this one is acknowledged.
+        launched.cdp.send(
+          "Page.screencastFrameAck",
+          { sessionId: params.sessionId },
+          page.session,
+        ).catch(() => {});
+        const metadata = params.metadata as Record<string, number>;
+        const frame = {
+          data: String(params.data),
+          width: metadata.deviceWidth,
+          height: metadata.deviceHeight,
+        };
+        this.#lastFrame = frame;
+        for (const watcher of this.#watchers) watcher(frame);
+      });
+      // A view left open across a restart of Chrome goes on showing it.
+      if (this.#watchers.size > 0) await this.#cast(page).catch(() => {});
       return page;
     } catch (error) {
       this.#launched = null;

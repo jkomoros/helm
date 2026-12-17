@@ -159,6 +159,9 @@ helm can keep a Chrome of its own, which you sign in to and a session you allow
 then uses as you: for the sites a fetch sees signed out. It is off until the
 config has `"browser": { "enabled": true }`.
 
+**Browser**, in the header's menu, shows it in helm's page, where you sign in to
+sites and can watch a session at work, from wherever you have helm open.
+
 No session may use it until you say so, in the session's menu under **May use
 the browser**; then each act there is subject to the session's permission mode.
 [docs/browser.md](docs/browser.md) has the design and what is not built yet.

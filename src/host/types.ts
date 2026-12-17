@@ -5,6 +5,7 @@
  * socket and outlive web server restarts.
  */
 
+import type { BrowserView } from "../browser/view.ts";
 import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
 import type { SpareRun } from "./spare-run.ts";
@@ -2676,6 +2677,11 @@ export interface HostApi {
    * open for steering. Undefined once it is answered or closed.
    */
   panelHtml(id: string): string | undefined;
+  /**
+   * The user's own view of helm's browser: frames of its tab, and their
+   * mouse and keys sent to it. Undefined when this helm has no browser.
+   */
+  browserView(): BrowserView | undefined;
   limits(): ProfileLimit[];
   /**
    * What the details rail shows beyond the session's record. A recent answer

@@ -218,8 +218,10 @@ Two halves with a narrow boundary between them, in one process for now.
 - `driver.ts`: the provider boundary. It follows the shape of an agent
   connector's `AgentDriver`, plus a callback for streamed events and one for
   permission requests, named as that connector's streaming sketch names them.
-  The host addresses every session by helm's own id; a provider that picks its
-  own id returns it, and the host keeps it beside helm's to resume by.
+  How helm moves onto that connector, and what it waits on there, is
+  `docs/labs-glidepath.md`. The host addresses every session by helm's own id; a
+  provider that picks its own id returns it, and the host keeps it beside helm's
+  to resume by.
 - `claude-driver.ts`: the Claude Agent SDK driver. One long-lived `query()` in
   streaming-input mode per active session, so a message can be sent mid-turn.
   Sessions resume by id after a restart or an idle release. The models a session

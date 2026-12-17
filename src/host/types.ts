@@ -679,6 +679,11 @@ export interface BusSent {
    * stood when the child was started.
    */
   reviews?: BusReview;
+  /**
+   * Sent with `interrupt`: on the user's fresh word, helm stopped the
+   * receiver's running turn before giving it this message.
+   */
+  interrupt?: true;
 }
 
 /**
@@ -745,6 +750,12 @@ export interface BusReceived {
    * in this directory.
    */
   declinedProposal?: string;
+  /**
+   * Sent with `interrupt`, on the user's fresh word: helm stopped the
+   * receiver's turn for it, and it is not held for the user's turn, a demo,
+   * or a spent allowance.
+   */
+  interrupt?: true;
 }
 
 /** `native` of `helm.bus.delivered`, in the receiver's log: the agent has it. */
@@ -1724,6 +1735,11 @@ export interface FeedbackCommand extends CommandBase {
 export interface InterruptCommand extends CommandBase {
   kind: "interrupt";
   sessionId: string;
+  /**
+   * Interrupt with a message: once the turn is stopped, this is given to the
+   * session as the user's message. Left out or blank, a plain stop.
+   */
+  text?: string;
 }
 
 export interface RenameCommand extends CommandBase {

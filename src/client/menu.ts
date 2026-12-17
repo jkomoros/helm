@@ -54,6 +54,8 @@ export interface SessionActions {
   openInTab?(): void;
   rename(): void;
   interrupt(): void;
+  /** Asks for words, then stops its turn and gives it them as the user's. */
+  interruptWith(): void;
   /** Takes a session another one started over as the user's own. */
   detach?(): void;
   setMode(mode: string): void;
@@ -403,6 +405,9 @@ export function sessionMenu(
         action("Stop", actions.interrupt, {
           title: "Interrupt the turn",
           ...key("stop"),
+        }),
+        action("Interrupt with message…", actions.interruptWith, {
+          title: "Stop the turn now, then give it your message",
         }),
       ]
       : []),

@@ -194,6 +194,8 @@ export const BUS_REVIVED = "helm.bus.revived";
  * worktrees its repository listed then. `native` is `{ worktrees }`.
  */
 export const BUS_FAMILY = "helm.bus.family";
+/** How lately the user's words must have been typed to interrupt on them. */
+export const INTERRUPT_FRESH_MS = 15 * 60_000;
 /** The `reason` of an interrupt that follows the user stopping a session above. */
 export const FAMILY_STOPPED = "family-stopped";
 /**
@@ -582,7 +584,8 @@ sessions at once. ${choice}
   wait: end your turn, or carry on. wait_for_session blocks until the
   report, when you have nothing else to do.
 - read_session shows a session's recent work; stop_session interrupts a
-  child's turn.
+  child's turn. To stop any other session now on the user's word,
+  send_message with \`relay\` of their words and interrupt: true.
 - When your work is done and nothing of it is left uncommitted, propose
   any follow-ups (see propose_dream below), call request_archive with a
   one-line reason, then end your turn. Be quick to ask: when the user
@@ -1442,6 +1445,15 @@ export class Bus {
           },
           text: { type: "string", description: "The message." },
           ...relay,
+          interrupt: {
+            type: "boolean",
+            description: "Stops the receiver's running turn now, before " +
+              "giving it the message, which is then not held for a turn " +
+              "the user started or for quiet. Only on the user's word: " +
+              "needs `relay` of words they typed in the last 15 minutes " +
+              "asking for it. For when the user wants a session to stop now.",
+            optional: true,
+          },
         },
         (args) => this.#send(sessionId, args),
       ),
@@ -2354,10 +2366,12 @@ export class Bus {
       throw new BusError(`session ${label(target)} is archived.`);
     }
     if (relation === "peer") this.#requirePeer(caller, target);
+    const urgent = args.interrupt === true || args.interrupt === "true";
     // A child takes its parent's reach at the spawn, and either may have
     // been changed by the user since. A session never directs one that may
-    // do more without asking than it may itself.
-    if (relation === "child" && wider(target, caller)) {
+    // do more without asking than it may itself. Stopping it on the user's
+    // word is not directing it: the message itself is still held.
+    if (relation === "child" && wider(target, caller) && !urgent) {
       throw new BusError(
         `${label(target)} now runs with wider permissions than you ` +
           `(mode ${target.mode}${target.sandbox ? "" : ", no sandbox"}; ` +
@@ -2366,6 +2380,7 @@ export class Bus {
       );
     }
     const relay = this.#relay(caller, args);
+    if (urgent) this.#requireFresh(relay);
     const sessions = this.#port.store.listSessions();
     if (!live(target.status)) {
       if (relation === "child") this.#requireChildRoom(caller, sessions);
@@ -2374,6 +2389,19 @@ export class Bus {
     this.#requireProgress(caller, target, sessions);
     this.#countSend(caller.id);
     const messageId = this.#port.newId();
+    // On the user's word, the turn stops now: not after it, and not behind
+    // anything queued for the session.
+    let stopped = false;
+    if (urgent && relay && live(target.status)) {
+      await this.#port.interrupt(target.id, {
+        kind: "relay",
+        of: relay.of,
+        from: caller.id,
+        messageId,
+        via: relay.via.map((hop) => hop.sessionId),
+      });
+      stopped = true;
+    }
     let wasLive = false;
     let failure: string | null = null;
     await this.#port.enqueue(target.id, async () => {
@@ -2382,6 +2410,7 @@ export class Bus {
         ...busEvents("message", messageId, caller, target, text, "prompt", {
           relay,
           relation,
+          ...(urgent ? { interrupt: true as const } : {}),
         }),
         // Sent outside its family, it spends a turn of the sender's too.
         ...(this.#root(caller, sessions).id !== this.#root(target, sessions).id
@@ -2399,7 +2428,9 @@ export class Bus {
         failure = error instanceof Error ? error.message : String(error);
       }
     });
-    const carried = relay ? " helm carried the user's words with it." : "";
+    const carried =
+      (stopped ? ` helm stopped ${label(target)}'s running turn first.` : "") +
+      (relay ? " helm carried the user's words with it." : "");
     if (relation === "peer") {
       return this.#sentToPeer(target.id, messageId, wasLive, failure) + carried;
     }
@@ -2422,6 +2453,29 @@ export class Bus {
         ? "It was working, so the message joins its running turn."
         : "It was idle, so the message started a turn.") +
       carried;
+  }
+
+  /**
+   * An interrupt goes only on the user's own words, typed lately: an agent
+   * stops another session's turn on the user's authority, never its own.
+   */
+  #requireFresh(relay: RelayedWords | undefined): void {
+    if (!relay) {
+      throw new BusError(
+        "interrupt needs relay: the user's own words asking for it, from " +
+          "owner_messages. Without them, send the message without " +
+          "interrupt, or ask the user.",
+      );
+    }
+    const age = this.#now() - Date.parse(relay.saidAt);
+    if (!(age <= INTERRUPT_FRESH_MS)) {
+      throw new BusError(
+        `interrupt needs the user's words from the last ` +
+          `${INTERRUPT_FRESH_MS / 60_000} minutes; those were typed ` +
+          `${agoText(age)}. Send the message without interrupt, or ask ` +
+          `the user.`,
+      );
+    }
   }
 
   /**
@@ -4220,8 +4274,10 @@ export class Bus {
     }
     const above = this.#lineage(session, sessions);
     if (above.some((one) => one.archived)) return "archived";
+    // On the user's fresh word, it cuts in: helm stopped the turn for it.
+    const urgent = message.interrupt === true;
     if (message.from === session.parentId) {
-      if (live(session.status) && this.#humanDriving(session)) {
+      if (live(session.status) && this.#humanDriving(session) && !urgent) {
         return "user-driving";
       }
       const from = sessions.find((other) => other.id === message.from);
@@ -4245,13 +4301,13 @@ export class Bus {
         ) {
           return "vet";
         }
-        if (live(session.status) && this.#humanDriving(session)) {
+        if (live(session.status) && this.#humanDriving(session) && !urgent) {
           return "peer-user-driving";
         }
       }
     }
     // One given before, and given again after a restart, is already counted.
-    if (counted) return null;
+    if (counted || urgent) return null;
     // The user is giving a demo: nothing new starts until it ends.
     if (this.#port.quiet?.(session.id)) return "quiet";
     const budget = this.#budget(session, sessions);
@@ -5244,13 +5300,21 @@ export class Bus {
       again.filter((event) => this.#acked(sessionId, id(event)))
         .map((event) => event.seq),
     );
+    // Once one is held, those after it wait behind it, except one sent on
+    // the user's word to interrupt, which does not wait.
+    let blocked = false;
     for (const event of this.#owed(sessionId, again)) {
+      if (blocked && !(event.native as BusReceived).interrupt) continue;
       if (
         !had.has(event.seq) && !unread.has(event.seq) &&
         this.#acked(sessionId, id(event))
       ) continue;
       const outcome = await this.#give(sessionId, event);
-      if (outcome === "held") return;
+      if (outcome === "held") {
+        if ((event.native as BusReceived).type === "spawn") return;
+        blocked = true;
+        continue;
+      }
       // Held for a reason of its own: those after it need not wait.
       if (outcome === "aside") continue;
       // A take given again says so, so it is given again once.
@@ -5751,6 +5815,8 @@ export function busEvents(
     paused?: string;
     /** On a spawn: the directory it is proposed in; it waits on the user. */
     proposed?: string;
+    /** helm stopped the receiver's turn for it, on the user's word. */
+    interrupt?: true;
   } = {},
 ): [string, NewEvent][] {
   const {
@@ -5761,6 +5827,7 @@ export function busEvents(
     reviews,
     paused,
     proposed,
+    interrupt,
   } = extra;
   // A brief goes to a child, and a report to a parent.
   const relation = extra.relation ?? (type === "report" ? "parent" : "child");
@@ -5774,6 +5841,7 @@ export function busEvents(
     ...(relay ? { relay } : {}),
     ...(outcome ? { outcome } : {}),
     ...(reviews ? { reviews } : {}),
+    ...(interrupt ? { interrupt } : {}),
   };
   const received: BusReceived = {
     messageId,
@@ -5801,6 +5869,7 @@ export function busEvents(
     ...(awaitsApproval !== undefined ? { awaitsApproval } : {}),
     ...(paused ? { paused } : {}),
     ...(proposed ? { proposed } : {}),
+    ...(interrupt ? { interrupt } : {}),
   };
   const event = (
     kind: string,

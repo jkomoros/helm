@@ -695,8 +695,15 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         page: optionalText(raw.page, "page", 500),
         files: attachedFiles(raw.files),
       };
-    case "interrupt":
-      return { ...base, kind: "interrupt", sessionId: sessionId() };
+    case "interrupt": {
+      const said = optionalText(raw.text, "text", MAX_TEXT);
+      return {
+        ...base,
+        kind: "interrupt",
+        sessionId: sessionId(),
+        ...(said?.trim() ? { text: said } : {}),
+      };
+    }
     case "rename":
       return {
         ...base,

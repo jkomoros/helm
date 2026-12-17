@@ -481,6 +481,9 @@ export class HelmApp extends LitElement {
   /** The user's edits of drafts to send, by their card's key. */
   #sendEdits = new Map<string, string>();
   #showFeedback = false;
+  /** The session the Interrupt-with-message box is open for. */
+  #interruptFor: string | null = null;
+  #interruptError: string | null = null;
   #showClaims = false;
   /** The Dreams page (`#/dreams`) is showing. */
   #showDreams = false;
@@ -1604,6 +1607,13 @@ export class HelmApp extends LitElement {
         open: () => this.#dirDialog !== null,
         close: () => this.#closeDirDialog(),
       },
+      "interrupt-dialog": {
+        open: () => this.#interruptFor !== null,
+        close: () => {
+          this.#interruptFor = null;
+          this.#interruptError = null;
+        },
+      },
       // In one press, even from its box: the draft is kept.
       feedback: {
         open: () => this.#showFeedback,
@@ -2101,6 +2111,7 @@ export class HelmApp extends LitElement {
     switcher.onChoose = (id) => {
       location.hash = `#/s/${id}`;
     };
+    switcher.onInterrupt = (id) => this.#openInterrupt(id);
     switcher.open();
     this.requestUpdate();
   }
@@ -3300,6 +3311,111 @@ export class HelmApp extends LitElement {
     `;
   }
 
+  /** Opens the box that stops a session's turn and gives it the user's words. */
+  #openInterrupt(sessionId: string): void {
+    this.#interruptFor = sessionId;
+    this.#interruptError = null;
+    this.requestUpdate();
+    this.updateComplete.then(() =>
+      this.querySelector<HTMLTextAreaElement>(".interrupt-box textarea")
+        ?.focus()
+    );
+  }
+
+  /**
+   * Stops the turn at once, and gives the words as the user's message; with
+   * none, a plain stop. The box stays open, words kept, if helm refuses.
+   */
+  async #sendInterrupt(): Promise<void> {
+    const sessionId = this.#interruptFor;
+    if (!sessionId) return;
+    const box = this.querySelector<HTMLTextAreaElement>(
+      ".interrupt-box textarea",
+    );
+    const text = box?.value.trim() ?? "";
+    const session = this.#sessions.get(sessionId);
+    const receipt = await this.#command({
+      kind: "interrupt",
+      sessionId,
+      ...(text ? { text } : {}),
+    });
+    if (receipt.status !== "succeeded") {
+      this.#interruptError = receipt.error?.message ??
+        "helm could not stop it.";
+      this.requestUpdate();
+      return;
+    }
+    this.#interruptFor = null;
+    this.#interruptError = null;
+    this.#note(
+      text
+        ? `Stopped ${session?.title ?? "it"} and gave it your message`
+        : `Stopped ${session?.title ?? "it"}`,
+    );
+    this.requestUpdate();
+  }
+
+  #interruptPanel(): TemplateResult | typeof nothing {
+    const session = this.#interruptFor
+      ? this.#sessions.get(this.#interruptFor)
+      : undefined;
+    if (!session) return nothing;
+    const close = () => {
+      this.#interruptFor = null;
+      this.#interruptError = null;
+      this.requestUpdate();
+    };
+    const active = session.status === "working" ||
+      session.status === "waiting";
+    return html`
+      <div
+        class="overlay feedback-overlay"
+        @click="${(event: Event) => {
+          if (event.target === event.currentTarget) close();
+        }}"
+      >
+        <form
+          class="feedback interrupt-box"
+          role="dialog"
+          aria-label="Interrupt with a message"
+          @submit="${(event: Event) => {
+            event.preventDefault();
+            void this.#sendInterrupt();
+          }}"
+        >
+          <h1>Interrupt “${session.title}”</h1>
+          <p>
+            ${active
+              ? "Stops its turn now, and anything it is running, then gives it your message. Leave it empty to only stop it."
+              : "It is not working on anything: your message starts a turn."}
+          </p>
+          ${this.#interruptError
+            ? html`<p class="feedback-error" role="alert">${this.#interruptError}</p>`
+            : nothing}
+          <textarea
+            rows="3"
+            placeholder="Stop that. Wait until…"
+            @keydown="${(event: KeyboardEvent) => {
+              if (
+                event.key === "Enter" && !event.shiftKey &&
+                !event.isComposing && !coarsePointer
+              ) {
+                event.preventDefault();
+                void this.#sendInterrupt();
+              }
+            }}"
+          ></textarea>
+          <div class="feedback-actions">
+            <button type="button" @click="${close}">Cancel</button>
+            <button class="primary">${active
+              ? "Stop and send"
+              : "Send"}</button>
+          </div>
+        </form>
+      </div>
+    `;
+  }
+
   #feedbackPanel(): TemplateResult {
     const close = () => {
       this.#showFeedback = false;
@@ -4396,6 +4512,7 @@ export class HelmApp extends LitElement {
         rename: () => this.#startRailRename(session.id),
         interrupt: () =>
           this.#command({ kind: "interrupt", sessionId: session.id }),
+        interruptWith: () => this.#openInterrupt(session.id),
         detach: () => this.#detach(session),
         setMode: (mode) =>
           this.#command({ kind: "set-mode", sessionId: session.id, mode }),
@@ -8767,6 +8884,15 @@ export class HelmApp extends LitElement {
                 >${needsView(needs)}</button>
               `
               : html`<span>${STATUS_LABEL[session.status]}</span>`}
+            ${session.status === "working" || session.status === "waiting"
+              ? html`
+                <button
+                  class="plain parked-chip"
+                  title="Stop its turn now, then give it your message"
+                  @click="${() => this.#openInterrupt(session.id)}"
+                >Interrupt…</button>
+              `
+              : nothing}
             ${session.parked
               ? html`
                 <button
@@ -9741,7 +9867,7 @@ export class HelmApp extends LitElement {
             </main>
           `}
         ${this.#showFeedback ? this.#feedbackPanel() : nothing}
-        ${this.#dirDialogPanel()} ${this.#showHelp
+        ${this.#interruptPanel()} ${this.#dirDialogPanel()} ${this.#showHelp
           ? this.#helpPanel()
           : nothing}
         ${this.#quietSheet

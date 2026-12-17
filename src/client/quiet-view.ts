@@ -55,13 +55,6 @@ export function atWork(sessions: Iterable<SessionRecord>): {
   return { turns, background };
 }
 
-/** " 2 builds held.", for the banner; empty when none is. */
-export function heldText(quiet: QuietStatus): string {
-  const count = quiet.held?.length ?? 0;
-  if (count === 0) return "";
-  return ` ${count} ${count === 1 ? "build" : "builds"} held.`;
-}
-
 /** What the demo holds of one session's builds, for its row: "xcodebuild". */
 export function heldFor(quiet: QuietStatus, sessionId: string): string | null {
   const held = (quiet.held ?? []).filter((each) =>
@@ -69,6 +62,131 @@ export function heldFor(quiet: QuietStatus, sessionId: string): string | null {
   );
   if (held.length === 0) return null;
   return [...new Set(held.map((each) => each.what))].join(", ");
+}
+
+/**
+ * How loud the banner is, by how near quiet's next edge is: the user's
+ * `until`, or once that has passed, the end of the grace. When quiet ends
+ * everything it held goes on at once, so the user must not miss it.
+ * - `calm`: more than 10 minutes left;
+ * - `soon`: 10 minutes or less, in the accent colour;
+ * - `near`: 5 minutes or less, larger, with a live countdown;
+ * - `imminent`: the last minute, pulsing.
+ * "Demo over?" (past `until`) is at least `near`.
+ */
+export type QuietStage = "calm" | "soon" | "near" | "imminent";
+
+export interface QuietPhase {
+  /** Past the user's `until`, in the grace. */
+  over: boolean;
+  /** Until the next edge, ms, never below 0. */
+  left: number;
+  stage: QuietStage;
+}
+
+export const SOON_MS = 10 * 60_000;
+export const NEAR_MS = 5 * 60_000;
+export const IMMINENT_MS = 60_000;
+
+export function quietPhase(
+  demo: { until: number; endsAt: number },
+  now: number,
+): QuietPhase {
+  const over = now >= demo.until;
+  const left = Math.max(0, (over ? demo.endsAt : demo.until) - now);
+  const stage: QuietStage = left <= IMMINENT_MS
+    ? "imminent"
+    : left <= NEAR_MS || over
+    ? "near"
+    : left <= SOON_MS
+    ? "soon"
+    : "calm";
+  return { over, left, stage };
+}
+
+/** "4:07", or "1:04:07" past an hour: a countdown's face. */
+export function countdown(ms: number): string {
+  const total = Math.ceil(Math.max(0, ms) / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = String(total % 60).padStart(2, "0");
+  return hours > 0
+    ? `${hours}:${String(minutes).padStart(2, "0")}:${seconds}`
+    : `${minutes}:${seconds}`;
+}
+
+/** What quiet holds that goes on when it ends, as far as the page sees. */
+export interface QuietHeld {
+  /** Sessions parked on a wait helm keeps, and will wake. */
+  sessions: number;
+  /** Builds quiet suspended, which continue. */
+  builds: number;
+}
+
+/**
+ * Counts what waits to go on: every live session parked on a wait that is
+ * not on the user or a usage limit, and the builds quiet has suspended.
+ */
+export function quietHeld(
+  quiet: QuietStatus,
+  sessions: Iterable<SessionRecord>,
+): QuietHeld {
+  let parked = 0;
+  for (const session of sessions) {
+    const wait = session.archived ? undefined : session.wait;
+    if (wait && !wait.user && !wait.limit) parked++;
+  }
+  return { sessions: parked, builds: quiet.held?.length ?? 0 };
+}
+
+/** "6 sessions and 3 builds are waiting.", or "" for nothing. */
+export function heldLine(held: QuietHeld): string {
+  const parts: string[] = [];
+  if (held.sessions > 0) {
+    parts.push(
+      `${held.sessions} ${held.sessions === 1 ? "session" : "sessions"}`,
+    );
+  }
+  if (held.builds > 0) {
+    parts.push(`${held.builds} ${held.builds === 1 ? "build" : "builds"}`);
+  }
+  if (parts.length === 0) return "";
+  const one = held.sessions + held.builds === 1;
+  return `${parts.join(" and ")} ${one ? "is" : "are"} waiting.`;
+}
+
+/**
+ * The two system notifications a demo's end gets, the one exception to
+ * quiet's silence: five minutes before `until`, and at `until` ("Demo
+ * over?"). Each with the moment it is due; the Mac app and the browser
+ * post them (src/client/quiet-alerts.ts).
+ */
+export interface QuietAlert {
+  id: "quiet-soon" | "quiet-over";
+  at: number;
+  title: string;
+  body: string;
+}
+
+export function quietAlerts(
+  demo: { until: number; endsAt: number },
+): QuietAlert[] {
+  return [
+    {
+      id: "quiet-soon",
+      at: demo.until - NEAR_MS,
+      title: "Quiet ends in 5 minutes",
+      body: `At ${clockTime(demo.until)} the sessions, wakes and builds ` +
+        "quiet held go on. Snooze to keep it quiet.",
+    },
+    {
+      id: "quiet-over",
+      at: demo.until,
+      title: "Demo over?",
+      body: `Quiet ends by itself at ${clockTime(demo.endsAt)}, and ` +
+        "everything it held goes on. Snooze to keep it quiet.",
+    },
+  ];
 }
 
 export interface QuietBannerActions {
@@ -80,34 +198,55 @@ export interface QuietBannerActions {
 /** The line under the header while quiet holds; nothing otherwise. */
 export function quietBanner(
   quiet: QuietStatus,
+  held: QuietHeld,
   now: number,
   actions: QuietBannerActions,
 ): TemplateResult | typeof nothing {
   const { demo, lowBattery } = quiet;
   if (demo) {
-    const over = now >= demo.until;
-    return html`
-      <div class="update quiet-banner" role="status">
-        <span>${over
-          ? `Demo over? Quiet ends by itself at ${clockTime(demo.endsAt)}.`
-          : `Quiet until ${clockTime(demo.until)}: no chimes, updates, ` +
-            `tests or builds, and agents' new work waits.`}${heldText(
-            quiet,
-          )}</span>
+    const { over, left, stage } = quietPhase(demo, now);
+    const waiting = heldLine(held);
+    const buttons = html`
+      <div class="quiet-buttons">
         <button class="plain" ?disabled="${actions.disabled}"
           @click="${() => actions.extend(15)}">+15m</button>
-        <button class="${over ? "primary" : "plain"}"
+        <button class="plain" ?disabled="${actions.disabled}"
+          @click="${() => actions.extend(60)}">+1h</button>
+        <button class="${over || stage !== "calm" ? "primary" : "plain"}"
           ?disabled="${actions.disabled}"
-          @click="${actions.end}">End</button>
+          @click="${actions.end}">${stage === "calm"
+            ? "End"
+            : "End now"}</button>
       </div>
+    `;
+    if (stage === "calm") {
+      return html`
+        <span>Quiet until ${clockTime(demo.until)}: no chimes, updates, tests
+          or builds, and agents' new work waits. ${waiting}</span>
+        ${buttons}
+      `;
+    }
+    const head = over ? html`Demo over? Quiet ends in` : html`Quiet ends in`;
+    const time = stage === "soon"
+      ? html`<b>${Math.ceil(left / 60_000)} min</b>`
+      : html`<b class="quiet-countdown" role="timer" aria-live="off">${
+        countdown(left)
+      }</b>`;
+    return html`
+      <span class="quiet-text">
+        <span class="quiet-head">${head} ${time}</span>
+        <span class="quiet-detail">${over
+          ? `At ${clockTime(demo.endsAt)}`
+          : `At ${clockTime(demo.until)}`} everything quiet held goes on.
+          ${waiting}</span>
+      </span>
+      ${buttons}
     `;
   }
   if (lowBattery !== null) {
     return html`
-      <div class="update quiet-banner" role="status">
-        <span>Low battery (${lowBattery}%): updates and backups wait, and
-          agents are told to defer heavy commands.</span>
-      </div>
+      <span>Low battery (${lowBattery}%): updates and backups wait, and
+        agents are told to defer heavy commands.</span>
     `;
   }
   return nothing;

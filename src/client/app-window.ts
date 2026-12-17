@@ -5,12 +5,16 @@
  * to the browser.
  */
 
+import type { QuietAlert } from "./quiet-view.ts";
+
+type MacAppMessage =
+  | { type: "open-in-browser"; url: string }
+  | { type: "badge"; label: string; color: string }
+  /** Quiet's end, to notify of with Snooze and End (src/client/quiet-alerts.ts). */
+  | { type: "quiet-alerts"; alerts: QuietAlert[] };
+
 interface MacApp {
-  postMessage(
-    message:
-      | { type: "open-in-browser"; url: string }
-      | { type: "badge"; label: string; color: string },
-  ): void;
+  postMessage(message: MacAppMessage): void;
 }
 
 /** The Mac app's bridge, which it puts on every page it shows. */
@@ -45,4 +49,9 @@ export function openInBrowser(url: string): void {
  */
 export function showDockBadge(label: string, color: string): void {
   macApp()?.postMessage({ type: "badge", label, color });
+}
+
+/** Tells the Mac app something; nothing outside it. */
+export function postToMacApp(message: MacAppMessage): void {
+  macApp()?.postMessage(message);
 }

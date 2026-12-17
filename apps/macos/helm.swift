@@ -8,6 +8,7 @@
 // loopback with the local key in the fragment. scripts/mac-app.sh builds it.
 
 import AppKit
+import UserNotifications
 import WebKit
 
 let info = Bundle.main.infoDictionary ?? [:]
@@ -379,6 +380,11 @@ final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
     _ controller: WKUserContentController, didReceive message: WKScriptMessage
   ) {
     guard let body = message.body as? [String: Any] else { return }
+    if body["type"] as? String == "quiet-alerts" {
+      app.quiet.schedule(body["alerts"] as? [[String: Any]] ?? [])
+      app.quiet.deliver(to: self)
+      return
+    }
     if body["type"] as? String == "badge" {
       app.badge.show(
         label: body["label"] as? String ?? "", color: body["color"] as? String ?? "")
@@ -474,6 +480,132 @@ final class Badge {
   }
 }
 
+/**
+ * Quiet's end, told by the system even when helm is not in front
+ * (docs/quiet.md): five minutes before, and at "Demo over?". The page says
+ * when (src/client/quiet-alerts.ts); a tap on Snooze or End quiet goes back
+ * to the page, which sends the user's `set-quiet`. These are the only
+ * notifications helm posts.
+ */
+final class QuietNotifications: NSObject, UNUserNotificationCenterDelegate {
+  static let ids = ["quiet-soon", "quiet-over"]
+  static let category = "quiet"
+  weak var app: AppDelegate?
+  /** A tap that came with no page to take it: given to the next that loads. */
+  private var pending: String?
+  private var asked = false
+
+  func start(app: AppDelegate) {
+    self.app = app
+    let center = UNUserNotificationCenter.current()
+    center.delegate = self
+    let actions = [
+      UNNotificationAction(identifier: "snooze-15", title: "Snooze 15m", options: []),
+      UNNotificationAction(identifier: "snooze-60", title: "Snooze 1h", options: []),
+      UNNotificationAction(identifier: "end", title: "End quiet", options: [.destructive]),
+    ]
+    center.setNotificationCategories([
+      UNNotificationCategory(
+        identifier: QuietNotifications.category, actions: actions, intentIdentifiers: [],
+        options: [])
+    ])
+  }
+
+  /** Replaces what is scheduled with these: `{id, at (ms), title, body}`. */
+  func schedule(_ alerts: [[String: Any]]) {
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: QuietNotifications.ids)
+    let now = Date().timeIntervalSince1970
+    let due = alerts.compactMap { alert -> UNNotificationRequest? in
+      guard let id = alert["id"] as? String, QuietNotifications.ids.contains(id),
+        let at = alert["at"] as? Double
+      else { return nil }
+      let wait = at / 1000 - now
+      // A moment already past is not told late.
+      guard wait > 0 else { return nil }
+      let content = UNMutableNotificationContent()
+      content.title = alert["title"] as? String ?? "Quiet ends soon"
+      content.body = alert["body"] as? String ?? ""
+      content.sound = .default
+      content.categoryIdentifier = QuietNotifications.category
+      content.interruptionLevel = .active
+      return UNNotificationRequest(
+        identifier: id, content: content,
+        trigger: UNTimeIntervalNotificationTrigger(timeInterval: wait, repeats: false))
+    }
+    guard !due.isEmpty else { return }
+    let add = { for request in due { center.add(request) } }
+    if asked { return add() }
+    center.requestAuthorization(options: [.alert, .sound]) { [weak self] _, _ in
+      DispatchQueue.main.async {
+        self?.asked = true
+        add()
+      }
+    }
+  }
+
+  /** Nothing is told after helm's app is gone: no page could act on it. */
+  func clear() {
+    UNUserNotificationCenter.current()
+      .removePendingNotificationRequests(withIdentifiers: QuietNotifications.ids)
+  }
+
+  /** Gives a page the tap that waited for one. */
+  func deliver(to window: HelmWindow) {
+    guard let action = pending else { return }
+    pending = nil
+    send(action, to: window)
+  }
+
+  private func send(_ action: String, to window: HelmWindow) {
+    let detail: String
+    switch action {
+    case "snooze-15": detail = #"{"action":"snooze","minutes":15}"#
+    case "snooze-60": detail = #"{"action":"snooze","minutes":60}"#
+    case "end": detail = #"{"action":"end"}"#
+    default: return
+    }
+    window.webView.evaluateJavaScript(
+      "dispatchEvent(new CustomEvent('helm-quiet', {detail: \(detail)}))",
+      completionHandler: nil)
+  }
+
+  /** Shown even with helm in front: it must not be missed. */
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+    withCompletionHandler completionHandler:
+      @escaping (UNNotificationPresentationOptions) -> Void
+  ) {
+    completionHandler([.banner, .list, .sound])
+  }
+
+  func userNotificationCenter(
+    _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+    withCompletionHandler completionHandler: @escaping () -> Void
+  ) {
+    defer { completionHandler() }
+    guard let app else { return }
+    let action = response.actionIdentifier
+    if action == UNNotificationDefaultActionIdentifier {
+      // The notification itself: bring helm forward, where the banner is.
+      NSApp.activate(ignoringOtherApps: true)
+      if app.windows.isEmpty { app.openWindow(at: nil) }
+      app.current?.window.makeKeyAndOrderFront(nil)
+      return
+    }
+    // A page showing helm takes it now; else one is opened and takes it as
+    // it says it is there.
+    if let window = app.windows.first(where: {
+      $0.webView.url?.scheme?.hasPrefix("http") == true
+    }) {
+      send(action, to: window)
+    } else {
+      pending = action
+      if app.windows.isEmpty { app.openWindow(at: nil) }
+    }
+  }
+}
+
 /** Keeps the content controller from holding its window alive. */
 final class WeakHandler: NSObject, WKScriptMessageHandler {
   weak var target: WKScriptMessageHandler?
@@ -489,9 +621,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   var address: URL?
   var windows: [HelmWindow] = []
   let badge = Badge()
+  let quiet = QuietNotifications()
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     NSApp.mainMenu = mainMenu()
+    quiet.start(app: self)
     let first = openWindow(at: nil)
     first.show("Finding helm…")
     DispatchQueue.global().async {
@@ -506,6 +640,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
       }
     }
+  }
+
+  func applicationWillTerminate(_ notification: Notification) {
+    quiet.clear()
   }
 
   @discardableResult

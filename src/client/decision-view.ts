@@ -12,6 +12,16 @@
 import { html, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
+import {
+  attachButton,
+  attachedList,
+  type AttachTarget,
+  dropped,
+  dropTarget,
+  pasted,
+  sendAttached,
+} from "./attach-view.ts";
+import type { Attachment } from "./attachments.ts";
 import { keycap, MAC } from "./keycaps.ts";
 import { renderMarkdown } from "./markdown.ts";
 
@@ -92,19 +102,31 @@ export interface SteerBox {
   main?: boolean;
   send: string;
   title: string;
-  /** Sends the words; true once they have gone. */
-  run: (text: string) => Promise<boolean>;
+  /**
+   * Where files attached to the words wait, pasted, dropped or picked with
+   * the paperclip: they go with the words, as the composer's go with its.
+   */
+  attach?: AttachTarget;
+  /** Sends the words and files; true once they have gone. */
+  run: (text: string, files: Attachment[]) => Promise<boolean>;
 }
 
-async function send(event: Event, box: SteerBox): Promise<void> {
+/** Sends what the box holds: its words, its files, or both. */
+async function sendBox(area: HTMLTextAreaElement, box: SteerBox) {
+  const text = area.value.trim();
+  const sent = await sendAttached(
+    text,
+    box.attach?.into,
+    (files) => box.run(text, files),
+  );
+  if (sent === "sent") area.value = "";
+  else if (sent === "nothing") area.focus();
+}
+
+function send(event: Event, box: SteerBox): void {
   const area = (event.currentTarget as HTMLElement).closest(".decision-reply")
     ?.querySelector<HTMLTextAreaElement>(".decision-box");
-  const text = area?.value.trim();
-  if (!area || !text) {
-    area?.focus();
-    return;
-  }
-  if (await box.run(text)) area.value = "";
+  if (area) sendBox(area, box);
 }
 
 function focusBox(event: Event): void {
@@ -112,10 +134,19 @@ function focusBox(event: Event): void {
     ?.querySelector<HTMLTextAreaElement>(".decision-box")?.focus();
 }
 
-/** A box always there to tell it something, which Cmd-Enter sends. */
+/**
+ * A box always there to tell it something, which Cmd-Enter sends; with
+ * `attach`, files pasted or dropped on it, or picked, go too.
+ */
 export function steerBox(box: SteerBox, busy: boolean): TemplateResult {
+  const target = box.attach;
   return html`
-    <div class="decision-reply">
+    <div
+      class="decision-reply"
+      @dragover="${target ? dropTarget : nothing}"
+      @drop="${target ? (event: DragEvent) => dropped(event, target) : nothing}"
+    >
+      ${target ? attachedList(target.into) : nothing}
       <textarea
         class="decision-box"
         rows="${box.main ? 3 : 1}"
@@ -127,7 +158,11 @@ export function steerBox(box: SteerBox, busy: boolean): TemplateResult {
             send(event, box);
           }
         }}"
+        @paste="${target
+          ? (event: ClipboardEvent) => pasted(event, target)
+          : nothing}"
       ></textarea>
+      ${target ? attachButton(target) : nothing}
       <button
         class="${box.main ? "primary" : ""}"
         ?disabled="${busy}"
@@ -151,6 +186,10 @@ export function decisionCard(
       <section
         class="decision-card ${decision.tone}"
         aria-label="${decision.label}"
+        @dragover="${box?.attach ? dropTarget : nothing}"
+        @drop="${box?.attach
+          ? (event: DragEvent) => dropped(event, box.attach!)
+          : nothing}"
       >
         <header class="decision-label">${decision.label}</header>
         ${decision.lead?.trim()

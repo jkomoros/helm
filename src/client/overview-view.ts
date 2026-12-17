@@ -50,6 +50,16 @@ import {
 } from "./overview-model.ts";
 import { keycap, tip } from "./keycaps.ts";
 import { steerBox } from "./decision-view.ts";
+import {
+  attachButton,
+  attachedList,
+  type AttachTarget,
+  dropped,
+  dropTarget,
+  pasted,
+  sendAttached,
+} from "./attach-view.ts";
+import type { Attachment } from "./attachments.ts";
 import { placeHash } from "./subagents.ts";
 import { sentFilesView } from "./sent-files.ts";
 
@@ -74,7 +84,13 @@ export interface OverviewContext {
   toggle: (key: string) => void;
   approve: (mark: OverviewMark) => void;
   /** Sends the user's words as a push back on the mark; true once sent. */
-  pushBack: (mark: OverviewMark, text: string) => Promise<boolean>;
+  pushBack: (
+    mark: OverviewMark,
+    text: string,
+    files: Attachment[],
+  ) => Promise<boolean>;
+  /** Where the files attached to the reply box `key` names wait. */
+  replyFiles: (key: string) => AttachTarget;
   /** What else waits on the user, as decision cards, under the goal. */
   decisions: unknown;
   /** "Since you last looked" (docs/intentions.md), under the goal. */
@@ -91,7 +107,11 @@ export interface OverviewContext {
    * The user rejects one, with what they want instead (or nothing), sent to
    * the agent at once; resolves true once it has gone.
    */
-  reject: (assumption: OverviewAssumption, words: string) => Promise<boolean>;
+  reject: (
+    assumption: OverviewAssumption,
+    words: string,
+    files: Attachment[],
+  ) => Promise<boolean>;
   /** Opens claims' add box beside a locked assumption's words. */
   claim: (assumption: OverviewAssumption) => void;
   /** The user writes the session's goal; resolves true once it is kept. */
@@ -548,7 +568,10 @@ function markCard(
             send: "Push back",
             title:
               `Send, and record that you pushed back on this ${mark.label}`,
-            run: (text) => context.pushBack(mark, text),
+            attach: context.replyFiles(
+              `mark:${context.session.id}:${mark.seq}`,
+            ),
+            run: (text, files) => context.pushBack(mark, text, files),
           }, context.busy(`decide:${mark.seq}`))}
         `
         : nothing}
@@ -662,12 +685,22 @@ function assumptionRow(
   const insteadKey = `assume:instead:${context.session.id}:${assumption.id}`;
   const correcting = assumption.state === "open" &&
     context.open.has(insteadKey);
+  const files = context.replyFiles(
+    `assume:${context.session.id}:${assumption.id}`,
+  );
   const send = async (event: Event) => {
     event.preventDefault();
     const form = event.currentTarget as HTMLFormElement;
     const words = String(new FormData(form).get("instead") ?? "").trim();
-    if (await context.reject(assumption, words)) {
-      if (context.open.has(insteadKey)) context.toggle(insteadKey);
+    // Left empty, it rejects with nothing more said.
+    const sent = await sendAttached(
+      words,
+      files.into,
+      (attached) => context.reject(assumption, words, attached),
+      true,
+    );
+    if (sent === "sent" && context.open.has(insteadKey)) {
+      context.toggle(insteadKey);
     }
   };
   return html`
@@ -720,7 +753,13 @@ function assumptionRow(
         : nothing}
       ${correcting
         ? html`
-          <form class="assumption-instead" @submit="${send}">
+          <form
+            class="assumption-instead"
+            @submit="${send}"
+            @dragover="${dropTarget}"
+            @drop="${(event: DragEvent) => dropped(event, files)}"
+          >
+            ${attachedList(files.into)}
             <textarea
               id="${insteadKey}"
               name="instead"
@@ -728,6 +767,7 @@ function assumptionRow(
               aria-label="What ${assumption.id} should be instead"
               placeholder="What should it be instead?"
               ?disabled="${busy}"
+              @paste="${(event: ClipboardEvent) => pasted(event, files)}"
               @keydown="${(event: KeyboardEvent) => {
                 if (event.key === "Escape") {
                   event.stopPropagation();
@@ -742,6 +782,7 @@ function assumptionRow(
               }}"
             ></textarea>
             <span class="assumption-instead-actions">
+              ${attachButton(files)}
               <button type="submit" ?disabled="${busy}">Reject and send</button>
               <button type="button" class="plain" @click="${() =>
                 context.toggle(insteadKey)}">Cancel</button>

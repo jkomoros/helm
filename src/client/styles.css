@@ -2649,8 +2649,15 @@ details.bus[open] .bus-who {
 
 .decision-reply {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-end;
   gap: 8px;
+}
+
+/* What is attached, above the box; there only once something is. */
+.decision-reply .attachments {
+  flex: 1 0 100%;
+  max-height: 20vh;
 }
 
 .decision-reply textarea {
@@ -2663,9 +2670,21 @@ details.bus[open] .bus-who {
   padding: 7px 10px;
 }
 
-.decision-reply button {
+.decision-reply > button:not(.attach) {
   min-height: 36px;
   padding: 6px 14px;
+}
+
+.decision-reply > .attach {
+  align-self: center;
+  padding: 6px;
+  color: var(--muted);
+}
+
+.assumption-instead-actions .attach {
+  align-self: center;
+  padding: 2px;
+  color: var(--muted);
 }
 
 .ov-card.awaiting .decision-reply {
@@ -2707,9 +2726,14 @@ details.bus[open] .bus-who {
     min-height: 44px;
   }
 
-  .decision-reply button {
+  .decision-reply > button:not(.attach) {
     min-height: 44px;
     margin-left: auto;
+  }
+
+  .decision-reply > .attach {
+    min-width: 44px;
+    min-height: 44px;
   }
 }
 

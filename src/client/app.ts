@@ -35,12 +35,16 @@ import type {
 import type { ClaimsSummary } from "../host/claims/types.ts";
 import type { Dream } from "../host/dreams.ts";
 import type { ServerMessage, UpdateStatus } from "../web/protocol.ts";
+import { type Attachment, Attachments } from "./attachments.ts";
 import {
-  type Attachment,
-  Attachments,
-  base64Of,
-  filesIn,
-} from "./attachments.ts";
+  attachButton,
+  attachedList,
+  type AttachTarget,
+  dropped,
+  dropTarget,
+  pasted,
+  sentFiles,
+} from "./attach-view.ts";
 import { ClaimsPane } from "./claims-view.ts";
 import { SENT_TAG } from "../host/claims/policy.ts";
 import { sendOnChord } from "./keys.ts";
@@ -344,11 +348,6 @@ function baseName(path: string): string {
 
 const coarsePointer = matchMedia("(pointer: coarse)").matches;
 
-/** Lets files be dropped here: without it the browser would open them. */
-function dropTarget(event: DragEvent): void {
-  if (event.dataTransfer?.types.includes("Files")) event.preventDefault();
-}
-
 export class HelmApp extends LitElement {
   #connection: Connection;
   #connected = false;
@@ -487,7 +486,7 @@ export class HelmApp extends LitElement {
   );
   #outbox = new Outbox(this.#attachments.tab);
   /** Each session's composer's files, made as the session is first shown. */
-  #chatFiles = new Map<string, Attachments>();
+  #boxFiles = new Map<string, Attachments>();
   /** The view before a reload, until it has been put back. */
   #restoring: SavedView | null = null;
   #reloading = false;
@@ -2551,16 +2550,25 @@ export class HelmApp extends LitElement {
     return receipt;
   }
 
+  /**
+   * Where the files attached to a reply box (a decision card's) wait, and
+   * how their refusal is told. `key` names the box, as long as it is drawn.
+   */
+  #replyFiles(key: string): AttachTarget {
+    return this.#target(this.#filesOf(`reply:${key}`));
+  }
+
   /** The files attached in a session's composer and not yet sent. */
   #chatAttachments(sessionId: string): Attachments {
-    let files = this.#chatFiles.get(sessionId);
+    return this.#filesOf(`message:${sessionId}`);
+  }
+
+  /** The files attached to the box `scope` names, as its draft does. */
+  #filesOf(scope: string): Attachments {
+    let files = this.#boxFiles.get(scope);
     if (!files) {
-      files = new Attachments(
-        tabStorage(),
-        () => this.requestUpdate(),
-        `message:${sessionId}`,
-      );
-      this.#chatFiles.set(sessionId, files);
+      files = new Attachments(tabStorage(), () => this.requestUpdate(), scope);
+      this.#boxFiles.set(scope, files);
     }
     return files;
   }
@@ -2951,74 +2959,9 @@ export class HelmApp extends LitElement {
     this.#openFeedback();
   }
 
-  async #attach(
-    files: File[],
-    into: Attachments = this.#attachments,
-  ): Promise<void> {
-    if (files.length === 0) return;
-    const refused = await into.add(files);
-    if (refused) this.#fail(refused);
-  }
-
-  /** Attaches the files dropped, if files were. */
-  #dropped(event: DragEvent, into: Attachments): void {
-    if (!event.dataTransfer?.types.includes("Files")) return;
-    event.preventDefault();
-    this.#attach([...event.dataTransfer.files], into);
-  }
-
-  /** Attaches the files pasted, if files were: a paste of text stays text. */
-  #pasted(event: ClipboardEvent, into: Attachments): void {
-    const files = filesIn(event.clipboardData);
-    if (files.length === 0) return;
-    event.preventDefault();
-    this.#attach(files, into);
-  }
-
-  /** The files attached and not yet sent, each with a ✕. */
-  #attachedList(from: Attachments): TemplateResult | typeof nothing {
-    if (from.files.length === 0) return nothing;
-    return html`
-      <ul class="attachments">
-        ${from.files.map((file) => this.#attachment(file, from))}
-      </ul>
-    `;
-  }
-
-  /** The paperclip, and the file picker it opens. */
-  #attachButton(into: Attachments): TemplateResult {
-    return html`
-      <input
-        type="file"
-        multiple
-        hidden
-        @change="${(event: Event) => {
-          const input = event.currentTarget as HTMLInputElement;
-          this.#attach([...input.files ?? []], into);
-          // So that the same file can be chosen again.
-          input.value = "";
-        }}"
-      >
-      <button
-        type="button"
-        class="attach plain"
-        title="Attach files, or paste or drop them here"
-        aria-label="Attach files"
-        @click="${(event: Event) =>
-          ((event.currentTarget as HTMLElement)
-            .previousElementSibling as HTMLInputElement | null)?.click()}"
-      >
-        <svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true">
-          <path
-            d="M10.5 4.5 5.4 9.6a1.5 1.5 0 0 0 2.1 2.1l5.3-5.3a3 3 0 0 0-4.2-4.2L3.3 7.5a4.5 4.5 0 0 0 6.4 6.4l4.1-4.1"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.3"
-            stroke-linecap="round"
-          />
-        </svg>
-      </button>
-    `;
+  /** Where files attached to `into` go, refusals told as any failure. */
+  #target(into: Attachments = this.#attachments): AttachTarget {
+    return { into, fail: (why) => this.#fail(why) };
   }
 
   /**
@@ -3063,26 +3006,6 @@ export class HelmApp extends LitElement {
     `;
   }
 
-  #attachment(
-    file: Attachment,
-    from: Attachments = this.#attachments,
-  ): TemplateResult {
-    return html`
-      <li>
-        ${file.url.startsWith("data:image/")
-          ? html`<img src="${file.url}" alt="">`
-          : nothing}
-        <span title="${file.name}">${file.name}</span>
-        <button
-          type="button"
-          class="plain"
-          aria-label="Remove ${file.name}"
-          @click="${() => from.remove(file)}"
-        >✕</button>
-      </li>
-    `;
-  }
-
   #feedbackPanel(): TemplateResult {
     const close = () => {
       this.#showFeedback = false;
@@ -3095,23 +3018,9 @@ export class HelmApp extends LitElement {
         @click="${(event: Event) => {
           if (event.target === event.currentTarget) close();
         }}"
-        @dragover="${(event: DragEvent) => {
-          // Without this the browser would open the file in helm's place.
-          if (event.dataTransfer?.types.includes("Files")) {
-            event.preventDefault();
-          }
-        }}"
-        @drop="${(event: DragEvent) => {
-          if (!event.dataTransfer?.types.includes("Files")) return;
-          event.preventDefault();
-          this.#attach([...event.dataTransfer.files]);
-        }}"
-        @paste="${(event: ClipboardEvent) => {
-          const files = filesIn(event.clipboardData);
-          if (files.length === 0) return;
-          event.preventDefault();
-          this.#attach(files);
-        }}"
+        @dragover="${dropTarget}"
+        @drop="${(event: DragEvent) => dropped(event, this.#target())}"
+        @paste="${(event: ClipboardEvent) => pasted(event, this.#target())}"
       >
         <form
           class="feedback"
@@ -3149,34 +3058,9 @@ export class HelmApp extends LitElement {
               }
             }}"
           ></textarea>
-          ${this.#attachments.files.length > 0
-            ? html`
-              <ul class="attachments">
-                ${this.#attachments.files.map((file) => this.#attachment(file))}
-              </ul>
-            `
-            : nothing}
+          ${attachedList(this.#attachments)}
           <div class="feedback-actions">
-            <input
-              type="file"
-              multiple
-              hidden
-              @change="${(event: Event) => {
-                const input = event.currentTarget as HTMLInputElement;
-                this.#attach([...input.files ?? []]);
-                // So that the same file can be chosen again.
-                input.value = "";
-              }}"
-            >
-            <button
-              type="button"
-              class="attach"
-              title="Or paste, or drop files here"
-              @click="${(event: Event) =>
-                (event.currentTarget as HTMLElement).parentElement
-                  ?.querySelector<HTMLInputElement>("input[type=file]")
-                  ?.click()}"
-            >Attach…</button>
+            ${attachButton(this.#target(), "Attach…")}
             <button type="button" @click="${close}">Cancel</button>
             <button class="primary">Send</button>
           </div>
@@ -5294,9 +5178,11 @@ export class HelmApp extends LitElement {
     // form, pasted into the prompt, or picked.
     const promptFiles = html`
       <div class="prompt-files">
-        ${this.#attachButton(this.#newFiles)} ${this.#newFiles.files.length >
+        ${attachButton(
+          this.#target(this.#newFiles),
+        )} ${this.#newFiles.files.length >
             0
-          ? this.#attachedList(this.#newFiles)
+          ? attachedList(this.#newFiles)
           : html`<span class="hint">Attach files, or paste or drop them</span>`}
       </div>
     `;
@@ -5312,7 +5198,7 @@ export class HelmApp extends LitElement {
               @change="${() => this.requestUpdate()}"
               @dragover="${dropTarget}"
               @drop="${(event: DragEvent) =>
-                this.#dropped(event, this.#newFiles)}"
+                dropped(event, this.#target(this.#newFiles))}"
             >
               <div class="pane-head">
                 <button
@@ -5341,7 +5227,7 @@ export class HelmApp extends LitElement {
                         this.requestUpdate();
                       }}"
                       @paste="${(event: ClipboardEvent) =>
-                        this.#pasted(event, this.#newFiles)}"
+                        pasted(event, this.#target(this.#newFiles))}"
                     ></textarea>
                   </label>
                   ${promptFiles}
@@ -6519,11 +6405,13 @@ export class HelmApp extends LitElement {
     text: string,
     busy: string,
     quoted?: { quote: string; seq?: number; mark?: number },
+    files: Attachment[] = [],
   ): Promise<boolean> {
     const receipt = await this.#command({
       kind: "prompt",
       sessionId: session.id,
       text,
+      ...(files.length > 0 ? { files: sentFiles(files) } : {}),
       ...(quoted
         ? { comments: forHelm([{ ...quoted, who: "agent", text: "" }]) }
         : {}),
@@ -6558,8 +6446,9 @@ export class HelmApp extends LitElement {
         placeholder: "Not yet: tell it what is left…",
         send: "Send",
         title: "Keep it, and tell it this",
-        run: async (text) => {
-          const sent = await this.#tell(session, text, busy);
+        attach: this.#replyFiles(`archive:${session.id}`),
+        run: async (text, files) => {
+          const sent = await this.#tell(session, text, busy, undefined, files);
           if (sent) {
             await this.#command(
               { kind: "dismiss-archive-request", sessionId: session.id },
@@ -6700,8 +6589,15 @@ export class HelmApp extends LitElement {
         placeholder: "Tell it something different…",
         send: "Send",
         title: "Send, with what it asked quoted",
-        run: (text) =>
-          this.#tell(session, text, busy, { quote: action, seq: words.seq }),
+        attach: this.#replyFiles(`action:${session.id}`),
+        run: (text, files) =>
+          this.#tell(
+            session,
+            text,
+            busy,
+            { quote: action, seq: words.seq },
+            files,
+          ),
       },
       busy: this.#busy.has(busy),
     };
@@ -6814,7 +6710,8 @@ export class HelmApp extends LitElement {
         placeholder: "Tell it something different…",
         send: "Send",
         title: "Wake it with these words",
-        run: (text) => this.#tell(session, text, busy),
+        attach: this.#replyFiles(`deadline:${session.id}`),
+        run: (text, files) => this.#tell(session, text, busy, undefined, files),
       },
       busy: this.#busy.has(busy),
     };
@@ -6854,7 +6751,8 @@ export class HelmApp extends LitElement {
         placeholder: "Push back: tell it what to change…",
         send: "Push back",
         title: `Send, and record that you pushed back on this ${mark.label}`,
-        run: (text) => this.#pushBackWith(session.id, mark, text),
+        attach: this.#replyFiles(`mark:${session.id}:${mark.seq}`),
+        run: (text, files) => this.#pushBackWith(session.id, mark, text, files),
       },
       quiet: [{
         label: "Open the overview",
@@ -6882,19 +6780,22 @@ export class HelmApp extends LitElement {
     sessionId: string,
     mark: OverviewMark,
     text: string,
+    files: Attachment[] = [],
   ): Promise<boolean> {
     const busy = `decide:${mark.seq}`;
-    const receipt = await this.#command(
-      { kind: "prompt", sessionId, text },
-      busy,
-    );
+    const receipt = await this.#command({
+      kind: "prompt",
+      sessionId,
+      text,
+      ...(files.length > 0 ? { files: sentFiles(files) } : {}),
+    }, busy);
     if (receipt.status !== "succeeded") return false;
     await this.#command({
       kind: "decide",
       sessionId,
       mark: mark.seq,
       verdict: "revise",
-      note: text,
+      ...(text ? { note: text } : {}),
     }, busy);
     return true;
   }
@@ -6953,7 +6854,8 @@ export class HelmApp extends LitElement {
         main: read.kind === "open",
         send: read.kind === "open" ? "Answer" : "Send",
         title: "Send, with the question quoted",
-        run: (text) => this.#tell(session, text, busy, quoted),
+        attach: this.#replyFiles(`question:${session.id}`),
+        run: (text, files) => this.#tell(session, text, busy, quoted, files),
       },
       quiet: [{
         label: "Not a question",
@@ -7723,11 +7625,12 @@ export class HelmApp extends LitElement {
             <div
               class="composer"
               @dragover="${dropTarget}"
-              @drop="${(event: DragEvent) => this.#dropped(event, attachments)}"
+              @drop="${(event: DragEvent) =>
+                dropped(event, this.#target(attachments))}"
             >
               ${this.#chipsView(session.id)}
-              ${this.#attachedList(attachments)} ${this.#attachButton(
-                attachments,
+              ${attachedList(attachments)} ${attachButton(
+                this.#target(attachments),
               )}
               <textarea
                 rows="1"
@@ -7739,7 +7642,7 @@ export class HelmApp extends LitElement {
                   this.#autosize(event.currentTarget as HTMLTextAreaElement)}"
                 @keydown="${this.#composerKey}"
                 @paste="${(event: ClipboardEvent) =>
-                  this.#pasted(event, attachments)}"
+                  pasted(event, this.#target(attachments))}"
               ></textarea>
               ${active
                 ? html`
@@ -7813,7 +7716,9 @@ export class HelmApp extends LitElement {
         this.requestUpdate();
       },
       approve: (mark) => this.#approve(id, mark),
-      pushBack: (mark, text) => this.#pushBackWith(id, mark, text),
+      pushBack: (mark, text, files) =>
+        this.#pushBackWith(id, mark, text, files),
+      replyFiles: (key) => this.#replyFiles(key),
       decisions: view === "overview"
         ? this.#decisionCards(session, view)
         : nothing,
@@ -7849,11 +7754,12 @@ export class HelmApp extends LitElement {
           assumption: assumption.id,
           verdict: "lock",
         }, `assume:${assumption.id}`),
-      reject: async (assumption, words) =>
+      reject: async (assumption, words, files) =>
         (await this.#command({
           kind: "prompt",
           sessionId: id,
           text: words,
+          ...(files.length > 0 ? { files: sentFiles(files) } : {}),
           rejects: assumption.id,
         }, `assume:${assumption.id}`)).status === "succeeded",
       claim: (assumption) => this.#claimFrom(assumption),
@@ -8538,14 +8444,6 @@ function store(key: string, value: string): void {
   } catch {
     // Private browsing may refuse it: the tip may then show again.
   }
-}
-
-/** Attached files as a command carries them. */
-function sentFiles(files: Attachment[]): { name: string; data: string }[] {
-  return files.map(({ name, url }) => ({
-    name: name.slice(-200),
-    data: base64Of(url),
-  }));
 }
 
 /** Who said a chip's words, in a word or two. */

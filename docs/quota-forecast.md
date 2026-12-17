@@ -66,10 +66,12 @@ At that pace, `shortHitAt` says when it reaches 100%. If that is before its
 reset, and it is at least 20% used (less is noise), the account is **on pace to
 hit its limit**:
 
-- Its usage row says `5h limit ~11:40a` in the reset's place, amber (the blocked
-  red is kept for an account already at its limit); its hover says when it would
-  hit, when the window resets, and that helm starts new work elsewhere first.
-- The Usage head, open or folded, says `⚠ Gemini 5h limit ~11:40a`, after any
+- Its usage row says `5h 35% → ~11:40a` in the reset's place, amber (the blocked
+  red is kept for an account already at its limit): the row's bar and percentage
+  are the week's, so the glance gives the 5-hour window's own use. Its hover
+  says how used the window is and when it resets, when it would hit, and that
+  helm starts new work elsewhere first.
+- The Usage head, open or folded, says `⚠ Gemini 5h 35% → ~11:40a`, after any
   `⛔ … blocked` and before the weekly forecast.
 - `chooseProfile` ranks it with accounts that run short of their week: after
   every account with room, so new sessions and sub-agents go elsewhere when they

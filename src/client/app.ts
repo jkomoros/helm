@@ -5214,7 +5214,7 @@ export class HelmApp extends LitElement {
     );
   }
 
-  /** In the reset's place, in the warning colour: "5h limit ~11:40a". */
+  /** In the reset's place, in the warning colour: "5h 35% → ~11:40a". */
   #riskGlance(profile: string): TemplateResult {
     const risk = this.#profileRisk(profile);
     return html`<span class="usage-when risk">${

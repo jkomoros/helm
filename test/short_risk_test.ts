@@ -101,10 +101,12 @@ Deno.test("the warning shows for an account on pace, and is quiet otherwise", ()
   const risk = shortRisk(limits.filter((l) => l.profile === "a"), NOW);
   assertEquals(risk?.hitsAt, NOW + 2 * HOUR);
   assertEquals(shortRisk(limits.filter((l) => l.profile === "b"), NOW), null);
-  assert(shortRiskGlance(risk!, NOW).startsWith("5h limit ~"));
+  // The row's own percentage is the week's: the glance says the 5-hour's.
+  assert(shortRiskGlance(risk!, NOW).startsWith("5h 50% → ~"));
   const line = shortRiskLine(limits, ["a", "b"], (p) => p.toUpperCase(), NOW);
-  assert(line!.text.startsWith("A 5h limit ~"));
-  assert(line!.title.includes("before it resets"));
+  assert(line!.text.startsWith("A 5h 50% → ~"));
+  assert(line!.title.includes("5-hour window: 50% used, resets "));
+  assert(line!.title.includes("On pace to hit its limit ~"));
   assertEquals(
     shortRiskLine([five("b", 0.5, 0.05)], ["b"], (p) => p, NOW),
     null,

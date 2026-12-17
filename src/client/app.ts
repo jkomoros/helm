@@ -119,6 +119,7 @@ import {
   newestReply,
   type SessionView,
   ViewChoice,
+  waitingOnTitle,
 } from "./overview-model.ts";
 import {
   commentPopover,
@@ -3477,9 +3478,11 @@ export class HelmApp extends LitElement {
                     title="${proxied
                       ? `Waiting on its own; ${under.working} working below`
                       : toneLabel ??
-                        (session.status === "listening" &&
-                            session.statusDetail
-                          ? session.statusDetail
+                        (session.status === "listening"
+                          ? waitingOnTitle(
+                            session.statusDetail,
+                            session.wait ?? null,
+                          ) ?? STATUS_LABEL[session.status]
                           : STATUS_LABEL[session.status])}"
                   ></span>
                   <span class="session-title ${tone === "unread"
@@ -3522,6 +3525,13 @@ export class HelmApp extends LitElement {
                       : session.wait && !session.wait.user &&
                           session.status === "idle"
                       ? waitLine(session.wait, Date.now(), under.working)
+                      : session.status === "listening"
+                      ? html`<span title="${
+                        waitingOnTitle(
+                          session.statusDetail,
+                          session.wait ?? null,
+                        ) ?? nothing
+                      }">${statusLabel}</span>`
                       : statusLabel}${detailsView}</span>
                   </span>
                   ${gauge && gauge.level !== "ok"

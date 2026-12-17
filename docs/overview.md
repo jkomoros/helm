@@ -53,8 +53,12 @@ From the top:
    newest open tool call ("Working · running deno task test", "editing bus.ts");
    while it rests and a session below works, which one and on what; then how the
    family below stands ("below: 2 working, 3 done, 1 failed"). Deterministic, no
-   model (`statusLine`, `activityOf`). Under it, the session's own **lifecycle**
-   line (see Lifecycle below).
+   model (`statusLine`, `activityOf`). A session listening on a background task
+   says what it waits on instead of "Listening": "Waiting on CI · PR #123" for a
+   `gh pr checks` or `gh run watch`, else the command, short (`backgroundWait`).
+   Hovering the status, here or on the sidebar row, shows that and the command
+   whole, and what it parked on (`waitingOnTitle`). Under it, the session's own
+   **lifecycle** line (see Lifecycle below).
 2. **Marks**, right under the status line. The pitch first: the newest version
    of the `pitch` mark: "PITCH v3 · marked by the agent · 2 turns ago" (or
    "marked by you" for the user's override, with "your words" on a prompt of
@@ -70,26 +74,29 @@ From the top:
    the user decided on, "pitch v1 · you pushed back · 2 turns ago ▸" or "plan v1
    · approved ✓ ▸", which opens the whole card under it; then one gone stale;
    then one dismissed, "report v2 · dismissed ▸", with Put back. A new version
-   of the label replaces it, open again. A mark gone **stale** folds the same
-   way, so nothing on the overview reads as something the user still owes when
-   it may no longer hold (`markStale` in `src/host/mark-stale.ts`): a report or
-   other label the agent marked (not a pitch or plan, which wait on a decision)
-   once the user has typed to the session since its turn ended, "report v2 · you
-   replied since ▸"; and any mark 10 turns back, or over 24 hours old once the
-   session has had a turn since, "report v2 · 35 turns ago ▸". The page looks
-   again each minute, so a mark crossing the 24 hours folds on time. The newest
-   turn's mark never ages out by the clock alone: it is where the session
-   stands. A pitch or plan ages out only once the user has typed since: until
-   then it still waits on them, as the sidebar says. Only the agent's marks go
-   stale; the user's own are theirs to keep. Opened, a stale card is drawn
-   muted, without Approve, with "From 35 turns ago, may be out of date" under
-   its header. A descendant's stale pitch is not listed in Needs you. Every mark
-   has ✕, which **dismisses** it from the overview: the card goes, with its
-   reviews and progress, and a note "Dismissed pitch v1 · Undo" stays about 8
-   seconds; Undo, or Put back under "N earlier", puts it back as it was. A card
-   whose text has list items shows **progress**: "3/7 done" in its header once
-   the agent has said any, each item drawn as done (✓), under way (●) or to do
-   (○), and the agent's one-line note under the text.
+   of the label replaces it, open again. With no mark open, the newest closed
+   one keeps its line above "N earlier", unless the user dismissed a newer one
+   (`liftedMark`): where the session last stood is never only behind the fold. A
+   mark gone **stale** folds the same way, so nothing on the overview reads as
+   something the user still owes when it may no longer hold (`markStale` in
+   `src/host/mark-stale.ts`): a report or other label the agent marked (not a
+   pitch or plan, which wait on a decision) once the user has typed to the
+   session since its turn ended, "report v2 · you replied since ▸"; and any mark
+   10 turns back, or over 24 hours old once the session has had a turn since,
+   "report v2 · 35 turns ago ▸". The page looks again each minute, so a mark
+   crossing the 24 hours folds on time. The newest turn's mark never ages out by
+   the clock alone: it is where the session stands. A pitch or plan ages out
+   only once the user has typed since: until then it still waits on them, as the
+   sidebar says. Only the agent's marks go stale; the user's own are theirs to
+   keep. Opened, a stale card is drawn muted, without Approve, with "From 35
+   turns ago, may be out of date" under its header. A descendant's stale pitch
+   is not listed in Needs you. Every mark has ✕, which **dismisses** it from the
+   overview: the card goes, with its reviews and progress, and a note "Dismissed
+   pitch v1 · Undo" stays about 8 seconds; Undo, or Put back under "N earlier",
+   puts it back as it was. A card whose text has list items shows **progress**:
+   "3/7 done" in its header once the agent has said any, each item drawn as done
+   (✓), under way (●) or to do (○), and the agent's one-line note under the
+   text.
 
 3. **Reviews**, a line under each mark card's header: "3 reviews before v3 · 1
    since · 1 running ▸", the children started to review the draft that became
@@ -111,10 +118,12 @@ From the top:
    folded to one line (opens in place; a failed one is open with its error), how
    many of the provider's own sub-agents it has, and its landing (its lifecycle
    line in small form, where it has one, in place of the landing and pull
-   request badges). Then the session's own provider sub-agents. A summary line
-   counts sessions and landings, and Refresh looks landing up again. Each row
-   links to its session; a child's "sub-agent of …" link takes the user back to
-   the parent's overview.
+   request badges). Above them, the session's own open pull requests, one row
+   each: `owner/name#n` linking to GitHub, its title, and its state, checks and
+   review as badges, the dot coloured by its checks (`openPulls`). Then the
+   session's own provider sub-agents. A summary line counts sessions and
+   landings, and Refresh looks landing up again. Each row links to its session;
+   a child's "sub-agent of …" link takes the user back to the parent's overview.
 6. **Needs you**, only when there is something: every held act in the family
    (permission requests, questions, `wait: true` panels), drawn with the real
    held card so it is answered in place, with "in <session> ↗" for one that is

@@ -16,9 +16,11 @@ export interface AdvancedChip {
 export interface AdvancedState {
   /** The name of the template picked, if one is. */
   template: string | null;
-  /** The agent the form starts, and the one it starts unasked. */
+  /**
+   * The agent the form starts. It has no chip: its switch is always shown,
+   * outside Advanced.
+   */
   provider: ProviderDescription;
-  defaultProvider: ProviderDescription;
   /** The profile shown, and the one helm would pick unasked. */
   profile: string;
   autoProfile: string;
@@ -37,9 +39,6 @@ export function advancedChips(state: AdvancedState): AdvancedChip[] {
   const { provider } = state;
   if (state.template) {
     chips.push({ field: "template", label: `Template: ${state.template}` });
-  }
-  if (provider.id !== state.defaultProvider.id) {
-    chips.push({ field: "provider", label: provider.label });
   }
   if (state.profile !== state.autoProfile) {
     chips.push({ field: "profile", label: `Profile: ${state.profile}` });

@@ -44,7 +44,11 @@ export function asksLabel(
         return `Send to ${plainInline(to)} · ${plainInline(via)}`;
       }
       if (session.awaits.approve) {
-        return session.awaits.approve.guessed
+        return session.awaits.approve.handoff
+          ? `Hand off to ${
+            clip(plainInline(session.awaits.approve.handoff.toTitle))
+          }?`
+          : session.awaits.approve.guessed
           ? "Waiting for your go"
           : `Approve: ${clip(plainInline(session.awaits.approve.act))}`;
       }

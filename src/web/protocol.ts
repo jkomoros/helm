@@ -681,6 +681,8 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         kind: "dismiss-archive-request",
         sessionId: sessionId(),
       };
+    case "handoff":
+      return { ...base, kind: "handoff", sessionId: sessionId() };
     case "mark-message": {
       const op = raw.op === "unmark" ? "unmark" : "mark";
       return {

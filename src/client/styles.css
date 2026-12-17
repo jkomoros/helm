@@ -3144,6 +3144,32 @@ details.bus[open] .bus-who {
   filter: brightness(1.1);
 }
 
+/* A session that may own this work already: a quiet line, louder when sure. */
+.new-session .session-matches {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: -6px;
+  font-size: 13px;
+}
+
+.new-session .session-match {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.new-session .session-match.strong {
+  padding: 6px 8px;
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+
+.new-session .session-match.strong a {
+  font-weight: 600;
+}
+
 .new-session details.system-prompt summary {
   cursor: pointer;
   font-size: 13px;

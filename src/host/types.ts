@@ -313,6 +313,18 @@ export interface ApprovalAsk {
    * user's go, as the agent did not call `request_approval`.
    */
   guessed?: boolean;
+  /**
+   * A hand-off the agent proposed (`propose_handoff`): another session
+   * should own this task. The user's Hand off sends that session this one's
+   * original request, as the user's words, and archives this one.
+   */
+  handoff?: HandoffAsk;
+}
+
+/** The session an agent proposed to hand its task to, as it was then. */
+export interface HandoffAsk {
+  to: string;
+  toTitle: string;
 }
 
 /**
@@ -1848,6 +1860,16 @@ export interface SetGoalCommand extends CommandBase {
   text: string;
 }
 
+/**
+ * The user's Hand off on a session's proposed hand-off (`propose_handoff`):
+ * the session it named is sent this one's original request, as the user's
+ * words, and this one is archived. Only the user may issue it.
+ */
+export interface HandoffCommand extends CommandBase {
+  kind: "handoff";
+  sessionId: string;
+}
+
 export interface DismissArchiveRequestCommand extends CommandBase {
   kind: "dismiss-archive-request";
   sessionId: string;
@@ -2302,6 +2324,7 @@ export type Command =
   | PanelCloseCommand
   | AnswerOverageCommand
   | DismissArchiveRequestCommand
+  | HandoffCommand
   | MarkMessageCommand
   | DecideCommand
   | DismissMarkCommand

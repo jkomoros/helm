@@ -101,6 +101,7 @@ import {
   templateDrafts,
 } from "./templates.ts";
 import { rankTemplates } from "./template-match.ts";
+import { rankSessions } from "./session-match.ts";
 import { type AdvancedChip, advancedChips } from "./advanced-summary.ts";
 import {
   openingDirectory,
@@ -5618,6 +5619,7 @@ export class HelmApp extends LitElement {
                   </details>
                   ${this.#advancedChips(changed)}
               ${this.#templateMatches(description.templates, cwd)}
+              ${this.#sessionMatches(cwd)}
               <button
                 class="primary"
                 title="${tip("Start", "send")}"
@@ -5861,6 +5863,76 @@ export class HelmApp extends LitElement {
         )}
       </div>
     `;
+  }
+
+  /**
+   * Sessions of the form's repository that seem to own what is typed
+   * already: one tap sends the want to that session instead, bringing it
+   * back if archived. A hint only: Start still starts a new one.
+   */
+  #sessionMatches(cwd: string): TemplateResult | typeof nothing {
+    const prompt = this.#drafts.get("new:prompt");
+    if (typeof prompt !== "string" || !cwd) return nothing;
+    const found = rankSessions(prompt, this.#sessions.values(), cwd);
+    if (found.length === 0) return nothing;
+    return html`
+      <div class="session-matches">
+        ${found.map(({ session, strong }) =>
+          html`
+            <div class="session-match${strong ? " strong" : ""}">
+              <span class="hint">Looks like</span>
+              <a href="#/s/${session.id}" title="Open it">${session.title}</a>
+              <span class="muted">(${session.archived
+                ? "archived"
+                : session.status} · ${ago(session.updatedAt)})</span>
+              <button
+                type="button"
+                class="template-chip${strong ? " strong" : ""}"
+                title="Send what you typed to that session instead of starting a new one${session
+                    .archived
+                  ? "; it is brought back from the archive"
+                  : ""}"
+                ?disabled="${this.#busy.has("continue")}"
+                @click="${() => this.#continueThere(session)}"
+              >Continue there</button>
+            </div>
+          `
+        )}
+      </div>
+    `;
+  }
+
+  /**
+   * Sends the new-session form's want to `session` as the user's message,
+   * which brings it back if archived, and opens it.
+   */
+  async #continueThere(session: SessionRecord): Promise<void> {
+    const form = this.querySelector<HTMLFormElement>("form.new-session");
+    if (!form) return;
+    const data = new FormData(form);
+    const typed = String(data.get("prompt") ?? "").trim();
+    const how = String(data.get("how") ?? "").trim();
+    if (!typed) return;
+    const files = await this.#newFiles.take();
+    const receipt = await this.#command({
+      kind: "prompt",
+      sessionId: session.id,
+      text: how ? `${typed}\n\n${how}` : typed,
+      ...(files.length > 0 ? { files: sentFiles(files) } : {}),
+    }, "continue");
+    if (receipt.status !== "succeeded") {
+      if (files.length > 0) await this.#newFiles.restore(files);
+      return;
+    }
+    this.#newFiles.sent();
+    form.reset();
+    this.#newProvider = null;
+    this.#newProfile = null;
+    this.#otherFolder = false;
+    this.#folderNote = null;
+    this.#drafts.clear("new:");
+    this.#showNew = false;
+    location.hash = `#/s/${session.id}`;
   }
 
   /** Puts a saved template in the new-session form, or (`""`) none. */
@@ -7004,6 +7076,7 @@ export class HelmApp extends LitElement {
    * and nothing more, Don't, and a box to tell it something else.
    */
   #approvalDecision(session: SessionRecord, ask: ApprovalAsk): Decision {
+    if (ask.handoff) return this.#handoffDecision(session, ask);
     const busy = `approve:${session.id}`;
     const words = this.#newestWords(session);
     // A guessed act is the agent's sentence: quoted, not repeated. One it
@@ -7064,6 +7137,65 @@ export class HelmApp extends LitElement {
           }],
         }
         : {}),
+      busy: this.#busy.has(busy),
+    };
+  }
+
+  /**
+   * A hand-off the agent proposed (`propose_handoff`): Hand off, which
+   * sends the session it named this one's original request as the user's
+   * words and archives this one; Keep here, which tells it to carry on.
+   */
+  #handoffDecision(session: SessionRecord, ask: ApprovalAsk): Decision {
+    const handoff = ask.handoff!;
+    const busy = `approve:${session.id}`;
+    const target = this.#sessions.get(handoff.to);
+    const title = target?.title ?? handoff.toTitle;
+    return {
+      key: `handoff:${session.id}:${handoff.to}`,
+      tone: "pitch",
+      label: "Thinks another session should handle this",
+      ask: html`<p class="approve-act">
+          <strong>${session.title}</strong> thinks
+          <a href="#/s/${handoff.to}">${title}</a>${
+        target?.archived ? " (archived)" : ""
+      } should handle this.
+        </p>${ask.detail ? markdown(ask.detail) : nothing}`,
+      answers: [{
+        label: "Hand off",
+        title: `Send ${title} this session's original request, as your ` +
+          "words, and archive this one",
+        primary: true,
+        key: "y",
+        run: async () => {
+          const receipt = await this.#command(
+            { kind: "handoff", sessionId: session.id },
+            busy,
+          );
+          if (receipt.status === "succeeded") {
+            this.#note(`Handed to ${title}`);
+            location.hash = `#/s/${handoff.to}`;
+          }
+        },
+      }, {
+        label: "Keep here",
+        title: "Tell it to carry on with the task itself",
+        key: "x",
+        run: () =>
+          void this.#tell(
+            session,
+            `Keep here: don't hand this off to ${title}; carry on with it ` +
+              "yourself.",
+            busy,
+          ),
+      }],
+      box: {
+        placeholder: "Or tell it something else…",
+        send: "Send",
+        title: "Send it these words",
+        attach: this.#replyFiles(`approve:${session.id}`),
+        run: (text, files) => this.#tell(session, text, busy, undefined, files),
+      },
       busy: this.#busy.has(busy),
     };
   }

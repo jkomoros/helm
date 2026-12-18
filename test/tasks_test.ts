@@ -201,6 +201,97 @@ Deno.test("a restart records what it cut off, and tells a resumed turn", async (
   }
 });
 
+/**
+ * Two sessions cut off with a sub-agent running, one of them archived and at
+ * rest, as a store left them; then helm starts again on that store.
+ */
+async function restartedWithArchived(dir: string) {
+  const first = await rig(new Store(`${dir}/helm.db`));
+  const live = await first.start();
+  const archived = await first.start();
+  for (const id of [live, archived]) {
+    startBackgroundAgent(first.claude, id, `call-${id}`, `task-${id}`, "Job");
+  }
+  await first.stop();
+  const store = new Store(`${dir}/helm.db`);
+  store.updateSession(archived, { archived: true, status: "idle" }, {
+    touch: false,
+  });
+  const second = await rig(store);
+  const stopped = (id: string) =>
+    second.host.eventsAfter(id, 0).filter((event) =>
+      event.kind === "helm.tasks_stopped"
+    );
+  return { second, live, archived, stopped };
+}
+
+Deno.test("start leaves an archived session's fold, and its cut-off, until it is opened", async () => {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-restart-" });
+  try {
+    const { second, live, archived, stopped } = await restartedWithArchived(
+      dir,
+    );
+    // The live session's cut-off is recorded at start, as before.
+    assertEquals(stopped(live).length, 1);
+    assertEquals(tree(second.session(live)), [`->call-${live}:Job:stopped`]);
+    // The archived one is not folded: its row lists nothing yet.
+    assertEquals(stopped(archived).length, 0);
+    assertEquals(second.session(archived).subagents, []);
+    assertEquals(second.session(archived).running, []);
+
+    // Opened, it is folded: the cut-off is recorded once, and its row sent.
+    const rows: SessionRecord[] = [];
+    second.host.subscribe((notification) => {
+      if (
+        notification.type === "session" &&
+        notification.session.id === archived
+      ) rows.push(notification.session);
+    });
+    second.host.sessionOverview(archived);
+    assertEquals(stopped(archived).length, 1);
+    assertEquals(rows.length > 0, true);
+    assertEquals(tree(rows.at(-1)!), [`->call-${archived}:Job:stopped`]);
+    assertEquals(rows.at(-1)!.running, []);
+    assertEquals(tree(second.session(archived)), [
+      `->call-${archived}:Job:stopped`,
+    ]);
+    second.host.sessionOverview(archived);
+    assertEquals(stopped(archived).length, 1);
+    await second.stop();
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
+
+Deno.test("unarchiving a session start skipped folds it, the cut-off first", async () => {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-restart-" });
+  try {
+    const { second, archived, stopped } = await restartedWithArchived(dir);
+    await second.host.execute({
+      id: crypto.randomUUID(),
+      kind: "archive",
+      issuedBy: "local",
+      sessionId: archived,
+      archived: false,
+    });
+    const [cutOff] = stopped(archived);
+    assert(cutOff);
+    assertEquals(stopped(archived).length, 1);
+    // Recorded before anything newer: here, the unarchiving itself.
+    const unarchived = second.host.eventsAfter(archived, 0).find((event) =>
+      event.kind === "helm.archived"
+    );
+    assert(unarchived && unarchived.seq > cutOff.seq);
+    assertEquals(second.session(archived).running, []);
+    assertEquals(tree(second.session(archived)), [
+      `->call-${archived}:Job:stopped`,
+    ]);
+    await second.stop();
+  } finally {
+    Deno.removeSync(dir, { recursive: true });
+  }
+});
+
 Deno.test("a provider process that ends takes its background work with it", async () => {
   const { claude, start, session, stop } = await rig();
   const id = await start();

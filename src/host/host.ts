@@ -1552,6 +1552,7 @@ export class AgentHost implements HostApi {
           sessionTools: (provider) =>
             this.#drivers.get(provider)?.source.capabilities.sessionTools ===
               true,
+          redMainsOf: (sessionId) => this.#redCi?.redMainsOf(sessionId) ?? [],
           setArchiveRequest: (sessionId, request, event) => {
             this.#heldArchive.delete(sessionId);
             this.#updateSession(sessionId, { archiveRequest: request }, false);

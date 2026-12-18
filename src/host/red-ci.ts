@@ -387,9 +387,12 @@ The tracker is ${tracker}
     `would be large, revert the breaking commit instead: the user allows ` +
     `that. Say why in the PR and on the ticket, and mention the author.
 6. Before you open the PR, fetch main. If main is green already, stop.
-7. Open the PR, and merge it yourself as soon as its checks pass: the ` +
-    `user allows that wherever the repo's own rules let an agent merge. If ` +
-    `they require a review, request one and end your turn saying so.
+7. Open the PR, and merge it yourself as soon as its required checks ` +
+    `pass and its open review threads are addressed: the user ` +
+    `pre-authorized that wherever the repo's own rules let an agent merge. ` +
+    `Do not call request_approval for it, and do not wait on the user. If ` +
+    `the repo requires a review, request one and end your turn saying so. ` +
+    `Then watch main until it is green behind your fix.
 8. Comment on the ticket with the PR; when it lands, "Landed in #N, main ` +
     `green at <sha>", and mark a ticket you filed resolved. End with a ` +
     `short report.
@@ -826,6 +829,18 @@ export class RedCiWatch {
       const fixer = sessions.get(row.fixer);
       if (!fixer || fixer.archived) this.#write({ ...row, state: "spent" });
     }
+  }
+
+  /**
+   * The repositories whose red main a session is on: it owns the break's
+   * fix, or it is the fixer helm started for it. Its merge of the fix is
+   * pre-authorized (`redMainFix` in bus.ts).
+   */
+  redMainsOf(sessionId: string): string[] {
+    return this.status().cards.filter((card) =>
+      (card.state === "owned" && card.owner?.session?.id === sessionId) ||
+      (card.state === "fixing" && card.fixer?.id === sessionId)
+    ).map((card) => card.repo);
   }
 
   /** A turn of some session ended on these words. */

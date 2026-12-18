@@ -798,6 +798,16 @@ there), or in config:
 `"redCi": {"enabled": true, "pollMinutes": 5, "off": ["owner/name"]}`.
 `docs/red-ci.md` has the design and what is not built (`src/host/red-ci.ts`).
 
+A red main does not wait on the user. A session that owns one (its merge broke
+it, or it took the fix) merges the fix itself, a fix forward or a revert and
+nothing else, as soon as the fix's required checks are green and its open review
+threads are addressed, then watches main until it is green behind the fix. The
+agents' guidance and the fixer's brief say so, and `request_approval` for that
+merge raises no card: it answers that the merge is pre-authorized (`redMainFix`
+in `bus.ts`), when the red CI watch has the session on that repository's red
+main, or the act itself says it fixes a red main or reverts. Every other merge
+still waits on the user's Approve.
+
 ### Claims
 
 helm keeps what you have said about how agents should work as claims, each with

@@ -316,6 +316,12 @@ export interface BusPort {
    */
   sessionTools?(provider: ProviderId): boolean;
   /**
+   * The repositories whose red main this session is on, as the red CI watch
+   * sees it: it owns the fix, or helm started it to fix the break. Left
+   * out, none.
+   */
+  redMainsOf?(sessionId: string): string[];
+  /**
    * Sets or clears a session's open request to be archived, and tells the
    * pages; with `event`, logs that step in the session's log.
    */
@@ -719,6 +725,14 @@ sessions at once. ${choice}
   "that needs your go" in prose alone: the card is how the user sees it
   and approves it, in your session and under Needs you, even when you
   have a parent. Approve reaches you as the user's "Approved: <act>".
+- One exception, which the user has pre-authorized: a red main you own
+  (your merge broke it, or you took its fix) is not left waiting on them.
+  The pull request that fixes it (a fix forward or a revert, and nothing
+  else) you merge yourself, within the repo's own rules, as soon as its
+  required checks are green and its open review threads are addressed:
+  no request_approval, no Approve card. Then watch main until it is green
+  behind your fix. People are waiting on a red main; anything else you
+  land still needs the user's go.
 - When the work ahead calls for a different model than the one you are
   on (a stronger one for a hard design, a cheaper one for routine work),
   or the user asked for a model you are not on, call suggest_model with
@@ -1794,7 +1808,8 @@ export class Bus {
           'user\'s message "Approved: <act>"; or they tell you something ' +
           "else. Call it before you end a turn that waits on their go, and " +
           "never leave that in prose alone. It grants no permission: you " +
-          "still act within your own.",
+          "still act within your own. Not for merging the fix of a red " +
+          "main you own: that is pre-authorized once it is green.",
         {
           act: {
             type: "string",
@@ -4162,6 +4177,15 @@ export class Bus {
         throw new BusError("link must be an http(s) URL.");
       }
       link = url;
+    }
+    const red = redMainFix(act, this.#port.redMainsOf?.(caller.id) ?? []);
+    if (red) {
+      return `No card: ${red} The user pre-authorized merging the fix of a ` +
+        "red main you own, so nobody waits on them. Merge it now, as soon " +
+        "as its required checks are green and its open review threads are " +
+        "addressed, within the repo's own rules; then watch main until it " +
+        "is green behind your fix. If it is not a fix of that red main, " +
+        "say so in the act and call again.";
     }
     const action = `Approve: ${act}`;
     await this.#parkUntil(caller.id, {
@@ -6628,4 +6652,25 @@ export function agoText(ms: number): string {
   const hours = Math.floor(minutes / 60);
   if (hours < 24) return `${hours} h ago`;
   return `${Math.floor(hours / 24)} d ago`;
+}
+
+/**
+ * Whether an approval's act is merging the fix of a red main, which the user
+ * pre-authorized: why, in a sentence, or null. Either the red CI watch has
+ * the session on a red main and the act is a merge, or the act says itself
+ * it merges a fix of a red main. Kept narrow: a miss only shows the card.
+ */
+export function redMainFix(act: string, redMains: string[]): string | null {
+  const text = act.toLowerCase();
+  if (!/\bmerg(e|es|ing)\b|\bland(s|ing)?\b/.test(text)) return null;
+  if (redMains.length) {
+    return `helm sees you on the red main of ${redMains.join(", ")}.`;
+  }
+  if (
+    /\b(red|broken|failing) (main|ci|build)\b|\bmain (is )?(red|broken)\b|\bfix(es|ing)? (the )?(red |broken )?(main|ci|build)\b|\bmain[- ]fix\b|\bunbreak|\brevert/
+      .test(text)
+  ) {
+    return "the act says it fixes a red main.";
+  }
+  return null;
 }

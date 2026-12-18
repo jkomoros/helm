@@ -11771,6 +11771,12 @@ export class AgentHost implements HostApi {
         if (session) {
           this.#notify({ type: "session", session: this.#report(session) });
         }
+        // The flag's card shows on the overview of every session in the
+        // family, not only the root's: answered from a child's page, the
+        // card must go there too, at once.
+        for (const below of this.#below(event.sessionId, true)) {
+          this.#overviewChanged(below.id);
+        }
         if (event.kind === BUS_BURN) this.#unparkFor(event.sessionId, "new");
       }
     }

@@ -317,7 +317,7 @@ Deno.test("lifting the throttle tells the stopped session to carry on", async ()
   await r.host.stop();
 });
 
-Deno.test("'Fine, carry on' starts the strikes over", async () => {
+Deno.test("Dismissing a flag starts the strikes over", async () => {
   const r = await rig(1000);
   r.spend(1200);
   await settle();

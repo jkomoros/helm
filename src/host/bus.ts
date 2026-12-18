@@ -180,7 +180,7 @@ export const BUS_REFILLED = "helm.bus.refilled";
 export const BUS_BURN = "helm.bus.burn";
 /** The user let a flagged family carry on; in its root's log. */
 export const BUS_BURN_OK = "helm.bus.burn-ok";
-/** How long "Fine, carry on" keeps a family from being flagged again. */
+/** How long dismissing a burn flag keeps a family from being flagged again. */
 export const BURN_QUIET_MS = 3_600_000;
 /**
  * helm refused a message between two sessions that had traded messages

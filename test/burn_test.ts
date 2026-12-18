@@ -110,6 +110,39 @@ Deno.test("fine, carry on: no flag again for an hour", async () => {
   await r.host.stop();
 });
 
+Deno.test("answered from a child's page, the burn card leaves that page at once", async () => {
+  const r = await rig({ bus: { burnWorking: 1, burnAutoFactor: 0 } });
+  const parent = await r.start();
+  const child = await r.spawn(parent);
+  await r.spawn(parent);
+  assertEquals(r.host.checkBurn(), [parent]);
+  assertEquals(r.host.sessionOverview(child)!.needs[0]?.kind, "burn");
+  r.finish(parent, "spawned them");
+  await settle();
+  assertEquals(status(r.host, parent), "idle");
+  const told: string[] = [];
+  r.host.subscribe((note) => {
+    if (note.type === "overview") told.push(...note.sessionIds);
+  });
+  await r.execute({ kind: "answer-burn", sessionId: child, throttle: false });
+  await settle();
+  // The child's page is told its overview changed, and the card is gone.
+  assert(told.includes(child), `told: ${told}`);
+  assertEquals(
+    r.host.sessionOverview(child)!.needs.some((n) => n.kind === "burn"),
+    false,
+  );
+  // Dismissing starts no turn.
+  assertEquals(status(r.host, parent), "idle");
+  // A second tap (a double click) is harmless.
+  await r.execute({ kind: "answer-burn", sessionId: child, throttle: false });
+  assertEquals(
+    r.host.listSessions().find((s) => s.id === parent)!.burn,
+    undefined,
+  );
+  await r.host.stop();
+});
+
 Deno.test("an extreme burn is throttled by helm, which says so", async () => {
   const r = await rig({ bus: { burnWorking: 1, burnAutoFactor: 2 } });
   const parent = await r.start();

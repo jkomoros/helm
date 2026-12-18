@@ -56,7 +56,8 @@ and its most repeated call, with the agents' text fenced as data. It answers
 - **First "wasteful":** helm's words go into the busiest working session's turn
   (origin `system`, reason `coordinator`): narrow the scope or wrap up. And the
   burn watch's flag goes up (`helm.bus.burn`, signal `tokens`): the root is in
-  Needs you as burning fast, with **Throttle** and **Fine, carry on**.
+  Needs you as burning fast, with **Throttle** and **Dismiss** (which starts
+  nothing).
 - **Second "wasteful"**, since the request began or the user said fine or lifted
   a throttle: the burn watch's throttle, as helm's own (`auto`). And every
   session of the family at work is stopped (`helm.interrupt`, reason

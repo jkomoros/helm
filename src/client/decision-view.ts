@@ -59,7 +59,7 @@ export interface Decision {
 }
 
 export interface DecisionUi {
-  open: Set<string>;
+  open: ReadonlySet<string>;
   toggle: (key: string) => void;
 }
 

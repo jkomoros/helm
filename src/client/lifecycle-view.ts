@@ -5,12 +5,13 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { icon, type IconName } from "./icons.ts";
 import type { LifecycleStage, MemberLanding } from "../host/types.ts";
 
-const MARK: Record<LifecycleStage["state"], string> = {
-  done: "✓",
-  pending: "○",
-  failed: "✗",
+const MARK: Record<LifecycleStage["state"], IconName> = {
+  done: "check",
+  pending: "circle",
+  failed: "x",
 };
 
 const SAID: Record<LifecycleStage["state"], string> = {
@@ -36,7 +37,9 @@ export function lifecycleStrip(
         const title = `${stage.name}: ${SAID[stage.state]}${
           stage.detail ? ` · ${stage.detail}` : ""
         }`;
-        const body = html`<span class="stage-mark">${MARK[stage.state]}</span>
+        const body = html`<span class="stage-mark">${
+          icon(MARK[stage.state])
+        }</span>
           <span class="stage-name">${stage.name}</span>${
           shown
             ? html`<span class="stage-detail">${stage.detail}</span>`

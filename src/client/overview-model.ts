@@ -120,7 +120,7 @@ export function markOrder(
 
 /**
  * A mark folded to one line: "pitch v1 · you pushed back · 2 turns ago",
- * "pitch v1 · approved ✓", or, stale and undecided, "report v2 · 35 turns
+ * "pitch v1 · approved", or, stale and undecided, "report v2 · 35 turns
  * ago", "report v2 · you replied since".
  */
 export function settledLine(
@@ -135,7 +135,7 @@ export function settledLine(
       ? `${name} · you replied since`
       : `${name} · ${turnsAgo(mark.turnsAgo)}`;
   }
-  if (decision.verdict === "approve") return `${name} · approved ✓`;
+  if (decision.verdict === "approve") return `${name} · approved`;
   const turns = decision.turnsAgo ?? 0;
   return `${name} · you pushed back · ${
     turns <= 0 ? "just now" : turnsAgo(turns)

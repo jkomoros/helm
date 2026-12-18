@@ -9,6 +9,7 @@
  */
 
 import { html, nothing, svg, type TemplateResult } from "lit";
+import { icon } from "./icons.ts";
 import type {
   Claim,
   ClaimLink,
@@ -3148,7 +3149,7 @@ export class ClaimsPane {
                       this.#beside = null;
                       this.#redraw();
                     }}"
-                  >✕</button>
+                  >${icon("x")}</button>
                 </div>
               `}
               <form class="claim-new" @submit="${(event: Event) =>

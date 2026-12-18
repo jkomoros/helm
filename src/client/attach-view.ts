@@ -7,6 +7,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { icon } from "./icons.ts";
 import {
   type Attachment,
   Attachments,
@@ -65,7 +66,7 @@ function chip(file: Attachment, from: Attachments): TemplateResult {
         class="plain"
         aria-label="Remove ${file.name}"
         @click="${() => from.remove(file)}"
-      >✕</button>
+      >${icon("x")}</button>
     </li>
   `;
 }

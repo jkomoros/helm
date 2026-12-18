@@ -171,7 +171,7 @@ Deno.test("the usage line offers the spare that resets soonest", () => {
     { ...limit("seven_day", 0, 30), profile: "~/.claude", spendable: 0.01 },
   ];
   const line = spareLine(limits, (profile) => profile.slice(3), NOW)!;
-  assertEquals(line.text.startsWith("✦ gemini ~85% spare until "), true);
+  assertEquals(line.text.startsWith("gemini ~85% spare until "), true);
   assertEquals(line.title.split("\n").length, 4);
   assertEquals(spareLine(limits.slice(2), (p) => p, NOW), null);
 });

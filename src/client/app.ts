@@ -201,6 +201,7 @@ import {
   pickedProfileLabel,
   type ProfileUsage,
   profileUsage,
+  PROVIDER_MARK,
   providerBlockedUntil,
   providerGlyph,
   RESET_SOON_MS,
@@ -332,6 +333,7 @@ import "./quick-route.ts";
 import { NeedsGrace } from "./needs-grace.ts";
 import { chipText, chipTitle, heavyLoad, machineLine } from "./load.ts";
 import { remoteCpuChip } from "./remote-cpu.ts";
+import { icon, isIconName } from "./icons.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
@@ -849,7 +851,7 @@ export class HelmApp extends LitElement {
           this.requestUpdate();
         }}"
       >
-        <span aria-hidden="true">✓</span>
+        ${icon("check")}
         <span class="held-count">${waiting > 99 ? "99+" : waiting}</span>
       </button>
     `;
@@ -1027,7 +1029,7 @@ export class HelmApp extends LitElement {
           );
         }}"
       >
-        <span aria-hidden="true">⋯</span>
+        ${icon("more")}
       </button>
     `;
   }
@@ -2332,7 +2334,8 @@ export class HelmApp extends LitElement {
           aria-label="Keyboard shortcuts">
           <div class="shortcuts-head">
             <h1>Keyboard shortcuts</h1>
-            <button class="plain" aria-label="Close" @click="${close}">✕</button>
+            <button class="plain" aria-label="Close"
+              @click="${close}">${icon("x")}</button>
           </div>
           <div class="shortcuts-groups">
             ${helpGroups().map(({ group, shortcuts }) =>
@@ -3546,7 +3549,7 @@ export class HelmApp extends LitElement {
                   this.#comments.remove(sessionId, index);
                   this.requestUpdate();
                 }}"
-              >✕</button>
+              >${icon("x")}</button>
             </li>
           `;
         })}
@@ -3942,7 +3945,7 @@ export class HelmApp extends LitElement {
           "send-flagged",
         )}"
         @click="${() => this.#toggleBell(session.id)}"
-      >🔔</button>
+      >${icon("bell")}${icon("bell-filled")}</button>
     `;
   }
 
@@ -4339,7 +4342,7 @@ export class HelmApp extends LitElement {
                             parkedUntilLabel(session.parkedUntil)
                           }`
                           : "Parked until something new"
-                      }">⏸</span>`
+                      }">${icon("pause")}</span>`
                       : proxied
                       ? html`
                         <span
@@ -4347,7 +4350,7 @@ export class HelmApp extends LitElement {
                           title="Waiting: ${plainInline(
                             session.wait!.summary,
                           )} · ${under.working} working below"
-                        >↳</span>
+                        >${icon("below")}</span>
                       `
                       : session.wait && !session.wait.user
                       ? html`
@@ -4358,7 +4361,7 @@ export class HelmApp extends LitElement {
                           title="${session.wait.limit
                             ? waitLine(session.wait)
                             : `Waiting: ${plainInline(session.wait.summary)}`}"
-                        >⏸</span>
+                        >${icon("pause")}</span>
                       `
                       : nothing}${kindMark(session.kind) ?? nothing}${session
                       .title}
@@ -4425,7 +4428,7 @@ export class HelmApp extends LitElement {
                 if (this.#menu()?.justClosed(key)) return;
                 menu(button.getBoundingClientRect(), button);
               }}"
-            >⋯</button>
+            >${icon("more")}</button>
             ${this.#expander(session.id, nodes, under)}
           </div>
           ${folded
@@ -4787,7 +4790,7 @@ export class HelmApp extends LitElement {
                 >
                   <span class="dot ${working > 0 ? "working" : "idle"}"></span>
                   <span class="session-title">
-                    ✦ ${team.title}
+                    ${icon("spark")} ${team.title}
                     <span class="session-meta">${parts.join(" · ")}</span>
                   </span>
                 </button>
@@ -4803,7 +4806,7 @@ export class HelmApp extends LitElement {
                     }
                     menu(event.currentTarget as HTMLElement);
                   }}"
-                >⋯</button>
+                >${icon("more")}</button>
               </div>
               ${open
                 ? members.map((member) =>
@@ -4876,7 +4879,7 @@ export class HelmApp extends LitElement {
           >
             <span class="dot spare"></span>
             <span class="session-title">
-              ✦ Spare quota: ${shortProfile(offer.profile)}
+              ${icon("spark")} Spare quota: ${shortProfile(offer.profile)}
               <span class="session-meta"><span class="needs quiet"
               >~${Math.round(offer.spendable * 100)}% until ${until} · ${offer
                 .picks.length} suggestion${offer.picks.length === 1
@@ -4970,7 +4973,7 @@ export class HelmApp extends LitElement {
               if (this.#menu()?.justClosed(key)) return;
               menu(button.getBoundingClientRect(), button);
             }}"
-          >⋯</button>
+          >${icon("more")}</button>
         </div>
       </div>
     `;
@@ -5979,13 +5982,16 @@ export class HelmApp extends LitElement {
                 blockedLine
                   ? html`
                     <span class="usage-blocked-inline"
-                      title="${blockedLine.title}">⛔ ${blockedLine.text}</span>
+                      title="${blockedLine.title}">${icon(
+                        "blocked",
+                      )} ${blockedLine.text}</span>
                   `
                   : null,
                 riskLine
                   ? html`
                     <span class="usage-risk-inline"
-                      title="${riskLine.title}">⚠ ${riskLine.text}</span>
+                      title="${riskLine.title}">${icon("warning")} ${riskLine
+                        .text}</span>
                   `
                   : null,
                 forecast
@@ -5993,7 +5999,7 @@ export class HelmApp extends LitElement {
                     <span
                       class="usage-forecast-inline ${forecast.level}"
                       title="${forecast.title}"
-                    >${forecast.text}</span>
+                    >${forecastIcon(forecast.level)}${forecast.text}</span>
                   `
                   : null,
               ].filter((part) => part !== null).map((part, i) =>
@@ -6083,19 +6089,21 @@ export class HelmApp extends LitElement {
     const blockedLine = this.#blockedLine();
     if (blockedLine) {
       parts.push(html`
-        <span class="usage-blocked-inline">⛔ ${blockedLine.text}</span>
+        <span class="usage-blocked-inline">${icon("blocked")} ${blockedLine
+          .text}</span>
       `);
     }
     const riskLine = this.#riskLine();
     if (riskLine) {
       parts.push(html`
-        <span class="usage-risk-inline">⚠ ${riskLine.text}</span>
+        <span class="usage-risk-inline">${icon("warning")} ${riskLine
+          .text}</span>
       `);
     }
     if (forecast) {
       parts.push(html`
         <span class="usage-forecast-inline ${forecast.level}"
-        >${forecast.text}</span>
+        >${forecastIcon(forecast.level)}${forecast.text}</span>
       `);
     }
     if (busiest) {
@@ -6252,7 +6260,7 @@ export class HelmApp extends LitElement {
       <span class="usage-glyph ${row.provider ?? ""} ${providerClass(
         row.provider,
       )}" title="${provider ? provider.label : ""}"
-      >${row.provider ? providerGlyph(row.provider) : "·"}</span>
+      >${row.provider ? providerMark(row.provider) : "·"}</span>
       <span class="usage-name">${this.#profileName(
         row.profile,
       )}${this.#isReserve(
@@ -6389,7 +6397,7 @@ export class HelmApp extends LitElement {
     if (going) {
       return html`
         <div class="usage-spare-offer going">
-          ✦ Spending spare quota · stops ${resetGlance(
+          ${icon("spark")} Spending spare quota · stops ${resetGlance(
             (going.wrappedAt ? going.resetsAt : going.cutoff) / 1000,
           )}
         </div>
@@ -6400,7 +6408,7 @@ export class HelmApp extends LitElement {
       <div class="usage-spare-offer">
         <span
           title="Would go unused at the reset even if you came in now with your busiest stretch of work."
-        >✦ ~${Math.round(
+        >${icon("spark")} ~${Math.round(
           spare.spendable * 100,
         )}% would go unused at ${resetGlance(
           spare.resetsAt / 1000,
@@ -6441,7 +6449,7 @@ export class HelmApp extends LitElement {
    * fills it and gives the percentage. Each other window is a tick on the
    * same scale (5-hour hanging from the top, the week standing below, the
    * top-tier model's a tall violet one); one at 80% or more turns its tick
-   * amber or red and puts its small tag (`5h`, `✦`) after the percentage.
+   * amber or red and puts its small tag (`5h`, or the top tier's spark) after the percentage.
    */
   #usageBar(row: ProfileUsage): TemplateResult {
     const bar = usageBar(row.limits);
@@ -6469,7 +6477,7 @@ export class HelmApp extends LitElement {
             ? `${bar.flag.kind} ${bar.flag.level}`
             : ""}"
           title="${bar.flag ? shortWindowLabel(bar.flag.window) : ""}"
-        >${bar.flag?.tag ?? own}</span></span>
+        >${tagView(bar.flag?.tag ?? own)}</span></span>
     `;
   }
 
@@ -6661,7 +6669,7 @@ export class HelmApp extends LitElement {
                       ?disabled="${index === 0 ||
                         this.#busy.has(`wait:${row.id}`)}"
                       @click="${() => act(row.id, "up")}"
-                    >↑</button>
+                    >${icon("up")}</button>
                     <button
                       type="button"
                       class="resume-queue-move"
@@ -6670,7 +6678,7 @@ export class HelmApp extends LitElement {
                       ?disabled="${index === queue.rows.length - 1 ||
                         this.#busy.has(`wait:${row.id}`)}"
                       @click="${() => act(row.id, "down")}"
-                    >↓</button>
+                    >${icon("down")}</button>
                     <button
                       type="button"
                       class="resume-queue-skip"
@@ -6678,7 +6686,7 @@ export class HelmApp extends LitElement {
                       aria-label="Don't resume ${row.title}"
                       ?disabled="${this.#busy.has(`wait:${row.id}`)}"
                       @click="${() => act(row.id, "stop")}"
-                    >✕</button>
+                    >${icon("x")}</button>
                   </li>
                 `
               )}
@@ -6716,21 +6724,21 @@ export class HelmApp extends LitElement {
   }
 
   /** A heavy session's chip: what it runs and how much CPU. */
-  /** "⏸ held for quiet: xcodebuild" on a row whose build the demo holds. */
+  /** "held for quiet: xcodebuild" on a row whose build the demo holds. */
   #quietChip(sessionId: string): TemplateResult | typeof nothing {
     const what = heldFor(this.#quiet, sessionId);
     if (what === null) return nothing;
     return html`
       <span class="cpu-hot quiet-held"
         title="Suspended until the demo ends, or until you write to this session"
-      >⏸ held for quiet: ${what}</span>
+      >${icon("pause")} held for quiet: ${what}</span>
     `;
   }
 
   #loadChip(load: SessionLoad): TemplateResult {
     return html`<span class="cpu-hot" title="${chipTitle(load)}"><span
         aria-hidden="true"
-      >⚙</span> ${chipText(load)}</span>`;
+      >${icon("cpu")}</span> ${chipText(load)}</span>`;
   }
 
   /**
@@ -7198,7 +7206,7 @@ export class HelmApp extends LitElement {
                 .checked="${each.id === chosen.id}"
                 @change="${() => pick(each.id)}"
               >
-              <span class="mark">${providerGlyph(each.id)}</span>
+              <span class="mark">${providerMark(each.id)}</span>
               ${each.label}${paused
                 ? html`<span class="paused-note">paused</span>`
                 : blocked !== null
@@ -7256,7 +7264,7 @@ export class HelmApp extends LitElement {
                     title="Use no template"
                     aria-label="Use no template"
                     @click="${() => this.#pickTemplate("")}"
-                  >×</button>
+                  >${icon("x")}</button>
                 `
                 : nothing}
             </span>
@@ -7492,7 +7500,7 @@ export class HelmApp extends LitElement {
           this.#routeTitle = null;
           this.requestUpdate();
         }}"
-          >×</button>
+          >${icon("x")}</button>
         </p>`
         : nothing;
     }
@@ -7546,7 +7554,7 @@ export class HelmApp extends LitElement {
           this.#clearRoute();
           this.requestUpdate();
         }}"
-      >×</button>
+      >${icon("x")}</button>
     `;
     if (routed.picks.length > 0) {
       return html`
@@ -9516,7 +9524,7 @@ export class HelmApp extends LitElement {
         class="model-name"
         title="${title}"
       >${tier === 4
-        ? html`<span class="top-tier">${TOP_TIER_MARK} </span>`
+        ? html`<span class="top-tier">${icon("spark")} </span>`
         : nothing}${modelSegments(name).map((segment) =>
           html`<span class="${segment.part} ${
             segment.part === "family"
@@ -10487,7 +10495,7 @@ export class HelmApp extends LitElement {
             aria-label="Hide details"
             title="Hide details"
             @click="${this.#toggleDetails}"
-          >✕</button>
+          >${icon("x")}</button>
         </header>
 
         <section>
@@ -11104,7 +11112,7 @@ export class HelmApp extends LitElement {
                 aria-label="Don't show again"
                 title="Don't show again"
                 @click="${() => this.#endNudge()}"
-              >✕</button>
+              >${icon("x")}</button>
             </div>
           `
           : nothing}
@@ -11145,4 +11153,31 @@ function store(key: string, value: string): void {
 /** Who said a chip's words, in a word or two. */
 function chipWho(who: string | undefined): string {
   return !who || who === "agent" ? "agent" : who;
+}
+
+/** The forecast line's icon: a warning when a provider runs dry, a spark for spare quota. */
+function forecastIcon(level: ForecastLine["level"]): TemplateResult | string {
+  if (level === "warn") {
+    return html`
+      ${icon("warning")}
+    `;
+  }
+  if (level === "spare") {
+    return html`
+      ${icon("spark")}
+    `;
+  }
+  return "";
+}
+
+/** A usage bar's small tag: `5h` as text, the top tier as its spark. */
+function tagView(tag: string): TemplateResult | string {
+  return tag === TOP_TIER_MARK ? icon("spark") : tag;
+}
+
+/** A provider's mark as an icon, or its initial when it has none. */
+function providerMark(provider: string): TemplateResult | string {
+  return isIconName(provider) && provider in PROVIDER_MARK
+    ? icon(provider)
+    : providerGlyph(provider);
 }

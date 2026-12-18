@@ -6,6 +6,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { icon } from "./icons.ts";
 import type { HeldAct } from "../host/types.ts";
 import type { RuleSuggestion } from "../host/allow-rules.ts";
 import {
@@ -487,7 +488,7 @@ function questionsView(
       go(step + 1);
     } else context.refresh();
   };
-  const mark = { answered: "✓", asking: "?", open: "" };
+  const mark = { answered: icon("check"), asking: "?", open: "" };
   return html`
     <div class="questions" @input="${changed}" @change="${changed}">
       ${many

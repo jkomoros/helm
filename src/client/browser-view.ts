@@ -10,6 +10,7 @@
  */
 
 import { html, LitElement, nothing } from "lit";
+import { icon } from "./icons.ts";
 import { dragInput, keyInputs, tapInputs } from "../browser/view.ts";
 import { socketProtocols } from "./connection.ts";
 
@@ -223,21 +224,21 @@ export class BrowserViewElement extends LitElement {
             title="Back"
             @click="${() => this.#send({ kind: "back" })}"
           >
-            ←
+            ${icon("back")}
           </button>
           <button
             type="button"
             title="Forward"
             @click="${() => this.#send({ kind: "forward" })}"
           >
-            →
+            ${icon("forward")}
           </button>
           <button
             type="button"
             title="Reload"
             @click="${() => this.#send({ kind: "reload" })}"
           >
-            ↻
+            ${icon("refresh")}
           </button>
           <input
             class="browser-address"

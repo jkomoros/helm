@@ -7,6 +7,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { icon } from "./icons.ts";
 import type { SessionRecord } from "../host/types.ts";
 import { PROVIDERS } from "../host/providers.ts";
 import type {
@@ -155,7 +156,7 @@ function providerView(
       ${provider.flags.length > 0
         ? html`<ul class="spend-flags">${
           provider.flags.map((flag) =>
-            html`<li>⚠ ${
+            html`<li>${icon("warning")} ${
               flag.sessionId
                 ? html`
                   <a href="#/s/${flag.sessionId}"
@@ -197,7 +198,7 @@ export function spendPanel(
             <button type="button" class="plain" ?disabled="${report === null}"
               @click="${actions.refresh}">Refresh</button>
             <button type="button" class="plain" aria-label="Close"
-              @click="${actions.close}">✕</button>
+              @click="${actions.close}">${icon("x")}</button>
           </span>
         </header>
         <p class="muted">

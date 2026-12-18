@@ -75,3 +75,18 @@ the machine.
 Each new copy prunes the rest down to the four newest, never removing the one
 `current` names or one a running process uses. Leftovers of an interrupted copy
 go after an hour.
+
+## Going back to the last good commit
+
+The trial start cannot catch code that starts on a copy and then fails for
+real. So a commit started from `current` checks its own page once it is up and,
+two minutes later, points `.deploy/good` at itself and copies its own
+`scripts/boot.sh` to `.deploy/boot.sh`. launchd runs that script, when there is
+one. It counts the starts of `current`, and after three in ten minutes that did
+not become good, it points `current` back at `good` and writes
+`.deploy/rolled-back`. The restored helm shows that as a failed update, with Fix
+it, and does not offer the bad commit again until the checkout moves past it.
+`boot.sh` never goes further back than `good`: if that keeps exiting too, it
+posts one notification and leaves it to launchd. An install made before this
+has no `boot.sh` in its command; re-running `scripts/launchd.sh install` adds
+it. See docs/design/update-rollback.md.

@@ -51,8 +51,10 @@ case "${1:-}" in
     fi
     if [ -n "$deploy" ]; then
       # The deploy helm last restarted onto, or the checkout before there is
-      # one. HELM_START tells helm that a restart starts `current`.
-      program=(/bin/sh -c "if [ -f .deploy/current/main.ts ]; then cd .deploy/current; fi; exec \"\$0\" task $task" "$deno")
+      # one. HELM_START tells helm that a restart starts `current`. Once a
+      # commit has run healthy, its own boot.sh starts it, and goes back to
+      # it if a newer one keeps exiting (docs/design/update-rollback.md).
+      program=(/bin/sh -c "if [ -f .deploy/boot.sh ]; then exec /bin/sh .deploy/boot.sh \"\$0\" \"$task\" \"\$1\"; fi; if [ -f .deploy/current/main.ts ]; then cd .deploy/current; fi; exec \"\$0\" task $task" "$deno" "$root/data/$log")
       start="<key>HELM_START</key><string>deploy</string>"
     else
       program=("$deno" task $task)

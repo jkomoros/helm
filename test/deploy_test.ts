@@ -11,6 +11,7 @@ import { Store } from "../src/host/store.ts";
 import { headCommit } from "../src/version.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 import { tempRepo } from "./git-repo.ts";
+import type { RolledBack } from "../src/deploy-dir.ts";
 import type { UpdateStatus } from "../src/web/protocol.ts";
 import { failingTests } from "../src/client/banner-text.ts";
 
@@ -34,6 +35,8 @@ async function rig(
     page?: boolean;
     deploys?: boolean;
     drainStallMs?: number;
+    rolledBack?: RolledBack;
+    head?: string;
   } = {},
 ) {
   const store = new Store(":memory:");
@@ -54,7 +57,7 @@ async function rig(
   });
   await host.start();
   const state = {
-    head: OLD,
+    head: options.head ?? OLD,
     restarts: 0,
     restartedOnto: null as string | null,
     signals: [] as AbortSignal[],
@@ -75,6 +78,7 @@ async function rig(
     supervised: options.supervised ?? true,
     automatic: options.automatic ?? true,
     deploys: options.deploys,
+    rolledBack: options.rolledBack,
     changes: (from) => {
       state.changesFrom.push(from);
       return ["Bigger buttons"];
@@ -141,6 +145,50 @@ async function rig(
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+Deno.test("a commit launchd went back from is shown as failed, and held back until main moves", async () => {
+  const rolledBack: RolledBack = {
+    bad: NEW,
+    good: OLD,
+    boots: 3,
+    at: 1000,
+    log: "TypeError: boom",
+  };
+  // As at the restored helm's start: the checkout is still at the bad commit.
+  const { deployer, state, stop } = await rig({ rolledBack, head: NEW });
+  try {
+    deployer.consider();
+    await settle();
+    // Not tried again: it already failed for real.
+    assertEquals(state.preflights, 0);
+    assertEquals(state.restarts, 0);
+    const failure = deployer.status()!.failure!;
+    assertEquals(failure.commit, NEW);
+    assertEquals(failure.at, 1000);
+    assert(failure.problem.includes("went back to aaaaaaa"));
+    assert(failure.problem.includes("TypeError: boom"));
+    // A newer commit, maybe the fix, is tried as usual.
+    state.head = "cccccccccccc";
+    deployer.consider();
+    await settle();
+    assertEquals(state.preflights, 1);
+    assertEquals(deployer.status()!.commit, "cccccccccccc");
+    assertEquals(deployer.status()!.problem, null);
+  } finally {
+    await stop();
+  }
+});
+
+Deno.test("a rollback note for the commit running now shows nothing", async () => {
+  const { deployer, stop } = await rig({
+    rolledBack: { bad: OLD, good: NEW, boots: 3, at: 0, log: "" },
+  });
+  try {
+    assertEquals(deployer.status(), null);
+  } finally {
+    await stop();
+  }
+});
 
 Deno.test("a landed commit is deployed once the orchestrator's turn ends", async () => {
   const { state, endTurn, stop } = await rig();

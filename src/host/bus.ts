@@ -445,6 +445,18 @@ export const FOLLOW_UP_NUDGE = " If you noticed worthwhile follow-ups you " +
   "did not do, propose them with propose_dream before you end your turn; " +
   "none is fine.";
 const MAX_WAITING_ACTION = 300;
+/**
+ * Whether a `waiting_on_user` action asks the user to send someone a
+ * message ("Send alice the drafted note on chat", "Forward the email to
+ * bob", "DM alice"): that is ask_user_to_send's job, whose card carries the
+ * draft. A modest pattern; a miss only leaves the old bare card.
+ */
+export function asksToSend(action: string): boolean {
+  return /\b(send|forward|post|paste|relay|reply|share)\w*\b.*\b(message|note|draft|e-?mail|dm|comment|reply|text|letter)s?\b/i
+    .test(action) ||
+    /^(e-?mail|dm|message|text)\s/i.test(action);
+}
+
 /** Why a session with a draft still to send is not archived yet. */
 function unsentWhy(draft: SendDraft): string {
   return `a message you drafted to ${draft.to} on ${draft.via} waits for ` +
@@ -1756,8 +1768,10 @@ export class Bus {
         "waiting_on_user",
         "Says this session is blocked on the user doing something outside " +
           "helm: signing in, running a command on their machine, changing " +
-          "a setting. Call it before you end a turn that waits on that. " +
-          "Until the user next sends to this session, or presses Done, helm " +
+          "a setting. Not for a message the user is to send someone: " +
+          "that is ask_user_to_send, whose card shows the draft, and helm " +
+          "refuses such an action here. Call it before you end a turn that " +
+          "waits on that. Until the user next sends to this session, or presses Done, helm " +
           "lists it under Needs you with this action, and copies any " +
           "`command` in it.",
         {
@@ -4105,6 +4119,23 @@ export class Bus {
     const caller = this.#caller(callerId);
     const action = oneLine(this.#text(args.action, "action"))
       .slice(0, MAX_WAITING_ACTION);
+    if (asksToSend(action)) {
+      // A message to send needs its draft on the card, or the user cannot
+      // tell what to send: that is ask_user_to_send's card, not this one.
+      const draft = this.#unsentDraft(caller.id);
+      if (draft) {
+        // Parking again would replace the draft card with a bare action.
+        return `Already listed: ${unsentWhy(draft)}, under Needs you with ` +
+          "its draft to copy and Sent. Nothing more to call; if the draft " +
+          "changes, call ask_user_to_send again with the whole text.";
+      }
+      throw new BusError(
+        "that action asks the user to send a message, and this card would " +
+          "not show them what to send. Call ask_user_to_send with to, via " +
+          "and the whole draft as message instead: its card shows the " +
+          "draft to copy, edit and mark Sent.",
+      );
+    }
     await this.#parkUntil(caller.id, {
       conditions: [{ kind: "user", action }],
       summary: action.slice(0, MAX_SUMMARY),

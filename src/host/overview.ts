@@ -578,6 +578,7 @@ export class OverviewFold {
               title: each.title,
               cwd: each.cwd,
               brief: each.brief,
+              ...(each.proposal ? { proposal: each.proposal } : {}),
               state: proposalState(each.sessionId, each.messageId),
             })),
           }

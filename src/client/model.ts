@@ -3,6 +3,7 @@
  * pure data out, so it is tested without a browser.
  */
 
+import { type HeldProposal, parseProposal } from "../host/proposal.ts";
 import { parkedUntilLabel } from "./park-time.ts";
 import {
   acpAct,
@@ -139,6 +140,8 @@ export type Item =
      * its own repository: the question is whether to start it at all.
      */
     proposed?: string;
+    /** With `proposed`: why it waits on the user. */
+    proposal?: HeldProposal;
   }
   | { type: "text"; key: string; seq: number; text: string }
   | { type: "thinking"; key: string; seq: number; text: string }
@@ -911,6 +914,9 @@ export class Transcript {
           ...(typeof data.paused === "string" ? { paused: data.paused } : {}),
           ...(typeof data.proposed === "string"
             ? { proposed: data.proposed }
+            : {}),
+          ...(parseProposal(data.proposal)
+            ? { proposal: parseProposal(data.proposal) }
             : {}),
         }, `${open}`);
         return;

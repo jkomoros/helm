@@ -27,7 +27,7 @@ Fifteen tools, offered to every Claude session by an in-process MCP server named
 
 | Tool                     | What it does                                                                                                                                                                                                                                                                         |
 | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `spawn_session`          | Starts a child: `prompt`, optional `cwd`, `provider`, `model`, `name`, `relay`, `quote`, `reviews` (a mark's label).                                                                                                                                                                 |
+| `spawn_session`          | Starts a child: `prompt`, optional `cwd`, `provider`, `model`, `name`, `relay`, `quote`, `reviews` (a mark's label), `topLevel`.                                                                                                                                                     |
 | `send_message`           | Sends text to the parent (`to: "parent"`), a child or any other session, with `relay`/`quote`.                                                                                                                                                                                       |
 | `owner_messages`         | Lists what the user typed to the caller, or had relayed to it, each with its reference.                                                                                                                                                                                              |
 | `list_sessions`          | The caller, its parent and its children; with `scope: "all"`, every other session too.                                                                                                                                                                                               |
@@ -321,13 +321,28 @@ helm itself makes: see "The user's words, relayed" below.
   directory. A held act is released only by `answer-held-act` from the web half;
   a child's permission requests are held acts like any other and go to the
   human.
-- **A child costs no more than its parent.** It runs on the parent's model
-  unless the parent names another, and helm refuses one that costs more to run
-  (`#childModel` in `host.ts`). Cost is read from the model family's name
-  (haiku, sonnet, opus, then fable), since no provider reports it; where the
-  parent's model has no such name the choice stands. A session's model is kept
-  as the provider reports it, so helm finds the offered id that stands for it.
-  The user can still change a child's model.
+- **A child costs no more than its parent unless the user says yes.** It runs on
+  the parent's model unless the parent names another. One that costs more to run
+  (or may) makes the child a proposal, held for the user's yes like one in
+  another repository below (`#childModel` in `host.ts`, `costlier` on the
+  brief's `proposal`): the card names the model and the parent's, and the user's
+  words the agent passed with `relay`. An agent spends the user's quota and may
+  not choose to spend it faster, but when the user asked for a model ("start a
+  Fable session for this"), refusing only made the agent fall back to its own
+  model silently. Cost is read from the model family's name (haiku, sonnet,
+  opus, then fable), since no provider reports it; where the parent's model has
+  no such name the choice stands. A session's model is kept as the provider
+  reports it, so helm finds the offered id that stands for it. The user can
+  still change a child's model. spawn_session's result names the model the
+  session got, so the agent can check it against what was asked.
+- **A top-level session is only proposed.** `topLevel: true` asks for a session
+  of the user's own rather than a child, for when the user asks an agent to
+  "start a new session". It is made as a held child (so the limits count it as
+  the caller's spawn, and an approved plan starts it like any proposal), and the
+  user's Start it releases it (`release` in `bus.ts`): its parent is cleared and
+  a `helm.promoted` with `proposed: true` records where it came from, which the
+  family strip shows as "started from". Its brief then says it reports to
+  nobody, and the proposer is never told of its turns.
 - **A child is never wider than its parent.** It runs on its provider's least
   used everyday profile (never a reserve one, even under a parent on one: the
   user allowed the reserve for the parent alone), and takes the parent's
@@ -357,19 +372,21 @@ helm itself makes: see "The user's words, relayed" below.
   that.
 - **A session in another repository is only proposed.** A `cwd` outside the
   parent's repository makes the child, unstarted, with its brief held
-  (`proposed` on the `helm.bus.received`); helm asks the user once
-  (`helm.bus.vet`), whose Start it is also their trust of that directory. To
-  start sessions as part of a pitch or plan, the agent proposes them before it
-  marks it, in the same turn. When an agent's pitch or plan settles, helm copies
-  onto the mark every proposal of the agent's still held (`MarkEvent.proposals`:
-  child, brief's message id, title, directory, brief), not one on a paused
-  account, which keeps its own card. The card lists them, each brief collapsed,
-  with one note of what approving trusts. The user's Approve of that mark
-  answers yes to exactly the listed ones still held, as their own Start it
-  would; a push back answers no. Nothing proposed after the mark settled is on
-  it, so it waits on its own card. While the mark waits on the user, the listed
-  proposals' own cards are not in Needs you; once it no longer does (decided,
-  answered in words, dismissed), any still held show again.
+  (`proposed` on the `helm.bus.received`, the directory of any held proposal,
+  with `proposal` saying why: `outside`, `costlier`, `topLevel`; a brief from
+  before `proposal` was outside); helm asks the user once (`helm.bus.vet`),
+  whose Start it is also their trust of that directory. To start sessions as
+  part of a pitch or plan, the agent proposes them before it marks it, in the
+  same turn. When an agent's pitch or plan settles, helm copies onto the mark
+  every proposal of the agent's still held (`MarkEvent.proposals`: child,
+  brief's message id, title, directory, brief), not one on a paused account,
+  which keeps its own card. The card lists them, each brief collapsed, with one
+  note of what approving trusts. The user's Approve of that mark answers yes to
+  exactly the listed ones still held, as their own Start it would; a push back
+  answers no. Nothing proposed after the mark settled is on it, so it waits on
+  its own card. While the mark waits on the user, the listed proposals' own
+  cards are not in Needs you; once it no longer does (decided, answered in
+  words, dismissed), any still held show again.
 - **How wide a session is.** Each provider's modes carry a width on one scale
   (`PROVIDERS` in `providers.ts`): 0 reads only, 1 asks before edits and
   commands, 2 edits unasked, 3 runs what is judged or confined to be routine

@@ -3220,6 +3220,7 @@ export class AgentHost implements HostApi {
       ...this.#attentionOf(session),
       ...this.#waitOf(session),
       ...this.#busVets(session),
+      ...this.#startedFrom(session),
       ...this.#burnOf(session),
       ...this.#phaseOf(session),
       ...(this.#noCode(session)
@@ -3374,14 +3375,37 @@ export class AgentHost implements HostApi {
    * question by its last words was that decision, so it is answered too,
    * not left standing in Needs you.
    */
-  #proposalDecided(childId: string): void {
-    const parentId = this.#store.session(childId)?.parentId;
+  #proposalDecided(
+    childId: string,
+    // A top-level one has no parent once started: its proposer is named.
+    parentId = this.#store.session(childId)?.parentId,
+  ): void {
     const parent = parentId ? this.#store.session(parentId) : undefined;
     if (!parent) return;
     const asked = attentionOf(parent, this.#store.attention(parent.id));
     if (!byWords(asked)) return;
     this.#store.setSeen(parent.id, { doneSeq: parent.lastSeq });
     this.#notify({ type: "session", session: this.#report(parent) });
+  }
+
+  /**
+   * Where a session of the user's own came from, when another session
+   * started it (a top-level proposal) or the user took it over from one.
+   */
+  #startedFrom(
+    session: StoredSession,
+  ): { startedFrom?: { sessionId: string; title: string } } {
+    if (session.parentId) return {};
+    const promoted = this.#store.lastEventOfKind(session.id, PROMOTED_KIND);
+    if (!promoted) return {};
+    const { from } = promoted.native as PromotedEvent;
+    const now = this.#store.session(from.sessionId);
+    return {
+      startedFrom: {
+        sessionId: from.sessionId,
+        title: now?.title ?? from.sessionTitle,
+      },
+    };
   }
 
   /** What the bus holds for the human's yes, for a session's row. */
@@ -6742,8 +6766,8 @@ export class AgentHost implements HostApi {
         if (!this.#bus) {
           throw new CommandError("no-bus", "The bus is turned off.");
         }
-        const proposal = this.#busVets(this.#requireSession(sessionId))
-          .busVetProposed === true;
+        const held = this.#requireSession(sessionId);
+        const proposal = this.#busVets(held).busVetProposed === true;
         try {
           this.#bus.vet(
             sessionId,
@@ -6755,7 +6779,16 @@ export class AgentHost implements HostApi {
           if (!(error instanceof BusError)) throw error;
           throw new CommandError("not-held", error.message);
         }
-        if (proposal) this.#proposalDecided(sessionId);
+        if (proposal) {
+          this.#proposalDecided(sessionId, held.parentId);
+          // A top-level one has left its proposer's family.
+          for (const id of [sessionId, held.parentId]) {
+            const now = id ? this.#store.session(id) : undefined;
+            if (now) {
+              this.#notify({ type: "session", session: this.#report(now) });
+            }
+          }
+        }
         return Promise.resolve({});
       }
       case "set-machine":
@@ -8439,7 +8472,16 @@ export class AgentHost implements HostApi {
           relay: spawn.relay,
           reviews: spawn.reviews,
           ...(spawn.paused ? { paused: spawn.paused } : {}),
-          ...(spawn.proposed ? { proposed: real } : {}),
+          ...(spawn.proposed || spawn.costlier || spawn.topLevel
+            ? {
+              proposed: real,
+              proposal: {
+                ...(spawn.proposed ? { outside: true as const } : {}),
+                ...(spawn.costlier ? { costlier: spawn.costlier } : {}),
+                ...(spawn.topLevel ? { topLevel: true as const } : {}),
+              },
+            }
+            : {}),
         },
       )
       : null;
@@ -8542,17 +8584,20 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * The model a child runs on: its parent's, or one the parent named that
-   * costs no more. An agent spends the user's quota, and may not choose to
-   * spend it faster than the user chose for it; the user can still change
-   * the child's model themselves. Where the parent's model has no name that
-   * tells its cost, the choice stands; where it is not one helm offers by
-   * any id, a child that names none gets the provider's default.
+   * The model a child runs on: its parent's, or one the parent named. An
+   * agent spends the user's quota, and may not choose to spend it faster
+   * than the user chose for it: one that costs more (or may) comes back
+   * with `costlier`, and the child is only proposed, started on the user's
+   * yes. Where the parent's model has no name that tells its cost, the
+   * choice stands; where it is not one helm offers by any id, a child that
+   * names none gets the provider's default.
    */
   async #childModel(
     parent: StoredSession,
     asked?: string,
-  ): Promise<string | undefined> {
+  ): Promise<
+    { model?: string; costlier?: { model: string; over: string | null } }
+  > {
     if (!this.#models.has(parent.profile)) {
       await this.#refreshModels(parent.provider, parent.profile);
     }
@@ -8562,7 +8607,9 @@ export class AgentHost implements HostApi {
     const own = offered.find((model) =>
       model.id === parent.model || model.resolved === parent.model
     )?.id;
-    if (!asked || asked === parent.model || asked === own) return own;
+    if (!asked || asked === parent.model || asked === own) {
+      return own ? { model: own } : {};
+    }
     const cost = (id: string | null) => {
       const model = offered.find((model) =>
         id === null ? model.default : model.id === id
@@ -8573,16 +8620,13 @@ export class AgentHost implements HostApi {
     };
     const [wanted, has] = [cost(asked), cost(parent.model)];
     if (has !== null && (wanted === null || wanted > has)) {
-      throw new BusError(
-        `"${asked}" ${
-          wanted === null ? "may cost" : "costs"
-        } more to run than the model you run on` +
-          `${parent.model ? ` (${parent.model})` : ""}, and only the user ` +
-          `gives a session a costlier model. Leave \`model\` out, or name ` +
-          `a cheaper one.`,
-      );
+      // Only the user gives a session a costlier model: held for their yes.
+      return {
+        model: asked,
+        costlier: { model: asked, over: own ?? parent.model },
+      };
     }
-    return asked;
+    return { model: asked };
   }
 
   /**
@@ -8606,9 +8650,9 @@ export class AgentHost implements HostApi {
           `can change it.`,
       );
     }
-    const model = across
-      ? undefined
-      : await this.#childModel(parent, request.model);
+    const chosen = across ? {} : await this.#childModel(parent, request.model);
+    const model = chosen.model;
+    if (chosen.costlier) request = { ...request, costlier: chosen.costlier };
     // Every child runs on the everyday profile `#startProfile` picks, on
     // the parent's provider as on another: the quota a family spends is
     // spread across the user's accounts. The human let the parent use a
@@ -9262,8 +9306,10 @@ export class AgentHost implements HostApi {
     }
     const promoted = this.#store.lastEventOfKind(session.id, PROMOTED_KIND);
     if (!promoted) return text;
-    const { from, interrupted, carry } = promoted.native as PromotedEvent;
-    if (carry !== "thread") return text;
+    const { from, interrupted, carry, proposed } = promoted
+      .native as PromotedEvent;
+    // Started top-level from its proposal: it never changed hands.
+    if (carry !== "thread" || proposed) return text;
     const ended = this.#store.lastEventOfKind(session.id, "result");
     if (ended && ended.seq > promoted.seq) return text;
     return promotedThreadText(from.sessionTitle, interrupted, text);
@@ -9664,7 +9710,7 @@ export class AgentHost implements HostApi {
       issuedBy,
     );
     for (const each of answered) {
-      this.#proposalDecided(each.sessionId);
+      this.#proposalDecided(each.sessionId, session.id);
       const child = this.#store.session(each.sessionId);
       if (child) {
         this.#notify({ type: "session", session: this.#report(child) });

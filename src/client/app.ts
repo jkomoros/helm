@@ -3,6 +3,7 @@
  * arrives over the WebSocket; this element holds the page's copy of it.
  */
 
+import { proposalTerms, proposalWhere } from "../host/proposal.ts";
 import { html, LitElement, nothing, svg, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
@@ -8951,12 +8952,9 @@ export class HelmApp extends LitElement {
         : "Start it on a paused account?",
       ask: html`
         <p>${held.proposed
-          ? html`${who} proposes this session, in <code>${held.proposed}</code>, outside its own repository. Nothing has
-            started: it starts only if you say so, as a child that reports
-            back to it, never with wider permissions. Starting it also trusts
-            that directory's own instructions, settings and hooks, as you
-            would when first starting a session there. If you say no, it is
-            archived and the proposer is told.${
+          ? html`${who} proposes this session, ${
+            proposalWhere(held.proposal, held.proposed)
+          }. ${proposalTerms(held.proposal)}${
             held.paused
               ? html`
                 It would run on ${held.paused}, an account you paused.
@@ -8966,6 +8964,12 @@ export class HelmApp extends LitElement {
           : html`${who} asked for this session on ${held.paused}, an account
             you paused. It starts only if you say so; if not, it is archived
             and its parent is told.`}</p>
+        ${held.said
+          ? html`
+            <p class="muted">Your words, which it passed on:</p>
+            <blockquote class="start-said">${held.said}</blockquote>
+          `
+          : nothing}
         ${held.brief
           ? html`
             <button class="plain decision-more" aria-expanded="${briefOpen}"

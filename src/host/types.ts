@@ -11,6 +11,7 @@ import type { Dream } from "./dreams.ts";
 import type { Team, TeamStart } from "./teams.ts";
 import type { SpareOffer } from "./spare-offer.ts";
 import type { BurnReport } from "./spend.ts";
+import type { HeldProposal } from "./proposal.ts";
 import type { SpareRun } from "./spare-run.ts";
 import type {
   ClaimAction,
@@ -823,8 +824,16 @@ export interface BusReceived {
    * On a brief: the directory, outside the sender's repository, the sender
    * proposed the child for. It is given, and the child starts, only on the
    * user's yes (`helm.bus.vet`), which is also their trust of the directory.
+   * Since agents may also propose a costlier model or a top-level session,
+   * it is the directory of any held proposal, and `proposal` says why.
    */
   proposed?: string;
+  /**
+   * With `proposed` (on a brief, or a `declined` notice): why the session
+   * waits on the user. Left out in logs from before it, when every proposal
+   * was outside the sender's repository.
+   */
+  proposal?: HeldProposal;
   /**
    * On a `declined` notice: what the user declined was starting the child
    * on this profile, which they had paused.
@@ -901,8 +910,10 @@ export interface BusVet {
   /**
    * The message is the brief of a session proposed in this directory,
    * outside the sender's repository: the question is whether to start it.
+   * Now the directory of any held proposal; `proposal` says why it is held.
    */
   proposed?: string;
+  proposal?: HeldProposal;
 }
 
 /**
@@ -1032,6 +1043,13 @@ export interface SessionRecord extends StoredSession {
   busVets?: number;
   /** The one held is the brief of a session an agent proposed: start it? */
   busVetProposed?: true;
+  /**
+   * A session of the user's own that another session started (by proposing
+   * it as top-level) or that the user took over from one: the family strip
+   * says where it came from. Left out for a child, and for one the user
+   * started.
+   */
+  startedFrom?: { sessionId: string; title: string };
   /**
    * On a family's root: helm's burn watch flagged it, or throttled it for
    * burning fast, and the user has not answered. Left out otherwise.
@@ -1175,6 +1193,11 @@ export interface PromotedEvent {
    * `record`: helm's record of the sub-agent's work, which it reads.
    */
   carry: "thread" | "record";
+  /**
+   * It was never taken over: an agent proposed it as a session of the
+   * user's own, and the user started it so (`spawn_session` `topLevel`).
+   */
+  proposed?: true;
 }
 
 /** `draft` is open, and marked not ready. */
@@ -1385,6 +1408,8 @@ export interface OverviewProposal {
   title: string;
   cwd: string;
   brief: string;
+  /** Why it waits on the user; left out for one outside the repository. */
+  proposal?: HeldProposal;
   /** Held for the user's yes; started; declined; or put away unanswered. */
   state: "held" | "started" | "declined" | "gone";
 }

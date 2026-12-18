@@ -19,6 +19,11 @@ export interface FamilySession {
   /** ISO time: sorts as text. */
   createdAt: string;
   teamId?: string | null;
+  /**
+   * A session of the user's own that another started (a top-level
+   * proposal) or that the user took over from one.
+   */
+  startedFrom?: { sessionId: string; title: string };
 }
 
 /** The team a root session is in, drawn as a pseudo-parent. */
@@ -99,7 +104,8 @@ export function familyOf<S extends FamilySession>(
   };
   // Archived children alone are no reason for a strip: they are history.
   const empty = ancestors.length === 0 && !family.team &&
-    family.siblings.length === 0 && family.children.length === 0;
+    !self.startedFrom && family.siblings.length === 0 &&
+    family.children.length === 0;
   return empty ? null : family;
 }
 

@@ -6694,6 +6694,11 @@ button.plain.fam-more {
   color: var(--muted);
 }
 
+.mark-proposal-why {
+  font-size: 12px;
+  color: var(--warn, var(--accent));
+}
+
 .mark-proposal.state-started .mark-proposal-state {
   color: var(--ok, var(--accent));
 }

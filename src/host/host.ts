@@ -245,6 +245,7 @@ import {
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
 import { LoadWatch } from "./load.ts";
+import { CpuWatch, type CpuWatchConfig, type Spawn } from "./cpu-watch.ts";
 import { QuietHold } from "./quiet-hold.ts";
 import { type RedCiConfig, RedCiError, RedCiWatch } from "./red-ci.ts";
 import { archiveGate, gateWhy, MergeChecks } from "./archive-gate.ts";
@@ -481,6 +482,8 @@ import {
 } from "./types.ts";
 
 export interface HostConfig {
+  /** Remote machines' CPU, for the page's chips. Left out, none. */
+  cpuWatch?: CpuWatchConfig;
   /** Claude's profiles, default profile and default mode. */
   profiles: string[];
   defaultProfile: string;
@@ -605,6 +608,8 @@ export interface HostOptions {
     /** Signals a process for quiet's hold. Left out, `Deno.kill`. */
     signal?: (pid: number, signal: "SIGSTOP" | "SIGCONT") => void;
   };
+  /** Starts a remote's CPU command (`cpu-watch.ts`). Left out, a shell. */
+  cpuSpawn?: Spawn;
   /** One per provider offered, in the order the page lists them. */
   drivers: AgentDriver[];
   config: HostConfig;
@@ -1331,6 +1336,8 @@ export class AgentHost implements HostApi {
    * starts by itself, so the running ones end and the restart comes.
    */
   #draining = false;
+  /** Remote machines' CPU; none on a trial start or with none configured. */
+  #cpuWatch: CpuWatch | null = null;
   /** Builds held for a demo (`quiet-hold.ts`); with the load watch only. */
   #hold: QuietHold | null = null;
   /**
@@ -1596,6 +1603,13 @@ export class AgentHost implements HostApi {
           if (!this.#quiet.demo() && this.#hold!.held().length === 0) return;
           this.#hold!.sweep(procs, agents, (id) => this.#quietHolds(id));
         },
+      });
+    }
+    if (options.config.cpuWatch?.remotes.length && !options.config.trial) {
+      this.#cpuWatch = new CpuWatch({
+        config: options.config.cpuWatch,
+        changed: (remotes) => this.#notify({ type: "remote-cpu", remotes }),
+        ...(options.cpuSpawn ? { spawn: options.cpuSpawn } : {}),
       });
     }
     this.#quiet = new Quiet({
@@ -2057,6 +2071,7 @@ export class AgentHost implements HostApi {
     // what the demo still holds.
     this.#hold?.resumeLeftover();
     this.#load?.start();
+    this.#cpuWatch?.start();
     // A trial start leaves the copy's waits alone: it would wake its agents.
     if ((this.#config.selfPark ?? DEFAULT_SELF_PARK_CONFIG).enabled) {
       this.#startWaits();
@@ -2435,6 +2450,7 @@ export class AgentHost implements HostApi {
     this.#redCi.stop();
     this.#quiet.stop();
     this.#load?.stop();
+    this.#cpuWatch?.stop();
     this.#hold?.release(() => false);
     this.#waits.stop();
     for (const timer of this.#idleTimers.values()) clearTimeout(timer);
@@ -2480,6 +2496,7 @@ export class AgentHost implements HostApi {
       redCi: this.#redCi.status(),
       quiet: this.#quietStatus(),
       ...(this.#load ? { load: this.#load.status() } : {}),
+      ...(this.#cpuWatch ? { remoteCpu: this.#cpuWatch.status() } : {}),
     };
   }
 

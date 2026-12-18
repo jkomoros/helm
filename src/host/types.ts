@@ -2320,6 +2320,27 @@ export interface LoadStatus {
   sessions: SessionLoad[];
 }
 
+/**
+ * A remote machine's CPU, for its sparkline chip (`cpu-watch.ts`): a busy
+ * percent, 0 to 100, of the whole machine.
+ */
+export interface RemoteCpuStatus {
+  name: string;
+  /** One per minute of the last half hour, oldest first; null for none. */
+  points: (number | null)[];
+  /** The latest sample, or null when there is none fresh: no data. */
+  current: number | null;
+  /** Over the half hour kept. */
+  min: number | null;
+  max: number | null;
+  /** When the latest sample came (ms). */
+  lastAt: number | null;
+  /** Over the threshold for the whole of the span it must hold. */
+  hot: boolean;
+  /** Why there is no data: "exited 255", "silent". */
+  error?: string;
+}
+
 /** Quiet mode as the pages are told it (docs/quiet.md). */
 export interface QuietStatus {
   /** The user's demo, while it holds. */
@@ -2733,6 +2754,8 @@ export interface HostDescription {
   quiet: QuietStatus;
   /** What helm and its sessions use of the CPU. */
   load?: LoadStatus;
+  /** The remote machines' CPU (`cpuWatch` in config); left out, none. */
+  remoteCpu?: RemoteCpuStatus[];
 }
 
 /** A file out of place in helm's checkout, and who seems to have put it there. */
@@ -2816,7 +2839,8 @@ export type HostNotification =
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "red-ci"; redCi: RedCiStatus }
   | { type: "quiet"; quiet: QuietStatus }
-  | { type: "load"; load: LoadStatus };
+  | { type: "load"; load: LoadStatus }
+  | { type: "remote-cpu"; remotes: RemoteCpuStatus[] };
 
 export interface EventPage {
   events: EventRecord[];

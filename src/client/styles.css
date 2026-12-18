@@ -1490,6 +1490,58 @@ button.plain.show-done.open .chevron {
   font-size: 11.5px;
 }
 
+.remote-cpu {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  margin-bottom: 4px;
+}
+
+.remote-cpu-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0;
+  font: inherit;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.remote-cpu-chip:hover {
+  color: var(--text);
+}
+
+.remote-cpu-chip svg {
+  flex: none;
+  overflow: visible;
+}
+
+.remote-cpu-chip path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.1;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.remote-cpu-chip rect {
+  fill: currentColor;
+  opacity: 0.1;
+}
+
+.remote-cpu-chip.hot {
+  color: var(--waiting);
+  font-weight: 650;
+}
+
+.remote-cpu-chip.off .value {
+  font-style: italic;
+}
+
 .cpu-head {
   display: flex;
   align-items: center;
@@ -4901,7 +4953,7 @@ ol.dream-list > .dream::before {
 
 .claim-graph .edge {
   stroke: var(--muted);
-  stroke-width: 1.2;
+  stroke-width: 1.1;
 }
 
 .claim-graph .edge.proposed {

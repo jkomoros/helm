@@ -4,6 +4,7 @@ import { asksLabel, waitsOnYou } from "../src/client/attention.ts";
 import { asksChime } from "../src/client/sounds.ts";
 import { archiveHeld } from "../src/client/session-model.ts";
 import { cwd, rig, settle } from "./bus-rig.ts";
+import { asksToSend } from "../src/host/bus.ts";
 import { acpEvents, claudeEvents } from "./fake-driver.ts";
 
 const record = (r: Awaited<ReturnType<typeof rig>>, id: string) =>
@@ -430,5 +431,61 @@ Deno.test("archive_child refuses a child whose draft waits to be sent", async ()
   assertEquals(outcome.isError, true);
   assertStringIncludes(outcome.text, "has not marked Sent");
   assertEquals(record(r, child).archived, false);
+  await r.host.stop();
+});
+
+Deno.test("asksToSend spots an action that asks the user to send a message", () => {
+  for (
+    const yes of [
+      "Send alice (al) the drafted message on chat",
+      "Forward the email to bob",
+      "Post the comment on acme/app#12",
+      "DM alice about the flaky test",
+      "Reply to bob's note on chat",
+    ]
+  ) assertEquals(asksToSend(yes), true, yes);
+  for (
+    const no of [
+      "Run `firebase login --reauth` on this machine",
+      "Sign in to npm",
+      "Change the proxy setting",
+      "Send a SIGHUP to the dev server",
+    ]
+  ) assertEquals(asksToSend(no), false, no);
+});
+
+Deno.test("waiting_on_user refuses a message to send: ask_user_to_send carries the draft", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const call = await r.driver.tool(id, "waiting_on_user", {
+    action: "Send alice the drafted message on chat",
+  });
+  assertEquals(call.isError, true);
+  assertStringIncludes(call.text, "Refused:");
+  assertStringIncludes(call.text, "ask_user_to_send");
+  r.finish(id, "Waiting.");
+  await settle();
+  assertEquals(record(r, id).awaits, undefined);
+  await r.host.stop();
+});
+
+Deno.test("waiting_on_user for a drafted message leaves the draft card standing", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "ask_user_to_send", {
+    to: "alice",
+    via: "chat",
+    message: DRAFT,
+  });
+  const call = await r.driver.tool(id, "waiting_on_user", {
+    action: "Send alice the drafted message on chat",
+  });
+  assertEquals(call.isError, false, call.text);
+  assertStringIncludes(call.text, "Already listed");
+  r.finish(id, "A message to alice waits for you.");
+  await settle();
+  const awaits = record(r, id).awaits;
+  assert(awaits?.kind === "action");
+  assertEquals(awaits.send?.message, DRAFT);
   await r.host.stop();
 });

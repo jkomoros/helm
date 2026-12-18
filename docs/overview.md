@@ -40,10 +40,28 @@ newest last, just above the composer, where a chat has it (`overviewLayout` in
 
 From the top:
 
-0. **Goal.** Above everything, always shown and never folded: a short quiet
-   paragraph of what must be true before this session is done, so the user can
-   reorient at a glance. Its label says who wrote the version shown: "goal · set
-   by you", "goal · set by the agent" or "goal · updated by the agent", and
+- **Family.** Above the goal, only when the session has family: where it sits
+  among the others, so the user always knows whether it is a sub-agent and can
+  reach its relatives in one tap (`familyOf` in `src/client/family.ts`,
+  `familyStrip` in `src/client/family-view.ts`). The first line is a breadcrumb,
+  root first, ending in this session in bold: "team Night run › Orchestrator ›
+  Reviewer › this". Archived ancestors stay in it, muted: they are the real
+  lineage. An adopted session's parent is its heir (adoption rewrites
+  `parentId`). A team's root has its team at the head. Past three above, the
+  middle folds to "…". The second line has chips: "beside", the others its
+  parent started (for a team's root, "teammates", the team's other roots), and
+  "started", the sessions it started. Each chip has its status dot and an amber
+  border while it needs the user, folds to "+N more" past six, and archived ones
+  wait behind "N archived". Every link opens that session on its overview. Each
+  line scrolls sideways instead of wrapping, so the strip is never more than two
+  lines and never pushes what needs the user down on a phone. A root the user
+  started, with nothing live under it, shows none. Work (item 5) stays the place
+  for each child's report and landing; the strip is only the map.
+
+0. **Goal.** Under the family strip, always shown and never folded: a short
+   quiet paragraph of what must be true before this session is done, so the user
+   can reorient at a glance. Its label says who wrote the version shown: "goal ·
+   set by you", "goal · set by the agent" or "goal · updated by the agent", and
    "Previous" shows the version before it. Clicking it, or Edit, opens it for
    the user to rewrite in place (⌘↵ saves, Esc cancels). With none, a muted "No
    goal yet" opens the same box. A child's goal is on its Work row: on hover of

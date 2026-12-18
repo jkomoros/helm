@@ -28,8 +28,13 @@ the session that needs the user, wherever it is in the tree, as one or two
 lines:
 
 - its title;
-- what it needs ("answer a question", "approve pitch"), plus "· in _root_" when
-  it is a sub-session;
+- what it needs ("answer a question", "approve pitch"), plus "· in _parent_"
+  when it is a sub-session: the nearest session above it that is not archived.
+  The parent, not the root, because the root is the orchestrator for nearly
+  every sub-session, so naming it told the user nothing; the whole path is in
+  the item's tooltip and in the family strip on the session's overview. The need
+  gives way to the parent, not the other way: a long question is cut short so
+  "in _parent_" stays readable;
 - its count of held acts, and the "⋯" menu (Not now parks it).
 
 Never its subtree, its folds, its sub-agent dots or a chevron. Clicking opens
@@ -64,7 +69,7 @@ A sub-session is shown above its fold in only two cases:
 
 - **It needs the user.** Then it is an item in the attention lane. The tree does
   not need to unfold to show it: the root's summary line already says "1 needs
-  you", and the item names the root.
+  you", and the item names its parent.
 - **It runs something heavy.** The Running panel lists it, and the root's
   summary line says so. It does not get a row of its own in the tree.
 

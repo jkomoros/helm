@@ -17,8 +17,15 @@
  *   starting there, or by `git -C`) may run read-only git and reading tools
  *   only; anywhere, redirecting into the checkout or naming a file there to
  *   `rm`, `mv`, `touch`, `sed -i` and the like is refused, as is copying into
- *   it. Command substitution, variables, scripts and other programs' own
- *   file writes are not seen.
+ *   it, and removing or moving a directory it is in. What runs inside
+ *   `$(...)`, backticks, `<(...)`, `eval`, `bash -c`, `xargs`, `find -exec`,
+ *   loops and wrappers (`sudo`, `timeout`) is judged as a command of its own.
+ *   Variables set in the command are followed. A path the guard cannot read
+ *   (a variable it does not know, a substitution's output, a glob) is taken
+ *   to be in the checkout when what can be read of it leads there or above
+ *   it, or when the command starts in the checkout or names it. Scripts,
+ *   a program piped to a shell elsewhere, and other programs' own file
+ *   writes are not seen.
  * - Also best-effort: in helm's repository (the checkout or any linked
  *   worktree of it), nothing pushes to main or moves main locally. In the
  *   checkout, main moves only by `git pull --ff-only` or
@@ -28,7 +35,7 @@
  */
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 /** The tools whose `file_path` (or `notebook_path`) names what they write. */
@@ -113,10 +120,10 @@ export class CheckoutGuard {
     return { branch };
   }
 
-  /** Whether `ref` names main as a branch. */
+  /** Whether `ref` names main as a branch, or may: unread, or a glob. */
   #isMain(ref: string): boolean {
     const name = ref.replace(/^refs\/heads\//, "");
-    return name === this.main || name.includes("*");
+    return name === this.main || name.includes("*") || hasOpaque(name);
   }
 
   /**
@@ -192,7 +199,11 @@ export class CheckoutGuard {
       const spec = refspec.replace(/^\+/, "");
       const colon = spec.indexOf(":");
       let target = colon < 0 ? spec : spec.slice(colon + 1);
-      if (colon < 0 && (target === "HEAD" || target === "@")) {
+      // A branch alone goes to its namesake: one the guard cannot read is
+      // taken to be the one checked out.
+      if (
+        colon < 0 && (target === "HEAD" || target === "@" || hasOpaque(target))
+      ) {
         target = branch ?? "";
       }
       if (this.#isMain(target)) {
@@ -226,6 +237,42 @@ export class CheckoutGuard {
 
   /** What in a shell command touches the checkout, or null. */
   bash(command: string, cwd: string): string | null {
+    return this.#run(command, {
+      dir: cwd,
+      vars: new Map(),
+      suspicious: this.inside(cwd, cwd) || this.#mentions(command),
+      depth: 0,
+    });
+  }
+
+  /**
+   * Whether a command names the checkout in so many words: then a path in
+   * it the guard cannot read (`"$X"`, `$(...)`) may well be in the checkout.
+   */
+  #mentions(command: string): boolean {
+    const spellings = [this.dir, this.#real];
+    for (const dir of [this.dir, this.#real]) {
+      const home = homedir();
+      if (within(dir, home) && dir !== home) {
+        const rest = dir.slice(home.length + 1);
+        spellings.push(`~/${rest}`, `$HOME/${rest}`, `\${HOME}/${rest}`);
+      }
+    }
+    const bare = command.replace(/["'\\]/g, "");
+    return spellings.some((spelling) => {
+      const pattern = new RegExp(
+        `${
+          spelling.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        }(?=$|[/\\s;&|()<>\`'"}])`,
+      );
+      return pattern.test(command) || pattern.test(bare);
+    });
+  }
+
+  #run(command: string, context: Context): string | null {
+    if (context.depth > 8) {
+      return "a command nested too deep to read would run in or near";
+    }
     let tokens: Token[];
     try {
       tokens = tokenize(command);
@@ -234,85 +281,238 @@ export class CheckoutGuard {
       // meant otherwise. Judged as far as it reads.
       tokens = tokenize(command, true);
     }
-    return this.#segments(tokens, cwd);
+    return this.#segments(tokens, context);
   }
 
-  #segments(tokens: Token[], start: string): string | null {
-    let dir = start;
-    const stack: string[] = [];
+  #segments(tokens: Token[], context: Context): string | null {
+    const stack: { dir: string; vars: Map<string, string> }[] = [];
     const dirs: string[] = [];
     let words: string[] = [];
     let redirects: string[] = [];
     const flush = (): string | null => {
-      const outcome = this.#segment(words, redirects, dir, dirs);
+      const problem = this.#segment(words, redirects, context, dirs);
       words = [];
       redirects = [];
-      if (typeof outcome === "string") return outcome;
-      if (outcome) dir = outcome.dir;
-      return null;
+      return problem;
     };
     for (const token of tokens) {
       if (token.type === "word") {
         words.push(token.value);
       } else if (token.type === "redirect") {
         redirects.push(token.target);
+      } else if (token.type === "sub") {
+        // Runs in a subshell, where the shell is now.
+        const problem = this.#run(token.command, nested(context));
+        if (problem) return problem;
       } else {
         const problem = flush();
         if (problem) return problem;
-        // A subshell's `cd` ends with it.
-        if (token.value === "(") stack.push(dir);
-        if (token.value === ")") dir = stack.pop() ?? dir;
+        // A subshell's `cd` and variables end with it.
+        if (token.value === "(") {
+          stack.push({ dir: context.dir, vars: new Map(context.vars) });
+        }
+        if (token.value === ")") {
+          const outer = stack.pop();
+          if (outer) Object.assign(context, outer);
+        }
       }
     }
     return flush();
   }
 
+  /** A word with the variables the guard knows put in, the rest OPAQUE. */
+  #expand(word: string, context: Context): string {
+    return word.replace(
+      /\$(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*)|[0-9@*#?$!-])/g,
+      (_, braced?: string, plain?: string) => {
+        const name = braced ?? plain;
+        if (name === undefined || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) {
+          return OPAQUE;
+        }
+        const known = context.vars.get(name);
+        if (known !== undefined) return known;
+        if (name === "HOME") return homedir();
+        if (name === "PWD") return context.dir;
+        if (name === "USER" || name === "LOGNAME") return userInfo().username;
+        return OPAQUE;
+      },
+    ).replaceAll(DOLLAR, "$");
+  }
+
   /**
-   * One simple command. Returns why it is refused, or where the shell is
-   * after it.
+   * Whether a path, as the shell in `dir` would take it, may be inside the
+   * checkout (or, with `ancestor`, be a directory the checkout is in). A
+   * path with a part the guard cannot read (OPAQUE, or a glob) may be,
+   * unless what can be read of it already leads elsewhere.
+   */
+  #reaches(
+    word: string,
+    context: Context,
+    ancestor = false,
+  ): boolean {
+    const dir = context.dir;
+    const cut = word.search(new RegExp(`[${OPAQUE}*?[]`));
+    if (cut < 0) {
+      const real = realPath(word, dir);
+      return this.#in(real) || (ancestor && within(this.#real, real));
+    }
+    const prefix = word.slice(0, cut);
+    const slash = prefix.lastIndexOf("/");
+    // Nothing read of it says where it is.
+    if (prefix === "" && context.suspicious) return true;
+    const base = slash < 0 ? realPath(".", dir) : realPath(
+      prefix.slice(0, slash) || "/",
+      dir,
+    );
+    if (this.#in(base)) return true;
+    if (!within(this.#real, base)) return false;
+    // The checkout is below what can be read: does the rest lead there?
+    const rest = word.slice(slash + 1).split("/").filter(Boolean);
+    if (rest.some((part) => part.includes(OPAQUE))) return true;
+    const below = this.#real.slice(base.length).split("/").filter(Boolean);
+    const matched = rest.every((part, at) =>
+      at >= below.length || globMatches(part, below[at])
+    );
+    return matched && (rest.length >= below.length || ancestor);
+  }
+
+  #in(real: string): boolean {
+    return within(real, this.#real) || within(real, this.dir);
+  }
+
+  /**
+   * One simple command. Returns why it is refused, or null; `context.dir`
+   * and its variables are left as the shell would have them after it.
    */
   #segment(
     raw: string[],
-    redirects: string[],
-    dir: string,
+    rawRedirects: string[],
+    context: Context,
     dirs: string[],
-  ): string | { dir: string } | null {
-    for (const target of redirects) {
+  ): string | null {
+    for (const target of rawRedirects.map((t) => this.#expand(t, context))) {
       if (/^(&?\d*|-)$/.test(target) || target === "/dev/null") continue;
-      if (this.inside(target, dir)) {
-        return `the command redirects output to ${target}, inside`;
+      if (this.#reaches(target, context)) {
+        return `the command redirects output to ${show(target)}, inside`;
       }
     }
-    const words = unwrap(raw);
+    // Only assignments: they set variables in this shell.
+    if (
+      raw.length > 0 && raw.every((word) => ASSIGNMENT.test(word))
+    ) {
+      for (const word of raw) assign(this.#expand(word, context), context);
+      return null;
+    }
+    return this.#command(
+      raw.map((word) => this.#expand(word, context)),
+      context,
+      dirs,
+    );
+  }
+
+  /** A simple command's words, expanded. */
+  #command(
+    expanded: string[],
+    context: Context,
+    dirs: string[],
+  ): string | null {
+    const words = unwrap(expanded);
     if (words.length === 0) return null;
     const name = basename(words[0]);
     const args = words.slice(1);
+    const dir = context.dir;
     const here = this.inside(dir, dir);
     switch (name) {
       case "cd":
       case "pushd": {
         const target = args.find((arg) => !arg.startsWith("-"));
         if (name === "pushd") dirs.push(dir);
-        if (target === undefined) return { dir: homedir() };
-        return { dir: realPath(target, dir) };
+        if (target === undefined) context.dir = homedir();
+        else if (!hasOpaque(target)) context.dir = realPath(target, dir);
+        // Where it goes cannot be read: the checkout if it may be.
+        else if (this.#reaches(target, context)) context.dir = this.#real;
+        return null;
       }
       case "popd":
-        return { dir: dirs.pop() ?? dir };
+        context.dir = dirs.pop() ?? dir;
+        return null;
+      case "export":
+      case "declare":
+      case "typeset":
+      case "local":
+      case "readonly":
+        for (const arg of args) {
+          if (ASSIGNMENT.test(arg)) assign(arg, context);
+        }
+        return null;
+      case "unset":
+        for (const arg of operands(args)) context.vars.set(arg, "");
+        return null;
+      case "read":
+      case "for":
+      case "select":
+        // Each name it sets is known only when it runs.
+        for (const arg of operands(args)) {
+          if (arg === "in") break;
+          if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(arg)) {
+            context.vars.set(arg, OPAQUE);
+          }
+        }
+        return null;
+      case "eval":
+        return this.#run(args.join(" "), {
+          ...context,
+          depth: context.depth + 1,
+        });
       case "bash":
       case "sh":
-      case "zsh": {
-        const index = args.indexOf("-c");
-        if (index < 0 || args[index + 1] === undefined) break;
-        return this.bash(args[index + 1], dir);
+      case "zsh":
+      case "dash":
+      case "ksh": {
+        const program = shellProgram(args);
+        if (program === null) {
+          // A program from stdin or a script, which the guard cannot read.
+          return here || context.suspicious
+            ? `\`${name}\` runs a program the guard cannot read, in or near`
+            : null;
+        }
+        if (program === undefined) break;
+        return this.#run(program, nested(context));
       }
+      case "xargs": {
+        const { command, replace } = xargsCommand(args);
+        return this.#command(
+          replace === null
+            ? [...command, OPAQUE]
+            : command.map((arg) => arg.replaceAll(replace, OPAQUE)),
+          { ...context },
+          [],
+        );
+      }
+      case "find":
+        return this.#find(args, context);
       case "git":
-        return this.#git(args, dir);
+        return this.#git(args, context);
+    }
+    if (hasOpaque(name)) {
+      // A program the guard cannot name: any path it is given may be written.
+      const named = operands(args).find((arg) => this.#reaches(arg, context));
+      if (named !== undefined || here) {
+        return `a command the guard cannot read would change ${
+          show(named ?? dir)
+        }, inside`;
+      }
+      return null;
     }
     const target = WRITERS[name]?.(args);
     if (target) {
-      const named = target.find((path) => this.inside(path, dir));
+      // Removing or moving a directory the checkout is in takes it along.
+      const ancestor = name === "rm" || name === "mv";
+      const named = target.find((path) =>
+        this.#reaches(path, context, ancestor)
+      );
       if (named !== undefined) {
-        return `\`${name}\` changes ${named}, inside`;
+        return `\`${name}\` changes ${show(named)}, inside`;
       }
     }
     if (here && !reads(name, args)) {
@@ -321,14 +521,46 @@ export class CheckoutGuard {
     return null;
   }
 
-  #git(args: string[], start: string): string | null {
-    let dir = start;
+  /** `find`: what it deletes or runs on, from where it starts. */
+  #find(args: string[], context: Context): string | null {
+    const first = args.findIndex((arg) => /^[-(!]/.test(arg));
+    const starts = first < 0 ? args : args.slice(0, first);
+    const writes = args.some((arg) => FIND_WRITES.has(arg));
+    if (writes) {
+      const start = (starts.length > 0 ? starts : ["."]).find((path) =>
+        this.#reaches(path, context)
+      );
+      if (start !== undefined) {
+        return `\`find\` with \`-exec\` or \`-delete\` from ${
+          show(start)
+        }, inside`;
+      }
+    }
+    // What `-exec` runs, on paths the guard cannot know.
+    for (let at = 0; at < args.length; at++) {
+      if (!["-exec", "-execdir", "-ok", "-okdir"].includes(args[at])) continue;
+      const stop = args.findIndex((arg, end) =>
+        end > at && (arg === ";" || arg === "+")
+      );
+      const words = args.slice(at + 1, stop < 0 ? undefined : stop)
+        .map((arg) => arg.replaceAll("{}", OPAQUE));
+      const problem = this.#command(words, { ...context }, []);
+      if (problem) return problem;
+      at = stop < 0 ? args.length : stop;
+    }
+    return null;
+  }
+
+  #git(args: string[], context: Context): string | null {
+    let dir = context.dir;
     let elsewhere = false;
     let index = 0;
     while (index < args.length && args[index].startsWith("-")) {
       const option = args[index];
       if (option === "-C") {
-        dir = realPath(args[index + 1] ?? ".", dir);
+        const target = args[index + 1] ?? ".";
+        if (!hasOpaque(target)) dir = realPath(target, dir);
+        else if (this.#reaches(target, { ...context, dir })) dir = this.#real;
         index += 2;
       } else if (option === "-c") {
         index += 2;
@@ -336,7 +568,7 @@ export class CheckoutGuard {
         const value = option.includes("=")
           ? option.slice(option.indexOf("=") + 1)
           : args[++index] ?? "";
-        if (this.inside(value, dir)) elsewhere = true;
+        if (this.#reaches(value, { ...context, dir })) elsewhere = true;
         index++;
       } else {
         index++;
@@ -359,8 +591,8 @@ export class CheckoutGuard {
         const path = rest.slice(1).filter((arg, at, all) =>
           !arg.startsWith("-") && !["-b", "-B"].includes(all[at - 1])
         )[0];
-        if (path !== undefined && this.inside(path, dir)) {
-          return `\`git worktree add ${path}\` puts a worktree inside`;
+        if (path !== undefined && this.#reaches(path, { ...context, dir })) {
+          return `\`git worktree add ${show(path)}\` puts a worktree inside`;
         }
       }
       return null;
@@ -369,31 +601,196 @@ export class CheckoutGuard {
   }
 }
 
-/** A shell token: a word, an operator between commands, or a redirection. */
+/** Where the shell is, and what it knows, as a command is read. */
+interface Context {
+  dir: string;
+  /** Variables set so far; OPAQUE in a value where it cannot be known. */
+  vars: Map<string, string>;
+  /**
+   * Whether the command starts in the checkout or names it: then a path
+   * the guard cannot read at all is taken to be in it.
+   */
+  suspicious: boolean;
+  depth: number;
+}
+
+/** A subshell's context: what it changes stays in it. */
+function nested(context: Context): Context {
+  return { ...context, vars: new Map(context.vars), depth: context.depth + 1 };
+}
+
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+function assign(word: string, context: Context) {
+  const at = word.indexOf("=");
+  context.vars.set(word.slice(0, at), word.slice(at + 1));
+}
+
+function hasOpaque(word: string): boolean {
+  return word.includes(OPAQUE);
+}
+
+/**
+ * A word for a message, with what cannot be known shown as `…`, and said so
+ * when it is a path the guard could not read through.
+ */
+function show(word: string): string {
+  return hasOpaque(word) || /[*?[]/.test(word)
+    ? `${word.replaceAll(OPAQUE, "…")} (a variable, substitution or glob ` +
+      `the guard cannot read: spell the path out)`
+    : word;
+}
+
+/** Whether one part of a path matches one part of a glob. */
+function globMatches(glob: string, name: string): boolean {
+  let pattern = "";
+  for (let at = 0; at < glob.length; at++) {
+    const char = glob[at];
+    if (char === "*") pattern += ".*";
+    else if (char === "?") pattern += ".";
+    else if (char === "[") {
+      const close = glob.indexOf("]", at + 2);
+      if (close < 0) pattern += "\\[";
+      else {
+        pattern += `[${glob.slice(at + 1, close).replace(/^!/, "^")}]`;
+        at = close;
+      }
+    } else pattern += char.replace(/[.+^${}()|\\\]]/g, "\\$&");
+  }
+  try {
+    return new RegExp(`^${pattern}$`).test(name);
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * The program a shell's arguments give it with `-c` (or `-lc` and the
+ * like); null when it reads one from stdin or a script, which the guard
+ * cannot read; undefined when it runs none (`--version`).
+ */
+function shellProgram(args: string[]): string | null | undefined {
+  let command = false;
+  for (let at = 0; at < args.length; at++) {
+    const arg = args[at];
+    if (arg === "--" || arg === "-") {
+      return command ? args[at + 1] ?? undefined : null;
+    }
+    if (/^[-+]o$|^[-+]O$/.test(arg)) {
+      at++;
+      continue;
+    }
+    if (/^--/.test(arg)) {
+      if (["--version", "--help"].includes(arg)) return undefined;
+      continue;
+    }
+    if (/^[-+]/.test(arg)) {
+      if (arg.startsWith("-") && arg.slice(1).includes("c")) command = true;
+      continue;
+    }
+    return command ? arg : null;
+  }
+  return null;
+}
+
+/** The command `xargs` runs, and the string `-I` replaces, if any. */
+function xargsCommand(args: string[]): {
+  command: string[];
+  replace: string | null;
+} {
+  const valued = ["-I", "-J", "-n", "-P", "-L", "-d", "-E", "-s", "-R", "-S"];
+  let replace: string | null = null;
+  let at = 0;
+  for (; at < args.length && args[at].startsWith("-"); at++) {
+    const arg = args[at];
+    if (arg === "--") {
+      at++;
+      break;
+    }
+    if (valued.includes(arg)) {
+      if (arg === "-I" || arg === "-J") replace = args[at + 1] ?? null;
+      at++;
+    } else if (/^-[IJ]./.test(arg)) {
+      replace = arg.slice(2);
+    } else if (arg.startsWith("--replace")) {
+      replace = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : "{}";
+    }
+  }
+  const command = args.slice(at);
+  return { command: command.length > 0 ? command : ["echo"], replace };
+}
+
+/**
+ * A shell token: a word, an operator between commands, a redirection, or a
+ * command the shell runs to make part of a word (`$(...)`, backticks,
+ * `<(...)`), which is judged as a command of its own.
+ */
 export type Token =
   | { type: "word"; value: string }
   | { type: "op"; value: string }
-  | { type: "redirect"; target: string };
+  | { type: "redirect"; target: string }
+  | { type: "sub"; command: string };
 
 const OPERATORS = ["&&", "||", "|&", ";;", ";", "|", "&", "(", ")", "\n"];
 
 /**
+ * In a word, what the shell makes only when it runs: a substitution's
+ * output, or a variable the guard does not know.
+ */
+export const OPAQUE = "\u{E001}";
+/** In a word, a `$` the shell takes literally (quoted or escaped). */
+const DOLLAR = "\u{E000}";
+
+/** Where the `)` that closes the `(` at `open` is, skipping quotes. */
+function closing(command: string, open: number): number {
+  let depth = 0;
+  for (let index = open; index < command.length; index++) {
+    const char = command[index];
+    if (char === "\\") {
+      index++;
+    } else if (char === "'") {
+      const close = command.indexOf("'", index + 1);
+      index = close < 0 ? command.length : close;
+    } else if (char === '"') {
+      for (index++; index < command.length && command[index] !== '"'; index++) {
+        if (command[index] === "\\") index++;
+      }
+    } else if (char === "(") {
+      depth++;
+    } else if (char === ")" && --depth === 0) {
+      return index;
+    }
+  }
+  return command.length;
+}
+
+/** Where the backtick that closes the one at `open` is. */
+function closingTick(command: string, open: number): number {
+  for (let index = open + 1; index < command.length; index++) {
+    if (command[index] === "\\") index++;
+    else if (command[index] === "`") return index;
+  }
+  return command.length;
+}
+
+/**
  * Splits a command the way a POSIX shell would, near enough: quotes and
- * escapes, operators, redirections and here-documents. What is inside
- * `$(...)` or backticks stays part of its word.
+ * escapes, operators, redirections and here-documents. A substitution
+ * becomes OPAQUE in its word, and a `sub` token of its own, before the word.
  */
 export function tokenize(command: string, lenient = false): Token[] {
   const tokens: Token[] = [];
   let word = "";
   let inWord = false;
+  let quoted = false;
   let redirect: string | null = null;
-  const heredocs: { tag: string; strip: boolean }[] = [];
+  const heredocs: { tag: string; strip: boolean; quoted: boolean }[] = [];
   let index = 0;
   const end = () => {
     if (!inWord) return;
     if (redirect !== null) {
       if (redirect.startsWith("<<")) {
-        heredocs.push({ tag: word, strip: redirect === "<<-" });
+        heredocs.push({ tag: word, strip: redirect === "<<-", quoted });
       } else if (redirect.startsWith(">") || redirect === "&>") {
         tokens.push({ type: "redirect", target: word });
       }
@@ -403,41 +800,116 @@ export function tokenize(command: string, lenient = false): Token[] {
     }
     word = "";
     inWord = false;
+    quoted = false;
+  };
+  // The substitutions in `text` (an unquoted here-document's lines, an
+  // arithmetic expression), each a `sub` token.
+  const subsIn = (text: string) => {
+    for (let at = 0; at < text.length; at++) {
+      if (text[at] === "\\") {
+        at++;
+      } else if (text.startsWith("$(", at)) {
+        const close = closing(text, at + 1);
+        if (text[at + 2] === "(") {
+          subsIn(text.slice(at + 3, close));
+        } else {
+          tokens.push({ type: "sub", command: text.slice(at + 2, close) });
+        }
+        at = close;
+      } else if (text[at] === "`") {
+        const close = closingTick(text, at);
+        tokens.push({
+          type: "sub",
+          command: text.slice(at + 1, close).replace(/\\([\\`$])/g, "$1"),
+        });
+        at = close;
+      }
+    }
+  };
+  // At `$(`, `$((`, a backtick, `<(` or `>(`: judged apart, OPAQUE here.
+  const substitution = () => {
+    if (command[index] === "`") {
+      const close = closingTick(command, index);
+      tokens.push({
+        type: "sub",
+        command: command.slice(index + 1, close).replace(/\\([\\`$])/g, "$1"),
+      });
+      index = close + 1;
+    } else {
+      const close = closing(command, index + 1);
+      if (command[index] === "$" && command[index + 2] === "(") {
+        // Arithmetic: not a command, though it may hold one.
+        subsIn(command.slice(index + 3, close));
+      } else {
+        tokens.push({ type: "sub", command: command.slice(index + 2, close) });
+      }
+      index = close + 1;
+    }
+    word += OPAQUE;
+    inWord = true;
+  };
+  // At `${`: kept for the guard to expand, substitutions in it taken out.
+  const braced = () => {
+    word += "${";
+    index += 2;
+    let depth = 1;
+    while (index < command.length) {
+      const char = command[index];
+      if (char === "`" || command.startsWith("$(", index)) {
+        substitution();
+        continue;
+      }
+      if (char === "{") depth++;
+      if (char === "}" && --depth === 0) break;
+      word += char;
+      index++;
+    }
+    word += "}";
+    index++;
+    inWord = true;
   };
   const skipHeredocs = () => {
-    for (const { tag, strip } of heredocs.splice(0)) {
+    for (const { tag, strip, quoted } of heredocs.splice(0)) {
+      const body: string[] = [];
       for (;;) {
-        if (index >= command.length) return;
+        if (index >= command.length) break;
         const next = command.indexOf("\n", index);
         const line = command.slice(index, next < 0 ? undefined : next);
         index = next < 0 ? command.length : next + 1;
         if ((strip ? line.replace(/^\t+/, "") : line) === tag) break;
+        body.push(line);
       }
+      // An unquoted tag's lines are expanded, substitutions and all.
+      if (!quoted) subsIn(body.join("\n"));
     }
   };
   while (index < command.length) {
     const char = command[index];
     if (char === "'") {
       const close = command.indexOf("'", index + 1);
-      if (close < 0) {
-        if (!lenient) throw new Error("unclosed quote");
-        word += command.slice(index + 1);
-        inWord = true;
-        index = command.length;
-        continue;
-      }
-      word += command.slice(index + 1, close);
+      if (close < 0 && !lenient) throw new Error("unclosed quote");
+      const to = close < 0 ? command.length : close;
+      word += command.slice(index + 1, to).replaceAll("$", DOLLAR);
       inWord = true;
-      index = close + 1;
+      quoted = true;
+      index = to + 1;
       continue;
     }
     if (char === '"') {
       index++;
       inWord = true;
+      quoted = true;
       while (index < command.length && command[index] !== '"') {
         if (command[index] === "\\" && '"\\$`\n'.includes(command[index + 1])) {
-          if (command[index + 1] !== "\n") word += command[index + 1];
+          const next = command[index + 1];
+          if (next !== "\n") word += next === "$" ? DOLLAR : next;
           index += 2;
+        } else if (
+          command[index] === "`" || command.startsWith("$(", index)
+        ) {
+          substitution();
+        } else if (command.startsWith("${", index)) {
+          braced();
         } else {
           word += command[index++];
         }
@@ -449,29 +921,22 @@ export function tokenize(command: string, lenient = false): Token[] {
       continue;
     }
     if (char === "\\") {
-      if (command[index + 1] !== "\n") word += command[index + 1] ?? "";
+      const next = command[index + 1];
+      if (next !== "\n") word += next === "$" ? DOLLAR : next ?? "";
       inWord = true;
+      quoted = true;
       index += 2;
       continue;
     }
-    if (char === "$" && command[index + 1] === "(") {
-      // Kept whole: its commands are not looked at.
-      let depth = 0;
-      const from = index;
-      for (; index < command.length; index++) {
-        if (command[index] === "(") depth++;
-        if (command[index] === ")" && --depth === 0) break;
-      }
-      word += command.slice(from, ++index);
-      inWord = true;
+    if (
+      char === "`" || command.startsWith("$(", index) ||
+      ((char === "<" || char === ">") && command[index + 1] === "(")
+    ) {
+      substitution();
       continue;
     }
-    if (char === "`") {
-      const close = command.indexOf("`", index + 1);
-      const to = close < 0 ? command.length : close + 1;
-      word += command.slice(index, to);
-      inWord = true;
-      index = to;
+    if (command.startsWith("${", index)) {
+      braced();
       continue;
     }
     if (char === "#" && !inWord) {
@@ -516,8 +981,43 @@ export function tokenize(command: string, lenient = false): Token[] {
     index++;
   }
   end();
+  // Here-documents whose lines run to the end, with no newline after.
+  if (heredocs.length > 0) skipHeredocs();
   return tokens;
 }
+
+/**
+ * The wrappers that run the command after them, with their options that
+ * take a value, and how many operands they take before it.
+ */
+const WRAPPERS: Record<string, { valued: string[]; skip?: number }> = {
+  env: { valued: ["-u", "-P"] },
+  command: { valued: [] },
+  builtin: { valued: [] },
+  exec: { valued: ["-a"] },
+  nohup: { valued: [] },
+  time: { valued: [] },
+  nice: { valued: ["-n"] },
+  sudo: { valued: ["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D"] },
+  doas: { valued: ["-u", "-C"] },
+  caffeinate: { valued: ["-t", "-w"] },
+  stdbuf: { valued: ["-i", "-o", "-e"] },
+  timeout: { valued: ["-s", "-k", "--signal", "--kill-after"], skip: 1 },
+  gtimeout: { valued: ["-s", "-k", "--signal", "--kill-after"], skip: 1 },
+};
+
+/** Words that open a compound command before the command in it. */
+const RESERVED = new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "while",
+  "until",
+  "do",
+  "!",
+  "{",
+]);
 
 /** The command after leading assignments and the wrappers that run it. */
 function unwrap(words: string[]): string[] {
@@ -526,18 +1026,23 @@ function unwrap(words: string[]): string[] {
     while (rest.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(rest[0])) {
       rest = rest.slice(1);
     }
-    const name = rest[0] && basename(rest[0]);
-    if (name === "env") {
+    if (rest.length > 0 && RESERVED.has(rest[0])) {
       rest = rest.slice(1);
-      while (rest[0]?.startsWith("-")) rest = rest.slice(1);
       continue;
     }
-    if (
-      name === "command" || name === "time" || name === "nohup" ||
-      name === "exec" || name === "nice" || name === "builtin"
-    ) {
+    const wrapper = rest[0] !== undefined
+      ? WRAPPERS[basename(rest[0])]
+      : undefined;
+    if (wrapper) {
       rest = rest.slice(1);
-      while (rest[0]?.startsWith("-")) rest = rest.slice(1);
+      while (rest[0]?.startsWith("-")) {
+        if (rest[0] === "--") {
+          rest = rest.slice(1);
+          break;
+        }
+        rest = rest.slice(wrapper.valued.includes(rest[0]) ? 2 : 1);
+      }
+      rest = rest.slice(wrapper.skip ?? 0);
       continue;
     }
     return rest;
@@ -643,6 +1148,13 @@ const READERS = new Set([
   "nl",
   "fold",
   "wait",
+  // Ends of compound commands, and the no-op.
+  ":",
+  "done",
+  "fi",
+  "esac",
+  "}",
+  "case",
   // Processes and the machine, none of which can change anything.
   "ps",
   "pgrep",

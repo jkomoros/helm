@@ -52,6 +52,7 @@ import {
   markLabel,
   type MarkProgress,
   markProgressEvent,
+  type MarkProposal,
   type MarkRefused,
   markRefusedEvent,
   type MarkRequested,
@@ -616,6 +617,10 @@ sessions at once. ${choice}
   tap; then it is your child and reports to you. helm already asks them: do not
   ask them to start it as well (no question, AskUserQuestion or "needs
   your tap"), or they see one decision twice. End your turn, or carry on.
+- To start sessions as part of a pitch or plan, propose them with
+  spawn_session before you mark it, in the same turn: the marked card lists
+  them, each with its directory and brief, and the user's Approve starts
+  them, with no second ask. A push back declines them.
 - send_message goes to "parent" or to a child's id. If the receiver is
   mid-turn, the message reaches it at its next step; if it is idle, the
   message starts a turn of its own.
@@ -1409,6 +1414,9 @@ export class Bus {
           "resets; helm puts a child on an account not about to hit its " +
           "5-hour limit when it can. For work in another repository, set " +
           "`cwd` to it: helm holds the session for the user's one tap. " +
+          "To start sessions as part of a plan or pitch, propose them " +
+          "before you mark it, in the same turn: the user's Approve of the " +
+          "mark starts them. " +
           "Never give the user a brief to copy or paste into a session " +
           "themselves.",
         {
@@ -1874,7 +1882,10 @@ export class Bus {
           'ends: "pitch", "plan" or "report", or a label of your own. The ' +
           "overview shows the newest message of each label, as marked by " +
           "you. Call it in the turn whose final message it is, before " +
-          "writing that message, and say nothing after it.",
+          "writing that message, and say nothing after it. A pitch or plan " +
+          "lists the sessions you proposed in another repository that still " +
+          "wait on the user; their Approve starts those, a push back " +
+          "declines them.",
         {
           label: {
             type: "string",
@@ -2268,7 +2279,9 @@ export class Bus {
         `helm already lists it under Needs you for the user's tap: do not ` +
         `ask the user to start it (no question, no AskUserQuestion, no ` +
         `"needs your tap"), or they see one decision twice, and do not ` +
-        `tell them to start it by hand. End your turn, or carry on.`;
+        `tell them to start it by hand. If it is part of a pitch or plan, ` +
+        `mark that in this turn: the card lists it, and the user's Approve ` +
+        `starts it. End your turn, or carry on.`;
     }
     if (brief?.paused) {
       return `Created session ${label(child)} in ${child.cwd}, on a ` +
@@ -3681,6 +3694,10 @@ export class Bus {
             message,
             end.seq,
             current,
+            // Only a pitch or a plan is put to the user to approve.
+            native.label === "pitch" || native.label === "plan"
+              ? this.heldProposals(sessionId)
+              : [],
           ),
         ),
       ]]);
@@ -4636,6 +4653,73 @@ export class Bus {
     }
     if (allow) this.#flushLater(sessionId);
     else if (notice) this.#flushLater(from);
+  }
+
+  /**
+   * The sessions `proposerId` proposed outside its repository that still
+   * wait on the user's yes: not answered, not given, not archived. Oldest
+   * first, as the mark that lists them shows them.
+   */
+  heldProposals(proposerId: string): MarkProposal[] {
+    const { store } = this.#port;
+    const held: MarkProposal[] = [];
+    for (const child of store.childrenOf(proposerId)) {
+      if (child.archived) continue;
+      const brief = store.undeliveredBus(child.id)[0]?.native as
+        | BusReceived
+        | undefined;
+      if (
+        // One on a paused account too keeps its own card, which says so.
+        !brief || brief.type !== "spawn" || !brief.proposed || brief.paused ||
+        brief.from !== proposerId ||
+        store.busVetted(child.id, brief.messageId)
+      ) continue;
+      held.push({
+        sessionId: child.id,
+        messageId: brief.messageId,
+        title: child.title,
+        cwd: brief.proposed,
+        brief: brief.text,
+      });
+    }
+    return held;
+  }
+
+  /**
+   * The user's answer, by their decision on a mark, to the proposals the
+   * mark lists: each that still waits is started (`allow`) or declined, as
+   * its own card's Start it or Don't start would. Only those listed, and
+   * only while each is the same brief, from the same proposer, still held:
+   * one proposed since is not touched. Returns the ones answered.
+   */
+  answerProposals(
+    proposerId: string,
+    listed: MarkProposal[],
+    allow: boolean,
+    issuedBy: string,
+  ): MarkProposal[] {
+    const { store } = this.#port;
+    const sessions = store.listSessions();
+    const answered: MarkProposal[] = [];
+    const still = new Set(
+      this.heldProposals(proposerId).map((each) =>
+        `${each.sessionId}\n${each.messageId}`
+      ),
+    );
+    for (const proposal of listed) {
+      if (!still.has(`${proposal.sessionId}\n${proposal.messageId}`)) {
+        continue;
+      }
+      const child = store.session(proposal.sessionId)!;
+      const received = store.busReceived(child.id, proposal.messageId);
+      if (!received) continue;
+      // Asked once, as its own card would have been, so the answer has a
+      // question in the log to answer.
+      this.#askUser(child, received.native as BusReceived, sessions);
+      this.vet(child.id, proposal.messageId, allow, issuedBy);
+      answered.push(proposal);
+    }
+    return answered;
   }
 
   /**

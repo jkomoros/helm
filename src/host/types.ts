@@ -1281,6 +1281,22 @@ export interface OverviewMark {
    * the text has no list items.
    */
   progress?: OverviewProgress | null;
+  /**
+   * The sessions the agent proposed with this version, outside its
+   * repository: approving it starts those still held, and pushing back
+   * declines them (`MarkEvent.proposals`).
+   */
+  proposals?: OverviewProposal[];
+}
+
+/** A session a mark proposes, and where it got to. */
+export interface OverviewProposal {
+  sessionId: string;
+  title: string;
+  cwd: string;
+  brief: string;
+  /** Held for the user's yes; started; declined; or put away unanswered. */
+  state: "held" | "started" | "declined" | "gone";
 }
 
 /** The items of a mark and the agent's newest word on them, for a version. */

@@ -49,6 +49,26 @@ export interface MarkEvent {
   supersedes: number | null;
   /** An agent's mark: the seq of the `helm.mark.requested` it settles. */
   request?: number;
+  /**
+   * An agent's mark: the sessions it proposed outside its repository that
+   * still waited on the user when the mark settled, copied as they were.
+   * The card lists them, and the user's Approve of this mark starts these
+   * and no others; a push back declines them. Set once, by helm.
+   */
+  proposals?: MarkProposal[];
+}
+
+/** A session held for the user's yes, as a mark lists it. */
+export interface MarkProposal {
+  /** The held child. */
+  sessionId: string;
+  /** Its brief: the `helm.bus.received` the user's yes would give. */
+  messageId: string;
+  title: string;
+  /** The directory it would start in, and trust. */
+  cwd: string;
+  /** The brief, whole, as the agent wrote it. */
+  brief: string;
 }
 
 /**
@@ -140,6 +160,7 @@ export function agentMarkOf(
   message: { seq: number; text: string },
   turnEnd: number,
   current: EventRecord | undefined,
+  proposals: MarkProposal[] = [],
 ): MarkEvent {
   return {
     label: request.native.label,
@@ -150,6 +171,7 @@ export function agentMarkOf(
     origin: { kind: "agent" },
     supersedes: current?.seq ?? null,
     request: request.seq,
+    ...(proposals.length > 0 ? { proposals } : {}),
   };
 }
 
@@ -368,10 +390,19 @@ export function approvalNote(
   label: string,
   version: number,
   note: string | undefined,
+  /** The proposed sessions the approval started. */
+  started: { title: string; cwd: string }[] = [],
 ): string {
   const said = note ? `\n\nThe note they gave with it:\n\n${note}` : "";
+  const sessions = started.length > 0
+    ? ` Approving it started the ${
+      started.length === 1 ? "session" : `${started.length} sessions`
+    } you proposed with it: ${
+      started.map((each) => `"${each.title}" in ${each.cwd}`).join("; ")
+    }. They are your children and report to you.`
+    : "";
   return `[From helm, not the user] The user approved your ${label} ` +
-    `v${version}.${said}`;
+    `v${version}.${sessions}${said}`;
 }
 
 export function decidedEvent(native: DecidedEvent): NewEvent {

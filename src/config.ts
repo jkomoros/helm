@@ -620,8 +620,11 @@ export function cpuWatchConfig(raw: unknown): CpuWatchConfig {
   for (const key of ["hotPercent", "hotMinutes"] as const) {
     const value = given[key];
     if (value === undefined) continue;
-    if (typeof value !== "number" || !(value > 0)) {
-      throw new Error(`helm config: cpuWatch.${key} must be a positive number`);
+    const most = key === "hotPercent" ? 100 : 30;
+    if (typeof value !== "number" || !(value > 0 && value <= most)) {
+      throw new Error(
+        `helm config: cpuWatch.${key} must be a number from 1 to ${most}`,
+      );
     }
     config[key] = value;
   }

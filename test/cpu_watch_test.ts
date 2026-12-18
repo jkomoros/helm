@@ -149,6 +149,7 @@ Deno.test("CpuWatch takes samples and restarts a dead command with backoff", asy
     backoffMs: 50,
     maxBackoffMs: 150,
     silentMs: 10_000,
+    minGapMs: 0,
   });
   watch.start();
   assertEquals(started.length, 1);
@@ -229,4 +230,79 @@ Deno.test("the chip: sparkline, value, tone and title", () => {
   assertEquals(sparkPath([50, 50]), "M0 6L30 6");
   assertEquals(sparkPath([]), "");
   assertEquals(ago(now - 3 * MIN, now), "3 min ago");
+});
+
+Deno.test("CpuWatch restarts a silent command, and gives the new run its own time", async () => {
+  const started: ReturnType<typeof fakeStream>[] = [];
+  let now = 0;
+  const watch = new CpuWatch({
+    config: {
+      ...DEFAULT_CPU_WATCH_CONFIG,
+      remotes: [{ name: "cloud", command: "fake" }],
+    },
+    changed: () => {},
+    spawn: () => {
+      const fake = fakeStream();
+      started.push(fake);
+      return fake.stream;
+    },
+    now: () => now,
+    backoffMs: 10,
+    silentMs: 30,
+    minGapMs: 0,
+  });
+  watch.start();
+  started[0].push("5");
+  await tick();
+  // Quiet past silentMs: killed, and shown as silent.
+  now = 100_000;
+  await tick(60);
+  assert((started[0].stream as Stream & { killed: boolean }).killed);
+  assertEquals(watch.status()[0].error, "silent");
+  assertEquals(started.length, 2);
+  // The new run is not judged by the old sample.
+  await tick(60);
+  assert(!(started[1].stream as Stream & { killed: boolean }).killed);
+  watch.stop();
+});
+
+Deno.test("shellSpawn's kill ends what the shell's children started", async () => {
+  const stream = shellSpawn("sh -c 'sleep 31.4159' | cat");
+  await tick(200);
+  stream.kill();
+  await stream.status;
+  await tick(200);
+  const left = await new Deno.Command("pgrep", {
+    args: ["-f", "sleep 31.4159"],
+    stdout: "piped",
+  }).output();
+  assertEquals(new TextDecoder().decode(left.stdout).trim(), "");
+});
+
+Deno.test("CpuWatch keeps at most one sample a second, and tells the page sparingly", async () => {
+  let now = 1_000_000;
+  let told = 0;
+  const fake = fakeStream();
+  const watch = new CpuWatch({
+    config: {
+      ...DEFAULT_CPU_WATCH_CONFIG,
+      remotes: [{ name: "cloud", command: "fake" }],
+    },
+    changed: () => told++,
+    spawn: () => fake.stream,
+    now: () => now,
+    notifyMs: 500,
+  });
+  watch.start();
+  for (let i = 0; i < 20; i++) {
+    fake.push(String(i));
+    await tick();
+    now += 100;
+  }
+  await tick();
+  assertEquals(told, 1, "the first sample at once, the rest held");
+  assertEquals(watch.status()[0].max, 10);
+  await tick(600);
+  assertEquals(told, 2);
+  watch.stop();
 });

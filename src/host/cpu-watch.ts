@@ -48,6 +48,10 @@ export const MAX_BACKOFF_MS = 5 * 60_000;
 export const SILENT_MS = 2 * 60_000;
 /** A last sample older than this is no data. */
 export const STALE_MS = 60_000;
+/** Samples closer together than this are dropped: a bound on memory. */
+export const MIN_GAP_MS = 1_000;
+/** The pages are told at most once in this. */
+export const NOTIFY_MS = 10_000;
 
 /** A line's percent, or null for a line that is not one. */
 export function parseCpuLine(line: string): number | null {
@@ -85,7 +89,12 @@ export function remoteStatus(
   );
   const last = kept.at(-1);
   const fresh = last !== undefined && now - last.at <= STALE_MS;
-  const values = kept.map((s) => s.cpu);
+  let min = Infinity;
+  let max = -Infinity;
+  for (const sample of kept) {
+    min = Math.min(min, sample.cpu);
+    max = Math.max(max, sample.cpu);
+  }
   // Hot: samples reach back the whole span, and none of them is under.
   const since = now - config.hotMinutes * 60_000;
   const recent = kept.filter((s) => s.at >= since);
@@ -95,8 +104,8 @@ export function remoteStatus(
     name,
     points,
     current: fresh ? Math.round(last.cpu) : null,
-    min: values.length ? Math.round(Math.min(...values)) : null,
-    max: values.length ? Math.round(Math.max(...values)) : null,
+    min: kept.length ? Math.round(min) : null,
+    max: kept.length ? Math.round(max) : null,
     lastAt: last?.at ?? null,
     hot,
     ...(error && !fresh ? { error } : {}),
@@ -126,26 +135,61 @@ export function shellSpawn(command: string): Stream {
   const lines = child.stdout
     .pipeThrough(new TextDecoderStream())
     .pipeThrough(splitLines());
+  let exited = false;
+  const status = child.status.then((s) => {
+    exited = true;
+    return s.signal ? `stopped by ${s.signal}` : `exited ${s.code}`;
+  });
   return {
     lines,
     kill() {
-      // The shell's children first (an ssh, an awk), so none is left
-      // behind: what they start in turn ends when its output has no reader.
-      try {
-        new Deno.Command("pkill", {
-          args: ["-TERM", "-P", String(child.pid)],
-          stdout: "null",
-          stderr: "null",
-        }).outputSync();
-      } catch { /* nothing to kill */ }
+      // Only while the shell lives: after, its pid may be another's.
+      if (exited) return;
+      // Everything under the shell, deepest last found first: an ssh that
+      // gcloud started is the shell's grandchild, and a hung one would hold
+      // the output open and never see a broken pipe.
+      for (const pid of descendants(child.pid).reverse()) {
+        try {
+          Deno.kill(pid, "SIGTERM");
+        } catch { /* gone already */ }
+      }
       try {
         child.kill("SIGTERM");
       } catch { /* gone already */ }
     },
-    status: child.status.then((s) =>
-      s.signal ? `stopped by ${s.signal}` : `exited ${s.code}`
-    ),
+    status,
   };
+}
+
+/** Every process under `root`, by `ps`, nearest first. */
+export function descendants(root: number): number[] {
+  let text = "";
+  try {
+    text = new TextDecoder().decode(
+      new Deno.Command("ps", {
+        args: ["-Ao", "pid=,ppid="],
+        stdout: "piped",
+        stderr: "null",
+      }).outputSync().stdout,
+    );
+  } catch {
+    return [];
+  }
+  const children = new Map<number, number[]>();
+  for (const line of text.split("\n")) {
+    const [pid, ppid] = line.trim().split(/\s+/).map(Number);
+    if (!pid || !ppid) continue;
+    children.set(ppid, [...(children.get(ppid) ?? []), pid]);
+  }
+  const found: number[] = [];
+  const queue = [root];
+  while (queue.length) {
+    for (const pid of children.get(queue.shift()!) ?? []) {
+      found.push(pid);
+      queue.push(pid);
+    }
+  }
+  return found;
 }
 
 function splitLines(): TransformStream<string, string> {
@@ -171,6 +215,8 @@ export interface CpuWatchOptions {
   backoffMs?: number;
   maxBackoffMs?: number;
   silentMs?: number;
+  notifyMs?: number;
+  minGapMs?: number;
 }
 
 class Remote {
@@ -178,6 +224,8 @@ class Remote {
   error = "starting";
   stream: Stream | null = null;
   startedAt = 0;
+  /** The watchdog killed this run for saying nothing. */
+  silenced = false;
   backoff: number;
   timer: ReturnType<typeof setTimeout> | undefined;
   constructor(readonly spec: CpuRemote, backoff: number) {
@@ -193,6 +241,8 @@ export class CpuWatch {
   #stopped = true;
   #watchdog: ReturnType<typeof setInterval> | undefined;
   #shownFresh = "";
+  #toldAt = 0;
+  #notifyTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: CpuWatchOptions) {
     this.#options = options;
@@ -228,16 +278,23 @@ export class CpuWatch {
     // A hung command is started again, and a chip whose last sample has
     // gone stale goes to no data.
     this.#watchdog = setInterval(() => {
-      const now = this.#now();
-      for (const remote of this.#remotes) {
-        const last = remote.samples.at(-1)?.at ?? remote.startedAt;
-        if (remote.stream && now - last > silent) {
-          remote.error = "silent";
-          remote.stream.kill();
+      try {
+        const now = this.#now();
+        for (const remote of this.#remotes) {
+          // Since the latest sample, or since this run began if later.
+          const last = Math.max(
+            remote.samples.at(-1)?.at ?? 0,
+            remote.startedAt,
+          );
+          if (remote.stream && !remote.silenced && now - last > silent) {
+            remote.silenced = true;
+            remote.stream.kill();
+          }
         }
+        if (this.#fresh() !== this.#shownFresh) this.#changed(true);
+      } catch (error) {
+        console.error("helm: the CPU watch failed", error);
       }
-      const fresh = this.#fresh();
-      if (fresh !== this.#shownFresh) this.#changed();
     }, Math.min(15_000, silent));
   }
 
@@ -249,6 +306,8 @@ export class CpuWatch {
   stop(): void {
     this.#stopped = true;
     clearInterval(this.#watchdog);
+    clearTimeout(this.#notifyTimer);
+    this.#notifyTimer = undefined;
     for (const remote of this.#remotes) {
       clearTimeout(remote.timer);
       remote.stream?.kill();
@@ -256,7 +315,24 @@ export class CpuWatch {
     }
   }
 
-  #changed(): void {
+  /**
+   * Tells the pages, at most once in `NOTIFY_MS` (a sample comes every few
+   * seconds, the graph moves a point a minute), unless `now`.
+   */
+  #changed(now = false): void {
+    if (this.#stopped) return;
+    const wait = this.#toldAt + (this.#options.notifyMs ?? NOTIFY_MS) -
+      Date.now();
+    if (!now && wait > 0) {
+      this.#notifyTimer ??= setTimeout(() => {
+        this.#notifyTimer = undefined;
+        this.#changed(true);
+      }, wait);
+      return;
+    }
+    clearTimeout(this.#notifyTimer);
+    this.#notifyTimer = undefined;
+    this.#toldAt = Date.now();
     const status = this.status();
     this.#shownFresh = status.map((s) => s.current === null ? 0 : 1).join("");
     this.#options.changed(status);
@@ -274,27 +350,39 @@ export class CpuWatch {
     }
     remote.stream = stream;
     remote.startedAt = this.#now();
+    remote.silenced = false;
     void (async () => {
+      // Read until the output ends or the command exits, whichever is
+      // first: a grandchild may hold the output open after it.
+      const ended = stream.status.then(() => null, () => null);
+      const lines = stream.lines[Symbol.asyncIterator]();
       try {
-        for await (const line of stream.lines) {
-          const cpu = parseCpuLine(line);
+        while (true) {
+          const next = await Promise.race([lines.next(), ended]);
+          if (next === null || next.done) break;
+          const cpu = parseCpuLine(next.value);
           if (cpu === null) continue;
           const now = this.#now();
+          const last = remote.samples.at(-1);
+          if (last && now - last.at < (this.#options.minGapMs ?? MIN_GAP_MS)) {
+            continue;
+          }
           remote.samples.push({ at: now, cpu });
           while (
             remote.samples.length && remote.samples[0].at <= now - WINDOW_MS
           ) remote.samples.shift();
           remote.backoff = this.#backoffMs;
           remote.error = "";
-          this.#changed();
+          this.#changed(remote.samples.length === 1);
         }
       } catch { /* its output broke off: as an exit */ }
+      void lines.return?.().catch(() => {});
       const how = await stream.status.catch(() => "failed");
       if (remote.stream !== stream) return;
       remote.stream = null;
       if (this.#stopped) return;
-      if (remote.error !== "silent") remote.error = how;
-      this.#changed();
+      remote.error = remote.silenced ? "silent" : how;
+      this.#changed(true);
       this.#retry(remote);
     })();
   }

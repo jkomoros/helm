@@ -127,15 +127,16 @@ Actions (`.github/workflows/check.yml`) on every pull request and push to main.
   open on the orchestrator. Two rounds, with a pause after each turn ends longer
   than the server's 150 ms coalescing, so each turn's overview and rows go out
   as they would at a human pace. Children's reports are report-sized (1.5 KB).
-  - It is sent about 2,340 bytes per provider event (events 72 KB, session rows
-    52 KB, overviews 105 KB over 98 events), and fails above 3,500. Bytes hardly
-    depend on the machine, so this budget is tight.
-  - With overview coalescing off (`OVERVIEW_COALESCE_MS = 0`), it is sent about
-    4,470 bytes per event and fails.
-  - CPU, for the server and the socket reading it back, is about 4.2 ms per
+  - Before overview diffs (#107) it was sent about 2,340 bytes per provider
+    event (events 72 KB, session rows 52 KB, overviews 105 KB over 98 events).
+    With them, about 1,600 (overview diffs 32 KB). It fails above 2,000, which
+    whole overviews would cross again. Bytes hardly depend on the machine, so
+    this budget is tight.
+  - Before #107, with overview coalescing off (`OVERVIEW_COALESCE_MS = 0`), it
+    was sent about 4,470 bytes per event. With diffs that is about 1,900: small
+    diffs make coalescing matter less.
+  - CPU, for the server and the socket reading it back, is about 3.5 ms per
     event, against a budget of 15.
-  - Overview diffs (item 3 below) would shrink the overview bytes; tighten the
-    byte budget once they land.
 
 ## Still worth doing, ranked
 

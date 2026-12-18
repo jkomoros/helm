@@ -383,10 +383,10 @@ Deno.test("an orchestrator and its children talking over the bus cost little CPU
  * server putting messages together, and the socket reading them back). The
  * family is played with a pause after each turn ends, longer than the
  * server's coalescing, so each turn's overview and rows go out as they would
- * at a human pace. Overviews dominate the bytes; sending a diff of them
- * (docs/perf.md, "Send the page less") would let this budget tighten.
+ * at a human pace. The bound is tight: bytes hardly depend on the machine,
+ * and whole overviews in place of their diffs would cross it.
  */
-const PAGE_BUDGET_BYTES_PER_EVENT = 3_500;
+const PAGE_BUDGET_BYTES_PER_EVENT = 2_000;
 const PAGE_BUDGET_MS_PER_EVENT = 15;
 
 Deno.test("a page open on an orchestrator is sent little per event", async () => {

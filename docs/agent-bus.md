@@ -734,11 +734,21 @@ kept for the user anyway, with why helm refused it (`archiveRequest.refused`),
 and the page offers "Archive anyway" with that line; once main is green it
 stands as an ordinary request. An open pull request or pending CI offers
 nothing. Where gh cannot say (not installed, offline), nothing blocks, and the
-reply says so. A standing request is looked at again whenever helm reads the
-session's pull requests (the rail, a turn's end, the lifecycle watch): blocked,
-helm takes it back (`withdrawn`, with why) and holds it in memory, and offers it
-again (`requested`) once nothing blocks. The user can archive any session at any
-time.
+reply says so.
+
+A message the session drafted for the user to send (`ask_user_to_send`) that
+still waits on them (not marked Sent or done, not answered) holds a request too,
+and is checked first: archived, the session would take the unsent draft with it
+out of the user's sight. `request_archive` refuses, saying so, and keeps the
+request for the user (`to: "user"`, its log `why` "held: ..."); while the draft
+waits, the page's archive card reads "Asked to be archived; helm held it" with
+**Archive anyway**, and once the user marks the draft Sent it is an ordinary
+request (`archiveHeld` in `src/client/session-model.ts`). `archive_child`
+refuses such a child too, and its request falls to the user. A standing request
+is looked at again whenever helm reads the session's pull requests (the rail, a
+turn's end, the lifecycle watch): blocked, helm takes it back (`withdrawn`, with
+why) and holds it in memory, and offers it again (`requested`) once nothing
+blocks. The user can archive any session at any time.
 
 The page offers a request that is the user's only once the session rests (idle,
 or stopped on an error): an Archive card, with the reason, Archive, "Keep it,

@@ -366,20 +366,24 @@ Two halves with a narrow boundary between them, in one process for now.
   its turn; helm watches, and wakes it with a prompt saying which. Its row is
   quiet meanwhile, the user's message ends the wait, and a deadline asks the
   user rather than waking the agent. `waiting_on_user` is a wait on the user.
-  `ask_user_to_send` is one too, with a short message the agent drafted for the
-  user to send a collaborator (point them at an issue and ask their view): Needs
-  you shows it as a card with the draft to edit, **Copy**, **Open** (a link the
-  agent gave to the app or thread) and **Sent**, and a box that passes the reply
-  back as the user's own message. helm never sends it. `request_approval` is one
-  too, for an act the agent stopped short of because it needs the user's go
-  (merge, deploy, send): Needs you shows an **Approve** card for it, even for a
-  child, and Approve gives the agent the user's words "Approved: <act>", which
-  widen no permission. A turn that ends saying it "needs your go" in prose alone
-  gets the same card, guessed from its words (`awaitingGo` in `attention.ts`).
-  One that hands the user a step to do by hand ("copy this brief to your
-  agents", "run this on your machine"; `awaitingStep`) gets a "Seems to wait for
-  you" card: **Done**, a box, **Not waiting on me**, and for a brief left to
-  copy, **Propose as a session**, which asks the agent to propose it with
+  `ask_user_to_send` is one too, with a message the agent drafted for the user
+  to send someone else (a note for a collaborator, an email, a chat message):
+  any text meant for someone other than the user goes through it, never a plain
+  reply, one call per message, and a corrected draft replaces the one before.
+  Needs you shows it as a card with the draft to edit (a long one folded, with
+  **More**), **Copy** (the whole text), **Open** (a link the agent gave to the
+  app or thread) and **Sent**, and a box that passes the reply back as the
+  user's own message. helm never sends it, and holds the session's request to be
+  archived until the draft is marked Sent. `request_approval` is one too, for an
+  act the agent stopped short of because it needs the user's go (merge, deploy,
+  send): Needs you shows an **Approve** card for it, even for a child, and
+  Approve gives the agent the user's words "Approved: <act>", which widen no
+  permission. A turn that ends saying it "needs your go" in prose alone gets the
+  same card, guessed from its words (`awaitingGo` in `attention.ts`). One that
+  hands the user a step to do by hand ("copy this brief to your agents", "run
+  this on your machine"; `awaitingStep`) gets a "Seems to wait for you" card:
+  **Done**, a box, **Not waiting on me**, and for a brief left to copy,
+  **Propose as a session**, which asks the agent to propose it with
   `spawn_session` instead. `docs/self-park.md` has the design.
 
 - `spare.ts`, `dreams.ts`, `spare-run.ts`: spare quota. Usage shows how much of

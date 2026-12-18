@@ -65,7 +65,10 @@ avoid finishing."
 `park_until({conditions: [{kind: "user", action}], summary: action})`.
 `ask_user_to_send(to, via, message, link?)` is the same wait, its
 `helm.waiting-on-user` event carrying the draft (`send`), so the card shows the
-message to copy and send, and a box for the reply.
+message to copy and send, and a box for the reply. The draft is the whole
+message, Markdown and all (at most 12,000 characters); as the newest such event
+is the one that counts, a corrected draft replaces the one before. While it
+waits on the user, `request_archive` is held (docs/agent-bus.md).
 `request_approval(act, detail?, link?)` is the same wait again, its event
 carrying the act (`approve`): the card says what the agent would do, with
 **Approve** (the user's message "Approved: <act>"), **Don't**, and a box to tell

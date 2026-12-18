@@ -1,6 +1,9 @@
 import { assertEquals } from "@std/assert";
 import {
   archiveAsk,
+  archiveHeld,
+  DRAFT_FOLDED_ROWS,
+  draftRows,
   fullModelId,
   nextAfterArchive,
   serviceAndModel,
@@ -86,4 +89,43 @@ Deno.test("archiving the open session moves to the next row, else the one above"
   // Listed twice (the same session in two places): never itself.
   assertEquals(nextAfterArchive(["a", "b", "a"], "a"), "b");
   assertEquals(nextAfterArchive(["b", "a", "a"], "a"), "b");
+});
+
+Deno.test("archiveHeld says why helm held a request, or nothing", () => {
+  const send = { to: "bob", via: "chat", message: "hi" };
+  assertEquals(
+    archiveHeld({ archiveRequest: null, asks: false }),
+    undefined,
+  );
+  const red = archiveHeld({
+    archiveRequest: { reason: "x", at: "", to: "user", refused: "#7 red" },
+    asks: false,
+  });
+  assertEquals(red?.includes("#7 red"), true);
+  const draft = archiveHeld({
+    archiveRequest: { reason: "x", at: "", to: "user" },
+    asks: true,
+    awaits: { kind: "action", action: "Send bob", send },
+  });
+  assertEquals(draft?.includes("to bob on chat"), true);
+  // Sent: no longer asks, so nothing holds it.
+  assertEquals(
+    archiveHeld({
+      archiveRequest: { reason: "x", at: "", to: "user" },
+      asks: false,
+      awaits: { kind: "action", action: "Send bob", send },
+    }),
+    undefined,
+  );
+});
+
+Deno.test("draftRows sizes a draft to show whole, folding long ones", () => {
+  assertEquals(draftRows("hi"), 3);
+  assertEquals(draftRows("a\nb\nc\nd"), 4);
+  assertEquals(draftRows("x".repeat(150)), 3);
+  assertEquals(draftRows("x".repeat(300)), 5);
+  assertEquals(
+    draftRows(Array(20).fill("- a point").join("\n")) > DRAFT_FOLDED_ROWS,
+    true,
+  );
 });

@@ -426,10 +426,19 @@ export const FOLLOW_UP_NUDGE = " If you noticed worthwhile follow-ups you " +
   "did not do, propose them with propose_dream before you end your turn; " +
   "none is fine.";
 const MAX_WAITING_ACTION = 300;
+/** Why a session with a draft still to send is not archived yet. */
+function unsentWhy(draft: SendDraft): string {
+  return `a message you drafted to ${draft.to} on ${draft.via} waits for ` +
+    `the user to send it`;
+}
+
 /** The longest `to` or `via` of a message for the user to send. */
 const MAX_SEND_NAME = 60;
-/** The longest draft: a short message, not a report. */
-const MAX_SEND_MESSAGE = 1_000;
+/**
+ * The longest draft: room for a whole message (a list, a snippet of code, a
+ * few paragraphs), though most are a few sentences.
+ */
+const MAX_SEND_MESSAGE = 12_000;
 /** An approval's act, and the detail beside it. */
 const MAX_APPROVAL_ACT = 200;
 const MAX_APPROVAL_DETAIL = 600;
@@ -671,11 +680,16 @@ sessions at once. ${choice}
   "that needs your go" in prose alone: the card is how the user sees it
   and approves it, in your session and under Needs you, even when you
   have a parent. Approve reaches you as the user's "Approved: <act>".
-- When the user will want to tell someone else about the work (point a
-  collaborator at an issue, PR or doc you filed and ask their view), draft
-  one short message for them with ask_user_to_send: a sentence or two in
-  their voice, with the link. Never send it yourself. Then carry on, or end
-  your turn: the user relays the answer as a message of theirs.
+- Any text meant for someone other than the user (a note for a
+  collaborator, an email, a chat message, a reply to someone's comment)
+  goes through ask_user_to_send, never left in a plain reply, where the
+  user loses it: helm lists it under Needs you with the draft to copy,
+  until they mark it Sent. One call per message, in the user's voice, as
+  long as it needs to be and no longer. If the draft changes, call it
+  again with the whole corrected text: the new draft replaces the old.
+  Never send it yourself. Then carry on, or end your turn: the user relays
+  the answer as a message of theirs. helm does not archive a session
+  while a draft of it waits to be sent.
 - When you end a turn blocked on something outside you that will happen
   later (a pull request merging, CI going green, a commit landing or
   deploying, another session finishing, a time), call park_until with what would let you continue, then end your
@@ -1755,13 +1769,18 @@ export class Bus {
       ),
       tool(
         "ask_user_to_send",
-        "Drafts a short message for the user to send someone outside helm " +
-          "(point a collaborator at an issue, pull request or doc, and ask " +
-          "their view), and lists this session under Needs you with it: " +
-          "the draft to edit and copy, a button to open the link you give, " +
-          "Sent, and a box where the user pastes the reply back to you. " +
-          "helm never sends it: the user does. Their reply comes back as a " +
-          "message from the user. Call it before you end your turn.",
+        "Drafts a message for the user to send someone outside helm (a " +
+          "note for a collaborator, an email, a chat message), and lists " +
+          "this session under Needs you with it: the draft to edit and " +
+          "copy, a button to open the link you give, Sent, and a box where " +
+          "the user pastes the reply back to you. Any text meant for " +
+          "someone other than the user goes through this tool, never in a " +
+          "plain reply, where the user loses it. One call per message; if " +
+          "the draft changes, call it again with the whole corrected text, " +
+          "which replaces the old. helm never sends it: the user does. " +
+          "Their reply comes back as a message from the user. While the " +
+          "draft waits to be sent, request_archive is refused. Call it " +
+          "before you end your turn.",
         {
           to: {
             type: "string",
@@ -1773,9 +1792,10 @@ export class Bus {
           },
           message: {
             type: "string",
-            description: "The draft, SHORT: one to three sentences in the " +
-              "user's voice, with the link to what you filed, ending on " +
-              "what you want to know.",
+            description: "The whole draft, in the user's voice, ready to " +
+              "send: Markdown is fine (lists, code, a few paragraphs). Keep " +
+              "it as short as it can be: with the link to what you filed, " +
+              "ending on what you want to know.",
           },
           link: {
             type: "string",
@@ -3841,6 +3861,29 @@ export class Bus {
         );
       }
     }
+    // A message it drafted for the user to send, still unsent, is work
+    // left: the user would lose it with the session. The request is kept
+    // for the user, who is offered to archive it anyway, and offered it
+    // plainly once they mark the draft Sent.
+    const draft = this.#unsentDraft(caller.id);
+    if (draft) {
+      this.#port.setArchiveRequest(
+        caller.id,
+        { reason, at: new Date(this.#now()).toISOString(), to: "user" },
+        {
+          action: "requested",
+          reason,
+          to: "user",
+          why: `held: ${unsentWhy(draft)}`,
+        },
+      );
+      throw new BusError(
+        `${unsentWhy(draft)}, so helm does not archive this session yet. ` +
+          `Say in your final message that it waits to be sent, and end ` +
+          `your turn. Once the user marks it Sent, they are offered to ` +
+          `archive this session; meanwhile they may archive it anyway.`,
+      );
+    }
     const gate = await this.#gate(caller.id);
     if (gate.unfinished.length > 0) {
       // Merged, and only red CI on main in the way: the user may judge
@@ -4118,6 +4161,20 @@ export class Bus {
     return null;
   }
 
+  /**
+   * The message a session drafted for the user to send (`ask_user_to_send`),
+   * while it still waits on them: not marked Sent or done, not answered.
+   */
+  #unsentDraft(sessionId: string): SendDraft | null {
+    const session = this.#port.store.session(sessionId);
+    if (!session) return null;
+    const { asks, awaits } = attentionOf(
+      session,
+      this.#port.store.attention(sessionId),
+    );
+    return asks && awaits?.kind === "action" ? awaits.send ?? null : null;
+  }
+
   /** A wait on the user, with a message for them to send. */
   async #askUserToSend(
     callerId: string,
@@ -4129,8 +4186,8 @@ export class Bus {
     const message = this.#text(args.message, "message").trim();
     if (message.length > MAX_SEND_MESSAGE) {
       throw new BusError(
-        `message is ${message.length} characters; keep it to a couple of ` +
-          `sentences (at most ${MAX_SEND_MESSAGE}).`,
+        `message is ${message.length} characters; at most ` +
+          `${MAX_SEND_MESSAGE}. Shorten it, or link to a doc for the rest.`,
       );
     }
     let link: string | undefined;
@@ -4149,7 +4206,8 @@ export class Bus {
       summary: action.slice(0, MAX_SUMMARY),
     }, { send: { to, via, message, ...(link ? { link } : {}) } });
     return "Noted. When this turn ends, helm lists this session under Needs " +
-      "you with your draft, for the user to send. You do not send it. " +
+      "you with your draft, for the user to send; it replaces any draft " +
+      "of yours before it. You do not send it. " +
       "Their reply, if they pass it on, comes to you as a message from " +
       "the user. Say in your final message that a message waits to be " +
       "sent, and end your turn.";
@@ -4226,6 +4284,11 @@ export class Bus {
   #notDone(child: StoredSession): string | null {
     if (live(child.status) || child.status === "listening") {
       return `is still ${child.status}`;
+    }
+    const draft = this.#unsentDraft(child.id);
+    if (draft) {
+      return `has a message to ${draft.to} on ${draft.via} that the user ` +
+        `has not marked Sent`;
     }
     if (child.heldCount > 0) {
       return "is waiting on the user to answer a permission request";

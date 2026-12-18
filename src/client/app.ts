@@ -6071,6 +6071,7 @@ export class HelmApp extends LitElement {
                 .width}"
                 height="${chip.height}" aria-hidden="true"
               >
+                <rect width="${chip.width}" height="${chip.height}" rx="1.5" />
                 <path d="${chip.path}" />
               </svg>
               <span class="value">${chip.value}</span>

@@ -60,5 +60,13 @@
         }
       ]
     }
+  },
+  "cpuWatch": {
+    "remotes": [
+      {
+        "name": "cloud",
+        "command": "ssh -o BatchMode=yes host.example vmstat -n 5 | awk '/ id /{for(i=1;i<=NF;i++)if($i==\"id\")c=i;next} c&&$c~/^[0-9]+$/{if(n++)print 100-$c; fflush()}'"
+      }
+    ]
   }
 }

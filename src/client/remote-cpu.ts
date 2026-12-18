@@ -22,7 +22,7 @@ export interface RemoteCpuChip {
 }
 
 export const SPARK_WIDTH = 30;
-export const SPARK_HEIGHT = 10;
+export const SPARK_HEIGHT = 12;
 
 /** A line through the points, 0 at the bottom and 100 at the top; a gap breaks it. */
 export function sparkPath(

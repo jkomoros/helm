@@ -1523,9 +1523,14 @@ button.plain.show-done.open .chevron {
 .remote-cpu-chip path {
   fill: none;
   stroke: currentColor;
-  stroke-width: 1.2;
+  stroke-width: 1.1;
   stroke-linejoin: round;
   stroke-linecap: round;
+}
+
+.remote-cpu-chip rect {
+  fill: currentColor;
+  opacity: 0.1;
 }
 
 .remote-cpu-chip.hot {
@@ -4948,7 +4953,7 @@ ol.dream-list > .dream::before {
 
 .claim-graph .edge {
   stroke: var(--muted);
-  stroke-width: 1.2;
+  stroke-width: 1.1;
 }
 
 .claim-graph .edge.proposed {

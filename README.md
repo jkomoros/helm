@@ -334,6 +334,12 @@ Two halves with a narrow boundary between them, in one process for now.
   that spent it (the user, other sessions, restarts, wake-ups), and flags
   restarts, a permission asked again and again, and the top effort tier
   (`spend.ts`, docs/spend.md).
+- Other machines' CPU. Where the work runs on a machine elsewhere, a small chip
+  for each in the sidebar's footer graphs its CPU over the last half hour, with
+  the latest value, tinted when it stays high, so a glance says when something
+  there looks off; clicking it opens the new-session form to look into it. Each
+  is a command in config (`cpuWatch.remotes`) that keeps running and prints a
+  busy percent a line; helm restarts it with a backoff (`cpu-watch.ts`).
 
 - `waits.ts`: self-park. An agent blocked on something that will happen later
   calls `park_until` with what would let it continue (a time, another session's

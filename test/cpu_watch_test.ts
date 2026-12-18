@@ -213,7 +213,7 @@ Deno.test("the chip: sparkline, value, tone and title", () => {
   const chip = remoteCpuChip(status, now);
   assertEquals(chip.value, "34%");
   assertEquals(chip.tone, "");
-  assertEquals(chip.path, "M0 9.5M30 0.5");
+  assertEquals(chip.path, "M0 11.5M30 0.5");
   assert(chip.title.includes("Now: 34%"));
   assert(chip.title.includes("Last 30 min: 0% to 100%"));
   assert(chip.title.includes("Last sample: 10 s ago"));
@@ -226,7 +226,7 @@ Deno.test("the chip: sparkline, value, tone and title", () => {
   assertEquals(off.value, "no data");
   assertEquals(off.tone, "off");
   assert(off.title.includes("No data (exited 255)"));
-  assertEquals(sparkPath([50, 50]), "M0 5L30 5");
+  assertEquals(sparkPath([50, 50]), "M0 6L30 6");
   assertEquals(sparkPath([]), "");
   assertEquals(ago(now - 3 * MIN, now), "3 min ago");
 });

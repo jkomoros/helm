@@ -376,6 +376,7 @@ import {
 import { KeeperError, keeperEvent, keepOf, unkeepOf } from "./keepers.ts";
 import { ackOf, AnswerAckError, answerAckEvent } from "./answer-ack.ts";
 import { quoteAnswer, Relays } from "./relays.ts";
+import { foldedAsks } from "./folded-asks.ts";
 import {
   DEFAULT_SELF_PARK_CONFIG,
   type LimitGate,
@@ -6661,6 +6662,7 @@ export class AgentHost implements HostApi {
     if (REPLIES.has(command.kind) && fromHuman(command.issuedBy)) {
       this.#unparkFor(sessionId, "replied");
       this.#settleRelays(command, sessionId);
+      this.#settleFolds(command, sessionId);
     }
     switch (command.kind) {
       case "start":
@@ -11383,6 +11385,54 @@ export class AgentHost implements HostApi {
         );
       }
       this.#doneAsking(link.childId, command.issuedBy);
+    }
+  }
+
+  /**
+   * The asks of `sessionId`'s family that fold into a descendant's open
+   * pitch or plan (folded-asks.ts), as the sidebar shows them.
+   */
+  #familyFolds(sessionId: string): Map<string, string> {
+    let root = this.#store.session(sessionId);
+    for (let hops = 0; root?.parentId && hops < 16; hops++) {
+      const up = this.#store.session(root.parentId);
+      if (!up) break;
+      root = up;
+    }
+    if (!root) return new Map();
+    const family = [root, ...(this.#bus?.descendants(root.id) ?? [])];
+    return foldedAsks(family.map((member) => {
+      const { asks, awaits } = this.#attentionOf(member);
+      const wait = this.#waitOf(member).wait;
+      return {
+        id: member.id,
+        parentId: member.parentId,
+        archived: member.archived,
+        asks,
+        ...(awaits ? { awaits } : {}),
+        ...(member.parked ? { parked: true } : {}),
+        ...(wait ? { wait } : {}),
+      };
+    }));
+  }
+
+  /**
+   * The user answers one of a pitch or plan asked twice, below and again
+   * above it (folded-asks.ts): the other is done. Answered below, in words
+   * or a decision, the ancestors that passed it on are; a decision on the
+   * ancestor's own card takes the one below off the overview, as a held
+   * question answered above does. Words to the ancestor alone leave the
+   * one below: they may be about something else.
+   */
+  #settleFolds(command: Command, sessionId: string): void {
+    if (command.kind !== "prompt" && command.kind !== "decide") return;
+    const folds = this.#familyFolds(sessionId);
+    for (const [above, below] of folds) {
+      if (below === sessionId) this.#doneAsking(above);
+    }
+    const below = folds.get(sessionId);
+    if (below && command.kind === "decide") {
+      this.#doneAsking(below, command.issuedBy);
     }
   }
 

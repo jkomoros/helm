@@ -5,6 +5,7 @@
  */
 
 import type {
+  KeepAwakeStatus,
   MachineDescription,
   ModelDescription,
   ProviderDescription,
@@ -795,6 +796,10 @@ export interface HeaderMenuContext {
   quiet?: boolean;
   /** Opens the sheet a demo's quiet starts from, or ends it. */
   toggleQuiet?: () => void;
+  /** Keep awake, on a helm that can hold the Mac awake. */
+  keepAwake?: KeepAwakeStatus;
+  /** Turns keep awake on or off. */
+  toggleKeepAwake?: () => void;
   /** Opens the Running panel: what is at work, and stopping it. */
   openRunning?: () => void;
   /** How many sessions have a turn running now. */
@@ -882,6 +887,17 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
           ? "Let helm and its agents carry on as usual"
           : "No chimes, updates, tests or builds until a time you pick",
         run: context.toggleQuiet,
+      }]
+      : []),
+    ...(context.keepAwake && context.toggleKeepAwake
+      ? [{
+        kind: "action" as const,
+        label: "Keep Mac awake",
+        checked: context.keepAwake.on,
+        title: context.keepAwake.on
+          ? `While agents work on good power, the Mac does not sleep. ${context.keepAwake.line}`
+          : "The Mac sleeps as usual while agents work",
+        run: context.toggleKeepAwake,
       }]
       : []),
     {

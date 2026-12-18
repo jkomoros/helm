@@ -11,7 +11,7 @@
 
 import { updateText } from "../client/banner-text.ts";
 import type { UpdateStatus } from "../web/protocol.ts";
-import type { CheckoutReport, QuietStatus } from "./types.ts";
+import type { CheckoutReport, KeepAwakeStatus, QuietStatus } from "./types.ts";
 
 export interface HelmStatusInput {
   /** The commit whose code is live now; null if helm does not know. */
@@ -21,6 +21,8 @@ export interface HelmStatusInput {
   /** The deployer's status, as the pages get it. */
   update: UpdateStatus | null;
   quiet: QuietStatus;
+  /** Keep awake, on a helm that can hold the Mac awake. */
+  keepAwake?: KeepAwakeStatus;
   /** What is out of place in the checkout, or null. */
   checkout: CheckoutReport | null;
   now: number;
@@ -68,6 +70,14 @@ export function helmStatusText(input: HelmStatusInput): string {
     );
   } else {
     out.push("Quiet mode is off.");
+  }
+
+  if (input.keepAwake) {
+    out.push(
+      input.keepAwake.on
+        ? `Keep awake is on. ${input.keepAwake.line}`
+        : "Keep awake is off (the user's switch): the Mac may sleep.",
+    );
   }
 
   if (checkout) {

@@ -1,0 +1,306 @@
+/**
+ * Keep awake: while agents work, helm keeps the Mac from sleeping, so that
+ * the work goes on when the user steps away.
+ *
+ * It holds only when sleeping would cost work and staying up costs little:
+ * an agent is working (or was, within a short grace, so it does not flap
+ * between turns), the Mac is on mains power from a charger good enough to
+ * keep it charged, and the battery is charged or nearly. It starts only on
+ * an unlocked Mac: the user was there, so this is their work going on, not
+ * a Mac woken in a bag. Once held, a later lock does not release it, so the
+ * work goes on overnight.
+ *
+ * The hold is `caffeinate -i -w <helm's pid>`: idle system sleep is
+ * prevented (the display still sleeps, and the screen still locks), nothing
+ * of the machine's settings changes, and `-w` ends it with helm, so it never
+ * outlives helm, whatever way helm ends. helm cannot wake a sleeping Mac,
+ * and does not try; closing the lid still sleeps it.
+ *
+ * Wi-Fi is not among the conditions: macOS hides the network's name from
+ * command-line tools that lack Location permission, so a rule on it could
+ * not be met. The user's switch, kept in the database, turns it all off.
+ */
+
+import type { DatabaseSync } from "node:sqlite";
+import type { Power } from "./power.ts";
+import type { KeepAwakeStatus } from "./types.ts";
+export type { KeepAwakeStatus };
+
+export interface KeepAwakeConfig {
+  /** The switch's default, before the user first flips it. */
+  enabled: boolean;
+  /** Battery percentage from which it holds, unless pmset says charged. */
+  minPercent: number;
+  /** A charger under this many watts does not count; 0: any. */
+  minWatts: number;
+  /** Minutes it keeps holding after the last agent stops working. */
+  graceMinutes: number;
+}
+
+export const DEFAULT_KEEP_AWAKE_CONFIG: KeepAwakeConfig = {
+  enabled: true,
+  minPercent: 80,
+  minWatts: 30,
+  graceMinutes: 10,
+};
+
+/** What the decision is made from. */
+export interface KeepAwakeReading {
+  /** Sessions working now, and background tasks running. */
+  working: number;
+  /** When the last agent was seen working (ms), or null for never. */
+  lastWorkAt: number | null;
+  /** The power source: undefined not yet read, null a Mac with no battery. */
+  power: Power | null | undefined;
+  /** The screen is locked; null if it cannot be read. */
+  locked: boolean | null;
+  now: number;
+}
+
+export interface KeepAwakeDecision {
+  hold: boolean;
+  line: string;
+}
+
+const plural = (n: number, one: string, many: string) =>
+  `${n} ${n === 1 ? one : many}`;
+
+/** Whether to hold the Mac awake, and the line the page shows for it. */
+export function decideKeepAwake(
+  on: boolean,
+  holding: boolean,
+  reading: KeepAwakeReading,
+  config: KeepAwakeConfig,
+): KeepAwakeDecision {
+  const not = (why: string) => ({
+    hold: false,
+    line: `Not keeping awake: ${why}`,
+  });
+  if (!on) return { hold: false, line: "Keep awake is off." };
+
+  const { working, lastWorkAt, power, locked, now } = reading;
+  const graceMs = config.graceMinutes * 60_000;
+  let work: string;
+  if (working > 0) {
+    work = plural(working, "agent working", "agents working");
+  } else if (lastWorkAt !== null && now - lastWorkAt < graceMs) {
+    const minutes = Math.floor((now - lastWorkAt) / 60_000);
+    work = minutes < 1
+      ? "agents finished just now"
+      : `agents finished ${minutes} min ago`;
+  } else {
+    return not("no agent is working");
+  }
+
+  if (power === undefined) return not("power not read yet");
+  const parts = [work];
+  if (power === null) {
+    parts.push("on mains power");
+  } else {
+    if (power.onBattery) return not(`on battery (${power.percent}%)`);
+    const watts = power.watts ?? null;
+    if (watts !== null && config.minWatts > 0 && watts < config.minWatts) {
+      return not(
+        `the charger gives ${watts} W (needs ${config.minWatts} W)`,
+      );
+    }
+    if (!power.charged && power.percent < config.minPercent) {
+      return not(
+        `charging, at ${power.percent}% (holds from ${config.minPercent}%)`,
+      );
+    }
+    parts.push(watts !== null ? `on ${watts} W power` : "on mains power");
+    parts.push(`${power.percent}%`);
+  }
+
+  // The user must have been here when it began; a later lock is fine.
+  if (!holding && locked === true) return not("the screen is locked");
+  return { hold: true, line: `Keeping awake: ${parts.join(" · ")}` };
+}
+
+/** A running hold: a `caffeinate` process. */
+export interface AwakeHold {
+  stop(): void;
+  /** Settles when the process ends, by `stop` or by itself. */
+  exited: Promise<unknown>;
+}
+
+/** Starts `caffeinate -i -w <pid>`. */
+export function caffeinate(pid: number): AwakeHold {
+  const child = new Deno.Command("caffeinate", {
+    args: ["-i", "-w", String(pid)],
+    stdin: "null",
+    stdout: "null",
+    stderr: "null",
+  }).spawn();
+  return {
+    stop: () => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // Already gone.
+      }
+    },
+    exited: child.status,
+  };
+}
+
+const SCHEMA = `CREATE TABLE IF NOT EXISTS keep_awake (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled INTEGER NOT NULL
+)`;
+
+/** How often activity, power and the lock are looked at. */
+const TICK_MS = 30_000;
+
+export interface KeepAwakeOptions {
+  db: DatabaseSync;
+  config: KeepAwakeConfig;
+  now?: () => number;
+  /** Sessions with a turn working now. */
+  working: () => number;
+  power: () => Promise<Power | null>;
+  locked: () => Promise<boolean | null>;
+  /** Starts the hold. */
+  hold: () => AwakeHold;
+  changed: (status: KeepAwakeStatus) => void;
+}
+
+export class KeepAwake {
+  readonly #options: KeepAwakeOptions;
+  readonly #now: () => number;
+  #on: boolean;
+  #hold: AwakeHold | null = null;
+  #power: Power | null | undefined = undefined;
+  #locked: boolean | null = null;
+  #lastWorkAt: number | null = null;
+  #line = "";
+  #timer: ReturnType<typeof setInterval> | undefined;
+  #reading = false;
+  #stopped = false;
+  /** The last hold would not start, or ended at once. */
+  #failed = false;
+
+  constructor(options: KeepAwakeOptions) {
+    this.#options = options;
+    this.#now = options.now ?? Date.now;
+    options.db.exec(SCHEMA);
+    const row = options.db.prepare(
+      "SELECT enabled FROM keep_awake WHERE id = 1",
+    ).get() as { enabled: number } | undefined;
+    this.#on = row ? row.enabled === 1 : options.config.enabled;
+    // Power is not read yet, so this never holds; it only sets the line.
+    this.#line = this.#on
+      ? "Not keeping awake: power not read yet"
+      : "Keep awake is off.";
+  }
+
+  start(): void {
+    void this.tick();
+    this.#timer = setInterval(() => void this.tick(), TICK_MS);
+    if (typeof this.#timer === "object") this.#timer.unref?.();
+    else Deno.unrefTimer(this.#timer);
+  }
+
+  /** Lets go of the hold, and looks no more. */
+  stop(): void {
+    this.#stopped = true;
+    clearInterval(this.#timer);
+    this.#release();
+  }
+
+  status(): KeepAwakeStatus {
+    return { on: this.#on, holding: this.#hold !== null, line: this.#line };
+  }
+
+  /** The user's switch. */
+  set(on: boolean): void {
+    this.#options.db.prepare(
+      `INSERT INTO keep_awake (id, enabled) VALUES (1, ?)
+       ON CONFLICT (id) DO UPDATE SET enabled = excluded.enabled`,
+    ).run(on ? 1 : 0);
+    this.#on = on;
+    // What was read before it was turned off is no longer known.
+    if (!on) {
+      this.#power = undefined;
+      this.#locked = null;
+    }
+    this.#decide(true);
+    // Turned on: read power and the lock now, not at the next tick.
+    if (on) void this.tick();
+  }
+
+  /** Reads what the decision needs, and holds or lets go. */
+  async tick(): Promise<void> {
+    if (this.#reading) return;
+    this.#reading = true;
+    try {
+      if (this.#on) {
+        const [power, locked] = await Promise.all([
+          this.#options.power().catch(() => this.#power),
+          this.#options.locked().catch(() => null),
+        ]);
+        this.#power = power;
+        this.#locked = locked;
+      }
+      this.#decide();
+    } finally {
+      this.#reading = false;
+    }
+  }
+
+  #decide(force = false): void {
+    if (this.#stopped) return;
+    const now = this.#now();
+    const working = this.#on ? this.#options.working() : 0;
+    if (working > 0) this.#lastWorkAt = now;
+    const before = this.status();
+    const { hold, line } = decideKeepAwake(this.#on, this.#hold !== null, {
+      working,
+      lastWorkAt: this.#lastWorkAt,
+      power: this.#power,
+      locked: this.#locked,
+      now,
+    }, this.#options.config);
+    if (hold && this.#hold === null) this.#take();
+    else if (!hold) this.#release();
+    this.#line = hold && this.#hold === null && this.#failed
+      ? "Not keeping awake: caffeinate would not start"
+      : line;
+    const after = this.status();
+    if (
+      force || after.on !== before.on || after.holding !== before.holding ||
+      after.line !== before.line
+    ) this.#options.changed(after);
+  }
+
+  #take(): void {
+    let hold: AwakeHold;
+    const since = this.#now();
+    try {
+      hold = this.#options.hold();
+    } catch {
+      this.#failed = true;
+      return;
+    }
+    this.#hold = hold;
+    hold.exited.then(() => {
+      // Ended by itself (killed from outside): the next tick takes it again.
+      if (this.#hold !== hold) return;
+      this.#hold = null;
+      // Ended at once: it cannot run here; say so rather than "keeping".
+      this.#failed = this.#now() - since < 5_000;
+      if (this.#failed) {
+        this.#line = "Not keeping awake: caffeinate would not start";
+      }
+      this.#options.changed(this.status());
+    }, () => {});
+    this.#failed = false;
+  }
+
+  #release(): void {
+    const hold = this.#hold;
+    this.#hold = null;
+    hold?.stop();
+  }
+}

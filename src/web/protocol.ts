@@ -30,6 +30,7 @@ import {
   type FamilyLanding,
   type HeldAct,
   type HostDescription,
+  type KeepAwakeStatus,
   type LoadStatus,
   type MachineDescription,
   type ModelDescription,
@@ -186,6 +187,8 @@ export type ServerMessage =
   | { type: "red-ci"; redCi: RedCiStatus }
   /** Quiet mode changed. */
   | { type: "quiet"; quiet: QuietStatus }
+  /** Keep awake changed: switched, or began or stopped holding. */
+  | { type: "keep-awake"; keepAwake: KeepAwakeStatus }
   /** What helm and its sessions use of the CPU changed. */
   | { type: "load"; load: LoadStatus }
   /** A remote machine's CPU moved (`cpu-watch.ts`). */
@@ -707,6 +710,11 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
       }
       return { ...base, kind: "set-quiet", until };
     }
+    case "set-keep-awake":
+      if (typeof raw.on !== "boolean") {
+        throw new Error("on must be true or false");
+      }
+      return { ...base, kind: "set-keep-awake", on: raw.on };
     case "red-ci": {
       const action = raw.action;
       if (

@@ -31,7 +31,8 @@ import {
   setCurrent,
 } from "./src/deploy-dir.ts";
 import { AgentHost } from "./src/host/host.ts";
-import { readPower } from "./src/host/quiet.ts";
+import { readPower, readScreenLocked } from "./src/host/power.ts";
+import { caffeinate } from "./src/host/keep-awake.ts";
 import { runPs } from "./src/host/load.ts";
 import { Store } from "./src/host/store.ts";
 import { Enrolment } from "./src/machines/enrolment.ts";
@@ -131,6 +132,10 @@ const host = new AgentHost({
     resumeInterrupted: !trial,
   },
   power: readPower,
+  keepAwake: {
+    hold: () => caffeinate(Deno.pid),
+    locked: readScreenLocked,
+  },
   load: { ps: runPs, pid: Deno.pid },
 });
 await host.start();

@@ -76,6 +76,12 @@ import {
   type QuietStatus,
 } from "./quiet.ts";
 import {
+  type AwakeHold,
+  DEFAULT_KEEP_AWAKE_CONFIG,
+  KeepAwake,
+  type KeepAwakeConfig,
+} from "./keep-awake.ts";
+import {
   BURN_KINDS as METERED_KINDS,
   CARRY_ON_TEXT,
   Coordinator,
@@ -458,6 +464,7 @@ import {
   type SessionTemplate,
   type SetBrowserCommand,
   type SetGroupCommand,
+  type SetKeepAwakeCommand,
   type SetMachineCommand,
   type SetParkedCommand,
   type SetProfilePausedCommand,
@@ -579,6 +586,8 @@ export interface HostConfig {
   redCi?: RedCiConfig;
   /** Quiet mode (docs/quiet.md). Left out, its defaults. */
   quiet?: QuietConfig;
+  /** Keep awake (`keep-awake.ts`). Left out, its defaults. */
+  keepAwake?: KeepAwakeConfig;
   /**
    * The lifecycle watch's bounds, and whether an idle agent is told its CI
    * failed (`lifecycle-watch.ts`). Left out, `DEFAULT_WATCH_CONFIG`.
@@ -603,6 +612,14 @@ export interface HostOptions {
    * battery is never read.
    */
   power?: () => Promise<Power | null>;
+  /**
+   * Holds the Mac awake while agents work (`keep-awake.ts`): starts the hold
+   * and reads the screen's lock. Left out, or with no `power`, never held.
+   */
+  keepAwake?: {
+    hold: () => AwakeHold;
+    locked: () => Promise<boolean | null>;
+  };
   /**
    * Samples what the machine's CPU is spent on, by session (`load.ts`):
    * `ps` gives every process's line. Left out, nothing is sampled.
@@ -1344,6 +1361,7 @@ export class AgentHost implements HostApi {
   #redCi: RedCiWatch;
   /** Quiet mode: a demo, a low battery (docs/quiet.md). */
   #quiet: Quiet;
+  #keepAwake: KeepAwake | null = null;
   #load: LoadWatch | null = null;
   /**
    * An Update when idle is pending (docs/deploy-dir.md, "Draining"): no turn
@@ -1514,6 +1532,9 @@ export class AgentHost implements HostApi {
               head: this.#checkoutHead(),
               update: this.#updateStatus(),
               quiet: this.#quiet.status(),
+              ...(this.#keepAwake
+                ? { keepAwake: this.#keepAwake.status() }
+                : {}),
               checkout: this.#checkout,
               now: Date.now(),
             }),
@@ -1635,6 +1656,27 @@ export class AgentHost implements HostApi {
         config: options.config.cpuWatch,
         changed: (remotes) => this.#notify({ type: "remote-cpu", remotes }),
         ...(options.cpuSpawn ? { spawn: options.cpuSpawn } : {}),
+      });
+    }
+    if (options.keepAwake && options.power && !options.config.trial) {
+      this.#keepAwake = new KeepAwake({
+        db: options.store.database,
+        config: options.config.keepAwake ?? DEFAULT_KEEP_AWAKE_CONFIG,
+        now: this.#now,
+        working: () => {
+          let working = 0;
+          for (const session of this.#store.listSessions()) {
+            if (session.archived) continue;
+            // A turn, not a background task: a dev server or a long wait
+            // left running after a turn would keep the Mac up for hours.
+            if (session.status === "working") working++;
+          }
+          return working;
+        },
+        power: options.power,
+        locked: options.keepAwake.locked,
+        hold: options.keepAwake.hold,
+        changed: (keepAwake) => this.#notify({ type: "keep-awake", keepAwake }),
       });
     }
     this.#quiet = new Quiet({
@@ -2092,6 +2134,7 @@ export class AgentHost implements HostApi {
     this.#claims.start();
     this.#redCi.start();
     this.#quiet.start();
+    this.#keepAwake?.start();
     // What a past run held mid-demo goes on; the next sample holds again
     // what the demo still holds.
     this.#hold?.resumeLeftover();
@@ -2477,6 +2520,7 @@ export class AgentHost implements HostApi {
     this.#claims.stop();
     this.#redCi.stop();
     this.#quiet.stop();
+    this.#keepAwake?.stop();
     this.#load?.stop();
     this.#cpuWatch?.stop();
     this.#hold?.release(() => false);
@@ -2523,6 +2567,7 @@ export class AgentHost implements HostApi {
       suggestions: this.#suggestions(),
       redCi: this.#redCi.status(),
       quiet: this.#quietStatus(),
+      ...(this.#keepAwake ? { keepAwake: this.#keepAwake.status() } : {}),
       ...(this.#load ? { load: this.#load.status() } : {}),
       ...(this.#cpuWatch ? { remoteCpu: this.#cpuWatch.status() } : {}),
     };
@@ -4456,7 +4501,8 @@ export class AgentHost implements HostApi {
         command.kind === "save-dream" || command.kind === "rank-dreams" ||
         command.kind === "remove-allow-rule" ||
         command.kind === "set-spare-auto" ||
-        command.kind === "set-quiet" || command.kind === "route"
+        command.kind === "set-quiet" || command.kind === "route" ||
+        command.kind === "set-keep-awake"
       ? null
       : command.kind === "start" || command.kind === "red-ci" ||
           command.kind === "spend-spare"
@@ -4530,6 +4576,27 @@ export class AgentHost implements HostApi {
       // Belongs to no session: where the form starts a repository's next.
       outcome = (async () =>
         await Promise.resolve(this.#setRepoWorktree(command)))();
+    } else if (command.kind === "set-keep-awake") {
+      // Belongs to no session: the user's own switch.
+      outcome = (async () => {
+        if (
+          promptOrigin(command.issuedBy).kind !== "human" ||
+          command.issuedBy.startsWith("session:")
+        ) {
+          throw new CommandError(
+            "not-the-user",
+            "Only the user turns keep awake on or off.",
+          );
+        }
+        if (!this.#keepAwake) {
+          throw new CommandError(
+            "unavailable",
+            "This helm does not keep the Mac awake.",
+          );
+        }
+        this.#keepAwake.set(command.on);
+        return await Promise.resolve({ keepAwake: this.#keepAwake.status() });
+      })();
     } else if (command.kind === "set-quiet") {
       // Belongs to no session: the user's own, as a refill is.
       outcome = (async () => {
@@ -5451,6 +5518,7 @@ export class AgentHost implements HostApi {
       | SetRepoKindCommand
       | TemplateCommand
       | SetQuietCommand
+      | SetKeepAwakeCommand
       | SaveDreamCommand
       | RankDreamsCommand
       | RemoveAllowRuleCommand

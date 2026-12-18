@@ -158,7 +158,23 @@ From the top:
    The latest reply: the newest thing the agent said, streaming or whole, unless
    a mark's card already shows it, so the same text is never on the screen
    twice. A long one is clamped to about eight lines with "More": the chat has
-   it whole. While it streams, its last lines.
+   it whole. While it streams, the whole of it grows to that height and then
+   shows its newest lines, drawn as markdown that only grows
+   (`streamableMarkdown` in `src/client/stream-markdown.ts`: an open code fence
+   is closed, a table waits for its separator row, and an unclosed bold, code
+   span or link on the line still arriving is held back), so nothing flashes
+   half-parsed. The page repaints the overview from the open transcript at most
+   every 80 ms while events arrive, not only when some other message happens to
+   come.
+
+   **A card being written.** An agent calls `mark_message` before it writes the
+   message it marks, and the open transcript holds the `helm.mark.requested`
+   (`pendingMarkOf` in `src/client/model.ts`). From then until the overview
+   shows the mark (or the request is refused), the card is drawn at once where
+   it will settle, in its own chrome, headed "pitch v3 · writing…", with the
+   words streaming into it, its Approve and push back held; the version it
+   replaces and the latest reply do not show those words again (`writingMark` in
+   `overview-model.ts`). When the mark lands, the card settles in place.
 8. **The composer**, the page's own, shared with the chat. The passages the next
    message points at sit above it as chips. Its bell, "Tell me when answered",
    flags the message (item 7). It starts as a guess from what is typed

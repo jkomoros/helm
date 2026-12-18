@@ -407,6 +407,9 @@ function tabStorage(): Storage | null {
   }
 }
 
+/** How often the overview repaints while the open session streams. */
+const OVERVIEW_PAINT_MS = 80;
+
 /** The last two segments of a path, which is what tells two apart. */
 function shortPath(path: string): string {
   const parts = path.split("/").filter(Boolean);
@@ -1269,6 +1272,7 @@ export class HelmApp extends LitElement {
         if (message.event.sessionId !== this.#currentId) return;
         if (!this.#transcript?.add([message.event], true)) this.#follow();
         this.#views().forEach((view) => view.refresh());
+        this.#repaintOverview();
         return;
       case "events": {
         if (message.sessionId !== this.#currentId) return;
@@ -1515,6 +1519,24 @@ export class HelmApp extends LitElement {
     this.#detailsPending.add(id);
     this.#connection.send({ type: "details", sessionId: id, fresh });
     this.requestUpdate();
+  }
+
+  /**
+   * The overview draws the open session's streaming words from its
+   * transcript, which a live event changes without anything else on the page
+   * changing: without this, the overview caught up only when some other
+   * message happened to arrive, and a reply streamed in irregular jumps. At
+   * most one paint per OVERVIEW_PAINT_MS, the last event always drawn.
+   */
+  #overviewPaint: ReturnType<typeof setTimeout> | null = null;
+  #repaintOverview(): void {
+    const id = this.#currentId;
+    if (!id || this.#viewChoice.of(id) !== "overview") return;
+    if (this.#overviewPaint !== null) return;
+    this.#overviewPaint = setTimeout(() => {
+      this.#overviewPaint = null;
+      this.requestUpdate();
+    }, OVERVIEW_PAINT_MS);
   }
 
   /**

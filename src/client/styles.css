@@ -6022,6 +6022,11 @@ helm-info[open] .info-bubble {
   opacity: 0.55;
 }
 
+.ov-card.mark.writing .writing-label {
+  color: var(--muted);
+  margin-bottom: 2px;
+}
+
 .ov-latest {
   margin-top: 16px;
 }

@@ -862,6 +862,12 @@ function writingCard(
         ? writing.label
         : "custom"} by-agent said-by-agent"
       aria-busy="true">
+      ${writing.label === "pitch"
+        ? html`
+          <header
+            class="decision-label writing-label">Being written · then waits on your decision</header>
+        `
+        : nothing}
       <header>
         <span class="mark-label">${label} v${writing.version}</span>
         <span class="muted writing-note">writing…</span>
@@ -871,18 +877,19 @@ function writingCard(
         : html`<p class="muted writing-empty">The agent is writing this ${label}…</p>`}</div>
       ${writing.label === "pitch"
         ? html`
-          <div class="writing-actions" inert>
-            <footer>
-              <button class="primary" disabled
-                title="Waits for the agent to finish writing">Approve</button>
-            </footer>
-            ${steerBox({
-              placeholder: "Push back: tell it what to change…",
-              send: "Push back",
-              title: "Waits for the agent to finish writing",
-              run: () => Promise.resolve(false),
-            }, true)}
-          </div>
+          <footer class="writing-actions" inert>
+            <button class="primary" disabled
+              title="Waits for the agent to finish writing">Approve</button>
+          </footer>
+          <div class="writing-actions" inert>${steerBox({
+            placeholder: "Push back: tell it what to change…",
+            send: "Push back",
+            title: "Waits for the agent to finish writing",
+            attach: context.replyFiles(
+              `mark:${context.session.id}:writing`,
+            ),
+            run: () => Promise.resolve(false),
+          }, true)}</div>
         `
         : nothing}
     </article>

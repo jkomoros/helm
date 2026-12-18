@@ -284,6 +284,14 @@ import { inAppWindow, inMacApp, openInBrowser } from "./app-window.ts";
 import { phaseChip } from "./phase.ts";
 import { kindMark, notesMark } from "./notes-mark.ts";
 import {
+  runStops,
+  type SpareMark,
+  spareMarks,
+  spareMarkView,
+  spareText,
+} from "./spare-mark.ts";
+import type { SpareRun } from "../host/spare-run.ts";
+import {
   GROUP_LABEL,
   GROUP_SHORT,
   loadView,
@@ -4039,6 +4047,21 @@ export class HelmApp extends LitElement {
 
   // Rendering
 
+  /** Spare-quota work, by session: recomputed each render (spare-mark.ts). */
+  #spareMarks = new Map<string, SpareMark>();
+
+  /** The same, for the switcher: one function, so its property holds. */
+  #spareMarkOf = (sessionId: string) => this.#spareMark(sessionId);
+
+  /** A session's ✦, if it is spare-quota work. */
+  #spareMark(sessionId: string): TemplateResult | typeof nothing {
+    return spareMarkView(
+      this.#spareMarks.get(sessionId),
+      shortProfile,
+      (ms) => resetGlance(ms / 1000),
+    );
+  }
+
   #sidebar(): TemplateResult {
     // Top-level rows, grouped and sorted as this browser chose.
     const roots: SessionRecord[] = [];
@@ -4363,8 +4386,9 @@ export class HelmApp extends LitElement {
                             : `Waiting: ${plainInline(session.wait.summary)}`}"
                         >${icon("pause")}</span>
                       `
-                      : nothing}${kindMark(session.kind) ?? nothing}${session
-                      .title}
+                      : nothing}${this.#spareMark(session.id)}${kindMark(
+                        session.kind,
+                      ) ?? nothing}${session.title}
                     <span class="session-meta" title="${chip
                       ? `${chip.title} · ${meta}`
                       : meta}">${chip
@@ -4769,7 +4793,7 @@ export class HelmApp extends LitElement {
               button,
             );
           return html`
-            <div class="session-entry team-entry">
+            <div class="session-entry team-entry" data-team="${team.id}">
               <div class="rail-line ${this.#menuFor === key
                 ? "menu-open"
                 : ""}">
@@ -4946,7 +4970,8 @@ export class HelmApp extends LitElement {
           >
             <span class="dot ${tone}"></span>
             <span class="session-title">
-              ${kindMark(session.kind) ?? nothing}${session.title}
+              ${this.#spareMark(session.id)}${kindMark(session.kind) ??
+                nothing}${session.title}
               <span class="session-meta">${needs
                 ? html`<span class="needs">${needsView(needs, false)}</span>`
                 : html`<span class="needs ${
@@ -6397,9 +6422,14 @@ export class HelmApp extends LitElement {
     if (going) {
       return html`
         <div class="usage-spare-offer going">
-          ${icon("spark")} Spending spare quota · stops ${resetGlance(
-            (going.wrappedAt ? going.resetsAt : going.cutoff) / 1000,
-          )}
+          <button
+            type="button"
+            class="plain spare-reveal"
+            title="Show the sessions spending it: each is marked with a spark"
+            @click="${() => this.#revealSpare(going)}"
+          >${icon("spark")} Spending spare quota · stops ${resetGlance(
+            runStops(going) / 1000,
+          )}</button>
         </div>
       `;
     }
@@ -6427,6 +6457,26 @@ export class HelmApp extends LitElement {
         >Spend it</button>
       </div>
     `;
+  }
+
+  /**
+   * The sessions a spare run spends on, from its usage line: a team's
+   * folded row opened, or the spender's family opened under it.
+   */
+  #revealSpare(run: SpareRun): void {
+    if (run.teamId) {
+      const teamId = run.teamId;
+      this.#openTeams.add(teamId);
+      this.requestUpdate();
+      void this.updateComplete.then(() =>
+        this.querySelector(`.team-entry[data-team="${CSS.escape(teamId)}"]`)
+          ?.scrollIntoView({ block: "nearest", behavior: "smooth" })
+      );
+      return;
+    }
+    this.#rail.open(run.rootId);
+    this.#revealInRail(run.rootId, null);
+    location.hash = `#/s/${run.rootId}`;
   }
 
   /** A window's bar and percentage; a muted dash while nothing is known. */
@@ -10312,8 +10362,26 @@ export class HelmApp extends LitElement {
    */
   #overviewOf(session: SessionRecord, view: SessionView): TemplateResult {
     const id = session.id;
+    const spare = this.#spareMarks.get(id);
     return overviewView({
       session,
+      spare: spare
+        ? html`
+          <p class="ov-spare">
+            <span class="spare-mark" aria-hidden="true">✦</span>
+            ${spareText(
+              spare,
+              shortProfile(spare.profile),
+              (ms) => resetGlance(ms / 1000),
+            )}${spare.item
+              ? html`
+                · ${spare.item}
+              `
+              : nothing} ·
+            <a href="#/dreams">Dreams →</a>
+          </p>
+        `
+        : nothing,
       overview: this.#overviews.get(id) ?? null,
       sessions: this.#sessions,
       held: (each) =>
@@ -10975,6 +11043,10 @@ export class HelmApp extends LitElement {
   }
 
   protected override render() {
+    this.#spareMarks = spareMarks(
+      this.#sessions.values(),
+      this.#description?.spareRuns ?? [],
+    );
     const session = this.#currentId
       ? this.#sessions.get(this.#currentId)
       : undefined;
@@ -11119,7 +11191,7 @@ export class HelmApp extends LitElement {
         <helm-context-menu></helm-context-menu>
         <helm-switcher .sessions="${[
           ...this.#sessions.values(),
-        ]}"></helm-switcher>
+        ]}" .markOf="${this.#spareMarkOf}"></helm-switcher>
         <helm-quick-route .sessions="${this.#sessions}"></helm-quick-route>
       </div>
     `;

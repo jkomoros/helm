@@ -597,13 +597,13 @@ export class DreamsPane {
                       aria-label="Up"
                       ?disabled="${index === 0}"
                       @click="${() => this.#move(ranked, index, -1)}"
-                    >↑</button>
+                    >${icon("up")}</button>
                     <button
                       title="Down"
                       aria-label="Down"
                       ?disabled="${index === ranked.length - 1}"
                       @click="${() => this.#move(ranked, index, 1)}"
-                    >↓</button>
+                    >${icon("down")}</button>
                     ${drop(dream)}
                   `,
                 )

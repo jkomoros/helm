@@ -1671,11 +1671,6 @@ button.usage-line:hover {
   color: var(--muted);
 }
 
-/* ◆ draws larger than the other marks. */
-.usage-glyph.codex {
-  font-size: 8px;
-}
-
 .usage-name {
   color: var(--text);
   overflow: hidden;

@@ -18,7 +18,7 @@ const DIR = new URL("../src/client/", import.meta.url);
 const EMOJI = /(?![←-⇿])\p{Extended_Pictographic}|️/u;
 
 /** Symbol glyphs that read as icons. */
-const ICON_GLYPHS = /[✓✔✕✗✘✦✻✎☐☑×]/u;
+const ICON_GLYPHS = /[✓✔✕✗✘✦✻✎☐☑×⋯○●◆◐]/u;
 
 /**
  * Where a glyph stays text because no SVG can go there: a native <option>'s
@@ -28,7 +28,10 @@ const ALLOWED: [string, RegExp][] = [
   // The top-tier model's mark in a <select>'s option and a menu label.
   ["top-tier.ts", /TOP_TIER_MARK = "✦"/],
   // A provider's mark as text, kept for tests of their distinctness.
-  ["usage.ts", /claude: "✻"/],
+  ["usage.ts", /^\s*(claude|codex|antigravity): "[✻◆◐]",$/],
+  // A label menu as a native <select>, and a tooltip naming the ⋯ menu.
+  ["transcript-view.ts", /<option value="" selected>⋯<\/option>/],
+  ["app.ts", /title="[^"]*the ⋯ menu/],
   // A multiplication sign in prose, and a viewport's size.
   ["claims-view.ts", /×/],
   ["app.ts", /innerWidth\}×\$\{innerHeight/],

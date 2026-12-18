@@ -1029,7 +1029,7 @@ export class HelmApp extends LitElement {
           );
         }}"
       >
-        <span aria-hidden="true">⋯</span>
+        ${icon("more")}
       </button>
     `;
   }
@@ -4428,7 +4428,7 @@ export class HelmApp extends LitElement {
                 if (this.#menu()?.justClosed(key)) return;
                 menu(button.getBoundingClientRect(), button);
               }}"
-            >⋯</button>
+            >${icon("more")}</button>
             ${this.#expander(session.id, nodes, under)}
           </div>
           ${folded
@@ -4806,7 +4806,7 @@ export class HelmApp extends LitElement {
                     }
                     menu(event.currentTarget as HTMLElement);
                   }}"
-                >⋯</button>
+                >${icon("more")}</button>
               </div>
               ${open
                 ? members.map((member) =>
@@ -4973,7 +4973,7 @@ export class HelmApp extends LitElement {
               if (this.#menu()?.justClosed(key)) return;
               menu(button.getBoundingClientRect(), button);
             }}"
-          >⋯</button>
+          >${icon("more")}</button>
         </div>
       </div>
     `;
@@ -6669,7 +6669,7 @@ export class HelmApp extends LitElement {
                       ?disabled="${index === 0 ||
                         this.#busy.has(`wait:${row.id}`)}"
                       @click="${() => act(row.id, "up")}"
-                    >↑</button>
+                    >${icon("up")}</button>
                     <button
                       type="button"
                       class="resume-queue-move"
@@ -6678,7 +6678,7 @@ export class HelmApp extends LitElement {
                       ?disabled="${index === queue.rows.length - 1 ||
                         this.#busy.has(`wait:${row.id}`)}"
                       @click="${() => act(row.id, "down")}"
-                    >↓</button>
+                    >${icon("down")}</button>
                     <button
                       type="button"
                       class="resume-queue-skip"

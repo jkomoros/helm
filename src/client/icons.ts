@@ -107,6 +107,23 @@ const PATHS = {
   below: svg`
     <path d="M4 2.5v5.5a2 2 0 0 0 2 2h6.5M10 7.5l2.5 2.5-2.5 2.5" />
   `,
+  more: svg`
+    <circle cx="3.5" cy="8" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none" />
+    <circle cx="12.5" cy="8" r="1.1" fill="currentColor" stroke="none" />
+  `,
+  up: svg`
+    <path d="M8 13V3M4 7l4-4 4 4" />
+  `,
+  down: svg`
+    <path d="M8 3v10M4 9l4 4 4-4" />
+  `,
+  back: svg`
+    <path d="M13 8H3M7 4 3 8l4 4" />
+  `,
+  forward: svg`
+    <path d="M3 8h10M9 4l4 4-4 4" />
+  `,
   checkbox: svg`
     <rect x="2.5" y="2.5" width="11" height="11" rx="2" />
   `,

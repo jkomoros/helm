@@ -381,7 +381,12 @@ export type WaitCondition =
     on: "turn-ends" | "archived";
     sinceSeq: number;
   }
-  | { kind: "user"; action: string }
+  /**
+   * `after`: the user's step comes after another of the wait's conditions
+   * ("once the release ships, try it"), so it is not theirs until that one
+   * is met: no Needs you while the wait is open; the wake asks them then.
+   */
+  | { kind: "user"; action: string; after?: true }
   /** `root`: a directory CI is read from. Its main: the default branch. */
   | { kind: "ci-green"; repo: string; root: string }
   | {

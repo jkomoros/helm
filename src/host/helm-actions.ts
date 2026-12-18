@@ -51,10 +51,11 @@ export interface HelmState {
 
 /**
  * Whether a condition waits on the user: all do but `quiet-ended`, which
- * the user's demo ends, by their End or by running out, and asks nothing.
+ * the user's demo ends, by their End or by running out, and asks nothing,
+ * and a `user` step gated `after` another condition, which is not theirs yet.
  */
 export function waitsOnUser(condition: WaitCondition): boolean {
-  return condition.kind === "user" ||
+  return (condition.kind === "user" && !condition.after) ||
     (condition.kind === "helm" && condition.action !== "quiet-ended");
 }
 

@@ -159,9 +159,13 @@ export function statusLine(
   overview: SessionOverview,
   /** The session's status detail, which says what a listening one awaits. */
   detail: string | null = null,
+  /** The session's own pull requests, from the landing already fetched. */
+  pulls: PullSummary[] = [],
 ): string[] {
   const { status } = overview;
-  const waits = status.status === "listening" ? backgroundWait(detail) : null;
+  const waits = status.status === "listening"
+    ? withChecks(backgroundWait(detail), pulls)
+    : null;
   const parts = waits ?? [STATE[status.status]];
   if (status.activity) parts.push(status.activity);
   const [first, ...rest] = status.working;
@@ -215,6 +219,34 @@ export function backgroundWait(detail: string | null): string[] | null {
   // The step that matters, not the `cd` before it.
   const step = command.replace(/^\s*cd\s+\S+\s*(?:&&|;)\s*/, "");
   return ["Waiting on a background task", clip(step, 60)];
+}
+
+/**
+ * The background wait's words, told what the landing knows of the pull
+ * request it watches: a watch command that went stale (or a slow one) must
+ * not hide a red CI. Failing or passing checks, or a merge, replace
+ * "Waiting on CI"; pending checks, or a pull request the landing lacks,
+ * leave the words as they were.
+ */
+export function withChecks(
+  waits: string[] | null,
+  pulls: PullSummary[],
+): string[] | null {
+  if (!waits || waits[0] !== "Waiting on CI") return waits;
+  const number = /^PR #(\d+)$/.exec(waits[1] ?? "")?.[1];
+  const pull = number
+    ? pulls.find((each) => each.number === Number(number))
+    : undefined;
+  if (!pull) return waits;
+  const said = pull.state === "merged"
+    ? "merged"
+    : pull.checks === "failing"
+    ? "checks failing"
+    : pull.checks === "passing"
+    ? "checks passing"
+    : null;
+  if (!said) return waits;
+  return ["Listening", `PR #${pull.number} ${said}`, ...waits.slice(2)];
 }
 
 /**

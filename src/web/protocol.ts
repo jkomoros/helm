@@ -7,7 +7,6 @@
 import {
   CLAIM_CLASSES,
   type ClaimAction,
-  type ClaimClass,
   type ClaimLoad,
   type ClaimsSnapshot,
   type ClaimsSummary,
@@ -24,6 +23,32 @@ import type { SpareOffer } from "../host/spare-offer.ts";
 import type { SpareRun } from "../host/spare-run.ts";
 import { MAX_RELATED } from "../host/related-note.ts";
 import type { OverviewDiff } from "./overview-diff.ts";
+import type { TeamStart } from "../host/teams.ts";
+import {
+  anyRecord,
+  bool,
+  dict,
+  flag,
+  int,
+  isRecord,
+  lenient,
+  list,
+  notFromSender,
+  nullable,
+  object,
+  oneOf,
+  optional,
+  positive,
+  refine,
+  refuse,
+  type Schema,
+  SchemaError,
+  type Shape,
+  text,
+  trueOrAbsent,
+  undefinedOr,
+  unknownValue,
+} from "../schema.ts";
 import {
   type AttachedFile,
   type CheckoutReport,
@@ -43,7 +68,6 @@ import {
   type ProfileLimit,
   type PromptComment,
   PROVIDER_IDS,
-  type ProviderId,
   type QuietStatus,
   type Receipt,
   type RedCiStatus,
@@ -349,127 +373,74 @@ const NOTE_TARGETS: ContextNote["target"]["kind"][] = [
   "resolution",
 ];
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const SESSION_ID = text(100);
 
-function reach(value: unknown): "inward" | "outward" | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (value !== "inward" && value !== "outward") {
-    throw new Error("reach must be inward or outward");
-  }
-  return value;
-}
+/** `inward` or `outward`, or left out. */
+const reach = optional(oneOf(["inward", "outward"]));
 
-function claimClass(value: unknown): ClaimClass {
-  const found = CLAIM_CLASSES.find((kind) => kind === value);
-  if (!found) throw new Error("unknown class");
-  return found;
-}
-
-function decisions(value: unknown): Decision[] | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!Array.isArray(value) || value.length > 20) {
-    throw new Error("decisions must be a list of at most 20");
-  }
-  return value.map((item: unknown) => {
-    if (!isRecord(item)) throw new Error("a decision must be an object");
-    const effect = EFFECTS.find((effect) => effect === item.effect);
-    if (!effect) throw new Error("unknown effect");
-    return {
-      claimId: text(item.claimId, "claimId", 200),
-      effect,
-      by: optionalText(item.by, "by", 200),
-      text: optionalText(item.text, "text", MAX_CLAIM),
-      scope: optionalText(item.scope, "scope", 2000),
-      reach: reach(item.reach),
-    };
-  });
-}
+const decision = object<Decision>({
+  claimId: text(200),
+  effect: oneOf(EFFECTS),
+  by: optional(text(200)),
+  text: optional(text(MAX_CLAIM)),
+  scope: optional(text(2000)),
+  reach,
+});
 
 /** What the human changed on a resolution's card before applying it. */
-function resolveEdits(value: unknown) {
-  if (value === undefined || value === null) return undefined;
-  if (!Array.isArray(value) || value.length > 20) {
-    throw new Error("edits must be a list of at most 20");
-  }
-  return value.map((item: unknown) => {
-    if (!isRecord(item)) throw new Error("an edit must be an object");
-    return {
-      index: seq(item.index, "index"),
-      text: optionalText(item.text, "text", MAX_CLAIM),
-      scope: optionalText(item.scope, "scope", 2000),
-      reach: reach(item.reach),
-    };
-  });
-}
-
-function text(value: unknown, name: string, max = 1000): string {
-  if (typeof value !== "string" || value.length > max) {
-    throw new Error(`${name} must be a string of at most ${max} characters`);
-  }
-  return value;
-}
+const resolveEdit = object<ResolveEdit>({
+  index: int(),
+  text: optional(text(MAX_CLAIM)),
+  scope: optional(text(2000)),
+  reach,
+});
+type ResolveEdit = NonNullable<
+  Extract<Command, { kind: "claim-resolve" }>["edits"]
+>[number];
 
 /** What a panel sent: JSON text, of bounded size. */
-function panelData(value: unknown): string {
-  const data = text(value, "panelData", PANEL_DATA_MAX);
+const panelData = refine(text(PANEL_DATA_MAX), (data, path) => {
   try {
     JSON.parse(data);
   } catch {
-    throw new Error("panelData must be JSON");
+    refuse(path, "JSON");
   }
   return data;
-}
+});
 
 /** "Always allow…" with an allow: the rule's words and its directory. */
-function allowRuleOf(
-  value: unknown,
-): { prefix: string; directory: string | null } {
-  if (!isRecord(value)) throw new Error("allowRule must be an object");
-  return {
-    prefix: text(value.prefix, "allowRule.prefix", 500),
-    directory: optionalText(value.directory, "allowRule.directory", 4096) ??
-      null,
-  };
-}
+const allowRule = refine(
+  object<{ prefix: string; directory: string | undefined }>({
+    prefix: text(500),
+    directory: optional(text(4096)),
+  }),
+  ({ prefix, directory }) => ({ prefix, directory: directory ?? null }),
+);
 
-function optionalText(
-  value: unknown,
-  name: string,
-  max = 1000,
-): string | undefined {
-  return value === undefined || value === null
-    ? undefined
-    : text(value, name, max);
-}
-
-function seq(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
-    throw new Error(`${name} must be a whole number`);
-  }
-  return value;
-}
-
-function attachedFiles(value: unknown): AttachedFile[] | undefined {
-  if (value === undefined) return undefined;
-  if (!Array.isArray(value) || value.length > MAX_ATTACHED_FILES) {
-    throw new Error(`files must be a list of at most ${MAX_ATTACHED_FILES}`);
-  }
-  let bytes = 0;
-  return value.map((file: unknown) => {
-    if (!isRecord(file)) throw new Error("a file must be an object");
-    const { data } = file;
-    if (typeof data !== "string" || !/^[A-Za-z0-9+/]*={0,2}$/.test(data)) {
-      throw new Error("a file's data must be base64");
-    }
-    bytes += Math.floor(data.replace(/=+$/, "").length * 3 / 4);
+/** Attached files: base64, a few, and not too many bytes between them. */
+const attachedFiles = refine(
+  list(
+    object<AttachedFile>({
+      name: text(),
+      data: refine(text(Infinity), (data, path) => {
+        if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data)) refuse(path, "base64");
+        return data;
+      }),
+    }),
+    MAX_ATTACHED_FILES,
+  ),
+  (files, path) => {
+    const bytes = files.reduce(
+      (sum, { data }) =>
+        sum + Math.floor(data.replace(/=+$/, "").length * 3 / 4),
+      0,
+    );
     if (bytes > MAX_ATTACHED_BYTES) {
-      throw new Error("the attached files are too large");
+      refuse(path, `at most ${MAX_ATTACHED_BYTES} bytes between them`);
     }
-    return { name: text(file.name, "file name"), data };
-  });
-}
+    return files;
+  },
+);
 
 const MAX_COMMENTS = 50;
 
@@ -477,782 +448,434 @@ const MAX_COMMENTS = 50;
  * Passages of the session the user points at, each with what they wrote
  * about it if anything, as a `prompt` carries them.
  */
-function promptComments(value: unknown): PromptComment[] {
-  if (!Array.isArray(value) || value.length > MAX_COMMENTS) {
-    throw new Error(`comments must be a list of at most ${MAX_COMMENTS}`);
-  }
-  return value.map((comment: unknown) => {
-    if (!isRecord(comment)) throw new Error("a comment must be an object");
-    const mark = comment.mark;
-    if (
-      mark !== undefined && (typeof mark !== "number" ||
-        !Number.isInteger(mark) || mark < 1)
-    ) {
-      throw new Error("a comment's mark must be a seq");
-    }
-    const seq = comment.seq;
-    if (
-      seq !== undefined && (typeof seq !== "number" ||
-        !Number.isInteger(seq) || seq < 1)
-    ) {
-      throw new Error("a quote's seq must be a seq");
-    }
-    return {
-      ...(mark !== undefined ? { mark: mark as number } : {}),
-      ...(seq !== undefined ? { seq: seq as number } : {}),
-      quote: text(comment.quote, "quote", 4000),
-      text: comment.text === undefined
-        ? ""
-        : text(comment.text, "comment", 8000),
-    };
-  });
-}
-
-function provider(value: unknown): ProviderId | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (!PROVIDER_IDS.includes(value as ProviderId)) {
-    throw new Error(`provider must be one of ${PROVIDER_IDS.join(", ")}`);
-  }
-  return value as ProviderId;
-}
+const promptComment = refine(
+  object<Omit<PromptComment, "text"> & { text: string | undefined }>({
+    mark: optional(int({ min: 1 })),
+    seq: optional(int({ min: 1 })),
+    quote: text(4000),
+    text: optional(text(8000)),
+  }),
+  (comment): PromptComment => ({ ...comment, text: comment.text ?? "" }),
+);
 
 /**
  * A template's fields as sent, each only picked out: the host checks them
  * against the choices it offers.
  */
-function templateFields(raw: unknown): TemplateFields {
-  if (!isRecord(raw)) throw new Error("template must be an object");
-  const fields: (keyof TemplateFields)[] = [
-    "name",
-    "description",
-    "cwd",
-    "provider",
-    "profile",
-    "model",
-    "mode",
-    "sandbox",
-    "worktree",
-    "instructions",
-    "prompt",
-  ];
-  return Object.fromEntries(
-    fields.map((field) => [field, raw[field]]),
-  ) as unknown as TemplateFields;
+const templateFields = object<TemplateFields>({
+  name: unknownValue as Schema<TemplateFields["name"]>,
+  description: unknownValue as Schema<TemplateFields["description"]>,
+  cwd: unknownValue as Schema<TemplateFields["cwd"]>,
+  provider: unknownValue as Schema<TemplateFields["provider"]>,
+  profile: unknownValue as Schema<TemplateFields["profile"]>,
+  model: unknownValue as Schema<TemplateFields["model"]>,
+  mode: unknownValue as Schema<TemplateFields["mode"]>,
+  sandbox: unknownValue as Schema<TemplateFields["sandbox"]>,
+  worktree: unknownValue as Schema<TemplateFields["worktree"]>,
+  instructions: unknownValue as Schema<TemplateFields["instructions"]>,
+  prompt: unknownValue as Schema<TemplateFields["prompt"]>,
+});
+
+const provider = optional(oneOf(PROVIDER_IDS));
+
+type CommandKind = Command["kind"];
+/** A command's own fields: what the page sends besides `id` and `kind`. */
+type CommandBody<K extends CommandKind> = Extract<Command, { kind: K }> extends
+  infer C ? C extends unknown ? Omit<C, "id" | "issuedBy" | "kind"> : never
+  : never;
+/**
+ * A command checked field by field (a `Shape`), or, where fields depend on
+ * each other, by a schema of its own.
+ */
+type CommandSchema<K extends CommandKind> =
+  | Shape<CommandBody<K>>
+  | { custom: Schema<CommandBody<K>> };
+
+/**
+ * Every command a page may send, and how it is checked. The type makes it
+ * total: a command kind added to `Command` without an entry here, or a field
+ * added to a command without its check, does not compile.
+ */
+export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
+  "start": {
+    cwd: text(4096),
+    prompt: text(MAX_TEXT),
+    provider,
+    profile: optional(text()),
+    mode: optional(text(50)),
+    model: optional(text(200)),
+    sandbox: optional(bool),
+    title: optional(text(200)),
+    trustDirectory: flag,
+    useReserve: flag,
+    worktree: optional(text(100)),
+    instructions: optional(text(MAX_TEXT)),
+    makesTemplates: flag,
+    templateId: optional(text(100)),
+    files: optional(attachedFiles),
+    related: optional(list(text(100), MAX_RELATED)),
+    // A team's start sets these (`start-team`, `spare-offer`); a page does not.
+    pin: notFromSender,
+    deadline: notFromSender,
+    teamId: notFromSender,
+  },
+  "start-team": {
+    title: text(200),
+    concurrent: int({ min: 1, max: 100 }),
+    starts: list(
+      object<TeamStart>({
+        cwd: text(4096),
+        prompt: text(MAX_TEXT),
+        title: text(200),
+        worktree: optional(text(100)),
+        provider: oneOf(PROVIDER_IDS),
+        profile: text(),
+        pinUntil: nullable(positive),
+        deadline: nullable(positive),
+        tag: optional(text(200)),
+      }),
+      100,
+    ),
+  },
+  "spare-offer": {
+    action: oneOf(["start", "snooze", "never", "allow"]),
+    profile: text(500),
+    window: optional(oneOf(["five_hour", "seven_day"])),
+    items: optional(
+      list(
+        object<{ id: string; keepGoing?: boolean }>({
+          id: text(100),
+          keepGoing: optional(bool),
+        }),
+        1000,
+      ),
+    ),
+  },
+  "team": {
+    teamId: text(100),
+    action: oneOf(["stop", "resume", "archive-finished", "ungroup"]),
+  },
+  "set-pin": {
+    sessionId: SESSION_ID,
+    pinned: bool,
+    until: optional(positive),
+  },
+  "set-deadline": { sessionId: SESSION_ID, at: nullable(positive) },
+  "save-template": {
+    templateId: optional(text(100)),
+    template: templateFields,
+  },
+  "accept-suggestion": {
+    suggestionId: text(100),
+    template: optional(templateFields),
+  },
+  "dismiss-suggestion": { suggestionId: text(100) },
+  "suggest-templates": {},
+  "save-dream": {
+    dreamId: optional(text(100)),
+    fields: anyRecord as Schema<CommandBody<"save-dream">["fields"]>,
+    status: optional(text(20)) as Schema<CommandBody<"save-dream">["status"]>,
+  },
+  "set-spare-auto": { on: bool },
+  "spend-spare": { profile: text(500) },
+  "remove-allow-rule": { ruleId: text(100) },
+  "route": { text: text(20_000), files: optional(list(text(300), 50)) },
+  "rank-dreams": { order: list(text(100), 1000) },
+  "delete-template": { templateId: text(100) },
+  "rescue-checkout": {},
+  "check-profile": { profile: text(4096) },
+  "set-profile-paused": { profile: text(4096), paused: bool },
+  "set-repo-worktree": { repoRoot: text(4096), worktree: bool },
+  "set-repo-kind": { repoRoot: text(4096), repoKind: oneOf(["code", "notes"]) },
+  "set-session-kind": {
+    sessionId: SESSION_ID,
+    sessionKind: oneOf(["code", "notes", "question"]),
+  },
+  "set-quiet": { until: nullable(positive) },
+  "set-keep-awake": { on: bool },
+  "red-ci": {
+    repo: text(200),
+    action: oneOf(["fix", "not-now", "off", "on"]),
+  },
+  "prompt": {
+    sessionId: SESSION_ID,
+    text: text(MAX_TEXT),
+    files: optional(attachedFiles),
+    rejects: optional(text(20)),
+    comments: optional(list(promptComment, MAX_COMMENTS)),
+    quick: trueOrAbsent,
+    flagged: trueOrAbsent,
+    guessed: lenient(bool),
+  },
+  "feedback": {
+    text: text(MAX_TEXT),
+    page: optional(text(500)),
+    files: optional(attachedFiles),
+  },
+  "interrupt": {
+    sessionId: SESSION_ID,
+    // Only words worth passing on: blank is the same as none.
+    text: refine(
+      optional(text(MAX_TEXT)),
+      (said) => said?.trim() ? said : undefined,
+    ),
+  },
+  "rename": { sessionId: SESSION_ID, title: text(200) },
+  "set-mode": { sessionId: SESSION_ID, mode: text(50) },
+  "set-model": { sessionId: SESSION_ID, model: text(200) },
+  "archive": {
+    sessionId: SESSION_ID,
+    archived: bool,
+    family: optional(oneOf(["only", "all"])),
+  },
+  "dismiss-archive-request": { sessionId: SESSION_ID },
+  "handoff": { sessionId: SESSION_ID },
+  "mark-message": {
+    // Only a mark names the message: an unmark takes the label off.
+    custom: {
+      parse(value, path) {
+        const { sessionId, label, op } = object<
+          { sessionId: string; label: string; op: "mark" | "unmark" }
+        >({
+          sessionId: SESSION_ID,
+          label: text(200),
+          op: { parse: (op) => op === "unmark" ? "unmark" : "mark" },
+        }).parse(value, path);
+        return op === "mark"
+          ? {
+            sessionId,
+            label,
+            op,
+            seq: int().parse((value as Record<string, unknown>).seq, "seq"),
+          }
+          : { sessionId, label, op };
+      },
+    },
+  },
+  "keep": {
+    sessionId: SESSION_ID,
+    text: text(20_000),
+    seq: optional(int()),
+  },
+  "unkeep": { sessionId: SESSION_ID, keeper: int() },
+  "decide": {
+    sessionId: SESSION_ID,
+    mark: int(),
+    verdict: oneOf(["approve", "revise"]),
+    note: optional(text(20_000)),
+  },
+  "ack-answer": { sessionId: SESSION_ID, answer: int() },
+  "dismiss-mark": { sessionId: SESSION_ID, mark: int(), dismissed: bool },
+  "settle-assumption": {
+    sessionId: SESSION_ID,
+    assumption: text(20),
+    verdict: oneOf(["lock", "reject", "ack"]),
+    note: optional(text(20_000)),
+  },
+  "set-goal": { sessionId: SESSION_ID, text: text(2000) },
+  "answer-burn": { sessionId: SESSION_ID, throttle: bool },
+  "redirect-burn": { sessionId: SESSION_ID },
+  "refill-bus-budget": { sessionId: SESSION_ID },
+  "vet-bus-message": {
+    sessionId: SESSION_ID,
+    messageId: text(200),
+    allow: bool,
+  },
+  "detach-session": { sessionId: SESSION_ID },
+  "move": {
+    sessionId: SESSION_ID,
+    provider,
+    profile: optional(text()),
+    cwd: optional(text(4096)),
+    model: optional(text(200)),
+    trustDirectory: flag,
+    useReserve: flag,
+  },
+  "set-group": { sessionId: SESSION_ID, group: nullable(text(4096)) },
+  "set-read": {
+    sessionId: SESSION_ID,
+    state: oneOf(["read", "unread", "done"]),
+  },
+  "visit": { sessionId: SESSION_ID },
+  "wait": {
+    sessionId: SESSION_ID,
+    action: oneOf(["check", "wake", "stop", "first", "up", "down"]),
+  },
+  "set-private": { sessionId: SESSION_ID, private: bool },
+  "set-parked": {
+    custom: refine(
+      object<CommandBody<"set-parked">>({
+        sessionId: SESSION_ID,
+        parked: bool,
+        minutes: undefinedOr(int({ min: 1, max: MAX_PARK_MINUTES })),
+      }),
+      (fields, path) => {
+        if (fields.minutes !== undefined && !fields.parked) {
+          refuse(join(path, "minutes"), "left out, except to park");
+        }
+        return fields;
+      },
+    ),
+  },
+  "clear-subagents": {
+    sessionId: SESSION_ID,
+    ids: list(text(200), MAX_CLEARED),
+    cleared: bool,
+  },
+  "message-subagent": {
+    sessionId: SESSION_ID,
+    subagentId: text(200),
+    text: text(MAX_TEXT),
+  },
+  "stop-subagent": { sessionId: SESSION_ID, subagentId: text(200) },
+  "promote-subagent": { sessionId: SESSION_ID, subagentId: text(200) },
+  "set-browser": { sessionId: SESSION_ID, allowed: bool },
+  "set-machine": {
+    sessionId: SESSION_ID,
+    machine: text(100),
+    allowed: bool,
+  },
+  "answer-overage": {
+    sessionId: SESSION_ID,
+    decision: oneOf(["allow", "deny"]),
+  },
+  "answer-held-act": {
+    sessionId: SESSION_ID,
+    heldActId: text(100),
+    digest: text(64),
+    decision: oneOf(["allow", "deny"]),
+    note: optional(text(10_000)),
+    answers: optional(dict(text(10_000))),
+    panelData: optional(panelData),
+    allowRule: optional(allowRule),
+  },
+  "panel-send": {
+    sessionId: SESSION_ID,
+    panelId: text(100),
+    data: optional(panelData),
+    note: optional(text(10_000)),
+  },
+  "panel-close": { sessionId: SESSION_ID, panelId: text(100) },
+  "claim-add": {
+    text: text(MAX_CLAIM),
+    scope: optional(text(2000)),
+    reach,
+  },
+  "claim-update": {
+    claimId: text(200),
+    action: oneOf(CLAIM_ACTIONS),
+    text: optional(text(MAX_CLAIM)),
+    scope: optional(text(2000)),
+    load: optional(oneOf(CLAIM_LOADS)),
+    supersededBy: optional(text(200)),
+    note: optional(text(MAX_CLAIM)),
+    reach,
+    class: optional(oneOf(CLAIM_CLASSES)),
+  },
+  "claim-answer": {
+    questionId: text(300),
+    option: optional(int()),
+    decisions: optional(list(decision, 20)),
+    dismiss: flag,
+  },
+  "claim-reopen": { questionId: text(300) },
+  "claim-link": {
+    // A new link, or a verdict on one: which, by whether `add` is there.
+    custom: {
+      parse(value, path) {
+        if (isRecord(value) && isRecord(value.add)) {
+          return object<CommandBody<"claim-link">>({
+            add: object<NonNullable<CommandBody<"claim-link">["add"]>>({
+              from: text(200),
+              type: oneOf(LINK_TYPES),
+              target: text(200),
+              why: optional(text(1000)),
+            }),
+            linkId: notFromSender,
+            state: notFromSender,
+          }).parse(value, path);
+        }
+        return object<CommandBody<"claim-link">>({
+          add: notFromSender,
+          linkId: int(),
+          state: oneOf(["confirmed", "rejected"]),
+        }).parse(value, path);
+      },
+    },
+  },
+  "claim-context": {
+    target: object<ContextNote["target"]>({
+      kind: oneOf(NOTE_TARGETS),
+      id: text(300),
+    }),
+    text: text(MAX_CLAIM),
+  },
+  "claim-wording": { wordingId: int(), approve: flag },
+  "claim-proposal": { proposalId: int(), accept: flag },
+  "claim-resolve": {
+    resolutionId: int(),
+    alternative: optional(int()),
+    edits: optional(list(resolveEdit, 20)),
+    quotes: { parse: (quotes) => quotes !== false },
+    dismiss: flag,
+  },
+  "claims-gardener": { on: flag },
+  "claims-import": {},
+  "claims-run": { run: oneOf(["extract", "wording", "garden"]) },
+};
+
+function join(path: string, key: string): string {
+  return path ? `${path}.${key}` : key;
 }
 
-/** Session ids a start names as related: a few at most. */
-function relatedIds(raw: unknown): string[] {
-  if (!Array.isArray(raw) || raw.length > MAX_RELATED) {
-    throw new Error(`related must be a list of at most ${MAX_RELATED} ids`);
-  }
-  return raw.map((each, i) => text(each, `related[${i}]`, 100));
-}
+/** The command kinds `COMMAND_SCHEMAS` checks: every one there is. */
+export const COMMAND_KINDS = Object.keys(COMMAND_SCHEMAS) as CommandKind[];
 
 function parseCommand(raw: unknown, issuedBy: string): Command {
-  if (!isRecord(raw)) throw new Error("command must be an object");
-  const id = text(raw.id, "command.id", 100);
-  if (!id) throw new Error("command.id must not be empty");
-  const base = { id, issuedBy };
-  const sessionId = () => text(raw.sessionId, "sessionId", 100);
-  switch (raw.kind) {
-    case "start": {
-      if (raw.sandbox !== undefined && typeof raw.sandbox !== "boolean") {
-        throw new Error("sandbox must be true or false");
-      }
-      return {
-        ...base,
-        kind: "start",
-        cwd: text(raw.cwd, "cwd", 4096),
-        prompt: text(raw.prompt, "prompt", MAX_TEXT),
-        provider: provider(raw.provider),
-        profile: optionalText(raw.profile, "profile"),
-        mode: optionalText(raw.mode, "mode", 50),
-        model: optionalText(raw.model, "model", 200),
-        sandbox: raw.sandbox,
-        title: optionalText(raw.title, "title", 200),
-        trustDirectory: raw.trustDirectory === true,
-        useReserve: raw.useReserve === true,
-        worktree: optionalText(raw.worktree, "worktree", 100),
-        instructions: optionalText(raw.instructions, "instructions", MAX_TEXT),
-        makesTemplates: raw.makesTemplates === true,
-        templateId: optionalText(raw.templateId, "templateId", 100),
-        files: attachedFiles(raw.files),
-        ...(raw.related === undefined
-          ? {}
-          : { related: relatedIds(raw.related) }),
-      };
-    }
-    case "save-template":
-      return {
-        ...base,
-        kind: "save-template",
-        templateId: optionalText(raw.templateId, "templateId", 100),
-        template: templateFields(raw.template),
-      };
-    case "accept-suggestion":
-      return {
-        ...base,
-        kind: "accept-suggestion",
-        suggestionId: text(raw.suggestionId, "suggestionId", 100),
-        ...(raw.template === undefined
-          ? {}
-          : { template: templateFields(raw.template) }),
-      };
-    case "dismiss-suggestion":
-      return {
-        ...base,
-        kind: "dismiss-suggestion",
-        suggestionId: text(raw.suggestionId, "suggestionId", 100),
-      };
-    case "suggest-templates":
-      return { ...base, kind: "suggest-templates" };
-    case "save-dream": {
-      if (!isRecord(raw.fields)) throw new Error("fields must be an object");
-      return {
-        ...base,
-        kind: "save-dream",
-        ...(raw.dreamId === undefined
-          ? {}
-          : { dreamId: text(raw.dreamId, "dreamId", 100) }),
-        fields: raw.fields,
-        ...(raw.status === undefined
-          ? {}
-          : { status: text(raw.status, "status", 20) }),
-      };
-    }
-    case "set-spare-auto":
-      if (typeof raw.on !== "boolean") throw new Error("on must be a boolean");
-      return { ...base, kind: "set-spare-auto", on: raw.on };
-    case "spend-spare":
-      return {
-        ...base,
-        kind: "spend-spare",
-        profile: text(raw.profile, "profile", 500),
-      };
-    case "remove-allow-rule":
-      return {
-        ...base,
-        kind: "remove-allow-rule",
-        ruleId: text(raw.ruleId, "ruleId", 100),
-      };
-    case "route": {
-      if (
-        raw.files !== undefined &&
-        (!Array.isArray(raw.files) || raw.files.length > 50)
-      ) {
-        throw new Error("files must be a list of names");
-      }
-      return {
-        ...base,
-        kind: "route",
-        text: text(raw.text, "text", 20_000),
-        ...(raw.files === undefined ? {} : {
-          files: (raw.files as unknown[]).map((name, index) =>
-            text(name, `files[${index}]`, 300)
-          ),
-        }),
-      };
-    }
-    case "rank-dreams": {
-      if (!Array.isArray(raw.order) || raw.order.length > 1000) {
-        throw new Error("order must be a list of ids");
-      }
-      return {
-        ...base,
-        kind: "rank-dreams",
-        order: raw.order.map((id, index) => text(id, `order[${index}]`, 100)),
-      };
-    }
-    case "delete-template":
-      return {
-        ...base,
-        kind: "delete-template",
-        templateId: text(raw.templateId, "templateId", 100),
-      };
-    case "rescue-checkout":
-      return { ...base, kind: "rescue-checkout" };
-    case "check-profile":
-      return {
-        ...base,
-        kind: "check-profile",
-        profile: text(raw.profile, "profile", 4096),
-      };
-    case "set-profile-paused":
-      if (typeof raw.paused !== "boolean") {
-        throw new Error("paused must be true or false");
-      }
-      return {
-        ...base,
-        kind: "set-profile-paused",
-        profile: text(raw.profile, "profile", 4096),
-        paused: raw.paused,
-      };
-    case "set-repo-worktree":
-      if (typeof raw.worktree !== "boolean") {
-        throw new Error("worktree must be true or false");
-      }
-      return {
-        ...base,
-        kind: "set-repo-worktree",
-        repoRoot: text(raw.repoRoot, "repoRoot", 4096),
-        worktree: raw.worktree,
-      };
-    case "set-repo-kind":
-      if (raw.repoKind !== "code" && raw.repoKind !== "notes") {
-        throw new Error('repoKind must be "code" or "notes"');
-      }
-      return {
-        ...base,
-        kind: "set-repo-kind",
-        repoRoot: text(raw.repoRoot, "repoRoot", 4096),
-        repoKind: raw.repoKind,
-      };
-    case "set-session-kind":
-      if (
-        raw.sessionKind !== "code" && raw.sessionKind !== "notes" &&
-        raw.sessionKind !== "question"
-      ) {
-        throw new Error('sessionKind must be "code", "notes" or "question"');
-      }
-      return {
-        ...base,
-        kind: "set-session-kind",
-        sessionId: sessionId(),
-        sessionKind: raw.sessionKind,
-      };
-    case "set-quiet": {
-      const until = raw.until;
-      if (
-        until !== null &&
-        (typeof until !== "number" || !Number.isFinite(until) || until <= 0)
-      ) {
-        throw new Error("until must be a time or null");
-      }
-      return { ...base, kind: "set-quiet", until };
-    }
-    case "set-keep-awake":
-      if (typeof raw.on !== "boolean") {
-        throw new Error("on must be true or false");
-      }
-      return { ...base, kind: "set-keep-awake", on: raw.on };
-    case "red-ci": {
-      const action = raw.action;
-      if (
-        action !== "fix" && action !== "not-now" && action !== "off" &&
-        action !== "on"
-      ) {
-        throw new Error("action must be fix, not-now, off or on");
-      }
-      return {
-        ...base,
-        kind: "red-ci",
-        repo: text(raw.repo, "repo", 200),
-        action,
-      };
-    }
-    case "prompt":
-      return {
-        ...base,
-        kind: "prompt",
-        sessionId: sessionId(),
-        text: text(raw.text, "text", MAX_TEXT),
-        files: attachedFiles(raw.files),
-        ...(raw.rejects === undefined
-          ? {}
-          : { rejects: text(raw.rejects, "rejects", 20) }),
-        ...(raw.comments === undefined
-          ? {}
-          : { comments: promptComments(raw.comments) }),
-        ...(raw.quick === true ? { quick: true } : {}),
-        ...(raw.flagged === true ? { flagged: true } : {}),
-        ...(typeof raw.guessed === "boolean" ? { guessed: raw.guessed } : {}),
-      };
-    case "feedback":
-      return {
-        ...base,
-        kind: "feedback",
-        text: text(raw.text, "text", MAX_TEXT),
-        page: optionalText(raw.page, "page", 500),
-        files: attachedFiles(raw.files),
-      };
-    case "interrupt": {
-      const said = optionalText(raw.text, "text", MAX_TEXT);
-      return {
-        ...base,
-        kind: "interrupt",
-        sessionId: sessionId(),
-        ...(said?.trim() ? { text: said } : {}),
-      };
-    }
-    case "rename":
-      return {
-        ...base,
-        kind: "rename",
-        sessionId: sessionId(),
-        title: text(raw.title, "title", 200),
-      };
-    case "set-mode":
-      return {
-        ...base,
-        kind: "set-mode",
-        sessionId: sessionId(),
-        mode: text(raw.mode, "mode", 50),
-      };
-    case "set-model":
-      return {
-        ...base,
-        kind: "set-model",
-        sessionId: sessionId(),
-        model: text(raw.model, "model", 200),
-      };
-    case "archive":
-      if (typeof raw.archived !== "boolean") {
-        throw new Error("archived must be true or false");
-      }
-      if (
-        raw.family !== undefined && raw.family !== "only" &&
-        raw.family !== "all"
-      ) {
-        throw new Error('family must be "only" or "all"');
-      }
-      return {
-        ...base,
-        kind: "archive",
-        sessionId: sessionId(),
-        archived: raw.archived,
-        ...(raw.family ? { family: raw.family } : {}),
-      };
-    case "dismiss-archive-request":
-      return {
-        ...base,
-        kind: "dismiss-archive-request",
-        sessionId: sessionId(),
-      };
-    case "handoff":
-      return { ...base, kind: "handoff", sessionId: sessionId() };
-    case "mark-message": {
-      const op = raw.op === "unmark" ? "unmark" : "mark";
-      return {
-        ...base,
-        kind: "mark-message",
-        sessionId: sessionId(),
-        label: text(raw.label, "label", 200),
-        op,
-        ...(op === "mark" ? { seq: seq(raw.seq, "seq") } : {}),
-      };
-    }
-    case "keep":
-      return {
-        ...base,
-        kind: "keep",
-        sessionId: sessionId(),
-        text: text(raw.text, "text", 20_000),
-        ...(raw.seq === undefined ? {} : { seq: seq(raw.seq, "seq") }),
-      };
-    case "unkeep":
-      return {
-        ...base,
-        kind: "unkeep",
-        sessionId: sessionId(),
-        keeper: seq(raw.keeper, "keeper"),
-      };
-    case "decide": {
-      if (raw.verdict !== "approve" && raw.verdict !== "revise") {
-        throw new Error("verdict must be approve or revise");
-      }
-      return {
-        ...base,
-        kind: "decide",
-        sessionId: sessionId(),
-        mark: seq(raw.mark, "mark"),
-        verdict: raw.verdict,
-        note: optionalText(raw.note, "note", 20_000),
-      };
-    }
-    case "ack-answer":
-      return {
-        ...base,
-        kind: "ack-answer",
-        sessionId: sessionId(),
-        answer: seq(raw.answer, "answer"),
-      };
-    case "dismiss-mark":
-      if (typeof raw.dismissed !== "boolean") {
-        throw new Error("dismissed must be true or false");
-      }
-      return {
-        ...base,
-        kind: "dismiss-mark",
-        sessionId: sessionId(),
-        mark: seq(raw.mark, "mark"),
-        dismissed: raw.dismissed,
-      };
-    case "settle-assumption": {
-      if (
-        raw.verdict !== "lock" && raw.verdict !== "reject" &&
-        raw.verdict !== "ack"
-      ) {
-        throw new Error("verdict must be lock, reject or ack");
-      }
-      return {
-        ...base,
-        kind: "settle-assumption",
-        sessionId: sessionId(),
-        assumption: text(raw.assumption, "assumption", 20),
-        verdict: raw.verdict,
-        note: optionalText(raw.note, "note", 20_000),
-      };
-    }
-    case "set-goal":
-      return {
-        ...base,
-        kind: "set-goal",
-        sessionId: sessionId(),
-        text: text(raw.text, "text", 2000),
-      };
-    case "answer-burn":
-      if (typeof raw.throttle !== "boolean") {
-        throw new Error("throttle must be true or false");
-      }
-      return {
-        ...base,
-        kind: "answer-burn",
-        sessionId: sessionId(),
-        throttle: raw.throttle,
-      };
-    case "redirect-burn":
-      return { ...base, kind: "redirect-burn", sessionId: sessionId() };
-    case "refill-bus-budget":
-      return { ...base, kind: "refill-bus-budget", sessionId: sessionId() };
-    case "vet-bus-message":
-      if (typeof raw.allow !== "boolean") {
-        throw new Error("allow must be true or false");
-      }
-      return {
-        ...base,
-        kind: "vet-bus-message",
-        sessionId: sessionId(),
-        messageId: text(raw.messageId, "messageId", 200),
-        allow: raw.allow,
-      };
-    case "detach-session":
-      return { ...base, kind: "detach-session", sessionId: sessionId() };
-    case "move":
-      return {
-        ...base,
-        kind: "move",
-        sessionId: sessionId(),
-        provider: provider(raw.provider),
-        profile: optionalText(raw.profile, "profile"),
-        cwd: optionalText(raw.cwd, "cwd", 4096),
-        model: optionalText(raw.model, "model", 200),
-        trustDirectory: raw.trustDirectory === true,
-        useReserve: raw.useReserve === true,
-      };
-    case "set-group":
-      return {
-        ...base,
-        kind: "set-group",
-        sessionId: sessionId(),
-        group: raw.group === null ? null : text(raw.group, "group", 4096),
-      };
-    case "set-read":
-      if (
-        raw.state !== "read" && raw.state !== "unread" && raw.state !== "done"
-      ) {
-        throw new Error("state must be read, unread or done");
-      }
-      return {
-        ...base,
-        kind: "set-read",
-        sessionId: sessionId(),
-        state: raw.state,
-      };
-    case "visit":
-      return { ...base, kind: "visit", sessionId: sessionId() };
-    case "wait":
-      if (
-        raw.action !== "check" && raw.action !== "wake" &&
-        raw.action !== "stop" && raw.action !== "first" &&
-        raw.action !== "up" && raw.action !== "down"
-      ) {
-        throw new Error("action must be check, wake, stop, first, up or down");
-      }
-      return {
-        ...base,
-        kind: "wait",
-        sessionId: sessionId(),
-        action: raw.action,
-      };
-    case "set-private":
-      if (typeof raw.private !== "boolean") {
-        throw new Error("private must be true or false");
-      }
-      return {
-        ...base,
-        kind: "set-private",
-        sessionId: sessionId(),
-        private: raw.private,
-      };
-    case "set-parked":
-      if (typeof raw.parked !== "boolean") {
-        throw new Error("parked must be true or false");
-      }
-      if (
-        raw.minutes !== undefined &&
-        (!raw.parked || typeof raw.minutes !== "number" ||
-          !Number.isInteger(raw.minutes) || raw.minutes < 1 ||
-          raw.minutes > MAX_PARK_MINUTES)
-      ) {
-        throw new Error(
-          `minutes must be a whole number from 1 to ${MAX_PARK_MINUTES}, ` +
-            "and only to park",
-        );
-      }
-      return {
-        ...base,
-        kind: "set-parked",
-        sessionId: sessionId(),
-        parked: raw.parked,
-        ...(raw.minutes !== undefined ? { minutes: raw.minutes } : {}),
-      };
-    case "clear-subagents": {
-      if (!Array.isArray(raw.ids) || raw.ids.length > MAX_CLEARED) {
-        throw new Error(`ids must be a list of at most ${MAX_CLEARED}`);
-      }
-      if (typeof raw.cleared !== "boolean") {
-        throw new Error("cleared must be true or false");
-      }
-      return {
-        ...base,
-        kind: "clear-subagents",
-        sessionId: sessionId(),
-        ids: raw.ids.map((id: unknown) => text(id, "id", 200)),
-        cleared: raw.cleared,
-      };
-    }
-    case "message-subagent":
-      return {
-        ...base,
-        kind: "message-subagent",
-        sessionId: sessionId(),
-        subagentId: text(raw.subagentId, "subagentId", 200),
-        text: text(raw.text, "text", MAX_TEXT),
-      };
-    case "stop-subagent":
-    case "promote-subagent":
-      return {
-        ...base,
-        kind: raw.kind,
-        sessionId: sessionId(),
-        subagentId: text(raw.subagentId, "subagentId", 200),
-      };
-    case "set-browser":
-      if (typeof raw.allowed !== "boolean") {
-        throw new Error("allowed must be true or false");
-      }
-      return {
-        ...base,
-        kind: "set-browser",
-        sessionId: sessionId(),
-        allowed: raw.allowed,
-      };
-    case "set-machine":
-      if (typeof raw.allowed !== "boolean") {
-        throw new Error("allowed must be true or false");
-      }
-      return {
-        ...base,
-        kind: "set-machine",
-        sessionId: sessionId(),
-        machine: text(raw.machine, "machine", 100),
-        allowed: raw.allowed,
-      };
-    case "answer-overage":
-      if (raw.decision !== "allow" && raw.decision !== "deny") {
-        throw new Error("decision must be allow or deny");
-      }
-      return {
-        ...base,
-        kind: "answer-overage",
-        sessionId: sessionId(),
-        decision: raw.decision,
-      };
-    case "answer-held-act": {
-      if (raw.decision !== "allow" && raw.decision !== "deny") {
-        throw new Error("decision must be allow or deny");
-      }
-      let answers: Record<string, string> | undefined;
-      if (raw.answers !== undefined) {
-        if (!isRecord(raw.answers)) throw new Error("answers must be a map");
-        answers = {};
-        for (const [question, answer] of Object.entries(raw.answers)) {
-          answers[question] = text(answer, "answer", 10_000);
-        }
-      }
-      return {
-        ...base,
-        kind: "answer-held-act",
-        sessionId: sessionId(),
-        heldActId: text(raw.heldActId, "heldActId", 100),
-        digest: text(raw.digest, "digest", 64),
-        decision: raw.decision,
-        note: optionalText(raw.note, "note", 10_000),
-        answers,
-        ...(raw.panelData !== undefined
-          ? { panelData: panelData(raw.panelData) }
-          : {}),
-        ...(raw.allowRule !== undefined
-          ? { allowRule: allowRuleOf(raw.allowRule) }
-          : {}),
-      };
-    }
-    case "panel-send":
-      return {
-        ...base,
-        kind: "panel-send",
-        sessionId: sessionId(),
-        panelId: text(raw.panelId, "panelId", 100),
-        ...(raw.data !== undefined ? { data: panelData(raw.data) } : {}),
-        note: optionalText(raw.note, "note", 10_000),
-      };
-    case "panel-close":
-      return {
-        ...base,
-        kind: "panel-close",
-        sessionId: sessionId(),
-        panelId: text(raw.panelId, "panelId", 100),
-      };
-    case "claim-add":
-      return {
-        ...base,
-        kind: "claim-add",
-        text: text(raw.text, "text", MAX_CLAIM),
-        scope: optionalText(raw.scope, "scope", 2000),
-        reach: reach(raw.reach),
-      };
-    case "claim-update": {
-      const action = CLAIM_ACTIONS.find((action) => action === raw.action);
-      if (!action) throw new Error("unknown claim action");
-      const load = raw.load === undefined || raw.load === null
-        ? undefined
-        : CLAIM_LOADS.find((load) => load === raw.load);
-      if (raw.load != null && !load) throw new Error("unknown load");
-      return {
-        ...base,
-        kind: "claim-update",
-        claimId: text(raw.claimId, "claimId", 200),
-        action,
-        text: optionalText(raw.text, "text", MAX_CLAIM),
-        scope: optionalText(raw.scope, "scope", 2000),
-        load,
-        supersededBy: optionalText(raw.supersededBy, "supersededBy", 200),
-        note: optionalText(raw.note, "note", MAX_CLAIM),
-        reach: reach(raw.reach),
-        class: raw.class === undefined || raw.class === null
-          ? undefined
-          : claimClass(raw.class),
-      };
-    }
-    case "claim-answer":
-      return {
-        ...base,
-        kind: "claim-answer",
-        questionId: text(raw.questionId, "questionId", 300),
-        option: raw.option === undefined || raw.option === null
-          ? undefined
-          : seq(raw.option, "option"),
-        decisions: decisions(raw.decisions),
-        dismiss: raw.dismiss === true,
-      };
-    case "claim-reopen":
-      return {
-        ...base,
-        kind: "claim-reopen",
-        questionId: text(raw.questionId, "questionId", 300),
-      };
-    case "claim-link": {
-      const add = raw.add;
-      if (isRecord(add)) {
-        const type = LINK_TYPES.find((type) => type === add.type);
-        if (!type) throw new Error("unknown link type");
-        return {
-          ...base,
-          kind: "claim-link",
-          add: {
-            from: text(add.from, "from", 200),
-            type,
-            target: text(add.target, "target", 200),
-            why: optionalText(add.why, "why", 1000),
-          },
-        };
-      }
-      if (raw.state !== "confirmed" && raw.state !== "rejected") {
-        throw new Error("state must be confirmed or rejected");
-      }
-      return {
-        ...base,
-        kind: "claim-link",
-        linkId: seq(raw.linkId, "linkId"),
-        state: raw.state,
-      };
-    }
-    case "claim-context": {
-      const target = isRecord(raw.target) ? raw.target : {};
-      const kind = NOTE_TARGETS.find((kind) => kind === target.kind);
-      if (!kind) throw new Error("unknown target");
-      return {
-        ...base,
-        kind: "claim-context",
-        target: { kind, id: text(target.id, "target.id", 300) },
-        text: text(raw.text, "text", MAX_CLAIM),
-      };
-    }
-    case "claim-wording":
-      return {
-        ...base,
-        kind: "claim-wording",
-        wordingId: seq(raw.wordingId, "wordingId"),
-        approve: raw.approve === true,
-      };
-    case "claim-proposal":
-      return {
-        ...base,
-        kind: "claim-proposal",
-        proposalId: seq(raw.proposalId, "proposalId"),
-        accept: raw.accept === true,
-      };
-    case "claim-resolve":
-      return {
-        ...base,
-        kind: "claim-resolve",
-        resolutionId: seq(raw.resolutionId, "resolutionId"),
-        alternative: raw.alternative === undefined || raw.alternative === null
-          ? undefined
-          : seq(raw.alternative, "alternative"),
-        edits: resolveEdits(raw.edits),
-        quotes: raw.quotes !== false,
-        dismiss: raw.dismiss === true,
-      };
-    case "claims-gardener":
-      return { ...base, kind: "claims-gardener", on: raw.on === true };
-    case "claims-import":
-      return { ...base, kind: "claims-import" };
-    case "claims-run":
-      if (
-        raw.run !== "extract" && raw.run !== "wording" && raw.run !== "garden"
-      ) {
-        throw new Error("run must be extract, wording or garden");
-      }
-      return { ...base, kind: "claims-run", run: raw.run };
-    default:
-      throw new Error("unknown command kind");
+  if (!isRecord(raw)) throw new SchemaError("command must be an object");
+  const id = text(100, { nonEmpty: true }).parse(raw.id, "command.id");
+  const kind = raw.kind;
+  if (typeof kind !== "string" || !Object.hasOwn(COMMAND_SCHEMAS, kind)) {
+    throw new SchemaError("unknown command kind");
   }
+  const schema: CommandSchema<CommandKind> =
+    COMMAND_SCHEMAS[kind as CommandKind];
+  const body = "custom" in schema
+    ? schema.custom.parse(raw, "")
+    : object(schema as Shape<Record<string, unknown>>).parse(raw, "");
+  return { ...body, id, issuedBy, kind } as Command;
 }
 
 export type ParsedClientMessage =
   | Exclude<ClientMessage, { type: "command" }>
   | { type: "command"; command: Command };
+
+type MessageType = Exclude<ClientMessage["type"], "command">;
+type MessageBody<T extends MessageType> = Omit<
+  Extract<ClientMessage, { type: T }>,
+  "type"
+>;
+
+/** Every other message a page may send; as total as `COMMAND_SCHEMAS`. */
+export const MESSAGE_SCHEMAS: { [T in MessageType]: Shape<MessageBody<T>> } = {
+  "open": { sessionId: SESSION_ID, afterSeq: optional(int()) },
+  "close": {},
+  "older": { sessionId: SESSION_ID, beforeSeq: int() },
+  "overview": { sessionId: SESSION_ID },
+  "details": { sessionId: SESSION_ID, fresh: flag },
+  "landing": { sessionId: SESSION_ID, fresh: flag },
+  "burn": {},
+  "approve-update": {
+    commit: text(100),
+    approved: flag,
+    now: flag,
+    whenIdle: flag,
+  },
+  "fix-update": { commit: text(100) },
+  "claims": { claimId: optional(text(200)) },
+  "directory": { cwd: text(4096) },
+  "choose-folder": { near: optional(text(4096)) },
+};
 
 /**
  * Checks a message from a page. Throws on anything malformed. `issuedBy` is
@@ -1263,68 +886,16 @@ export function parseClientMessage(
   issuedBy: string,
 ): ParsedClientMessage {
   const raw: unknown = JSON.parse(data);
-  if (!isRecord(raw)) throw new Error("message must be an object");
-  switch (raw.type) {
-    case "open":
-      return {
-        type: "open",
-        sessionId: text(raw.sessionId, "sessionId", 100),
-        afterSeq: raw.afterSeq === undefined
-          ? undefined
-          : seq(raw.afterSeq, "afterSeq"),
-      };
-    case "close":
-      return { type: "close" };
-    case "older":
-      return {
-        type: "older",
-        sessionId: text(raw.sessionId, "sessionId", 100),
-        beforeSeq: seq(raw.beforeSeq, "beforeSeq"),
-      };
-    case "details":
-      return {
-        type: "details",
-        sessionId: text(raw.sessionId, "sessionId", 100),
-        fresh: raw.fresh === true,
-      };
-    case "overview":
-      return {
-        type: "overview",
-        sessionId: text(raw.sessionId, "sessionId", 100),
-      };
-    case "burn":
-      return { type: "burn" };
-    case "landing":
-      return {
-        type: "landing",
-        sessionId: text(raw.sessionId, "sessionId", 100),
-        fresh: raw.fresh === true,
-      };
-    case "approve-update":
-      return {
-        type: "approve-update",
-        commit: text(raw.commit, "commit", 100),
-        approved: raw.approved === true,
-        now: raw.now === true,
-        whenIdle: raw.whenIdle === true,
-      };
-    case "fix-update":
-      return { type: "fix-update", commit: text(raw.commit, "commit", 100) };
-    case "claims":
-      return {
-        type: "claims",
-        claimId: optionalText(raw.claimId, "claimId", 200),
-      };
-    case "directory":
-      return { type: "directory", cwd: text(raw.cwd, "cwd", 4096) };
-    case "choose-folder":
-      return {
-        type: "choose-folder",
-        near: optionalText(raw.near, "near", 4096),
-      };
-    case "command":
-      return { type: "command", command: parseCommand(raw.command, issuedBy) };
-    default:
-      throw new Error("unknown message type");
+  if (!isRecord(raw)) throw new SchemaError("message must be an object");
+  const type = raw.type;
+  if (type === "command") {
+    return { type: "command", command: parseCommand(raw.command, issuedBy) };
   }
+  if (typeof type !== "string" || !Object.hasOwn(MESSAGE_SCHEMAS, type)) {
+    throw new SchemaError("unknown message type");
+  }
+  const shape = MESSAGE_SCHEMAS[type as MessageType] as Shape<
+    Record<string, unknown>
+  >;
+  return { ...object(shape).parse(raw, ""), type } as ParsedClientMessage;
 }

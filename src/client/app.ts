@@ -4747,13 +4747,16 @@ export class HelmApp extends LitElement {
           <a
             class="session-row needs-item offer-item-line"
             href="#/dreams"
-            title="Pick what to start on ${shortProfile(offer.profile)}"
+            title="${offerLine(offer, shortProfile(offer.profile), until)}"
           >
             <span class="dot spare"></span>
             <span class="session-title">
-              ✦ ${offerLine(offer, shortProfile(offer.profile), until)}
+              ✦ Spare quota: ${shortProfile(offer.profile)}
               <span class="session-meta"><span class="needs quiet"
-              >pick what to start</span></span>
+              >~${Math.round(offer.spendable * 100)}% until ${until} · ${offer
+                .picks.length} suggestion${offer.picks.length === 1
+                ? ""
+                : "s"}</span></span>
             </span>
           </a>
         </div>

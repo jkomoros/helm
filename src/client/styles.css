@@ -3185,6 +3185,23 @@ details.bus[open] .bus-who {
   font-size: 16px;
 }
 
+/* "Tell me when answered": off, a faint bell; on, lit in the accent. */
+.composer .tell-me {
+  align-self: center;
+  padding: 4px 6px;
+  font-size: 15px;
+  line-height: 1;
+  opacity: 0.35;
+  filter: grayscale(1);
+  border-radius: 6px;
+}
+
+.composer .tell-me.on {
+  opacity: 1;
+  filter: none;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
 .stop {
   border-color: var(--error);
   color: var(--error);
@@ -7789,6 +7806,16 @@ helm-browser-view {
 .ov-card.answer-card {
   border-style: solid;
   margin-bottom: 10px;
+}
+
+/* An answer the user did not ask to be told of: there, but quiet. */
+.ov-card.answer-card.quiet {
+  border-color: var(--line);
+}
+
+.answer-card.quiet .mark-label,
+.answer-card.quiet .answer-ack {
+  color: var(--muted);
 }
 
 .answer-card .answer-fold {

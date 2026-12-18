@@ -348,6 +348,13 @@ export const SHORTCUTS = [
     scope: "typing",
   },
   {
+    id: "send-flagged",
+    keys: ["Mod", "Shift", "Enter"],
+    label: "Send, and tell me when it is answered",
+    group: "Writing",
+    scope: "typing",
+  },
+  {
     id: "leave-box",
     keys: ["Escape"],
     label: "Leave the box, draft kept",

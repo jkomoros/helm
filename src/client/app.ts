@@ -174,6 +174,14 @@ import { shellCommand, shellCwd, suggestRule } from "../host/allow-rules.ts";
 import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { lifecycleChime, Sounds } from "./sounds.ts";
+import {
+  guess as guessTellMe,
+  learn as learnTellMe,
+  loadModel as loadTellMe,
+  saveModel as saveTellMe,
+  surpriseRate,
+  type TellMeModel,
+} from "./tell-me.ts";
 import { heldFor, NOT_QUIET, quietHeld, quietSheet } from "./quiet-view.ts";
 import "./quiet-banner.ts";
 import { type QuietAction, QuietAlerts } from "./quiet-alerts.ts";
@@ -567,6 +575,10 @@ export class HelmApp extends LitElement {
    * above the composer, kept as drafts.
    */
   #comments = new CommentDrafts(this.#drafts);
+  /** The bell the user set by hand on a session's composer, until sent. */
+  #tellMe = new Map<string, boolean>();
+  /** What the bell's guess has learnt from the user (`tell-me.ts`). */
+  #tellMeModel: TellMeModel = loadTellMe(globalThis.localStorage);
   /** Selected words that Quote and Comment are offered by. */
   #selected: CommentSpot | null = null;
   /**
@@ -3007,11 +3019,46 @@ export class HelmApp extends LitElement {
     return files;
   }
 
-  async #send(): Promise<void> {
+  /**
+   * The bell's state for the session's composer: the user's own toggle,
+   * else the guess from what is typed (`tell-me.ts`).
+   */
+  #tellMeOf(sessionId: string, text: string): {
+    on: boolean;
+    guessed: boolean;
+  } {
+    const guessed = guessTellMe(text, this.#tellMeModel);
+    return { on: this.#tellMe.get(sessionId) ?? guessed, guessed };
+  }
+
+  /** Redraws the bell alone, as the user types: no page render per key. */
+  #syncBell(sessionId: string): void {
+    const bell = this.querySelector<HTMLButtonElement>(".composer .tell-me");
+    const box = this.querySelector<HTMLTextAreaElement>(".composer textarea");
+    if (!bell || !box) return;
+    const { on } = this.#tellMeOf(sessionId, box.value);
+    bell.classList.toggle("on", on);
+    bell.setAttribute("aria-pressed", String(on));
+  }
+
+  #toggleBell(sessionId: string): void {
+    const box = this.querySelector<HTMLTextAreaElement>(".composer textarea");
+    const { on } = this.#tellMeOf(sessionId, box?.value ?? "");
+    this.#tellMe.set(sessionId, !on);
+    this.#syncBell(sessionId);
+  }
+
+  /** `flagged`: sent with ⌘⇧↵, which ticks the bell whatever it showed. */
+  async #send(flagged?: boolean): Promise<void> {
     const box = this.querySelector<HTMLTextAreaElement>(".composer textarea");
     const text = box?.value ?? "";
     const sessionId = this.#currentId;
     if (!box || !sessionId) return;
+    const session = this.#sessions.get(sessionId);
+    // A question session's answers are listed their own way: no bell.
+    const bell = session?.kind !== "question";
+    const tell = this.#tellMeOf(sessionId, text);
+    const flag = bell ? flagged ?? tell.on : false;
     const attachments = this.#chatAttachments(sessionId);
     // The user's comments go with the message, unless already on their way.
     const comments = this.#sendingComments.has(sessionId)
@@ -3035,6 +3082,9 @@ export class HelmApp extends LitElement {
     // A second Return while the first was waiting took them already.
     if (!text.trim() && files.length === 0 && comments.length === 0) return;
     this.#views()[0]?.scrollToEnd();
+    // The bell goes back to guessing for the next message.
+    this.#tellMe.delete(sessionId);
+    this.#syncBell(sessionId);
     // Its draft stays until helm has the message, unless more is typed.
     const receipt = await this.#command({
       kind: "prompt",
@@ -3042,7 +3092,19 @@ export class HelmApp extends LitElement {
       text,
       ...(files.length > 0 ? { files: sentFiles(files) } : {}),
       ...(comments.length > 0 ? { comments: forHelm(comments) } : {}),
+      ...(flag ? { flagged: true } : {}),
+      ...(bell && text.trim() ? { guessed: tell.guessed } : {}),
     });
+    // What the user chose, against the guess, is what the guess learns.
+    if (receipt.status === "succeeded" && bell && text.trim()) {
+      this.#tellMeModel = learnTellMe(
+        this.#tellMeModel,
+        text,
+        flag,
+        tell.guessed,
+      );
+      saveTellMe(globalThis.localStorage, this.#tellMeModel);
+    }
     if (comments.length > 0) {
       this.#sendingComments.delete(sessionId);
       if (receipt.status === "succeeded") {
@@ -3825,12 +3887,46 @@ export class HelmApp extends LitElement {
     box.style.height = `${Math.min(box.scrollHeight + borders, 240)}px`;
   }
 
+  /**
+   * The composer's bell: ticked, the answer to this message is listed in
+   * Needs you until the user acknowledges it. It starts as the guess.
+   */
+  #bellView(session: SessionRecord): TemplateResult {
+    const box = this.querySelector<HTMLTextAreaElement>(
+      `.composer textarea[data-draft="message:${session.id}"]`,
+    );
+    const { on } = this.#tellMeOf(session.id, box?.value ?? "");
+    const wrong = surpriseRate(this.#tellMeModel);
+    const learnt = wrong === null
+      ? ""
+      : ` It guesses from your past choices (wrong ${
+        Math.round(wrong * 100)
+      }% lately).`;
+    return html`
+      <button
+        type="button"
+        class="plain tell-me ${on ? "on" : ""}"
+        aria-label="Tell me when answered"
+        aria-pressed="${on}"
+        title="${tip(
+          "Tell me when answered: list the answer in Needs you." + learnt,
+          "send-flagged",
+        )}"
+        @click="${() => this.#toggleBell(session.id)}"
+      >🔔</button>
+    `;
+  }
+
   #composerKey(event: KeyboardEvent): void {
     // On a phone Return is a new line and the button sends; with a keyboard
     // Return sends and Shift-Return is a new line. Cmd- or Ctrl-Return
     // always sends.
     if (event.key !== "Enter" || event.isComposing) return;
-    if (
+    if ((event.metaKey || event.ctrlKey) && event.shiftKey) {
+      // ⌘⇧↵: send, and tell me when it is answered.
+      event.preventDefault();
+      this.#send(true);
+    } else if (
       event.metaKey || event.ctrlKey || (!event.shiftKey && !coarsePointer)
     ) {
       event.preventDefault();
@@ -8532,12 +8628,17 @@ export class HelmApp extends LitElement {
     /** A button's words, not typed: its reply is no answer to keep. */
     quick = false,
   ): Promise<boolean> {
+    // A reply box on the overview has no bell: its words are flagged as
+    // the composer's guess would have them, and teach it nothing.
+    const flagged = !quick && session.kind !== "question" &&
+      guessTellMe(text, this.#tellMeModel);
     const receipt = await this.#command({
       kind: "prompt",
       sessionId: session.id,
       text,
       ...(files.length > 0 ? { files: sentFiles(files) } : {}),
       ...(quick ? { quick: true } : {}),
+      ...(flagged ? { flagged: true } : {}),
       ...(quoted
         ? { comments: forHelm([{ ...quoted, who: "agent", text: "" }]) }
         : {}),
@@ -10070,8 +10171,10 @@ export class HelmApp extends LitElement {
                 placeholder="${active
                   ? `Message ${label} while it works…`
                   : `Message ${label}…`}"
-                @input="${(event: Event) =>
-                  this.#autosize(event.currentTarget as HTMLTextAreaElement)}"
+                @input="${(event: Event) => {
+                  this.#autosize(event.currentTarget as HTMLTextAreaElement);
+                  this.#syncBell(session.id);
+                }}"
                 @keydown="${this.#composerKey}"
                 @paste="${(event: ClipboardEvent) =>
                   pasted(event, this.#target(attachments))}"
@@ -10088,10 +10191,11 @@ export class HelmApp extends LitElement {
                   >Stop</button>
                 `
                 : nothing}
+              ${session.kind === "question" ? nothing : this.#bellView(session)}
               <button
                 class="primary"
                 title="${tip("Send", "send")}"
-                @click="${this.#send}"
+                @click="${() => this.#send()}"
               >Send ${keycap("send")}</button>
             </div>
           `}

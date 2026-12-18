@@ -146,20 +146,31 @@ From the top:
    no answer card, as the mark's card keeps it; a question session shows its
    answer its own way. While the latest reply is the answer's own words, only
    the answer card is drawn. The header folds the card. Only an answer the user
-   asked to be told of (a flagged prompt, `phase.answer.flagged`) gives the
-   session's row a quiet "answer" chip and a quiet "answer ready" line in Needs
-   you, until the user acknowledges it: opening the session does not clear it.
-   Any other answer is on the overview alone: most messages are nudges, and a
-   line in Needs you for each buried the real items. (A question session's
-   unread answer is listed under Answers instead.) Then the user's newest
-   message, only until it is answered (while the turn that answers it runs, it
-   shows before the reply; while it waits, after it). The latest reply: the
-   newest thing the agent said, streaming or whole, unless a mark's card already
-   shows it, so the same text is never on the screen twice. A long one is
-   clamped to about eight lines with "More": the chat has it whole. While it
-   streams, its last lines.
+   asked to be told of (sent with the composer's bell, "Tell me when answered",
+   or ⌘⇧↵: `flagged` on the prompt, `phase.answer.flagged`) gives the session's
+   row a quiet "answer" chip, a 🔔 on the card, and a quiet "answer ready" line
+   in Needs you, until the user acknowledges it: opening the session does not
+   clear it. Any other answer is on the overview alone, its card drawn quieter:
+   most messages are nudges, and a line in Needs you for each buried the real
+   items. (A question session's unread answer is listed under Answers instead.)
+   Then the user's newest message, only until it is answered (while the turn
+   that answers it runs, it shows before the reply; while it waits, after it).
+   The latest reply: the newest thing the agent said, streaming or whole, unless
+   a mark's card already shows it, so the same text is never on the screen
+   twice. A long one is clamped to about eight lines with "More": the chat has
+   it whole. While it streams, its last lines.
 8. **The composer**, the page's own, shared with the chat. The passages the next
-   message points at sit above it as chips.
+   message points at sit above it as chips. Its bell, "Tell me when answered",
+   flags the message (item 7). It starts as a guess from what is typed
+   (`src/client/tell-me.ts`): readable rules put a message in one bucket (an
+   explicit "let me know", a nudge such as "ok go ahead", a question, anything
+   else), each with a prior, and every send with the bell in view adds a decayed
+   count of what the user chose, so the guess learns from their corrections. The
+   user's own tick always wins. The prompt records `guessed` beside `flagged`,
+   so the log keeps every labelled example; the counts themselves live in the
+   browser. A question session has no bell (its answers are listed their own
+   way), and a reply box on a card sends its words flagged as the guess has
+   them, teaching it nothing.
 
 **Quotes and comments.** On any mark card and on the latest reply, and in the
 chat on any message (the agent's, the user's own, a sub-agent's in its scope, a

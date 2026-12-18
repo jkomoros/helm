@@ -3236,7 +3236,9 @@ export class AgentHost implements HostApi {
   #answerPhase(session: StoredSession): SessionPhase["answer"] | null {
     if (this.#question(session)) return null;
     const end = this.#overviewOf(session.id).pendingAnswer();
-    return end ? { end } : null;
+    if (!end) return null;
+    const fold = this.#overviewOf(session.id);
+    return fold.answerFlagged ? { end, flagged: true } : { end };
   }
 
   #phaseFacts(session: StoredSession): { phase?: SessionPhase } {
@@ -3780,6 +3782,7 @@ export class AgentHost implements HostApi {
         text: spoken.text,
         at: event.ts,
         asked: fold.typedText,
+        ...(fold.answerFlagged ? { flagged: true } : {}),
       }
       : null;
     this.#answers.set(session.id, { end, answer });
@@ -7929,7 +7932,7 @@ export class AgentHost implements HostApi {
     attached: SavedAttachment[] = [],
     rejects?: string,
     commented?: { comments: Quoted[]; said: string },
-    quick = false,
+    ask: PromptAsk = {},
   ): void {
     const human = origin.kind === "human";
     // Found before the prompt is appended: the agent's turn it answers.
@@ -7944,7 +7947,12 @@ export class AgentHost implements HostApi {
         ...(human && rejects !== undefined ? { rejects } : {}),
         // Words a button on the page sent: what answers them is no answer
         // the overview keeps (`answer-ack.ts`).
-        ...(human && quick ? { quick: true } : {}),
+        ...(human && ask.quick ? { quick: true } : {}),
+        // The user asked to be told when it is answered ("Tell me when
+        // answered"): its answer is listed in Needs you. `guessed` is what
+        // the page's rules guessed, kept as a labelled example.
+        ...(human && ask.flagged ? { flagged: true } : {}),
+        ...(human && ask.guessed !== undefined ? { guessed: ask.guessed } : {}),
         // The quotes are kept apart, with who said them: `typed` holds
         // only what the user typed now, and `said` what they wrote besides
         // comments. A quote of their own earlier words is no exception.
@@ -8706,8 +8714,8 @@ export class AgentHost implements HostApi {
     rejects?: string,
     /** The passages the user points at, which `text` frames. */
     commented?: { comments: Quoted[]; said: string },
-    /** Sent by a button on the page, not typed: no answer to keep. */
-    quick = false,
+    /** A button's words (`quick`), or the user's flag on its answer. */
+    ask: PromptAsk = {},
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
     if (!text.trim()) throw new CommandError("empty-prompt", "Write a prompt.");
@@ -8740,7 +8748,7 @@ export class AgentHost implements HostApi {
       attached,
       rejects,
       commented,
-      quick,
+      ask,
     );
     if (session.archived) this.#archive(sessionId, false, issuedBy);
     // The user is here: the family's allowance is theirs to give back, and
@@ -8780,7 +8788,7 @@ export class AgentHost implements HostApi {
         [],
         undefined,
         undefined,
-        command.quick === true,
+        promptAsk(command),
       );
     }
     const session = this.#requireSession(sessionId);
@@ -8864,7 +8872,7 @@ export class AgentHost implements HostApi {
       attached,
       rejected?.id,
       passages.length > 0 ? { comments: passages, said } : undefined,
-      command.quick === true,
+      promptAsk(command),
     );
     if (rejected) {
       // The message has gone: the reject is recorded, with only the words
@@ -12522,4 +12530,17 @@ function imagesOf(attached: SavedAttachment[]): { images?: string[] } {
   const images = attached.filter((file) => imageType(file.path))
     .map((file) => file.path);
   return images.length > 0 ? { images } : {};
+}
+
+/** What a prompt says of its own answer: a button's, or one to be told of. */
+type PromptAsk = Pick<PromptCommand, "quick" | "flagged" | "guessed">;
+
+function promptAsk(command: PromptCommand): PromptAsk {
+  return {
+    ...(command.quick === true ? { quick: true } : {}),
+    ...(command.flagged === true ? { flagged: true } : {}),
+    ...(typeof command.guessed === "boolean"
+      ? { guessed: command.guessed }
+      : {}),
+  };
 }

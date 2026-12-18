@@ -30,7 +30,12 @@ import type { UpdateFailure, UpdateStatus } from "./web/protocol.ts";
 
 /** The label `scripts/launchd.sh` installs helm under. */
 const LAUNCHD_LABEL = "dev.helm.server";
-const BOOT_TIMEOUT_MS = 60_000;
+/**
+ * How long a trial start may take to listen. A start that migrates the
+ * database first (docs/design/event-bodies.md: about 30 s a gigabyte, more on
+ * a busy disk) must not be taken for one that hangs; one that fails exits.
+ */
+const BOOT_TIMEOUT_MS = 5 * 60_000;
 const OUTPUT_KEPT = 4000;
 const HEAD_SETTLE_MS = 3000;
 const SUBJECTS_SHOWN = 20;

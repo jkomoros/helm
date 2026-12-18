@@ -781,8 +781,26 @@ export class Store {
           role, text, tool_name, tool_use_id, parent_tool_use_id,
           ${field("$.type")}, ${field("$.messageId")},
           row_number() OVER (ORDER BY session_id, seq)
-        FROM events ORDER BY session_id, seq;
-        DROP TABLE events;
+        FROM events ORDER BY session_id, seq;`);
+      // Each event must point at its own body: the ids and the row numbers
+      // came out in one order, so every count agrees, or nothing is moved.
+      const counts = this.#get(`SELECT
+          (SELECT count(*) FROM events) AS old,
+          (SELECT count(*) FROM events_split) AS split,
+          (SELECT count(*) FROM event_bodies) AS bodies,
+          (SELECT coalesce(max(id), 0) FROM event_bodies) AS top,
+          (SELECT count(*) FROM events o JOIN events_split n
+             USING (session_id, seq) JOIN event_bodies b ON b.id = n.body
+           WHERE length(b.native) IS NOT length(o.native)) AS astray`)!;
+      if (
+        counts.split !== counts.old || counts.bodies !== counts.old ||
+        counts.top !== counts.old || counts.astray !== 0
+      ) {
+        throw new Error(
+          `helm: moving event bodies did not add up: ${JSON.stringify(counts)}`,
+        );
+      }
+      this.#db.exec(`DROP TABLE events;
         ALTER TABLE events_split RENAME TO events;
         CREATE INDEX events_by_kind ON events (session_id, kind, seq);`);
     });

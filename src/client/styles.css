@@ -8157,3 +8157,29 @@ helm-browser-view {
   opacity: 0.6;
   cursor: default;
 }
+
+/* Teams (docs/session-groups.md §3): one folded row a team. */
+
+.teams {
+  padding: 4px 0;
+}
+
+.team-row {
+  width: 100%;
+  text-align: left;
+}
+
+.team-chip {
+  margin-left: calc(var(--rail-indent) * var(--depth, 1) + 20px);
+  font-size: 0.85em;
+}
+
+.team-chip button {
+  color: var(--muted);
+  padding: 0 0 4px;
+  cursor: pointer;
+}
+
+.team-chip button:hover {
+  color: var(--text);
+}

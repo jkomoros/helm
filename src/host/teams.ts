@@ -1,0 +1,156 @@
+/**
+ * Pins, deadlines and teams (docs/session-groups.md): small primitives that
+ * let a set of sessions run together on one account, until a time, listed
+ * and acted on as one. All three live on root sessions and are read through
+ * the root, so a family follows its root. A pin keeps a family's new
+ * sessions on one account until a time, then is cleared. A deadline wraps a
+ * family up and holds it, once. A team is sessions the user started in one
+ * tap: one folded row, and a queue of starts helm makes as room allows,
+ * never while the user holds it. Pure, but for the table.
+ */
+
+import type { DatabaseSync } from "node:sqlite";
+import type { SessionDeadline } from "./types.ts";
+
+const MINUTE = 60_000;
+
+/** A deadline's family is told to wrap up this long before it. */
+export const WRAP_MS = 15 * MINUTE;
+/** A queued start whose deadline is nearer than this is dropped. */
+export const QUEUE_LEAST_MS = 60 * MINUTE;
+/** At most this many sessions in one team. */
+export const MAX_TEAM = 12;
+
+/** One session a team starts: a start, as the user saw it. */
+export interface TeamStart {
+  cwd: string;
+  prompt: string;
+  title: string;
+  /** A new branch for a worktree; blank, helm names it. */
+  worktree?: string;
+  provider: string;
+  profile: string;
+  /** Kept on `profile` until then (ms); null: placed as usual. */
+  pinUntil: number | null;
+  /** Wrapped up and held then (ms); null: it carries on. */
+  deadline: number | null;
+  /** What the start is for, for the layer that made it (a dream's id). */
+  tag?: string;
+}
+
+/** A queued start that was dropped, or failed, and why. */
+export interface TeamMiss {
+  start: TeamStart;
+  why: string;
+  at: number;
+}
+
+export interface Team {
+  id: string;
+  title: string;
+  createdAt: number;
+  createdBy: string;
+  /** At most this many of its sessions work at once. */
+  concurrent: number;
+  /** Starts not made yet, in order. */
+  queue: TeamStart[];
+  /** Starts that could not be made. */
+  missed: TeamMiss[];
+  /**
+   * Nothing more starts from the queue: the user stopped it, or a layer
+   * above (a spare run's end) did. Only the user lifts it.
+   */
+  held?: boolean;
+  /** The user broke it up: its sessions are listed as before. */
+  ended?: boolean;
+}
+
+/** What a deadline does at `now`, once each: wrap up, then hold. */
+export function deadlineStep(
+  deadline: SessionDeadline,
+  now: number,
+): "wrap" | "hold" | null {
+  if (deadline.firedAt !== undefined) return null;
+  if (now >= deadline.at) return "hold";
+  if (deadline.wrappedAt === undefined && now >= deadline.at - WRAP_MS) {
+    return "wrap";
+  }
+  return null;
+}
+
+/** The words helm puts into a family's working turns before its deadline. */
+export function wrapText(clock: string): string {
+  return `helm: this session's time ends at ${clock}, and helm stops it ` +
+    `then. Wrap up now: commit what you have to its branch and push it, ` +
+    `write down where you got to (update_dream, if this is a dream's ` +
+    `work), start nothing new, and end with your report.`;
+}
+
+/**
+ * What a team's queue does now: the starts to make (as many as room
+ * allows), and those dropped because their deadline is too near to be
+ * worth starting. `working`: its sessions at work now. `hold`: start
+ * nothing now (quiet, an account that cannot take it, ahead of a target).
+ */
+export function pump(
+  team: Team,
+  working: number,
+  now: number,
+  hold = false,
+): { start: TeamStart[]; drop: TeamStart[] } {
+  const start: TeamStart[] = [];
+  const drop: TeamStart[] = [];
+  if (team.ended) return { start, drop: [...team.queue] };
+  let room = hold || team.held ? 0 : Math.max(0, team.concurrent - working);
+  for (const each of team.queue) {
+    if (each.deadline !== null && each.deadline - now < QUEUE_LEAST_MS) {
+      drop.push(each);
+    } else if (room > 0) {
+      start.push(each);
+      room--;
+    }
+  }
+  return { start, drop };
+}
+
+/** Kept in `session_teams`, one JSON row each. */
+export class Teams {
+  constructor(private readonly db: DatabaseSync) {
+    db.exec(`CREATE TABLE IF NOT EXISTS session_teams (
+      id TEXT PRIMARY KEY,
+      created_at INTEGER NOT NULL,
+      team TEXT NOT NULL
+    )`);
+  }
+
+  put(team: Team): void {
+    this.db.prepare(
+      `INSERT INTO session_teams (id, created_at, team) VALUES (?, ?, ?)
+       ON CONFLICT (id) DO UPDATE SET team = excluded.team`,
+    ).run(team.id, team.createdAt, JSON.stringify(team));
+  }
+
+  get(id: string): Team | undefined {
+    const row = this.db.prepare("SELECT team FROM session_teams WHERE id = ?")
+      .get(id);
+    if (!row) return undefined;
+    try {
+      return JSON.parse(String(row.team)) as Team;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** The newest first. */
+  recent(limit = 50): Team[] {
+    return this.db.prepare(
+      "SELECT team FROM session_teams ORDER BY created_at DESC LIMIT ?",
+    ).all(limit).flatMap((row) => {
+      try {
+        return [JSON.parse(String(row.team)) as Team];
+      } catch {
+        return [];
+      }
+    });
+  }
+}

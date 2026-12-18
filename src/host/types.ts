@@ -8,6 +8,7 @@
 import type { BrowserView } from "../browser/view.ts";
 import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
+import type { Team, TeamStart } from "./teams.ts";
 import type { BurnReport } from "./spend.ts";
 import type { SpareRun } from "./spare-run.ts";
 import type {
@@ -222,6 +223,32 @@ export interface StoredSession {
    */
   visitAt?: string | null;
   visitFrom?: string | null;
+  /**
+   * On a root: it and what it starts stay on one account, until a time
+   * (docs/session-groups.md §1). Left out: placed as usual.
+   */
+  pin?: SessionPin | null;
+  /** On a root: at a time, helm wraps it up and holds it (§2). */
+  deadline?: SessionDeadline | null;
+  /** On a root: the team it is listed and acted on with (§3). */
+  teamId?: string | null;
+}
+
+/** A family kept on one account (docs/session-groups.md §1). */
+export interface SessionPin {
+  profile: string;
+  /** Milliseconds; null: until the user unpins it. Cleared at this time. */
+  until: number | null;
+}
+
+/** When a family is wrapped up and held (docs/session-groups.md §2). */
+export interface SessionDeadline {
+  /** Milliseconds. */
+  at: number;
+  /** When helm told it to wrap up, `WRAP_MS` before. */
+  wrappedAt?: number;
+  /** When helm stopped and held it: it fires once. */
+  firedAt?: number;
 }
 
 /**
@@ -1604,6 +1631,15 @@ export interface StartCommand extends CommandBase {
   /** Added to the agent's system prompt, at its start and every resume. */
   instructions?: string;
   /**
+   * Keep it, and what it starts, on its account until then (ms; null: until
+   * unpinned). See docs/session-groups.md §1.
+   */
+  pin?: { until: number | null };
+  /** Wrap it up and hold it then, ms (§2). */
+  deadline?: number | null;
+  /** The team it is listed and acted on with (§3). */
+  teamId?: string;
+  /**
    * Files the human attached to the first prompt, as to a later one
    * (`PromptCommand.files`): saved in the data directory, and named to the
    * agent after the prompt.
@@ -2616,6 +2652,42 @@ export interface RankDreamsCommand extends CommandBase {
 }
 
 /**
+ * The user's batch start (docs/session-groups.md §3): a team, and its
+ * sessions, up to `concurrent` at once and the rest queued.
+ */
+export interface StartTeamCommand extends CommandBase {
+  kind: "start-team";
+  title: string;
+  concurrent: number;
+  starts: TeamStart[];
+}
+
+/** The user's word on a team: from its row's menu. */
+export interface TeamCommand extends CommandBase {
+  kind: "team";
+  teamId: string;
+  action: "stop" | "resume" | "archive-finished" | "ungroup";
+}
+
+/**
+ * The user keeps a root and its family on its account (until a time), or
+ * lets it go: `until` undefined unpins it.
+ */
+export interface SetPinCommand extends CommandBase {
+  kind: "set-pin";
+  sessionId: string;
+  pinned: boolean;
+  until?: number | null;
+}
+
+/** The user sets when a root is wrapped up and held, or clears it. */
+export interface SetDeadlineCommand extends CommandBase {
+  kind: "set-deadline";
+  sessionId: string;
+  at: number | null;
+}
+
+/**
  * The user's "Spend it": starts a spare-quota run on an account whose quota
  * would go unused at its reset (docs/spare-quota.md, §5).
  */
@@ -2643,6 +2715,10 @@ export interface SetSpareAutoCommand extends CommandBase {
 
 export type Command =
   | StartCommand
+  | StartTeamCommand
+  | TeamCommand
+  | SetPinCommand
+  | SetDeadlineCommand
   | RemoveAllowRuleCommand
   | SpendSpareCommand
   | SetSpareAutoCommand
@@ -2886,6 +2962,8 @@ export interface HostDescription {
   spareRuns: SpareRun[];
   /** The user's switch: helm starts runs by itself. */
   spareAuto: boolean;
+  /** Teams with a member or a start left (docs/session-groups.md §3). */
+  teams: Team[];
   suggestions: TemplateSuggestions;
   /** Red default branches, and repositories the watch is off for. */
   redCi: RedCiStatus;
@@ -2977,6 +3055,8 @@ export type HostNotification =
   | { type: "allow-rules"; rules: AllowRule[] }
   /** A spare-quota run started, moved on or ended; here are the latest. */
   | { type: "spare-runs"; runs: SpareRun[]; auto: boolean }
+  /** Teams changed; here are the live ones. */
+  | { type: "teams"; teams: Team[] }
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "red-ci"; redCi: RedCiStatus }
   | { type: "quiet"; quiet: QuietStatus }

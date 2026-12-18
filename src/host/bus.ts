@@ -398,6 +398,8 @@ export interface BusPort {
   deployTargets?(): string[];
   /** The names of the configured releases (`selfPark.releaseTargets`). */
   releaseTargets?(): string[];
+  /** The configured ref readers a `ref-changed` wait may use. Left out, none. */
+  refReaders?(): { name: string; pattern: string }[];
 }
 
 /**
@@ -679,6 +681,8 @@ sessions at once. ${choice}
   deploying, another session finishing, a time), call park_until with what would let you continue, then end your
   turn. helm wakes you when it happens. Do not poll. Do not use it to avoid
   finishing, nor to wait on a child of yours: its report wakes you anyway.
+  To wait on someone's reply on a ref a configured reader reads (a ticket,
+  a topic), park on ref-changed; never poll it or keep a background watch.
 - archive_child archives a child of yours whose work is over: one that
   asked, or one that cannot ask. helm archives it only
   if it is not working, waiting or running anything, and nothing is left
@@ -1366,6 +1370,15 @@ export class Bus {
         releases.join(", ")
       }, in place of repo, tag and asset`
       : "";
+    const readers = this.#port.refReaders?.() ?? [];
+    const refReaders = readers.length > 0
+      ? `the configured readers: ${
+        readers.map((reader) =>
+          `${reader.name} (a ref matching /${reader.pattern}/)`
+        )
+          .join(", ")
+      }`
+      : "none is configured in this helm";
     const tool = (
       name: string,
       description: string,
@@ -1804,7 +1817,8 @@ export class Bus {
           "wakes it then with a prompt saying which: a time, another " +
           "session's turn ending or its archiving, the user doing " +
           "something (in helm, or outside it), CI going green, a pull " +
-          "request merging, a commit landing, a release shipping or a " +
+          "request merging, a commit landing, a release shipping, a " +
+          "tracked ref changing (someone's reply) or a " +
           "deployment running it. " +
           "Any one condition wakes you. Call it before you end a " +
           "turn that is blocked on something that will happen later, then " +
@@ -1837,7 +1851,11 @@ export class Bus {
               '"*.dmg" (only once a matching asset is fully uploaded), ' +
               '"after"?: a tag (newer than it; left out, newer than now), ' +
               `"prerelease"?: true${releaseTargets}} (a published ` +
-              'GitHub release, never a draft); {"kind": "helm", "action": ' +
+              'GitHub release, never a draft); {"kind": "ref-changed", ' +
+              '"ref": a ref a configured reader reads} (what the reader ' +
+              "prints for it changes, such as a reply on a ticket; " +
+              `${refReaders}; e.g. to wait on a teammate's reply); ` +
+              '{"kind": "helm", "action": ' +
               "the user doing " +
               'something in helm: "machine-granted" (optional "machine": ' +
               'they let you use it), "session-started" ("sessionId": a ' +

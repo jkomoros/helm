@@ -1542,6 +1542,7 @@ export class AgentHost implements HostApi {
             this.#waits.park(caller, args, options),
           deployTargets: () => this.#waits.deployTargetNames(),
           releaseTargets: () => this.#waits.releaseTargetNames(),
+          refReaders: () => this.#waits.refReaderList(),
         },
         bus,
         options.now,
@@ -1880,9 +1881,11 @@ export class AgentHost implements HostApi {
       timeoutMs: 60_000,
     });
     if (outcome.code !== 0) {
+      const said = (outcome.error ?? outcome.stderr ?? "").trim().split("\n")
+        .map((line) => line.trim()).filter(Boolean).at(-1)?.slice(0, 200);
       return {
         problem: `${reader.name}: reading ${ref} failed${
-          outcome.timedOut ? " (timed out)" : ""
+          outcome.timedOut ? " (timed out)" : said ? `: ${said}` : ""
         }`,
       };
     }

@@ -145,6 +145,10 @@ export const TICK_MS = 15_000;
 export const WATCH_MS = 10 * 60_000;
 /** How long a waited-on command may run. */
 export const COMMAND_TIMEOUT_MS = 60_000;
+/** How often a `ref-changed` wait's reader is run again. */
+export const REF_WATCH_MS = 5 * 60_000;
+/** How much of a changed ref's output its wake carries, from the end. */
+const REF_TAIL = 1500;
 const MAX_ACTION = 300;
 const MAX_COMMAND = 500;
 
@@ -159,6 +163,7 @@ const KINDS = new Set<WaitCondition["kind"]>([
   "command",
   "deployed",
   "release",
+  "ref-changed",
   "text",
   "helm",
 ]);
@@ -166,7 +171,9 @@ const KINDS = new Set<WaitCondition["kind"]>([
 /** The kinds the shared watch looks at every `WATCH_MS`. */
 type Watched = Extract<
   WaitCondition,
-  { kind: "pr" | "landed" | "command" | "deployed" | "release" }
+  {
+    kind: "pr" | "landed" | "command" | "deployed" | "release" | "ref-changed";
+  }
 >;
 
 /** One look at a condition the watch checks. */
@@ -359,6 +366,8 @@ export function conditionText(
     case "release":
       return `${condition.target ? `${condition.target}: ` : ""}` +
         `${condition.repo} publishes a ${releaseWhat(condition)}`;
+    case "ref-changed":
+      return `${condition.ref} changes`;
     case "text":
       return condition.criteria;
     case "helm":
@@ -394,6 +403,10 @@ export function conditionHow(
         `${COMMAND_TIMEOUT_MS / 1000}s; exit 0 wakes it`;
     case "deployed":
       return `${condition.target}'s configured check, every 10 minutes`;
+    case "ref-changed":
+      return `helm runs the ${condition.reader} reader every ` +
+        `${REF_WATCH_MS / 60_000} minutes; any change in what it prints ` +
+        "wakes you, with its newest lines";
     case "release":
       return "gh release list, every 10 minutes, one look per repository " +
         "however many sessions wait on it" +
@@ -429,6 +442,8 @@ export class WaitWatch {
   #again: Promise<void> | null = null;
   /** When the shared watch last looked; 0 for never. */
   #watchedAt = 0;
+  /** When `ref-changed` readers last ran; 0 for never. */
+  #refsWatchedAt = 0;
   /** Due usage-limit pauses held in their account's queue, as last gated. */
   #queued = new Map<string, { position: number; held: string | null }>();
   /** The newest look at each watched condition, by wait id and index. */
@@ -647,6 +662,14 @@ export class WaitWatch {
       }),
       next: [
         ...times,
+        ...(wait.conditions.some((each) => each.kind === "ref-changed")
+          ? [
+            new Date(
+              Math.max(this.#refsWatchedAt, Date.parse(wait.parkedAt)) +
+                REF_WATCH_MS,
+            ).toISOString(),
+          ]
+          : []),
         ...(wait.conditions.some((each) => isWatched(each))
           ? [
             new Date(
@@ -708,7 +731,7 @@ export class WaitWatch {
       )
     ) problems.push(this.#readerProblem);
     for (const [index, each] of wait.conditions.entries()) {
-      if (each.kind !== "deployed") continue;
+      if (each.kind !== "deployed" && each.kind !== "ref-changed") continue;
       const look = this.#looks.get(`${wait.id}:${index}`);
       if (look?.verdict === "error") problems.push(look.reason);
     }
@@ -840,6 +863,8 @@ export class WaitWatch {
     const titleOf = (id: string) => this.#port.store.session(id)?.title ?? id;
     // One already true: nothing to wait for.
     for (const condition of conditions) {
+      // Its baseline was read just now: there is nothing new to see.
+      if (condition.kind === "ref-changed") continue;
       const look = await this.#lookAt(caller, condition);
       if (look?.verdict !== "met") continue;
       if (replaced) this.end(caller.id, "replaced");
@@ -1078,6 +1103,8 @@ export class WaitWatch {
       }
       case "release":
         return await this.#releaseCondition(caller, fields, where, now);
+      case "ref-changed":
+        return await this.#refCondition(caller, fields, where);
       case "text": {
         if (!this.#port.judge || this.#port.judge.config.judgeCallsPerDay < 1) {
           throw new WaitError(
@@ -1222,6 +1249,7 @@ export class WaitWatch {
     switch (action) {
       case "check":
         this.#watchedAt = 0;
+        this.#refsWatchedAt = 0;
         if (open) {
           for (const [index, each] of open.wait.conditions.entries()) {
             if (each.kind === "text") this.#judge(sessionId, open, index);
@@ -1300,8 +1328,19 @@ export class WaitWatch {
     }
     if (now - this.#watchedAt >= WATCH_MS && !this.#port.quiet?.()) {
       this.#watchedAt = now;
+      this.#refsWatchedAt = now;
       try {
         await this.#watch();
+      } finally {
+        this.#ghCache = null;
+      }
+    } else if (
+      now - this.#refsWatchedAt >= REF_WATCH_MS && !this.#port.quiet?.()
+    ) {
+      // Readers run more often than the rest of the watch.
+      this.#refsWatchedAt = now;
+      try {
+        await this.#watch((condition) => condition.kind === "ref-changed");
       } finally {
         this.#ghCache = null;
       }
@@ -1388,7 +1427,7 @@ export class WaitWatch {
    * One look at every pull request, landing and command open waits name,
    * each once however many wait on it; what is met fires.
    */
-  async #watch(): Promise<void> {
+  async #watch(only?: (condition: Watched) => boolean): Promise<void> {
     const groups = new Map<
       string,
       { condition: Watched; waiters: [sessionId: string, index: number][] }
@@ -1397,7 +1436,7 @@ export class WaitWatch {
     this.#ghCache = new Map();
     for (const [sessionId, { wait }] of this.#open) {
       for (const [index, condition] of wait.conditions.entries()) {
-        if (!isWatched(condition)) continue;
+        if (!isWatched(condition) || (only && !only(condition))) continue;
         const key = watchKey(condition);
         const group = groups.get(key) ?? { condition, waiters: [] };
         group.waiters.push([sessionId, index]);
@@ -1559,6 +1598,36 @@ export class WaitWatch {
       }
       case "release":
         return await this.#lookAtRelease(session, condition, look);
+      case "ref-changed": {
+        const reader = this.#readers().find((each) =>
+          each.name === condition.reader
+        );
+        if (!reader || !this.#port.judge) {
+          return look(
+            "error",
+            `check failing: the ${condition.reader} reader is no longer ` +
+              "configured",
+          );
+        }
+        const got = await this.#port.judge.read(
+          reader,
+          condition.ref,
+          condition.cwd,
+        );
+        if ("problem" in got) {
+          return look("error", `check failing: ${got.problem}`);
+        }
+        if (await digestOf(got.text) === condition.digest) {
+          return look("not-yet", `${condition.ref} is unchanged`);
+        }
+        // The wake carries the newest lines, not one clipped line.
+        return {
+          verdict: "met",
+          reason: `${condition.ref} changed. The end of what ` +
+            `${reader.name} prints now:\n${lastLines(got.text, REF_TAIL)}`,
+          at,
+        };
+      }
       case "deployed": {
         const target = this.#deployTargets()[condition.target];
         if (!target) {
@@ -1801,6 +1870,58 @@ export class WaitWatch {
           "uploaded to it yet"
         : `no ${releaseWhat(condition)} yet`,
     );
+  }
+
+  /** The configured ref readers, for the agent's tool. */
+  refReaderList(): { name: string; pattern: string }[] {
+    return this.#readers().map(({ name, pattern }) => ({ name, pattern }));
+  }
+
+  /**
+   * A ref-changed condition: the ref must be one a configured reader
+   * reads, and it is read now, for the baseline the watch compares with.
+   */
+  async #refCondition(
+    caller: StoredSession,
+    fields: Record<string, unknown>,
+    where: string,
+  ): Promise<WaitCondition> {
+    const readers = this.#readers();
+    const judge = this.#port.judge;
+    if (readers.length === 0 || !judge) {
+      throw new WaitError(
+        `${where}: this helm has no ref readers configured ` +
+          "(selfPark.refReaders in helm.config.json), so nothing would " +
+          "see the ref change. Ask the user to add one, or use a kind it " +
+          "checks.",
+      );
+    }
+    const ref = String(fields.ref ?? "").trim();
+    const found = ref.length <= 300
+      ? readerRefs(readers, [ref]).find((each) => each.ref === ref)
+      : undefined;
+    if (!found) {
+      throw new WaitError(
+        `${where}: ref must be one a configured reader reads, whole: ${
+          readers.map((each) => `${each.name} (/${each.pattern}/)`)
+            .join(", ")
+        }.`,
+      );
+    }
+    const got = await judge.read(found.reader, ref, caller.cwd);
+    if ("problem" in got) {
+      throw new WaitError(
+        `${where}: helm could not read ${ref} to start from (${got.problem}), ` +
+          "so it is not parked.",
+      );
+    }
+    return {
+      kind: "ref-changed",
+      ref,
+      reader: found.reader.name,
+      digest: await digestOf(got.text),
+      cwd: caller.cwd,
+    };
   }
 
   /** The configured deployments' names, for the agent's tool. */
@@ -2339,7 +2460,7 @@ function keepEnds(text: string, length: number): string {
 function isWatched(condition: WaitCondition): condition is Watched {
   return condition.kind === "pr" || condition.kind === "landed" ||
     condition.kind === "command" || condition.kind === "deployed" ||
-    condition.kind === "release";
+    condition.kind === "release" || condition.kind === "ref-changed";
 }
 
 /** What makes two conditions one look: kind, repository and target. */
@@ -2353,6 +2474,9 @@ function watchKey(condition: Watched): string {
       return `command|${condition.cwd}|${condition.cmd}`;
     case "deployed":
       return `deployed|${condition.target}|${condition.commit}`;
+    case "ref-changed":
+      return `ref-changed|${condition.reader}|${condition.ref}|` +
+        `${condition.cwd}|${condition.digest}`;
     case "release":
       return `release|${condition.repo}|${condition.tag}|${condition.asset}|` +
         `${condition.after}|${condition.since}|${condition.prerelease}`;
@@ -2434,6 +2558,30 @@ export function newReleases(
 }
 
 /** The last non-empty line of what a check said, for a card. */
+/**
+ * What a reader printed, as compared: a SHA-384 of it, trailing
+ * whitespace on each line and at the end left out.
+ */
+export async function digestOf(text: string): Promise<string> {
+  const plain = text.split("\n").map((line) => line.trimEnd()).join("\n")
+    .trimEnd();
+  const hash = await crypto.subtle.digest(
+    "SHA-384",
+    new TextEncoder().encode(plain),
+  );
+  return [...new Uint8Array(hash)]
+    .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** The end of a text, at most `length` characters, cut at a line. */
+function lastLines(text: string, length: number): string {
+  const trimmed = text.trimEnd();
+  if (trimmed.length <= length) return trimmed;
+  const cut = trimmed.slice(trimmed.length - length);
+  const start = cut.indexOf("\n");
+  return `…\n${start >= 0 ? cut.slice(start + 1) : cut}`;
+}
+
 function tail(text: string): string {
   return text.trim().split("\n").map((line) => line.trim()).filter(Boolean)
     .at(-1)?.slice(0, 200) ?? "";

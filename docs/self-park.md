@@ -82,19 +82,20 @@ A condition whose kind needs a shell command (`command`) is given only through
 
 ### Condition kinds
 
-| Kind       | Arguments                                         | Checked by                                    | When                |
-| ---------- | ------------------------------------------------- | --------------------------------------------- | ------------------- |
-| `time`     | `at`: ISO time or `30m`, `2h`, `1d`               | helm's clock                                  | within 15 s         |
-| `session`  | `sessionId`, `on`: `turn-ends` \| `archived`      | helm's own status changes and archiving       | at once             |
-| `user`     | `action`, `after?: true`                          | the user: Needs you shows it; a reply wakes   | at once             |
-| `ci-green` | `repo?`, `branch?` (default: the default branch)  | `gh run list`, as the red-CI watch reads it   | every 5 min         |
-| `pr`       | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                     | every 10 min        |
-| `landed`   | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`       | every 10 min        |
-| `command`  | `cmd`                                             | runs in the session's directory; exit 0 = met | every 10 min        |
-| `deployed` | `target`, `commit` (7–40 hex digits)              | the target's configured check; exit 0 = met   | every 10 min        |
-| `release`  | `repo?`, `tag?`, `asset?`, `after?`, or `target`  | `gh release list` (+ `view` for assets)       | every 10 min        |
-| `text`     | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence              | every `every` hours |
-| `helm`     | `action`, and its target (below)                  | the state the user's commands change          | at once             |
+| Kind          | Arguments                                         | Checked by                                        | When                |
+| ------------- | ------------------------------------------------- | ------------------------------------------------- | ------------------- |
+| `time`        | `at`: ISO time or `30m`, `2h`, `1d`               | helm's clock                                      | within 15 s         |
+| `session`     | `sessionId`, `on`: `turn-ends` \| `archived`      | helm's own status changes and archiving           | at once             |
+| `user`        | `action`, `after?: true`                          | the user: Needs you shows it; a reply wakes       | at once             |
+| `ci-green`    | `repo?`, `branch?` (default: the default branch)  | `gh run list`, as the red-CI watch reads it       | every 5 min         |
+| `pr`          | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                         | every 10 min        |
+| `landed`      | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`           | every 10 min        |
+| `command`     | `cmd`                                             | runs in the session's directory; exit 0 = met     | every 10 min        |
+| `deployed`    | `target`, `commit` (7–40 hex digits)              | the target's configured check; exit 0 = met       | every 10 min        |
+| `release`     | `repo?`, `tag?`, `asset?`, `after?`, or `target`  | `gh release list` (+ `view` for assets)           | every 10 min        |
+| `ref-changed` | `ref` (one a configured reader reads)             | the reader's output, against its park-time digest | every 5 min         |
+| `text`        | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence                  | every `every` hours |
+| `helm`        | `action`, and its target (below)                  | the state the user's commands change              | at once             |
 
 A `user` condition is the user's to do now: Needs you lists the session at once.
 For a step they cannot do until something else happens ("once the app's release
@@ -243,6 +244,36 @@ and the agent writes
 description lists the names configured; a target is read at park time, and
 `repo`, `tag` and `asset` beside it are refused.
 
+## 4⅞. A ref that changes, by the user's reader
+
+"Wake me when alice replies on the ticket" needs no judge: the reply changes
+what the ticket's reader prints. An agent that had only `text` (a judge every 6
+hours) or a background watch of its own kept one running for hours, restarting
+it after limits and restarts, and spent millions of tokens re-checking. So:
+
+```json
+{ "kind": "ref-changed", "ref": "tk-42" }
+```
+
+`ref` must be matched, whole, by a configured reader's pattern
+(`selfPark.refReaders`, section 5); otherwise it is refused with a line naming
+the readers and their patterns. At park time helm runs the reader and keeps a
+SHA-384 digest of what it prints (trailing whitespace aside) in the condition,
+so the baseline is in the `helm.wait` and survives a restart. A ref helm cannot
+read at park time is refused, so a wrong ref is said at once. Every 5 minutes
+(`REF_WATCH_MS`, on the self-park tick, with the 10-minute watch when they
+coincide) helm runs it again; a different digest wakes the session, the wake
+carrying the last 1500 characters of the new output. A failing read says "check
+failing: <reader>: reading <ref> failed: <last line of stderr>" on the row and
+the card, and helm keeps looking. The reader is the user's own config, so it
+runs without a permission prompt, as `deployTargets` do. `park_until`'s
+description lists the configured readers by name and pattern.
+
+Any change wakes it, so a reader should print only what matters: the newest few
+comments (`--last 3`), not a "last seen" time or a view count that changes on
+every read. There is no author filter: an agent woken by its own post parks
+again.
+
 ## 5. The judge, for `text`
 
 A tool-less call through `#callAgent`, the seam claims and the resource
@@ -285,8 +316,9 @@ dropped. **Check now** on the card asks the judge at once (within the day's
 budget).
 
 Config, under `selfPark` in `helm.config.json`: `judgeModel` ("sonnet"),
-`judgeCallsPerDay` (50; 0 refuses `text` conditions), `refReaders` (none),
-`deployTargets` (none; section 4½), `releaseTargets` (none; section 4¾).
+`judgeCallsPerDay` (50; 0 refuses `text` conditions), `refReaders` (none; also
+what `ref-changed` reads), `deployTargets` (none; section 4½), `releaseTargets`
+(none; section 4¾).
 
 ## 5½. Trial starts
 

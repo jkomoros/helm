@@ -975,11 +975,12 @@ export interface SessionRecord extends StoredSession {
   /** Its own open wait (`park_until`), if it has one. */
   wait?: WaitView;
   /**
-   * "notes" when its repository holds notes and ideas, not code: the
-   * sidebar lists it under Ideas, and it shows no pull request or CI. Left
-   * out for code.
+   * What kind of session it is (`kinds.ts`): "notes" for a riff on a
+   * living draft, listed under Ideas; "question" for a conversation whose
+   * work is the answer. Neither shows a pull request or CI. Left out for
+   * code.
    */
-  kind?: "notes";
+  kind?: "notes" | "question";
 }
 
 /**
@@ -2422,6 +2423,16 @@ export interface SetRepoKindCommand extends CommandBase {
 }
 
 /**
+ * What kind one session is (`kinds.ts`), over its repository's: code, notes
+ * or a question. Only the human's own command can; the agent has its tool.
+ */
+export interface SetSessionKindCommand extends CommandBase {
+  kind: "set-session-kind";
+  sessionId: string;
+  sessionKind: "code" | "notes" | "question";
+}
+
+/**
  * The user adds a dream (no `dreamId`) or edits one: only the fields named
  * change, and `status` moves it (accepting a proposal is `open`). Only the
  * user's own command can (docs/spare-quota.md).
@@ -2482,6 +2493,7 @@ export type Command =
   | SetProfilePausedCommand
   | SetRepoWorktreeCommand
   | SetRepoKindCommand
+  | SetSessionKindCommand
   | RescueCheckoutCommand
   | CheckProfileCommand
   | SaveTemplateCommand

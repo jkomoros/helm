@@ -66,6 +66,12 @@ import {
   renamedEvent,
 } from "./rename.ts";
 import type { RepoInfo } from "./host.ts";
+import {
+  agentKindRefusal,
+  isSessionKind,
+  type SessionKind,
+  standsDown,
+} from "./kinds.ts";
 import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { MAX_SUMMARY, WaitError } from "./waits.ts";
@@ -323,6 +329,13 @@ export interface BusPort {
   overview(sessionId: string): OverviewFold;
   /** Sets a session's title and tells the pages. */
   retitle(sessionId: string, title: string): void;
+  /** A session's kind (`kinds.ts`). Left out, every session is code. */
+  kindOf?(sessionId: string): SessionKind;
+  /**
+   * Sets a session's kind by its agent's word, and tells the pages; returns
+   * what the agent is told of the new kind.
+   */
+  setKind?(sessionId: string, kind: SessionKind): string;
   /**
    * A parked or throttled family was let go on: by the user's refill, their
    * typing to its root, or a detach. Left out, nothing more happens.
@@ -2047,6 +2060,23 @@ export class Bus {
         (args) => this.#renameSelf(sessionId, args),
       ),
       tool(
+        "set_kind",
+        "Sets what kind of session this is, once, in its first turns: " +
+          '"question" when the user asked you to explain or find something ' +
+          'out and not to change anything; "notes" for a riff on ideas; ' +
+          '"code" for a change to ship. A question session is a ' +
+          "conversation: its answer is shown to the user to read and reply " +
+          "to, and it is not archived when answered. helm refuses once the " +
+          "user has chosen the kind.",
+        {
+          kind: {
+            type: "string",
+            description: '"code", "notes" or "question".',
+          },
+        },
+        (args) => this.#setKind(sessionId, args),
+      ),
+      tool(
         "archive_child",
         "Archives one of your children, for the user: reversible, nothing " +
           "is deleted. helm refuses unless it is done (not working, " +
@@ -3476,6 +3506,22 @@ export class Bus {
       ". The user sees it at the top of your overview.";
   }
 
+  /** An agent sets its own session's kind, once, early (`kinds.ts`). */
+  #setKind(callerId: string, args: Record<string, unknown>): string {
+    const caller = this.#caller(callerId);
+    if (!this.#port.setKind) throw new BusError("kinds are not kept here.");
+    if (!isSessionKind(args.kind)) {
+      throw new BusError('kind must be "code", "notes" or "question".');
+    }
+    if (this.#port.kindOf?.(caller.id) === args.kind) {
+      return `This is a ${args.kind} session already.`;
+    }
+    const refusal = agentKindRefusal(this.#port.store, caller.id);
+    if (refusal) throw new BusError(refusal);
+    const told = this.#port.setKind(caller.id, args.kind);
+    return `This is now a ${args.kind} session; the user sees it.\n\n${told}`;
+  }
+
   /**
    * An agent renames its own session, and only its own: never one the user
    * named, at most once an hour, to a short title (`rename.ts`).
@@ -3681,6 +3727,23 @@ export class Bus {
     }
     const reason = oneLine(this.#text(args.reason, "reason"))
       .slice(0, MAX_ARCHIVE_REASON);
+    // A question session's answer is the user's to read and reply to: it
+    // asks only once the user stands it down.
+    const parentLive = caller.parentId
+      ? this.#port.store.session(caller.parentId)?.archived === false
+      : false;
+    if (this.#port.kindOf?.(caller.id) === "question" && !parentLive) {
+      const said = this.#port.store.lastHumanPrompt(caller.id);
+      if (!said || !standsDown(said.text ?? "")) {
+        throw new BusError(
+          "this is a question session: the user still wants to read your " +
+            "answer and reply. Do not ask to be archived until they thank " +
+            "you, say that is all, or tell you to stop; helm offers them " +
+            "the archive itself a day after they have read your answer. " +
+            "End your turn on the answer.",
+        );
+      }
+    }
     const gate = await this.#gate(caller.id);
     if (gate.unfinished.length > 0) throw new BusError(gateRefusal(gate));
     const unread = gate.unknown

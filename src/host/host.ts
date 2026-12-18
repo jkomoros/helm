@@ -308,6 +308,13 @@ import {
 } from "./tasks.ts";
 import { type Attention, attentionOf, byWords } from "./attention.ts";
 import { NOTES_INSTRUCTIONS } from "./notes.ts";
+import {
+  KIND_GUIDANCE,
+  kindEvent,
+  loggedKind,
+  QUESTION_INSTRUCTIONS,
+  type SessionKind,
+} from "./kinds.ts";
 import { KeeperError, keeperEvent, keepOf, unkeepOf } from "./keepers.ts";
 import { quoteAnswer, Relays } from "./relays.ts";
 import {
@@ -439,6 +446,7 @@ import {
   type SetReadCommand,
   type SetRepoKindCommand,
   type SetRepoWorktreeCommand,
+  type SetSessionKindCommand,
   type SetSpareAutoCommand,
   type SpendSpareCommand,
   type StartCommand,
@@ -1379,6 +1387,9 @@ export class AgentHost implements HostApi {
           overview: (sessionId) => this.#overviewOf(sessionId),
           retitle: (sessionId, title) =>
             this.#updateSession(sessionId, { title }, false),
+          kindOf: (sessionId) => this.#kindOf(this.#requireSession(sessionId)),
+          setKind: (sessionId, kind) =>
+            this.#setKind(sessionId, kind, "agent", `session:${sessionId}`),
           released: (rootId, how) => this.#coordinator?.released(rootId, how),
           quiet: (sessionId) => this.#quietHolds(sessionId),
           park: (caller, args, options) =>
@@ -1744,8 +1755,13 @@ export class AgentHost implements HostApi {
       return { unread: base.unread, asks: false };
     }
     // Notes have no change to ship: no lifecycle notice for them.
-    if (base.lifecycle && this.#notes(session)) delete base.lifecycle;
-    if (this.#notes(session) && this.#notesQuiet(session.id, base)) {
+    if (base.lifecycle && this.#noCode(session)) delete base.lifecycle;
+    // A question session's answer, question mark or not, is to read: its
+    // row lists under Answers until the user opens it, not Needs you.
+    if (
+      (this.#notes(session) && this.#notesQuiet(session.id, base)) ||
+      (this.#question(session) && byWords(base))
+    ) {
       return {
         unread: base.unread,
         asks: false,
@@ -2278,9 +2294,84 @@ export class AgentHost implements HostApi {
     return "code";
   }
 
-  /** A session in a repository of notes and ideas, not code. */
+  /** Each session's kind as its log gives it, read once; none: its repo's. */
+  #loggedKinds = new Map<string, SessionKind | null>();
+
+  /**
+   * What kind of session one is (`kinds.ts`): as its log last set it, else
+   * its repository's.
+   */
+  #kindOf(session: StoredSession): SessionKind {
+    let logged = this.#loggedKinds.get(session.id);
+    if (logged === undefined) {
+      logged = loggedKind(this.#store, session.id) ?? null;
+      this.#loggedKinds.set(session.id, logged);
+    }
+    return logged ?? this.#repoKind(session.repoRoot);
+  }
+
+  /** A notes session: a riff on a living draft, not code. */
   #notes(session: StoredSession): boolean {
-    return this.#repoKind(session.repoRoot) === "notes";
+    return this.#kindOf(session) === "notes";
+  }
+
+  /** A question session: a conversation whose work is the answer. */
+  #question(session: StoredSession): boolean {
+    return this.#kindOf(session) === "question";
+  }
+
+  /** Not code: no pull request, CI or lifecycle to watch. */
+  #noCode(session: StoredSession): boolean {
+    return this.#kindOf(session) !== "code";
+  }
+
+  /**
+   * Sets one session's kind, by the user's command or the agent's tool, as
+   * a new event in its log; its row is pushed again. Returns what the agent
+   * is told of its new kind.
+   */
+  #setKind(
+    sessionId: string,
+    kind: SessionKind,
+    type: "human" | "agent",
+    issuedBy: string,
+  ): string {
+    const session = this.#requireSession(sessionId);
+    this.#append(sessionId, kindEvent({ type, kind, issuedBy }));
+    this.#loggedKinds.set(sessionId, kind);
+    // A question session's answer is the user's to read, not a job done.
+    if (kind === "question" && session.archiveRequest?.to === "user") {
+      this.#updateSession(sessionId, { archiveRequest: null }, false);
+    } else {
+      this.#notify({ type: "session", session: this.#report(session) });
+    }
+    return kind === "question"
+      ? QUESTION_INSTRUCTIONS
+      : kind === "notes"
+      ? NOTES_INSTRUCTIONS
+      : "This is a code session: the guidance above holds as written.";
+  }
+
+  #setSessionKind(
+    command: SetSessionKindCommand,
+    sessionId: string,
+  ): Record<string, unknown> {
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-human",
+        "Only the user sets a session's kind by command.",
+      );
+    }
+    const session = this.#requireSession(sessionId);
+    this.#requireNotClaims(session.role);
+    if (command.sessionKind === "notes" && this.#inHelm(session.cwd)) {
+      throw new CommandError(
+        "helm-checkout",
+        "helm's own checkout holds code.",
+      );
+    }
+    this.#setKind(sessionId, command.sessionKind, "human", command.issuedBy);
+    return { kind: command.sessionKind };
   }
 
   /**
@@ -2658,7 +2749,9 @@ export class AgentHost implements HostApi {
       ...this.#busVets(session),
       ...this.#burnOf(session),
       ...this.#phaseOf(session),
-      ...(this.#notes(session) ? { kind: "notes" as const } : {}),
+      ...(this.#noCode(session)
+        ? { kind: this.#kindOf(session) as "notes" | "question" }
+        : {}),
     };
   }
 
@@ -2670,8 +2763,9 @@ export class AgentHost implements HostApi {
    */
   #phaseOf(session: StoredSession): { phase?: SessionPhase } {
     if (session.archived) return {};
-    // Notes have no pull request or CI: only the overview's parts.
-    if (this.#notes(session)) {
+    // Notes and questions have no pull request or CI: only the overview's
+    // parts.
+    if (this.#noCode(session)) {
       const fold = this.#overviewOf(session.id);
       const phase = phaseFacts(fold, null, null, this.#now());
       // A pitch its agent has had a turn since has folded under "Earlier":
@@ -3299,8 +3393,8 @@ export class AgentHost implements HostApi {
   ): void {
     if (this.#stopped) return;
     const session = this.#store.session(sessionId);
-    // Notes have no change to watch.
-    if (session && this.#notes(session)) return;
+    // Notes and questions have no change to watch.
+    if (session && this.#noCode(session)) return;
     const changes = this.#watch.observe(
       {
         sessionId,
@@ -3573,7 +3667,7 @@ export class AgentHost implements HostApi {
     }
     if (
       session.archived || session.role === "claims" || this.#watch.full ||
-      this.#notes(session)
+      this.#noCode(session)
     ) {
       return;
     }
@@ -4933,6 +5027,8 @@ export class AgentHost implements HostApi {
       }
       case "rename":
         return this.#rename(sessionId, command.title, command.issuedBy);
+      case "set-session-kind":
+        return Promise.resolve(this.#setSessionKind(command, sessionId));
       case "set-mode":
         return this.#setMode(sessionId, command.mode, command.issuedBy);
       case "set-model":
@@ -4968,6 +5064,11 @@ export class AgentHost implements HostApi {
       case "dismiss-archive-request": {
         const session = this.#requireSession(sessionId);
         this.#heldArchive.delete(sessionId);
+        // A question session's own offer comes a day after its answer was
+        // read (`archiveAsk` on the page): "not now" starts that day again.
+        if (this.#question(session)) {
+          this.#updateSession(sessionId, { archiveRequest: null }, true);
+        }
         if (session.archiveRequest) {
           this.#updateSession(sessionId, { archiveRequest: null }, false);
           this.#logArchiveRequest(sessionId, {
@@ -6125,6 +6226,12 @@ export class AgentHost implements HostApi {
         : "",
       // A notes session keeps a living draft, not pitches to approve.
       bus && this.#notes(session) ? NOTES_INSTRUCTIONS : "",
+      // A question session's answer is the work: it is not archived for it.
+      bus && this.#question(session) ? QUESTION_INSTRUCTIONS : "",
+      // Any other may become one, once, early.
+      bus && !this.#question(session) && session.role === null
+        ? KIND_GUIDANCE
+        : "",
       told?.text ?? "",
       this.#browser && tools.some(({ name }) => name === "browser_navigate")
         ? BROWSER_INSTRUCTIONS

@@ -13,3 +13,24 @@ export function notesMark(): TemplateResult {
           >Ideas. </span></span>
   `;
 }
+
+/**
+ * The mark of a question session (`kinds.ts`): a conversation whose work is
+ * the answer, on its row, the session header and the overview.
+ */
+export function questionMark(): TemplateResult {
+  return html`
+    <span class="question-mark" title="A question: the answer is the work"
+    ><span aria-hidden="true">?</span><span class="visually-hidden"
+          >Question. </span></span>
+  `;
+}
+
+/** The mark of a session's kind, if it has one: notes or a question. */
+export function kindMark(kind: "notes" | "question" | undefined) {
+  return kind === "notes"
+    ? notesMark()
+    : kind === "question"
+    ? questionMark()
+    : null;
+}

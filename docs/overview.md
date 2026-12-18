@@ -187,6 +187,12 @@ user. Nor does a question or a go read from its last words: those get the unread
 dot alone (`#notesQuiet` in the host). What it asks by a tool still goes to
 Needs you.
 
+**Question sessions.** A session of kind `question` (README, "Three kinds of
+session") shows its agent's latest answer whole, labelled "answer", above the
+reply box, whatever its agent marked: no marks, keepers or assumptions are
+shown, and no lifecycle. A question read from its words gets the unread dot
+alone, as for notes; the sidebar lists the unread answer under Answers.
+
 The draft's **Open questions** list is drawn as chips (`draftQuestions`):
 tapping one opens an answer box under it, and Answer sends "Re: <question> —
 <answer>" as the user's message. **Keepers**: in a notes session, Keep on a

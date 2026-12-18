@@ -211,6 +211,7 @@ import {
   WINDOW_LABEL,
 } from "./usage.ts";
 import {
+  answerUnread,
   archiveAsk,
   contextGauge,
   contextRemaining,
@@ -259,7 +260,7 @@ import {
 } from "./subagents.ts";
 import { inAppWindow, inMacApp, openInBrowser } from "./app-window.ts";
 import { phaseChip } from "./phase.ts";
-import { notesMark } from "./notes-mark.ts";
+import { kindMark, notesMark } from "./notes-mark.ts";
 import {
   GROUP_LABEL,
   GROUP_SHORT,
@@ -3682,6 +3683,8 @@ export class HelmApp extends LitElement {
     const orchestrators: SessionRecord[] = [];
     // Every session waiting on an answer, wherever it would otherwise be.
     const needsYou: SessionRecord[] = [];
+    // Question sessions with an answer the user has not opened yet.
+    const answers: SessionRecord[] = [];
     const sessions = [...this.#sessions.values()].sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt)
     );
@@ -3721,6 +3724,9 @@ export class HelmApp extends LitElement {
         waitsOnYou(session, this.#heldCount(session)) &&
         this.#grace.settled(session.id)
       ) needsYou.push(session);
+      // An unread answer is not a todo, but it is what the user asked for:
+      // listed above the fold, in its place below as well, until opened.
+      else if (answerUnread(session)) answers.push(session);
       if (nested(session)) {
         children.set(session.parentId!, [
           ...(children.get(session.parentId!) ?? []),
@@ -3971,9 +3977,8 @@ export class HelmApp extends LitElement {
                             : `Waiting: ${plainInline(session.wait.summary)}`}"
                         >⏸</span>
                       `
-                      : nothing}${session.kind === "notes"
-                      ? notesMark()
-                      : nothing}${session.title}
+                      : nothing}${kindMark(session.kind) ?? nothing}${session
+                      .title}
                     <span class="session-meta" title="${chip
                       ? `${chip.title} · ${meta}`
                       : meta}">${chip
@@ -4206,6 +4211,14 @@ export class HelmApp extends LitElement {
               </section>
             `
             : nothing}
+          ${answers.length > 0
+            ? html`
+              <section class="needs-you answers">
+                <h2>Answers</h2>
+                ${answers.map((session) => this.#needsItem(session))}
+              </section>
+            `
+            : nothing}
           ${roots.length > 0 ? this.#railViewControl() : nothing}
           ${this.#railSections(roots, spawned, row)}
           ${archived.length > 0
@@ -4255,7 +4268,9 @@ export class HelmApp extends LitElement {
     const held = this.#heldCount(session);
     const needs = this.#needs(session);
     const tone = this.#toneOf(session);
-    const toneLabel = tone === "asks"
+    const toneLabel = answerUnread(session) && tone === "unread"
+      ? "New answer"
+      : tone === "asks"
       ? asksLabel(session) ?? TONE_LABEL[tone]
       : TONE_LABEL[tone];
     // The root it is under, if it is a sub-session: as far up as is in view.
@@ -4297,8 +4312,7 @@ export class HelmApp extends LitElement {
           >
             <span class="dot ${tone}"></span>
             <span class="session-title">
-              ${session.kind === "notes" ? notesMark() : nothing}${session
-                .title}
+              ${kindMark(session.kind) ?? nothing}${session.title}
               <span class="session-meta">${needs
                 ? html`<span class="needs">${needsView(needs, false)}</span>`
                 : html`<span class="needs">${
@@ -4733,6 +4747,12 @@ export class HelmApp extends LitElement {
             },
             `repo-kind:${session.repoRoot}`,
           ),
+        setKind: (kind) =>
+          this.#command({
+            kind: "set-session-kind",
+            sessionId: session.id,
+            sessionKind: kind,
+          }),
       },
     });
     this.#showMenu(
@@ -8968,7 +8988,7 @@ export class HelmApp extends LitElement {
       this.requestUpdate();
     };
     return html`
-      <main class="pane session ${session.kind === "notes" ? "notes" : ""}">
+      <main class="pane session ${session.kind ?? ""}">
         <div class="pane-head">
           <a class="plain back" href="#" title="${tip(
             "Back to the list",
@@ -9010,8 +9030,7 @@ export class HelmApp extends LitElement {
                     this.#startRename();
                   }
                 }}"
-              >${session.kind === "notes" ? notesMark() : nothing}${session
-                .title}</h1>
+              >${kindMark(session.kind) ?? nothing}${session.title}</h1>
             `}
           <div class="view-toggle" role="group" aria-label="View">
             ${(["overview", "chat"] as const).map((each) =>

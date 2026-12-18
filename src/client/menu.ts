@@ -96,6 +96,8 @@ export interface SessionActions {
    * that repository's sessions.
    */
   setNotes?(notes: boolean): void;
+  /** Says what kind of session it is: code, notes or a question. */
+  setKind?(kind: "code" | "notes" | "question"): void;
 }
 
 export interface SessionMenuContext {
@@ -341,6 +343,22 @@ export function sessionMenu(
       ]
       : []),
   ];
+  // What kind of session it is, over its repository's (`kinds.ts`).
+  const kindItems: MenuItem[] = ([
+    ["code", "Code", "A change to ship: pitches, pull requests and CI."],
+    ["notes", "Notes", "A riff on ideas: a living draft, no pull requests."],
+    [
+      "question",
+      "Question",
+      "A conversation: its answer is shown in full to read and reply to, " +
+      "and it is not archived when answered.",
+    ],
+  ] as const).map(([kind, label, title]) =>
+    action(label, () => actions.setKind!(kind), {
+      checked: (session.kind ?? "code") === kind,
+      title,
+    })
+  );
   const given = session.machines ?? [];
   const machineItems: MenuItem[] = (context.machines ?? []).map(
     ({ name, connected, note }) => {
@@ -449,6 +467,9 @@ export function sessionMenu(
       }),
     ]),
     { kind: "submenu", label: "Show under", items: groupItems },
+    ...(actions.setKind && !orchestrator && !claims
+      ? [{ kind: "submenu", label: "Kind", items: kindItems } as MenuItem]
+      : []),
     ...(context.browser && provider?.usesMachines && !claims
       ? [
         action(

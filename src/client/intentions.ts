@@ -9,6 +9,7 @@
 
 import { html, nothing, type TemplateResult } from "lit";
 import type { SessionOverview, SessionRecord } from "../host/types.ts";
+import { questionSettled } from "./session-model.ts";
 
 /**
  * What the steward of an intention is told, as its system prompt: the
@@ -194,7 +195,10 @@ export function intentionBucket(
   workingBelow: boolean,
   now = Date.now(),
 ): IntentionBucket {
-  if (session.phase?.reached || session.archiveRequest) return "done";
+  if (
+    session.phase?.reached || session.archiveRequest ||
+    questionSettled(session, now)
+  ) return "done";
   if (
     session.status === "working" || workingBelow ||
     (session.wait && !session.wait.user)

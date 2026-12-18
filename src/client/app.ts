@@ -433,6 +433,8 @@ export class HelmApp extends LitElement {
   /** What a link to a sub-agent called it, for one the session has not listed. */
   #subagentTitles = new Map<string, string>();
   #rail = new RailState(tabStorage());
+  /** Teams unfolded in the sidebar, in this tab. */
+  #openTeams = new Set<string>();
   /**
    * How much of the usage panel shows: on a phone or a touch tablet, one
    * line to start.
@@ -1205,6 +1207,9 @@ export class HelmApp extends LitElement {
         break;
       case "allow-rules":
         if (this.#description) this.#description.allowRules = message.rules;
+        break;
+      case "teams":
+        if (this.#description) this.#description.teams = message.teams;
         break;
       case "spare-runs":
         if (this.#description) {
@@ -3906,6 +3911,11 @@ export class HelmApp extends LitElement {
     const orchestrators: SessionRecord[] = [];
     // Every session waiting on an answer, wherever it would otherwise be.
     const needsYou: SessionRecord[] = [];
+    // Teams' roots, by team: listed under one folded row each.
+    const liveTeams = new Set(
+      (this.#description?.teams ?? []).map((team) => team.id),
+    );
+    const teamed = new Map<string, SessionRecord[]>();
     // Question sessions with an answer the user has not opened yet.
     const answers: SessionRecord[] = [];
     const sessions = [...this.#sessions.values()].sort((a, b) =>
@@ -3957,7 +3967,13 @@ export class HelmApp extends LitElement {
         const parentId = above.get(session.id)!;
         children.set(parentId, [...(children.get(parentId) ?? []), session]);
       } else if (session.archived) archived.push(session);
-      else roots.push(session);
+      else if (session.teamId && liveTeams.has(session.teamId)) {
+        // A team's root is listed under its team's row (session-groups.md).
+        teamed.set(session.teamId, [
+          ...(teamed.get(session.teamId) ?? []),
+          session,
+        ]);
+      } else roots.push(session);
     }
     const parkedCount =
       sessions.filter((session) => session.parked && !session.archived).length;
@@ -4450,6 +4466,7 @@ export class HelmApp extends LitElement {
               </section>
             `
             : nothing}
+          ${this.#teamSections(teamed, row)}
           ${roots.length > 0 ? this.#railViewControl() : nothing}
           ${this.#railSections(roots, spawned, row)}
           ${archived.length > 0
@@ -4515,6 +4532,191 @@ export class HelmApp extends LitElement {
       ? this.#sessions.get(session.parentId)
       : undefined;
     return !session.archived && parent?.archived ? parent : undefined;
+  }
+
+  /**
+   * The teams' rows (docs/session-groups.md §3): one folded row a team,
+   * above the projects, saying how many work and wait to start; unfolded,
+   * its roots, each with its bonus or keep-going chip. The ⋯ menu acts on
+   * the whole team.
+   */
+  #teamSections(
+    teamed: Map<string, SessionRecord[]>,
+    row: (session: SessionRecord, depth?: number) => TemplateResult,
+  ): TemplateResult | typeof nothing {
+    const teams = (this.#description?.teams ?? []).filter((team) =>
+      (teamed.get(team.id)?.length ?? 0) > 0 || team.queue.length > 0
+    );
+    if (teams.length === 0) return nothing;
+    const clock = (ms: number) =>
+      new Date(ms).toLocaleTimeString([], {
+        hour: "numeric",
+        minute: "2-digit",
+      });
+    return html`
+      <section class="teams">
+        ${teams.map((team) => {
+          const members = [...(teamed.get(team.id) ?? [])].sort((a, b) =>
+            a.createdAt.localeCompare(b.createdAt)
+          );
+          const working = members.filter((member) =>
+            member.status === "working" || member.status === "waiting"
+          ).length;
+          const open = this.#openTeams.has(team.id);
+          const key = `team:${team.id}`;
+          const parts = [
+            ...(working > 0 ? [`${working} working`] : []),
+            ...(members.length - working > 0
+              ? [`${members.length - working} idle`]
+              : []),
+            ...(team.queue.length > 0
+              ? [`${team.queue.length} ${team.held ? "held" : "queued"}`]
+              : []),
+          ];
+          const menu = (button: HTMLElement) =>
+            this.#showMenu(
+              [
+                {
+                  kind: "action",
+                  label: "Stop all",
+                  title: "Stop every member, and start nothing more from " +
+                    "the queue until you resume it",
+                  run: () =>
+                    void this.#command({
+                      kind: "team",
+                      teamId: team.id,
+                      action: "stop",
+                    }),
+                },
+                ...(team.held && team.queue.length > 0
+                  ? [{
+                    kind: "action" as const,
+                    label: "Resume the queue",
+                    run: () =>
+                      void this.#command({
+                        kind: "team",
+                        teamId: team.id,
+                        action: "resume",
+                      }),
+                  }]
+                  : []),
+                {
+                  kind: "action",
+                  label: "Archive finished",
+                  title: "Archive members that are idle and wait on nothing",
+                  run: () =>
+                    void this.#command({
+                      kind: "team",
+                      teamId: team.id,
+                      action: "archive-finished",
+                    }),
+                },
+                {
+                  kind: "action",
+                  label: "Ungroup",
+                  title: "List its sessions as usual, and drop what is queued",
+                  run: () =>
+                    void this.#command({
+                      kind: "team",
+                      teamId: team.id,
+                      action: "ungroup",
+                    }),
+                },
+              ],
+              button.getBoundingClientRect(),
+              key,
+              `Actions for ${team.title}`,
+              button,
+            );
+          return html`
+            <div class="session-entry team-entry">
+              <div class="rail-line ${this.#menuFor === key
+                ? "menu-open"
+                : ""}">
+                <button
+                  class="session-row team-row plain"
+                  aria-expanded="${open}"
+                  title="${team.missed.length > 0
+                    ? team.missed.map((miss) =>
+                      `${miss.start.title}: ${miss.why}`
+                    ).join("\n")
+                    : nothing}"
+                  @click="${() => {
+                    if (open) {
+                      this.#openTeams.delete(team.id);
+                    } else this.#openTeams.add(team.id);
+                    this.requestUpdate();
+                  }}"
+                >
+                  <span class="dot ${working > 0 ? "working" : "idle"}"></span>
+                  <span class="session-title">
+                    ✦ ${team.title}
+                    <span class="session-meta">${parts.join(" · ")}</span>
+                  </span>
+                </button>
+                <button
+                  class="row-more"
+                  aria-label="Actions for ${team.title}"
+                  title="Actions"
+                  aria-haspopup="menu"
+                  aria-expanded="${this.#menuFor === key}"
+                  @click="${(event: Event) => {
+                    if (this.#menu()?.justClosed(key)) {
+                      return;
+                    }
+                    menu(event.currentTarget as HTMLElement);
+                  }}"
+                >⋯</button>
+              </div>
+              ${open
+                ? members.map((member) =>
+                  html`${row(member, 1)}${this.#deadlineChip(member, clock)}`
+                )
+                : nothing}
+            </div>
+          `;
+        })}
+      </section>
+    `;
+  }
+
+  /**
+   * A team member's "bonus only" (held at its deadline) or "keeps going"
+   * chip: a tap flips it.
+   */
+  #deadlineChip(
+    member: SessionRecord,
+    clock: (ms: number) => string,
+  ): TemplateResult | typeof nothing {
+    const deadline = member.deadline;
+    const until = member.pin?.until ?? null;
+    if (deadline?.firedAt !== undefined) {
+      return html`<div class="team-chip muted" style="--depth: 1">held at ${
+        clock(deadline.at)
+      }</div>`;
+    }
+    const at = deadline?.at ?? until;
+    if (at === null || at === undefined) return nothing;
+    return html`
+      <div class="team-chip" style="--depth: 1">
+        <button
+          class="plain"
+          title="${deadline
+            ? "Bonus only: wrapped up and held at " + clock(at) +
+              ". Tap to let it keep going after."
+            : "Keeps going after " + clock(at) +
+              " as an ordinary session. Tap to make it bonus only."}"
+          @click="${() =>
+            void this.#command({
+              kind: "set-deadline",
+              sessionId: member.id,
+              at: deadline ? null : at,
+            })}"
+        >${deadline
+          ? `bonus only · until ${clock(at)}`
+          : `keeps going after ${clock(at)}`}</button>
+      </div>
+    `;
   }
 
   /**
@@ -5016,6 +5218,36 @@ export class HelmApp extends LitElement {
           }),
       },
     });
+    if (!session.parentId && !session.archived) {
+      items.push(
+        { kind: "separator" },
+        session.pin
+          ? {
+            kind: "action",
+            label: `Unpin from ${this.#profileLabel(session.pin.profile)}`,
+            title: "Let what it starts go to any account again",
+            run: () =>
+              void this.#command({
+                kind: "set-pin",
+                sessionId: session.id,
+                pinned: false,
+              }),
+          }
+          : {
+            kind: "action",
+            label: `Keep on ${this.#profileLabel(session.profile)}`,
+            title: "Keep what it starts on this account, " +
+              "not the least-used one",
+            run: () =>
+              void this.#command({
+                kind: "set-pin",
+                sessionId: session.id,
+                pinned: true,
+                until: null,
+              }),
+          },
+      );
+    }
     this.#showMenu(
       items,
       at,

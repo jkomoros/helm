@@ -76,9 +76,10 @@ export function phaseChip(
       };
     }
   }
-  // An answer to the user's message they have not acknowledged: kept on
-  // its overview, and a quiet line in Needs you, until they do.
-  if (phase.answer && !busy) {
+  // An answer the user asked to be told of and has not acknowledged: a
+  // quiet line in Needs you, until they do. An unflagged one is on the
+  // overview alone, with no chip.
+  if (phase.answer?.flagged && !busy) {
     return {
       text: "answer",
       title:

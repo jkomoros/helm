@@ -145,16 +145,19 @@ From the top:
    before them. A turn that marked its final message (pitch, plan, report) has
    no answer card, as the mark's card keeps it; a question session shows its
    answer its own way. While the latest reply is the answer's own words, only
-   the answer card is drawn. The header folds the card. While one is pending,
-   the session's row shows a quiet "answer" chip, and Needs you lists it as one
-   quiet line, "answer ready", until the user acknowledges it: opening the
-   session does not clear it. (A question session's unread answer is listed
-   under Answers instead.) Then the user's newest message, only until it is
-   answered (while the turn that answers it runs, it shows before the reply;
-   while it waits, after it). The latest reply: the newest thing the agent said,
-   streaming or whole, unless a mark's card already shows it, so the same text
-   is never on the screen twice. A long one is clamped to about eight lines with
-   "More": the chat has it whole. While it streams, its last lines.
+   the answer card is drawn. The header folds the card. Only an answer the user
+   asked to be told of (a flagged prompt, `phase.answer.flagged`) gives the
+   session's row a quiet "answer" chip and a quiet "answer ready" line in Needs
+   you, until the user acknowledges it: opening the session does not clear it.
+   Any other answer is on the overview alone: most messages are nudges, and a
+   line in Needs you for each buried the real items. (A question session's
+   unread answer is listed under Answers instead.) Then the user's newest
+   message, only until it is answered (while the turn that answers it runs, it
+   shows before the reply; while it waits, after it). The latest reply: the
+   newest thing the agent said, streaming or whole, unless a mark's card already
+   shows it, so the same text is never on the screen twice. A long one is
+   clamped to about eight lines with "More": the chat has it whole. While it
+   streams, its last lines.
 8. **The composer**, the page's own, shared with the chat. The passages the next
    message points at sit above it as chips.
 

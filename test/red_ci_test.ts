@@ -238,7 +238,10 @@ Deno.test("a red main is offered once; Fix it starts one fixer, with the user's 
   assertEquals(worktree, "red-ci/abc1234");
   assertStringIncludes(prompt, "The user approved this");
   assertStringIncludes(prompt, "revert the breaking commit instead");
-  assertStringIncludes(prompt, "merge it yourself as soon as its required checks");
+  assertStringIncludes(
+    prompt,
+    "merge it yourself as soon as its required checks",
+  );
   assertStringIncludes(prompt, "already claimed:");
   assertEquals(state.status.cards[0].state, "fixing");
   assertEquals(state.status.cards[0].fixer?.title, "Fix red main: acme/app");

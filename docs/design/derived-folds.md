@@ -186,13 +186,14 @@ messages still pending. Well under a megabyte for the whole database.
    `#open` entry, appended as `apply` sees them, instead of `eventsOfKinds` in
    `view` and `#judged`. _Proves it:_ existing waits tests under check mode,
    which compares with the `eventsOfKinds` read.
-5. **Move activity, context and overview into `Folds`**, kind memo too. No
-   behaviour change, except `#appendAll` now applies them all. The host pushes a
-   session row when `apply` reports `activity`, `context` or `attention`
-   changed, replacing the kind checks in `#append` and `#markMoved`. _Proves
-   it:_ the suite under check mode; a test that a bus message landing via
-   `#appendAll` updates the receiver's activity. Then perf.md #4 (build only for
-   live sessions) is a follow-up of its own.
+5. **Move activity, context and overview into `Folds`**, kind memo too. This
+   step is the first PR of docs/design/split-host.md's sequence, a pure move
+   onto the store hook above. No behaviour change, except `#appendAll` now
+   applies them all. The host pushes a session row when `apply` reports
+   `activity`, `context` or `attention` changed, replacing the kind checks in
+   `#append` and `#markMoved`. _Proves it:_ the suite under check mode; a test
+   that a bus message landing via `#appendAll` updates the receiver's activity.
+   Then perf.md #4 (build only for live sessions) is a follow-up of its own.
 6. **Measure and record.** `scripts/perf-harness.ts` on a copy before and after;
    update docs/perf.md.
 

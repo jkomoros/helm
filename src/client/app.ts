@@ -3344,7 +3344,7 @@ export class HelmApp extends LitElement {
     `;
   }
 
-  /** How many sessions have a turn running now, for the header's button. */
+  /** How many sessions have a turn running now, for the ⋯ menu's Running item. */
   #runningCount(): number {
     let count = 0;
     for (const session of this.#sessions.values()) {
@@ -3354,15 +3354,6 @@ export class HelmApp extends LitElement {
       ) count++;
     }
     return count;
-  }
-
-  /**
-   * Whether something heavy runs, or quiet holds something: only then does
-   * the header carry a Running button of its own, so it keeps to one row.
-   */
-  #somethingHeavy(): boolean {
-    return (this.#load?.sessions.some((each) => each.heavy) ?? false) ||
-      (this.#quiet.held?.length ?? 0) > 0;
   }
 
   #openRunning(): void {
@@ -4121,31 +4112,6 @@ export class HelmApp extends LitElement {
               />
             </svg>
           </button>
-          ${this.#somethingHeavy()
-            ? html`
-              <button
-                class="icon-button running-button busy"
-                title="${tip(
-                  "Running: see and stop what is running",
-                  "go-running",
-                )}"
-                aria-label="Running"
-                @click="${() => this.#openRunning()}"
-              >
-                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                  <path
-                    d="M1.5 8h3l2-4.5 3 9 2-4.5h3"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.4"
-                    stroke-linecap="round"
-                    stroke-linejoin="round"
-                  />
-                </svg>
-                <span class="running-count">${this.#runningCount()}</span>
-              </button>
-            `
-            : nothing}
           <button
             class="icon-button"
             title="${tip(

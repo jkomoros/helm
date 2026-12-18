@@ -7648,24 +7648,6 @@ helm-browser-view {
 }
 
 /* The Running panel: running-view.ts */
-.running-button.busy {
-  color: var(--accent);
-}
-
-.running-count {
-  position: absolute;
-  top: 2px;
-  right: -2px;
-  min-width: 14px;
-  padding: 0 3px;
-  border-radius: 7px;
-  background: var(--accent);
-  color: var(--bg);
-  font-size: 10px;
-  line-height: 14px;
-  font-weight: 650;
-}
-
 .running-panel {
   width: min(560px, 100%);
   max-height: calc(100dvh - 32px);

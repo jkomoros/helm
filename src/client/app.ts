@@ -283,7 +283,7 @@ import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { HEAVY_NOTE, runningPanel, runningRows } from "./running-view.ts";
 import { spendPanel } from "./spend-view.ts";
-import type { BurnReport } from "../host/spend.ts";
+import type { BurnReport } from "../host/spend-types.ts";
 import { isSwitchKey } from "./switch-rank.ts";
 import {
   isRouteKey,

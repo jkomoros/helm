@@ -15,7 +15,7 @@ import type {
   BurnRow,
   ProviderBurn,
   Starter,
-} from "../host/spend.ts";
+} from "../host/spend-types.ts";
 
 /** What started the turns, as the panel names it, in the order shown. */
 export const STARTER_LABEL: Record<Starter, string> = {

@@ -14,9 +14,23 @@ import { burnOf } from "./coordinator.ts";
 import { fromHuman } from "./bus.ts";
 import { isRecord } from "./json-rpc.ts";
 import type { LimitSample, ProviderId } from "./types.ts";
+import type {
+  BurnFlag,
+  BurnFlagKind,
+  BurnReport,
+  BurnRow,
+  ProviderBurn,
+  Starter,
+} from "./spend-types.ts";
 
-/** What set a turn going. */
-export type Starter = "you" | "agent" | "restart" | "wake" | "dream" | "helm";
+export type {
+  BurnFlag,
+  BurnFlagKind,
+  BurnReport,
+  BurnRow,
+  ProviderBurn,
+  Starter,
+};
 
 export const STARTERS: readonly Starter[] = [
   "you",
@@ -147,52 +161,6 @@ export interface BurnSession {
   parentId: string | null;
   status: string;
   archived: boolean;
-}
-
-/** A session or a family, as the view lists it. */
-export interface BurnRow {
-  /** The session; for a family, its root. */
-  sessionId: string;
-  title: string;
-  /** Weighted tokens. */
-  burn: number;
-  /** Of the provider's metered spend, 0 to 1. */
-  share: number;
-  /** Of one account's week, 0 to 1; null where the climb is not known. */
-  week: number | null;
-  byStarter: Partial<Record<Starter, number>>;
-  /** Sessions in it: 1 for a session. */
-  sessions: number;
-  model: string | null;
-  status: string;
-  archived: boolean;
-}
-
-export type BurnFlagKind = "restarts" | "reasked" | "top-tier";
-
-export interface BurnFlag {
-  kind: BurnFlagKind;
-  /** The session it is about, if one. */
-  sessionId?: string;
-  text: string;
-}
-
-export interface ProviderBurn {
-  provider: ProviderId;
-  burn: number;
-  /** The climb of its accounts' weeks over the span, summed; null unknown. */
-  week: number | null;
-  byStarter: Partial<Record<Starter, number>>;
-  families: BurnRow[];
-  sessions: BurnRow[];
-  flags: BurnFlag[];
-}
-
-export interface BurnReport {
-  /** The span, ms since the epoch. */
-  since: number;
-  until: number;
-  providers: ProviderBurn[];
 }
 
 /** Rows each list keeps. */

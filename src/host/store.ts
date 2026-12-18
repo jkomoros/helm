@@ -128,10 +128,21 @@ CREATE TABLE IF NOT EXISTS events (
   tool_name TEXT,
   tool_use_id TEXT,
   parent_tool_use_id TEXT,
-  native TEXT NOT NULL,
+  -- Two fields of the body that queries filter on, copied out on append so
+  -- finding rows never reads bodies (docs/design/event-bodies.md).
+  native_type TEXT,
+  message_id TEXT,
+  -- The row of event_bodies that holds this event's native, verbatim.
+  body INTEGER NOT NULL,
   PRIMARY KEY (session_id, seq)
 ) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS events_by_kind ON events (session_id, kind, seq);
+-- Each event's provider payload, kept out of the way of walks over events:
+-- a rowid table, so a body is one seek and mostly on one page.
+CREATE TABLE IF NOT EXISTS event_bodies (
+  id INTEGER PRIMARY KEY,
+  native TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS commands (
   id TEXT PRIMARY KEY,
   session_id TEXT,
@@ -559,6 +570,25 @@ const SAMPLES_KEPT_MS = 8 * 24 * 3_600_000;
 
 const SUPERSEDING = new Set<string>(DELTA_SUPERSEDING_KINDS);
 
+/** For tests: a point to fail the event-bodies migration at. */
+export const splitFaults = { afterBodies: (): void => {} };
+
+/**
+ * Events with their bodies, for a query that returns records or reads
+ * `native`. Its unqualified columns read as they did when `native` was a
+ * column of `events`; one that only finds rows reads `events` alone.
+ */
+const EVENTS = "events JOIN event_bodies ON event_bodies.id = events.body";
+
+/** A string field of a native object, else null. */
+function nativeField(native: unknown, key: string): string | null {
+  if (native === null || typeof native !== "object" || Array.isArray(native)) {
+    return null;
+  }
+  const value = (native as Record<string, unknown>)[key];
+  return typeof value === "string" ? value : null;
+}
+
 export class Store {
   #db: DatabaseSync;
   #now: () => Date;
@@ -603,6 +633,8 @@ export class Store {
 
   /** Brings a file made by an earlier helm up to `SCHEMA`. */
   #migrate(): void {
+    // First, so every step below sees one layout of the log.
+    this.#splitEventBodies();
     const columns = new Set(
       this.#db.prepare("PRAGMA table_info(sessions)").all()
         .map((column) => column.name),
@@ -612,7 +644,8 @@ export class Store {
         this.#db.exec("ALTER TABLE sessions ADD COLUMN model TEXT");
         // The log already says which model each session last ran.
         this.#db.exec(`UPDATE sessions SET model = (
-          SELECT json_extract(e.native, '$.model') FROM events e
+          SELECT json_extract(b.native, '$.model') FROM events e
+            JOIN event_bodies b ON b.id = e.body
           WHERE e.session_id = sessions.id AND e.kind = 'system.init'
           ORDER BY e.seq DESC LIMIT 1
         )`);
@@ -697,6 +730,93 @@ export class Store {
     if (!browser.includes("sites")) {
       this.#db.exec("ALTER TABLE session_browser ADD COLUMN sites TEXT");
     }
+  }
+
+  /**
+   * Moves each event's native out of `events` into `event_bodies`, for a file
+   * made before they were split (docs/design/event-bodies.md). One
+   * transaction: a crash leaves the old layout, and the next start does it
+   * again. Every native is moved byte for byte; only where it is kept
+   * changes. About a minute on a gigabyte, once.
+   */
+  #splitEventBodies(): void {
+    const columns = this.#db.prepare("PRAGMA table_info(events)").all()
+      .map((column) => column.name);
+    if (!columns.includes("native")) return;
+    console.error(
+      "helm: moving event bodies to their own table, once (about a minute " +
+        "a gigabyte)",
+    );
+    const started = performance.now();
+    // A string field of a native object, else null: as nativeField.
+    const field = (path: string) =>
+      `CASE WHEN json_valid(native) AND json_type(native) = 'object'
+         AND json_type(native, '${path}') = 'text'
+       THEN json_extract(native, '${path}') END`;
+    this.#transaction(() => {
+      // SCHEMA made event_bodies empty beside the old events.
+      this.#db.exec("DELETE FROM event_bodies");
+      // Into an empty table in this order, the bodies' ids are 1..N in the
+      // order row_number() gives the events below.
+      this.#db.exec(`INSERT INTO event_bodies (native)
+        SELECT native FROM events ORDER BY session_id, seq`);
+      splitFaults.afterBodies();
+      this.#db.exec(`CREATE TABLE events_split (
+          session_id TEXT NOT NULL,
+          seq INTEGER NOT NULL,
+          ts TEXT NOT NULL,
+          source TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          role TEXT NOT NULL,
+          text TEXT,
+          tool_name TEXT,
+          tool_use_id TEXT,
+          parent_tool_use_id TEXT,
+          native_type TEXT,
+          message_id TEXT,
+          body INTEGER NOT NULL,
+          PRIMARY KEY (session_id, seq)
+        ) WITHOUT ROWID;
+        INSERT INTO events_split SELECT session_id, seq, ts, source, kind,
+          role, text, tool_name, tool_use_id, parent_tool_use_id,
+          ${field("$.type")}, ${field("$.messageId")},
+          row_number() OVER (ORDER BY session_id, seq)
+        FROM events ORDER BY session_id, seq;`);
+      // Each event must point at its own body: the ids and the row numbers
+      // came out in one order, so every count agrees, or nothing is moved.
+      const counts = this.#get(`SELECT
+          (SELECT count(*) FROM events) AS old,
+          (SELECT count(*) FROM events_split) AS split,
+          (SELECT count(*) FROM event_bodies) AS bodies,
+          (SELECT coalesce(max(id), 0) FROM event_bodies) AS top,
+          (SELECT count(*) FROM events o JOIN events_split n
+             USING (session_id, seq) JOIN event_bodies b ON b.id = n.body
+           WHERE length(b.native) IS NOT length(o.native)) AS astray`)!;
+      if (
+        counts.split !== counts.old || counts.bodies !== counts.old ||
+        counts.top !== counts.old || counts.astray !== 0
+      ) {
+        throw new Error(
+          `helm: moving event bodies did not add up: ${JSON.stringify(counts)}`,
+        );
+      }
+      this.#db.exec(`DROP TABLE events;
+        ALTER TABLE events_split RENAME TO events;
+        CREATE INDEX events_by_kind ON events (session_id, kind, seq);`);
+    });
+    const moved = performance.now();
+    // The old table's pages are free now: give them back to the disk. If
+    // that fails (say there is no room for the copy VACUUM makes), the file
+    // stays large and later appends reuse the free pages.
+    try {
+      this.#db.exec("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+    } catch (error) {
+      console.error("helm: VACUUM after moving event bodies failed", error);
+    }
+    console.error(
+      `helm: event bodies moved in ${Math.round(moved - started)} ms, ` +
+        `file compacted in ${Math.round(performance.now() - moved)} ms`,
+    );
   }
 
   /**
@@ -1023,7 +1143,7 @@ export class Store {
     );
     if (!row) return undefined;
     const words = this.#get(
-      `SELECT seq, text, native FROM events
+      `SELECT seq, text, native FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'assistant' AND source = 'provider'
          AND parent_tool_use_id IS NULL AND text IS NOT NULL AND text <> ''
        ORDER BY seq DESC LIMIT 1`,
@@ -1038,7 +1158,7 @@ export class Store {
       `SELECT seq, json_extract(native, '$.action') AS action,
          json_extract(native, '$.send') AS send,
          json_extract(native, '$.approve') AS approve,
-         json_extract(native, '$.dream') AS dream FROM events
+         json_extract(native, '$.dream') AS dream FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'helm.waiting-on-user'
        ORDER BY seq DESC LIMIT 1`,
       id,
@@ -1047,7 +1167,7 @@ export class Store {
       `SELECT seq, json_extract(native, '$.label') AS label,
          json_extract(native, '$.op') AS op,
          json_extract(native, '$.origin.kind') AS origin
-       FROM events WHERE session_id = ? AND kind = 'helm.mark'
+       FROM ${EVENTS} WHERE session_id = ? AND kind = 'helm.mark'
          AND json_extract(native, '$.label') IN ('pitch', 'plan')
        ORDER BY seq DESC LIMIT 1`,
       id,
@@ -1061,7 +1181,7 @@ export class Store {
     // (the newest word on it) puts it back.
     const dismissed = marked
       ? this.#get(
-        `SELECT json_extract(native, '$.dismissed') AS dismissed FROM events
+        `SELECT json_extract(native, '$.dismissed') AS dismissed FROM ${EVENTS}
          WHERE session_id = ? AND kind = 'helm.mark.dismissed'
            AND json_extract(native, '$.mark') = ?
          ORDER BY seq DESC LIMIT 1`,
@@ -1073,7 +1193,7 @@ export class Store {
       `SELECT seq, text, json_extract(native, '$.to') AS "to",
          json_extract(native, '$.stage') AS stage,
          json_extract(native, '$.cleared') AS cleared
-       FROM events WHERE session_id = ? AND kind = 'helm.lifecycle.changed'
+       FROM ${EVENTS} WHERE session_id = ? AND kind = 'helm.lifecycle.changed'
        ORDER BY seq DESC LIMIT 1`,
       id,
     );
@@ -1323,12 +1443,14 @@ export class Store {
     // that does name one left, else the session's now.
     return this.#get(
       `SELECT 1 FROM sessions s JOIN events e ON e.session_id = s.id
-       WHERE e.kind = ? AND json_extract(e.native, '$.from.provider') = ?
+         JOIN event_bodies eb ON eb.id = e.body
+       WHERE e.kind = ? AND json_extract(eb.native, '$.from.provider') = ?
          AND coalesce(
-           json_extract(e.native, '$.from.repoRoot'),
-           (SELECT json_extract(l.native, '$.from.repoRoot') FROM events l
+           json_extract(eb.native, '$.from.repoRoot'),
+           (SELECT json_extract(lb.native, '$.from.repoRoot') FROM events l
+              JOIN event_bodies lb ON lb.id = l.body
             WHERE l.session_id = s.id AND l.kind = e.kind AND l.seq > e.seq
-              AND json_extract(l.native, '$.from.repoRoot') IS NOT NULL
+              AND json_extract(lb.native, '$.from.repoRoot') IS NOT NULL
             ORDER BY l.seq LIMIT 1),
            s.repo_root
          ) = ?
@@ -1385,10 +1507,15 @@ export class Store {
       seq: next.last_seq as number,
       ts: this.#timestamp(),
     };
+    const body = this.#get(
+      "INSERT INTO event_bodies (native) VALUES (?) RETURNING id",
+      JSON.stringify(record.native ?? null),
+    )!.id as number;
     this.#run(
       `INSERT INTO events (session_id, seq, ts, source, kind, role, text,
-         tool_name, tool_use_id, parent_tool_use_id, native)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         tool_name, tool_use_id, parent_tool_use_id, native_type, message_id,
+         body)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       sessionId,
       record.seq,
       record.ts,
@@ -1399,7 +1526,9 @@ export class Store {
       record.toolName,
       record.toolUseId,
       record.parentToolUseId,
-      JSON.stringify(record.native ?? null),
+      nativeField(record.native, "type"),
+      nativeField(record.native, "messageId"),
+      body,
     );
     // The complete message replaces the streaming deltas that built it.
     // They are drafts no reader is sent again, so they go, rather than
@@ -1408,14 +1537,17 @@ export class Store {
     // message the main thread is still streaming, or a page opening now
     // would get that message's deltas without the block they belong to.
     if (SUPERSEDING.has(record.kind)) {
-      this.#run(
+      const gone = this.#all(
         `DELETE FROM events WHERE session_id = ? AND kind = ? AND seq < ?
-           AND parent_tool_use_id IS ?`,
+           AND parent_tool_use_id IS ? RETURNING body`,
         sessionId,
         DELTA_KIND,
         record.seq,
         record.parentToolUseId,
       );
+      for (const row of gone) {
+        this.#run("DELETE FROM event_bodies WHERE id = ?", row.body as number);
+      }
     }
     return record;
   }
@@ -1428,14 +1560,14 @@ export class Store {
   ): EventRecord | undefined {
     const row = type === undefined
       ? this.#get(
-        `SELECT * FROM events WHERE session_id = ? AND kind = ?
+        `SELECT * FROM ${EVENTS} WHERE session_id = ? AND kind = ?
          ORDER BY seq DESC LIMIT 1`,
         sessionId,
         kind,
       )
       : this.#get(
-        `SELECT * FROM events WHERE session_id = ? AND kind = ?
-           AND json_extract(native, '$.type') = ?
+        `SELECT * FROM ${EVENTS} WHERE session_id = ? AND kind = ?
+           AND native_type = ?
          ORDER BY seq DESC LIMIT 1`,
         sessionId,
         kind,
@@ -1447,7 +1579,7 @@ export class Store {
   /** The newest prompt the human typed into a session, if any. */
   lastHumanPrompt(sessionId: string): EventRecord | undefined {
     const row = this.#get(
-      `SELECT * FROM events WHERE session_id = ? AND kind = 'helm.prompt'
+      `SELECT * FROM ${EVENTS} WHERE session_id = ? AND kind = 'helm.prompt'
          AND json_extract(native, '$.origin.kind') = 'human'
        ORDER BY seq DESC LIMIT 1`,
       sessionId,
@@ -1469,7 +1601,7 @@ export class Store {
   /** One event of a session's log. */
   event(sessionId: string, seq: number): EventRecord | undefined {
     const row = this.#get(
-      `SELECT * FROM events WHERE session_id = ? AND seq = ?`,
+      `SELECT * FROM ${EVENTS} WHERE session_id = ? AND seq = ?`,
       sessionId,
       seq,
     );
@@ -1485,7 +1617,7 @@ export class Store {
     limit = 1000,
   ): EventRecord[] {
     return this.#all(
-      `SELECT * FROM events
+      `SELECT * FROM ${EVENTS}
        WHERE session_id = ? AND kind IN (${kinds.map(() => "?").join(", ")})
          AND seq > ? AND seq < ?
        ORDER BY seq LIMIT ?`,
@@ -1519,7 +1651,7 @@ export class Store {
     limit: number,
   ): EventRecord[] {
     return this.#all(
-      `SELECT * FROM events
+      `SELECT * FROM ${EVENTS}
        WHERE session_id = ? AND kind IN (${kinds.map(() => "?").join(", ")})
          AND seq < ?
        ORDER BY seq DESC LIMIT ?`,
@@ -1542,14 +1674,14 @@ export class Store {
     const delivered = this.#messageIds(sessionId, ["helm.bus.delivered"]);
     const declined = new Set(
       this.#all(
-        `SELECT json_extract(native, '$.messageId') AS id FROM events
+        `SELECT message_id AS id FROM ${EVENTS}
          WHERE session_id = ? AND kind = 'helm.bus.vetted'
            AND NOT json_extract(native, '$.allow')`,
         sessionId,
       ).map((row) => row.id),
     );
     return this.#all(
-      `SELECT * FROM events WHERE session_id = ? AND kind = 'helm.bus.received'
+      `SELECT * FROM ${EVENTS} WHERE session_id = ? AND kind = 'helm.bus.received'
          AND json_extract(native, '$.delivery') IN ('prompt', 'logged')
        ORDER BY seq`,
       sessionId,
@@ -1563,7 +1695,7 @@ export class Store {
   #messageIds(sessionId: string, kinds: string[]): Set<unknown> {
     return new Set(
       this.#all(
-        `SELECT json_extract(native, '$.messageId') AS id FROM events
+        `SELECT message_id AS id FROM events
          WHERE session_id = ? AND kind IN (${kinds.map(() => "?").join(", ")})`,
         sessionId,
         ...kinds,
@@ -1589,9 +1721,9 @@ export class Store {
   /** A session's record of one message it was sent, by the message's id. */
   busReceived(sessionId: string, messageId: string): EventRecord | undefined {
     const row = this.#get(
-      `SELECT * FROM events
+      `SELECT * FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'helm.bus.received'
-         AND json_extract(native, '$.messageId') = ?
+         AND message_id = ?
        ORDER BY seq DESC LIMIT 1`,
       sessionId,
       messageId,
@@ -1602,9 +1734,9 @@ export class Store {
   /** The user's answer to a message helm held for it, if they gave one. */
   busVetted(sessionId: string, messageId: string): EventRecord | undefined {
     const row = this.#get(
-      `SELECT * FROM events
+      `SELECT * FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'helm.bus.vetted'
-         AND json_extract(native, '$.messageId') = ?
+         AND message_id = ?
        ORDER BY seq DESC LIMIT 1`,
       sessionId,
       messageId,
@@ -1619,7 +1751,7 @@ export class Store {
       "helm.bus.delivered",
     ]);
     return this.#all(
-      `SELECT json_extract(native, '$.messageId') AS id FROM events
+      `SELECT message_id AS id FROM events
        WHERE session_id = ? AND kind = 'helm.bus.vet'`,
       sessionId,
     ).filter((row) => !answered.has(row.id)).length;
@@ -1628,9 +1760,9 @@ export class Store {
   /** Whether a session was ever sent a message, not a report, by another. */
   busHeardFrom(sessionId: string, from: string): boolean {
     return this.#get(
-      `SELECT 1 AS n FROM events
+      `SELECT 1 AS n FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'helm.bus.received'
-         AND json_extract(native, '$.type') = 'message'
+         AND native_type = 'message'
          AND json_extract(native, '$.from') = ? LIMIT 1`,
       sessionId,
       from,
@@ -1642,7 +1774,7 @@ export class Store {
     return this.#get(
       `SELECT 1 AS n FROM events
        WHERE session_id = ? AND kind = 'helm.bus.vet'
-         AND json_extract(native, '$.messageId') = ? LIMIT 1`,
+         AND message_id = ? LIMIT 1`,
       sessionId,
       messageId,
     ) !== undefined;
@@ -1654,7 +1786,7 @@ export class Store {
     of: { sessionId: string; seq: number },
   ): EventRecord | undefined {
     const row = this.#get(
-      `SELECT * FROM events
+      `SELECT * FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'helm.bus.received'
          AND json_extract(native, '$.relay.of.sessionId') = ?
          AND json_extract(native, '$.relay.of.seq') = ?
@@ -1673,7 +1805,7 @@ export class Store {
     limit = Number.MAX_SAFE_INTEGER,
   ): EventRecord[] {
     return this.#all(
-      `SELECT * FROM events WHERE session_id = ? AND seq > ?
+      `SELECT * FROM ${EVENTS} WHERE session_id = ? AND seq > ?
        ORDER BY seq LIMIT ?`,
       sessionId,
       afterSeq,
@@ -1689,7 +1821,7 @@ export class Store {
   eventsTail(sessionId: string, limit: number): EventPage {
     const page = this.#page(sessionId, Number.MAX_SAFE_INTEGER, limit);
     const live = this.#all(
-      `SELECT * FROM events WHERE session_id = ? AND kind = ? ORDER BY seq`,
+      `SELECT * FROM ${EVENTS} WHERE session_id = ? AND kind = ? ORDER BY seq`,
       sessionId,
       DELTA_KIND,
     ).map(eventFromRow);
@@ -1717,7 +1849,7 @@ export class Store {
          WHERE session_id = ? AND kind IN ('assistant', 'tool_use')
            AND tool_name IN (${list(toolNames)}) AND tool_use_id IS NOT NULL
        )
-       SELECT * FROM events WHERE session_id = ? AND (
+       SELECT * FROM ${EVENTS} WHERE session_id = ? AND (
          kind IN (${list(kinds)})
          OR (kind IN ('assistant', 'tool_use')
            AND tool_name IN (${list(toolNames)}))
@@ -1738,11 +1870,12 @@ export class Store {
    */
   contextEvents(sessionId: string): EventRecord[] {
     const newest = (kind: string, condition: string) =>
-      `seq = (SELECT seq FROM events WHERE session_id = ?1 AND kind = '${kind}'
+      `seq = (SELECT seq FROM ${EVENTS} WHERE session_id = ?1
+        AND kind = '${kind}'
         AND parent_tool_use_id IS NULL AND ${condition}
         ORDER BY seq DESC LIMIT 1)`;
     return this.#all(
-      `SELECT * FROM events WHERE session_id = ?1 AND (
+      `SELECT * FROM ${EVENTS} WHERE session_id = ?1 AND (
          kind = '${MOVED_KIND}'
          OR (parent_tool_use_id IS NULL AND (
            kind IN ('${CLAUDE_WINDOW_KIND}', '${CLAUDE_COMPACT_KIND}')
@@ -1783,7 +1916,7 @@ export class Store {
     afterSeq = 0,
   ): { events: EventRecord[]; calls: Map<string, EventRecord> } {
     const events = this.#all(
-      `SELECT * FROM events WHERE session_id = ? AND seq > ?
+      `SELECT * FROM ${EVENTS} WHERE session_id = ? AND seq > ?
          AND kind IN ('assistant', 'tool_result') AND instr(native, ?) > 0
        ORDER BY seq DESC LIMIT ?`,
       sessionId,
@@ -1801,7 +1934,7 @@ export class Store {
     const calls = new Map<string, EventRecord>();
     if (ids.length > 0) {
       const rows = this.#all(
-        `SELECT * FROM events WHERE session_id = ?
+        `SELECT * FROM ${EVENTS} WHERE session_id = ?
            AND kind IN ('assistant', 'tool_use')
            AND tool_use_id IN (${ids.map(() => "?").join(", ")})`,
         sessionId,
@@ -1825,7 +1958,7 @@ export class Store {
     limit: number,
   ): EventRecord[] {
     return this.#all(
-      `SELECT * FROM events WHERE session_id = ?
+      `SELECT * FROM ${EVENTS} WHERE session_id = ?
          AND kind IN ('assistant', 'tool_use')
          AND tool_name IN (${toolNames.map(() => "?").join(", ")})
          AND instr(native, ?) > 0
@@ -1843,7 +1976,7 @@ export class Store {
 
   #page(sessionId: string, beforeSeq: number, limit: number): EventPage {
     const rows = this.#all(
-      `SELECT * FROM events WHERE session_id = ? AND seq < ? AND kind != ?
+      `SELECT * FROM ${EVENTS} WHERE session_id = ? AND seq < ? AND kind != ?
        ORDER BY seq DESC LIMIT ?`,
       sessionId,
       beforeSeq,
@@ -2161,7 +2294,7 @@ export class Store {
              'digest', json_extract(native, '$.heldAct.digest'),
              'toolName', json_extract(native, '$.heldAct.toolName'))
          ) AS slim, seq
-         FROM events
+         FROM ${EVENTS}
          WHERE session_id = ? AND kind IN (${
           kinds.map(() => "?").join(", ")
         }) AND ts >= ?
@@ -2177,7 +2310,7 @@ export class Store {
       }));
       if (events.length === 0) continue;
       const starter = this.#get(
-        `SELECT * FROM events
+        `SELECT * FROM ${EVENTS}
          WHERE session_id = ? AND kind IN (${
           before.map(() => "?").join(", ")
         }) AND seq < ?

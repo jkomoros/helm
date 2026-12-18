@@ -28,8 +28,13 @@ const path = join(dataDir, "helm.db");
 
 // The events to play, read before helm opens the file.
 const raw = new DatabaseSync(path, { readOnly: true });
+// A copy made before the bodies were split keeps them in events.
+const split = raw.prepare("PRAGMA table_info(events)").all()
+  .every((column) => column.name !== "native");
 const natives = raw.prepare(
-  `SELECT native FROM events WHERE session_id = ? AND source = 'provider'
+  `SELECT native FROM events${
+    split ? " JOIN event_bodies ON event_bodies.id = events.body" : ""
+  } WHERE session_id = ? AND source = 'provider'
    ORDER BY seq DESC LIMIT ?`,
 ).all(sessionId, count).map((row) => JSON.parse(String(row.native)))
   .reverse();

@@ -502,6 +502,11 @@ export class HelmApp extends LitElement {
   #factsOpen = false;
   #focusComposer = false;
   #busy = new Set<string>();
+  /**
+   * Burn flags the user answered on this page, by session and flag, so the
+   * card says so at once and a second tap sends nothing.
+   */
+  #burnAnswered = new Map<string, "dismissed" | "throttled">();
   /** Accounts whose resume queue is open in the Usage panel. */
   #openQueues = new Set<string>();
   /** The user's edits of drafts to send, by their card's key. */
@@ -10420,11 +10425,20 @@ export class HelmApp extends LitElement {
           { kind: "wait", sessionId: id, action },
           `wait:${id}`,
         ),
-      answerBurn: (sessionId, throttle) =>
-        this.#command(
+      answerBurn: async (sessionId, detail, throttle) => {
+        const key = `${sessionId}\n${detail}`;
+        const busy = `burn:${sessionId}`;
+        if (this.#burnAnswered.has(key) || this.#busy.has(busy)) return;
+        const receipt = await this.#command(
           { kind: "answer-burn", sessionId, throttle },
-          `burn:${sessionId}`,
-        ),
+          busy,
+        );
+        if (receipt.status !== "succeeded") return;
+        this.#burnAnswered.set(key, throttle ? "throttled" : "dismissed");
+        this.requestUpdate();
+      },
+      burnAnswered: (sessionId, detail) =>
+        this.#burnAnswered.get(`${sessionId}\n${detail}`) ?? null,
       busy: (key) => this.#busy.has(key),
     });
   }

@@ -228,12 +228,15 @@ low.
 
 A flag is `helm.bus.burn` in the root's log. The root's row goes to Needs you
 ("burning fast") and its overview shows the card: what is burning and how fast,
-with **Throttle** and **Fine, carry on**. Throttle writes `helm.bus.parked` with
+with **Throttle** and **Dismiss**. Throttle writes `helm.bus.parked` with
 `reason: "burn"`: the same park as a spent allowance, so spawns and sends are
-refused and owed messages (reports, wakes) are held. The card then offers **Lift
-the throttle**, the `refill` command; typing to the root lifts it too, as it
-does a spent allowance. "Fine, carry on" writes `helm.bus.burn-ok`, and the
-family is not flagged again for an hour; lifting a throttle does the same. At
+refused and owed messages (reports, wakes) are held. The card then offers **Let
+it continue**, the `refill` command; typing to the root lifts it too, as it does
+a spent allowance. Dismiss writes `helm.bus.burn-ok`, and the family is not
+flagged again for an hour; lifting a throttle does the same. Dismiss starts
+nothing: the flagged family was never stopped, so it goes on as it was. The card
+says "Dismissed" at once, on whichever page of the family it was answered, and
+every overview in the family is pushed again, so it leaves every page. At
 `burnAutoFactor` times a threshold helm throttles at once and the card says so.
 
 The resource coordinator (`docs/coordinator.md`) is a second source for the same

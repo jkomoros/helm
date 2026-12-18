@@ -151,8 +151,16 @@ export interface OverviewContext {
   refill: (sessionId: string) => void;
   /** The user is done with a session's change notice, without opening it. */
   dismissLifecycle: (sessionId: string) => void;
-  /** The user's answer to a burn flag: throttle it, or let it carry on. */
-  answerBurn: (sessionId: string, throttle: boolean) => void;
+  /**
+   * The user's answer to a burn flag: throttle it, or dismiss it (which
+   * starts nothing). Once per flag: a second tap sends nothing.
+   */
+  answerBurn: (sessionId: string, detail: string, throttle: boolean) => void;
+  /** How the user answered this flag on this page, until it goes. */
+  burnAnswered: (
+    sessionId: string,
+    detail: string,
+  ) => "dismissed" | "throttled" | null;
   /** Check now, Wake now or Stop waiting, on the session's own wait. */
   waitCommand: (action: "check" | "wake" | "stop") => void;
   busy: (key: string) => boolean;
@@ -1618,7 +1626,12 @@ function needsSection(
               >Let them go on</button>
             </div>
           `;
-        case "burn":
+        case "burn": {
+          const busy = context.busy(`burn:${need.sessionId}`);
+          const answered = context.burnAnswered(
+            need.sessionId,
+            need.flag.detail,
+          );
           return html`
             <div class="need burn">
               ${need.flag.throttled
@@ -1633,21 +1646,42 @@ function needsSection(
                 ? html`
                   <button
                     ?disabled="${context.busy(`refill:${need.sessionId}`)}"
+                    title="Lets its spawns and messages pass again, and carries on any session helm stopped"
                     @click="${() => context.refill(need.sessionId)}"
-                  >Lift the throttle</button>
+                  >Let it continue</button>
                 `
+                : answered
+                ? html`<span class="muted" role="status">${
+                  answered ===
+                      "throttled"
+                    ? "Throttling…"
+                    : "Dismissed: not flagged again for an hour."
+                }</span>`
                 : html`
                   <button
-                    ?disabled="${context.busy(`burn:${need.sessionId}`)}"
-                    @click="${() => context.answerBurn(need.sessionId, true)}"
+                    ?disabled="${busy}"
+                    title="Holds its sub-agents' spawns and messages until you let it continue"
+                    @click="${() =>
+                      context.answerBurn(
+                        need.sessionId,
+                        need.flag.detail,
+                        true,
+                      )}"
                   >Throttle</button>
                   <button
-                    ?disabled="${context.busy(`burn:${need.sessionId}`)}"
-                    @click="${() => context.answerBurn(need.sessionId, false)}"
-                  >Fine, carry on</button>
+                    ?disabled="${busy}"
+                    title="Clears the flag and starts nothing: the sessions go on as they are"
+                    @click="${() =>
+                      context.answerBurn(
+                        need.sessionId,
+                        need.flag.detail,
+                        false,
+                      )}"
+                  >Dismiss</button>
                 `}</div>
             </div>
           `;
+        }
         case "failed":
           return html`
             <div class="need failed">

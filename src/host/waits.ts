@@ -990,6 +990,10 @@ export class WaitWatch {
             action,
             ...(options.send ? { send: options.send } : {}),
             ...(options.approve ? { approve: options.approve } : {}),
+            // Its card shows the item, with Accept and Drop.
+            ...(!user && inHelm?.action === "dream-accepted"
+              ? { dream: inHelm.subject! }
+              : {}),
           } satisfies WaitingOnUserEvent,
         ),
       );

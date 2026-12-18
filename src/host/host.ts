@@ -146,6 +146,7 @@ import {
   pastRunsText,
   runnable,
   runnableOn,
+  saysLand,
   spareBrief,
   type SpareRun,
   SpareRuns,
@@ -5246,6 +5247,32 @@ export class AgentHost implements HostApi {
     }
   }
 
+  /**
+   * The user, typing in a spare-quota run's session, told it to land its
+   * work: that is their Accept of the items it works on, as a tap in
+   * Dreams is, so its `gh pr merge` goes through. Only the whole message
+   * counts (`saysLand`), and only words the user typed there.
+   */
+  #acceptOnWord(sessionId: string, text: string): void {
+    if (!saysLand(text)) return;
+    const run = this.#spareRunEver(sessionId);
+    if (!run) return;
+    const held = this.#runItemsOf(run, sessionId).filter((dream) =>
+      !isAccepted(dream) &&
+      ["proposed", "open", "running", "ready"].includes(dream.status)
+    );
+    if (held.length === 0) return;
+    for (const dream of held) {
+      this.#dreams.save(
+        dream.id,
+        {},
+        this.#config.helmDir ?? Deno.cwd(),
+        dream.status === "proposed" ? "open" : dream.status,
+      );
+    }
+    this.#notifyDreams();
+  }
+
   /** An agent's proposal for the dreams, which waits for the user's tap. */
   #proposeDream(sessionId: string, raw: Record<string, unknown>): Dream {
     const session = this.#store.session(sessionId);
@@ -8789,6 +8816,10 @@ export class AgentHost implements HostApi {
     }
     this.#requireNotHeldForCredits(session);
     const origin = promptOrigin(issuedBy);
+    // The user's own "land it" in a spare-quota run accepts its items.
+    if (origin.kind === "human" && !issuedBy.startsWith("session:")) {
+      this.#acceptOnWord(sessionId, typed ?? text);
+    }
     // The user's word ends the session's own wait, and the agent is told.
     const waited = origin.kind === "human"
       ? this.#waits.userSpoke(sessionId, issuedBy)

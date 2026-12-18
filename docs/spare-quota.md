@@ -389,6 +389,16 @@ runs the checks, pushes and opens the PR with the usual body, and marks the item
   with items) has items and every one is accepted and `safe` (`landRefusal` in
   `spare-run.ts`). The flag is `accepted` on the dream; older rows count as
   accepted only if the user added them.
+- The refusal names each held item's id and tells the agent to ask in place:
+  `park_until` on `{"kind": "helm", "action": "dream-accepted", "id": …}`. The
+  session's own card then shows the item, title and body, with Accept and Drop
+  (the same save Dreams' buttons make), so the user need not find it among the
+  Dreams; Accept wakes the session, and its merge goes through.
+- The user's own word in the session is their Accept too: a message they typed
+  there (not one relayed over the bus) whose whole text says to land or merge
+  ("land it", "OK, merge PR #12", the Approve of a merge it asked for) accepts
+  the session's held items (`saysLand` in `spare-run.ts`). Anything less exact
+  ("don't land it yet", a question about merging) accepts nothing.
 - That check runs only where helm sees each command before it runs: Claude's
   PreToolUse hook (the driver's `commandCheck` capability). Codex and
   Antigravity turns have no such hook. A Codex or Antigravity command reaches

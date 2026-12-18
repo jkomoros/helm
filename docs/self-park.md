@@ -134,7 +134,8 @@ every command and on every tick, so it wakes at once, and survives a restart (an
 accepted Update is one). A wait with one is a wait on the user: Needs you shows
 the action ("Allow it studio (its ⋯ menu, Machines it may use)"), and Done still
 ends it. `waiting_on_user` is unchanged; `park_until` with a `helm` condition is
-the one call that does both.
+the one call that does both. A wait on `dream-accepted` carries the dream's id
+to the card, which shows the item with Accept and Drop in place.
 
 `repo` is `owner/name`; left out, it is the session's own repository's origin.
 `deployed` waits for a deployment to run a version that includes a commit (see

@@ -356,7 +356,13 @@ export interface AttentionState {
   lastPromptSeq: number;
   /** Its agent's newest `waiting_on_user` call. */
   waiting?:
-    | { seq: number; action: string; send?: SendDraft; approve?: ApprovalAsk }
+    | {
+      seq: number;
+      action: string;
+      send?: SendDraft;
+      approve?: ApprovalAsk;
+      dream?: string;
+    }
     | null;
   /**
    * The newest mark of a pitch or a plan, and the newest decision on any
@@ -1031,7 +1037,8 @@ export class Store {
     const waiting = this.#get(
       `SELECT seq, json_extract(native, '$.action') AS action,
          json_extract(native, '$.send') AS send,
-         json_extract(native, '$.approve') AS approve FROM events
+         json_extract(native, '$.approve') AS approve,
+         json_extract(native, '$.dream') AS dream FROM events
        WHERE session_id = ? AND kind = 'helm.waiting-on-user'
        ORDER BY seq DESC LIMIT 1`,
       id,
@@ -1097,6 +1104,9 @@ export class Store {
             : {}),
           ...(typeof waiting.approve === "string"
             ? { approve: JSON.parse(waiting.approve) as ApprovalAsk }
+            : {}),
+          ...(typeof waiting.dream === "string"
+            ? { dream: waiting.dream }
             : {}),
         }
         : null,

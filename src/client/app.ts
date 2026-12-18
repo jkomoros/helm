@@ -39,7 +39,7 @@ import type {
   TemplateSuggestion,
 } from "../host/types.ts";
 import type { ClaimsSummary } from "../host/claims/types.ts";
-import type { Dream } from "../host/dreams.ts";
+import { type Dream, isAccepted } from "../host/dreams.ts";
 import type {
   ServerMessage,
   UpdateFailure,
@@ -9022,6 +9022,17 @@ export class HelmApp extends LitElement {
     if (session.awaits.approve) {
       return this.#approvalDecision(session, session.awaits.approve);
     }
+    const dream = session.awaits.dream
+      ? this.#description?.dreams.find((each) =>
+        each.id === (session.awaits as { dream?: string }).dream
+      )
+      : undefined;
+    if (
+      dream && !isAccepted(dream) && dream.status !== "done" &&
+      dream.status !== "dropped"
+    ) {
+      return this.#dreamDecision(session, dream);
+    }
     const action = session.awaits.action;
     const busy = `waiting:${session.id}`;
     const parts = action.split(/`([^`\n]+)`/);
@@ -9066,6 +9077,65 @@ export class HelmApp extends LitElement {
             { quote: action, seq: words.seq },
             files,
           ),
+      },
+      busy: this.#busy.has(busy),
+    };
+  }
+
+  /**
+   * A dream the session waits on the user to accept (a park on
+   * `dream-accepted`, as a spare-quota run's merge refusal suggests): the
+   * item itself, with Accept and Drop, which save it as Dreams' own buttons
+   * do. Its wait sees the change and wakes it; nothing is said for the user.
+   */
+  #dreamDecision(session: SessionRecord, dream: Dream): Decision {
+    const busy = `dream:${session.id}`;
+    const words = this.#newestWords(session);
+    const save = (status: string) => () =>
+      void this.#command(
+        { kind: "save-dream", dreamId: dream.id, fields: {}, status },
+        busy,
+      );
+    const answers: DecisionAnswer[] = [{
+      label: "Accept",
+      title: "Accept it, as in Dreams: it may land, and the session wakes",
+      primary: true,
+      key: "y",
+      // Accept on a proposal is `open`; on one under way, its own status.
+      run: save(dream.status === "proposed" ? "open" : dream.status),
+    }, {
+      label: "Drop",
+      title: "Take it off Dreams; the session wakes and is told",
+      key: "x",
+      run: save("dropped"),
+    }];
+    if (dream.pr && /^https?:\/\//.test(dream.pr)) {
+      const link = dream.pr;
+      answers.push({
+        label: "Open PR ↗",
+        title: `Open ${link}`,
+        run: () => void open(link, "_blank", "noopener"),
+      });
+    }
+    return {
+      key: `dream:${session.id}:${dream.id}`,
+      tone: "pitch",
+      label: "Wants you to accept the dream",
+      ask: html`<p class="approve-act"><strong>${
+        inlineMarkdown(dream.title)
+      }</strong></p>${dream.body ? markdown(dream.body) : nothing}`,
+      long: dream.body.length > 400,
+      answers,
+      box: {
+        placeholder: "Tell it something else…",
+        send: "Send",
+        title: "Send it these words",
+        attach: this.#replyFiles(`dream:${session.id}`),
+        run: (text, files) =>
+          this.#tell(session, text, busy, {
+            quote: dream.title,
+            seq: words.seq,
+          }, files),
       },
       busy: this.#busy.has(busy),
     };

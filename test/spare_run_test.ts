@@ -255,6 +255,12 @@ Deno.test("Spend it: only the user, only with spare, and the run stays on its ac
     });
     assertEquals(took.isError, false, took.text);
     assertStringIncludes(merge() ?? "", "not accepted by the user");
+    // The refusal names the item, and how to ask the user for it in place.
+    assertStringIncludes(merge() ?? "", `[${theirs.id}]`);
+    assertStringIncludes(
+      merge() ?? "",
+      `"action": "dream-accepted", "id": "${theirs.id}"`,
+    );
     // Left unfinished, it goes back to waiting for the user, not ranked.
     await h.driver.tool(child.id, "update_dream", {
       id: theirs.id,
@@ -279,6 +285,54 @@ Deno.test("Spend it: only the user, only with spare, and the run stays on its ac
       session: earlier.id,
     });
     assertEquals(outside.isError, true);
+  } finally {
+    await h.host.stop();
+    h.app.remove();
+  }
+});
+
+Deno.test("the user's own \"land it\" in a run's session accepts its item", async () => {
+  const h = await spareHost();
+  try {
+    const started = await h.execute({
+      kind: "spend-spare",
+      profile: "~/.claude-b",
+    });
+    const rootId = started.sessionId!;
+    await h.driver.tool(rootId, "spawn_session", {
+      prompt: "do it",
+      worktree: "item-2",
+    });
+    await settle();
+    const child = h.host.listSessions().find((s) => s.parentId === rootId)!;
+    const earlier = h.host.listSessions().find((s) =>
+      !s.parentId && s.id !== rootId
+    )!;
+    await h.driver.tool(earlier.id, "propose_dream", {
+      title: "Tidy the parser",
+      repo: h.app.dir,
+      risk: "safe",
+    });
+    const theirs = () =>
+      h.host.describe().dreams.find((d) => d.title === "Tidy the parser")!;
+    await h.driver.tool(rootId, "update_dream", {
+      id: theirs().id,
+      status: "ready",
+      session: child.id,
+    });
+    const say = (text: string, issuedBy?: string) =>
+      h.execute({ kind: "prompt", sessionId: child.id, text }, issuedBy);
+    // Words that are no go, and an agent's words, accept nothing.
+    await say("don't land it yet");
+    await say("can you merge it after the checks?");
+    await say("land it", `session:${rootId}`);
+    await settle();
+    assertEquals(theirs().accepted ?? false, false);
+    // The user's own word is their Accept.
+    const went = await say("OK, land it.");
+    assertEquals(went.status, "succeeded", JSON.stringify(went));
+    assertEquals(theirs().accepted, true);
+    assertEquals(theirs().status, "ready");
   } finally {
     await h.host.stop();
     h.app.remove();

@@ -115,11 +115,12 @@ load that helm cannot answer.
 The desktop page comes first; on a phone (up to 760px wide) every flow still
 works, one pane at a time: the list, then a session, then back. The list scrolls
 as one page with usage at its foot. A session's header shows its status,
-**More** (account, model, mode, Archive, Feedback) and **Details**, which lies
-over the whole screen. Overview and Chat are one or the other, never side by
-side. A long press on a row opens its menu; a selection in a reply offers
-Comment and Add to message; wide tables and code scroll sideways in place. Where
-a finger presses, text buttons answer a finger's width around them.
+**More** (account, model, mode, Archive, Feedback) and, at its top right, the
+details rail's panel icon; the rail lies over the whole screen. Overview and
+Chat are one or the other, never side by side. A long press on a row opens its
+menu; a selection in a reply offers Comment and Add to message; wide tables and
+code scroll sideways in place. Where a finger presses, text buttons answer a
+finger's width around them.
 
 Deliberately desktop-only:
 
@@ -590,21 +591,21 @@ Not done yet: a Codex sub-agent's thread stays loaded in its old session's
 process after it is made a session, and that session's agent can still write to
 it; and a Claude sub-agent can be messaged only once it has said its id.
 
-**The details rail.** Beside an open session, a rail (Details in its header)
-shows what the header has no room for: status and background work, how much
-context is left, the session's pull requests with their checks and review, its
-sub-agents, and where it runs. It is open by default where the window is wide
-enough to sit beside the transcript, and lies over it where it is not; the
-choice is kept in the browser. Pull requests are those whose head is the branch
-checked out in the session's directory (not the repository's default branch),
-and those the agent links in its own messages or a `gh pr create`, `gh pr view`
-or `git push` it ran printed, newest first (`src/host/pulls.ts`); links in files
-it read, pages it fetched or the human's prompts do not count. helm asks GitHub
-through the `gh` CLI, on the GitHub login already on this Mac, in the session's
-directory; a link that leads nowhere is left out, and without `gh`, or logged
-out, the rail says so. Nothing polls: a page asks when it shows the rail, when
-the session's turn ends, and on Refresh, and an answer is reused for 30 seconds
-otherwise.
+**The details rail.** Beside an open session, a rail (the panel icon at the top
+right of the session's header, or `i`, opens and closes it) shows what the
+header has no room for: status and background work, how much context is left,
+the session's pull requests with their checks and review, its sub-agents, and
+where it runs. It is open by default where the window is wide enough to sit
+beside the transcript, and lies over it where it is not; the choice is kept in
+the browser. Pull requests are those whose head is the branch checked out in the
+session's directory (not the repository's default branch), and those the agent
+links in its own messages or a `gh pr create`, `gh pr view` or `git push` it ran
+printed, newest first (`src/host/pulls.ts`); links in files it read, pages it
+fetched or the human's prompts do not count. helm asks GitHub through the `gh`
+CLI, on the GitHub login already on this Mac, in the session's directory; a link
+that leads nowhere is left out, and without `gh`, or logged out, the rail says
+so. Nothing polls: a page asks when it shows the rail, when the session's turn
+ends, and on Refresh, and an answer is reused for 30 seconds otherwise.
 
 **The overview.** A session opens on its overview, not its chat: at the very
 top, its **goal**, a short paragraph of what must be true before the session is

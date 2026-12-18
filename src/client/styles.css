@@ -3977,8 +3977,33 @@ details.bus[open] .bus-who {
   height: 6px;
 }
 
+/*
+ * The details rail's toggle: the "panel right" glyph, pinned to the
+ * header's top right corner so it reads as the rail's handle whatever the
+ * header wraps to. Its right column fills in while the rail is open.
+ */
+.session .pane-head {
+  position: relative;
+  padding-right: 52px;
+}
+
+.details-toggle {
+  position: absolute;
+  top: 6px;
+  right: 12px;
+  border-radius: 6px;
+}
+
+.details-toggle .rail-fill {
+  opacity: 0;
+}
+
 .details-toggle.open {
-  color: var(--text);
+  color: var(--accent);
+}
+
+.details-toggle.open .rail-fill {
+  opacity: 0.45;
 }
 
 /* No room beside the transcript: the rail lies over it. */

@@ -218,6 +218,7 @@ Deno.test("ref-changed: the baseline survives a restart", async () => {
 function followingReader() {
   const state = {
     shows: 0,
+    kills: [] as string[],
     follows: [] as {
       command: string[];
       signal?: AbortSignal;
@@ -225,6 +226,10 @@ function followingReader() {
     }[],
   };
   const check: CheckRunner = (command, options) => {
+    if (command[0] === "pkill") {
+      state.kills.push(command.at(-1)!);
+      return Promise.resolve({ code: 1, stdout: "", timedOut: false });
+    }
     if (command[1] === "show") {
       state.shows++;
       return Promise.resolve({
@@ -264,6 +269,11 @@ async function followed() {
   });
   assertEquals(call.isError, false, call.text);
   assertStringIncludes(call.text, "no polling");
+  // Started by the park itself, after any leftover follow was stopped.
+  await settle();
+  assertEquals(reader.state.follows.length, 1);
+  assertEquals(reader.state.kills.length, 1);
+  assertStringIncludes(reader.state.kills[0], "-0\\.seen");
   r.finish(id, "Parked.");
   await settle();
   await r.host.waitWatch.tick();
@@ -348,6 +358,9 @@ Deno.test("ref-changed with a follow: a failing follow is said and run again; th
   r.host.waitWatch.userSpoke(id, "user");
   assert(live.signal?.aborted);
   await settle();
+  // Its processes are stopped by their state file, once at its first run
+  // (a crashed helm's leftover) and once now.
+  assertEquals(reader.kills.length, 2);
   assertEquals(r.host.waitWatch.followingCount(), 0);
   await r.host.stop();
 });

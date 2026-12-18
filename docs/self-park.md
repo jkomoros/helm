@@ -282,18 +282,28 @@ and helm does not poll at all:
 ```
 
 `follow` blocks until its server tells it the ref changed, prints what changed
-and exits. helm keeps one running for each open wait (started on the self-park
-tick, so within 15 s of the park): an exit 0 with output wakes the session with
-it; an exit with nothing, or a run past 6 hours (`FOLLOW_RUN_MS`), is run again;
-any other exit says "check failing: <reader>: following <ref> failed: <last line
-of stderr>" on the card and is run again after 5 minutes. `{state}` is a file of
-helm's, one per wait (`<dataDir>/follow/<wait>-<n>.seen`), where the command
-keeps what it has seen, so a change made while helm was down, or between runs,
-is told at the next run; helm deletes it when the wait ends. When the wait ends
-for any reason (the user speaks, it is replaced, helm stops) its follow is
-stopped. `command` is still run once at park time, to check the ref can be read.
-A helm that crashes leaves its follows running until each sees a change or its
-next restart's follows take over: each is one process, and ends on its own.
+and exits. helm starts one for each open wait inside the `park_until` call, so
+its first read of an empty `{state}` is the park's baseline, and keeps it
+running: an exit 0 with output wakes the session with it; a run past 6 hours
+(`FOLLOW_RUN_MS`) is run again; an exit 0 with nothing is run again after a
+minute; any other exit says "check failing: <reader>: following <ref> failed:
+<last line of stderr>" on the card and is run again after 5 minutes. `{state}`
+is a file of helm's, one per wait (`<dataDir>/follow/<wait>-<n>.seen`), where
+the command keeps what it has seen, so a change made between runs, or while helm
+was down, is told at the next run; helm deletes it when the wait ends.
+
+A follow command must:
+
+- treat a ref its state file does not hold as seen as it stands now;
+- print a change before it records it as seen, so a run killed in between tells
+  it again next time.
+
+When the wait ends (the user speaks, it is replaced or fires, helm stops), helm
+stops its follow, and any process whose arguments name its state file (a
+`deno task`'s worker, say), with `pkill -f`. Before a helm's first run of each
+follow it does the same, so a follow left running by a helm that crashed cannot
+take a change as seen that the new one is then not told. `command` is still run
+once at park time, to check the ref can be read.
 
 Any change wakes it, so a reader should print only what matters: the newest few
 comments (`--last 3`), not a "last seen" time or a view count that changes on

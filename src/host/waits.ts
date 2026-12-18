@@ -470,6 +470,10 @@ export class WaitWatch {
   /** When a follow that failed may be run again, by wait id and index. */
   readonly #followRetry = new Map<string, number>();
   #followTemp: string | null = null;
+  /** Stopped: no follow is started, even by a tick already under way. */
+  #stopped = false;
+  /** Follows whose leftovers from an earlier helm were stopped. */
+  readonly #reaped = new Set<string>();
   /** Due usage-limit pauses held in their account's queue, as last gated. */
   #queued = new Map<string, { position: number; held: string | null }>();
   /** The newest look at each watched condition, by wait id and index. */
@@ -530,8 +534,8 @@ export class WaitWatch {
   stop(): void {
     clearInterval(this.#timer);
     this.#timer = undefined;
-    for (const controller of this.#following.values()) controller.abort();
-    this.#following.clear();
+    this.#stopped = true;
+    for (const key of [...this.#following.keys()]) this.#stopFollow(key);
   }
 
   /** Rebuilds the cache from the logs. */
@@ -966,6 +970,8 @@ export class WaitWatch {
     );
     this.#open.set(caller.id, { seq: record.seq, wait });
     this.#port.changed(caller.id);
+    // A follow starts now, so its first read is the baseline of the park.
+    if (!this.#port.quiet?.()) this.#follow(now);
     // A condition already true fires on the next look, not inside the call.
     queueMicrotask(() => this.tick());
     if (conditions.some((each) => each.kind === "ci-green")) {
@@ -1935,6 +1941,7 @@ export class WaitWatch {
    * again after `REF_WATCH_MS`.
    */
   #follow(now: number): void {
+    if (this.#stopped) return;
     for (const [sessionId, { wait }] of this.#open) {
       for (const [index, condition] of wait.conditions.entries()) {
         const reader = this.#follower(condition);
@@ -1945,6 +1952,11 @@ export class WaitWatch {
         const controller = new AbortController();
         this.#following.set(key, controller);
         const state = this.#statePath(wait.id, index);
+        // One left by a helm that crashed would read the same state file,
+        // and could take a change as seen that this one is then not told.
+        const reaped = this.#reaped.has(key)
+          ? Promise.resolve()
+          : this.#kill(state).then(() => void this.#reaped.add(key));
         const command = reader.follow!.map((word, at) =>
           at === 0 && word === "deno"
             ? Deno.execPath()
@@ -1952,12 +1964,16 @@ export class WaitWatch {
               .replaceAll("{state}", state)
         );
         const cwd = reader.cwd ? homeOf(reader.cwd) : condition.cwd;
-        this.#port.check(command, {
-          cwd: existsSync(cwd) ? cwd : Deno.env.get("HOME") ?? "/",
-          env: this.#port.env(),
-          timeoutMs: FOLLOW_RUN_MS,
-          signal: controller.signal,
-        }).then((outcome) => {
+        reaped.then(() =>
+          controller.signal.aborted
+            ? { code: null, stdout: "", timedOut: false }
+            : this.#port.check(command, {
+              cwd: existsSync(cwd) ? cwd : Deno.env.get("HOME") ?? "/",
+              env: this.#port.env(),
+              timeoutMs: FOLLOW_RUN_MS,
+              signal: controller.signal,
+            })
+        ).then((outcome) => {
           if (this.#following.get(key) === controller) {
             this.#following.delete(key);
           }
@@ -1975,6 +1991,10 @@ export class WaitWatch {
           }
           if (outcome.timedOut || outcome.code === 0) {
             this.#looks.delete(key);
+            // Exited saying nothing: not again at once, lest it spin.
+            if (!outcome.timedOut) {
+              this.#followRetry.set(key, this.#port.now() + 60_000);
+            }
             return;
           }
           const why = outcome.error ??
@@ -2007,10 +2027,8 @@ export class WaitWatch {
     for (const [index, condition] of wait.conditions.entries()) {
       if (condition.kind !== "ref-changed") continue;
       const key = `${wait.id}:${index}`;
-      this.#following.get(key)?.abort();
-      this.#following.delete(key);
+      this.#stopFollow(key);
       this.#followRetry.delete(key);
-      if (!this.#follower(condition)) continue;
       const state = this.#statePath(wait.id, index);
       for (const path of [state, `${state}.lock`]) {
         try {
@@ -2018,6 +2036,30 @@ export class WaitWatch {
         } catch { /* never made */ }
       }
     }
+  }
+
+  /**
+   * Stops a follow: its process, and any process under it (a `deno task`
+   * or a shell's worker), found by its state file in their arguments.
+   */
+  #stopFollow(key: string): void {
+    const controller = this.#following.get(key);
+    if (!controller) return;
+    controller.abort();
+    this.#following.delete(key);
+    const [waitId, index] = [
+      key.slice(0, key.lastIndexOf(":")),
+      key.slice(key.lastIndexOf(":") + 1),
+    ];
+    void this.#kill(this.#statePath(waitId, Number(index)));
+  }
+
+  /** Stops every process whose arguments name a follow's state file. */
+  async #kill(state: string): Promise<void> {
+    await this.#port.check(
+      ["pkill", "-f", "--", state.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")],
+      { cwd: "/", env: this.#port.env(), timeoutMs: 10_000 },
+    ).catch(() => {});
   }
 
   /** The file a wait's follow keeps what it has seen in. */
@@ -2722,7 +2764,6 @@ export function newReleases(
   );
 }
 
-/** The last non-empty line of what a check said, for a card. */
 /**
  * What a reader printed, as compared: a SHA-384 of it, trailing
  * whitespace on each line and at the end left out.
@@ -2754,6 +2795,7 @@ function lastLines(text: string, length: number): string {
   return `…\n${start >= 0 ? cut.slice(start + 1) : cut}`;
 }
 
+/** The last non-empty line of what a check said, for a card. */
 function tail(text: string): string {
   return text.trim().split("\n").map((line) => line.trim()).filter(Boolean)
     .at(-1)?.slice(0, 200) ?? "";

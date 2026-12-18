@@ -51,6 +51,10 @@ debt section.
      merged (`src/host/reap.ts`). If the session is spoken to again, helm makes
      the worktree again (README, "A directory that is gone").
 
+  The owner pre-authorizes landing your own helm PR by these steps: merge it and
+  fast-forward the checkout yourself, with no Approve card, and do not stop to
+  ask. `.claude/settings.json` allows exactly these commands.
+
   If `git -C <helm> log origin/main..main` shows commits origin lacks, rebase
   onto `<helm>`'s main instead of origin/main, so the PR carries them, and merge
   with `gh pr merge --merge`: a squash would leave the checkout's main diverged

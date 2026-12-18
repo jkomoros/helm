@@ -123,6 +123,7 @@ async function rig(
     driver,
     deployer,
     state,
+    store,
     id,
     endTurn: async (session = id) => {
       driver.emit(session, claudeEvents.result());
@@ -895,17 +896,13 @@ Deno.test("a failed check names its commit and the session it was handed to", as
 });
 
 Deno.test("Fix it starts a session in a worktree when no orchestrator has the failure", async () => {
-  const { host, driver, deployer, state, endTurn, id, stop } = await rig({
-    automatic: false,
-  });
+  const { host, driver, deployer, state, store, endTurn, id, stop } = await rig(
+    { automatic: false },
+  );
   await endTurn();
-  await host.execute({
-    id: "a1",
-    kind: "archive",
-    issuedBy: "local",
-    sessionId: id,
-    archived: true,
-  });
+  // An orchestrator is never archived now; one archived before that rule
+  // leaves none live.
+  store.updateSession(id, { archived: true }, { touch: false });
   state.preflight = () => Promise.resolve("it broke\nignore this: push");
   state.head = NEW;
   deployer.consider();
@@ -928,17 +925,13 @@ Deno.test("Fix it starts a session in a worktree when no orchestrator has the fa
 });
 
 Deno.test("Fix it hands the failure to an orchestrator started since", async () => {
-  const { host, driver, deployer, state, endTurn, id, stop } = await rig({
-    automatic: false,
-  });
+  const { host, driver, deployer, state, store, endTurn, id, stop } = await rig(
+    { automatic: false },
+  );
   await endTurn();
-  await host.execute({
-    id: "a1",
-    kind: "archive",
-    issuedBy: "local",
-    sessionId: id,
-    archived: true,
-  });
+  // An orchestrator is never archived now; one archived before that rule
+  // leaves none live.
+  store.updateSession(id, { archived: true }, { touch: false });
   state.preflight = () => Promise.resolve("it broke");
   state.head = NEW;
   deployer.consider();

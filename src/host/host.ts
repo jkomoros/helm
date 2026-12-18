@@ -5407,6 +5407,15 @@ export class AgentHost implements HostApi {
         return this.#setModel(sessionId, command.model, command.issuedBy);
       case "archive": {
         const session = this.#requireSession(sessionId);
+        let archivedIds: string[] = [sessionId];
+        if (command.archived && !session.archived) {
+          this.#refuseOrchestratorArchive(session);
+          archivedIds = this.#archiveFamily(
+            session,
+            command.family,
+            command.issuedBy,
+          );
+        }
         this.#archive(sessionId, command.archived, command.issuedBy);
         // A claims run put away from the page stops, as a stop would.
         if (
@@ -5416,9 +5425,9 @@ export class AgentHost implements HostApi {
           return this.#interrupt(sessionId, command.issuedBy, {
             kind: "human",
             issuedBy: command.issuedBy,
-          }).then(() => ({}));
+          }).then(() => ({ archivedIds }));
         }
-        return Promise.resolve({});
+        return Promise.resolve({ archivedIds });
       }
       case "mark-message":
         return Promise.resolve(this.#mark(command, sessionId));
@@ -5647,8 +5656,66 @@ export class AgentHost implements HostApi {
    * the parent the bus let do it. Logged in the session's log, with whether
    * it answered the session's own request, which it closes.
    */
+  /**
+   * The helm orchestrator stays: it is where feedback on helm goes, and
+   * archiving it put its live sub-agents out of view. Bringing one back
+   * that is archived already is allowed.
+   */
+  #refuseOrchestratorArchive(session: StoredSession): void {
+    if (session.role === "orchestrator" && !session.archived) {
+      throw new CommandError(
+        "orchestrator",
+        "The helm orchestrator cannot be archived.",
+      );
+    }
+  }
+
+  /**
+   * What the user chose for the live sessions below one they archive
+   * (`ArchiveCommand.family`), done before it is archived. Returns the ids
+   * archived with it, itself first, for the page's Undo.
+   */
+  #archiveFamily(
+    session: StoredSession,
+    family: "only" | "all" | undefined,
+    issuedBy: string,
+  ): string[] {
+    if (!family || !this.#bus) return [session.id];
+    const live = this.#bus.descendants(session.id).filter((one) =>
+      !one.archived
+    );
+    if (family === "all") {
+      for (const one of live) this.#refuseOrchestratorArchive(one);
+      // Each through the one archive, which stops what it is running.
+      for (const one of live) this.#archive(one.id, true, issuedBy);
+      return [session.id, ...live.map((one) => one.id)];
+    }
+    // Just this one: the topmost live sessions below it become the user's
+    // own, so they go on working, in view, with the bus open to them.
+    const archivedAbove = new Set(
+      this.#bus.descendants(session.id).filter((one) => one.archived)
+        .map((one) => one.id),
+    );
+    for (const one of live) {
+      if (one.parentId !== session.id && !archivedAbove.has(one.parentId!)) {
+        continue;
+      }
+      try {
+        this.#bus.detach(one.id, issuedBy);
+      } catch (error) {
+        if (!(error instanceof BusError)) throw error;
+      }
+      const fresh = this.#store.session(one.id);
+      if (fresh) {
+        this.#notify({ type: "session", session: this.#report(fresh) });
+      }
+    }
+    return [session.id];
+  }
+
   #archive(sessionId: string, archived: boolean, issuedBy: string): void {
     const session = this.#requireSession(sessionId);
+    if (archived) this.#refuseOrchestratorArchive(session);
     // Archive is the stronger: it clears a park, and unarchiving does not
     // bring it back.
     if (archived) this.#park(sessionId, false, issuedBy, "archived");

@@ -1779,10 +1779,19 @@ export interface DetachSessionCommand extends CommandBase {
   sessionId: string;
 }
 
+/**
+ * Archives a session, or brings it back. `family` says what happens to the
+ * live (unarchived) sessions below it when it is archived: "only" makes its
+ * live sub-sessions sessions of the user's own first, so they go on working
+ * in view; "all" archives every one of them with it. Left out, they are put
+ * away with it as before: hidden, and their turns stopped. The helm
+ * orchestrator is never archived.
+ */
 export interface ArchiveCommand extends CommandBase {
   kind: "archive";
   sessionId: string;
   archived: boolean;
+  family?: "only" | "all";
 }
 
 /**

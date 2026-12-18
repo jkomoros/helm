@@ -410,9 +410,19 @@ directly, read-only, and runs git.
 **Feedback** in the page sends a message about helm to the orchestrator: one
 long-lived session, pinned at the top of the sidebar, that works on this
 checkout. The first feedback starts it. It is an ordinary session in every other
-way, so it can be opened, talked to and interrupted; archive it to retire it,
-and the next feedback starts a fresh one. `src/host/orchestrator.ts` holds its
-standing instructions.
+way, so it can be opened, talked to and interrupted, except that it is never
+archived: the host refuses that whoever asks, the page offers no Archive for it,
+and it neither asks to be archived nor hands its work off. (One archived before
+that rule can be brought back, and the next feedback starts a fresh one while
+none is live.) `src/host/orchestrator.ts` holds its standing instructions.
+
+Archiving any session that has live (unarchived) sessions below it asks first:
+**Archive just this one**, which makes its live sub-sessions sessions of the
+user's own (as "Make it a session of your own" does) so they go on working in
+view; **Archive it and all N**, which archives each of them through the same
+archive, stopping any turn it runs; or Cancel. Undo brings back all that one
+archive put away. Without the choice (an agent's `archive_child`), the family is
+put away with it as before.
 
 Feedback, and any message to a session, can carry files, pasted, dropped or
 chosen (on a phone, from the camera or photo library too): up to 10, 20 MB in

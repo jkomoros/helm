@@ -3733,6 +3733,12 @@ export class Bus {
     if (caller.archived) {
       throw new BusError("this session is archived already.");
     }
+    if (caller.role === "orchestrator" && args.withdraw !== true) {
+      throw new BusError(
+        "the helm orchestrator is never archived: it stays for the next " +
+          "feedback. End your turn when the work is done.",
+      );
+    }
     if (args.withdraw === true) {
       if (!caller.archiveRequest) {
         // One helm holds for unfinished PR work goes too.
@@ -3884,6 +3890,12 @@ export class Bus {
     args: Record<string, unknown>,
   ): Promise<string> {
     const caller = this.#caller(callerId);
+    if (caller.role === "orchestrator") {
+      throw new BusError(
+        "the helm orchestrator hands nothing off: a hand-off archives the " +
+          "session that proposes it, and the orchestrator is never archived.",
+      );
+    }
     const reason = oneLine(this.#text(args.reason, "reason"))
       .slice(0, MAX_APPROVAL_DETAIL);
     const { target, relation } = this.#reach(caller, args.to, "to");
@@ -4060,6 +4072,11 @@ export class Bus {
     }
     const child = this.#child(caller, args.sessionId);
     if (child.archived) return `${label(child)} is archived already.`;
+    if (child.role === "orchestrator") {
+      throw new BusError(
+        `${label(child)} is helm's orchestrator: never archived.`,
+      );
+    }
     // Checked and archived in one step: nothing can start it in between.
     const why = this.#notDone(child);
     if (why) {

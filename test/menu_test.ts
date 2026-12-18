@@ -369,6 +369,15 @@ Deno.test("the orchestrator's menu leaves out what does not apply", () => {
   // It works in helm's checkout, but may be listed elsewhere.
   assert(!items.includes("Move to directory…"));
   assert(items.includes("Show under >"));
+  // It is never archived; one archived before that rule can come back.
+  assert(!items.some((line) => line.includes("Archive")));
+  const archived = outline(
+    sessionMenu(
+      session({ role: "orchestrator", archived: true }),
+      context(actions),
+    ),
+  );
+  assert(archived.some((line) => line.includes("Unarchive")));
 });
 
 Deno.test("a claims session's menu offers only what the server allows", () => {

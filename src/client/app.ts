@@ -484,6 +484,13 @@ export class HelmApp extends LitElement {
   #showFeedback = false;
   /** The session the Interrupt-with-message box is open for. */
   #interruptFor: string | null = null;
+  /**
+   * The session the user is archiving that has live sessions below it, while
+   * the page asks what becomes of them (`#archiveFamilyPanel`).
+   */
+  #archiveFamilyFor:
+    | { sessionId: string; busyKey?: string; quiet: boolean }
+    | null = null;
   #interruptError: string | null = null;
   /** The Running panel is open. */
   #showRunning = false;
@@ -1642,6 +1649,10 @@ export class HelmApp extends LitElement {
         open: () => this.#showSpend,
         close: () => this.#showSpend = false,
       },
+      "archive-family-dialog": {
+        open: () => this.#archiveFamilyFor !== null,
+        close: () => this.#archiveFamilyFor = null,
+      },
       "interrupt-dialog": {
         open: () => this.#interruptFor !== null,
         close: () => {
@@ -1959,6 +1970,9 @@ export class HelmApp extends LitElement {
       run: () => {
         const session = this.#sessions.get(this.#currentId!);
         if (!session) return;
+        if (session.role === "orchestrator" && !session.archived) {
+          return this.#note("The helm orchestrator is never archived.");
+        }
         this.#archive(session, !session.archived, undefined, true);
         if (session.archived) this.#note(`Unarchived ${session.title}`);
       },
@@ -3524,6 +3538,88 @@ export class HelmApp extends LitElement {
         : `Stopped ${session?.title ?? "it"}`,
     );
     this.requestUpdate();
+  }
+
+  /** The unarchived sessions started, at any remove, by the one given. */
+  #liveBelow(sessionId: string): SessionRecord[] {
+    const below: SessionRecord[] = [];
+    const seen = new Set([sessionId]);
+    let frontier = [sessionId];
+    while (frontier.length > 0) {
+      const next: string[] = [];
+      for (const each of this.#sessions.values()) {
+        if (!each.parentId || !frontier.includes(each.parentId)) continue;
+        if (seen.has(each.id)) continue;
+        seen.add(each.id);
+        next.push(each.id);
+        if (!each.archived) below.push(each);
+      }
+      frontier = next;
+    }
+    return below;
+  }
+
+  /**
+   * Archiving a session with live sessions below it: archive just it (they
+   * become the user's own and go on), it and all of them, or nothing.
+   */
+  #archiveFamilyPanel(): TemplateResult | typeof nothing {
+    const asked = this.#archiveFamilyFor;
+    const session = asked ? this.#sessions.get(asked.sessionId) : undefined;
+    if (!asked || !session) return nothing;
+    const below = this.#liveBelow(session.id);
+    const n = below.length;
+    const subs = `${n} sub-session${n === 1 ? "" : "s"}`;
+    const working =
+      below.filter((each) =>
+        each.status === "working" || each.status === "waiting"
+      ).length;
+    const close = () => {
+      this.#archiveFamilyFor = null;
+      this.requestUpdate();
+    };
+    const go = (family: "only" | "all") => {
+      close();
+      void this.#archive(session, true, asked.busyKey, asked.quiet, family);
+    };
+    return html`
+      <div
+        class="overlay feedback-overlay"
+        @click="${(event: Event) => {
+          if (event.target === event.currentTarget) close();
+        }}"
+      >
+        <div
+          class="feedback archive-family-box"
+          role="dialog"
+          aria-label="Archive a session with live sub-sessions"
+        >
+          <h1>Archive “${session.title}”?</h1>
+          <p>
+            It has ${subs} not archived${working > 0
+              ? html`, ${working} of them working now`
+              : nothing}:
+            ${below.slice(0, 5).map((each, i) =>
+              html`${i > 0 ? ", " : ""}“${each.title}”`
+            )}${n > 5 ? `, and ${n - 5} more` : ""}.
+          </p>
+          <p class="muted">
+            Just this one: they stay in view and go on working, as sessions
+            of your own. All: each is archived, and any turn it is running
+            stops. Undo brings back all that was archived.
+          </p>
+          <div class="feedback-actions">
+            <button type="button" @click="${close}">Cancel</button>
+            <button type="button" @click="${() => go("only")}">
+              Archive just this one
+            </button>
+            <button type="button" class="primary" @click="${() => go("all")}">
+              Archive it and all ${subs}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
   }
 
   #interruptPanel(): TemplateResult | typeof nothing {
@@ -5111,7 +5207,21 @@ export class HelmApp extends LitElement {
     archived: boolean,
     busyKey?: string,
     quiet = false,
+    family?: "only" | "all",
   ): Promise<void> {
+    // With live sessions below it, the user says what becomes of them.
+    if (
+      archived && family === undefined &&
+      this.#liveBelow(session.id).length > 0
+    ) {
+      this.#archiveFamilyFor = { sessionId: session.id, busyKey, quiet };
+      this.requestUpdate();
+      await this.updateComplete;
+      this.querySelector<HTMLButtonElement>(
+        ".archive-family-box button.primary",
+      )?.focus();
+      return;
+    }
     // The sidebar's order as it stands, before the archive reshapes it.
     const order = [
       ...this.querySelectorAll<HTMLAnchorElement>(".sidebar a.session-row"),
@@ -5123,34 +5233,56 @@ export class HelmApp extends LitElement {
           !this.#sessions.get(id)!.archived)
       );
     const receipt = await this.#command(
-      { kind: "archive", sessionId: session.id, archived },
+      {
+        kind: "archive",
+        sessionId: session.id,
+        archived,
+        ...(family ? { family } : {}),
+      },
       busyKey,
     );
     if (receipt.status !== "succeeded" || !archived) return;
+    // Undo brings back all that this archive put away.
+    const ids = Array.isArray(receipt.result?.archivedIds)
+      ? receipt.result.archivedIds as string[]
+      : [session.id];
     if (this.#currentId === session.id) {
       const next = nextAfterArchive(order, session.id);
       this.#quietOpen = quiet;
       location.hash = next ? `#/s/${next}` : "";
     }
-    this.#note(`Archived ${session.title}`, {
-      label: "Undo",
-      run: () => {
-        clearTimeout(this.#noticeTimer);
-        this.#notice = null;
-        this.#noticeAction = null;
-        this.requestUpdate();
-        this.#command({
-          kind: "archive",
-          sessionId: session.id,
-          archived: false,
-        }).then((undone) => {
-          if (undone.status === "succeeded") {
-            this.#quietOpen = quiet;
-            location.hash = `#/s/${session.id}`;
+    const more = ids.length - 1;
+    this.#note(
+      `Archived ${session.title}${
+        more > 0 ? ` and ${more} sub-session${more === 1 ? "" : "s"}` : ""
+      }`,
+      {
+        label: "Undo",
+        run: () => {
+          clearTimeout(this.#noticeTimer);
+          this.#notice = null;
+          this.#noticeAction = null;
+          this.requestUpdate();
+          for (const id of ids.slice(1)) {
+            void this.#command({
+              kind: "archive",
+              sessionId: id,
+              archived: false,
+            });
           }
-        });
+          this.#command({
+            kind: "archive",
+            sessionId: session.id,
+            archived: false,
+          }).then((undone) => {
+            if (undone.status === "succeeded") {
+              this.#quietOpen = quiet;
+              location.hash = `#/s/${session.id}`;
+            }
+          });
+        },
       },
-    });
+    );
   }
 
   /**
@@ -10169,7 +10301,7 @@ export class HelmApp extends LitElement {
           `}
         ${this.#showFeedback ? this.#feedbackPanel() : nothing}
         ${this.#runningPanel()} ${this.#spendPanel()} ${this
-          .#interruptPanel()} ${this
+          .#interruptPanel()} ${this.#archiveFamilyPanel()} ${this
           .#dirDialogPanel()} ${this.#showHelp ? this.#helpPanel() : nothing}
         ${this.#quietSheet
           ? quietSheet(this.#sessions.values(), Date.now(), {

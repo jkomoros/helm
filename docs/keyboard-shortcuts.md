@@ -39,12 +39,21 @@ Built (`src/client/quick-route.ts`, pure part in `quick-route-model.ts`). ⌘J
 sidebar header, opens a box over the page. In the Mac app ⌘N opens it too, and
 New Window moves to ⇧⌘N; a browser keeps ⌘N for itself and never gives it to the
 page. Type or paste what happened (words, a link, a screenshot; files paste,
-drop or attach), ↵, and the router that the new-session form's "Find its
-session" uses says which session should hear it, or proposes a new one. ↑ ↓
-choose; ↵ sends it there as the user's message and opens that session, or moves
-the words and files to the new-session form and starts it (or leaves it there,
-with Edit). Editing the words drops the answer: ↵ asks again. Esc closes, and
-what was typed and attached stays for next time.
+drop or attach). As the words are typed (a 120 ms pause behind), up to five
+sessions they match are listed under the box, from the page alone, with no
+server or model call (`localMatches`): the ⌘K switcher's match first, every word
+in a session's title, directory, repository, goal or id; failing that, as a
+sentence usually does, the sessions sharing a word with it (the word overlap the
+router starts from). Links are left out, so a pasted link or screenshot alone
+lists nothing. The top row, "Ask the router", is selected: ↵ there asks the
+router that the new-session form's "Find its session" uses which session should
+hear it, or to propose a new one, a model call. ↓ to a match and ↵ sends it
+there at once, files and all, as the user's message. Once the router answers,
+its answer replaces the matches: ↑ ↓ choose; ↵ sends it there as the user's
+message and opens that session, or moves the words and files to the new-session
+form and starts it (or leaves it there, with Edit). Editing the words drops the
+answer and brings the matches back: ↵ asks again. Esc closes, and what was typed
+and attached stays for next time.
 
 ## What exists today
 

@@ -1,9 +1,11 @@
 import { assertEquals } from "@std/assert";
 import {
   isRouteKey,
+  localMatches,
   routeChoices,
   type Routed,
 } from "../src/client/quick-route-model.ts";
+import type { SessionRecord } from "../src/host/types.ts";
 
 const press = (over: Partial<Parameters<typeof isRouteKey>[0]>) => ({
   key: "",
@@ -69,4 +71,66 @@ Deno.test("an answer with no session offers to start or to edit", () => {
     })),
     [{ kind: "start" }, { kind: "edit" }],
   );
+});
+
+const NOW = Date.parse("2026-03-10T12:00:00Z");
+
+function session(
+  id: string,
+  title: string,
+  fields: Partial<SessionRecord> = {},
+): SessionRecord {
+  return {
+    id,
+    title,
+    cwd: "/home/alice/Code/app",
+    repoRoot: "/home/alice/Code/app",
+    groupRoot: null,
+    role: null,
+    archived: false,
+    status: "idle",
+    updatedAt: "2026-03-10T10:00:00Z",
+    ...fields,
+  } as SessionRecord;
+}
+
+const ci = session("ci", "Fix the flaky CI build", {
+  updatedAt: "2026-03-10T11:00:00Z",
+});
+const login = session("login", "Login page redesign", {
+  phase: { goal: "A calmer sign-in form" } as SessionRecord["phase"],
+});
+const site = session("site", "Blog post draft", {
+  cwd: "/home/alice/Code/site",
+  repoRoot: "/home/alice/Code/site",
+});
+const claims = session("claims", "Login claims", { role: "claims" });
+const all = [ci, login, site, claims];
+const ids = (found: SessionRecord[]) => found.map((each) => each.id);
+
+Deno.test("a few words match sessions as the switcher does", () => {
+  assertEquals(ids(localMatches("login", all, NOW)), ["login"]);
+  assertEquals(ids(localMatches("calmer", all, NOW)), ["login"]);
+  assertEquals(ids(localMatches("site", all, NOW)), ["site"]);
+});
+
+Deno.test("a sentence of news matches by shared words", () => {
+  assertEquals(
+    ids(localMatches("the build on main broke again, flaky as ever", all, NOW)),
+    ["ci"],
+  );
+});
+
+Deno.test("nothing typed, a link alone, or no word in common: no matches", () => {
+  assertEquals(localMatches("", all, NOW), []);
+  assertEquals(localMatches("   ", all, NOW), []);
+  assertEquals(
+    localMatches("https://github.com/acme/app/pull/12", all, NOW),
+    [],
+  );
+  assertEquals(localMatches("quarterly taxes", all, NOW), []);
+});
+
+Deno.test("helm's own agents are never matched", () => {
+  assertEquals(ids(localMatches("claims", all, NOW)), []);
 });

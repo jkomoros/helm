@@ -27,6 +27,18 @@ session they allow then acts there as them, whichever provider it runs on.
   (`--no-startup-window`) and helm opens the one tab in the background, so the
   Mac's front app stays in front. A window Chrome opens by itself as it starts
   comes to the front.
+- **Drawn when nobody can see it.** The Mac may be left with Chrome's window
+  covered, or its display asleep, while agents work on. macOS then tells Chrome
+  the window is hidden, and Chrome stops drawing the tab and slows its timers,
+  so a page stalls and a screenshot waits for a frame that never comes. So
+  Chrome is started with `CalculateNativeWinOcclusion` among its
+  `--disable-features`, and with `--disable-backgrounding-occluded-windows`,
+  `--disable-renderer-backgrounding` and
+  `--disable-background-timer-throttling`. A screenshot not taken within 5 s is
+  asked again under a screencast of 16×16 frames, which makes Chrome draw the
+  tab, and the screencast is stopped once there is a picture; after 20 s in all
+  the tool fails, and says why. A screencast the user's view has on is left as
+  it is.
 - **Off unless the config turns it on** (`"browser": { "enabled": true }`), and
   started only when a session first uses it.
 

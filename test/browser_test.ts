@@ -1,7 +1,12 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { Browser, BrowserBusy } from "../src/browser/browser.ts";
 import { Cdp, chromeArgs, type Launched } from "../src/browser/cdp.ts";
-import { type AxNode, outline, OUTLINE_MAX } from "../src/browser/page.ts";
+import {
+  type AxNode,
+  outline,
+  OUTLINE_MAX,
+  Page,
+} from "../src/browser/page.ts";
 import {
   dragInput,
   inputCommand,
@@ -144,6 +149,106 @@ Deno.test("Chrome is started on helm's profile, on a pipe, with no port", () => 
   assert(!args.some((arg) => arg.startsWith("--remote-debugging-port")));
   assert(!args.includes("--enable-automation"));
   assert(!args.some((arg) => arg.startsWith("--headless")));
+});
+
+Deno.test("Chrome keeps drawing a window nobody can see", () => {
+  const args = chromeArgs("/profiles/helm");
+  for (
+    const flag of [
+      "--disable-backgrounding-occluded-windows",
+      "--disable-renderer-backgrounding",
+      "--disable-background-timer-throttling",
+    ]
+  ) assert(args.includes(flag), flag);
+  const disabled = args.filter((arg) => arg.startsWith("--disable-features="));
+  assertEquals(
+    disabled.length,
+    1,
+    "one --disable-features, or Chrome takes the last",
+  );
+  assert(
+    disabled[0].split("=")[1].split(",").includes(
+      "CalculateNativeWinOcclusion",
+    ),
+  );
+});
+
+/**
+ * A tab whose first capture never answers, as Chrome's does with its window
+ * covered; a capture asked while a screencast runs answers.
+ */
+function stalledTab(
+  options: { casting?: boolean; neverPaints?: boolean } = {},
+) {
+  const sent: { method: string; params: Json }[] = [];
+  let casting = false;
+  let captures = 0;
+  const cdp: Cdp = new Cdp((text) => {
+    const { id, method, params } = JSON.parse(text);
+    sent.push({ method, params });
+    const answer = (result: Json) =>
+      queueMicrotask(() => cdp.receive(JSON.stringify({ id, result })));
+    if (method === "Page.startScreencast") {
+      casting = true;
+      answer({});
+      queueMicrotask(() =>
+        cdp.receive(JSON.stringify({
+          method: "Page.screencastFrame",
+          params: { sessionId: 1, data: "", metadata: {} },
+          sessionId: "tab",
+        }))
+      );
+    } else if (method === "Page.stopScreencast") {
+      casting = false;
+      answer({});
+    } else if (method === "Page.captureScreenshot") {
+      captures++;
+      if (
+        captures > 1 && (casting || options.casting) && !options.neverPaints
+      ) {
+        answer({ data: "PAINTED" });
+      }
+    } else answer({});
+  });
+  const page = new Page(cdp, "tab", {
+    casting: () => options.casting ?? false,
+    stallMs: 10,
+    limitMs: 60,
+  });
+  return { page, methods: () => sent.map(({ method }) => method), sent };
+}
+
+Deno.test("a stalled screenshot is taken again under a tiny screencast, which is stopped", async () => {
+  const tab = stalledTab();
+  const picture = await tab.page.screenshot();
+  assertEquals(picture, { data: "PAINTED", mimeType: "image/jpeg" });
+  const methods = tab.methods();
+  assertEquals(methods.filter((m) => m === "Page.captureScreenshot").length, 2);
+  const start = tab.sent.find(({ method }) =>
+    method === "Page.startScreencast"
+  );
+  assertEquals([start?.params.maxWidth, start?.params.maxHeight], [16, 16]);
+  assert(
+    methods.includes("Page.screencastFrameAck"),
+    "its frames are acknowledged",
+  );
+  assert(
+    methods.indexOf("Page.stopScreencast") >
+      methods.indexOf("Page.startScreencast"),
+  );
+});
+
+Deno.test("a screenshot that never comes fails plainly, and stops its screencast", async () => {
+  const tab = stalledTab({ neverPaints: true });
+  await assertRejects(() => tab.page.screenshot(), Error, "took no picture");
+  assert(tab.methods().includes("Page.stopScreencast"));
+});
+
+Deno.test("a stalled screenshot leaves the user's view's screencast alone", async () => {
+  const tab = stalledTab({ casting: true });
+  assertEquals((await tab.page.screenshot()).data, "PAINTED");
+  assert(!tab.methods().includes("Page.startScreencast"));
+  assert(!tab.methods().includes("Page.stopScreencast"));
 });
 
 Deno.test("an outline shows text and controls, and refs only what is acted on", () => {

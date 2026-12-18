@@ -95,7 +95,8 @@ export interface LaunchOptions {
 /**
  * The switches Chrome starts with. A page sees an ordinary Chrome: nothing
  * here changes what a page can do or measure, but for the one switch that
- * stops the pipe itself from setting `navigator.webdriver`.
+ * stops the pipe itself from setting `navigator.webdriver`, and those that
+ * keep the tab drawn and its timers running while nobody can see the window.
  */
 export function chromeArgs(profileDir: string): string[] {
   return [
@@ -107,6 +108,14 @@ export function chromeArgs(profileDir: string): string[] {
     // A window Chrome opens as it starts comes to the front of the Mac,
     // over whatever the user is doing. helm opens the tab itself, behind.
     "--no-startup-window",
+    // The Mac is left with its windows covered, or its display asleep, while
+    // agents work on. Chrome would take the window for hidden, stop drawing
+    // the tab (so a screenshot waits for a frame that never comes) and slow
+    // its timers to a crawl.
+    "--disable-features=CalculateNativeWinOcclusion",
+    "--disable-backgrounding-occluded-windows",
+    "--disable-renderer-backgrounding",
+    "--disable-background-timer-throttling",
   ];
 }
 

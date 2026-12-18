@@ -134,8 +134,28 @@ export interface Picture {
   mimeType: string;
 }
 
+/**
+ * How long a picture is waited for before the tab is made to paint, and how
+ * long in all. A Chrome whose window is covered, or whose display sleeps,
+ * can stop drawing the tab, and `Page.captureScreenshot` then waits for a
+ * frame that never comes.
+ */
+export const SHOT_STALL_MS = 5_000;
+export const SHOT_LIMIT_MS = 20_000;
+
+export interface PageOptions {
+  /** Chrome is sending frames of this tab already, for the user's view. */
+  casting?: () => boolean;
+  stallMs?: number;
+  limitMs?: number;
+}
+
 export class Page {
-  constructor(readonly cdp: Cdp, readonly session: string) {}
+  constructor(
+    readonly cdp: Cdp,
+    readonly session: string,
+    readonly options: PageOptions = {},
+  ) {}
 
   #send(method: string, params: Record<string, unknown> = {}) {
     return this.cdp.send(method, params, this.session);
@@ -270,12 +290,68 @@ export class Page {
     });
   }
 
-  /** The viewport as the user would see it. */
+  /**
+   * The viewport as the user would see it. A capture that has not come back
+   * within `stallMs` is asked again under a tiny screencast, which makes
+   * Chrome draw the tab however its window is hidden; the screencast is
+   * stopped once there is a picture or the time is up.
+   */
   async screenshot(): Promise<Picture> {
-    const { data } = await this.#send("Page.captureScreenshot", {
-      format: "jpeg",
-      quality: 80,
+    const capture = () =>
+      this.#send("Page.captureScreenshot", { format: "jpeg", quality: 80 })
+        .then(({ data }) => ({ data: String(data), mimeType: "image/jpeg" }));
+    const stallMs = this.options.stallMs ?? SHOT_STALL_MS;
+    const limitMs = this.options.limitMs ?? SHOT_LIMIT_MS;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const after = (ms: number) =>
+      new Promise<null>((resolve) =>
+        timers.push(setTimeout(resolve, ms, null))
+      );
+    let stopCast: (() => void) | null = null;
+    try {
+      const first = capture();
+      const quick = await Promise.race([first, after(stallMs)]);
+      if (quick) return quick;
+      // A view of the tab is casting already, and would lose its frames if
+      // this cast were stopped: the capture is only asked again.
+      if (!this.options.casting?.()) stopCast = await this.#tinyCast();
+      const picture = await Promise.race([
+        first,
+        capture(),
+        after(Math.max(0, limitMs - stallMs)),
+      ]);
+      if (picture) return picture;
+      throw new Error(
+        `Chrome took no picture of the page within ${limitMs / 1000} s: ` +
+          "its window may be hidden, or the Mac's display asleep.",
+      );
+    } finally {
+      for (const timer of timers) clearTimeout(timer);
+      stopCast?.();
+    }
+  }
+
+  /** A screencast of the smallest frames, each acknowledged so it goes on. */
+  async #tinyCast(): Promise<() => void> {
+    const unlisten = this.cdp.on("Page.screencastFrame", (params, from) => {
+      if (from !== this.session) return;
+      this.#send("Page.screencastFrameAck", { sessionId: params.sessionId })
+        .catch(() => {});
     });
-    return { data: String(data), mimeType: "image/jpeg" };
+    const stop = () => {
+      unlisten();
+      this.#send("Page.stopScreencast").catch(() => {});
+    };
+    try {
+      await this.#send("Page.startScreencast", {
+        format: "jpeg",
+        quality: 10,
+        maxWidth: 16,
+        maxHeight: 16,
+      });
+    } catch {
+      // Chrome would not cast: the capture is asked again all the same.
+    }
+    return stop;
   }
 }

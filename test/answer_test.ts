@@ -24,15 +24,16 @@ Deno.test("an answer to the user's message outlasts later wake turns", async () 
     "It was a regression. Your re-pairing didn't cause it.",
   );
   assertEquals(overview.answer?.asked, "did my re-pairing cause this?");
-  // The row says so, and is one quiet line in Needs you, not under the
-  // question sessions' Answers.
+  // Not flagged: it is on the overview alone, with no chip and no line in
+  // Needs you.
   const row = record(r, id);
   assert(row.phase?.answer);
-  assert(answerPending(row));
+  assert(!row.phase.answer.flagged);
+  assert(!answerPending(row));
   assert(!answerUnread(row));
   assertEquals(
-    phaseChip(row.phase, { status: "idle", needsShown: false })?.text,
-    "answer",
+    phaseChip(row.phase, { status: "idle", needsShown: false }),
+    null,
   );
   await r.host.stop();
 });
@@ -118,7 +119,7 @@ Deno.test("opening the session does not clear the answer: only acknowledging doe
   });
   assertEquals(seen.status, "succeeded", JSON.stringify(seen));
   await settle();
-  assert(answerPending(record(r, id)));
+  assert(record(r, id).phase?.answer);
   assertEquals(r.host.sessionOverview(id)!.answer?.text, "The answer.");
   await r.host.stop();
 });

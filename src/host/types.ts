@@ -1056,8 +1056,11 @@ export interface SessionPhase {
   reached?: "landed" | "deployed" | "active";
   /** When the lifecycle parts were looked up (ISO). */
   checkedAt?: string;
-  /** An answer to the user's message they have not acknowledged. */
-  answer?: { end: number };
+  /**
+   * An answer to the user's message they have not acknowledged; `flagged`
+   * when they asked to be told of it ("Tell me when answered").
+   */
+  answer?: { end: number; flagged?: boolean };
 }
 
 /** Another Mac linked to this helm. See `docs/machines.md`. */

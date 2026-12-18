@@ -184,15 +184,16 @@ export function answerUnread(
 }
 
 /**
- * Whether any other session holds an answer to the user's own message that
- * they have not acknowledged (`phase.answer`): one quiet "answer ready"
- * line in Needs you until they do (✓ or ✕ on its card, or a new message).
+ * Whether any other session holds an answer the user asked to be told of
+ * (`phase.answer.flagged`, "Tell me when answered") and has not acknowledged:
+ * one quiet "answer ready" line in Needs you until they do (✓ or ✕ on its
+ * card, or a new message). An unflagged answer stays on the overview alone.
  */
 export function answerPending(
   session: Pick<SessionRecord, "kind" | "archived" | "status" | "phase">,
 ): boolean {
   return session.kind !== "question" && !session.archived &&
-    session.status !== "working" && !!session.phase?.answer;
+    session.status !== "working" && session.phase?.answer?.flagged === true;
 }
 
 /**

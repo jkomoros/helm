@@ -67,7 +67,7 @@ export interface RunRow {
 export const RUN_FIELDS =
   "databaseId,workflowName,headSha,status,conclusion,createdAt,url";
 
-const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
+export const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
 const IGNORED = new Set(["cancelled", "skipped", "neutral", "stale"]);
 
 export interface Verdict {

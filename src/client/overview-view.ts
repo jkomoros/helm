@@ -952,7 +952,9 @@ function answerCard(
     answer.text.length > LONG_REPLY_CHARS;
   const ack = () => context.ackAnswer(answer.end);
   return html`
-    <article class="ov-card latest answer-card ${folded ? "folded" : ""}">
+    <article class="ov-card latest answer answer-card ${folded
+      ? "folded"
+      : ""}">
       <header>
         <button
           class="plain answer-fold"
@@ -967,7 +969,7 @@ function answerCard(
         ${copyButton(answer.text, "card-copy")}
         <button class="plain answer-ack" title="Got it: take it off the overview"
           @click="${ack}">✓ Got it</button>
-        <button class="plain dismiss" aria-label="Dismiss the answer"
+        <button class="plain mark-dismiss" aria-label="Dismiss the answer"
           title="Dismiss" @click="${ack}">✕</button>
       </header>
       ${folded ? nothing : html`

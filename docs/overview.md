@@ -131,12 +131,25 @@ From the top:
    family, with the button that lets it go on; a failed descendant; a
    descendant's pitch the user has not decided on. Items are helm's words about
    where to look, never drawn like a permission card.
-7. **You said and latest reply**, at the bottom. The user's newest message, only
-   until it is answered (while the turn that answers it runs, it shows before
-   the reply; while it waits, after it). The latest reply: the newest thing the
-   agent said, streaming or whole, unless a mark's card already shows it, so the
-   same text is never on the screen twice. A long one is clamped to about eight
-   lines with "More": the chat has it whole. While it streams, its last lines.
+7. **Answer, you said and latest reply**, at the bottom. The **answer**: when a
+   turn ends that followed a message the user typed, its final message is that
+   message's answer, drawn as a card headed "Answer to: <the first line of what
+   they typ". It stays, above the latest reply, until the user says they have it
+   (✓ Got it or ✕, a `helm.answer.ack` event, `src/host/answer-ack.ts`) or types
+   to the session again, whatever later turns (wakes, a watcher, other sessions'
+   messages) say: those only move the latest reply. A turn that marked its final
+   message (pitch, plan, report) has no answer card, as the mark's card keeps
+   it; a question session shows its answer its own way. While the latest reply
+   is the answer's own words, only the answer card is drawn. The header folds
+   the card. The session's row shows an "answer" chip while one is pending, and
+   while the user has not had the session open since it came, the row is listed
+   under Answers in the sidebar, as a question session's is. Then the user's
+   newest message, only until it is answered (while the turn that answers it
+   runs, it shows before the reply; while it waits, after it). The latest reply:
+   the newest thing the agent said, streaming or whole, unless a mark's card
+   already shows it, so the same text is never on the screen twice. A long one
+   is clamped to about eight lines with "More": the chat has it whole. While it
+   streams, its last lines.
 8. **The composer**, the page's own, shared with the chat. The passages the next
    message points at sit above it as chips.
 

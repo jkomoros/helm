@@ -1,6 +1,6 @@
 # The sidebar's listing model
 
-Status: approved. Steps 1 and 2 are built; step 3 waits on question sessions.
+Status: approved. Steps 1 and 2 are built; step 3 is built for unread answers.
 
 ## The problem
 
@@ -112,5 +112,7 @@ of an item and perhaps its group, never whether its family unfolds.
 
 1. Needs you lists items, transcluded (done).
 2. The tree forgets unfolds after a day (done).
-3. The lane takes other todo items (unread answers, red CI, updates) in the item
-   shape, if the user wants them there.
+3. The lane takes other todo items in the item shape. Unread answers are in
+   (Answers: a question session's answer, and any session's answer to the user's
+   own message, `docs/overview.md` item 7, until the session is opened); red CI
+   and updates, if the user wants them there.

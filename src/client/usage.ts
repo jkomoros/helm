@@ -6,9 +6,13 @@
 
 import { PROVIDERS } from "../host/providers.ts";
 import {
+  byPlacement,
   type Gap,
   isShortWindow,
+  type Placement,
+  placement,
   type ProviderForecast,
+  ROOMY,
   shortHitAt,
   usageRate,
 } from "../host/forecast.ts";
@@ -300,12 +304,6 @@ export function loginState(
   return profile in accounts ? "signed-in" : "unknown";
 }
 
-/**
- * Below this a profile is known to have room, and is chosen before one helm
- * knows nothing of; from it on (where the panel turns to warn), after.
- */
-export const ROOMY = 0.8;
-
 export interface ProfileChoice {
   /** The configured default, which wins ties. */
   preferred?: string;
@@ -329,29 +327,19 @@ export interface ProfilePick {
   detail: string | null;
 }
 
-const HOUR_MS = 3_600_000;
-const WEEK_HOURS = 7 * 24;
-
 /** How one profile stands as a place to start new work. */
-interface Standing {
+interface Standing extends Placement {
   profile: string;
-  /** 0 known room that lasts, 1 nothing known, 2 runs dry first, 3 tight. */
-  tier: 0 | 1 | 2 | 3;
-  /** Higher is better within a tier. */
-  score: number;
   /** Ms, the week's reset when known and still to come. */
   resetsAt: number | null;
   detail: string | null;
 }
 
 /**
- * Where a profile stands: its tightest window (`profileLoad`) decides if it
- * is tight; its week decides how much of its quota would go unused. The
- * expected leftover at the week's reset is its room less what its own pace
- * (`rate`, else the week's average so far) uses before then; spread over the
- * hours left, that is how fast the quota must be spent not to lose it. With
- * no week running (or no figures for it), the room by its tightest window
- * over a whole week, so profiles without resets rank by how used they are.
+ * Where a profile stands (`placement`): its tightest window (`profileLoad`)
+ * decides if it is tight; on pace to hit a 5-hour limit, it runs dry first;
+ * otherwise its week (its pace `rate`, else the week's average so far)
+ * decides how much of its quota would go unused.
  */
 function standing(
   profile: string,
@@ -365,18 +353,9 @@ function standing(
   if (load === null) {
     return { profile, tier: 1, score: 0, resetsAt: null, detail: null };
   }
-  if (load >= ROOMY) {
-    return {
-      profile,
-      tier: 3,
-      score: -load,
-      resetsAt: null,
-      detail: `${Math.round(load * 100)}% used of its tightest limit`,
-    };
-  }
   // On pace to hit a short limit soon: after every account with room, and
   // (its score being its load) after one only running short of its week.
-  const risk = shortRisk(own, now);
+  const risk = load < ROOMY && shortRisk(own, now);
   if (risk) {
     return {
       profile,
@@ -387,33 +366,44 @@ function standing(
     };
   }
   const raw = own.find((limit) => limit.window === PRIMARY_WINDOW);
-  const week = raw && current(raw, now);
-  const weekUsed = week ? usedOf(week) : null;
-  if (!week || weekUsed === null || week.resetsAt === null) {
+  const thisWeek = raw && current(raw, now);
+  const weekUsed = thisWeek ? usedOf(thisWeek) : null;
+  const week = thisWeek && weekUsed !== null && thisWeek.resetsAt !== null
+    ? {
+      used: weekUsed,
+      resetsAt: thisWeek.resetsAt * 1000,
+      rate: thisWeek.rate ?? usageRate([], thisWeek, now) ?? 0,
+    }
+    : null;
+  const rank = placement(load, week, now);
+  if (rank.tier === 3) {
     return {
       profile,
-      tier: 0,
-      score: (1 - load) / WEEK_HOURS,
+      ...rank,
+      resetsAt: null,
+      detail: `${Math.round(load * 100)}% used of its tightest limit`,
+    };
+  }
+  if (!week || rank.hours === undefined || rank.leftover === undefined) {
+    return {
+      profile,
+      ...rank,
       resetsAt: null,
       detail: known === null
         ? "signed in, no use yet"
         : `${Math.round(load * 100)}% used`,
     };
   }
-  const resetsAt = week.resetsAt * 1000;
-  const hours = Math.max((resetsAt - now) / HOUR_MS, 1);
-  const rate = week.rate ?? usageRate([], week, now) ?? 0;
-  const leftover = 1 - weekUsed - rate * hours;
+  const { hours, leftover } = rank;
   const until = hours < 48
     ? `${Math.round(hours)}h`
     : `${Math.round(hours / 24)} days`;
-  const head = `${Math.round(weekUsed * 100)}% of the week used, resets in ` +
+  const head = `${Math.round(week.used * 100)}% of the week used, resets in ` +
     until;
   return {
     profile,
-    tier: leftover < 0 ? 2 : 0,
-    score: leftover / hours,
-    resetsAt,
+    ...rank,
+    resetsAt: week.resetsAt,
     detail: leftover < 0
       ? `${head}; at its pace it runs out first`
       : `${head}; at its pace ~${Math.round(leftover * 100)}% would go unused`,
@@ -466,12 +456,7 @@ export function chooseProfile(
   }
   let best: Standing | null = null;
   for (const each of open) {
-    if (
-      !best || each.tier < best.tier ||
-      (each.tier === best.tier && each.score > best.score)
-    ) {
-      best = each;
-    }
+    if (!best || byPlacement(each, best) < 0) best = each;
   }
   if (!best) return null;
   if (best.tier === 1) {

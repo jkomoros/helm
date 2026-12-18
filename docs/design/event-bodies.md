@@ -1,7 +1,7 @@
 # Splitting event bodies out of the events table
 
-Status: design, for review. Nothing here is built. docs/perf.md, "Still worth
-doing" #1.
+Status: approved (2026-12-18). Being built. docs/perf.md, "Still worth doing"
+#1.
 
 ## Why
 

@@ -177,6 +177,7 @@ import {
   nextReset,
   percentOf,
   pickedProfileLabel,
+  type ProfilePick,
   resetFull,
   resetGlance,
   shortProfile,
@@ -6207,12 +6208,7 @@ export class HelmApp extends LitElement {
         !this.#isReserve(this.#newProfile)
       ? this.#newProfile
       : null;
-    const pick = chooseProfile(
-      provider.profiles,
-      this.#limits,
-      (each) => this.#isReserve(each) || this.#isPaused(each),
-      { preferred: provider.defaultProfile, login: this.#login },
-    );
+    const pick = this.#pickProfile(provider);
     const auto = pick?.profile ?? null;
     const profile = chosen ?? auto ?? provider.defaultProfile;
     const pickedLabel = pickedProfileLabel(
@@ -6997,12 +6993,7 @@ export class HelmApp extends LitElement {
       (typeof saved === "string" && provider.profiles.includes(saved) &&
           !this.#isReserve(saved)
         ? saved
-        : chooseProfile(
-          provider.profiles,
-          this.#limits,
-          (each) => this.#isReserve(each) || this.#isPaused(each),
-          { preferred: provider.defaultProfile, login: this.#login },
-        )?.profile ?? provider.defaultProfile);
+        : this.#pickProfile(provider)?.profile ?? provider.defaultProfile);
     // The box if the form is shown; else what was typed in it before.
     const draft = this.#drafts.get("new:prompt");
     const typed = this.querySelector<HTMLTextAreaElement>(
@@ -8042,6 +8033,30 @@ export class HelmApp extends LitElement {
     this.updateComplete.then(() =>
       this.querySelector<HTMLInputElement>(".rename")?.select()
     );
+  }
+
+  /**
+   * The everyday profile the new-session form starts on (`chooseProfile`).
+   * When the model the form would run there (the one chosen in it, else
+   * the default) is top tier, that model's own weekly limit counts too.
+   */
+  #pickProfile(provider: ProviderDescription): ProfilePick | null {
+    const pick = (topTier: boolean) =>
+      chooseProfile(
+        provider.profiles,
+        this.#limits,
+        (each) => this.#isReserve(each) || this.#isPaused(each),
+        { preferred: provider.defaultProfile, login: this.#login, topTier },
+      );
+    const first = pick(false);
+    if (!first) return null;
+    const models = this.#description?.models[first.profile] ?? [];
+    const drafted = this.#drafts.get(`new:model:${first.profile}`);
+    const model = typeof drafted === "string" && drafted
+      ? drafted
+      : models.find((each) => each.default)?.id;
+    // Every account refusing that model: the form still shows one.
+    return this.#topTier(model, models) ? pick(true) ?? first : first;
   }
 
   /** Whether a model is top tier, by the config's patterns or the page's. */

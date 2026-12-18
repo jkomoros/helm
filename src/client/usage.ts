@@ -122,11 +122,13 @@ export function nextReset(
 export function profileLoad(
   limits: readonly ProfileLimit[],
   now = Date.now(),
+  topTier = false,
 ): number | null {
   let load: number | null = null;
   for (const limit of shownLimits(limits)) {
-    // One model's own limit: a session on any other model is not held to it.
-    if (limit.window === SCOPE_WINDOW) continue;
+    // One model's own limit: a session on any other model is not held to
+    // it, so it counts only for one that will run the top-tier model.
+    if (limit.window === SCOPE_WINDOW && !topTier) continue;
     const used = usedOf(current(limit, now));
     if (used === null) continue;
     load = Math.max(load ?? 0, used);
@@ -139,15 +141,18 @@ export function profileLoad(
  * of its windows that refuse now (a turn cut off by the limit counts, under
  * `LIMIT_STOP_WINDOW`). Null when it is not blocked. A refusing window with
  * no reset said does not block: nothing says when it would lift, and the
- * next figures will. One model's own limit does not block the account.
+ * next figures will. One model's own limit does not block the account,
+ * except for work that will run that model (`topTier`).
  */
 export function blockedUntil(
   limits: readonly ProfileLimit[],
   now = Date.now(),
+  topTier = false,
 ): number | null {
   let until: number | null = null;
   for (const limit of limits) {
-    if (limit.status !== "rejected" || limit.window === SCOPE_WINDOW) continue;
+    if (limit.status !== "rejected") continue;
+    if (limit.window === SCOPE_WINDOW && !topTier) continue;
     if (limit.resetsAt === null || limit.resetsAt * 1000 <= now) continue;
     until = Math.max(until ?? 0, limit.resetsAt * 1000);
   }
@@ -312,6 +317,13 @@ export interface ProfileChoice {
   /** Left out, every profile's login is unknown. */
   login?: (profile: string) => LoginState;
   now?: number;
+  /**
+   * The new work will run the top-tier model, so that model's own weekly
+   * limit (`SCOPE_WINDOW`) holds it as any other window does: an account
+   * refusing it is passed over, and one near it counts as tight. Left out,
+   * the model is not known or another, and that window is ignored.
+   */
+  topTier?: boolean;
 }
 
 /**
@@ -358,9 +370,10 @@ function standing(
   limits: readonly ProfileLimit[],
   state: LoginState,
   now: number,
+  topTier = false,
 ): Standing {
   const own = limits.filter((limit) => limit.profile === profile);
-  const known = profileLoad(own, now);
+  const known = profileLoad(own, now, topTier);
   const load = known ?? (state === "signed-in" ? 0 : null);
   if (load === null) {
     return { profile, tier: 1, score: 0, resetsAt: null, detail: null };
@@ -438,7 +451,9 @@ function standing(
  * 4. At `ROOMY` or over on some window, or refusing: the least used.
  *
  * One blocked by its usage limit (`blockedUntil`) is not chosen at all:
- * new work there would only be refused until the limit lifts.
+ * new work there would only be refused until the limit lifts. The top-tier
+ * model's own weekly limit counts only when the work will run that model
+ * (`topTier`).
  *
  * Ties go to `preferred` (the configured default), then to the one listed
  * first, so with nothing known at all the configured default stands. Null
@@ -450,7 +465,12 @@ export function chooseProfile(
   profiles: readonly string[],
   limits: readonly ProfileLimit[],
   isReserve: (profile: string) => boolean,
-  { preferred, login = () => "unknown", now = Date.now() }: ProfileChoice = {},
+  {
+    preferred,
+    login = () => "unknown",
+    now = Date.now(),
+    topTier = false,
+  }: ProfileChoice = {},
 ): ProfilePick | null {
   const order = preferred !== undefined && profiles.includes(preferred)
     ? [preferred, ...profiles.filter((profile) => profile !== preferred)]
@@ -461,8 +481,8 @@ export function chooseProfile(
     const state = login(profile);
     if (state === "signed-out") continue;
     const own = limits.filter((limit) => limit.profile === profile);
-    if (blockedUntil(own, now) !== null) continue;
-    open.push(standing(profile, limits, state, now));
+    if (blockedUntil(own, now, topTier) !== null) continue;
+    open.push(standing(profile, limits, state, now, topTier));
   }
   let best: Standing | null = null;
   for (const each of open) {

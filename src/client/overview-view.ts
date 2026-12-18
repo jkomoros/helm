@@ -532,7 +532,7 @@ function proposalsBlock(
         const key = `proposal:${mark.seq}:${each.sessionId}`;
         const open = context.open.has(key);
         return html`
-          <li class="mark-proposal ${each.state}">
+          <li class="mark-proposal state-${each.state}">
             <div class="mark-proposal-head">
               <strong>${each.title}</strong>
               <code>${homeShort(each.cwd)}</code>

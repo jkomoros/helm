@@ -6424,12 +6424,12 @@ helm-info[open] .info-bubble {
   color: var(--muted);
 }
 
-.mark-proposal.started .mark-proposal-state {
+.mark-proposal.state-started .mark-proposal-state {
   color: var(--ok, var(--accent));
 }
 
-.mark-proposal.declined,
-.mark-proposal.gone {
+.mark-proposal.state-declined,
+.mark-proposal.state-gone {
   opacity: 0.65;
 }
 

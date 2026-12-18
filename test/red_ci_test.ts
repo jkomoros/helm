@@ -238,7 +238,7 @@ Deno.test("a red main is offered once; Fix it starts one fixer, with the user's 
   assertEquals(worktree, "red-ci/abc1234");
   assertStringIncludes(prompt, "The user approved this");
   assertStringIncludes(prompt, "revert the breaking commit instead");
-  assertStringIncludes(prompt, "merge it yourself as soon as its checks pass");
+  assertStringIncludes(prompt, "merge it yourself as soon as its required checks");
   assertStringIncludes(prompt, "already claimed:");
   assertEquals(state.status.cards[0].state, "fixing");
   assertEquals(state.status.cards[0].fixer?.title, "Fix red main: acme/app");
@@ -673,6 +673,24 @@ Deno.test("one of the user's sessions with a fix PR since the break owns it: a q
   // And it does not come back while the PR stays where it went quiet.
   await watch.tick();
   assertEquals(state.status.cards[0].state, "red");
+});
+
+Deno.test("redMainsOf: the owner and the fixer of a break are on its red main; others are not", async () => {
+  const { state, watch } = watcher();
+  state.sessions = [session("worker"), session("fixer", { title: "Fix lint" })];
+  state.runs = red();
+  state.prs = [pr(12, "Fix lint after the rename")];
+  state.linked = { fixer: ["https://github.com/acme/app/pull/12"] };
+  await watch.tick();
+  assertEquals(watch.redMainsOf("fixer"), ["acme/app"]);
+  assertEquals(watch.redMainsOf("worker"), []);
+  state.prs = [];
+  state.linked = {};
+  await watch.tick();
+  assertEquals(watch.redMainsOf("fixer"), []);
+  await watch.fix("acme/app", "local", "helm-fixer");
+  const fixer = state.started[0].id;
+  assertEquals(watch.redMainsOf(fixer), ["acme/app"]);
 });
 
 Deno.test("the session whose PR merged the break owns it, any PR of its since, or none yet for 30 minutes", async () => {

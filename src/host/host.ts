@@ -1537,6 +1537,18 @@ export class AgentHost implements HostApi {
             this.#bus?.unarchived(sessionId);
           },
           providers: () => [...this.#drivers.keys()],
+          models: async (sessionId) => {
+            const { provider, profile, model } = this.#requireSession(
+              sessionId,
+            );
+            if (!this.#models.has(profile)) {
+              await this.#refreshModels(provider, profile);
+            }
+            return {
+              offered: this.#models.get(profile) ?? [],
+              current: model ?? null,
+            };
+          },
           sessionTools: (provider) =>
             this.#drivers.get(provider)?.source.capabilities.sessionTools ===
               true,

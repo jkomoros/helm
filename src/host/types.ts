@@ -361,6 +361,22 @@ export interface ApprovalAsk {
    * original request, as the user's words, and archives this one.
    */
   handoff?: HandoffAsk;
+  /**
+   * A model the agent suggested it be switched to (`suggest_model`). The
+   * user's Switch changes the session's model, as the header's picker does,
+   * and tells it; Keep tells it the user kept the one it is on.
+   */
+  model?: ModelAsk;
+}
+
+/** The model an agent suggested for itself, as helm offered it then. */
+export interface ModelAsk {
+  /** The id helm selects it by. */
+  id: string;
+  /** Its label, as the picker shows it. */
+  label: string;
+  /** The label of the model the session was on when it asked. */
+  fromLabel: string;
 }
 
 /** The session an agent proposed to hand its task to, as it was then. */

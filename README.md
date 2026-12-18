@@ -384,7 +384,13 @@ Two halves with a narrow boundary between them, in one process for now.
   this on your machine"; `awaitingStep`) gets a "Seems to wait for you" card:
   **Done**, a box, **Not waiting on me**, and for a brief left to copy,
   **Propose as a session**, which asks the agent to propose it with
-  `spawn_session` instead. `docs/self-park.md` has the design.
+  `spawn_session` instead. `suggest_model` is one too, for a model the agent
+  thinks suits the work ahead better (stronger, cheaper, or the one the user
+  asked for): a "Switch to <model>?" card with its reason, where **Switch** does
+  what the header's model picker does and then tells the agent "Switched you to
+  <model>", and **Keep** tells it the user kept the one it is on. It never
+  switches without the user's tap, and a newer suggestion replaces an older one.
+  `docs/self-park.md` has the design.
 
 - `spare.ts`, `dreams.ts`, `spare-run.ts`: spare quota. Usage shows how much of
   each account would go unused at its reset even if the user came in now with

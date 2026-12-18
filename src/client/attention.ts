@@ -48,6 +48,10 @@ export function asksLabel(
           ? `Hand off to ${
             clip(plainInline(session.awaits.approve.handoff.toTitle))
           }?`
+          : session.awaits.approve.model
+          ? `Switch to ${
+            clip(plainInline(session.awaits.approve.model.label))
+          }?`
           : session.awaits.approve.step
           ? `Waiting on you: ${clip(plainInline(session.awaits.approve.act))}`
           : session.awaits.approve.guessed

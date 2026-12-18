@@ -1,5 +1,5 @@
 /**
- * Where it goes (docs/spend.md): which sessions and families spent each
+ * Quota spend (24h) (docs/spend.md): which sessions and families spent each
  * provider's quota over the last day, what started the turns that spent it,
  * and the patterns that look like waste, with Stop, Park and Open on each
  * session. The figures are the host's (`HostApi.burn`); each action is a
@@ -190,9 +190,9 @@ export function spendPanel(
       if (event.target === event.currentTarget) actions.close();
     }}">
       <section class="feedback running-panel spend-panel" role="dialog"
-        aria-label="Where it goes">
+        aria-label="Quota spend (24h)">
         <header class="running-head">
-          <h1>Where it goes</h1>
+          <h1>Quota spend (24h)</h1>
           <span>
             <button type="button" class="plain" ?disabled="${report === null}"
               @click="${actions.refresh}">Refresh</button>

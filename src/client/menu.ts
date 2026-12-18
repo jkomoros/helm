@@ -796,7 +796,7 @@ export interface HeaderMenuContext {
   openRunning?: () => void;
   /** How many sessions have a turn running now. */
   running?: number;
-  /** Opens Where it goes: what spent each provider's quota (docs/spend.md). */
+  /** Opens Quota spend (24h): what spent each provider's quota (docs/spend.md). */
   openSpend?: () => void;
 }
 
@@ -819,7 +819,7 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
     ...(context.openSpend
       ? [{
         kind: "action" as const,
-        label: "Where it goes",
+        label: "Quota spend (24h)",
         title: "Which sessions spent each provider's quota in the last day",
         run: context.openSpend,
       }]

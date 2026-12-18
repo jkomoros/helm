@@ -487,7 +487,7 @@ export class HelmApp extends LitElement {
   #interruptError: string | null = null;
   /** The Running panel is open. */
   #showRunning = false;
-  /** The Where it goes panel is open (docs/spend.md). */
+  /** The Quota spend (24h) panel is open (docs/spend.md). */
   #showSpend = false;
   /** Its figures, once the server sent them. */
   #spend: BurnReport | null = null;
@@ -3398,7 +3398,7 @@ export class HelmApp extends LitElement {
     this.requestUpdate();
   }
 
-  /** Opens Where it goes, and asks for its figures. */
+  /** Opens Quota spend (24h), and asks for its figures. */
   #openSpend(): void {
     this.#menu()?.close(false);
     this.#switcher()?.close();
@@ -5388,7 +5388,7 @@ export class HelmApp extends LitElement {
               <a href="#" @click="${(event: Event) => {
                 event.preventDefault();
                 this.#openSpend();
-              }}">Where it goes →</a>
+              }}">Quota spend (24h) →</a>
             </div>
           `
           : nothing}

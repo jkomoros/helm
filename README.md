@@ -328,8 +328,8 @@ Two halves with a narrow boundary between them, in one process for now.
   passes the holds of a turn the user started, quiet and a spent allowance. The
   Running panel (header ⋯, `g r`, ⌘K "running", or the CPU line) lists every
   session at work with what it runs (`load.ts`) and what quiet holds, with Stop,
-  Interrupt…, Park, Open, and Stop all heavy work or all turns. **Where it
-  goes** (the Usage panel's detail, or header ⋯) says which sessions and
+  Interrupt…, Park, Open, and Stop all heavy work or all turns. **Quota spend
+  (24h)** (the Usage panel's detail, or header ⋯) says which sessions and
   families spent each provider's quota in the last day, what started the turns
   that spent it (the user, other sessions, restarts, wake-ups), and flags
   restarts, a permission asked again and again, and the top effort tier

@@ -7845,7 +7845,7 @@ helm-browser-view {
   padding: 2px 0;
 }
 
-/* Where it goes: spend-view.ts */
+/* Quota spend (24h): spend-view.ts */
 .spend-body {
   flex: 1;
   min-height: 0;

@@ -792,7 +792,8 @@ export class HelmApp extends LitElement {
 
   /**
    * The sidebar's top-level rows, grouped and sorted as this browser chose
-   * (`rail-order.ts`). Needs you is above, as ever.
+   * (`rail-order.ts`). Needs you is above, its items transcluded: each
+   * is here too, in its place.
    */
   #railSections(
     roots: SessionRecord[],
@@ -1668,9 +1669,13 @@ export class HelmApp extends LitElement {
 
   /** The ids of the sidebar's session rows as shown, top to bottom. */
   #rowIds(selector = ".sidebar a.session-row"): string[] {
-    return [...this.querySelectorAll<HTMLAnchorElement>(selector)]
-      .map((row) => row.getAttribute("href")?.replace(/^#\/s\//, "") ?? "")
-      .filter((id) => this.#sessions.has(id));
+    // A session in Needs you is in the tree too: count it once, first seen.
+    return [
+      ...new Set(
+        [...this.querySelectorAll<HTMLAnchorElement>(selector)]
+          .map((row) => row.getAttribute("href")?.replace(/^#\/s\//, "") ?? ""),
+      ),
+    ].filter((id) => this.#sessions.has(id));
   }
 
   /** Opens a session from a shortcut, leaving the keys to the page. */
@@ -3717,12 +3722,15 @@ export class HelmApp extends LitElement {
         !session.archived
       ) {
         orchestrators.push(session);
-      } else if (
+        continue;
+      }
+      // Needs you is a todo list of items: each session that waits on the
+      // user, one line, transcluded. It stays in its place below as well.
+      if (
         waitsOnYou(session, this.#heldCount(session)) &&
         this.#grace.settled(session.id)
-      ) {
-        needsYou.push(session);
-      } else if (nested(session)) {
+      ) needsYou.push(session);
+      if (nested(session)) {
         children.set(session.parentId!, [
           ...(children.get(session.parentId!) ?? []),
           session,
@@ -4218,7 +4226,7 @@ export class HelmApp extends LitElement {
             ? html`
               <section class="needs-you">
                 <h2>Needs you</h2>
-                ${needsYou.map((session) => row(session))}
+                ${needsYou.map((session) => this.#needsItem(session))}
                 ${parkedCount > 0
                   ? html`
                     <button
@@ -4269,6 +4277,89 @@ export class HelmApp extends LitElement {
           >${keycap("help")} Shortcuts</button>
         </footer>
       </nav>
+    `;
+  }
+
+  /**
+   * One item of Needs you: the session that waits on the user, wherever it
+   * is in the tree, as a line or two: what it needs, and the root it is
+   * under. Never what is under it: that stays in the tree below.
+   */
+  #needsItem(session: SessionRecord): TemplateResult {
+    const held = this.#heldCount(session);
+    const needs = this.#needs(session);
+    const tone = this.#toneOf(session);
+    const toneLabel = tone === "asks"
+      ? asksLabel(session) ?? TONE_LABEL[tone]
+      : TONE_LABEL[tone];
+    // The root it is under, if it is a sub-session: as far up as is in view.
+    let root: SessionRecord | undefined;
+    for (
+      let at = session, hops = 0;
+      at.parentId && hops < 8;
+      hops++
+    ) {
+      const parent = this.#sessions.get(at.parentId);
+      if (!parent || parent.archived) break;
+      root = at = parent;
+    }
+    const mark = rowMark(
+      { sessionId: session.id, subagentId: null },
+      this.#place(),
+      session.subagents,
+    );
+    const key = `session:${session.id}`;
+    const menu = (at: Point | DOMRect, opener: HTMLElement) =>
+      this.#openSessionMenu(session, at, opener);
+    return html`
+      <div class="session-entry needs-entry">
+        <div class="rail-line ${this.#menuFor === key ? "menu-open" : ""}">
+          <a
+            class="session-row needs-item ${mark}"
+            aria-current="${mark === "current" ? "page" : "false"}"
+            href="#/s/${session.id}"
+            title="${root ? `In ${root.title}` : nothing}"
+            @contextmenu="${(event: MouseEvent) =>
+              this.#menuEvent(event, menu)}"
+            @long-press="${(event: CustomEvent<Point>) =>
+              menu(event.detail, event.currentTarget as HTMLElement)}"
+            @pointerdown="${this.#longPress.down}"
+            @pointermove="${this.#longPress.move}"
+            @pointerup="${this.#longPress.up}"
+            @pointercancel="${this.#longPress.up}"
+            @click="${(event: Event) => this.#longPress.swallow(event)}"
+          >
+            <span class="dot ${tone}"></span>
+            <span class="session-title">
+              ${session.kind === "notes" ? notesMark() : nothing}${session
+                .title}
+              <span class="session-meta">${needs
+                ? html`<span class="needs">${needsView(needs, false)}</span>`
+                : html`<span class="needs">${
+                  toneLabel ??
+                    STATUS_LABEL[session.status]
+                }</span>`}${root
+                ? html`<span class="needs-in"> · in ${root.title}</span>`
+                : nothing}</span>
+            </span>
+            ${held > 0
+              ? html`<span class="held-count" title="Held acts">${held}</span>`
+              : nothing}
+          </a>
+          <button
+            class="row-more"
+            aria-label="Actions for ${session.title}"
+            title="Actions"
+            aria-haspopup="menu"
+            aria-expanded="${this.#menuFor === key}"
+            @click="${(event: Event) => {
+              const button = event.currentTarget as HTMLElement;
+              if (this.#menu()?.justClosed(key)) return;
+              menu(button.getBoundingClientRect(), button);
+            }}"
+          >⋯</button>
+        </div>
+      </div>
     `;
   }
 

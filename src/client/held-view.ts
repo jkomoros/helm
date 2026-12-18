@@ -58,14 +58,18 @@ export interface HeldCardContext {
   refresh(): void;
 }
 
-/** "Needs you: run `npm test`", for the rail and the session header. */
+/**
+ * "Needs you: run `npm test`", for the rail and the session header; under
+ * Needs you's own heading, without the words it already says.
+ */
 export function needsView(
   needs: NeedsLabel & { more?: number },
+  prefix = true,
 ): TemplateResult {
   if (needs.lifecycle) {
     return html`<span class="lifecycle-notice ${needs.lifecycle}">${needs.text}</span>`;
   }
-  return html`Needs you: ${needs.text}${
+  return html`${prefix ? "Needs you: " : ""}${needs.text}${
     needs.code
       ? html`
         <code>${needs.code}</code>

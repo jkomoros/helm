@@ -1,3 +1,4 @@
+// deno-lint-ignore-file no-explicit-any -- DevTools replies are untyped JSON
 /**
  * Checks the card of a draft to send (`ask_user_to_send`): the draft shows
  * drawn from its markdown, Edit shows the markdown to change and Done draws

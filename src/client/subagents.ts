@@ -134,20 +134,35 @@ export const SUBAGENT_STATE_LABEL: Record<SubagentState, string> = {
   stopped: "stopped",
 };
 
+/** An unfolded row folds again this long after it was last opened. */
+export const UNFOLD_MS = 24 * 60 * 60_000;
+
 /**
- * Which rows of the sidebar are expanded, by session or sub-agent id. Kept
- * in the tab, like drafts, so a reload leaves the sidebar as it was.
+ * Which rows of the sidebar are expanded, by session or sub-agent id, and
+ * when each was opened. Kept in the tab, like drafts, so a reload leaves the
+ * sidebar as it was; but not for long: a row opened over a day ago reads as
+ * folded, so the tree drifts back to quiet (docs/design/sidebar-listing.md).
  */
 export class RailState {
   #storage: Storage | null;
-  #open = new Set<string>();
+  #now: () => number;
+  /** When each open row was opened, in ms. */
+  #open = new Map<string, number>();
 
-  constructor(storage: Storage | null) {
+  constructor(storage: Storage | null, now: () => number = Date.now) {
     this.#storage = storage;
+    this.#now = now;
     try {
       const saved = JSON.parse(storage?.getItem(STORE) ?? "[]");
       if (Array.isArray(saved)) {
-        for (const id of saved) if (typeof id === "string") this.#open.add(id);
+        // As kept before rows expired: opened as of now.
+        for (const id of saved) {
+          if (typeof id === "string") this.#open.set(id, now());
+        }
+      } else if (saved && typeof saved === "object") {
+        for (const [id, at] of Object.entries(saved)) {
+          if (typeof at === "number") this.#open.set(id, at);
+        }
       }
     } catch {
       // Unreadable, everything starts closed.
@@ -155,24 +170,32 @@ export class RailState {
   }
 
   isOpen(id: string): boolean {
-    return this.#open.has(id);
+    const at = this.#open.get(id);
+    return at !== undefined && this.#now() - at < UNFOLD_MS;
   }
 
   toggle(id: string): void {
-    if (!this.#open.delete(id)) this.#open.add(id);
+    if (this.isOpen(id)) this.#open.delete(id);
+    else this.#open.set(id, this.#now());
     this.#save();
   }
 
-  /** Opens a row, if it is closed. */
+  /** Opens a row, if it is closed; an open one counts as opened now. */
   open(id: string): void {
-    if (this.#open.has(id)) return;
-    this.#open.add(id);
+    this.#open.set(id, this.#now());
     this.#save();
   }
 
   #save(): void {
+    const now = this.#now();
+    for (const [id, at] of this.#open) {
+      if (now - at >= UNFOLD_MS) this.#open.delete(id);
+    }
     try {
-      this.#storage?.setItem(STORE, JSON.stringify([...this.#open]));
+      this.#storage?.setItem(
+        STORE,
+        JSON.stringify(Object.fromEntries(this.#open)),
+      );
     } catch {
       // Kept for this page only.
     }

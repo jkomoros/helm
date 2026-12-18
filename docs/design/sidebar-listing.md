@@ -1,6 +1,6 @@
 # The sidebar's listing model
 
-Status: proposed. Only the first step, "Needs you lists items", is built.
+Status: approved. Steps 1 and 2 are built; step 3 waits on question sessions.
 
 ## The problem
 
@@ -43,15 +43,15 @@ or answer not yet read (for question sessions), a red CI card, an update to
 accept. Each is a line that says what to do and links to where to do it. None of
 them brings its context along.
 
-### 2. The tree: roots, folded by default, one-line summaries
+### 2. The tree: roots, folded by default, one-line summaries (built)
 
 - Projects (or states, or flat, as the rail view chooses) hold root sessions.
 - A root's children are folded by default, as now. The folded row says what is
   under it in one line, as it does now ("3 sub-agents · 1 needs you · 2
   running"), and its dots.
-- Unfolding is a per-browser choice that today is kept forever. It should not be
-  kept for long: a family unfolded yesterday is folded again today, so the tree
-  drifts back to quiet instead of accumulating open branches.
+- Unfolding is a per-tab choice, not kept for long: a row folds again a day
+  after it was last opened (`UNFOLD_MS` in `src/client/subagents.ts`), so the
+  tree drifts back to quiet instead of accumulating open branches.
 - "N done" folds stay as they are.
 
 ### 3. How a sub-session surfaces
@@ -107,6 +107,6 @@ of an item and perhaps its group, never whether its family unfolds.
 ## Steps
 
 1. Needs you lists items, transcluded (done).
-2. The tree forgets unfolds after a day (children already fold by default).
+2. The tree forgets unfolds after a day (done).
 3. The lane takes other todo items (unread answers, red CI, updates) in the item
    shape, if the user wants them there.

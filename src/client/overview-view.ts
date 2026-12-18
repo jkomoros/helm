@@ -131,6 +131,8 @@ export interface OverviewContext {
   dismiss: (mark: OverviewMark) => void;
   /** The user has the answer to their message: its card goes. */
   ackAnswer: (end: number) => void;
+  /** Sends the user's words to the session as their message; true once sent. */
+  say: (text: string, files: Attachment[]) => Promise<boolean>;
   /** Puts a dismissed mark back on the overview. */
   restore: (mark: OverviewMark) => void;
   /** The user locks an open assumption. */
@@ -1063,6 +1065,9 @@ function answerCard(
   const long = answer.text.split("\n").length > LONG_REPLY_LINES ||
     answer.text.length > LONG_REPLY_CHARS;
   const ack = () => context.ackAnswer(answer.end);
+  // Its last words asking stand as an "Asks you" card already, with a box
+  // of their own: this one is for an answer later turns have passed.
+  const asksCard = context.session.asks && !context.session.awaits;
   return html`
     <article class="ov-card latest answer answer-card ${folded
       ? "folded"
@@ -1097,6 +1102,20 @@ function answerCard(
         ${long
           ? html`<button class="plain more" @click="${() =>
             context.toggle(key)}">${open ? "Less" : "More"}</button>`
+          : nothing}
+        ${answer.asks && !asksCard
+          ? html`<div class="answer-reply">${
+            steerBox({
+              placeholder: "Your answer…",
+              send: "Answer",
+              title: "Send your answer as your message to it",
+              attach: context.replyFiles(
+                `answer:${context.session.id}:${answer.end}`,
+              ),
+              // Typing to it acknowledges the answer: the card goes.
+              run: (text, files) => context.say(text, files),
+            }, context.busy(`reply:${context.session.id}`))
+          }</div>`
           : nothing}
       `}
     </article>

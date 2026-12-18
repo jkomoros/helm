@@ -8595,3 +8595,7 @@ helm-browser-view {
   font-size: var(--rail-small, 0.9em);
   color: var(--muted);
 }
+
+.answer-card .answer-reply {
+  margin-top: 10px;
+}

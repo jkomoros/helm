@@ -185,12 +185,43 @@ Deno.test("a message that came in mid-turn after the request is not what is mark
   const id = await r.start();
   await r.driver.tool(id, "mark_message", { label: "pitch" });
   r.driver.emit(id, claudeEvents.assistant("The real pitch."));
-  // The user types while the turn runs; the turn ends answering that.
+  // The user types while the turn runs; the agent takes it in at its next
+  // tool call, and the turn ends answering that.
   await r.execute({ kind: "prompt", sessionId: id, text: "also, hi" });
+  r.driver.emit(id, claudeEvents.toolResult("toolu_9", "ok"));
   r.finish(id, "Hi!");
   await settle();
   const [mark] = of(r, id, "helm.mark");
   assertEquals((mark.native as { text: string }).text, "The real pitch.");
+  await r.host.stop();
+});
+
+Deno.test("a message that came after the turn's last tool call waits: the turn's end is still marked", async () => {
+  // Claude takes a message in mid-turn only between tool calls. One that
+  // comes after the last (a child's report, here) is answered by a turn of
+  // its own, so the turn's final message is the pitch, and no answer card
+  // stands in for it.
+  const r = await rig();
+  const id = await r.start();
+  await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "how should it work?",
+  });
+  await r.driver.tool(id, "mark_message", { label: "pitch" });
+  r.driver.emit(id, claudeEvents.toolResult("toolu_9", "ok"));
+  await r.execute({ kind: "prompt", sessionId: id, text: "also, hi" });
+  r.finish(id, "The pitch. Want me to build it?");
+  await settle();
+  assertEquals(of(r, id, "helm.mark.refused"), []);
+  const [mark] = of(r, id, "helm.mark");
+  assertEquals(
+    (mark.native as { text: string }).text,
+    "The pitch. Want me to build it?",
+  );
+  const overview = r.host.sessionOverview(id)!;
+  assertEquals(overview.marks[0]?.label, "pitch");
+  assert(!overview.answer, "no answer card beside the pitch");
   await r.host.stop();
 });
 

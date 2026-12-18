@@ -10558,6 +10558,13 @@ export class HelmApp extends LitElement {
           { kind: "ack-answer", sessionId: id, answer: end },
           `ack-answer:${end}`,
         ),
+      say: async (text, files) =>
+        (await this.#command({
+          kind: "prompt",
+          sessionId: id,
+          text,
+          ...(files.length > 0 ? { files: sentFiles(files) } : {}),
+        }, `reply:${id}`)).status === "succeeded",
       restore: (mark) =>
         this.#command({
           kind: "dismiss-mark",

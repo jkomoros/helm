@@ -117,6 +117,44 @@ Deno.test("a bus message does not end the wait", async () => {
   await r.host.stop();
 });
 
+Deno.test("a bus message to a parked session reminds it of its standing wait", async () => {
+  const r = await rig();
+  const parent = await r.start();
+  const child = await r.spawn(parent);
+  await r.driver.tool(parent, "park_until", {
+    conditions: [
+      { kind: "user", action: "Sign in to the registry" },
+      { kind: "time", at: "1d" },
+    ],
+    summary: "signed in",
+  });
+  r.finish(parent, "Parked.");
+  await settle();
+  await r.driver.tool(child, "send_message", { to: "parent", text: "fyi" });
+  await settle();
+  const text = given(r, parent).at(-1)!.text;
+  assertStringIncludes(text, "fyi");
+  assertStringIncludes(text, "You are still parked");
+  assertStringIncludes(text, "- the user: Sign in to the registry");
+  assertStringIncludes(text, "conditions [] to stop waiting");
+  // helm's own lines, each with the delivery's mark.
+  const mark = text.match(/^\[helm bus [0-9a-f]+\]/)![0];
+  assert(
+    text.split("\n").filter((line) => line.includes("still parked"))
+      .every((line) => line.startsWith(mark)),
+  );
+  // Dropped, it is not said again.
+  await r.driver.tool(parent, "park_until", { conditions: [], summary: "" });
+  r.finish(parent, "Done waiting.");
+  await settle();
+  await r.driver.tool(child, "send_message", { to: "parent", text: "again" });
+  await settle();
+  const later = given(r, parent).at(-1)!.text;
+  assertStringIncludes(later, "again");
+  assert(!later.includes("still parked"));
+  await r.host.stop();
+});
+
 Deno.test("waiting on another session's turn wakes when it ends", async () => {
   const r = await rig();
   const first = await r.start();

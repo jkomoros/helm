@@ -30,7 +30,8 @@ watches.
 - **The wake is a turn**, a system prompt: "Woken: <condition> — <evidence>. You
   parked for: <summary>". It is never lost silently.
 - **The user's word ends it**: any message from the user ends the wait. Bus
-  messages do not.
+  messages do not, but each reminds the agent what it still waits on, so it
+  drops a step that is done or stale.
 - **A deadline** (7 days by default, 14 at most) ends it without waking the
   agent: the user gets a Needs-you card, with **Wake now** and **Stop waiting**.
 - **Quiet while it waits**: the row stays in its group, dimmed, with ⏸ and
@@ -318,7 +319,16 @@ queue, a recorded system prompt (reason `wake`), then the driver. It says:
   park_until again if still blocked.)". Mark as done ends a wait that waits on
   the user, as it ends `waiting_on_user`.
 - **Bus messages do not.** A report from a child, say, starts a turn; the wait
-  stays open, and the agent may park again or carry on.
+  stays open, and the agent may park again or carry on. So that a wait the
+  agent's own words have moved past does not stand for hours (a `user` step
+  outside helm the user did but never said so in that session, still listed
+  under Needs you), every bus message to a parked session ends with lines of
+  helm's, under the delivery's mark: "You are still parked (park_until, since
+  <time>) for: <summary>", its conditions, and "If any of these is done or no
+  longer needed, call park_until again without it, or with conditions [] to stop
+  waiting" (`standingNote` in `waits.ts`). A restart's resume prompt carries the
+  same lines. A wake, the user's message and a usage-limit pause do not: the
+  first two end the wait, and the last is helm's.
 - **Needs you only when it waits on the user**: a `user` condition (not one
   gated `after` another), a judge's `needs-user`, a wake that failed, or a
   deadline. A turn that ended in `park_until` does not count as a question,

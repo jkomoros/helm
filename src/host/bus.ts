@@ -265,6 +265,11 @@ export interface BusPort {
   append(entries: [sessionId: string, event: NewEvent][]): EventRecord[];
   /** Gives a session input, starting or resuming it as needed. */
   deliver(sessionId: string, text: string, origin: InputOrigin): Promise<void>;
+  /**
+   * What a session parked with park_until is reminded of when a message
+   * reaches it, as a message leaves its wait standing; null when it is not.
+   */
+  standingNote?(sessionId: string): string | null;
   /** Starts a child session; resolves to its id. */
   spawn(request: SpawnRequest): Promise<string>;
   /** Interrupts a session's turn on another session's behalf. */
@@ -4418,6 +4423,12 @@ export class Bus {
       return aside(held) ? "aside" : "held";
     }
     const from = store.session(message.from);
+    const mark = deliveryMark();
+    // A message leaves a park standing: the agent is shown it, so that it
+    // drops what is done or stale (docs/self-park.md).
+    const note = message.type === "spawn"
+      ? null
+      : this.#port.standingNote?.(sessionId);
     // While it is on its way, a wait does not take it too.
     const delivery = this.#port.deliver(
       sessionId,
@@ -4426,9 +4437,14 @@ export class Bus {
           message,
           from,
           relationOf(from, session, message),
-          undefined,
+          mark,
           this.#hasTools(session),
-        )
+        ) + (note
+          ? `\n\n${
+            note.split("\n").map((line) => `[helm bus ${mark}] ${line}`)
+              .join("\n")
+          }`
+          : "")
         : agentWritten(message.text),
       message.origin,
     );

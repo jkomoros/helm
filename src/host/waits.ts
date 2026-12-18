@@ -502,6 +502,42 @@ export class WaitWatch {
     return this.#open.get(sessionId)?.wait ?? null;
   }
 
+  /**
+   * What a parked session is told when a turn starts that its wait did not
+   * start (a bus message, a restart's resume): what it still waits on, so
+   * it drops a step that is done or stale. Such a turn leaves the wait
+   * standing, and a step of the user's outside helm stays listed for them
+   * until they reply, press Done, or the agent drops it. Null when nothing
+   * of the agent's own stands (a usage-limit pause is helm's).
+   */
+  standingNote(sessionId: string): string | null {
+    const wait = this.openOf(sessionId);
+    if (!wait || wait.limit) return null;
+    const { store } = this.#port;
+    const titleOf = (id: string) => store.session(id)?.title ?? id;
+    return [
+      `You are still parked (park_until, since ${
+        shortTime(wait.parkedAt)
+      }) for: ${wait.summary}. This turn did not end that wait. Its ` +
+      "conditions:",
+      ...wait.conditions.map((condition) =>
+        `- ${
+          conditionText(condition, titleOf, this.#dreamTitle)
+            .replace(/^(then )?you: /, "$1the user: ")
+        }`
+      ),
+      ...(wait.conditions.some(waitsOnUser)
+        ? [
+          "A step of the user's stays listed for them under Needs you " +
+          "until they reply, press Done, or you drop it.",
+        ]
+        : []),
+      "If any of these is done or no longer needed, call park_until again " +
+      "without it, or with conditions [] to stop waiting; otherwise leave " +
+      "the wait as it is.",
+    ].join("\n");
+  }
+
   /** Whether a session's open wait waits on the user. */
   waitsOnUser(sessionId: string): boolean {
     const open = this.#open.get(sessionId);

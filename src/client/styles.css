@@ -2823,6 +2823,11 @@ details.bus[open] .bus-who {
   padding: 8px 10px;
 }
 
+/* A long draft opened whole: as tall as its text, where the browser can. */
+.decision-ask .send-draft.whole {
+  field-sizing: content;
+}
+
 .decision-ask.clamped {
   max-height: 11em;
   overflow: hidden;

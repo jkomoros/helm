@@ -8620,7 +8620,7 @@ export class HelmApp extends LitElement {
       label: `Send to ${plainInline(draft.to)} · ${plainInline(draft.via)}`,
       ask: html`
         <textarea
-          class="send-draft"
+          class="send-draft ${long && whole ? "whole" : ""}"
           rows="${long && !whole ? DRAFT_FOLDED_ROWS : rows}"
           aria-label="The message to send ${draft.to}"
           .value="${text()}"

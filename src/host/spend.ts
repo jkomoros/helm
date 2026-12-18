@@ -1,5 +1,5 @@
 /**
- * Where it goes (docs/spend.md): which sessions and families spent each
+ * Quota spend (24h) (docs/spend.md): which sessions and families spent each
  * provider's quota over the last day, what started the turns that spent it,
  * and the few patterns that look like waste. Pure: the host reads the log
  * and the usage samples, and this adds them up.

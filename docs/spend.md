@@ -1,13 +1,13 @@
-# Where it goes
+# Quota spend (24h)
 
 The question: a provider is running dry before its week resets. Which sessions
 are spending it, what set them going, and what can I change?
 
 ## What the user sees
 
-**Where it goes**, a panel opened from the Usage panel's detail ("Where it goes
-→") or the header's ⋯ menu. For the last 24 hours, per provider, most spent
-first:
+**Quota spend (24h)**, a panel opened from the Usage panel's detail ("Quota
+spend (24h) →") or the header's ⋯ menu. For the last 24 hours, per provider,
+most spent first:
 
 - A head: `Gemini · ~43% of an account's week · 128M tokens`.
 - What started the turns that spent it:
@@ -56,8 +56,8 @@ first:
 ## Left out, on purpose
 
 - Moving a session to another provider: helm moves sessions between accounts of
-  one provider only. The panel says where it goes; starting new work elsewhere
-  is the user's.
+  one provider only. The panel says where the quota goes; starting new work
+  elsewhere is the user's.
 - An agent's recommendation, as the resume ranker gives: the flags cover today's
   waste; add one if they miss what matters.
 - A history beyond one day, and a live feed: it is read when looked at.

@@ -7,6 +7,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { icon } from "./icons.ts";
 import { inlineMarkdown, markdown } from "./markdown.ts";
 import {
   type Dream,
@@ -333,7 +334,9 @@ export class DreamsPane {
     return html`
       <section class="spare-offer">
         <h2>
-          ✦ ${name} has ~${percent(offer.spendable)} of its ${window} spare
+          ${icon("spark")} ${name} has ~${percent(
+            offer.spendable,
+          )} of its ${window} spare
           until ${clock(offer.resetsAt)}
         </h2>
         <p class="muted">
@@ -445,7 +448,9 @@ export class DreamsPane {
         ${going.map((run) =>
           html`
             <div class="dreams-spare-line">
-              ✦ Spending ${context.name(run.profile)}: stops ${clock(
+              ${icon("spark")} Spending ${context.name(
+                run.profile,
+              )}: stops ${clock(
                 run.wrappedAt ? run.resetsAt : run.cutoff,
               )}
               <button @click="${() => context.open(run.rootId)}">Open</button>
@@ -454,7 +459,7 @@ export class DreamsPane {
         )} ${offered.map((spare) =>
           html`
             <div class="dreams-spare-line">
-              ✦ ${context.name(spare.profile)}: ~${Math.round(
+              ${icon("spark")} ${context.name(spare.profile)}: ~${Math.round(
                 spare.spendable * 100,
               )}% spare until ${clock(spare.resetsAt)}
               <button

@@ -70,7 +70,7 @@ Deno.test("decided marks fold to one line and sort below the open ones", () => {
     settledLine(order[2].mark),
     "pitch v1 · you pushed back · 2 turns ago",
   );
-  assertEquals(settledLine(order[3].mark), "plan v1 · approved ✓");
+  assertEquals(settledLine(order[3].mark), "plan v1 · approved");
   assertEquals(
     settledLine(mark(1, "pitch", { verdict: "revise", at: "", turnsAgo: 0 })),
     "pitch v1 · you pushed back · just now",

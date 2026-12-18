@@ -5,11 +5,12 @@
  */
 
 import { html, type TemplateResult } from "lit";
+import { icon } from "./icons.ts";
 
 export function notesMark(): TemplateResult {
   return html`
     <span class="notes-mark" title="Ideas: a notes repository"
-    ><span aria-hidden="true">✎</span><span class="visually-hidden"
+    >${icon("pencil")}<span class="visually-hidden"
           >Ideas. </span></span>
   `;
 }

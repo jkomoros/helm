@@ -7,6 +7,7 @@
  */
 
 import { html, LitElement, nothing, type TemplateResult } from "lit";
+import { icon } from "./icons.ts";
 import { keycap } from "./keycaps.ts";
 import {
   type MenuItem,
@@ -279,7 +280,7 @@ export class ContextMenu extends LitElement {
         }}"
       >
         <span class="menu-check" aria-hidden="true">${radio && item.checked
-          ? "✓"
+          ? icon("check")
           : ""}</span>
         <span class="menu-label ${item.kind === "action"
           ? item.tone ?? ""

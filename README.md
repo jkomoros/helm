@@ -423,6 +423,13 @@ process.
 - `client/`: Lit elements without a framework. `model.ts` folds the event log
   into transcript items; `transcript-view.ts` renders a window of the newest
   items and grows it as the reader scrolls back.
+- Icons: helm's own UI draws every icon (a bell, a lock, a close ✕, a status
+  mark) with `icon()` from `src/client/icons.ts`, one family of monochrome
+  inline SVGs in `currentColor`, sized to the text. Never an emoji or a symbol
+  glyph standing in for one: an emoji renders in the platform's colour font, and
+  a glyph in whatever font has it. `test/no_emoji_ui_test.ts` enforces it. Text
+  stays text where no SVG can go (a native `<option>`, a tooltip), and agents'
+  own words are theirs.
 
 **The backup** (`src/backup/`) is in neither half. `schedule.ts` starts
 `scripts/backup.ts` as its own process on a timer; that reads the database file

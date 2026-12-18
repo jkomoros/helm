@@ -953,7 +953,7 @@ export function forecastLine(
   if (!first) return { level: "ok", text: "On track", title };
   return {
     level: "warn",
-    text: `⚠ ${label(first.provider)} ${short(first.gap!)}`,
+    text: `${label(first.provider)} ${short(first.gap!)}`,
     title,
   };
 }
@@ -983,7 +983,7 @@ export function spareLine(
     `${name(spare.profile)} ~${Math.round(spare.spendable * 100)}% spare ` +
     `until ${whenGlance(spare.resetsAt, now)}`;
   return {
-    text: `✦ ${say(spares[0])}`,
+    text: say(spares[0]),
     title: [
       ...spares.map((spare) =>
         `${say(spare)} (${

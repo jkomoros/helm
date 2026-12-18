@@ -146,7 +146,7 @@ Deno.test("the line says on track, or who runs dry when", () => {
   assertEquals(dry.level, "warn");
   assertEquals(
     dry.text,
-    `⚠ Claude dry now · back ${whenGlance(NOW + 18 * HOUR, NOW)}`,
+    `Claude dry now · back ${whenGlance(NOW + 18 * HOUR, NOW)}`,
   );
   assert(dry.title.includes("~18h without it"), dry.title);
   const later = forecastLine(
@@ -161,7 +161,7 @@ Deno.test("the line says on track, or who runs dry when", () => {
   )!;
   assertEquals(
     later.text,
-    `⚠ Claude dry in 1d 13h · back ${whenGlance(NOW + 96 * HOUR, NOW)}`,
+    `Claude dry in 1d 13h · back ${whenGlance(NOW + 96 * HOUR, NOW)}`,
   );
   assert(later.title.includes(", in 1d 13h;"), later.title);
   assert(later.title.includes("~2d 11h without it"), later.title);
@@ -175,7 +175,7 @@ Deno.test("the line says on track, or who runs dry when", () => {
     () => "Claude",
     NOW,
   )!;
-  assertEquals(open.text, "⚠ Claude dry in 30m");
+  assertEquals(open.text, "Claude dry in 30m");
 });
 
 Deno.test("a duration reads as tightly as it can", () => {

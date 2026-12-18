@@ -7,6 +7,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { icon, type IconName } from "./icons.ts";
 import { keyed } from "lit/directives/keyed.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type {
@@ -289,8 +290,9 @@ export function commentPopover(options: {
           @click="${options.send}">Send</button>
         <button class="plain" @click="${options.add}"
           title="Put it in your message, to send with more">Add to message</button>
-        <button class="plain" aria-label="Cancel" @click="${options
-          .cancel}">✕</button>
+        <button class="plain" aria-label="Cancel"
+          @click="${options
+            .cancel}">${icon("x")}</button>
       </div>
     </div>
   `;
@@ -464,7 +466,7 @@ function dismissButton(
       title="Dismiss from the overview (the agent is not told)"
       ?disabled="${context.busy(`dismiss:${mark.seq}`)}"
       @click="${() => context.dismiss(mark)}"
-    >✕</button>
+    >${icon("x")}</button>
   `;
 }
 
@@ -826,7 +828,7 @@ function keepersSection(
             title="Take it off Keepers"
             ?disabled="${context.busy(`keep:${keeper.seq}`)}"
             @click="${() => context.unkeep(keeper.seq)}"
-          >✕</button>
+          >${icon("x")}</button>
         </div>
       </li>
     `;
@@ -1071,16 +1073,18 @@ function answerCard(
           @click="${() => context.toggle(`${key}:fold`)}"
         >
           <span class="mark-label">${answer.flagged
-            ? "🔔 "
+            ? html`
+              ${icon("bell-filled")}
+            `
             : ""}answer to</span>
           <span class="answer-asked">${answer.asked || "your message"}</span>
         </button>
         <span class="muted">${ago(answer.at)}</span>
         ${copyButton(answer.text, "card-copy")}
         <button class="plain answer-ack" title="Got it: take it off the overview"
-          @click="${ack}">✓ Got it</button>
+          @click="${ack}">${icon("check")} Got it</button>
         <button class="plain mark-dismiss" aria-label="Dismiss the answer"
-          title="Dismiss" @click="${ack}">✕</button>
+          title="Dismiss" @click="${ack}">${icon("x")}</button>
       </header>
       ${folded ? nothing : html`
         <div class="ov-text ${long && !open ? "clamped" : ""}"
@@ -1143,7 +1147,7 @@ function assumptionRow(
               aria-label="Lock ${assumption.id}"
               ?disabled="${busy}"
               @click="${() => context.lock(assumption)}"
-            >🔒 Lock it</button>
+            >${icon("lock")} Lock it</button>
             <button
               title="Reject it and say what you want instead: the agent is told at once"
               aria-label="Reject ${assumption.id} and say what instead"
@@ -1171,7 +1175,9 @@ function assumptionRow(
         ? nothing
         : assumption.state === "locked"
         ? html`
-          <span class="muted assumption-state">🔒 locked · the agent holds
+          <span class="muted assumption-state">${icon(
+            "lock",
+          )} locked · the agent holds
             to it</span>
           <button class="plain assumption-claim"
             @click="${() =>
@@ -1256,7 +1262,7 @@ function assumptionsSection(
   const seenKey = `assumptions:seen:${overview.sessionId}`;
   const restKey = `assumptions:rest:${overview.sessionId}`;
   const counts = [
-    locked.length > 0 ? `🔒 ${locked.length} locked` : "",
+    locked.length > 0 ? `${locked.length} locked` : "",
     open.length > 0 ? `${open.length} open` : "",
     seen.length > 0 ? `${seen.length} seen` : "",
     rest.length > 0 ? `${rest.length} set aside` : "",
@@ -1282,7 +1288,11 @@ function assumptionsSection(
     <section class="ov-assumptions">
       <header>
         <h2>Assumptions</h2>
-        <span class="muted">${counts}</span>
+        <span class="muted">${locked.length > 0
+          ? html`
+            ${icon("lock")}
+          `
+          : nothing}${counts}</span>
       </header>
       <p class="muted assumption-whose">The agent's judgement calls, in its
         words.</p>
@@ -1825,17 +1835,17 @@ function goalSection(
   `;
 }
 
-const WAIT_ICONS: Record<string, string> = {
-  time: "🕒",
-  session: "↻",
-  user: "👤",
-  "ci-green": "✓",
-  pr: "⇄",
-  landed: "⤓",
-  command: "$",
-  deployed: "⇪",
-  "ref-changed": "💬",
-  text: "✎",
+const WAIT_ICONS: Record<string, IconName> = {
+  time: "clock",
+  session: "refresh",
+  user: "person",
+  "ci-green": "check",
+  pr: "pull",
+  landed: "landed",
+  command: "terminal",
+  deployed: "deploy",
+  "ref-changed": "chat",
+  text: "pencil",
 };
 
 /**
@@ -1892,9 +1902,12 @@ function waitSection(
         ${wait.conditions.map((each) =>
           html`
             <li>
-              <span class="wait-icon" aria-hidden="true">${WAIT_ICONS[
-                each.kind
-              ] ?? "·"}</span>
+              <span class="wait-icon" aria-hidden="true">${Object.hasOwn(
+                  WAIT_ICONS,
+                  each.kind,
+                )
+                ? icon(WAIT_ICONS[each.kind])
+                : "·"}</span>
               <div>
                           <div>${each.text}${each.kind === "user" && draft
                             ? html`

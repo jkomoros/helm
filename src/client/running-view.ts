@@ -9,6 +9,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { icon } from "./icons.ts";
 import type {
   LoadStatus,
   QuietStatus,
@@ -165,7 +166,7 @@ export function runningPanel(
         <header class="running-head">
           <h1>Running</h1>
           <button type="button" class="plain" aria-label="Close"
-            @click="${actions.close}">✕</button>
+            @click="${actions.close}">${icon("x")}</button>
         </header>
         ${load
           ? html`<p class="running-cpu-line">

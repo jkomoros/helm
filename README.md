@@ -1391,8 +1391,28 @@ branch of its own, because nothing but instructions said not to. Now:
   another branch) and reading tools (cat, ls, grep, rg, find without `-exec` or
   `-delete`, sed without `-i`, and the like). From anywhere, a redirection into
   it, `rm`, `mv`, `touch`, `mkdir`, `tee`, `sed -i` and the like naming a path
-  in it, and a copy into it are refused. Not seen: what runs inside `$(...)`,
-  variables, scripts, and a program that writes there on its own.
+  in it, a copy into it, and `rm` or `mv` of a directory it is in are refused.
+  What runs inside `$(...)`, backticks, `<(...)`, an unquoted here-document,
+  `eval`, `bash -c` (and `-lc`, `sh`, `zsh`), `xargs`, `find -exec`, loops and
+  `if`, `{ ...; }`, and wrappers (`env`, `sudo`, `timeout`, `nice`) is judged as
+  a command of its own. Variables the command sets (`X=…`, `export`) are
+  followed. It fails closed where it cannot read a path: one with a variable it
+  does not know, a substitution's output or a glob in it counts as in the
+  checkout when what can be read of it leads there or to a directory above it
+  (`~/Code/$X`, `~/Code/hel*`, `~/Code/{helm,x}`), or when the command starts in
+  the checkout, names it (by a path, or through `--git-common-dir`,
+  `worktree list` or `${PWD%…}`); a branch name it cannot read counts as main.
+  So `cat <checkout>/README.md > "$OUT"` is refused, and ordinary work in a
+  worktree (`cd "$(git rev-parse --show-toplevel)"`, `"$(mktemp -d)"`,
+  `$TMPDIR`, `for f in src/*.ts`, `xargs rm` there) is not. Not seen: a path
+  assembled at run time from pieces that never name the checkout or a directory
+  above it, a script (`./x.sh`, `source`, `bash x.sh`: its file is not read, and
+  may not exist until the command makes it), a program piped to a shell from
+  outside the checkout without naming it, a link made to it and then used
+  (`ln -s <checkout> h`), a `case` pattern's `)` inside `$(...)`, `env -S`, the
+  checkout spelled in another case on a case-insensitive disk, and programs that
+  write files on their own (`deno eval`, `python -c`, a build tool, git's own
+  hooks).
 - **Best-effort, for Claude sessions: main moves only by pull request.** In
   helm's repository, the checkout or any linked worktree of it (known by the
   files git keeps there), the hook refuses a `git push` that would move main:

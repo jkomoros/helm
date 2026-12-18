@@ -209,6 +209,196 @@ Deno.test("Bash: a here-document's lines are not commands", () => {
   assert(bash(`cat <<EOF > notes.md\nhi\nEOF\ncd ${helm} && rm x`));
 });
 
+Deno.test("Bash: what runs inside a substitution is judged", () => {
+  for (
+    const command of [
+      `echo $(cd ${helm} && rm x)`,
+      `echo \`rm ${helm}/x\``,
+      `echo "$(touch ${helm}/x)"`,
+      `cat <(rm ${helm}/x)`,
+      `echo $(( $(rm ${helm}/x) + 1 ))`,
+      `echo \${X:-$(rm ${helm}/x)}`,
+      // An unquoted here-document's lines are expanded.
+      `cat <<EOF\n$(rm ${helm}/x)\nEOF`,
+    ]
+  ) {
+    assert(bash(command), command);
+  }
+});
+
+Deno.test("Bash: variables are followed where they are set", () => {
+  for (
+    const [command, cwd] of [
+      [`H=${helm}; cd $H && rm x`, tree],
+      [`export H=${helm}; rm "$H/x"`, tree],
+      [`cd ${base} && D=hel; rm -rf ./\${D}m/src`, tree],
+      // A loop's variable is not known: under the checkout, it may be in it.
+      [`for f in a b; do rm ${helm}/$f; done`, tree],
+    ] as const
+  ) {
+    assert(bash(command, cwd), command);
+  }
+});
+
+Deno.test("Bash: a path the guard cannot read is refused where it may lead in", () => {
+  for (
+    const [command, cwd] of [
+      // The command names the checkout, so "$D" may be it.
+      [`D=$(echo ${helm}); cd "$D" && rm x`, tree],
+      [`echo ${helm}/x | xargs rm`, tree],
+      [`bash <<EOF\ncd ${helm}\nrm x\nEOF`, tree],
+      // What can be read of it is a directory the checkout is in.
+      [`cd ${base} && cd "$(ls | grep hel)" && touch x`, tree],
+      [`rm -rf ${base}/$NAME`, tree],
+      [`git -C "${base}/$(echo helm)" checkout -b x`, tree],
+      [`$RM ${helm}/x`, tree],
+      // A glob that matches it, and a directory it is in.
+      [`rm ${base}/hel?/README.md`, tree],
+      [`rm -rf ${base}/*`, tree],
+      [`rm -rf ${base}`, tree],
+      [`mv ${base} /tmp/elsewhere`, tree],
+      // Started in the checkout: anywhere unknown may be in it.
+      [`cd "$WT" && deno fmt`, helm],
+      ["echo 'rm x' | bash", helm],
+      ["ls | xargs rm", helm],
+    ] as const
+  ) {
+    assert(bash(command, cwd), `${command} (from ${cwd})`);
+  }
+});
+
+Deno.test("Bash: eval, shells, wrappers, loops and find are seen through", () => {
+  for (
+    const command of [
+      `eval "cd ${helm} && rm x"`,
+      `C="rm ${helm}/x"; eval $C`,
+      `bash -lc "rm ${helm}/x"`,
+      `sh -ec 'touch ${helm}/x'`,
+      `zsh -o pipefail -c "cd ${helm}; git checkout -b x"`,
+      `sudo rm ${helm}/x`,
+      `sudo -u root rm ${helm}/x`,
+      `timeout 5 rm ${helm}/x`,
+      `nice -n 5 rm ${helm}/x`,
+      `if true; then touch ${helm}/x; fi`,
+      `{ cd ${helm}; rm x; }`,
+      `while true; do rm ${helm}/x; done`,
+      `find ${helm} -name '*.ts' -delete`,
+      `find . -name x -exec rm ${helm}/y \\;`,
+      `xargs -I{} cp {} ${helm}/`,
+    ]
+  ) {
+    assert(bash(command), command);
+  }
+});
+
+Deno.test("Bash: ordinary work with substitutions and variables goes ahead", () => {
+  for (
+    const [command, cwd] of [
+      [`git commit -m "$(git log -1 --format=%s)"`, tree],
+      [`cd "$(git rev-parse --show-toplevel)" && deno task test`, tree],
+      [`for f in src/*.ts; do deno fmt "$f"; done`, tree],
+      ["find . -name '*.orig' -delete", tree],
+      ["find . -name '*.tmp' -exec rm {} +", tree],
+      ["git ls-files -z | xargs -0 rm -f", tree],
+      [`OUT=/tmp/x; echo hi > "$OUT"`, tree],
+      [`echo "$HOME" > notes.md && rm -rf build/*`, tree],
+      [`rm -rf "$TMPDIR"/scratch-*`, tree],
+      [`bash -c "deno task test"`, tree],
+      [`rm -rf ${tree}/build`, tree],
+      [`echo hi > ${base}/worktrees/helm/feature/$NAME`, tree],
+      [`H=${helm}; git -C $H log -1 && cat $H/README.md`, tree],
+      // From the checkout: reading, with variables and loops.
+      ["x=$((1+2)); echo $x", helm],
+      [`for f in *.md; do wc -l "$f"; done`, helm],
+      ["git ls-files | xargs wc -l", helm],
+      ["echo '$(rm x)'", helm],
+      [`git log --format="$(echo %H)" -1`, helm],
+      [`cat "$(git rev-parse --show-toplevel)/README.md"`, helm],
+    ] as const
+  ) {
+    assertEquals(bash(command, cwd), null, `${command} (from ${cwd})`);
+  }
+});
+
+Deno.test("Bash: what a review found is closed", () => {
+  for (
+    const command of [
+      // An apostrophe in a here-document inside $(...) hid what followed.
+      `git commit -m "$(cat <<'EOF'\nDon't break it\nEOF\n)" && rm -rf ${helm}/src`,
+      // The checkout reached through git's own output, or $PWD.
+      `cd "$(git rev-parse --git-common-dir)/.." && git checkout -b spike`,
+      `git -C "$(git rev-parse --git-common-dir)/.." merge feature`,
+      "git worktree list | head -1 | cut -d' ' -f1 | xargs -I{} git -C {} merge feature",
+      `cd "\${PWD%/worktrees/*}/helm" && git commit -am x`,
+      // Named by a relative path, then reached through a variable.
+      `for d in ../../../helm; do cd "$d" && git commit -am x; done`,
+      `f() { cd "$1" && git commit -am x; }; f ../../../helm`,
+      // git's environment.
+      `GIT_DIR=${helm}/.git GIT_WORK_TREE=${helm} git checkout -- .`,
+      `export GIT_DIR=${helm}/.git GIT_WORK_TREE=${helm}; git reset --hard`,
+      // Tools that write where an option says.
+      `tar -xf x.tar -C ${helm}`,
+      `unzip -o x.zip -d ${helm}`,
+      `curl -sS -o ${helm}/x https://example.com`,
+      `patch -p1 -d ${helm} < fix.diff`,
+      `deno fmt ${helm}/src`,
+      `sort -o ${helm}/x x`,
+      `dd if=x of=${helm}/x`,
+      `install -d ${helm}/dir`,
+      // Quoting and expansion.
+      `rm -rf $'${helm}/src'`,
+      `rm -rf ${base}/{helm,other}/src`,
+      "echo $((cd ../../../helm && git commit -am x) )",
+      `X=${base}; X+=/helm; rm -rf "$X/src"`,
+      `trap 'rm -rf ${helm}/src' EXIT`,
+      `cd ${helm}; cd /tmp; cd -; git commit -am x`,
+    ]
+  ) {
+    assert(bash(command), command);
+  }
+  for (
+    const command of [
+      `git -C ${helm} pull --ff-only ${tree}`,
+      `git -C ${helm} pull --ff-only ../worktrees/helm/feature`,
+    ]
+  ) {
+    assert(bash(command), command);
+  }
+  for (
+    const [command, cwd] of [
+      [`diff -u ${helm}/src/a.ts src/a.ts > "$TMPDIR/d.patch"`, tree],
+      [
+        `tmp=$(mktemp -d) && git -C ${helm} show main:README.md > "$tmp/README.md"`,
+        tree,
+      ],
+      [
+        `git -C ${helm} fetch origin && cd "$(git rev-parse --show-toplevel)" && git rebase origin/main`,
+        tree,
+      ],
+      [`git -C ${helm} status --short; rm -rf "$(pwd)/node_modules"`, tree],
+      [
+        `gh pr create --body "$(cat <<'EOF'\n1) restart: \`cd ${helm} && deno task start\`\nEOF\n)"`,
+        tree,
+      ],
+      [`find ${helm}/src -name '*.ts' -exec grep -l foo {} +`, tree],
+      ["[[ -f README.md ]] && cat README.md", helm],
+    ] as const
+  ) {
+    assertEquals(bash(command, cwd), null, `${command} (from ${cwd})`);
+  }
+});
+
+Deno.test("a substitution is a command of its own, before its word", () => {
+  assertEquals(tokenize(`echo "a $(rm x) b" '$(no)' \`ls\``), [
+    { type: "word", value: "echo" },
+    { type: "sub", command: "rm x" },
+    { type: "word", value: "a \u{E001} b" },
+    { type: "word", value: "\u{E000}(no)" },
+    { type: "sub", command: "ls" },
+    { type: "word", value: "\u{E001}" },
+  ]);
+});
+
 Deno.test("the shell is split as a shell would split it", () => {
   assertEquals(tokenize(`a 'b c' "d \\"e\\"" f\\ g 2>&1 > out | h && i`), [
     { type: "word", value: "a" },
@@ -329,6 +519,24 @@ Deno.test("Bash: pushing a branch, landing from origin, and other repositories g
   ) {
     assertEquals(inRepo(command, cwd), null, `${command} (from ${cwd})`);
   }
+});
+
+Deno.test("Bash: a ref the guard cannot read may be main", () => {
+  for (
+    const command of [
+      'git push origin "HEAD:$B"',
+      "git push origin HEAD:$(cat branch)",
+      'git branch -f "$B" HEAD',
+      "git push origin HEAD:heads/main",
+    ]
+  ) {
+    assert(inRepo(command), command);
+  }
+  // A branch pushed to its namesake is the worktree's own.
+  assertEquals(
+    inRepo('git push -u origin "$(git branch --show-current)"'),
+    null,
+  );
 });
 
 Deno.test("a worktree is known as helm's repository, with its branch", () => {

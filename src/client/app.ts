@@ -3854,27 +3854,27 @@ export class HelmApp extends LitElement {
       b.updatedAt.localeCompare(a.updatedAt)
     );
     // A session another one spawned is listed under it, for as long as both
-    // are in view: an archived one goes with the archived.
+    // are in view: an archived one goes with the archived. One still live
+    // under an archived session is listed under the nearest one above that
+    // is not, or at the top: archiving one session never hides another.
     const children = new Map<string, SessionRecord[]>();
     // Every session started by another and in view with it, wherever it is
     // listed, for the line a folded row shows of what is under it.
     const spawned = new Map<string, SessionRecord[]>();
-    const nested = (session: SessionRecord) => {
-      const parent = session.parentId
-        ? this.#sessions.get(session.parentId)
-        : undefined;
-      return parent !== undefined && !parent.archived && !session.archived;
-    };
+    const above = new Map<string, string>();
+    for (const session of sessions) {
+      const shown = session.archived ? undefined : this.#shownParent(session);
+      if (shown) above.set(session.id, shown.id);
+    }
+    const nested = (session: SessionRecord) => above.has(session.id);
     for (const session of sessions) {
       // A claims run's session is reached from the Claims page, where the run
       // is listed; one per run would bury the archive. One the human brought
       // back to read is pinned with helm's other sessions of its own.
       if (session.role === "claims" && session.archived) continue;
       if (nested(session)) {
-        spawned.set(session.parentId!, [
-          ...(spawned.get(session.parentId!) ?? []),
-          session,
-        ]);
+        const parentId = above.get(session.id)!;
+        spawned.set(parentId, [...(spawned.get(parentId) ?? []), session]);
       }
       if (
         (session.role === "orchestrator" || session.role === "claims") &&
@@ -3893,10 +3893,8 @@ export class HelmApp extends LitElement {
       // listed above the fold, in its place below as well, until opened.
       else if (answerUnread(session)) answers.push(session);
       if (nested(session)) {
-        children.set(session.parentId!, [
-          ...(children.get(session.parentId!) ?? []),
-          session,
-        ]);
+        const parentId = above.get(session.id)!;
+        children.set(parentId, [...(children.get(parentId) ?? []), session]);
       } else if (session.archived) archived.push(session);
       else roots.push(session);
     }
@@ -3915,12 +3913,15 @@ export class HelmApp extends LitElement {
         depth === 0 && !named ? baseName(session.group) : "",
         session.cwd === session.group ? "" : baseName(session.cwd),
       ].filter(Boolean).join(" › ");
+      // Started by a session now archived: where it came from stays said.
+      const from = this.#archivedParent(session);
       const details = [
         serviceAndModel(
           session,
           this.#description?.models[session.profile] ?? [],
         ),
         ...(where ? [where] : []),
+        ...(from ? [`from ${from.title}`] : []),
       ];
       const tone = this.#toneOf(session);
       const toneLabel = tone === "asks"
@@ -3931,7 +3932,11 @@ export class HelmApp extends LitElement {
         needs ? needsText(needs) : toneLabel ?? statusLabel,
         ...details,
       ].join(" · ");
-      const detailsView = [this.#modelName(session), ...(where ? [where] : [])]
+      const detailsView = [
+        this.#modelName(session),
+        ...(where ? [where] : []),
+        ...(from ? [`from ${from.title}`] : []),
+      ]
         .flatMap((part) => [" · ", part]);
       // Where its work stands; a need the row already says is not repeated.
       const chip = phaseChip(session.phase, {
@@ -4425,6 +4430,32 @@ export class HelmApp extends LitElement {
   }
 
   /**
+   * The session a live one is listed under: the nearest above it that is
+   * not archived, past any that are. None, when every one above is.
+   */
+  #shownParent(session: SessionRecord): SessionRecord | undefined {
+    for (
+      let at = session, hops = 0;
+      at.parentId && hops < 8;
+      hops++
+    ) {
+      const parent = this.#sessions.get(at.parentId);
+      if (!parent) return undefined;
+      if (!parent.archived) return parent;
+      at = parent;
+    }
+    return undefined;
+  }
+
+  /** The session that started this one, if the user has archived it. */
+  #archivedParent(session: SessionRecord): SessionRecord | undefined {
+    const parent = session.parentId
+      ? this.#sessions.get(session.parentId)
+      : undefined;
+    return !session.archived && parent?.archived ? parent : undefined;
+  }
+
+  /**
    * One item of Needs you: the session that waits on the user, wherever it
    * is in the tree, as a line or two: what it needs, and the root it is
    * under. Never what is under it: that stays in the tree below.
@@ -4441,13 +4472,12 @@ export class HelmApp extends LitElement {
     // The root it is under, if it is a sub-session: as far up as is in view.
     let root: SessionRecord | undefined;
     for (
-      let at = session, hops = 0;
-      at.parentId && hops < 8;
+      let at: SessionRecord | undefined = session, hops = 0;
+      at && hops < 8;
       hops++
     ) {
-      const parent = this.#sessions.get(at.parentId);
-      if (!parent || parent.archived) break;
-      root = at = parent;
+      at = this.#shownParent(at);
+      if (at) root = at;
     }
     const mark = rowMark(
       { sessionId: session.id, subagentId: null },

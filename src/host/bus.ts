@@ -200,6 +200,21 @@ export const BUS_REVIVED = "helm.bus.revived";
  * worktrees its repository listed then. `native` is `{ worktrees }`.
  */
 export const BUS_FAMILY = "helm.bus.family";
+/**
+ * The current orchestrator took over a live session an archived one had
+ * started; in the adopted session's log, and its new parent's. `native` is
+ * `BusAdopted`.
+ */
+export const BUS_ADOPTED = "helm.bus.adopted";
+
+/** The `native` of a `helm.bus.adopted` event. */
+export interface BusAdopted {
+  /** The parent it had, kept for provenance. */
+  from: { sessionId: string; title: string };
+  to: { sessionId: string; title: string };
+  /** The sessions adopted, in the new parent's event. */
+  adopted?: { sessionId: string; title: string }[];
+}
 /** How lately the user's words must have been typed to interrupt on them. */
 export const INTERRUPT_FRESH_MS = 15 * 60_000;
 /** The `reason` of an interrupt that follows the user stopping a session above. */
@@ -2539,12 +2554,11 @@ export class Bus {
    */
   #requirePeer(caller: StoredSession, target: StoredSession): void {
     const { store } = this.#port;
-    const above = this.#lineage(target, store.listSessions())
-      .find((session) => session.archived);
-    if (above) {
+    // Archiving puts away the session archived, not what it started: one
+    // still live under it is in the user's view, and reachable.
+    if (target.archived) {
       throw new BusError(
-        `${label(target)} was started under ${label(above)}, which the ` +
-          `user archived, so it takes no messages.`,
+        `the user archived ${label(target)}, so it takes no messages.`,
       );
     }
     // The user took it from the caller to direct it themselves, and that
@@ -2809,8 +2823,7 @@ export class Bus {
     const others = sessions.filter((session) =>
       reachable(session) && session.id !== caller.id &&
       session.id !== parent?.id && session.parentId !== caller.id &&
-      !this.#keptFrom(session, caller, sessions) &&
-      !this.#lineage(session, sessions).some((above) => above.archived)
+      !this.#keptFrom(session, caller, sessions) && !session.archived
     );
     const family = [
       line("you", caller),
@@ -2853,7 +2866,11 @@ export class Bus {
         ? "in your family"
         : "other";
       return line(kin, session) + ` provider=${session.provider} ` +
-        (starter ? `started by ${label(starter)}` : "started by the user") +
+        (starter
+          ? `started by ${label(starter)}${
+            starter.archived ? ", archived" : ""
+          }`
+          : "started by the user") +
         ` active=${session.updatedAt}` +
         (this.#widerThan(session, caller, sessions)
           ? " · wider than you: a message waits for the user's yes"
@@ -2884,8 +2901,7 @@ export class Bus {
   }
 
   /**
-   * Sessions the user archived, or that were started under one. They are
-   * in no ordinary listing: the user put them away. This tool of its own is
+   * Sessions the user archived. They are in no ordinary listing: the user put them away. This tool of its own is
    * the one way to them, so that looking in the archive is something an
    * agent sets out to do. What it finds can be read, takes no message, and
    * comes back only by `revive_session`.
@@ -2899,8 +2915,7 @@ export class Bus {
     const found = sessions
       .filter((session) =>
         session.role !== "claims" && session.id !== caller.id &&
-        !this.#keptFrom(session, caller, sessions) &&
-        this.#lineage(session, sessions).some((above) => above.archived) &&
+        !this.#keptFrom(session, caller, sessions) && session.archived &&
         (!query ||
           [session.title, session.cwd, session.repoRoot, session.id].some((
             text,
@@ -2914,15 +2929,11 @@ export class Bus {
       `first. The user put these away: read_session shows what one did, and ` +
       `none takes a message. revive_session brings one back, which undoes ` +
       `what the user did: only where reading it is not enough.`,
-      ...found.slice(0, LIST_ARCHIVED).map((session) => {
-        const above = this.#lineage(session, sessions).slice(1)
-          .find((one) => one.archived);
-        return `- ${
-          session.archived ? "archived" : `under archived ${label(above!)}`
-        }: ${label(session)} status=${session.status} mode=${session.mode} ` +
-          `cwd=${session.cwd} provider=${session.provider} ` +
-          `active=${session.updatedAt}`;
-      }),
+      ...found.slice(0, LIST_ARCHIVED).map((session) =>
+        `- archived: ${label(session)} status=${session.status} ` +
+        `mode=${session.mode} cwd=${session.cwd} ` +
+        `provider=${session.provider} active=${session.updatedAt}`
+      ),
       ...(found.length > LIST_ARCHIVED
         ? [
           `… and ${found.length - LIST_ARCHIVED} more: give \`query\` to ` +
@@ -2961,13 +2972,7 @@ export class Bus {
     }
     const sessions = store.listSessions();
     if (!target.archived) {
-      const above = this.#lineage(target, sessions).find((one) => one.archived);
-      throw new BusError(
-        above
-          ? `${label(target)} is not archived itself: it was put away with ` +
-            `${label(above)}, which started it. Revive that one.`
-          : `${label(target)} is not archived.`,
-      );
+      throw new BusError(`${label(target)} is not archived.`);
     }
     if (this.#widerThan(target, caller, sessions)) {
       throw new BusError(
@@ -4176,17 +4181,15 @@ export class Bus {
     return caller;
   }
 
-  /** A caller that may send over the bus: nothing above it is archived. */
+  /**
+   * A caller that may send over the bus: one not archived. One under an
+   * archived session is in the user's view, and speaks as any other.
+   */
   #sender(callerId: string): StoredSession {
     const caller = this.#caller(callerId);
-    const archived = this.#lineage(caller, this.#port.store.listSessions())
-      .find((session) => session.archived);
-    if (archived) {
+    if (caller.archived) {
       throw new BusError(
-        archived.id === caller.id
-          ? "the user archived this session, so it sends nothing over the bus."
-          : `the user archived ${label(archived)}, which this session ` +
-            `descends from, so it sends nothing over the bus.`,
+        "the user archived this session, so it sends nothing over the bus.",
       );
     }
     return caller;
@@ -4381,7 +4384,7 @@ export class Bus {
       return "vet";
     }
     const above = this.#lineage(session, sessions);
-    if (above.some((one) => one.archived)) return "archived";
+    if (session.archived) return "archived";
     // On the user's fresh word, it cuts in: helm stopped the turn for it.
     const urgent = message.interrupt === true;
     if (message.from === session.parentId) {
@@ -5647,6 +5650,12 @@ export class Bus {
       fresh.id,
       ledgerEvent(BUS_TURN, null, { ...entry, report } satisfies BusTurn),
     ];
+    // An archived orchestrator's work goes to the next one, which adopts
+    // the session (`adopt`): the report waits for it, owed, rather than
+    // being filed with the one the user put away.
+    if (owed && parent?.archived && parent.role === "orchestrator") {
+      return null;
+    }
     const request = fresh.archiveRequest;
     const ask = request?.to === "parent" && !request.report ? request : null;
     if (!owed || !parent || parent.archived) {
@@ -5847,6 +5856,87 @@ export class Bus {
   unarchived(sessionId: string): void {
     this.#flushLater(sessionId);
     for (const below of this.descendants(sessionId)) this.#flushLater(below.id);
+    // Reports an archived orchestrator's children kept owed for an heir.
+    for (const child of this.#port.store.childrenOf(sessionId)) {
+      if (this.#turnEnd(child)) this.#deliverReport(child.id);
+    }
+  }
+
+  /**
+   * The live sessions an archived one left behind: those it started that
+   * are not archived, and those started under an archived one of them, at
+   * any remove. What a live one started stays with it.
+   */
+  orphans(sessionId: string): StoredSession[] {
+    const sessions = this.#port.store.listSessions();
+    const left: StoredSession[] = [];
+    const walk = (parentId: string, depth: number) => {
+      if (depth > 64) return;
+      for (const child of sessions) {
+        if (child.parentId !== parentId) continue;
+        if (child.archived) walk(child.id, depth + 1);
+        else left.push(child);
+      }
+    };
+    walk(sessionId, 0);
+    return left;
+  }
+
+  /**
+   * The orchestrator in use takes over what an archived one left live: each
+   * becomes its child, for the page's tree, the bus, its reports and the
+   * family's limits. The parent it had is kept in its log. A report it owed
+   * the archived one goes to the heir. The adopted are told nothing more
+   * than any child is: the heir briefs them.
+   */
+  adopt(fromId: string, heirId: string): StoredSession[] {
+    const { store } = this.#port;
+    const from = store.session(fromId);
+    const heir = store.session(heirId);
+    if (!from || !heir || !from.archived || heir.archived) return [];
+    // Never under itself, or under one it started.
+    const above = new Set(this.lineage(heirId).map((one) => one.id));
+    const adopted = this.orphans(fromId).filter((one) => !above.has(one.id));
+    if (adopted.length === 0) return [];
+    const link = (one: StoredSession) => ({
+      sessionId: one.id,
+      title: one.title,
+    });
+    const events: [string, NewEvent][] = [];
+    for (const child of adopted) {
+      const was = child.parentId ? store.session(child.parentId) : undefined;
+      store.updateSession(child.id, { parentId: heir.id }, { touch: false });
+      events.push([
+        child.id,
+        ledgerEvent(
+          BUS_ADOPTED,
+          `Now a child of ${label(heir)}: ${
+            label(was ?? from)
+          }, which started it, is archived`,
+          { from: link(was ?? from), to: link(heir) } satisfies BusAdopted,
+        ),
+      ]);
+    }
+    events.push([
+      heir.id,
+      ledgerEvent(
+        BUS_ADOPTED,
+        `Took over ${adopted.length} live session(s) left by ` +
+          `${label(from)}, which is archived: ${adopted.map(label).join(", ")}`,
+        {
+          from: link(from),
+          to: link(heir),
+          adopted: adopted.map(link),
+        } satisfies BusAdopted,
+      ),
+    ]);
+    this.#port.append(events);
+    for (const child of adopted) {
+      const fresh = store.session(child.id);
+      if (fresh && this.#turnEnd(fresh)) this.#deliverReport(child.id);
+      else this.#flushLater(child.id);
+    }
+    return adopted.map((one) => store.session(one.id) ?? one);
   }
 
   /**

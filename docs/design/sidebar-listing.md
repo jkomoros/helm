@@ -53,6 +53,10 @@ them brings its context along.
   after it was last opened (`UNFOLD_MS` in `src/client/subagents.ts`), so the
   tree drifts back to quiet instead of accumulating open branches.
 - "N done" folds stay as they are.
+- Archiving a session never hides another. A live session whose parent is
+  archived is listed under the nearest live session above it, or as a root whose
+  row says "from _the archived parent_". (An archived orchestrator's live
+  sessions are adopted by the next orchestrator, so they are its children.)
 
 ### 3. How a sub-session surfaces
 

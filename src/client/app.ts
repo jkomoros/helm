@@ -4878,16 +4878,16 @@ export class HelmApp extends LitElement {
       : tone === "asks"
       ? asksLabel(session) ?? TONE_LABEL[tone]
       : TONE_LABEL[tone];
-    // The root it is under, if it is a sub-session: as far up as is in view.
-    let root: SessionRecord | undefined;
+    // The session it is under, if it is a sub-session: its parent, as near
+    // as is in view (the root would say "in the orchestrator" of nearly
+    // every one). The whole path is in the tooltip and on its overview.
+    const parent = this.#shownParent(session);
+    const path: string[] = [];
     for (
-      let at: SessionRecord | undefined = session, hops = 0;
+      let at: SessionRecord | undefined = parent, hops = 0;
       at && hops < 8;
-      hops++
-    ) {
-      at = this.#shownParent(at);
-      if (at) root = at;
-    }
+      hops++, at = this.#shownParent(at)
+    ) path.unshift(at.title);
     const mark = rowMark(
       { sessionId: session.id, subagentId: null },
       this.#place(),
@@ -4903,7 +4903,7 @@ export class HelmApp extends LitElement {
             class="session-row needs-item ${mark}"
             aria-current="${mark === "current" ? "page" : "false"}"
             href="#/s/${session.id}"
-            title="${root ? `In ${root.title}` : nothing}"
+            title="${parent ? `In ${path.join(" › ")}` : nothing}"
             @contextmenu="${(event: MouseEvent) =>
               this.#menuEvent(event, menu)}"
             @long-press="${(event: CustomEvent<Point>) =>
@@ -4924,8 +4924,8 @@ export class HelmApp extends LitElement {
                 }">${
                   toneLabel ??
                     STATUS_LABEL[session.status]
-                }</span>`}${root
-                ? html`<span class="needs-in"> · in ${root.title}</span>`
+                }</span>`}${parent
+                ? html`<span class="needs-in"> · in ${parent.title}</span>`
                 : nothing}</span>
             </span>
             ${held > 0
@@ -9968,16 +9968,22 @@ export class HelmApp extends LitElement {
               : nothing}
             ${session.parentId
               ? html`
-                <a
-                  href="#/s/${session.parentId}"
-                  title="${tip(
-                    "The session that started this one over the bus",
-                    "go-parent",
-                  )}"
-                  @click="${() =>
-                    this.#viewChoice.set(session.parentId!, "overview")}"
-                >sub-agent of ${this.#sessions.get(session.parentId)?.title ??
-                  session.parentId}</a>
+                ${view === "overview" && this.#sessions.has(session.parentId)
+                  // The family strip at the top of the overview names it.
+                  ? nothing
+                  : html`
+                    <a
+                      href="#/s/${session.parentId}"
+                      title="${tip(
+                        "The session that started this one over the bus",
+                        "go-parent",
+                      )}"
+                      @click="${() =>
+                        this.#viewChoice.set(session.parentId!, "overview")}"
+                    >sub-agent of ${this.#sessions.get(session.parentId)
+                      ?.title ??
+                      session.parentId}</a>
+                  `}
                 <button
                   class="plain"
                   title="Make it a session of your own: it stops answering to the session that started it, which is told. It is not stopped."

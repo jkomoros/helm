@@ -19,7 +19,6 @@ import {
 } from "../src/schema.ts";
 import {
   COMMAND_KINDS,
-  COMMAND_SCHEMAS,
   MESSAGE_SCHEMAS,
   parseClientMessage,
 } from "../src/web/protocol.ts";
@@ -111,19 +110,7 @@ Deno.test("object keeps only its fields and leaves undefined ones out", () => {
  */
 const SAMPLES: { [K in Command["kind"]]: Record<string, unknown> } = {
   "start": { cwd: "/tmp", prompt: "hi" },
-  "start-team": {
-    title: "T",
-    concurrent: 1,
-    starts: [{
-      cwd: "/tmp",
-      prompt: "p",
-      title: "t",
-      provider: "claude",
-      profile: "p1",
-      pinUntil: null,
-      deadline: null,
-    }],
-  },
+  "start-team": {}, // refused: only helm builds one (below)
   "spare-offer": {
     action: "start",
     profile: "p1",
@@ -216,6 +203,7 @@ Deno.test("every command kind has a schema, and takes a valid command", () => {
     Object.keys(SAMPLES).sort(),
   );
   for (const kind of COMMAND_KINDS) {
+    if (kind === "start-team") continue;
     const parsed = command({ kind, ...SAMPLES[kind] });
     assertEquals(parsed.kind, kind);
     assertEquals(parsed.id, "c1");
@@ -276,6 +264,7 @@ Deno.test("unknown types and kinds, and bad envelopes, are refused", () => {
   assertThrows(() => parseClientMessage("[]", "a"), SchemaError);
   assertThrows(() => parseClientMessage("{", "a"), SyntaxError);
   refused({ kind: "nope" }, "unknown command kind");
+  refused({ kind: "start-team", title: "t" }, "not sent by a page");
   refused({ kind: "constructor" }, "unknown command kind");
   assertThrows(
     () =>

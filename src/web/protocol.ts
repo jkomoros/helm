@@ -23,7 +23,6 @@ import type { SpareOffer } from "../host/spare-offer.ts";
 import type { SpareRun } from "../host/spare-run.ts";
 import { MAX_RELATED } from "../host/related-note.ts";
 import type { OverviewDiff } from "./overview-diff.ts";
-import type { TeamStart } from "../host/teams.ts";
 import {
   anyRecord,
   bool,
@@ -519,24 +518,9 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     deadline: notFromSender,
     teamId: notFromSender,
   },
-  "start-team": {
-    title: text(200),
-    concurrent: int({ min: 1, max: 100 }),
-    starts: list(
-      object<TeamStart>({
-        cwd: text(4096),
-        prompt: text(MAX_TEXT),
-        title: text(200),
-        worktree: optional(text(100)),
-        provider: oneOf(PROVIDER_IDS),
-        profile: text(),
-        pinUntil: nullable(positive),
-        deadline: nullable(positive),
-        tag: optional(text(200)),
-      }),
-      100,
-    ),
-  },
+  // Only helm builds a team start (Start these on a spare-quota offer,
+  // `spare-offer`); a page that sends one is refused.
+  "start-team": { custom: notFromPage("start-team") },
   "spare-offer": {
     action: oneOf(["start", "snooze", "never", "allow"]),
     profile: text(500),
@@ -823,6 +807,17 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
   "claims-import": {},
   "claims-run": { run: oneOf(["extract", "wording", "garden"]) },
 };
+
+/** A command kind only helm itself issues: refused from a page. */
+function notFromPage<K extends CommandKind>(
+  kind: K,
+): Schema<CommandBody<K>> {
+  return {
+    parse() {
+      throw new SchemaError(`${kind} is not sent by a page`);
+    },
+  };
+}
 
 function join(path: string, key: string): string {
   return path ? `${path}.${key}` : key;

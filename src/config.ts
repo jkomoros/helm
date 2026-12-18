@@ -259,21 +259,26 @@ export interface HelmConfig {
    */
   lifecycleWatch: WatchConfig;
   /**
-   * Remote machines whose CPU the page graphs, a small chip each
+   * Remote machines whose load the page graphs, a small chip each
    * (`src/host/cpu-watch.ts`):
    *
    * ```json
    * "cpuWatch": { "remotes": [
    *   { "name": "cloud",
-   *     "command": "ssh host.example vmstat -n 5 | awk 'NR>3 { print 100 - $15; fflush() }'" }
+   *     "command": "ssh host.example 'echo <base64 of a /proc reader> | base64 -d | sh'" }
    * ] }
    * ```
    *
-   * `command` runs with `/bin/sh -c` and keeps running, printing one
-   * CPU-busy percent (0 to 100) a line; helm starts it again with a backoff
-   * when it ends. `hotPercent` (80) and `hotMinutes` (5): busy at or over
-   * that for that long tints the chip. Keys helm does not know are ignored,
-   * so a config written for a newer helm does not stop an older one.
+   * `command` runs with `/bin/sh -c` and keeps running, printing a line
+   * every few seconds: named values, any of `cpu=34 mem=1.2 io=8.5` (CPU
+   * busy percent; memory pressure, the percent of time tasks stalled on
+   * memory, Linux PSI `some avg10`; disk latency in ms), or a bare number
+   * for CPU alone. docs/remote-watch.md has a reader to send. helm starts it
+   * again with a backoff when it ends. Each sparkline goes amber and red at
+   * thresholds per metric; `hotPercent` (80) is CPU's red, and any metric
+   * red for `hotMinutes` (5) tints the chip. Keys helm does not know are
+   * ignored, so a config written for a newer helm does not stop an older
+   * one.
    */
   cpuWatch: CpuWatchConfig;
 }

@@ -3,7 +3,7 @@
  * arrives over the WebSocket; this element holds the page's copy of it.
  */
 
-import { html, LitElement, nothing, type TemplateResult } from "lit";
+import { html, LitElement, nothing, svg, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
 import type {
@@ -6183,8 +6183,9 @@ export class HelmApp extends LitElement {
   }
 
   /**
-   * A small chip for each remote machine's CPU, always there: a sparkline
-   * of the last half hour and the latest value. Clicking one opens the
+   * A small chip for each remote machine, always there: for each metric
+   * its command reports (CPU, memory pressure, disk latency), a sparkline of
+   * the last half hour coloured by severity, and the latest value. Clicking one opens the
    * new-session form with a prompt to look into it.
    */
   #remoteCpuView(): TemplateResult | typeof nothing {
@@ -6199,14 +6200,32 @@ export class HelmApp extends LitElement {
               @click="${() => this.#lookIntoCpu(chip.prompt)}"
             >
               <span class="name">${chip.name}</span>
-              <svg viewBox="0 0 ${chip.width} ${chip.height}" width="${chip
-                .width}"
-                height="${chip.height}" aria-hidden="true"
-              >
-                <rect width="${chip.width}" height="${chip.height}" rx="1.5" />
-                <path d="${chip.path}" />
-              </svg>
-              <span class="value">${chip.value}</span>
+              ${chip.metrics.length === 0
+                ? html`<span class="metric off"><span class="value"
+                    >no data</span></span>`
+                : chip.metrics.map((metric) =>
+                  html`
+                    <span class="metric ${metric.level}">
+                      ${chip.metrics.length > 1
+                        ? html`<span class="label">${metric.label}</span>`
+                        : nothing}
+                      <svg viewBox="0 0 ${chip.width} ${chip.height}"
+                        width="${chip.width}" height="${chip.height}"
+                        aria-hidden="true"
+                      >
+                        <rect width="${chip.width}" height="${chip
+                          .height}" rx="2" />
+                        ${metric.runs.map((run) =>
+                          svg`
+                            <path class="area ${run.level}" d="${run.area}" />
+                            <path class="line ${run.level}" d="${run.line}" />
+                          `
+                        )}
+                      </svg>
+                      <span class="value">${metric.value}</span>
+                    </span>
+                  `
+                )}
             </button>
           `;
         })}

@@ -2329,22 +2329,47 @@ export interface LoadStatus {
   sessions: SessionLoad[];
 }
 
-/**
- * A remote machine's CPU, for its sparkline chip (`cpu-watch.ts`): a busy
- * percent, 0 to 100, of the whole machine.
- */
-export interface RemoteCpuStatus {
+/** What a remote machine's watch command can report (`cpu-watch.ts`). */
+export type RemoteMetricKey = "cpu" | "mem" | "io";
+
+/** How bad a value is: under `warn`, from `warn`, from `crit`. */
+export type RemoteLevel = "ok" | "warn" | "crit";
+
+/** One metric of a remote machine, for its sparkline. */
+export interface RemoteMetric {
+  key: RemoteMetricKey;
+  /** "cpu", "mem", "io": shown on the chip. */
+  label: string;
+  /** "CPU busy", "Memory pressure", "Disk latency": shown on hover. */
   name: string;
+  unit: "%" | "ms";
   /** One per minute of the last half hour, oldest first; null for none. */
   points: (number | null)[];
-  /** The latest sample, or null when there is none fresh: no data. */
+  /** The latest value, or null when there is none fresh. */
   current: number | null;
   /** Over the half hour kept. */
   min: number | null;
   max: number | null;
+  /** Amber from this, red from `crit`. */
+  warn: number;
+  crit: number;
+  /** The sparkline's top: values over it are drawn at it. */
+  top: number;
+  /** At or over `crit` for the whole of the span it must hold. */
+  hot: boolean;
+}
+
+/**
+ * A remote machine, for its sparkline chip (`cpu-watch.ts`): each metric its
+ * command reports, in a fixed order (CPU, memory pressure, disk latency).
+ */
+export interface RemoteCpuStatus {
+  name: string;
+  /** Those the command has reported in the half hour kept. */
+  metrics: RemoteMetric[];
   /** When the latest sample came (ms). */
   lastAt: number | null;
-  /** Over the threshold for the whole of the span it must hold. */
+  /** A metric is hot. */
   hot: boolean;
   /** Why there is no data: "exited 255", "silent". */
   error?: string;

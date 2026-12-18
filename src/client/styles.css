@@ -1500,7 +1500,9 @@ button.plain.show-done.open .chevron {
 .remote-cpu-chip {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  flex-wrap: wrap;
+  gap: 1px 5px;
+  text-align: left;
   padding: 0;
   font: inherit;
   font-size: 11px;
@@ -1515,30 +1517,66 @@ button.plain.show-done.open .chevron {
   color: var(--text);
 }
 
+.remote-cpu-chip .metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.remote-cpu-chip .label {
+  font-size: 9.5px;
+  text-transform: none;
+  opacity: 0.75;
+}
+
 .remote-cpu-chip svg {
   flex: none;
   overflow: visible;
 }
 
-.remote-cpu-chip path {
+.remote-cpu-chip rect {
+  fill: currentColor;
+  opacity: 0.08;
+}
+
+.remote-cpu-chip path.line {
   fill: none;
-  stroke: currentColor;
-  stroke-width: 1.1;
+  stroke: var(--lvl);
+  stroke-width: 1.5;
   stroke-linejoin: round;
   stroke-linecap: round;
 }
 
-.remote-cpu-chip rect {
-  fill: currentColor;
-  opacity: 0.1;
+.remote-cpu-chip path.area {
+  fill: var(--lvl);
+  stroke: none;
+  opacity: 0.22;
 }
 
-.remote-cpu-chip.hot {
-  color: var(--waiting);
+.remote-cpu-chip .ok {
+  --lvl: var(--working);
+}
+
+.remote-cpu-chip .warn {
+  --lvl: var(--waiting);
+}
+
+.remote-cpu-chip .crit {
+  --lvl: var(--error);
+}
+
+.remote-cpu-chip .metric.warn .value,
+.remote-cpu-chip .metric.crit .value {
+  color: var(--lvl);
   font-weight: 650;
 }
 
-.remote-cpu-chip.off .value {
+.remote-cpu-chip.hot .name {
+  color: var(--error);
+  font-weight: 650;
+}
+
+.remote-cpu-chip .metric.off .value {
   font-style: italic;
 }
 

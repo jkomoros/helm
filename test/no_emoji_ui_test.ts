@@ -31,7 +31,7 @@ const ALLOWED: [string, RegExp][] = [
   ["usage.ts", /^\s*(claude|codex|antigravity): "[✻◆◐]",$/],
   // A label menu as a native <select>, and a tooltip naming the ⋯ menu.
   ["transcript-view.ts", /<option value="" selected>⋯<\/option>/],
-  ["app.ts", /title="[^"]*the ⋯ menu/],
+  ["limits-view.ts", /title="[^"]*the ⋯ menu/],
   // A multiplication sign in prose, and a viewport's size.
   ["claims-view.ts", /×/],
   ["app.ts", /innerWidth\}×\$\{innerHeight/],

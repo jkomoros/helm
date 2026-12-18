@@ -4,7 +4,7 @@
  */
 
 import { proposalTerms, proposalWhere } from "../host/proposal.ts";
-import { html, LitElement, nothing, svg, type TemplateResult } from "lit";
+import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
 import type {
@@ -31,7 +31,6 @@ import type {
   RemoteCpuStatus,
   SendDraft,
   SessionDetails,
-  SessionLoad,
   SessionOverview,
   SessionRecord,
   SessionTemplate,
@@ -171,13 +170,11 @@ import {
   quoteRange,
 } from "./overview-view.ts";
 import { MAIN_SCOPE, Transcript } from "./model.ts";
-import { type Spare, spareOf } from "../host/spare.ts";
 import { DreamsPane } from "./dreams-view.ts";
 import { offerLine, type SpareOffer } from "../host/spare-offer.ts";
 import { allowRulesPage } from "./allow-rules-view.ts";
 import "./browser-view.ts";
 import { shellCommand, shellCwd, suggestRule } from "../host/allow-rules.ts";
-import { forecastCoverage } from "../host/forecast.ts";
 import { Outbox, type Outgoing, withRestoredText } from "./outbox.ts";
 import { lifecycleChime, Sounds } from "./sounds.ts";
 import {
@@ -188,48 +185,22 @@ import {
   surpriseRate,
   type TellMeModel,
 } from "./tell-me.ts";
-import { heldFor, NOT_QUIET, quietHeld, quietSheet } from "./quiet-view.ts";
+import { NOT_QUIET, quietHeld, quietSheet } from "./quiet-view.ts";
 import "./quiet-banner.ts";
 import { type QuietAction, QuietAlerts } from "./quiet-alerts.ts";
 import {
-  blockedUntil,
-  blockingWindows,
   chooseProfile,
   current as currentLimit,
-  type ForecastLine,
-  forecastLine,
-  KIND_TAG,
-  loginCommand,
   type LoginState,
   loginState,
   nextReset,
   percentOf,
   pickedProfileLabel,
-  type ProfileUsage,
-  profileUsage,
-  PROVIDER_MARK,
-  providerBlockedUntil,
-  providerGlyph,
-  RESET_SOON_MS,
   resetFull,
   resetGlance,
-  resetRowGlance,
-  resetSoon,
-  resetTime,
-  resumeQueue,
   shortProfile,
-  shortRisk,
-  shortRiskGlance,
-  shortRiskLine,
-  shortRiskTitle,
-  shortWindowLabel,
-  spareLine,
   tightest,
-  usageBar,
-  usageLevel,
-  type UsageLevelShown,
   UsagePreference,
-  usageSummary,
   WINDOW_LABEL,
 } from "./usage.ts";
 import {
@@ -238,7 +209,6 @@ import {
   archiveAsk,
   archiveHeld,
   contextGauge,
-  contextRemaining,
   DRAFT_FOLDED_ROWS,
   draftRows,
   fullModelId,
@@ -247,7 +217,7 @@ import {
   prefilledLink,
   serviceAndModel,
 } from "./session-model.ts";
-import { choiceLabel, isTopTier, TOP_TIER_MARK } from "./top-tier.ts";
+import { choiceLabel, isTopTier } from "./top-tier.ts";
 import {
   modelSegments,
   modelTier,
@@ -291,7 +261,6 @@ import { inAppWindow, inMacApp, openInBrowser } from "./app-window.ts";
 import { phaseChip } from "./phase.ts";
 import { kindMark, notesMark } from "./notes-mark.ts";
 import {
-  runStops,
   type SpareMark,
   spareMarks,
   spareMarkView,
@@ -330,7 +299,7 @@ import {
 } from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
-import { copyable, copyButton, writeClipboard } from "./copy.ts";
+import { copyButton, writeClipboard } from "./copy.ts";
 import { cleanCopy, copyRange } from "./clean-copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
@@ -346,9 +315,22 @@ import {
 } from "./quick-route.ts";
 import "./quick-route.ts";
 import { NeedsGrace } from "./needs-grace.ts";
-import { chipText, chipTitle, heavyLoad, machineLine } from "./load.ts";
-import { remoteCpuChip } from "./remote-cpu.ts";
-import { icon, isIconName } from "./icons.ts";
+import { heavyLoad } from "./load.ts";
+import { icon } from "./icons.ts";
+import {
+  contextSection,
+  contextView,
+  cpuLineView,
+  keepAwakeView,
+  type LimitsCtx,
+  limitsView,
+  loadChip,
+  providerBlocked,
+  providerMark,
+  quietChip,
+  remoteCpuView,
+  spares,
+} from "./limits-view.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
@@ -386,11 +368,6 @@ function reserveAgreed(profile: string | undefined): boolean {
       "this session?",
   );
 }
-/** What the usage panel says of a profile it has no figures for. */
-const UNUSED_ABOUT = "Figures appear once a session runs on this account, " +
-  "or when helm asks its provider: at start, and on Refresh. Neither spends " +
-  "any usage.";
-
 /** A reload waits until nothing has been typed for this long. */
 const TYPING_PAUSE_MS = 1500;
 /** And at most this long for commands already sent to be answered. */
@@ -4498,8 +4475,8 @@ export class HelmApp extends LitElement {
                   ${gauge && gauge.level !== "ok"
                     ? html`<span class="context-hot ${gauge.level}" title="${gauge.title}">${gauge.percent}%</span>`
                     : nothing}
-                  ${load ? this.#loadChip(load) : nothing}
-                  ${this.#quietChip(session.id)}
+                  ${load ? loadChip(load) : nothing}
+                  ${quietChip(this.#quiet, session.id)}
                   ${held > 0
                     ? html`<span class="held-count" title="Held acts">${held}</span>`
                     : nothing}
@@ -4732,8 +4709,12 @@ export class HelmApp extends LitElement {
             : nothing}
         </div>
         <footer>
-          ${this.#remoteCpuView()} ${this.#loadView()} ${this
-            .#keepAwakeView()} ${this.#limitsView()}
+          ${((limits) =>
+            html`${remoteCpuView(limits)} ${cpuLineView(limits)} ${
+              keepAwakeView(
+                limits,
+              )
+            } ${limitsView(limits)}`)(this.#limitsCtx())}
           <button
             class="plain shortcuts-button"
             title="${tip("Keyboard shortcuts", "help")}"
@@ -6022,515 +6003,53 @@ export class HelmApp extends LitElement {
     }, wait);
   }
 
-  /**
-   * Usage at the foot of the rail, at one of three sizes: one line that says
-   * only what is worth a glance; a line per profile with the window that
-   * binds it first; or every window with when it resets.
-   */
-  #limitsView(): TemplateResult | typeof nothing {
-    const all = profileUsage(
-      this.#description?.providers ?? [],
-      this.#limits,
-      undefined,
-      this.#login,
-    );
-    if (all.length === 0) return nothing;
-    // Reserve accounts wait behind one muted line at the foot.
-    const { everyday: rows, reserve } = splitReserve(
-      all,
-      (row) => this.#isReserve(row.profile),
-    );
-    const level = this.#usage.level;
-    const show = (next: UsageLevelShown) => {
-      this.#usage.set(next);
-      this.requestUpdate();
-    };
-    const forecast = this.#forecastLine();
-    const blockedLine = this.#blockedLine();
-    const riskLine = this.#riskLine();
-    if (level === "compact") return this.#usageCompact(rows, forecast, show);
-    const expanded = level === "detail";
-    const showing = expanded && this.#showingReserve.has("usage");
-    const reserveLine = reserve.length === 0 ? nothing : html`
-      <button
-        class="reserve-toggle"
-        aria-expanded="${showing}"
-        title="Accounts used only with your permission"
-        @click="${() => {
-          this.#toggleReserve("usage", !showing);
-          if (!expanded) show("detail");
-        }}"
-      >${reserveToggleLabel(reserve.length, showing)}</button>
-    `;
-    return html`
-      <section class="usage open ${expanded ? "expanded" : ""}">
-        <button
-          class="usage-head"
-          title="${tip(
-            expanded ? "Fewer details" : "Fold to one line",
-            "go-usage",
-          )}"
-          aria-expanded="true"
-          @click="${() => show(expanded ? "rows" : "compact")}"
-        >
-          <span class="usage-title">Usage</span>
-          <span class="chevron" aria-hidden="true">▸</span>
-          ${blockedLine || riskLine || forecast
-            ? html`<span class="usage-summary-text">${
-              [
-                blockedLine
-                  ? html`
-                    <span class="usage-blocked-inline"
-                      title="${blockedLine.title}">${icon(
-                        "blocked",
-                      )} ${blockedLine.text}</span>
-                  `
-                  : null,
-                riskLine
-                  ? html`
-                    <span class="usage-risk-inline"
-                      title="${riskLine.title}">${icon("warning")} ${riskLine
-                        .text}</span>
-                  `
-                  : null,
-                forecast
-                  ? html`
-                    <span
-                      class="usage-forecast-inline ${forecast.level}"
-                      title="${forecast.title}"
-                    >${forecastIcon(forecast.level)}${forecast.text}</span>
-                  `
-                  : null,
-              ].filter((part) => part !== null).map((part, i) =>
-                i === 0 ? part : html`<span class="usage-dot">·</span>${part}`
-              )
-            }</span>`
-            : nothing}
-        </button>
-        ${expanded && forecast
-          ? html`<div class="usage-forecast-detail">${forecast.title}${
-            forecast
-                .level === "spare"
-              ? html`
-                <a href="#/dreams">Spend it in Dreams →</a>
-              `
-              : nothing
-          }</div>`
-          : nothing}
-        ${expanded
-          ? html`
-            <div class="usage-forecast-detail">
-              <a href="#" @click="${(event: Event) => {
-                event.preventDefault();
-                this.#openSpend();
-              }}">Quota spend (24h) →</a>
-            </div>
-          `
-          : nothing}
-        ${rows.map((row) =>
-          expanded ? this.#usageDetail(row) : html`
-            <button
-              class="usage-line ${row.state === "signed-out"
-                ? "signed-out"
-                : usageLevel(row.primary)} ${this.#isPaused(row.profile)
-                ? "paused"
-                : ""} ${this.#profileBlocked(row.profile) ? "blocked" : ""}"
-              title="${this.#blockedTitle(row.profile)}${this.#riskTitle(
-                row.profile,
-              )}${this.#isPaused(
-                  row.profile,
-                )
-                ? "Paused: nothing new goes here unless you ask.\n"
-                : ""}${this.#usageTitle(row)}"
-              @click="${() => show("detail")}"
-            >
-              ${this.#usageName(row)} ${this.#profileBlocked(row.profile)
-                ? this.#blockedGlance(row.profile)
-                : this.#profileRisk(row.profile)
-                ? this.#riskGlance(row.profile)
-                : this.#resetGlance(
-                  row.state === "figures" ? row.primary : null,
-                )} ${row.state === "signed-out"
-                ? html`<span class="usage-signin">Sign in</span>`
-                : row.state === "unused"
-                ? html`<span class="usage-none">no usage yet</span>`
-                : this.#usageBar(row)}
-            </button>
-            ${this.#spareOffer(row.profile)} ${this.#resumeQueueView(
-              row.profile,
-            )}
-          `
-        )}
-        ${reserveLine}
-        ${showing
-          ? html`
-            <div class="reserve-list">${reserve.map((row) =>
-              this.#usageDetail(row)
-            )}</div>
-          `
-          : nothing}
-      </section>
-    `;
-  }
-
-  /**
-   * The panel folded to one line: the forecast, amber when a provider runs
-   * dry; the account nearest its limit; any signed out; and a tiny bar per
-   * account. A tap opens the line per profile.
-   */
-  #usageCompact(
-    rows: readonly ProfileUsage[],
-    forecast: ForecastLine | null,
-    show: (level: UsageLevelShown) => void,
-  ): TemplateResult {
-    const { busiest, signedOut } = usageSummary(rows);
-    const parts: TemplateResult[] = [];
-    const blockedLine = this.#blockedLine();
-    if (blockedLine) {
-      parts.push(html`
-        <span class="usage-blocked-inline">${icon("blocked")} ${blockedLine
-          .text}</span>
-      `);
-    }
-    const riskLine = this.#riskLine();
-    if (riskLine) {
-      parts.push(html`
-        <span class="usage-risk-inline">${icon("warning")} ${riskLine
-          .text}</span>
-      `);
-    }
-    if (forecast) {
-      parts.push(html`
-        <span class="usage-forecast-inline ${forecast.level}"
-        >${forecastIcon(forecast.level)}${forecast.text}</span>
-      `);
-    }
-    if (busiest) {
-      parts.push(html`
-        <span class="usage-busiest ${busiest.level}"
-        ><span class="usage-pct">${busiest.percent}%</span> ${this.#profileName(
-          busiest.profile,
-        )}</span>
-      `);
-    }
-    if (signedOut > 0) {
-      parts.push(
-        html`<span class="usage-signin">${signedOut} signed out</span>`,
-      );
-    }
-    const title = [
-      blockedLine?.title ?? "",
-      riskLine?.title ?? "",
-      forecast?.title ?? "",
-      "",
-      ...rows.map((row) =>
-        `${this.#profileName(row.profile)}: ${
-          row.state === "signed-out"
-            ? "signed out"
-            : row.primary
-            ? `${percentOf(row.primary) ?? "—"}%`
-            : "no usage yet"
-        }`
-      ),
-    ].join("\n").trim();
-    return html`
-      <section class="usage compact">
-        <button
-          class="usage-head usage-summary"
-          title="${title}"
-          aria-expanded="false"
-          aria-label="Usage: ${forecast?.text ?? ""}. Show accounts"
-          @click="${() => show("rows")}"
-        >
-          <span class="usage-title">Usage</span>
-          <span class="chevron" aria-hidden="true">▸</span>
-          <span class="usage-summary-text">${parts.map((part, i) =>
-            i === 0 ? part : html`<span class="usage-dot">·</span>${part}`
-          )}</span>
-          <span class="usage-bars" aria-hidden="true">${rows.map((row) => {
-            const percent = row.primary
-              ? row.primary.status === "allowed"
-                ? percentOf(row.primary) ?? 0
-                : 100
-              : 0;
-            const state = row.state === "signed-out"
-              ? "signed-out"
-              : usageLevel(row.primary);
-            return html`
-              <span class="usage-bar ${state}"
-              ><span style="height:${Math.min(percent, 100)}%"></span></span>
-            `;
-          })}</span>
-        </button>
-      </section>
-    `;
-  }
-
-  /**
-   * Whether, at the pace of the last day, every everyday account of a
-   * provider runs dry before a reset. See docs/quota-forecast.md.
-   */
-  #forecastLine(): ForecastLine | null {
-    const forecast = this.#forecastOnly();
-    // A provider running dry outranks spare quota; otherwise spare shows.
-    if (forecast?.level === "warn") return forecast;
-    const spare = spareLine(
-      this.#limits,
-      (profile) => shortProfile(profile),
-    );
-    if (!spare) return forecast;
+  /** What the limits area (limits-view.ts) reads, and how it acts. */
+  #limitsCtx(): LimitsCtx {
     return {
-      level: "spare",
-      text: spare.text,
-      title: forecast ? `${spare.title}\n\n${forecast.title}` : spare.title,
+      description: this.#description,
+      limits: this.#limits,
+      sessions: this.#sessions,
+      load: this.#load,
+      keepAwake: this.#keepAwake,
+      remoteCpu: this.#remoteCpu,
+      usageLevel: this.#usage.level,
+      showingReserve: this.#showingReserve.has("usage"),
+      openQueues: this.#openQueues,
+      busy: this.#busy,
+      login: this.#login,
+      isReserve: (profile) => this.#isReserve(profile),
+      isPaused: (profile) => this.#isPaused(profile),
+      profileName: (profile) => this.#profileName(profile),
+      accountLabel: (profile) => this.#accountLabel(profile),
+      accountTitle: (profile) => this.#accountTitle(profile),
+      providerOf: (id) => this.#providerOf(id),
+      showUsage: (level) => {
+        this.#usage.set(level);
+        this.requestUpdate();
+      },
+      toggleReserve: (show) => this.#toggleReserve("usage", show),
+      toggleQueue: (profile) => {
+        if (this.#openQueues.has(profile)) this.#openQueues.delete(profile);
+        else this.#openQueues.add(profile);
+        this.requestUpdate();
+      },
+      openSpend: () => this.#openSpend(),
+      openRunning: () => this.#openRunning(),
+      setPaused: (profile, paused) => this.#setPaused(profile, paused),
+      checkProfile: (profile) => void this.#checkProfile(profile),
+      spendSpare: (profile) =>
+        void this.#command(
+          { kind: "spend-spare", profile },
+          `spend:${profile}`,
+        ),
+      revealSpare: (run) => this.#revealSpare(run),
+      moveQueued: (id, action) =>
+        void this.#command(
+          { kind: "wait", sessionId: id, action },
+          `wait:${id}`,
+        ),
+      lookIntoCpu: (prompt) => void this.#lookIntoCpu(prompt),
     };
-  }
-
-  /** Each everyday account with a run's worth spare, soonest reset first. */
-  #spares(): Spare[] {
-    const now = Date.now();
-    return [...new Set(this.#limits.map((limit) => limit.profile))]
-      .filter((profile) =>
-        !this.#isReserve(profile) && !this.#isPaused(profile)
-      )
-      .flatMap((profile) => {
-        const spare = spareOf(
-          this.#limits.filter((limit) => limit.profile === profile),
-          now,
-        );
-        return spare ? [spare] : [];
-      })
-      .sort((a, b) => a.resetsAt - b.resetsAt);
-  }
-
-  /**
-   * When the first account of a provider helm may pick lifts its usage
-   * limit, ms, if every one is blocked; null when one is free.
-   */
-  #providerBlocked(provider: string): number | null {
-    const profiles = this.#providerOf(provider)?.profiles ?? [];
-    return providerBlockedUntil(
-      profiles,
-      this.#limits,
-      (profile) => this.#isReserve(profile) || this.#isPaused(profile),
-      (profile) => this.#login(profile),
-    );
-  }
-
-  /**
-   * The Usage head's alarm, ahead of the forecast: each provider whose every
-   * account is blocked by its usage limit, and when the first lifts. Null
-   * when none is.
-   */
-  #blockedLine(): { text: string; title: string } | null {
-    const blocked = (this.#description?.providers ?? []).flatMap((each) => {
-      const until = this.#providerBlocked(each.id);
-      return until === null ? [] : [{ label: each.label, until }];
-    });
-    if (blocked.length === 0) return null;
-    return {
-      text: blocked.map((each) =>
-        `${each.label} blocked until ${resetGlance(each.until / 1000)}`
-      ).join(" · "),
-      title: blocked.map((each) =>
-        `Every ${each.label} account is at its usage limit until ` +
-        `${resetFull(each.until / 1000)}. helm sends no new work there ` +
-        "until then, and resumes sessions the limit stopped."
-      ).join("\n"),
-    };
-  }
-
-  #forecastOnly(): ForecastLine | null {
-    return forecastLine(
-      forecastCoverage(
-        this.#description?.providers ?? [],
-        this.#limits,
-        (profile) =>
-          !this.#isReserve(profile) && this.#login(profile) !== "signed-out",
-        Date.now(),
-      ),
-      (provider) => this.#providerOf(provider)?.label ?? provider,
-    );
-  }
-
-  #usageName(row: ProfileUsage): TemplateResult {
-    const provider = row.provider && this.#providerOf(row.provider);
-    return html`
-      <span class="usage-glyph ${row.provider ?? ""} ${providerClass(
-        row.provider,
-      )}" title="${provider ? provider.label : ""}"
-      >${row.provider ? providerMark(row.provider) : "·"}</span>
-      <span class="usage-name">${this.#profileName(
-        row.profile,
-      )}${this.#isReserve(
-          row.profile,
-        )
-        ? html`
-          <span
-            class="usage-reserve"
-            title="A reserve account, used only with your permission"
-          >reserve</span>
-        `
-        : nothing}${this.#isPaused(row.profile)
-        ? html`
-          <span
-            class="usage-paused"
-            title="Paused: nothing new goes here unless you ask for it"
-          >paused</span>
-        `
-        : nothing}</span>
-    `;
-  }
-
-  /** Pauses or resumes an account, in the open usage panel. */
-  #pauseToggle(profile: string): TemplateResult {
-    const paused = this.#isPaused(profile);
-    const busy = this.#busy.has(`pause:${profile}`);
-    return html`
-      <button
-        type="button"
-        class="usage-pause"
-        ?disabled="${busy}"
-        aria-pressed="${paused}"
-        title="${paused
-          ? "Paused: no new session or sub-agent is sent to this account " +
-            "unless you ask. Resume to let helm and agents use it again."
-          : "Active: helm and agents may send new work here. Pause to " +
-            "keep new work off it; running sessions go on."}"
-        @click="${() => this.#setPaused(profile, !paused)}"
-      >${paused ? "Resume" : "Pause"}</button>
-    `;
-  }
-
-  /** When a profile's usage limit lifts, ms, if it is blocked now. */
-  #profileBlocked(profile: string): number | null {
-    return blockedUntil(
-      this.#limits.filter((limit) => limit.profile === profile),
-    );
-  }
-
-  /** In the reset's place, in the alert colour: "blocked · lifts 12:02p". */
-  #blockedGlance(profile: string): TemplateResult {
-    const until = this.#profileBlocked(profile);
-    return html`<span class="usage-when blocked">blocked · lifts ${
-      until ? resetGlance(until / 1000) : ""
-    }</span>`;
-  }
-
-  /** The hover's first lines for a blocked profile; empty if it is not. */
-  #blockedTitle(profile: string): string {
-    const until = this.#profileBlocked(profile);
-    if (until === null) return "";
-    const why = blockingWindows(
-      this.#limits.filter((limit) => limit.profile === profile),
-    );
-    return `Blocked by its usage limit until ${resetFull(until / 1000)}` +
-      `${why.length > 0 ? ` (${why.join("; ")})` : ""}. helm sends no new ` +
-      "work here until then, and resumes sessions the limit stopped.\n\n";
-  }
-
-  /** A 5-hour window of a profile on pace to hit its limit before reset. */
-  #profileRisk(profile: string) {
-    return shortRisk(
-      this.#limits.filter((limit) => limit.profile === profile),
-    );
-  }
-
-  /** In the reset's place, in the warning colour: "5h 35% → ~11:40a". */
-  #riskGlance(profile: string): TemplateResult {
-    const risk = this.#profileRisk(profile);
-    return html`<span class="usage-when risk">${
-      risk ? shortRiskGlance(risk) : ""
-    }</span>`;
-  }
-
-  /** The hover's first lines for a profile at risk; empty if it is not. */
-  #riskTitle(profile: string): string {
-    const risk = this.#profileRisk(profile);
-    return risk ? `${shortRiskTitle(risk)}\n\n` : "";
-  }
-
-  /**
-   * The Usage head's warning, after any block: each account helm may pick
-   * on pace to hit a 5-hour limit before it resets. Null when none is.
-   */
-  #riskLine(): { text: string; title: string } | null {
-    const profiles = [...new Set(this.#limits.map((limit) => limit.profile))]
-      .filter((profile) =>
-        !this.#isReserve(profile) && this.#login(profile) !== "signed-out"
-      );
-    return shortRiskLine(
-      this.#limits,
-      profiles,
-      (profile) => shortProfile(profile),
-    );
-  }
-
-  /** When the window shown resets, tiny and muted; blank when unknown. */
-  #resetGlance(limit: ProfileLimit | null): TemplateResult {
-    const resetsAt = limit?.resetsAt ?? null;
-    const label = resetRowGlance(resetsAt);
-    const soon = resetSoon(resetsAt);
-    return html`
-      <span
-        class="usage-when ${soon ? "soon" : ""}"
-        title="${label
-          ? `Resets ${resetFull(resetsAt)}${
-            soon ? ": what is left of the window goes then." : ""
-          }`
-          : ""}"
-      >${label}</span>
-    `;
-  }
-
-  /**
-   * Under an account's usage row, when its window resets soon with a run's
-   * worth spare: how much would go unused, and **Spend it**, right there
-   * (docs/spare-quota.md, the nudge). While a run spends it, when it stops.
-   */
-  #spareOffer(profile: string): TemplateResult | typeof nothing {
-    const spare = this.#spares().find((each) => each.profile === profile);
-    const going = (this.#description?.spareRuns ?? []).find((run) =>
-      run.profile === profile && run.endedAt === null
-    );
-    if (going) {
-      return html`
-        <div class="usage-spare-offer going">
-          <button
-            type="button"
-            class="plain spare-reveal"
-            title="Show the sessions spending it: each is marked with a spark"
-            @click="${() => this.#revealSpare(going)}"
-          >${icon("spark")} Spending spare quota · stops ${resetGlance(
-            runStops(going) / 1000,
-          )}</button>
-        </div>
-      `;
-    }
-    if (!spare || spare.resetsAt - Date.now() > RESET_SOON_MS) return nothing;
-    return html`
-      <div class="usage-spare-offer">
-        <span
-          title="Would go unused at the reset even if you came in now with your busiest stretch of work."
-        >${icon("spark")} ~${Math.round(
-          spare.spendable * 100,
-        )}% would go unused at ${resetGlance(
-          spare.resetsAt / 1000,
-        )}</span>
-        <button
-          type="button"
-          title="Start a run on this account: it works down the Dreams list until ${resetGlance(
-            spare.cutoff / 1000,
-          )}, and stops at ready pull requests"
-          ?disabled="${this.#busy.has(`spend:${profile}`)}"
-          @click="${() =>
-            this.#command(
-              { kind: "spend-spare", profile },
-              `spend:${profile}`,
-            )}"
-        >Spend it</button>
-      </div>
-    `;
   }
 
   /**
@@ -6553,85 +6072,6 @@ export class HelmApp extends LitElement {
     location.hash = `#/s/${run.rootId}`;
   }
 
-  /** A window's bar and percentage; a muted dash while nothing is known. */
-  #usageMeter(limit: ProfileLimit | null): TemplateResult {
-    if (!limit) return html`<span class="usage-none">—</span>`;
-    const percent = percentOf(limit);
-    const width = limit.status === "allowed" ? percent ?? 0 : 100;
-    return html`
-      <span class="meter"><span style="width:${width}%"></span></span>
-      <span class="usage-pct">${percent !== null
-        ? `${percent}%`
-        : limit.status === "allowed"
-        ? "—"
-        : "limit"}</span>
-    `;
-  }
-
-  /**
-   * A profile's one bar, read the same on every row: the all-models week
-   * fills it and gives the percentage. Each other window is a tick on the
-   * same scale (5-hour hanging from the top, the week standing below, the
-   * top-tier model's a tall violet one); one at 80% or more turns its tick
-   * amber or red and puts its small tag (`5h`, or the top tier's spark) after the percentage.
-   */
-  #usageBar(row: ProfileUsage): TemplateResult {
-    const bar = usageBar(row.limits);
-    if (!bar) return this.#usageMeter(row.primary);
-    const percent = bar.primary.status === "allowed"
-      ? percentOf(bar.primary)
-      : 100;
-    // A provider with no weekly figure says which window it shows instead;
-    // a secondary window near its limit takes the slot, in its level's colour.
-    const own = bar.kind === "week" ? "" : KIND_TAG[bar.kind];
-    return html`
-      <span class="usage-bar-row">
-        <span class="meter"><span style="width:${bar.fill}%"></span></span>
-        ${bar.ticks.map((tick) =>
-          html`
-            <span
-              class="usage-tick ${tick.kind} ${tick.level}"
-              style="left:${tick.at}%"
-            ></span>
-          `
-        )}
-      </span>
-      <span class="usage-pct">${percent === null ? "—" : `${percent}%`}<span
-          class="usage-tag ${bar.flag
-            ? `${bar.flag.kind} ${bar.flag.level}`
-            : ""}"
-          title="${bar.flag ? shortWindowLabel(bar.flag.window) : ""}"
-        >${tagView(bar.flag?.tag ?? own)}</span></span>
-    `;
-  }
-
-  /** Who the profile is, and each window with when it resets. */
-  #usageTitle(row: ProfileUsage): string {
-    if (row.state === "signed-out") {
-      return `${row.profile} is not signed in. Open to see how to sign in.`;
-    }
-    return [
-      this.#accountTitle(row.profile),
-      "",
-      ...row.limits.map((limit) =>
-        `${limit === row.primary ? "▸ " : "   "}${this.#windowTitle(limit)}`
-      ),
-      row.state === "unused" ? `No usage seen yet. ${UNUSED_ABOUT}` : "",
-    ].join("\n").trim();
-  }
-
-  #windowTitle(limit: ProfileLimit): string {
-    const percent = percentOf(limit);
-    const reset = resetTime(limit.resetsAt);
-    return [
-      `${WINDOW_LABEL[limit.window]} ${
-        percent === null ? limit.status : `${percent}%`
-      }`,
-      limit.status === "allowed" ? "" : ` (${limit.status})`,
-      reset ? ` · resets ${reset}` : "",
-    ].join("");
-  }
-
   /** Asks the provider again about a profile: its login, and its limits. */
   async #checkProfile(profile: string): Promise<void> {
     const receipt = await this.#command(
@@ -6643,277 +6083,6 @@ export class HelmApp extends LitElement {
     if (result?.signedIn === false) {
       this.#note(`${this.#profileName(profile)} is still not signed in.`);
     }
-  }
-
-  #checkButton(profile: string, label: string): TemplateResult {
-    const busy = this.#busy.has(`check:${profile}`);
-    return html`
-      <button
-        type="button"
-        class="usage-check"
-        ?disabled="${busy}"
-        @click="${() => this.#checkProfile(profile)}"
-      >${busy ? "Checking…" : label}</button>
-    `;
-  }
-
-  /** What to do about a profile that is not signed in. */
-  #signInView(row: ProfileUsage): TemplateResult {
-    const command = row.provider && loginCommand(row.provider, row.profile);
-    return html`
-      <div class="usage-login">
-        <p>Not signed in. ${command
-          ? "Run this in a terminal and sign in, then check again:"
-          : "Sign in with its provider's CLI, then check again."}</p>
-        ${command ? copyable(html`<pre>${command}</pre>`) : nothing}
-        ${this.#checkButton(row.profile, "Check again")}
-      </div>
-    `;
-  }
-
-  /** A profile signed in, or not known to be signed out, with no figures. */
-  #unusedView(row: ProfileUsage): TemplateResult {
-    return html`
-      <div class="usage-window usage-unused">
-        <span class="usage-none">No usage seen yet</span>
-        <helm-info
-          .label="${"About usage figures"}"
-          .content="${UNUSED_ABOUT}"
-        ></helm-info>
-        ${this.#checkButton(row.profile, "Refresh")}
-      </div>
-    `;
-  }
-
-  #usageDetail(row: ProfileUsage): TemplateResult {
-    const account = row.state === "signed-out"
-      ? "signed out"
-      : this.#accountLabel(row.profile);
-    return html`
-      <div class="usage-profile ${row.state}">
-        <div class="usage-line" title="${this.#accountTitle(row.profile)}">
-          ${this.#usageName(row)}
-          <span class="usage-account">${account ?? ""}</span>
-          ${this.#pauseToggle(row.profile)}
-        </div>
-        ${this.#profileBlocked(row.profile)
-          ? html`<div class="usage-blocked" title="${
-            this.#blockedTitle(
-              row.profile,
-            )
-          }">${this.#blockedGlance(row.profile)}</div>`
-          : this.#profileRisk(row.profile)
-          ? html`<div class="usage-risk" title="${
-            this.#riskTitle(
-              row.profile,
-            )
-          }">${this.#riskGlance(row.profile)}</div>`
-          : nothing}
-        ${row.state === "signed-out"
-          ? this.#signInView(row)
-          : row.state === "unused"
-          ? this.#unusedView(row)
-          : row.limits.map((limit) =>
-            html`
-              <div
-                class="usage-window ${usageLevel(limit)}"
-                title="${this.#windowTitle(limit)}\\nAs of ${new Date(
-                  limit.updatedAt,
-                ).toLocaleString()}"
-              >
-                <span class="usage-label">${shortWindowLabel(
-                  limit.window,
-                )}</span>
-                ${this.#usageMeter(limit)}
-                <span class="usage-reset">${resetTime(limit.resetsAt)}</span>
-              </div>
-            `
-          )}
-        ${this.#resumeQueueView(row.profile)}
-      </div>
-    `;
-  }
-
-  /**
-   * An account's sessions a usage limit paused, under its usage: one line,
-   * "Resuming at 12:03p · 5 sessions", that opens to the list in the order
-   * they resume, each with Move up, Move down and Don't resume
-   * (docs/limit-stop.md).
-   */
-  #resumeQueueView(profile: string): TemplateResult | typeof nothing {
-    const queue = resumeQueue(this.#sessions.values(), profile);
-    if (!queue) return nothing;
-    const open = this.#openQueues.has(profile);
-    const act = (id: string, action: "up" | "down" | "stop") =>
-      this.#command({ kind: "wait", sessionId: id, action }, `wait:${id}`);
-    return html`
-      <div class="resume-queue ${queue.held ? "held" : ""}">
-        <button
-          type="button"
-          class="resume-queue-head"
-          aria-expanded="${open}"
-          title="${queue.held
-            ? "Held: the account is at its limit again, or on pace to be. "
-            : ""}Paused sessions resume a few at a time once the limit lifts, in this order${queue
-              .ranked
-            ? ", which an agent proposed from what each is doing"
-            : ""}. Open to reorder or skip."}"
-          @click="${() => {
-            if (open) this.#openQueues.delete(profile);
-            else this.#openQueues.add(profile);
-            this.requestUpdate();
-          }}"
-        >
-          <span class="chevron" aria-hidden="true">▸</span>
-          ${queue.head}${queue.held ? " · held" : ""}${queue.ranked
-            ? " · ranked by agent"
-            : ""}
-        </button>
-        ${open
-          ? html`
-            <ol class="resume-queue-list">
-              ${queue.rows.map((row, index) =>
-                html`
-                  <li>
-                    <div class="resume-queue-what">
-                      <a class="resume-queue-title" href="#/s/${row.id}"
-                        title="${row.title}">${row.title}</a>
-                      ${row.reason
-                        ? html`
-                          <span class="resume-queue-reason"
-                            title="${row.reason}">${row.reason}</span>
-                        `
-                        : nothing}
-                    </div>
-                    <button
-                      type="button"
-                      class="resume-queue-move"
-                      title="Move up"
-                      aria-label="Move ${row.title} up"
-                      ?disabled="${index === 0 ||
-                        this.#busy.has(`wait:${row.id}`)}"
-                      @click="${() => act(row.id, "up")}"
-                    >${icon("up")}</button>
-                    <button
-                      type="button"
-                      class="resume-queue-move"
-                      title="Move down"
-                      aria-label="Move ${row.title} down"
-                      ?disabled="${index === queue.rows.length - 1 ||
-                        this.#busy.has(`wait:${row.id}`)}"
-                      @click="${() => act(row.id, "down")}"
-                    >${icon("down")}</button>
-                    <button
-                      type="button"
-                      class="resume-queue-skip"
-                      title="Don't resume: it stays stopped until you speak to it"
-                      aria-label="Don't resume ${row.title}"
-                      ?disabled="${this.#busy.has(`wait:${row.id}`)}"
-                      @click="${() => act(row.id, "stop")}"
-                    >${icon("x")}</button>
-                  </li>
-                `
-              )}
-            </ol>
-          `
-          : nothing}
-      </div>
-    `;
-  }
-
-  /** How full the session's context window is, for the details rail. */
-  #contextSection(session: SessionRecord): TemplateResult {
-    const gauge = contextGauge(session.context);
-    const left = contextRemaining(session.context);
-    return html`
-      <section>
-        <h3>Context</h3>
-        ${gauge
-          ? html`
-            <div class="context-gauge wide ${gauge.level}" title="${gauge
-              .title}">
-              ${gauge.percent === null ? nothing : html`
-                <span class="meter" role="meter" aria-label="Context used"
-                  aria-valuenow="${gauge.percent}" aria-valuemin="0"
-                  aria-valuemax="100"><span style="width:${gauge
-                    .percent}%"></span></span>
-              `}
-              <span>${gauge.label}</span>
-            </div>
-            <p class="muted">${left ?? gauge.title}</p>
-          `
-          : html`<p class="muted">Known after the agent's first call.</p>`}
-      </section>
-    `;
-  }
-
-  /** A heavy session's chip: what it runs and how much CPU. */
-  /** "held for quiet: xcodebuild" on a row whose build the demo holds. */
-  #quietChip(sessionId: string): TemplateResult | typeof nothing {
-    const what = heldFor(this.#quiet, sessionId);
-    if (what === null) return nothing;
-    return html`
-      <span class="cpu-hot quiet-held"
-        title="Suspended until the demo ends, or until you write to this session"
-      >${icon("pause")} held for quiet: ${what}</span>
-    `;
-  }
-
-  #loadChip(load: SessionLoad): TemplateResult {
-    return html`<span class="cpu-hot" title="${chipTitle(load)}"><span
-        aria-hidden="true"
-      >${icon("cpu")}</span> ${chipText(load)}</span>`;
-  }
-
-  /**
-   * A small chip for each remote machine, always there: for each metric
-   * its command reports (CPU, memory pressure, disk latency), a sparkline of
-   * the last half hour coloured by severity, and the latest value. Clicking one opens the
-   * new-session form with a prompt to look into it.
-   */
-  #remoteCpuView(): TemplateResult | typeof nothing {
-    if (this.#remoteCpu.length === 0) return nothing;
-    const now = Date.now();
-    return html`
-      <section class="remote-cpu">
-        ${this.#remoteCpu.map((status) => {
-          const chip = remoteCpuChip(status, now);
-          return html`
-            <button class="remote-cpu-chip ${chip.tone}" title="${chip.title}"
-              @click="${() => this.#lookIntoCpu(chip.prompt)}"
-            >
-              <span class="name">${chip.name}</span>
-              ${chip.word !== null
-                ? html`<span class="metric off"><span class="value"
-                    >${chip.word}</span></span>`
-                : chip.metrics.map((metric) =>
-                  html`
-                    <span class="metric ${metric.level}">
-                      ${chip.metrics.length > 1
-                        ? html`<span class="label">${metric.label}</span>`
-                        : nothing}
-                      <svg viewBox="0 0 ${chip.width} ${chip.height}"
-                        width="${chip.width}" height="${chip.height}"
-                        aria-hidden="true"
-                      >
-                        <rect width="${chip.width}" height="${chip
-                          .height}" rx="2" />
-                        ${metric.runs.map((run) =>
-                          svg`
-                            <path class="area ${run.level}" d="${run.area}" />
-                            <path class="line ${run.level}" d="${run.line}" />
-                          `
-                        )}
-                      </svg>
-                      <span class="value">${metric.value}</span>
-                    </span>
-                  `
-                )}
-            </button>
-          `;
-        })}
-      </section>
-    `;
   }
 
   /** The new-session form, with a prompt to look into a remote's CPU. */
@@ -6930,56 +6099,6 @@ export class HelmApp extends LitElement {
       box.value = prompt;
       box.focus();
     }
-  }
-
-  /**
-   * The machine's line over Usage, only while something is heavy: what helm
-   * and the agents use, and, opened, the sessions by CPU.
-   */
-  /** The line that says helm keeps the Mac awake, only while it does. */
-  #keepAwakeView(): TemplateResult | typeof nothing {
-    const keepAwake = this.#keepAwake;
-    if (!keepAwake?.holding) return nothing;
-    return html`
-      <div class="awake-line"
-        title="helm keeps this Mac from sleeping while agents work on good power. Turn it off from the ⋯ menu, Keep Mac awake.">
-        ${keepAwake.line}
-      </div>
-    `;
-  }
-
-  #loadView(): TemplateResult | typeof nothing {
-    const line = machineLine(this.#load);
-    if (!line) return nothing;
-    return html`
-      <section class="cpu-line">
-        <button
-          class="cpu-head"
-          title="What helm and its sessions use of this Mac's CPU, as a share of one core. Open Running to see and stop it."
-          @click="${() => this.#openRunning()}"
-        >
-          <span>${line}</span>
-          <span class="chevron" aria-hidden="true">▸</span>
-        </button>
-      </section>
-    `;
-  }
-
-  /** How full the session's context window is, for its header. */
-  #contextView(session: SessionRecord): TemplateResult | typeof nothing {
-    const gauge = contextGauge(session.context);
-    if (!gauge) return nothing;
-    return html`
-      <span class="context-gauge ${gauge.level}" title="${gauge.title}">
-        ${gauge.percent === null ? nothing : html`
-          <span class="meter" role="meter" aria-label="Context used"
-            aria-valuenow="${gauge.percent}" aria-valuemin="0"
-            aria-valuemax="100"><span style="width:${gauge
-              .percent}%"></span></span>
-        `}
-        <span>${gauge.label}</span>
-      </span>
-    `;
   }
 
   /**
@@ -7310,7 +6429,9 @@ export class HelmApp extends LitElement {
         ${providers.map((each) => {
           const paused = each.profiles.length > 0 &&
             each.profiles.every((profile) => this.#isPaused(profile));
-          const blocked = paused ? null : this.#providerBlocked(each.id);
+          const blocked = paused
+            ? null
+            : providerBlocked(this.#limitsCtx(), each.id);
           return html`
             <label
               class="${providerClass(each.id)} ${paused
@@ -10338,9 +9459,9 @@ export class HelmApp extends LitElement {
                 >Detach</button>
               `
               : nothing}
-            ${this.#contextView(
+            ${contextView(
               session,
-            )} ${((load) => load ? this.#loadChip(load) : nothing)(
+            )} ${((load) => load ? loadChip(load) : nothing)(
               heavyLoad(this.#load, session.id),
             )}
             <span class="facts-more">
@@ -10852,7 +9973,7 @@ export class HelmApp extends LitElement {
             : nothing}
         </section>
 
-        ${this.#contextSection(session)} ${this.#redCiOffLine(session)}
+        ${contextSection(session)} ${this.#redCiOffLine(session)}
 
         ${session.kind === "notes" ? nothing : html`<section>
           <h3>
@@ -11331,7 +10452,7 @@ export class HelmApp extends LitElement {
           ? this.#claimsPane.render()
           : this.#showDreams
           ? this.#dreamsPane.render(this.#description?.dreams ?? [], {
-            spares: this.#spares(),
+            spares: spares(this.#limitsCtx()),
             runs: this.#description?.spareRuns ?? [],
             auto: this.#description?.spareAuto ?? false,
             offers: this.#description?.spareOffers ?? [],
@@ -11481,33 +10602,6 @@ function store(key: string, value: string): void {
 /** Who said a chip's words, in a word or two. */
 function chipWho(who: string | undefined): string {
   return !who || who === "agent" ? "agent" : who;
-}
-
-/** The forecast line's icon: a warning when a provider runs dry, a spark for spare quota. */
-function forecastIcon(level: ForecastLine["level"]): TemplateResult | string {
-  if (level === "warn") {
-    return html`
-      ${icon("warning")}
-    `;
-  }
-  if (level === "spare") {
-    return html`
-      ${icon("spark")}
-    `;
-  }
-  return "";
-}
-
-/** A usage bar's small tag: `5h` as text, the top tier as its spark. */
-function tagView(tag: string): TemplateResult | string {
-  return tag === TOP_TIER_MARK ? icon("spark") : tag;
-}
-
-/** A provider's mark as an icon, or its initial when it has none. */
-function providerMark(provider: string): TemplateResult | string {
-  return isIconName(provider) && provider in PROVIDER_MARK
-    ? icon(provider)
-    : providerGlyph(provider);
 }
 
 /** A draft to send drawn as bare HTML, for the clipboard's rich flavour. */

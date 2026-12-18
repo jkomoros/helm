@@ -1667,8 +1667,9 @@ export class AgentHost implements HostApi {
           let working = 0;
           for (const session of this.#store.listSessions()) {
             if (session.archived) continue;
+            // A turn, not a background task: a dev server or a long wait
+            // left running after a turn would keep the Mac up for hours.
             if (session.status === "working") working++;
-            working += this.#activityOf(session).running().length;
           }
           return working;
         },

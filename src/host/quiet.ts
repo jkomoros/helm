@@ -152,7 +152,8 @@ export class Quiet {
       this.#now() - this.#lastPower < POWER_MS
     ) return;
     this.#lastPower = this.#now();
-    power().then((read) => {
+    power().catch(() => undefined).then((read) => {
+      if (read === undefined) return;
       if (read === null) {
         // A Mac with no battery: nothing to read again.
         this.#noBattery = true;

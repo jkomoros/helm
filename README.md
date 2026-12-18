@@ -325,12 +325,12 @@ Two halves with a narrow boundary between them, in one process for now.
   `keepAwake.graceMinutes`), the Mac is on a charger of at least
   `keepAwake.minWatts` and its battery is charged or at `keepAwake.minPercent`,
   helm holds `caffeinate -i -w <helm's pid>`: the Mac does not idle-sleep, the
-  display still sleeps and locks, and the hold ends with helm. It starts only
-  on an unlocked screen; a later lock keeps it. Nothing of the machine's
-  settings changes. The user's switch is "Keep Mac awake" in the header's ⋯,
-  kept across restarts; a line in the sidebar says when it holds, and
-  `helm_status` tells agents. Wi-Fi is not a condition: macOS hides the
-  network's name from tools without Location permission.
+  display still sleeps and locks, and the hold ends with helm. It starts only on
+  an unlocked screen; a later lock keeps it. Nothing of the machine's settings
+  changes. The user's switch is "Keep Mac awake" in the header's ⋯, kept across
+  restarts; a line in the sidebar says when it holds, and `helm_status` tells
+  agents. Wi-Fi is not a condition: macOS hides the network's name from tools
+  without Location permission.
 
 - Stopping what runs. The user can interrupt any working session with a message
   (its menu, the header's Interrupt…, ⇧↵ in ⌘K): its turn stops now and their

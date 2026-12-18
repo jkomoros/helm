@@ -26,7 +26,8 @@ async function run(command: string, args: string[]): Promise<string | null> {
 /** Reads macOS's power source; null where there is no battery. */
 export async function readPower(): Promise<Power | null> {
   const text = await run("pmset", ["-g", "batt"]);
-  if (text === null) return null;
+  // Not read is not "no battery": the caller keeps what it knew.
+  if (text === null) throw new Error("pmset -g batt failed");
   const power = parsePower(text);
   if (power === null || power.onBattery) return power;
   const adapter = await run("pmset", ["-g", "adapter"]).catch(() => null);
@@ -37,9 +38,14 @@ export function parsePower(text: string): Power | null {
   const percent = text.match(/(\d+)%/);
   if (!percent) return null;
   return {
-    onBattery: /Now drawing from 'Battery Power'/.test(text),
+    // 'Battery Power', or a desktop's 'UPS Power': anything but the mains.
+    onBattery: /Now drawing from '/.test(text) &&
+      !/Now drawing from 'AC Power'/.test(text),
     percent: Number(percent[1]),
-    charged: /\d+%;\s*charged/.test(text),
+    // A charge limit or optimised charging holds it "not charging" below
+    // full; on the mains that is as good as charged.
+    charged: /\d+%;\s*(charged|AC attached; not charging|finishing charge)/
+      .test(text),
   };
 }
 

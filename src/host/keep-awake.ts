@@ -40,7 +40,7 @@ export interface KeepAwakeConfig {
 export const DEFAULT_KEEP_AWAKE_CONFIG: KeepAwakeConfig = {
   enabled: true,
   minPercent: 80,
-  minWatts: 60,
+  minWatts: 30,
   graceMinutes: 10,
 };
 
@@ -157,7 +157,7 @@ export interface KeepAwakeOptions {
   db: DatabaseSync;
   config: KeepAwakeConfig;
   now?: () => number;
-  /** Sessions working, and background tasks running, now. */
+  /** Sessions with a turn working now. */
   working: () => number;
   power: () => Promise<Power | null>;
   locked: () => Promise<boolean | null>;
@@ -177,6 +177,9 @@ export class KeepAwake {
   #line = "";
   #timer: ReturnType<typeof setInterval> | undefined;
   #reading = false;
+  #stopped = false;
+  /** The last hold would not start, or ended at once. */
+  #failed = false;
 
   constructor(options: KeepAwakeOptions) {
     this.#options = options;
@@ -201,6 +204,7 @@ export class KeepAwake {
 
   /** Lets go of the hold, and looks no more. */
   stop(): void {
+    this.#stopped = true;
     clearInterval(this.#timer);
     this.#release();
   }
@@ -216,6 +220,11 @@ export class KeepAwake {
        ON CONFLICT (id) DO UPDATE SET enabled = excluded.enabled`,
     ).run(on ? 1 : 0);
     this.#on = on;
+    // What was read before it was turned off is no longer known.
+    if (!on) {
+      this.#power = undefined;
+      this.#locked = null;
+    }
     this.#decide(true);
     // Turned on: read power and the lock now, not at the next tick.
     if (on) void this.tick();
@@ -241,6 +250,7 @@ export class KeepAwake {
   }
 
   #decide(force = false): void {
+    if (this.#stopped) return;
     const now = this.#now();
     const working = this.#on ? this.#options.working() : 0;
     if (working > 0) this.#lastWorkAt = now;
@@ -254,7 +264,9 @@ export class KeepAwake {
     }, this.#options.config);
     if (hold && this.#hold === null) this.#take();
     else if (!hold) this.#release();
-    this.#line = line;
+    this.#line = hold && this.#hold === null && this.#failed
+      ? "Not keeping awake: caffeinate would not start"
+      : line;
     const after = this.status();
     if (
       force || after.on !== before.on || after.holding !== before.holding ||
@@ -264,9 +276,11 @@ export class KeepAwake {
 
   #take(): void {
     let hold: AwakeHold;
+    const since = this.#now();
     try {
       hold = this.#options.hold();
     } catch {
+      this.#failed = true;
       return;
     }
     this.#hold = hold;
@@ -274,8 +288,14 @@ export class KeepAwake {
       // Ended by itself (killed from outside): the next tick takes it again.
       if (this.#hold !== hold) return;
       this.#hold = null;
+      // Ended at once: it cannot run here; say so rather than "keeping".
+      this.#failed = this.#now() - since < 5_000;
+      if (this.#failed) {
+        this.#line = "Not keeping awake: caffeinate would not start";
+      }
       this.#options.changed(this.status());
     }, () => {});
+    this.#failed = false;
   }
 
   #release(): void {

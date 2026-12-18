@@ -98,8 +98,8 @@ Deno.test("decideKeepAwake: battery, charge and charger", () => {
     ).hold,
   );
   assertEquals(
-    line({ ...good, watts: 30 }),
-    "Not keeping awake: the charger gives 30 W (needs 60 W)",
+    line({ ...good, watts: 20 }),
+    "Not keeping awake: the charger gives 20 W (needs 30 W)",
   );
   // A charger whose watts macOS does not report does not block it.
   assertEquals(
@@ -238,6 +238,54 @@ Deno.test("power and lock readings parse macOS's output", () => {
     true,
   );
   assertEquals(parseScreenLocked("nothing"), null);
+});
+
+Deno.test("pmset: a charge limit is charged, a UPS is a battery", () => {
+  assertEquals(
+    parsePower(
+      "Now drawing from 'AC Power'\n -InternalBattery-0\t78%; AC attached; not charging present: true",
+    ),
+    { onBattery: false, percent: 78, charged: true },
+  );
+  assertEquals(
+    parsePower("Now drawing from 'UPS Power'\n -UPS\t95%; discharging")
+      ?.onBattery,
+    true,
+  );
+});
+
+Deno.test("KeepAwake: turned off forgets its readings; stopped stays stopped", async () => {
+  const { keep, holds } = rig();
+  await keep.tick();
+  keep.set(false);
+  keep.set(true);
+  // Nothing read since: no hold until power is read again.
+  assertEquals(holds.length, 1);
+  const ticking = keep.tick();
+  keep.stop();
+  await ticking;
+  assertEquals(holds.length, 1, "no hold taken after stop");
+});
+
+Deno.test("KeepAwake says so when caffeinate will not start", async () => {
+  const keep = new KeepAwake({
+    db: new DatabaseSync(":memory:"),
+    config,
+    now: () => NOW,
+    working: () => 1,
+    power: () => Promise.resolve(good),
+    locked: () => Promise.resolve(false),
+    hold: () => {
+      throw new Error("no caffeinate");
+    },
+    changed: () => {},
+  });
+  await keep.tick();
+  assertEquals(keep.status().holding, false);
+  assertEquals(
+    keep.status().line,
+    "Not keeping awake: caffeinate would not start",
+  );
 });
 
 Deno.test("keepAwakeConfig validates and defaults", () => {

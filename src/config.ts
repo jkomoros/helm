@@ -247,7 +247,7 @@ export interface HelmConfig {
   quiet: QuietConfig;
   /**
    * Keep awake (src/host/keep-awake.ts): `enabled` (true, the switch's
-   * default), `minPercent` (80), `minWatts` (60), `graceMinutes` (10).
+   * default), `minPercent` (80), `minWatts` (30), `graceMinutes` (10).
    */
   keepAwake: KeepAwakeConfig;
   /** helm's own browser: see docs/browser.md. */

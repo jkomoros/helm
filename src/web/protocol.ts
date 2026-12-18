@@ -18,7 +18,7 @@ import {
 } from "../host/claims/types.ts";
 import type { AllowRule } from "../host/allow-rules.ts";
 import type { Dream } from "../host/dreams.ts";
-import type { BurnReport } from "../host/spend.ts";
+import type { BurnReport } from "../host/spend-types.ts";
 import type { Team } from "../host/teams.ts";
 import type { SpareOffer } from "../host/spare-offer.ts";
 import type { SpareRun } from "../host/spare-run.ts";

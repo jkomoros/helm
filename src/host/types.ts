@@ -10,7 +10,7 @@ import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
 import type { Team, TeamStart } from "./teams.ts";
 import type { SpareOffer } from "./spare-offer.ts";
-import type { BurnReport } from "./spend.ts";
+import type { BurnReport } from "./spend-types.ts";
 import type { HeldProposal } from "./proposal.ts";
 import type { SpareRun } from "./spare-run.ts";
 import type {

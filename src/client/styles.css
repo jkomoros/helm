@@ -810,6 +810,30 @@ pre code {
 }
 
 /*
+ * A Needs you item's meta line: what it needs gives way first, so "in
+ * <root>" stays readable at the end however long the need is.
+ */
+.needs-item .session-meta {
+  display: flex;
+  min-width: 0;
+}
+
+.needs-item .session-meta > .needs {
+  flex: 0 1 auto;
+  min-width: 2em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.needs-item .session-meta > .needs-in {
+  flex: 0 0 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+/*
  * Where a session's work stands, at the head of its meta line: one chip,
  * its whole reason in its tooltip. Tinted, its text mixed toward the text
  * colour so it stays readable in either theme.
@@ -5371,6 +5395,120 @@ helm-info[open] .info-bubble {
 }
 
 /* The goal: a short quiet paragraph at the very top, always shown. */
+/*
+ * The family strip (family-view.ts): a breadcrumb, then the sessions beside
+ * and below. Each line scrolls sideways rather than wrap, so the strip is
+ * never more than two lines, on a phone too.
+ */
+.ov-family {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.fam-line {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 1px 0;
+}
+
+.fam-line::-webkit-scrollbar {
+  display: none;
+}
+
+.fam-kin {
+  gap: 12px;
+}
+
+.fam-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.fam-label,
+.fam-team {
+  flex: none;
+  color: var(--muted);
+}
+
+.fam-label {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.fam-sep {
+  flex: none;
+  opacity: 0.6;
+}
+
+.fam-crumb,
+.fam-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  max-width: 16em;
+  color: var(--text);
+  text-decoration: none;
+}
+
+.fam-chip {
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}
+
+.fam-crumb:hover .fam-name,
+.fam-chip:hover .fam-name {
+  text-decoration: underline;
+}
+
+.fam-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fam-crumb .dot,
+.fam-chip .dot {
+  width: 7px;
+  height: 7px;
+}
+
+.fam-crumb.archived,
+.fam-chip.archived {
+  color: var(--muted);
+}
+
+.fam-chip.archived {
+  border-style: dashed;
+}
+
+.fam-chip.needs {
+  border-color: var(--waiting);
+}
+
+.fam-here {
+  flex: none;
+  max-width: 20em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 600;
+}
+
+button.plain.fam-more {
+  flex: none;
+  padding: 0 4px;
+  font-size: 12px;
+}
+
 .ov-goal {
   margin: 0 0 10px;
   padding: 2px 0 2px 10px;

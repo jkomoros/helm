@@ -29,7 +29,10 @@ lines:
 
 - its title;
 - what it needs ("answer a question", "approve pitch"), plus "· in _root_" when
-  it is a sub-session;
+  it is a sub-session. The need gives way to the root, not the other way: a long
+  question is cut short so "in _root_" stays readable. The root, not the parent,
+  because it names the row in the tree whose summary says "1 needs you"; the
+  full path is on the session's overview, in its family strip;
 - its count of held acts, and the "⋯" menu (Not now parks it).
 
 Never its subtree, its folds, its sub-agent dots or a chevron. Clicking opens

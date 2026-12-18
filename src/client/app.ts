@@ -254,6 +254,8 @@ import {
   reserveToggleLabel,
   splitReserve,
 } from "./reserve.ts";
+import { familyOf } from "./family.ts";
+import { familyStrip } from "./family-view.ts";
 import {
   ancestors,
   type DotSource,
@@ -10226,6 +10228,31 @@ export class HelmApp extends LitElement {
   }
 
   /**
+   * Where the session sits among the others (family-view.ts): the sessions
+   * above it, beside it and below it, each a link to its overview.
+   */
+  #familyStrip(session: SessionRecord): TemplateResult | typeof nothing {
+    const teams = (this.#description?.teams ?? []).filter((team) =>
+      !team.ended
+    );
+    const family = familyOf(session.id, this.#sessions, teams);
+    if (!family) return nothing;
+    return familyStrip({
+      self: session,
+      family,
+      tone: (each) => each.archived ? "archived" : this.#toneOf(each),
+      needsYou: (each) =>
+        !each.archived && waitsOnYou(each, this.#heldCount(each)),
+      open: this.#overviewOpen,
+      toggle: (key) => {
+        if (!this.#overviewOpen.delete(key)) this.#overviewOpen.add(key);
+        this.requestUpdate();
+      },
+      go: (id) => this.#viewChoice.set(id, "overview"),
+    });
+  }
+
+  /**
    * The overview: what the session is doing, its pitch, its family's work
    * and what waits on the user. In the chat view, on a wide window, it stays
    * behind the transcript's drawer, so held acts are drawn there instead.
@@ -10263,6 +10290,7 @@ export class HelmApp extends LitElement {
       decisions: view === "overview"
         ? this.#decisionCards(session, view)
         : nothing,
+      family: this.#familyStrip(session),
       since: !session.parentId && this.#overviews.get(id)
         ? sinceView(
           sinceItems(this.#overviews.get(id)!, session.visitFrom ?? null),

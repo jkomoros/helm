@@ -104,6 +104,8 @@ export interface OverviewContext {
   replyFiles: (key: string) => AttachTarget;
   /** What else waits on the user, as decision cards, under the goal. */
   decisions: unknown;
+  /** The family strip (family-view.ts), at the very top; none, none. */
+  family?: unknown;
   /** "Since you last looked" (docs/intentions.md), under the goal. */
   since?: unknown;
   /** The seq of the pitch or plan the session waits on a decision on. */
@@ -1887,6 +1889,7 @@ export function overviewView(given: OverviewContext): TemplateResult {
     const held = context.held(context.session.id);
     return html`
       <section class="overview">
+        ${context.family ?? nothing}
         <p class="muted">Loading…</p>
         ${held.map((act) => context.heldCard(act))} ${context.panels}
       </section>
@@ -1921,7 +1924,10 @@ export function overviewView(given: OverviewContext): TemplateResult {
   const bottom = new Set(["answer", "said", "reply"]);
   return html`
     <section class="overview ${given.session.kind ?? ""}">
-      ${goalSection(overview, context)} ${context.since ?? nothing}
+      ${context.family ?? nothing} ${goalSection(
+        overview,
+        context,
+      )} ${context.since ?? nothing}
       ${context.decisions}
       <div class="ov-status" role="status" title="${waitingOnTitle(
         context.session.statusDetail,

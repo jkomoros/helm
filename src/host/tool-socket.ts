@@ -20,6 +20,14 @@
 
 import { fileURLToPath } from "node:url";
 import type { SessionTool, ToolParameter } from "./driver.ts";
+import {
+  isRecord,
+  object,
+  type Schema,
+  SchemaError,
+  text,
+  unknownValue,
+} from "../schema.ts";
 
 /** What a provider is told to run as helm's MCP server for one session. */
 export interface StdioServer {
@@ -204,8 +212,24 @@ export class ToolSocket implements ToolServing {
         } catch {
           continue;
         }
-        if (!isRecord(message) || typeof message.method !== "string") continue;
-        this.#handle(entry, message, send, calls);
+        let request: RpcMessage;
+        try {
+          request = rpcMessage.parse(message, "message");
+        } catch (error) {
+          if (!(error instanceof SchemaError)) throw error;
+          // A response to us, or not JSON-RPC: nothing to answer.
+          if (isRecord(message) && message.method !== undefined) {
+            this.#log(`helm tools: ${entry.sessionId}: ${error.message}`);
+            if (message.id !== undefined) {
+              send({
+                id: message.id,
+                error: { code: -32600, message: error.message },
+              });
+            }
+          }
+          continue;
+        }
+        this.#handle(entry, request, send, calls);
       }
     } finally {
       for (const controller of calls.values()) controller.abort();
@@ -215,12 +239,11 @@ export class ToolSocket implements ToolServing {
 
   #handle(
     entry: Entry,
-    message: Record<string, unknown>,
+    message: RpcMessage,
     send: (message: Record<string, unknown>) => Promise<void>,
     calls: Map<unknown, AbortController>,
   ): void {
-    const { id, method } = message;
-    const params = isRecord(message.params) ? message.params : {};
+    const { id, method, params } = message;
     const respond = (result: unknown) => send({ id, result });
     const fail = (code: number, text: string) =>
       send({ id, error: { code, message: text } });
@@ -252,7 +275,7 @@ export class ToolSocket implements ToolServing {
         }
         const controller = new AbortController();
         calls.set(id, controller);
-        const args = isRecord(params.arguments) ? params.arguments : {};
+        const args = recordOrEmpty.parse(params.arguments, "arguments");
         Promise.resolve()
           .then(() => tool.run(args, controller.signal))
           .then(
@@ -369,6 +392,21 @@ function closeQuietly(conn: Deno.Conn): void {
   }
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+/** An object as it is, or an empty one for anything else: MCP's leniency. */
+const recordOrEmpty: Schema<Record<string, unknown>> = {
+  parse: (value) => isRecord(value) ? value : {},
+};
+
+/** A JSON-RPC request or notification, as the pipe passes it on. */
+interface RpcMessage {
+  /** Absent for a notification; echoed back as it came. */
+  id?: unknown;
+  method: string;
+  params: Record<string, unknown>;
 }
+
+const rpcMessage = object<RpcMessage>({
+  id: unknownValue,
+  method: text(1000),
+  params: recordOrEmpty,
+});

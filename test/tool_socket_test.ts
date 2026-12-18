@@ -39,6 +39,13 @@ function client(
     return JSON.parse(line);
   }
   return {
+    /** Sends a line as it is, and reads the answer. */
+    async raw(message: unknown) {
+      await writer.write(
+        new TextEncoder().encode(JSON.stringify(message) + "\n"),
+      );
+      return await next();
+    },
     async call(id: number, method: string, params: unknown = {}) {
       await writer.write(
         new TextEncoder().encode(
@@ -85,6 +92,32 @@ Deno.test("a session's pipe reaches its own tools over the socket", async () => 
     });
     assertEquals(called?.result, {
       content: [{ type: "text", text: "echo hi" }],
+    });
+    lease.revoke();
+    await pipe.close();
+  } finally {
+    await socket.stop();
+  }
+});
+
+Deno.test("a malformed request is refused with its reason, and logged", async () => {
+  const logged: string[] = [];
+  const socket = new ToolSocket({ log: (line) => logged.push(line) });
+  await socket.start();
+  try {
+    const lease = socket.lease("s1", [echo]);
+    const pipe = client(lease.server);
+    const bad = await pipe.raw({ jsonrpc: "2.0", id: 7, method: 42 });
+    assertEquals(bad?.id, 7);
+    assertEquals((bad?.error as { code: number }).code, -32600);
+    assertStringIncludes(logged.join("\n"), "message.method");
+    // The connection carries on.
+    const called = await pipe.call(8, "tools/call", {
+      name: "echo",
+      arguments: "not an object",
+    });
+    assertEquals(called?.result, {
+      content: [{ type: "text", text: "echo undefined" }],
     });
     lease.revoke();
     await pipe.close();

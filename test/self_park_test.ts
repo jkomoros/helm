@@ -471,3 +471,74 @@ Deno.test("a waiting row with work going on below says so, not its next check", 
     "waiting: PR #812 merged · woke, held",
   );
 });
+
+Deno.test("a user step gated after another condition stays out of Needs you until that one is met", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const call = await r.driver.tool(id, "park_until", {
+    conditions: [
+      { kind: "time", at: "2h" },
+      {
+        kind: "user",
+        action: "Install the new build and try pairing",
+        after: true,
+      },
+    ],
+    summary: "the app's release, then the user tries it",
+  });
+  assertEquals(call.isError, false, call.text);
+  assertStringIncludes(call.text, "then you: Install the new build");
+  assertStringIncludes(call.text, "cue to ask");
+  r.finish(id, "Parked until the release.");
+  await settle();
+  const waiting = record(r, id);
+  assertEquals(waiting.asks, false);
+  assertEquals(waiting.awaits, undefined);
+  assertEquals(waiting.wait?.user, false);
+  assertEquals(
+    waiting.wait?.conditions.map((each) => each.text)[1],
+    "then you: Install the new build and try pairing",
+  );
+  assertEquals(waitsOnYou(waiting, 0), false);
+  assertEquals(waitingCount([waiting], () => 0), 0);
+  assertEquals(
+    r.host.eventsAfter(id, 0).some((e) => e.kind === "helm.waiting-on-user"),
+    false,
+  );
+
+  // The gate opens: the agent is woken, to ask the user then.
+  r.clock.now += 2 * 3600_000;
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(given(r, id).length, 1);
+  assertStringIncludes(given(r, id)[0].text, "Woken: it is ");
+  assertEquals(ends(r, id).map((e) => e.why), ["fired"]);
+  await r.host.stop();
+});
+
+Deno.test("a gated user step alone is refused, and a plain one that reads gated is nudged", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const alone = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "user", action: "try it", after: true }],
+    summary: "the user tries it",
+  });
+  assertEquals(alone.isError, true);
+  assertStringIncludes(alone.text, "after: true comes after another");
+
+  const plain = await r.driver.tool(id, "park_until", {
+    conditions: [
+      { kind: "time", at: "2h" },
+      { kind: "user", action: "Once the build is out, try pairing" },
+    ],
+    summary: "the build, then the user",
+  });
+  assertEquals(plain.isError, false, plain.text);
+  assertStringIncludes(plain.text, "park again with after: true");
+  r.finish(id, "Parked.");
+  await settle();
+  // A plain user step is the user's now: Needs you lists it.
+  assertEquals(record(r, id).wait?.user, true);
+  assertEquals(record(r, id).asks, true);
+  await r.host.stop();
+});

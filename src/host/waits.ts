@@ -341,7 +341,9 @@ export function conditionText(
         ? `${titleOf(condition.sessionId)} is archived`
         : `${titleOf(condition.sessionId)} ends a turn`;
     case "user":
-      return `you: ${condition.action}`;
+      return condition.after
+        ? `then you: ${condition.action}`
+        : `you: ${condition.action}`;
     case "ci-green":
       return `CI on ${condition.repo}'s main is green`;
     case "pr":
@@ -375,7 +377,11 @@ export function conditionHow(
     case "session":
       return "seen at once, as helm sees every session's status";
     case "user":
-      return "Needs you shows the action; the user's reply wakes it";
+      return condition.after
+        ? "not the user's until another condition here is met: Needs you " +
+          "does not list it until then, and that wake is your cue to ask " +
+          "them; their reply ends the wait either way"
+        : "Needs you shows the action; the user's reply wakes it";
     case "ci-green":
       return "gh run list, on the red CI watch's tick (every 5 minutes)";
     case "pr":
@@ -764,6 +770,15 @@ export class WaitWatch {
         await this.#condition(caller, each, index, now, options),
       );
     }
+    const gate = conditions.some((each) => each.kind !== "user");
+    if (
+      !gate && conditions.some((each) => each.kind === "user" && each.after)
+    ) {
+      throw new WaitError(
+        "A user step with after: true comes after another condition, so " +
+          "give one (the release, the merge) beside it.",
+      );
+    }
     const summary = oneLine(String(args.summary ?? "")).trim();
     if (!summary) {
       throw new WaitError(
@@ -807,7 +822,9 @@ export class WaitWatch {
       parkedAt: new Date(now).toISOString(),
       cwd: caller.cwd,
     };
-    const user = conditions.find((each) => each.kind === "user");
+    const user = conditions.find((each) =>
+      each.kind === "user" && waitsOnUser(each)
+    ) as Extract<WaitCondition, { kind: "user" }> | undefined;
     const [inHelm] = conditions.flatMap((each) =>
       each.kind === "helm" && waitsOnUser(each) ? [each] : []
     );
@@ -853,6 +870,18 @@ export class WaitWatch {
       "asked what to do; you are not woken.",
       "A message from the user ends this wait; messages from other " +
       "sessions do not. End your turn now, and do not poll.",
+      ...(gate &&
+          conditions.some((each) =>
+            each.kind === "user" && !each.after &&
+            /^(once|when|after)\b/i.test(each.action)
+          )
+        ? [
+          "Your user step reads as one they cannot do until something else " +
+          "happens, yet it lists you in Needs you now. If so, park again " +
+          "with after: true on it, or on the other conditions alone: " +
+          "the wake is your cue to ask them.",
+        ]
+        : []),
     ].join("\n");
   }
 
@@ -907,7 +936,10 @@ export class WaitWatch {
         if (!action) {
           throw new WaitError(`${where}: say what the user is to do.`);
         }
-        return { kind, action };
+        return fields.after === true ? { kind, action, after: true } : {
+          kind,
+          action,
+        };
       }
       case "ci-green": {
         if (!this.#port.ci) {

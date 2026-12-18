@@ -85,7 +85,7 @@ A condition whose kind needs a shell command (`command`) is given only through
 | ---------- | ------------------------------------------------- | --------------------------------------------- | ------------------- |
 | `time`     | `at`: ISO time or `30m`, `2h`, `1d`               | helm's clock                                  | within 15 s         |
 | `session`  | `sessionId`, `on`: `turn-ends` \| `archived`      | helm's own status changes and archiving       | at once             |
-| `user`     | `action`                                          | the user: Needs you shows it; a reply wakes   | at once             |
+| `user`     | `action`, `after?: true`                          | the user: Needs you shows it; a reply wakes   | at once             |
 | `ci-green` | `repo?`, `branch?` (default: the default branch)  | `gh run list`, as the red-CI watch reads it   | every 5 min         |
 | `pr`       | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                     | every 10 min        |
 | `landed`   | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`       | every 10 min        |
@@ -94,6 +94,19 @@ A condition whose kind needs a shell command (`command`) is given only through
 | `release`  | `repo?`, `tag?`, `asset?`, `after?`, or `target`  | `gh release list` (+ `view` for assets)       | every 10 min        |
 | `text`     | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence              | every `every` hours |
 | `helm`     | `action`, and its target (below)                  | the state the user's commands change          | at once             |
+
+A `user` condition is the user's to do now: Needs you lists the session at once.
+For a step they cannot do until something else happens ("once the app's release
+ships, install it and try the pairing"), the agent either parks on that other
+thing alone, and asks the user when it wakes, or adds the step with
+`after: true`. A gated step needs another condition beside it (helm refuses one
+alone); while the wait is open it is not the user's, so the session stays out of
+Needs you and its Overview lists the step quietly, as "then you: …", among what
+it waits for. When another condition is met, helm wakes the agent as for any
+other, and the agent asks the user then. The user's reply still ends the wait,
+as any message from them does. If a plain `user` step's action begins "Once",
+"When" or "After" beside other conditions, the reply to `park_until` suggests
+the gated form.
 
 `helm` waits on the user doing something in helm itself, so the agent need not
 ask them to come back and say "done":
@@ -306,9 +319,10 @@ queue, a recorded system prompt (reason `wake`), then the driver. It says:
   the user, as it ends `waiting_on_user`.
 - **Bus messages do not.** A report from a child, say, starts a turn; the wait
   stays open, and the agent may park again or carry on.
-- **Needs you only when it waits on the user**: a `user` condition, a judge's
-  `needs-user`, a wake that failed, or a deadline. A turn that ended in
-  `park_until` does not count as a question, whatever its last words.
+- **Needs you only when it waits on the user**: a `user` condition (not one
+  gated `after` another), a judge's `needs-user`, a wake that failed, or a
+  deadline. A turn that ended in `park_until` does not count as a question,
+  whatever its last words.
 - **The deadline**: helm does not wake the agent. Needs you says "Nothing it
   waited on happened in 7d: <summary>", with **Wake now** (a wake prompt saying
   the deadline passed) and **Stop waiting** (done).

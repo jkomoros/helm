@@ -1738,7 +1738,11 @@ export class Bus {
           "Any one condition wakes you. Call it before you end a " +
           "turn that is blocked on something that will happen later, then " +
           "end your turn; do not poll. A second call replaces the wait; " +
-          "conditions [] stops waiting. The reply says how helm checks " +
+          'conditions [] stops waiting. For "once X happens, the user ' +
+          'does Y", park on X alone (the wake is your cue to ask them) or ' +
+          "add Y as a user step with after: true; never a plain user " +
+          "condition for a step the user cannot do yet, which lists you in " +
+          "Needs you now. The reply says how helm checks " +
           "each condition. A message from the user ends the wait; messages " +
           "from other sessions do not.",
         {
@@ -1749,7 +1753,9 @@ export class Bus {
               'time or a span such as "30m", "2h", "1d"}; {"kind": ' +
               '"session", "sessionId": id, "on": "turn-ends" | "archived"}; ' +
               '{"kind": "user", "action": what the user is to do, in one ' +
-              'line}; {"kind": "ci-green", "repo"?: owner/name} (its main); ' +
+              'line, "after"?: true (their step comes after another ' +
+              "condition here, so Needs you does not list it until then)}; " +
+              '{"kind": "ci-green", "repo"?: owner/name} (its main); ' +
               '{"kind": "pr", "repo"?: owner/name, "number": n, "state": ' +
               '"merged" | "closed" (without merging) | "any"}; {"kind": ' +
               '"landed", "ref": a commit or branch} (on its main, in this ' +

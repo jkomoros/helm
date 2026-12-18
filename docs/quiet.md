@@ -165,7 +165,8 @@ battery". A Mac without a battery is read once.
 - Codex and Antigravity have no per-command hook. What would start their turns
   (bus messages, wakes) is held like any other, and a command they ask about is
   refused (above). But a turn already running when the demo began can still run
-  a command their sandbox or mode lets through without asking.
+  a command their sandbox or mode lets through without asking. A design to close
+  this: [quiet-other-providers.md](design/quiet-other-providers.md).
 - Work already running continues unless the user ticks the box to stop it, but
   for builds and test runs, which are suspended. A dev server or a long-running
   script that is neither still runs.

@@ -31,6 +31,27 @@ metric may be left out; names helm does not know are skipped. CPU's red is
 `cpuWatch.hotPercent` (80) and its amber three quarters of that. Any metric red
 for `cpuWatch.hotMinutes` (5) tints the chip's name.
 
+## When there is no data
+
+helm reads the command's stderr for one thing: to say why a run ended with no
+data. It keeps the last few lines and the exit status, and the chip reads:
+
+- **needs sign-in** (amber), when stderr matches a known lapsed-login message:
+  gcloud's "You do not currently have an active account" or "Reauthentication
+  failed", aws's `aws sso login`, az's `az login`, ssh's
+  `Permission denied (publickey)`. The hover names the command to run
+  (`gcloud auth login`); once the login is back, the next retry brings the data
+  back by itself.
+- **error**, when it exited for another reason. The hover gives the exit status
+  and the stderr line that reads most like the error.
+- **no data**, before the first sample, with the reason ("silent for 2 min") in
+  the hover.
+
+So **do not send the command's stderr to `/dev/null`**. Without it helm has only
+the exit status, and the hover says that stderr was thrown away. stderr is never
+read for samples, so noise there (gcloud's "External IP address was not found"
+and the like) does no harm.
+
 ## A reader for Linux
 
 This prints one line every five seconds from `/proc` alone (no `sysstat`): CPU
@@ -68,6 +89,7 @@ To send it over ssh without a quoting puzzle, base64 it and decode it there:
 B64=$(base64 < reader.sh | tr -d '\n')
 # the command for config:
 ssh -o BatchMode=yes -o ServerAliveInterval=30 host.example "echo $B64 | base64 -d | sh"
+# no 2>/dev/null: helm shows stderr when the command fails
 ```
 
 The same works through

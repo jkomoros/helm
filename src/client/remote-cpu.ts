@@ -37,8 +37,17 @@ export interface RemoteCpuChip {
   /** Each sparkline's box. */
   width: number;
   height: number;
-  /** "hot", "off" (no data) or "". */
-  tone: "hot" | "off" | "";
+  /**
+   * "hot"; for no data, "signin" (stderr says a sign-in lapsed), "error"
+   * (the command failed) or "off"; else "".
+   */
+  tone: "hot" | "off" | "signin" | "error" | "";
+  /**
+   * Shown in place of the sparklines when there is no data and a reason:
+   * "needs sign-in", "error"; or "no data" when nothing was ever reported.
+   * Null: the sparklines.
+   */
+  word: string | null;
   title: string;
   /** What a new session to look into it starts with. */
   prompt: string;
@@ -171,9 +180,30 @@ export function remoteCpuChip(
     level: m.current === null ? "off" : level(m.current, m),
     runs: sparkRuns(m.points, m, width),
   }));
+  const signIn = off && status.signIn !== undefined;
+  const failed = off && !signIn && /^(exited|stopped|could not)/.test(
+    status.error ?? "",
+  );
+  const word = signIn
+    ? "needs sign-in"
+    : failed
+    ? "error"
+    : status.metrics.length === 0
+    ? "no data"
+    : null;
   const lines = [
     status.name,
+    signIn
+      ? `Needs sign-in${
+        status.signIn ? `: run \`${status.signIn}\` in a terminal` : ""
+      }, then the chip comes back by itself.`
+      : "",
     off ? `No data${status.error ? ` (${status.error})` : ""}` : "",
+    off && status.stderr?.length
+      ? `Its stderr ended:\n${
+        status.stderr.slice(-4).map((l) => `  ${l}`).join("\n")
+      }`
+      : "",
     ...status.metrics.map((m) =>
       [
         `${m.name}: ${
@@ -210,15 +240,29 @@ export function remoteCpuChip(
   const noun = worst && level(worst.current!, worst) !== "ok"
     ? `high ${NOUN[worst.key] ?? worst.key}`
     : "the load";
+  const prompt = signIn || failed
+    ? `The remote watch for ${status.name} gets no data: ${
+      status.error ?? "no reason given"
+    }. Find out why and how to fix it.`
+    : `Look into ${noun} on ${status.name}${
+      readings.length ? ` (now: ${readings.join(", ")})` : ""
+    }.`;
   return {
     name: status.name,
     metrics,
     width,
     height: SPARK_HEIGHT,
-    tone: off ? "off" : status.hot ? "hot" : "",
+    tone: signIn
+      ? "signin"
+      : failed
+      ? "error"
+      : off
+      ? "off"
+      : status.hot
+      ? "hot"
+      : "",
+    word,
     title: lines.filter(Boolean).join("\n"),
-    prompt: `Look into ${noun} on ${status.name}${
-      readings.length ? ` (now: ${readings.join(", ")})` : ""
-    }.`,
+    prompt,
   };
 }

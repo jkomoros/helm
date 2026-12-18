@@ -6230,9 +6230,9 @@ export class HelmApp extends LitElement {
               @click="${() => this.#lookIntoCpu(chip.prompt)}"
             >
               <span class="name">${chip.name}</span>
-              ${chip.metrics.length === 0
+              ${chip.word !== null
                 ? html`<span class="metric off"><span class="value"
-                    >no data</span></span>`
+                    >${chip.word}</span></span>`
                 : chip.metrics.map((metric) =>
                   html`
                     <span class="metric ${metric.level}">

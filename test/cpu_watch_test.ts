@@ -2,11 +2,14 @@ import { assert, assertEquals, assertThrows } from "@std/assert";
 import {
   CpuWatch,
   DEFAULT_CPU_WATCH_CONFIG,
+  discardsStderr,
   parseLine,
   remoteStatus,
   type Sample,
   shellSpawn,
+  signInFix,
   type Spawn,
+  stderrReason,
   type Stream,
 } from "../src/host/cpu-watch.ts";
 import { cpuWatchConfig, resolveConfig } from "../src/config.ts";
@@ -300,9 +303,21 @@ Deno.test("the chip: sparklines, values, levels, tone, title and prompt", () => 
   }, now);
   assertEquals(off.metrics[0].value, "–");
   assertEquals(off.metrics[0].level, "off");
-  assertEquals(off.tone, "off");
+  assertEquals(off.tone, "error");
+  assertEquals(off.word, "error");
   assert(off.title.includes("No data (exited 255)"));
-  assertEquals(remoteCpuChip({ ...status, metrics: [] }, now).tone, "off");
+  // Stale, with no failure to name: the sparklines stay.
+  const stale = remoteCpuChip({
+    ...status,
+    metrics: [metric({ current: null })],
+    error: "silent for 2 min",
+  }, now);
+  assertEquals([stale.tone, stale.word], ["off", null]);
+  const none = remoteCpuChip(
+    { ...status, metrics: [], error: "starting" },
+    now,
+  );
+  assertEquals([none.tone, none.word], ["off", "no data"]);
   assertEquals(ago(now - 3 * MIN, now), "3 min ago");
 });
 
@@ -356,7 +371,7 @@ Deno.test("CpuWatch restarts a silent command, and gives the new run its own tim
   now = 100_000;
   await tick(60);
   assert((started[0].stream as Stream & { killed: boolean }).killed);
-  assertEquals(watch.status()[0].error, "silent");
+  assert(watch.status()[0].error!.startsWith("silent for"));
   assertEquals(started.length, 2);
   // The new run is not judged by the old sample.
   await tick(60);
@@ -403,4 +418,115 @@ Deno.test("CpuWatch keeps at most one sample a second, and tells the page sparin
   await tick(600);
   assertEquals(told, 2);
   watch.stop();
+});
+
+const GCLOUD_SIGN_IN = [
+  "ERROR: (gcloud.compute.ssh) You do not currently have an active account selected.",
+  "Please run:",
+  "  $ gcloud auth login",
+  "to obtain new credentials.",
+  "If you have already logged in with a different account, run:",
+  "  $ gcloud config set account ACCOUNT",
+  "to select an already authenticated account to use.",
+];
+
+Deno.test("signInFix and stderrReason read why a command ended", () => {
+  assertEquals(signInFix(GCLOUD_SIGN_IN), "gcloud auth login");
+  assertEquals(
+    signInFix(["ERROR: (gcloud.compute.ssh) Reauthentication failed."]),
+    "gcloud auth login",
+  );
+  assertEquals(
+    signInFix(["alice@host.example: Permission denied (publickey)."]),
+    "ssh-add",
+  );
+  assertEquals(
+    signInFix([
+      "Error when retrieving token from sso: Token has expired and refresh failed",
+      "aws sso login",
+    ]),
+    "aws sso login",
+  );
+  assertEquals(
+    signInFix(["Please run 'az login' to setup account."]),
+    "az login",
+  );
+  assertEquals(signInFix(["You are not logged in."]), "");
+  assertEquals(
+    signInFix(["ssh: connect to host x port 22: Connection refused"]),
+    null,
+  );
+  assertEquals(
+    stderrReason(GCLOUD_SIGN_IN),
+    "ERROR: (gcloud.compute.ssh) You do not currently have an active account selected.",
+  );
+  assertEquals(
+    stderrReason(["Warning: x", "something odd", ""]),
+    "something odd",
+  );
+  assertEquals(stderrReason([]), "");
+  assert(
+    discardsStderr("gcloud compute ssh vm -- -o BatchMode=yes 2>/dev/null"),
+  );
+  assert(discardsStderr("ssh host cmd &> /dev/null"));
+  assert(!discardsStderr("ssh host cmd 2>&1"));
+});
+
+async function endedWith(command: string): Promise<RemoteCpuStatus> {
+  const watch = new CpuWatch({
+    config: {
+      ...DEFAULT_CPU_WATCH_CONFIG,
+      remotes: [{ name: "cloud", command }],
+    },
+    changed: () => {},
+    backoffMs: 60_000,
+  });
+  watch.start();
+  for (let i = 0; i < 100 && watch.status()[0].error === "starting"; i++) {
+    await tick(20);
+  }
+  const status = watch.status()[0];
+  watch.stop();
+  return status;
+}
+
+Deno.test("a command whose stderr says to sign in shows needs sign-in", async () => {
+  const status = await endedWith(
+    `printf '%s\\n' ${
+      GCLOUD_SIGN_IN.map((l) => `'${l}'`).join(" ")
+    } >&2; exit 1`,
+  );
+  assertEquals(
+    status.error,
+    "exited 1: ERROR: (gcloud.compute.ssh) You do not currently have an active account selected.",
+  );
+  assertEquals(status.signIn, "gcloud auth login");
+  const chip = remoteCpuChip(status, Date.now());
+  assertEquals(chip.word, "needs sign-in");
+  assertEquals(chip.tone, "signin");
+  assert(chip.title.includes("run `gcloud auth login` in a terminal"));
+  assert(chip.title.includes("You do not currently have an active account"));
+  assert(chip.prompt.includes("gets no data: exited 1: ERROR"));
+});
+
+Deno.test("a command that fails otherwise shows error, with its line", async () => {
+  const status = await endedWith(
+    "echo 'ssh: connect to host vm port 22: Connection refused' >&2; exit 255",
+  );
+  assertEquals(
+    status.error,
+    "exited 255: ssh: connect to host vm port 22: Connection refused",
+  );
+  assertEquals(status.signIn, undefined);
+  const chip = remoteCpuChip(status, Date.now());
+  assertEquals(chip.word, "error");
+  assertEquals(chip.tone, "error");
+  assert(chip.title.includes("No data (exited 255: ssh: connect to host"));
+
+  // stderr thrown away: helm says so.
+  const hidden = await endedWith("(echo nope >&2) 2>/dev/null; exit 1");
+  assertEquals(
+    hidden.error,
+    "exited 1 (its stderr goes to /dev/null, so helm cannot say why)",
+  );
 });

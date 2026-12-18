@@ -278,7 +278,8 @@ export interface HelmConfig {
    * thresholds per metric; `hotPercent` (80) is CPU's red, and any metric
    * red for `hotMinutes` (5) tints the chip. Keys helm does not know are
    * ignored, so a config written for a newer helm does not stop an older
-   * one.
+   * one. Leave its stderr alone (no `2>/dev/null`): when it fails, the
+   * chip shows the last line, and "needs sign-in" for a lapsed login.
    */
   cpuWatch: CpuWatchConfig;
 }

@@ -1739,6 +1739,13 @@ function needsSection(
                         redirect.done,
                       )} from polling to helm's wait; the rest of their work goes on.</div>
                 `
+                : redirect && redirect.pending.length > 0
+                ? html`
+                  <div
+                    class="muted">Found polling: ${titles(
+                      redirect.pending,
+                    )}. Redirect to wait tells them to park on helm's wait instead, and carry on.</div>
+                `
                 : nothing}
               <div class="burn-actions">${need.flag.throttled
                 ? html`

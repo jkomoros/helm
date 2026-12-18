@@ -262,6 +262,25 @@ Deno.test("an accepted Update wakes a wait on it, across the restart", async () 
   await r.host.stop();
 });
 
+Deno.test("update-applied waits on helm's restart, not on the user", async () => {
+  let live = "aaaaaaa";
+  const r = await rig({ liveCommit: () => live });
+  const id = await r.start();
+  const call = await park(r, id, { action: "update-applied" });
+  assertEquals(call.isError, false, call.text);
+  r.finish(id, "Parked.");
+  await settle();
+  // The user already accepted it: nothing is asked of them.
+  assertEquals(record(r, id).wait?.user, false);
+  live = "bbbbbbb";
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(ends(r, id).map((e) => [e.why, e.evidence]), [
+    ["fired", "helm now runs bbbbbbb"],
+  ]);
+  await r.host.stop();
+});
+
 Deno.test("Done ends a wait on a helm action, as it ends one on the user", async () => {
   const r = await rig();
   const id = await r.start();

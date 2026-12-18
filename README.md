@@ -843,6 +843,13 @@ in its bubble. After 15 minutes still draining it says "Still not idle" with the
 sessions still running (a session listening on a long background command never
 goes idle); it never restarts by itself, and **Now** and **Not yet** stay.
 
+Agents see the same picture with the read-only bus tool `helm_status`
+(`src/host/helm-status.ts`), built from the status the banner is and quoting its
+words, so an orchestrator need not guess whether helm has restarted. A session
+parks on `{"kind": "helm", "action": "update-applied"}` to wake once helm runs a
+commit the user already accepted (`update-accepted` is the same wait, counted as
+one on the user).
+
 `updateAutomatically` in the config takes away the question, not the checks or
 the wait for the orchestrator's sub-agents. Without the launchd agent nothing
 would start helm again, so the page says to restart by hand.

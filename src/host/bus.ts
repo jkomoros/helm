@@ -377,6 +377,11 @@ export interface BusPort {
    */
   draining?(): boolean;
   /**
+   * What `helm_status` answers: helm's own updates, as the page's banner
+   * shows them (`helm-status.ts`). Left out, the tool says it cannot tell.
+   */
+  helmStatus?(): string;
+  /**
    * The agent's `park_until`: begins, replaces or ends its own wait, and
    * returns the reply. Throws `WaitError` for a refusal.
    */
@@ -1542,6 +1547,19 @@ export class Bus {
         (args) => this.#list(sessionId, args),
       ),
       tool(
+        "helm_status",
+        "Says where helm's own updates stand, as the user's banner shows " +
+          "them: the commit helm runs, an update on offer or being checked, " +
+          "whether the user accepted it (now or when idle), the sessions a " +
+          "restart waits on while new work is held, and quiet mode. Read " +
+          "it before you guess whether helm has restarted onto code you " +
+          "landed. It changes nothing.",
+        {},
+        () =>
+          this.#port.helmStatus?.() ??
+            "This helm cannot tell where its updates stand.",
+      ),
+      tool(
         "find_archived_sessions",
         "Searches the sessions the user archived, which no other listing " +
           "shows. Use it when an old session may hold what you need. What " +
@@ -1827,7 +1845,9 @@ export class Bus {
               'declined), "mode-changed" (optional "mode"), "model-changed" ' +
               '(optional "model"), "dream-accepted" ("id": accepted or ' +
               'dropped), "update-accepted" (optional "commit": helm runs a ' +
-              'version that includes it), "quiet-ended" (the user\'s demo ' +
+              'version that includes it), "update-applied" (the same, for ' +
+              "an update the user already accepted: not listed in Needs " +
+              'you; helm_status says which), "quiet-ended" (the user\'s demo ' +
               "is over; met at once if none is on)}. repo left out is this session's " +
               "own. A shell command needs park_until_command.",
           },

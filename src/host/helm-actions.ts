@@ -21,6 +21,7 @@ export const HELM_ACTIONS = [
   "model-changed",
   "dream-accepted",
   "update-accepted",
+  "update-applied",
   "quiet-ended",
 ] as const;
 
@@ -51,12 +52,15 @@ export interface HelmState {
 
 /**
  * Whether a condition waits on the user: all do but `quiet-ended`, which
- * the user's demo ends, by their End or by running out, and asks nothing,
+ * the user's demo ends, by their End or by running out, and asks nothing;
+ * `update-applied`, the same wait as `update-accepted` for an update the
+ * user has already accepted, which waits on helm's restart, not on them;
  * and a `user` step gated `after` another condition, which is not theirs yet.
  */
 export function waitsOnUser(condition: WaitCondition): boolean {
   return (condition.kind === "user" && !condition.after) ||
-    (condition.kind === "helm" && condition.action !== "quiet-ended");
+    (condition.kind === "helm" && condition.action !== "quiet-ended" &&
+      condition.action !== "update-applied");
 }
 
 /** A condition, from the agent's arguments, or why it is refused. */
@@ -126,7 +130,8 @@ export function helmCondition(
       }
       return { kind: "helm", action, subject: id };
     }
-    case "update-accepted": {
+    case "update-accepted":
+    case "update-applied": {
       const live = state.live();
       if (!live) {
         return {
@@ -180,6 +185,10 @@ export function helmActionText(
       return subject
         ? `accept helm's Update, to run ${subject.slice(0, 7)}`
         : "accept helm's Update";
+    case "update-applied":
+      return subject
+        ? `helm to run ${subject.slice(0, 7)}`
+        : "helm to restart onto a new version";
     case "quiet-ended":
       return "end quiet mode, or let it run out";
   }
@@ -230,7 +239,8 @@ export async function helmHolds(
       if (dream.dropped) return `you dropped “${dream.title}”`;
       return dream.accepted ? `you accepted “${dream.title}”` : null;
     }
-    case "update-accepted": {
+    case "update-accepted":
+    case "update-applied": {
       const live = state.live();
       if (!live) return null;
       if (!subject) {

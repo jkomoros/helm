@@ -136,6 +136,14 @@ the sessions that made them, and offers "Move to a worktree", which moves each
 session's files into a worktree of its own and puts the checkout back on its
 branch. Point the user to it rather than moving them by hand.
 
+To see where an update stands (what helm runs, what is on offer or being
+checked, whether the user accepted it and how, which sessions a drain waits on
+while new work is held, quiet mode), call helm_status: it says what the user's
+banner says. Never guess whether helm has restarted. To wake once helm runs
+code you landed, park_until with \`{"kind": "helm", "action": "update-applied",
+"commit": "<sha>"}\` once the user has accepted it, or \`"update-accepted"\`
+while it still waits on them (that one lists you under Needs you).
+
 Never restart, stop or kill the running helm, or touch its launchd job: you run
 inside it, and so do the user's other sessions.
 

@@ -9072,6 +9072,7 @@ export class HelmApp extends LitElement {
    */
   #approvalDecision(session: SessionRecord, ask: ApprovalAsk): Decision {
     if (ask.handoff) return this.#handoffDecision(session, ask);
+    if (ask.model) return this.#modelDecision(session, ask);
     const busy = `approve:${session.id}`;
     const words = this.#newestWords(session);
     // A guessed act is the agent's sentence: quoted, not repeated. One it
@@ -9160,6 +9161,69 @@ export class HelmApp extends LitElement {
           }],
         }
         : {}),
+      busy: this.#busy.has(busy),
+    };
+  }
+
+  /**
+   * A model the agent suggested for itself (`suggest_model`): Switch, which
+   * changes its model as the header's picker does and then tells it, as the
+   * user's words, which wakes it if idle; Keep, which tells it the user kept
+   * the one it is on.
+   */
+  #modelDecision(session: SessionRecord, ask: ApprovalAsk): Decision {
+    const model = ask.model!;
+    const busy = `approve:${session.id}`;
+    return {
+      key: `model:${session.id}:${model.id}`,
+      tone: "pitch",
+      label: "Suggests another model",
+      ask:
+        html`<p class="approve-act"><strong>Switch to ${model.label}?</strong>
+          It is on ${model.fromLabel}.</p>${
+          ask.detail ? markdown(ask.detail) : nothing
+        }`,
+      answers: [{
+        label: "Switch",
+        title: `Switch it to ${model.label}, and tell it`,
+        primary: true,
+        key: "y",
+        run: async () => {
+          const receipt = await this.#command(
+            { kind: "set-model", sessionId: session.id, model: model.id },
+            busy,
+          );
+          if (receipt.status !== "succeeded") return;
+          await this.#tell(
+            session,
+            `Switched you to ${model.label}. Carry on.`,
+            busy,
+            undefined,
+            [],
+            true,
+          );
+        },
+      }, {
+        label: `Keep ${model.fromLabel}`,
+        title: "Tell it you kept the model it is on",
+        key: "x",
+        run: () =>
+          void this.#tell(
+            session,
+            `Kept you on ${model.fromLabel}, not ${model.label}. Carry on.`,
+            busy,
+            undefined,
+            [],
+            true,
+          ),
+      }],
+      box: {
+        placeholder: "Or tell it something else…",
+        send: "Send",
+        title: "Send it these words",
+        attach: this.#replyFiles(`approve:${session.id}`),
+        run: (text, files) => this.#tell(session, text, busy, undefined, files),
+      },
       busy: this.#busy.has(busy),
     };
   }

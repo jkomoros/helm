@@ -107,6 +107,7 @@ import {
   type EventRecord,
   HELM_ISSUER,
   type InputOrigin,
+  type ModelDescription,
   MOVED_KIND,
   PROMOTED_KIND,
   type PromotedEvent,
@@ -400,6 +401,13 @@ export interface BusPort {
   releaseTargets?(): string[];
   /** The configured ref readers a `ref-changed` wait may use. Left out, none. */
   refReaders?(): { name: string; pattern: string }[];
+  /**
+   * The models helm offers a session (its provider's, on its profile), and
+   * the one it is on. Left out, suggest_model is refused.
+   */
+  models?(
+    sessionId: string,
+  ): Promise<{ offered: ModelDescription[]; current: string | null }>;
 }
 
 /**
@@ -680,6 +688,11 @@ sessions at once. ${choice}
   "that needs your go" in prose alone: the card is how the user sees it
   and approves it, in your session and under Needs you, even when you
   have a parent. Approve reaches you as the user's "Approved: <act>".
+- When the work ahead calls for a different model than the one you are
+  on (a stronger one for a hard design, a cheaper one for routine work),
+  or the user asked for a model you are not on, call suggest_model with
+  it and a one-line reason rather than explaining in prose: helm shows
+  the user a Switch or Keep card, and tells you what they chose.
 - Any text meant for someone other than the user (a note for a
   collaborator, an email, a chat message, a reply to someone's comment)
   goes through ask_user_to_send, never left in a plain reply, where the
@@ -1766,6 +1779,33 @@ export class Bus {
           },
         },
         (args) => this.#proposeHandoff(sessionId, args),
+      ),
+      tool(
+        "suggest_model",
+        "Suggests that the user switch this session to another model, for " +
+          "the work ahead: a stronger one for hard design or debugging, a " +
+          "cheaper one for routine work, or the one the user asked for. " +
+          "helm shows the user a card, in this session and under Needs " +
+          'you: "Switch to <model>?" with your reason. Switch changes your ' +
+          "model at your next turn and tells you so; Keep tells you the " +
+          "user kept the one you are on. It never switches without the " +
+          "user's tap. A newer suggestion replaces an older one. Call it " +
+          "rather than explaining in prose that another model would do " +
+          "better, then end your turn, or carry on until it suits you.",
+        {
+          model: {
+            type: "string",
+            description: "A model id helm offers for this session's " +
+              "provider. An id helm does not offer is refused with the " +
+              "list of those it does.",
+          },
+          reason: {
+            type: "string",
+            description: "One line for the user: why that model suits the " +
+              "work ahead.",
+          },
+        },
+        (args) => this.#suggestModel(sessionId, args),
       ),
       tool(
         "ask_user_to_send",
@@ -4090,6 +4130,65 @@ export class Bus {
       "user's words, with your reason, and archives this session; Keep " +
       "comes to you as the user's message to carry on here. Say so in " +
       "your final message, and end your turn.";
+  }
+
+  /**
+   * A wait on the user's Switch or Keep: an approval, whose model names
+   * the one the agent suggests it be switched to.
+   */
+  async #suggestModel(
+    callerId: string,
+    args: Record<string, unknown>,
+  ): Promise<string> {
+    const caller = this.#caller(callerId);
+    const asked = oneLine(this.#text(args.model, "model"));
+    const reason = oneLine(this.#text(args.reason, "reason"))
+      .slice(0, MAX_APPROVAL_DETAIL);
+    if (!this.#port.models) {
+      throw new BusError("helm cannot switch models here.");
+    }
+    const { offered, current } = await this.#port.models(caller.id);
+    const lower = asked.toLowerCase();
+    const model = offered.find((one) => one.id === asked) ??
+      offered.find((one) =>
+        one.id.toLowerCase() === lower ||
+        one.resolved?.toLowerCase() === lower ||
+        one.label.toLowerCase() === lower
+      );
+    const listed = offered.map((one) =>
+      one.label && one.label !== one.id ? `${one.id} (${one.label})` : one.id
+    ).join(", ");
+    if (!model) {
+      throw new BusError(
+        offered.length > 0
+          ? `helm does not offer model ${asked} for this session. It ` +
+            `offers: ${listed}.`
+          : `helm offers no models for this session's provider now.`,
+      );
+    }
+    const on = current === null
+      ? undefined
+      : offered.find((one) => one.id === current || one.resolved === current);
+    if (on?.id === model.id) {
+      throw new BusError(`this session is on ${model.label} already.`);
+    }
+    const fromLabel = on?.label ?? current ?? "its default model";
+    const act = `Switch to ${model.label}`.slice(0, MAX_APPROVAL_ACT);
+    await this.#parkUntil(caller.id, {
+      conditions: [{ kind: "user", action: `${act}?` }],
+      summary: `${act}?`.slice(0, MAX_SUMMARY),
+    }, {
+      approve: {
+        act,
+        detail: reason,
+        model: { id: model.id, label: model.label, fromLabel },
+      },
+    });
+    return `Noted. When this turn ends, helm shows the user a card: ` +
+      `"${act}?", with your reason. Switch changes your model before your ` +
+      `next turn, and tells you; Keep tells you the user kept ` +
+      `${fromLabel}. Say so in a line in your final message, and end your ` +
+      `turn, or carry on until it suits you.`;
   }
 
   /**

@@ -7780,6 +7780,44 @@ helm-browser-view {
   color: var(--accent);
 }
 
+/* An answer to the user's message, kept until they say they have it. */
+.ov-card.answer-card {
+  border-style: solid;
+  margin-bottom: 10px;
+}
+
+.answer-card .answer-fold {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  max-width: 70%;
+  padding: 0;
+  text-align: left;
+}
+
+.answer-card .answer-asked {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--text);
+  font-weight: 500;
+}
+
+.answer-card.folded > header {
+  margin-bottom: 0;
+}
+
+.answer-card .answer-ack {
+  padding: 0 6px;
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.answer-card .card-copy + .answer-ack {
+  margin-left: 0;
+}
+
 .needs-you.answers h2 {
   color: var(--accent);
 }

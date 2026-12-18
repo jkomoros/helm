@@ -12,6 +12,7 @@
  */
 
 import { basename } from "node:path";
+import { ANSWER_ACK_KIND, type AnswerAck } from "./answer-ack.ts";
 import { ASSUMPTION_KINDS, AssumptionFold } from "./assumptions.ts";
 import { checksProgress } from "./checks.ts";
 import { GOAL_KINDS, GoalFold } from "./goal.ts";
@@ -66,6 +67,7 @@ export const OVERVIEW_KINDS = [
   BUS_SENT,
   BUS_PARKED,
   BUS_REFILLED,
+  ANSWER_ACK_KIND,
   ...ASSUMPTION_KINDS,
   ...GOAL_KINDS,
 ];
@@ -232,6 +234,15 @@ export class OverviewFold {
   lastTurnEnd = 0;
   /** The newest prompt the user typed to it. */
   lastTyped = 0;
+  /** What that prompt said, its first line: what an answer is an answer to. */
+  typedText = "";
+  /**
+   * The own turn end that answered `lastTyped`: the first after it; -1 when
+   * that turn ended in error, 0 until one has.
+   */
+  answerEnd = 0;
+  /** The newest turn end whose answer the user acknowledged. */
+  acked = 0;
   report: Logged<BusSent> | null = null;
   /**
    * The children it started to review a label of its marks, in the order
@@ -320,7 +331,24 @@ export class OverviewFold {
             native.issuedBy !== "helm" &&
             !native.issuedBy.startsWith("session:");
         if (!human) return false;
+        // A new message of theirs acknowledges whatever answer came before.
         this.lastTyped = event.seq;
+        this.answerEnd = 0;
+        const said = typeof native.typed === "string" && native.typed.trim()
+          ? native.typed
+          : typeof native.said === "string" && native.said.trim()
+          ? native.said
+          : typeof native.text === "string"
+          ? native.text
+          : "";
+        this.typedText = firstLine(said);
+        return true;
+      }
+      case ANSWER_ACK_KIND: {
+        const native = event.native as AnswerAck;
+        if (typeof native?.answer !== "number") return false;
+        if (native.answer <= this.acked) return false;
+        this.acked = native.answer;
         return true;
       }
       case BUS_PARKED:
@@ -334,6 +362,10 @@ export class OverviewFold {
     if (TURN_END_KINDS.has(event.kind)) {
       this.points.push(event.seq);
       this.lastTurnEnd = event.seq;
+      // The first turn to end after the user's message answers it.
+      if (this.lastTyped > 0 && this.answerEnd === 0) {
+        this.answerEnd = event.kind === "result" ? event.seq : -1;
+      }
       // A turn's end closes whatever it left open.
       this.#open.clear();
       return true;
@@ -375,6 +407,22 @@ export class OverviewFold {
   /** Its own turn ends after the event at `seq`. */
   turnEndsAfter(seq: number): number {
     return this.points.filter((point) => point > seq).length;
+  }
+
+  /**
+   * The turn end whose final message answers the user's newest message and
+   * that they have not acknowledged, or 0. None when that turn marked its
+   * final message (a pitch, plan or report): the mark's card already keeps
+   * it on the overview, and is decided or dismissed there.
+   */
+  pendingAnswer(): number {
+    const end = this.answerEnd;
+    if (end <= 0 || this.acked >= end) return 0;
+    const marked = this.marks.some((mark) =>
+      mark.native.origin.kind === "agent" &&
+      mark.native.source?.turnEnd === end
+    );
+    return marked ? 0 : end;
   }
 
   /** Whether the family it heads is parked, waiting for more turns. */
@@ -531,6 +579,12 @@ export class OverviewFold {
     }
     return marks.sort((a, b) => b.seq - a.seq);
   }
+}
+
+/** The first line of what the user wrote, cut to a line's worth. */
+function firstLine(text: string): string {
+  const line = text.trim().split("\n")[0].trim();
+  return line.length > 160 ? `${line.slice(0, 159)}…` : line;
 }
 
 function logged<T>(event: EventRecord & { native: T }): Logged<T> {

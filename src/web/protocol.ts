@@ -846,6 +846,13 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         note: optionalText(raw.note, "note", 20_000),
       };
     }
+    case "ack-answer":
+      return {
+        ...base,
+        kind: "ack-answer",
+        sessionId: sessionId(),
+        answer: seq(raw.answer, "answer"),
+      };
     case "dismiss-mark":
       if (typeof raw.dismissed !== "boolean") {
         throw new Error("dismissed must be true or false");

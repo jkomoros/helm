@@ -652,6 +652,7 @@ export type OverviewSection =
   | "work"
   | "needs"
   | "said"
+  | "answer"
   | "reply"
   | "keepers";
 
@@ -660,7 +661,9 @@ export type OverviewSection =
  * (its marks) first, then assumptions, work and needs, and at the bottom,
  * above the composer, the conversation's newest: the user's message (only
  * until it is answered) and the agent's latest reply (only when no mark
- * shows it), the message before the reply to it.
+ * shows it), the message before the reply to it. Above them both, the
+ * answer to the user's message while they have not acknowledged it; the
+ * latest reply, when it is those same words, is not drawn twice.
  */
 export function overviewLayout(
   overview: SessionOverview,
@@ -673,7 +676,11 @@ export function overviewLayout(
   /** The user's message has no reply yet, and the agent is at work. */
   waiting: boolean;
 } {
-  const shown = latestReply(overview, reply);
+  let shown = latestReply(overview, reply);
+  const answer = overview.answer;
+  if (answer && shown && !shown.streaming && shown.seq === answer.seq) {
+    shown = null;
+  }
   const sections: OverviewSection[] = [
     ...(overview.marks.length > 0 || (overview.dismissed?.length ?? 0) > 0
       ? ["marks" as const]
@@ -687,6 +694,7 @@ export function overviewLayout(
   const answered = !!said && !!reply &&
     (reply.streaming || reply.seq > said.seq);
   const showSaid = !!said && (!answered || busy);
+  if (answer) sections.push("answer");
   if (showSaid && answered) sections.push("said");
   if (shown) sections.push("reply");
   if (showSaid && !answered) sections.push("said");

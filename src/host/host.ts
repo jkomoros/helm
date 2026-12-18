@@ -343,6 +343,7 @@ import {
   type SessionKind,
 } from "./kinds.ts";
 import { KeeperError, keeperEvent, keepOf, unkeepOf } from "./keepers.ts";
+import { ackOf, AnswerAckError, answerAckEvent } from "./answer-ack.ts";
 import { quoteAnswer, Relays } from "./relays.ts";
 import {
   DEFAULT_SELF_PARK_CONFIG,
@@ -432,6 +433,7 @@ import {
   type OpenPanel,
   OVERAGE_KIND,
   type OverageEvent,
+  type OverviewAnswer,
   type OverviewProposal,
   type OverviewReply,
   PANEL_ACT,
@@ -1349,6 +1351,8 @@ export class AgentHost implements HostApi {
   #phaseSent = new Map<string, string>();
   /** The newest final message of each session, by the turn end it ends. */
   #latest = new Map<string, { ended: number; reply: OverviewReply | null }>();
+  /** The words of each session's pending answer, by its turn end. */
+  #answers = new Map<string, { end: number; answer: OverviewAnswer | null }>();
   /** Families' landing, looked up on demand and reused for a while. */
   #landing = new Map<string, { at: number; landing: FamilyLanding }>();
   #stopped = false;
@@ -3139,6 +3143,26 @@ export class AgentHost implements HostApi {
    */
   #phaseOf(session: StoredSession): { phase?: SessionPhase } {
     if (session.archived) return {};
+    const { phase } = this.#phaseFacts(session);
+    const answer = this.#answerPhase(session);
+    if (!answer) return phase ? { phase } : {};
+    return { phase: { ...phase, answer } };
+  }
+
+  /**
+   * Its row's part of a pending answer: whether the user has had the
+   * session open since it came. Read from the fold alone, as the chip's
+   * other parts are: a turn that answered with no words still counts.
+   */
+  #answerPhase(session: StoredSession): SessionPhase["answer"] | null {
+    if (this.#question(session)) return null;
+    const end = this.#overviewOf(session.id).pendingAnswer();
+    if (!end) return null;
+    const seen = this.#store.attention(session.id)?.seenSeq ?? 0;
+    return { end, unread: end > seen };
+  }
+
+  #phaseFacts(session: StoredSession): { phase?: SessionPhase } {
     // Notes and questions have no pull request or CI: only the overview's
     // parts.
     if (this.#noCode(session)) {
@@ -3658,6 +3682,34 @@ export class AgentHost implements HostApi {
   }
 
   /**
+   * The answer to the user's newest message, while they have not
+   * acknowledged it: the final message of the turn that followed it. A
+   * question session shows its answer its own way, so has none here.
+   */
+  #answerOf(
+    session: StoredSession,
+    fold: OverviewFold,
+  ): OverviewAnswer | null {
+    const end = fold.pendingAnswer();
+    if (!end || this.#question(session)) return null;
+    const cached = this.#answers.get(session.id);
+    if (cached?.end === end) return cached.answer;
+    const spoken = turnSpoken(this.#store, session.id, end);
+    const event = spoken && this.#store.event(session.id, spoken.to);
+    const answer = spoken && event
+      ? {
+        end,
+        seq: spoken.to,
+        text: spoken.text,
+        at: event.ts,
+        asked: fold.typedText,
+      }
+      : null;
+    this.#answers.set(session.id, { end, answer });
+    return answer;
+  }
+
+  /**
    * Every session below `sessionId` over the bus, at any depth. With
    * `live`, not an archived one, nor anything under it: the user put those
    * away, so an overview does not show them.
@@ -3725,7 +3777,7 @@ export class AgentHost implements HostApi {
       .map((id) => this.#store.session(id))
       .filter((each): each is StoredSession => !!each && !each.archived)
       .map(member);
-    return composeOverview(
+    const overview = composeOverview(
       root,
       this.#below(sessionId, true).map(member),
       this.#latestOf(sessionId, root.fold),
@@ -3735,6 +3787,8 @@ export class AgentHost implements HostApi {
       (childId, messageId) =>
         this.#proposalState(sessionId, childId, messageId),
     );
+    const answer = this.#answerOf(session, root.fold);
+    return answer ? { ...overview, answer } : overview;
   }
 
   /** Where a session a mark proposed got to, for the mark's card. */
@@ -4702,6 +4756,7 @@ export class AgentHost implements HostApi {
         command.kind === "settle-assumption" ||
         command.kind === "set-goal" ||
         command.kind === "dismiss-mark" ||
+        command.kind === "ack-answer" ||
         command.kind === "keep" || command.kind === "unkeep" ||
         // It queues behind the target's turn itself, not this one's.
         command.kind === "handoff";
@@ -5619,6 +5674,8 @@ export class AgentHost implements HostApi {
         return Promise.resolve(this.#setGoal(command, sessionId));
       case "dismiss-mark":
         return Promise.resolve(this.#dismissMark(command, sessionId));
+      case "ack-answer":
+        return Promise.resolve(this.#ackAnswer(command, sessionId));
       case "keep":
       case "unkeep":
         return Promise.resolve(this.#keep(command, sessionId));
@@ -8740,6 +8797,27 @@ export class AgentHost implements HostApi {
       return { seq: record.seq };
     } catch (error) {
       if (error instanceof MarkError) {
+        throw new CommandError(error.code, error.message);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * The user says they have the answer to their message: its card leaves
+   * the overview. A record of their view; the agent is not told.
+   */
+  #ackAnswer(
+    command: Extract<Command, { kind: "ack-answer" }>,
+    sessionId: string,
+  ): Record<string, unknown> {
+    this.#requireSession(sessionId);
+    try {
+      const native = ackOf(command.answer, command.issuedBy);
+      const record = this.#append(sessionId, answerAckEvent(native));
+      return { seq: record.seq };
+    } catch (error) {
+      if (error instanceof AnswerAckError) {
         throw new CommandError(error.code, error.message);
       }
       throw error;

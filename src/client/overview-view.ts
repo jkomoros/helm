@@ -24,7 +24,7 @@ import type {
   SubagentSummary,
 } from "../host/types.ts";
 import type { markStale } from "../host/mark-stale.ts";
-import { asksLabel } from "./attention.ts";
+import { asksLabel, lifecycleNeedsYou } from "./attention.ts";
 import { ago, pullBadges } from "./details.ts";
 import { lifecycleStrip } from "./lifecycle-view.ts";
 import { copyButton } from "./copy.ts";
@@ -1473,16 +1473,18 @@ function needsSection(
     context.held(id).map((act) => ({ id, act }))
   );
   const asks = family.slice(1).filter((id) => context.sessions.get(id)?.asks);
-  // A change below shipped or broke: the session's own is seen by opening it.
-  const notices = family.slice(1).flatMap((id) => {
+  // A change here or below broke: the card Needs you sends the user to,
+  // until Done. Good news is no need: the lifecycle lines say it.
+  const notices = family.flatMap((id) => {
     const notice = context.sessions.get(id)?.lifecycle;
-    return notice ? [{ id, notice }] : [];
+    return notice && lifecycleNeedsYou(notice) ? [{ id, notice }] : [];
   });
   const items = [
     ...notices.map(({ id, notice }) =>
       html`<div class="need lifecycle-need">
-        <span class="lifecycle-notice ${notice.failed ? "failed" : "done"}"
-        >${title(id)}: ${notice.text}</span>. ${where(id)}
+        <span class="lifecycle-notice failed"
+        >${id === session.id ? "" : `${title(id)}: `}${notice.text}</span>.
+        ${where(id)}
         <button
           class="plain"
           title="Take it off Needs you"

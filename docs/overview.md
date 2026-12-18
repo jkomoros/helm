@@ -129,8 +129,9 @@ From the top:
    held card so it is answered in place, with "in <session> ↗" for one that is
    not this session's; a descendant whose turn ended on a question; a parked
    family, with the button that lets it go on; a failed descendant; a
-   descendant's pitch the user has not decided on. Items are helm's words about
-   where to look, never drawn like a permission card.
+   descendant's pitch the user has not decided on; a change of this session's or
+   a descendant's whose CI or later stage failed, with Done. Items are helm's
+   words about where to look, never drawn like a permission card.
 7. **Answer, you said and latest reply**, at the bottom. The **answer**: when a
    turn ends that followed a message the user typed, its final message is that
    message's answer, drawn as a card headed "Answer to:" and the first line of
@@ -318,14 +319,19 @@ told as done. A failure or its clearing is no progress: a check flapping between
 the two does not hold off the day's stop.
 
 **Telling the user.** The newest such event is a notice on the session
-(`SessionRecord.lifecycle`) until the user opens it or marks it done, working or
-not. It puts the session in Needs you with the line ("CI failing on #34: lint"
-in red; "Change deployed: v1.4.2 installed" muted), a parent's overview lists a
-sub-agent's with a Done button, and the transcript shows it as a helm line. A CI
-failure counts in the tab's title; good news does not. Sounds follow the usual
-rules (the mute toggle, silence for a session watched in a focused tab): the
-error tone for a CI failure, the soft done chime for landed or later, none for
-CI passing.
+(`SessionRecord.lifecycle`), working or not, and the transcript shows it as a
+helm line. Needs you and the overview follow one rule (`lifecycleNeedsYou` in
+`src/client/attention.ts`): a session is listed in Needs you only for what its
+overview draws a card for. So good news ("Change deployed: v1.4.2 installed",
+muted) is a line on the session's row until the user opens it, and no item of
+Needs you: opening it would show nothing owed. A failure ("CI failing on #34:
+lint", red) puts the session in Needs you and draws a card under the overview's
+Needs you, on the session's own overview and on its parent's, with Done. Opening
+the session does not clear a failure: Done does (as Mark as done does), or the
+change's next news (CI passing, a stage no longer failing). A CI failure counts
+in the tab's title; good news does not. Sounds follow the usual rules (the mute
+toggle, silence for a session watched in a focused tab): the error tone for a CI
+failure, the soft done chime for landed or later, none for CI passing.
 
 **The agent.** Not woken. An idle agent whose CI failed is told so on helm's
 channel, without a turn ("CI failed on your PR #34: lint"): into its running

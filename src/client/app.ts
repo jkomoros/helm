@@ -7985,9 +7985,11 @@ export class HelmApp extends LitElement {
 
   /** The colour of a session's dot in the sidebar: see `attention.ts`. */
   #toneOf(session: SessionRecord) {
+    const needs = this.#needs(session);
     return rowTone(
       session,
-      this.#needs(session) !== null,
+      // Good news (a change landed) is a muted line, not amber.
+      needs !== null && needs.lifecycle !== "done",
       this.#looking(session),
     );
   }
@@ -8009,7 +8011,9 @@ export class HelmApp extends LitElement {
       ? this.#sessions.get(this.#currentId)
       : undefined;
     if (
-      !(session?.unread || session?.lifecycle) || !this.#looking(session)
+      // A failure's notice waits for Done on its card, not for a look.
+      !(session?.unread || (session?.lifecycle && !session.lifecycle.failed)) ||
+      !this.#looking(session)
     ) return;
     const key = `${session.id}:${session.lastSeq}`;
     if (this.#seenSent === key) return;

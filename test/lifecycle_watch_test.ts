@@ -296,7 +296,7 @@ Deno.test("lifecycleWatch config: defaults, bounds, unknown keys refused", () =>
   }
 });
 
-Deno.test("a notice waits until the session is seen or done; chimes by kind", () => {
+Deno.test("a failure waits until done, good news until seen; chimes by kind", () => {
   const session = {
     status: "idle" as const,
     archived: false,
@@ -319,8 +319,14 @@ Deno.test("a notice waits until the session is seen or done; chimes by kind", ()
   });
   // Working, it still shows.
   assert(attentionOf({ ...session, status: "working" }, state).lifecycle);
+  // Seen, a failure still waits on its card's Done; good news is told.
+  assert(attentionOf(session, { ...state, seenSeq: 5 }).lifecycle);
   assertEquals(
-    attentionOf(session, { ...state, seenSeq: 5 }).lifecycle,
+    attentionOf(session, {
+      ...state,
+      seenSeq: 5,
+      lifecycle: { ...state.lifecycle, failed: false },
+    }).lifecycle,
     undefined,
   );
   assertEquals(
@@ -334,6 +340,8 @@ Deno.test("a notice waits until the session is seen or done; chimes by kind", ()
   const base = { archived: false, asks: false, busVets: 0, overage: null };
   assert(waitsOnYou({ ...base, lifecycle: notice }, 0));
   assert(!waitsOnYou({ ...base, lifecycle: notice, parked: true }, 0));
+  // Good news is no item of Needs you: the overview has no card for it.
+  assert(!waitsOnYou({ ...base, lifecycle: { ...notice!, failed: false } }, 0));
   // A failure counts in the tab's title; good news does not.
   assertEquals(
     waitingCount([
@@ -520,7 +528,7 @@ Deno.test("a watched change's transitions are logged once each, and not again af
   await again.host.stop();
 });
 
-Deno.test("opening the session or Done clears its notice", async () => {
+Deno.test("Done clears a failure's notice; opening clears good news", async () => {
   const state = { pr: "OPEN" as const, checks: running };
   const r = await watchedRig(fakeRepo(state), { code: 1 });
   const id = await r.start();
@@ -532,12 +540,14 @@ Deno.test("opening the session or Done clears its notice", async () => {
   const of = () => r.host.listSessions().find((each) => each.id === id)!;
   assert(of().lifecycle);
   await r.execute({ kind: "set-read", sessionId: id, state: "read" });
+  assert(of().lifecycle?.failed);
+  await r.execute({ kind: "set-read", sessionId: id, state: "done" });
   assertEquals(of().lifecycle, undefined);
   state.checks = passing;
   r.clock.now += 30 * MINUTE;
   await r.host.lookAtWatched();
   assertEquals(of().lifecycle?.text, "CI passing on #34");
-  await r.execute({ kind: "set-read", sessionId: id, state: "done" });
+  await r.execute({ kind: "set-read", sessionId: id, state: "read" });
   assertEquals(of().lifecycle, undefined);
   await r.host.stop();
 });

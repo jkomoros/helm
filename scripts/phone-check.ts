@@ -227,7 +227,7 @@ for (const width of widths) {
     ["list", `location.hash = "#/"`],
     ["session", `location.hash = "#/s/${id}"`],
     ["chat", click("Chat")],
-    ["details", click("Details")],
+    ["details", `document.querySelector(".details-toggle")?.click()`],
   ];
   for (const [name, step] of steps) {
     await evaluate(step);

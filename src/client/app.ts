@@ -9457,19 +9457,48 @@ export class HelmApp extends LitElement {
                 this.requestUpdate();
               }}"
             >${this.#factsOpen ? "Less" : "More"}</button>
-            <button
-              class="plain details-toggle ${this.#detailsRail.open
-                ? "open"
-                : ""}"
-              aria-pressed="${this.#detailsRail.open}"
-              title="${tip(
-                `${this.#detailsRail.open ? "Hide" : "Show"} details`,
-                "details",
-              )}"
-              aria-keyshortcuts="i"
-              @click="${this.#toggleDetails}"
-            >Details</button>
           </div>
+          <button
+            class="icon-button details-toggle ${this.#detailsRail.open
+              ? "open"
+              : ""}"
+            aria-label="Details"
+            aria-pressed="${this.#detailsRail.open}"
+            title="${tip(
+              `${this.#detailsRail.open ? "Hide" : "Show"} details`,
+              "details",
+            )}"
+            aria-keyshortcuts="i"
+            @click="${this.#toggleDetails}"
+          >
+            <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+              <rect
+                x="2"
+                y="3"
+                width="12"
+                height="10"
+                rx="1.5"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+              />
+              <path
+                class="rail"
+                d="M9.5 3.7v8.6"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.4"
+              />
+              <rect
+                class="rail-fill"
+                x="9.5"
+                y="3.7"
+                width="3.8"
+                height="8.6"
+                fill="currentColor"
+              />
+            </svg>
+          </button>
         </div>
         ${this.#quietBanner()} ${this.#checkoutBanner()} ${this.#updateBanner()}
         ${session.statusDetail

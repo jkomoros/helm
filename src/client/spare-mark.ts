@@ -1,7 +1,7 @@
 /**
  * Which sessions are spare-quota work (docs/spare-quota.md §3½ and §5), so
  * the sidebar, the switcher, Needs you and the overview can mark them with a
- * small ✦: the user sees "Spending spare quota" on an account's usage line,
+ * small spark: the user sees "Spending spare quota" on an account's usage line,
  * and needs to tell which of the sessions listed are that spending.
  *
  * Derived, not stored: a session is spare work while a run that has not
@@ -10,6 +10,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { icon } from "./icons.ts";
 import type { SessionRecord } from "../host/types.ts";
 import type { SpareRun } from "../host/spare-run.ts";
 
@@ -97,7 +98,7 @@ export function spareText(
   }`;
 }
 
-/** The small ✦ before a session's title. */
+/** The small spark before a session's title. */
 export function spareMarkView(
   mark: SpareMark | undefined,
   account: (profile: string) => string,
@@ -105,7 +106,7 @@ export function spareMarkView(
 ): TemplateResult | typeof nothing {
   if (!mark) return nothing;
   const text = spareText(mark, account(mark.profile), clock);
-  return html`<span class="spare-mark" title="${text}"><span
-      aria-hidden="true"
-    >✦</span><span class="visually-hidden">${text}. </span></span>`;
+  return html`<span class="spare-mark" title="${text}">${icon("spark")}<span
+      class="visually-hidden"
+    >${text}. </span></span>`;
 }

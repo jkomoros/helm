@@ -4053,7 +4053,7 @@ export class HelmApp extends LitElement {
   /** The same, for the switcher: one function, so its property holds. */
   #spareMarkOf = (sessionId: string) => this.#spareMark(sessionId);
 
-  /** A session's ✦, if it is spare-quota work. */
+  /** A session's spark, if it is spare-quota work. */
   #spareMark(sessionId: string): TemplateResult | typeof nothing {
     return spareMarkView(
       this.#spareMarks.get(sessionId),
@@ -10368,7 +10368,7 @@ export class HelmApp extends LitElement {
       spare: spare
         ? html`
           <p class="ov-spare">
-            <span class="spare-mark" aria-hidden="true">✦</span>
+            <span class="spare-mark">${icon("spark")}</span>
             ${spareText(
               spare,
               shortProfile(spare.profile),

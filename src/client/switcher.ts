@@ -38,7 +38,7 @@ export class Switcher extends LitElement {
   onInterrupt: ((id: string) => void) | null = null;
   /** Opens the Running panel, offered above the sessions. */
   onRunning: (() => void) | null = null;
-  /** A session's ✦ if it is spare-quota work (spare-mark.ts). */
+  /** A session's spark if it is spare-quota work (spare-mark.ts). */
   markOf: (id: string) => TemplateResult | typeof nothing = () => nothing;
 
   protected override createRenderRoot() {

@@ -112,7 +112,8 @@ of an item and perhaps its group, never whether its family unfolds.
 
 1. Needs you lists items, transcluded (done).
 2. The tree forgets unfolds after a day (done).
-3. The lane takes other todo items in the item shape. Unread answers are in
-   (Answers: a question session's answer, and any session's answer to the user's
-   own message, `docs/overview.md` item 7, until the session is opened); red CI
-   and updates, if the user wants them there.
+3. The lane takes other todo items in the item shape. Answers are in: an answer
+   to the user's own message is one quiet "answer ready" line in Needs you until
+   they acknowledge it (`docs/overview.md` item 7), and a question session's
+   unread answer is listed under Answers until opened. Red CI and updates, if
+   the user wants them there.

@@ -743,6 +743,7 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         ...(raw.comments === undefined
           ? {}
           : { comments: promptComments(raw.comments) }),
+        ...(raw.quick === true ? { quick: true } : {}),
       };
     case "feedback":
       return {

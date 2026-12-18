@@ -6749,6 +6749,11 @@ nav[tabindex="-1"]:focus,
  * the tone it would have. See docs/parking.md.
  */
 .session-row.parked .session-title,
+/* An answer waiting to be acknowledged: a line to read, not a decision. */ .session-meta .needs.quiet {
+  color: var(--muted);
+  font-weight: normal;
+}
+
 .session-row.parked .session-meta .needs {
   color: var(--muted);
 }

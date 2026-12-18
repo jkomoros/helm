@@ -173,21 +173,26 @@ export function questionSettled(
 }
 
 /**
- * Whether a session has an answer the user has not opened: a question
- * session's newest words, or any other's answer to the user's own message
- * (`phase.answer`), however much it said after it. Its row is listed under
- * Answers, above the fold, until they open it.
+ * Whether a question session has an answer the user has not opened: its
+ * row is listed under Answers, above the fold, until they do.
  */
 export function answerUnread(
-  session: Pick<
-    SessionRecord,
-    "kind" | "unread" | "archived" | "status" | "phase"
-  >,
+  session: Pick<SessionRecord, "kind" | "unread" | "archived" | "status">,
 ): boolean {
-  if (session.archived || session.status === "working") return false;
-  return session.kind === "question"
-    ? session.unread
-    : session.phase?.answer?.unread === true;
+  return session.kind === "question" && session.unread && !session.archived &&
+    session.status !== "working";
+}
+
+/**
+ * Whether any other session holds an answer to the user's own message that
+ * they have not acknowledged (`phase.answer`): one quiet "answer ready"
+ * line in Needs you until they do (✓ or ✕ on its card, or a new message).
+ */
+export function answerPending(
+  session: Pick<SessionRecord, "kind" | "archived" | "status" | "phase">,
+): boolean {
+  return session.kind !== "question" && !session.archived &&
+    session.status !== "working" && !!session.phase?.answer;
 }
 
 /**

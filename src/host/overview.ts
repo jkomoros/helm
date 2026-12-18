@@ -238,7 +238,7 @@ export class OverviewFold {
   typedText = "";
   /**
    * The own turn end that answered `lastTyped`: the first after it; -1 when
-   * that turn ended in error, 0 until one has.
+   * that turn ended in error or the prompt was a button's, 0 until one has.
    */
   answerEnd = 0;
   /** The newest turn end whose answer the user acknowledged. */
@@ -333,7 +333,11 @@ export class OverviewFold {
         if (!human) return false;
         // A new message of theirs acknowledges whatever answer came before.
         this.lastTyped = event.seq;
-        this.answerEnd = 0;
+        // Only free text asks for an answer to keep: a button's words (a
+        // quick answer, Done, a push back) and a reject of an assumption
+        // are decisions, whose replies are the latest reply alone.
+        const asks = native.quick !== true && native.rejects === undefined;
+        this.answerEnd = asks ? 0 : -1;
         const said = typeof native.typed === "string" && native.typed.trim()
           ? native.typed
           : typeof native.said === "string" && native.said.trim()

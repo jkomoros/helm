@@ -1,6 +1,7 @@
 # Session groups: pins, groups, quota targets, batch starts
 
-Status: design, being built in steps (see Build order).
+Status: approved design. Step 1 (pins, deadlines, teams) is built; steps 2 and 3
+are not yet.
 
 ## Why
 

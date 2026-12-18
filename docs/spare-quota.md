@@ -5,12 +5,12 @@ backlog (`src/host/dreams.ts`, the `#/dreams` page, `propose_dream`, the seed
 list); the run (`src/host/spare-run.ts`: **Spend it**, the pinned family,
 `update_dream`, the merge refusal, the wrap-up and the stop); and the switch
 "Spend spare quota by itself" on the Dreams page (off until the user turns it
-on; a `spare_auto` row, not the config). Not yet: a live pace update, telling
-the coordinator the run's budget, **To dreams** on set-aside claims. Sizing from
-history is the simple kind: each run records what it did with each item
-(`items`, from `update_dream`), and the next run's brief lists the last five
-runs on that provider (what they finished, of what size, for how much of the
-window).
+on; a `spare_auto` row, not the config). Not yet: the offer (§3½, designed), a
+live pace update, telling the coordinator the run's budget, **To dreams** on
+set-aside claims. Sizing from history is the simple kind: each run records what
+it did with each item (`items`, from `update_dream`), and the next run's brief
+lists the last five runs on that provider (what they finished, of what size, for
+how much of the window).
 
 ## The problem
 

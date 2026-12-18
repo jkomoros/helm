@@ -2,6 +2,7 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import type { HostNotification, SessionRecord } from "../src/host/types.ts";
 import { asksLabel, waitsOnYou } from "../src/client/attention.ts";
 import { asksChime } from "../src/client/sounds.ts";
+import { archiveHeld } from "../src/client/session-model.ts";
 import { cwd, rig, settle } from "./bus-rig.ts";
 import { acpEvents, claudeEvents } from "./fake-driver.ts";
 
@@ -225,7 +226,7 @@ Deno.test("a reply passed to the agent arrives as the user's message", async () 
   await r.host.stop();
 });
 
-Deno.test("ask_user_to_send refuses a link that runs something, and a long draft", async () => {
+Deno.test("ask_user_to_send refuses a link that runs something, and an overlong draft", async () => {
   const r = await rig();
   const id = await r.start();
   const bad = await r.driver.tool(id, "ask_user_to_send", {
@@ -239,10 +240,10 @@ Deno.test("ask_user_to_send refuses a link that runs something, and a long draft
   const long = await r.driver.tool(id, "ask_user_to_send", {
     to: "bob",
     via: "chat",
-    message: "x".repeat(1_001),
+    message: "x".repeat(12_001),
   });
   assertEquals(long.isError, true);
-  assertStringIncludes(long.text, "couple of sentences");
+  assertStringIncludes(long.text, "at most 12000");
   // An app's own scheme is fine.
   const app = await r.driver.tool(id, "ask_user_to_send", {
     to: "bob",
@@ -316,5 +317,118 @@ Deno.test("an Antigravity session's draft to send shows while it works", async (
     send: { to: "bob", via: "chat", message: DRAFT },
   });
   assertEquals(waitsOnYou(now, 0), true);
+  await r.host.stop();
+});
+
+Deno.test("ask_user_to_send takes a whole draft: a list, code, paragraphs", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const message = [
+    "Hi bob, a few notes on the login fix:",
+    "",
+    ...Array.from(
+      { length: 20 },
+      (_, i) => `- point ${i + 1}: ${"x".repeat(60)}`,
+    ),
+    "",
+    "```ts",
+    "await retry(login, { times: 3 });",
+    "```",
+    "",
+    "Does the retry look right to you?",
+  ].join("\n");
+  assert(message.length > 1_000);
+  const call = await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message,
+  });
+  assertEquals(call.isError, false, call.text);
+  r.finish(id, "A message to bob waits for you.");
+  await settle();
+  const after = record(r, id);
+  assert(after.awaits?.kind === "action");
+  assertEquals(after.awaits.send?.message, message);
+  await r.host.stop();
+});
+
+Deno.test("a corrected draft replaces the one before it", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT,
+  });
+  const again = await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT + " Thanks!",
+  });
+  assertStringIncludes(again.text, "replaces any draft");
+  r.finish(id, "Updated the message to bob.");
+  await settle();
+  const after = record(r, id);
+  assertEquals(after.awaits, {
+    kind: "action",
+    action: "Send bob a message on chat",
+    send: { to: "bob", via: "chat", message: DRAFT + " Thanks!" },
+  });
+  await r.host.stop();
+});
+
+Deno.test("request_archive is held while a draft waits to be sent", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT,
+  });
+  const ask = await r.driver.tool(id, "request_archive", {
+    reason: "relayed everything",
+  });
+  assertEquals(ask.isError, true);
+  assertStringIncludes(ask.text, "a message you drafted to bob on chat");
+  assertStringIncludes(ask.text, "does not archive this session yet");
+  r.finish(id, "A message to bob waits to be sent.");
+  await settle();
+  // Kept for the user, who is offered to archive it anyway; the draft
+  // still waits on them.
+  const held = record(r, id);
+  assertEquals(held.archiveRequest?.to, "user");
+  assertEquals(held.archiveRequest?.reason, "relayed everything");
+  assertEquals(held.archiveRequest?.refused, undefined);
+  assertEquals(held.awaits?.kind, "action");
+  assertStringIncludes(archiveHeld(held) ?? "", "waits for you to send");
+  // Sent: the draft is done, and the request stands plainly.
+  await r.execute({ kind: "set-read", sessionId: id, state: "done" });
+  const sent = record(r, id);
+  assertEquals(sent.archiveRequest?.to, "user");
+  assertEquals(archiveHeld(sent), undefined);
+  // And asked again now, it is granted.
+  const later = await r.driver.tool(id, "request_archive", { reason: "sent" });
+  assertEquals(later.isError, false, later.text);
+  await r.host.stop();
+});
+
+Deno.test("archive_child refuses a child whose draft waits to be sent", async () => {
+  const r = await rig();
+  const parent = await r.start();
+  const child = await r.spawn(parent);
+  await r.driver.tool(child, "ask_user_to_send", {
+    to: "bob",
+    via: "chat",
+    message: DRAFT,
+  });
+  r.finish(child, "A message to bob waits for you.");
+  r.finish(parent, "waiting on my child");
+  await settle();
+  const outcome = await r.driver.tool(parent, "archive_child", {
+    sessionId: child,
+  });
+  assertEquals(outcome.isError, true);
+  assertStringIncludes(outcome.text, "has not marked Sent");
+  assertEquals(record(r, child).archived, false);
   await r.host.stop();
 });

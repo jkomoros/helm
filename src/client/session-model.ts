@@ -199,3 +199,43 @@ export function nextAfterArchive(
   return order.slice(at + 1).find((id) => id !== archivedId) ??
     order.slice(0, at).findLast((id) => id !== archivedId) ?? null;
 }
+
+/**
+ * Why helm held a session's request to be archived, when it did: its pull
+ * requests' CI on main is not green (`archiveRequest.refused`), or a
+ * message it drafted for the user to send (`ask_user_to_send`) has not been
+ * marked Sent. The user may archive it anyway. Undefined when nothing holds
+ * it.
+ */
+export function archiveHeld(
+  session: Pick<SessionRecord, "archiveRequest" | "asks" | "awaits">,
+): string | undefined {
+  const refused = session.archiveRequest?.refused;
+  if (refused) {
+    return `helm held it, by your rule that its pull requests land green ` +
+      `on main first: ${refused}.`;
+  }
+  const draft = session.asks && session.awaits?.kind === "action"
+    ? session.awaits.send
+    : undefined;
+  if (draft) {
+    return `helm held it: its message to ${draft.to} on ${draft.via} ` +
+      `waits for you to send. Mark it Sent, and the request stands.`;
+  }
+  return undefined;
+}
+
+/** Rows a draft to send shows folded; a longer one opens on "More". */
+export const DRAFT_FOLDED_ROWS = 8;
+
+/**
+ * How many rows the textarea of a draft to send takes to show it whole,
+ * roughly: each line, wrapped at about 72 characters, and at least three.
+ */
+export function draftRows(text: string): number {
+  const rows = text.split("\n").reduce(
+    (sum, line) => sum + Math.max(1, Math.ceil(line.length / 72)),
+    0,
+  );
+  return Math.max(3, rows);
+}

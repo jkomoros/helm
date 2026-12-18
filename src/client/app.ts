@@ -216,8 +216,11 @@ import {
 import {
   answerUnread,
   archiveAsk,
+  archiveHeld,
   contextGauge,
   contextRemaining,
+  DRAFT_FOLDED_ROWS,
+  draftRows,
   fullModelId,
   nextAfterArchive,
   offeredModel,
@@ -482,6 +485,8 @@ export class HelmApp extends LitElement {
   #openQueues = new Set<string>();
   /** The user's edits of drafts to send, by their card's key. */
   #sendEdits = new Map<string, string>();
+  /** Drafts to send the user opened whole, by their card's key. */
+  #sendOpen = new Set<string>();
   #showFeedback = false;
   /** The session the Interrupt-with-message box is open for. */
   #interruptFor: string | null = null;
@@ -8171,23 +8176,18 @@ export class HelmApp extends LitElement {
     const reason = archiveAsk(session);
     if (reason === null) return null;
     const busy = `archive-ask:${session.id}`;
-    const refused = session.archiveRequest?.refused;
+    const held = archiveHeld(session);
     return {
       key: `archive:${session.id}`,
       tone: "archive",
-      label: refused
+      label: held
         ? "Asked to be archived; helm held it"
         : "Asks to be archived",
       ask: html`${markdown(reason || "It says its work is done.")}${
-        refused
-          ? html`<p class="archive-refused">
-            helm held it, by your rule that its pull requests land green on
-            main first: ${refused}.
-          </p>`
-          : nothing
+        held ? html`<p class="archive-refused">${held}</p>` : nothing
       }`,
       answers: [{
-        label: refused ? "Archive anyway" : "Archive",
+        label: held ? "Archive anyway" : "Archive",
         title: "Archive it. You can unarchive it later.",
         primary: true,
         key: "y",
@@ -8233,10 +8233,11 @@ export class HelmApp extends LitElement {
     if (reason === null) return nothing;
     const busy = `archive-ask:${session.id}`;
     const working = this.#busy.has(busy);
+    const held = archiveHeld(session);
     return html`
       <div class="item archive-line" role="group" aria-label="Asks to be archived">
         <span
-          class="archive-line-text"><strong>${session.archiveRequest?.refused
+          class="archive-line-text"><strong>${held
             ? "Asked to be archived; helm held it"
             : "Ready to archive"}</strong>${reason
             ? html`
@@ -8249,13 +8250,11 @@ export class HelmApp extends LitElement {
           <button
             class="primary"
             ?disabled="${working}"
-            title="${session.archiveRequest?.refused
-              ? `helm held it: ${session.archiveRequest.refused}. Archive it anyway; you can unarchive it later.`
+            title="${held
+              ? `${held} Archive it anyway; you can unarchive it later.`
               : "Archive it. You can unarchive it later."}"
             @click="${() => this.#archive(session, true, busy)}"
-          >${session.archiveRequest?.refused
-            ? "Archive anyway"
-            : "Archive"}</button>
+          >${held ? "Archive anyway" : "Archive"}</button>
           <button
             ?disabled="${working}"
             title="Keep it: turn the request down"
@@ -8605,10 +8604,16 @@ export class HelmApp extends LitElement {
       key: "x",
       run: () => {
         this.#sendEdits.delete(key);
+        this.#sendOpen.delete(key);
         this.#setRead(session, "done");
         this.#note(`Marked the message to ${draft.to} sent`);
       },
     });
+    // A long draft shows folded, scrolling, with More to show it whole;
+    // Copy takes it whole either way.
+    const rows = draftRows(text());
+    const long = rows > DRAFT_FOLDED_ROWS;
+    const whole = this.#sendOpen.has(key);
     return {
       key,
       tone: "action",
@@ -8616,7 +8621,7 @@ export class HelmApp extends LitElement {
       ask: html`
         <textarea
           class="send-draft"
-          rows="3"
+          rows="${long && !whole ? DRAFT_FOLDED_ROWS : rows}"
           aria-label="The message to send ${draft.to}"
           .value="${text()}"
           @input="${(event: Event) =>
@@ -8625,6 +8630,19 @@ export class HelmApp extends LitElement {
               (event.target as HTMLTextAreaElement).value,
             )}"
         ></textarea>
+        ${long
+          ? html`
+            <button
+              class="plain decision-more"
+              title="${whole ? "Fold the message" : "Show the whole message"}"
+              @click="${() => {
+                if (whole) this.#sendOpen.delete(key);
+                else this.#sendOpen.add(key);
+                this.requestUpdate();
+              }}"
+            >${whole ? "Less" : "More"}</button>
+          `
+          : nothing}
       `,
       answers,
       box: {

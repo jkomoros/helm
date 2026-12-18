@@ -1315,8 +1315,10 @@ port the system picks and presents a key. The socket is not HTTP, is not what
   Antigravity the ACP driver answers `agy`'s permission request for those of
   helm's tools itself, and no other.
 - **Known gaps:** Antigravity's own sub-agents cannot be turned off, and a call
-  of theirs to helm's tools runs as their session's. `agy`'s time limit on a
-  long tool call (a `wait_for_session`, a panel left open) is untested.
+  of theirs to helm's tools runs as their session's. `agy` cuts off any MCP tool
+  call at 180 s, so a long `wait_for_session` or a panel left open ends in its
+  timeout error; the fix is designed, not built
+  (`docs/design/agy-tool-timeout.md`).
 
 ### helm's browser
 

@@ -23,9 +23,10 @@ async function rig(
   helmDir?: string,
   resumeInterrupted = false,
   dataDir?: string,
+  idFrom = 0,
 ): Promise<Rig> {
   const driver = new FakeDriver();
-  let next = 0;
+  let next = idFrom;
   const host = new AgentHost({
     store,
     drivers: [driver],
@@ -436,7 +437,10 @@ Deno.test("held acts and in-flight commands left by a dead process are settled a
     const first = await rig(new Store(path));
     const id = await first.start();
     first.driver.emit(id, claudeEvents.init());
-    first.driver.ask(id, "Bash", { command: "ls" });
+    // From a sub-agent: nothing is left to run it, so it is dropped.
+    first.driver.ask(id, "Bash", { command: "ls" }, "toolu_1", {
+      agentId: "agent-1",
+    });
     const [act] = first.host.pendingHeldActs();
     first.store.writeReceipt({
       commandId: "lost",
@@ -465,8 +469,8 @@ Deno.test("held acts and in-flight commands left by a dead process are settled a
     });
     assertEquals(late.error?.code, "not-pending");
     const events = second.host.eventsAfter(id, 0);
-    assertEquals(events.map((e) => e.seq), [1, 2, 3, 4]);
-    assertEquals(events.at(-1)!.kind, "helm.held_act_resolved");
+    assertEquals(events.map((e) => e.seq), events.map((_, i) => i + 1));
+    assert(events.some((e) => e.kind === "helm.held_act_resolved"));
     // The next prompt resumes the session by id.
     await second.host.execute({
       id: "p",
@@ -970,9 +974,17 @@ async function acrossRestarts(
   use: (open: (resume?: boolean) => Promise<Rig>) => Promise<void>,
 ) {
   const dir = Deno.makeTempDirSync({ prefix: "helm-restart-" });
+  // Each helm names its ids apart, as real ones (random) do.
+  let opened = 0;
   try {
     await use((resume = true) =>
-      rig(new Store(`${dir}/helm.db`), undefined, resume)
+      rig(
+        new Store(`${dir}/helm.db`),
+        undefined,
+        resume,
+        undefined,
+        1000 * opened++,
+      )
     );
   } finally {
     Deno.removeSync(dir, { recursive: true });
@@ -1014,20 +1026,55 @@ Deno.test("a restart continues the turns it cut off, and only those", async () =
   });
 });
 
-Deno.test("a session waiting on a held act is continued after a clean stop", async () => {
+Deno.test("a session waiting on a held act is not resumed by a restart; the answer resumes it", async () => {
   await acrossRestarts(async (open) => {
     const first = await open();
     const id = await first.start();
     first.driver.emit(id, claudeEvents.init());
     first.driver.emit(id, claudeEvents.assistant("Let me look"));
-    first.driver.ask(id, "Bash", { command: "ls" });
+    first.driver.ask(id, "Bash", { command: "gh pr merge 12 --squash" });
     await shutDown(first);
 
     const second = await open();
     await settle();
-    assertEquals(second.driver.calls.map((c) => c.method), ["prompt"]);
-    assertEquals(second.host.pendingHeldActs(), []);
+    // Nothing is spent: the request waits for the user, as before.
+    assertEquals(second.driver.calls, []);
+    const [act] = second.host.pendingHeldActs();
+    assertEquals(act.toolName, "Bash");
+    assertEquals(second.host.listSessions()[0].status, "waiting");
+    // Still so after another restart.
     await shutDown(second);
+    const third = await open();
+    await settle();
+    assertEquals(third.driver.calls, []);
+    assertEquals(third.host.pendingHeldActs().map((a) => a.id), [act.id]);
+
+    const answer = await third.host.execute({
+      id: "allow",
+      kind: "answer-held-act",
+      issuedBy: "local",
+      sessionId: id,
+      heldActId: act.id,
+      digest: act.digest,
+      decision: "allow",
+    });
+    assertEquals(answer.status, "succeeded");
+    await settle();
+    assertEquals(third.store.heldAct(act.id)!.status, "allowed");
+    const call = third.driver.calls[0];
+    assert(call.method === "prompt");
+    assert(call.input.text.includes("The user has now allowed it"));
+    assert(call.input.text.includes("gh pr merge 12 --squash"));
+    // The agent runs it again: that exact call goes through once, unasked.
+    const again = await third.driver.ask(id, "Bash", {
+      command: "gh pr merge 12 --squash",
+    }, "toolu_2");
+    assertEquals(again.outcome, "allow");
+    assertEquals(third.host.pendingHeldActs(), []);
+    // Once only: a third time asks.
+    third.driver.ask(id, "Bash", { command: "gh pr merge 12 --squash" }, "t3");
+    assertEquals(third.host.pendingHeldActs().length, 1);
+    await shutDown(third);
   });
 });
 
@@ -1152,7 +1199,7 @@ Deno.test("a listening session that gets nowhere is not resumed for ever", async
   });
 });
 
-Deno.test("a resumed agent is told which permission request was dropped", async () => {
+Deno.test("a declined request from before a restart tells the agent; a message drops one", async () => {
   await acrossRestarts(async (open) => {
     const first = await open();
     const id = await first.start();
@@ -1163,11 +1210,45 @@ Deno.test("a resumed agent is told which permission request was dropped", async 
 
     const second = await open();
     await settle();
+    const [act] = second.host.pendingHeldActs();
+    await second.host.execute({
+      id: "deny",
+      kind: "answer-held-act",
+      issuedBy: "local",
+      sessionId: id,
+      heldActId: act.id,
+      digest: act.digest,
+      decision: "deny",
+      note: "keep the cache",
+    });
+    await settle();
     const call = second.driver.calls[0];
     assert(call.method === "prompt");
-    assert(call.input.text.includes("dropped unanswered"));
+    assert(call.input.text.includes("The user has declined it"));
+    assert(call.input.text.includes("keep the cache"));
     assert(call.input.text.includes('- Bash {"command":"rm -r build"}'));
+    // The re-run is not let through.
+    second.driver.ask(id, "Bash", { command: "rm -r build" }, "toolu_2");
+    assertEquals(second.host.pendingHeldActs().length, 1);
     await shutDown(second);
+
+    // The user speaks past one instead: it is dropped, and the agent told.
+    const third = await open();
+    await settle();
+    const [left] = third.host.pendingHeldActs();
+    await third.host.execute({
+      id: "p",
+      kind: "prompt",
+      issuedBy: "local",
+      sessionId: id,
+      text: "never mind, do the docs",
+    });
+    assertEquals(third.store.heldAct(left.id)!.status, "orphaned");
+    const told = third.driver.calls[0];
+    assert(told.method === "prompt");
+    assert(told.input.text.includes("these requests are dropped"));
+    assert(told.input.text.includes("never mind, do the docs"));
+    await shutDown(third);
   });
 });
 

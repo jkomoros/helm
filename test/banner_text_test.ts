@@ -18,6 +18,14 @@ const base: UpdateStatus = {
   canRestart: true,
 };
 
+Deno.test("the bubble names sessions mid-turn by provider", () => {
+  const text = updateText({
+    ...base,
+    midTurn: { claude: 2, antigravity: 9 },
+  });
+  assert(text.about.some((line) => line.includes("(9 Antigravity, 2 Claude)")));
+});
+
 Deno.test("each update state has a short label, the rest in the bubble", () => {
   const cases: [Partial<UpdateStatus>, string][] = [
     [{}, "Update ready"],
@@ -38,6 +46,15 @@ Deno.test("each update state has a short label, the rest in the bubble", () => {
       "Restarting after the check",
     ],
     [{ checking: true }, "Checking newer code"],
+    [
+      { midTurn: { antigravity: 9, claude: 2 } },
+      "Update ready · 11 sessions mid-turn",
+    ],
+    [
+      { approved: true, whenIdle: true, midTurn: { claude: 1 } },
+      "Update when idle · 1 session mid-turn",
+    ],
+    [{ approved: true, whenIdle: true }, "Restarting…"],
     [
       { checking: true, approved: true, waitingFor: ["A"] },
       "Checking newer code",

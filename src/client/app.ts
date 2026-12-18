@@ -123,6 +123,7 @@ import {
   checkoutText,
   failureFixer,
   failureText,
+  midTurnCount,
   updateText,
 } from "./banner-text.ts";
 import { newlyRed, offFor, redCardText, redWaiting } from "./red-ci.ts";
@@ -2598,13 +2599,15 @@ export class HelmApp extends LitElement {
     const update = this.#update;
     // The checkout's own banner says why, with what to do about it.
     if (!update || (update.dirty && this.#checkout)) return nothing;
-    const approve = (approved: boolean, now = false) => () =>
+    const approve = (approved: boolean, now = false, whenIdle = false) => () =>
       this.#connection.send({
         type: "approve-update",
         commit: update.commit,
         approved,
         now,
+        whenIdle,
       });
+    const busy = midTurnCount(update.midTurn);
     const failure = update.failure;
     // Failed, with nothing that passed on offer: the failure is the banner.
     if (failure && update.problem !== null) {
@@ -2618,7 +2621,8 @@ export class HelmApp extends LitElement {
     // the banner says so until the page reloads onto the new code.
     const going = update.problem === null && update.canRestart &&
       update.approved &&
-      (update.restarting || update.now || waiting.length === 0);
+      (update.restarting || update.now ||
+        (waiting.length === 0 && (!update.whenIdle || busy === 0)));
     // A press while the socket is down would go nowhere.
     const off = !this.#connected;
     return html`
@@ -2631,11 +2635,19 @@ export class HelmApp extends LitElement {
         ${update.problem !== null || !update.canRestart || update.restarting
           ? nothing
           : !update.approved
-          ? html`<button class="primary" ?disabled="${off}" @click="${
-            approve(
-              true,
-            )
-          }">
+          ? busy > 0
+            ? html`
+              <button class="primary" ?disabled="${off}"
+                @click="${approve(true, false, true)}">Update when idle</button>
+              <button ?disabled="${off}" @click="${approve(true)}">
+                Update now
+              </button>
+            `
+            : html`<button class="primary" ?disabled="${off}" @click="${
+              approve(
+                true,
+              )
+            }">
             Update
           </button>`
           : update.now
@@ -2647,7 +2659,7 @@ export class HelmApp extends LitElement {
                 )}">Not yet</button>
             `
             : nothing
-          : waiting.length > 0
+          : waiting.length > 0 || (update.whenIdle && busy > 0)
           ? html`
             <button class="plain" ?disabled="${off}"
               @click="${approve(

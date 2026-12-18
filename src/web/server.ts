@@ -34,7 +34,12 @@ import {
 export interface Updates {
   status(): UpdateStatus | null;
   /** Returns why the answer could not be taken, or null. */
-  approve(commit: string, approved: boolean, now?: boolean): string | null;
+  approve(
+    commit: string,
+    approved: boolean,
+    now?: boolean,
+    whenIdle?: boolean,
+  ): string | null;
   /**
    * Hands a commit that failed its checks to a session to fix, at `issuedBy`'s
    * word. Resolves with why it could not, or null.
@@ -331,7 +336,12 @@ export function createHandler(options: WebServerOptions) {
       }
       case "approve-update": {
         const refused = updates
-          ? updates.approve(message.commit, message.approved, message.now)
+          ? updates.approve(
+            message.commit,
+            message.approved,
+            message.now,
+            message.whenIdle,
+          )
           : "helm cannot update itself here.";
         if (refused !== null) {
           send(connection, { type: "error", message: refused });

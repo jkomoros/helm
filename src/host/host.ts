@@ -900,6 +900,70 @@ function list(items: string[]): string {
   return items.map((item) => `- ${item}`).join("\n");
 }
 
+/**
+ * Whether a permission request open when helm stopped can wait for the
+ * user's answer instead of being dropped: one the main thread asked for
+ * itself, of the provider's own kind. A panel's or the browser's answer is
+ * given through the call that waited for it, and a sub-agent's call is
+ * gone with the sub-agent.
+ */
+export function detachable(act: HeldAct): boolean {
+  return act.agentId === null && act.toolName !== PANEL_ACT &&
+    act.toolName !== BROWSER_ACT;
+}
+
+/** How long the user's answer to a request from before a restart lets it run unasked. */
+const REAPPROVAL_MS = 15 * 60_000;
+
+/**
+ * What an agent is told when the user answers a permission request it
+ * made before helm restarted: helm left it waiting rather than resume the
+ * agent only to ask again.
+ */
+export function answeredText(
+  act: HeldAct,
+  allowed: boolean,
+  note: string | null,
+  answers: Record<string, string> | undefined,
+  dropped: string[],
+): string {
+  let text = "[From helm, not the user] helm restarted while you were " +
+    `waiting for the user's answer to this request:\n- ${
+      describeAct(act)
+    }\n\nYour process restarted with helm, so the call did not run, and ` +
+    "helm kept the request in front of the user rather than have you make " +
+    "it again. ";
+  if (answers) {
+    text += `The user has now answered your question:\n${
+      list(Object.entries(answers).map(([q, a]) => `${q}: ${a}`))
+    }\n\nCarry on with these answers; do not ask it again.`;
+  } else if (allowed) {
+    text += "The user has now allowed it. Run it again now, unchanged: " +
+      "helm lets that exact call through once without asking. (If it asks " +
+      "all the same, the user will allow it.)";
+  } else {
+    text += "The user has declined it. Do not run it again; carry on " +
+      "without it, or ask the user what they want instead.";
+  }
+  if (note) text += `\n\nThe user added: ${note}`;
+  if (dropped.length > 0) {
+    text += "\n\nThese other requests were open too and were dropped " +
+      `unanswered; ask again if you still need them:\n${list(dropped)}`;
+  }
+  return text;
+}
+
+/**
+ * What an agent is told, in front of a new message, of a request from
+ * before a restart that the user did not answer before speaking to it.
+ */
+function unansweredText(acts: HeldAct[]): string {
+  return "[From helm, not the user] helm restarted while you were waiting " +
+    "for permission, and the user has not answered; these requests are " +
+    `dropped:\n${list(acts.map(describeAct))}\nAsk again if you still ` +
+    "need them.";
+}
+
 /** What an agent is told when it is picked up after a restart. */
 function resumeText(
   as: CutOffAs,
@@ -1155,6 +1219,11 @@ export class AgentHost implements HostApi {
   #contextUse = new Map<string, ContextFold>();
   /** What a restart cut off running, by session, until it is resumed. */
   #cutOff = new Map<string, string[]>();
+  /**
+   * A call the user allowed after a restart, by session: its digest, and
+   * until when that exact call runs once unasked.
+   */
+  #reapproved = new Map<string, { digest: string; until: number }>();
   /** What each profile's provider last said it offers. */
   #models = new Map<string, ModelDescription[]>();
   /** The login each profile's provider last said it is signed in to. */
@@ -1833,12 +1902,38 @@ export class AgentHost implements HostApi {
   async start(): Promise<void> {
     this.#store.recoverInFlightReceipts();
     if (this.#config.helmDir) this.#dreams.seed(this.#config.helmDir);
-    for (const act of this.#store.pendingHeldActs()) {
-      this.#settleHeldAct(act.id, "orphaned", null, null);
-    }
     const interrupted = new Map<string, CutOffAs>();
+    // Read before any request is settled: settling one changes its status.
     const sessions = this.#store.listSessions();
+    // A session whose turn only waited for the user's answer is not resumed
+    // to ask again: its requests stay in front of the user, and answering
+    // one resumes it once (#answerDetached). Resuming it would re-read its
+    // whole context only to ask the same thing.
+    const pending = new Map<string, HeldAct[]>();
+    for (const act of this.#store.pendingHeldActs()) {
+      pending.set(act.sessionId, [...pending.get(act.sessionId) ?? [], act]);
+    }
+    const detached = new Set<string>();
     for (const session of sessions) {
+      const acts = pending.get(session.id) ?? [];
+      if (
+        session.status === "waiting" && session.role !== "claims" &&
+        session.overage !== "held" && !session.archived &&
+        acts.length > 0 && acts.every(detachable) &&
+        this.#activityOf(session).running().length === 0
+      ) detached.add(session.id);
+    }
+    for (const [sessionId, acts] of pending) {
+      if (detached.has(sessionId)) continue;
+      for (const act of acts) {
+        this.#settleHeldAct(act.id, "orphaned", null, null);
+      }
+    }
+    for (const session of sessions) {
+      if (detached.has(session.id)) {
+        this.#detachAtStart(session);
+        continue;
+      }
       // Every claims call is archived as it starts. One left in view (by a
       // helm from before that, or brought back to read) is put away now:
       // nothing of it runs on across a restart.
@@ -2016,6 +2111,107 @@ export class AgentHost implements HostApi {
         console.error("helm: the spare-quota check failed", error);
       }
     }, 60_000);
+  }
+
+  /**
+   * A session left waiting for the user's answer across a restart: its turn
+   * ended with the process, and its requests stay open with no call waiting
+   * on them. Already so after an earlier restart, it is left as it is.
+   */
+  #detachAtStart(session: StoredSession): void {
+    const last = this.#store.eventsTail(session.id, 1).events[0];
+    const already = last?.kind === "helm.note" && isRecord(last.native) &&
+      last.native.keptWaiting === true;
+    if (!already) {
+      // The turn ends here with no turn end of the provider's: the mark
+      // keeps what it said from being read as a later turn's answer.
+      this.#append(
+        session.id,
+        helmEvent(
+          "helm.note",
+          "system",
+          "helm restarted while this session waited for your answer; " +
+            "answering resumes it",
+          { turnCutOff: "restart", keptWaiting: true },
+        ),
+      );
+    }
+    this.#store.updateSession(session.id, {
+      statusDetail: "helm restarted while this session waited for your " +
+        "answer. Answering resumes it.",
+    }, { touch: false });
+  }
+
+  /**
+   * The user's answer to a request made before helm restarted, which no
+   * call waits for: the session is resumed once, told the answer. An allow
+   * lets that exact call (by digest) run once unasked for a while, so the
+   * agent need not ask again. The session's other open requests are
+   * dropped, and it is told which.
+   */
+  #answerDetached(
+    act: HeldAct,
+    command: AnswerHeldActCommand,
+    note: string | null,
+  ): Record<string, unknown> {
+    const allowed = command.decision === "allow";
+    const rule = this.#allowRuleFor(act, command);
+    if (rule) {
+      this.#store.putAllowRule(rule);
+      this.#notifyAllowRules();
+    }
+    this.#settleHeldAct(
+      act.id,
+      allowed ? "allowed" : "denied",
+      command.issuedBy,
+      note,
+    );
+    const dropped = this.#store.pendingHeldActs(act.sessionId);
+    for (const other of dropped) {
+      this.#settleHeldAct(other.id, "orphaned", null, null);
+    }
+    const answers = allowed ? questionAnswers(act, command.answers) : undefined;
+    if (allowed && !answers) {
+      this.#reapproved.set(act.sessionId, {
+        digest: act.digest,
+        until: Date.now() + REAPPROVAL_MS,
+      });
+    }
+    const text = answeredText(
+      act,
+      allowed,
+      note,
+      answers,
+      dropped.map(describeAct),
+    );
+    const sessionId = act.sessionId;
+    this.#enqueue(sessionId, async () => {
+      const session = this.#store.session(sessionId);
+      if (!session || session.archived) return;
+      const origin: InputOrigin = { kind: "system", reason: "answered" };
+      this.#recordPrompt(session, text, HELM_ISSUER, origin);
+      this.#setStatus(sessionId, "working");
+      await this.#give(this.#store.session(sessionId)!, text, origin);
+    }).catch((error) =>
+      console.error("helm: resuming an answered session failed", error)
+    );
+    return { resumed: true };
+  }
+
+  /**
+   * Whether a request is the exact call the user allowed after a restart,
+   * which then runs once unasked.
+   */
+  #takeReapproval(sessionId: string, digest: string): boolean {
+    const granted = this.#reapproved.get(sessionId);
+    if (!granted) return false;
+    if (granted.until < Date.now()) {
+      this.#reapproved.delete(sessionId);
+      return false;
+    }
+    if (granted.digest !== digest) return false;
+    this.#reapproved.delete(sessionId);
+    return true;
   }
 
   /**
@@ -7283,6 +7479,18 @@ export class AgentHost implements HostApi {
         };
       }
       if (healed) text = text.trim() ? `${healed}\n\n${text}` : healed;
+      // Requests kept from before a restart that the user spoke past are
+      // dropped now: the agent asks again if it still needs them.
+      const kept = this.#store.pendingHeldActs(session.id).filter((act) =>
+        !this.#waiters.has(act.id)
+      );
+      if (kept.length > 0) {
+        for (const act of kept) {
+          this.#settleHeldAct(act.id, "orphaned", null, null);
+        }
+        const told = unansweredText(kept);
+        text = text.trim() ? `${told}\n\n${text}` : told;
+      }
     }
     const context = this.#context(session);
     const known = live ||
@@ -9103,6 +9311,17 @@ export class AgentHost implements HostApi {
       );
     }
     const waiter = this.#waiters.get(act.id);
+    // Made before helm restarted, and kept for the user's answer: nothing
+    // of the session runs, so the answer resumes it.
+    if (
+      !waiter && detachable(act) &&
+      !this.#driverFor(this.#requireSession(act.sessionId).provider)
+        .isLive(act.sessionId)
+    ) {
+      return Promise.resolve(
+        this.#answerDetached(act, command, command.note?.trim() || null),
+      );
+    }
     if (!waiter) {
       this.#settleHeldAct(act.id, "orphaned", null, null);
       throw new CommandError(
@@ -9233,8 +9452,13 @@ export class AgentHost implements HostApi {
       agentId: request.agentId ?? null,
       reason: request.title ?? null,
     });
-    if (rule) {
-      this.#settleHeldAct(act.id, "allowed", `rule “${rule.prefix}”`, null);
+    if (rule || this.#takeReapproval(sessionId, act.digest)) {
+      this.#settleHeldAct(
+        act.id,
+        "allowed",
+        rule ? `rule “${rule.prefix}”` : "the user, before helm restarted",
+        null,
+      );
       return Promise.resolve({
         outcome: "allow",
         native: { updatedInput: act.input },
@@ -9441,6 +9665,12 @@ export class AgentHost implements HostApi {
     resolvedBy: string | null,
     note: string | null,
   ): void {
+    // Stopping helm leaves an open request as a crash would: the next start
+    // keeps it for the user's answer or drops it (`start`).
+    if (status === "orphaned" && this.#stopped) {
+      this.#waiters.delete(id);
+      return;
+    }
     const act = this.#store.resolveHeldAct(id, status, resolvedBy, note);
     this.#waiters.delete(id);
     if (!act) return;

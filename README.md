@@ -1306,7 +1306,9 @@ port the system picks and presents a key. The socket is not HTTP, is not what
   for one connection at a time, and dead when the process ends. It grants that
   session's tools under that session's own checks, nothing else.
 - **Not enforced:** an agent running as the same user can read another process's
-  environment and so a sibling's key, as it can read `data/local-key`.
+  environment and so a sibling's key, as it can read `data/local-key` (`ps -E`
+  shows it). A plan to make that key dead once the pipe has connected:
+  [docs/design/tool-pipe-key.md](docs/design/tool-pipe-key.md).
 - **Approval:** helm's tools run unasked, as for Claude, except one that asks
   the human itself (`run_on_machine`). For Codex that is helm's own server's
   `default_tools_approval_mode`, set by `-c` and written to no file; for

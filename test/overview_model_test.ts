@@ -530,3 +530,47 @@ Deno.test("a mark the turn could not settle, or one replaced since, is not being
     { request: 1, label: "report", settled: null },
   );
 });
+
+Deno.test("the status line says when a watched pull request's checks fail or pass", () => {
+  const listening = overview({ status: "listening" });
+  const detail =
+    "Waiting on a background task: cd ~/Code/app && gh pr checks 123 --watch";
+  const with_ = (
+    checks: PullSummary["checks"],
+    state: PullSummary["state"] = "open",
+  ) => [{ ...pull(123, state, ""), checks }];
+  assertEquals(statusLine(listening, detail, with_("failing")), [
+    "Listening",
+    "PR #123 checks failing",
+  ]);
+  assertEquals(statusLine(listening, detail, with_("passing")), [
+    "Listening",
+    "PR #123 checks passing",
+  ]);
+  assertEquals(statusLine(listening, detail, with_("none", "merged")), [
+    "Listening",
+    "PR #123 merged",
+  ]);
+  // Pending checks, or a pull request the landing lacks: as before.
+  assertEquals(statusLine(listening, detail, with_("pending")), [
+    "Waiting on CI",
+    "PR #123",
+  ]);
+  assertEquals(
+    statusLine(listening, detail, [{
+      ...pull(7, "open", ""),
+      checks: "failing",
+    }]),
+    ["Waiting on CI", "PR #123"],
+  );
+  assertEquals(statusLine(listening, detail), ["Waiting on CI", "PR #123"]);
+  // More background tasks are still counted.
+  assertEquals(
+    statusLine(
+      listening,
+      "Waiting on 2 background tasks: gh pr checks 123 --watch; sleep 60",
+      with_("failing"),
+    ),
+    ["Listening", "PR #123 checks failing", "and 1 more background task"],
+  );
+});

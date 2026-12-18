@@ -2027,7 +2027,13 @@ export function overviewView(given: OverviewContext): TemplateResult {
       </section>
     `;
   }
-  const line = statusLine(overview, context.session.statusDetail);
+  const line = statusLine(
+    overview,
+    context.session.statusDetail,
+    context.landing?.members.find((each) =>
+      each.sessionId === context.session.id
+    )?.pulls ?? [],
+  );
   // A question session is a conversation: its latest answer, whatever its
   // agent marked, and what is open with the user; no pitch, plan or report.
   const layout = overviewLayout(

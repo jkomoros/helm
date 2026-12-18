@@ -121,3 +121,99 @@ Deno.test("a busy session on a long log costs little CPU per event", async () =>
     `${perEvent.toFixed(2)} ms of CPU per event, over ${BUDGET_MS_PER_EVENT}`,
   );
 });
+
+/**
+ * What a sweep over every session costs on logs full of tool output: the
+ * host's start, the sessions' list, and the bus's lookups for each, with a
+ * page cache too small to hold the bodies. With the bodies in `events` this
+ * read them all: about 700 ms of CPU. Split out
+ * (docs/design/event-bodies.md), about 300. The bound sits between.
+ */
+const SWEEP_BUDGET_MS = 500;
+
+Deno.test("a sweep of every session reads no tool output", async () => {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-perf-sweep-" });
+  const path = `${dir}/helm.db`;
+  let store = new Store(path);
+  const sessions = 30;
+  for (let s = 0; s < sessions; s++) {
+    const id = `s${s}`;
+    store.createSession({
+      id,
+      provider: "claude",
+      title: id,
+      cwd: dir,
+      repoRoot: dir,
+      profile: "~/.claude",
+      mode: "auto",
+      sandbox: true,
+      sandboxWritePaths: [],
+    });
+    store.appendEvents(
+      Array.from(
+        { length: 300 },
+        (_, i): [string, NewEvent] =>
+          i % 30 === 0
+            ? [
+              id,
+              bus("helm.bus.received", {
+                messageId: `${id}-m${i}`,
+                delivery: "prompt",
+              }),
+            ]
+            : i % 30 === 1
+            ? [id, bus("helm.bus.delivered", { messageId: `${id}-m${i - 1}` })]
+            : [id, {
+              source: "provider",
+              kind: i % 3 === 0 ? "assistant" : "tool_result",
+              role: i % 3 === 0 ? "assistant" : "user",
+              text: i % 3 === 0 ? `step ${i}` : null,
+              toolName: null,
+              toolUseId: `toolu_${i}`,
+              parentToolUseId: null,
+              native: { type: "user", bulk: BULK, i },
+            }],
+      ),
+    );
+  }
+  store.close();
+  const raw = new DatabaseSync(path);
+  raw.exec("ANALYZE");
+  raw.close();
+
+  store = new Store(path);
+  // Too small to keep the bodies: each sweep reads what it walks.
+  store.database.exec("PRAGMA cache_size = -2048");
+  const driver = new FakeDriver();
+  const host = new AgentHost({
+    store,
+    drivers: [driver],
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: true,
+      idleReleaseMinutes: 0,
+    },
+    resolveRepo: (cwd) => ({ repoRoot: cwd, externalGitDir: null }),
+  });
+  const cpu = process.cpuUsage();
+  await host.start();
+  for (let pass = 0; pass < 5; pass++) {
+    host.listSessions();
+    for (let s = 0; s < sessions; s++) {
+      store.undeliveredBus(`s${s}`);
+      store.busVetsOpen(`s${s}`);
+      store.busVetAsked(`s${s}`, `s${s}-m0`);
+    }
+  }
+  const used = process.cpuUsage(cpu);
+  const ms = (used.user + used.system) / 1000;
+  await host.stop();
+  store.close();
+  Deno.removeSync(dir, { recursive: true });
+  assert(
+    ms < SWEEP_BUDGET_MS,
+    `${ms.toFixed(0)} ms of CPU, over ${SWEEP_BUDGET_MS}`,
+  );
+});

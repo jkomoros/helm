@@ -173,6 +173,8 @@ const deployer: Deployer = new Deployer({
     const quiet = host.quiet();
     return quiet.demo || quiet.lowBattery;
   },
+  // While a restart waits on turns to end, no new one starts by itself.
+  drain: (on) => host.setDraining(on),
   // Antigravity's turns run on under the keeper: a restart costs them nothing.
   survives: (session) =>
     keeper !== undefined && session.provider === "antigravity",

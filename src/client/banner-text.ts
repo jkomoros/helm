@@ -138,17 +138,39 @@ export function updateText(update: UpdateStatus): BannerText {
       ...changes,
     };
   }
-  if (update.whenIdle && !update.now && (busy > 0 || waiting.length > 0)) {
+  if (update.whenIdle && !update.now && busy > 0) {
+    const running = update.draining ?? [];
+    const holding =
+      "helm holds new work meanwhile: a message, a wake, a spare-quota run " +
+      "or a new sub-agent that would start a turn waits until after the " +
+      "restart. What you type still goes through.";
+    if (update.stalled) {
+      return {
+        label: `Still not idle · ${plural(busy, "session", "sessions")} ` +
+          "running",
+        about: [
+          "helm has held new work for a while, and these sessions are " +
+          "still running. It does not restart without you.",
+          holding,
+          "Now restarts at once, cutting them off; they are resumed after " +
+          "it. Not yet calls the update off and lets the held work go.",
+        ],
+        list: running,
+        listHeading: "Still running",
+      };
+    }
     return {
-      label: `Update when idle · ${
-        plural(busy, "session", "sessions")
-      } mid-turn`,
+      label: `Holding new work · ${busy} still running`,
       about: [
         "helm restarts as soon as no session is mid-turn.",
+        holding,
         cost,
-        "Now restarts it at once; Not yet calls it off.",
+        "Now restarts it at once; Not yet calls it off and lets the held " +
+        "work go.",
       ],
-      ...changes,
+      ...(running.length > 0
+        ? { list: running, listHeading: "Still running" }
+        : changes),
     };
   }
   if (waiting.length > 0 && !update.now) {

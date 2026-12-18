@@ -108,6 +108,14 @@ export interface UpdateStatus {
   now?: boolean;
   /** The restart waits until no session is mid-turn (`midTurn` empty). */
   whenIdle?: boolean;
+  /**
+   * helm holds every turn that would start by itself until the restart
+   * (docs/deploy-dir.md, "Draining"): the titles of the sessions still
+   * running, which it waits for.
+   */
+  draining?: string[];
+  /** The drain has gone on for a while: the pages say so, with Now. */
+  stalled?: boolean;
   /** helm is stopping to restart onto it; the page reloads once it is back. */
   restarting?: boolean;
   /**

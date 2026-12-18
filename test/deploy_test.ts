@@ -33,6 +33,7 @@ async function rig(
     automatic?: boolean;
     page?: boolean;
     deploys?: boolean;
+    drainStallMs?: number;
   } = {},
 ) {
   const store = new Store(":memory:");
@@ -80,6 +81,9 @@ async function rig(
     },
     head: () => state.head,
     checkout: cwd,
+    // As main.ts has it.
+    drain: (on) => host.setDraining(on),
+    drainStallMs: options.drainStallMs,
     // As main.ts has it.
     dirty: () => {
       const checkout = host.inspectCheckout();
@@ -402,6 +406,45 @@ Deno.test("Update when idle waits until no session is mid-turn; one waiting on t
   await settle();
   assertEquals(state.restarts, 0);
   assertEquals(deployer.status()!.whenIdle, true);
+  await endTurn(busy);
+  assertEquals(state.restarts, 1);
+  await stop();
+});
+
+Deno.test("Update when idle holds new work until the restart, says when it is stuck, and Not yet lets it go", async () => {
+  const { host, deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+    drainStallMs: 20,
+  });
+  const busy = (await host.execute({
+    id: "s",
+    kind: "start",
+    issuedBy: "local",
+    cwd: elsewhere,
+    prompt: "other work",
+    title: "Other work",
+    trustDirectory: true,
+  })).sessionId!;
+  state.head = NEW;
+  await endTurn();
+  assertEquals(host.draining(), false);
+  deployer.approve(NEW, true, false, true);
+  await settle();
+  assertEquals(host.draining(), true);
+  assertEquals(deployer.status()!.draining!.length, 1);
+  assertEquals(deployer.status()!.stalled, undefined);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assertEquals(deployer.status()!.stalled, true);
+  assertEquals(state.restarts, 0);
+  // Not yet: the holds go at once.
+  deployer.approve(NEW, false);
+  await settle();
+  assertEquals(host.draining(), false);
+  assertEquals(deployer.status()!.stalled, undefined);
+  // Agreed again, it drains until the last turn ends, then restarts.
+  deployer.approve(NEW, true, false, true);
+  await settle();
+  assertEquals(host.draining(), true);
   await endTurn(busy);
   assertEquals(state.restarts, 1);
   await stop();

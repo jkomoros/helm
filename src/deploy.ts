@@ -35,6 +35,8 @@ const OUTPUT_KEPT = 4000;
 const HEAD_SETTLE_MS = 3000;
 const SUBJECTS_SHOWN = 20;
 const CHECKOUT_FILES_SHOWN = 20;
+/** How long a drain may go on before the banner says it is stuck. */
+export const DRAIN_STALL_MS = 15 * 60_000;
 
 /** What is out of place in helm's checkout, in a few plain lines. */
 export function describeCheckout(checkout: CheckoutReport): string {
@@ -120,6 +122,14 @@ export interface DeployerOptions {
    * the deployer looks again when the host says quiet changed.
    */
   held?: () => boolean;
+  /**
+   * Holds (true) or lets go (false) every turn that would start by itself,
+   * while an agreed restart waits for sessions to end their turns
+   * (docs/deploy-dir.md, "Draining").
+   */
+  drain?: (on: boolean) => void;
+  /** How long a drain goes on before the pages say it is stuck. */
+  drainStallMs?: number;
 }
 
 /** How an update that changes only the page goes live without a restart. */
@@ -195,6 +205,11 @@ export class Deployer {
   #looking: Promise<void> = Promise.resolve();
   /** A look was put off for quiet mode. */
   #heldBack = false;
+  /** New work is held, so that the restart comes (`drain`). */
+  #draining = false;
+  /** The drain has gone on past `drainStallMs`. */
+  #stalled = false;
+  #stallTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: DeployerOptions) {
     this.#options = options;
@@ -235,6 +250,7 @@ export class Deployer {
   /** Stops, cutting short a check under way. Resolves once it has ended. */
   stop(): Promise<void> {
     this.#stopped = true;
+    clearTimeout(this.#stallTimer);
     this.#abort.abort();
     this.#unsubscribe();
     this.#listeners.clear();
@@ -253,6 +269,8 @@ export class Deployer {
     const going = {
       ...(this.#now ? { now: true } : {}),
       ...(this.#whenIdle ? { whenIdle: true } : {}),
+      ...(this.#draining ? { draining: this.#stillRunning() } : {}),
+      ...(this.#stalled ? { stalled: true } : {}),
       ...(this.#restarting ? { restarting: true } : {}),
       ...(failure ? { failure } : {}),
     };
@@ -401,6 +419,7 @@ export class Deployer {
   #publish(): void {
     // Nobody is listening.
     if (this.#stopped) return;
+    this.#syncDrain();
     const status = JSON.stringify(this.status());
     if (status === this.#published) return;
     this.#published = status;
@@ -434,6 +453,41 @@ export class Deployer {
       counts[session.provider] = (counts[session.provider] ?? 0) + 1;
     }
     return counts;
+  }
+
+  /** The titles of the sessions a drain waits for. */
+  #stillRunning(): string[] {
+    return this.#options.host.listSessions()
+      .filter((session) =>
+        !session.archived &&
+        (session.status === "working" || session.status === "listening") &&
+        !this.#options.survives?.(session)
+      )
+      .map((session) => session.title);
+  }
+
+  /**
+   * Holds new work while an agreed restart waits on turns to end (Update
+   * when idle, or Now behind a check), and lets it go when that is called
+   * off. A drain that goes on too long is shown as stuck; it never restarts
+   * by itself.
+   */
+  #syncDrain(): void {
+    const on = this.#approved && (this.#whenIdle || this.#now) &&
+      (this.#ready !== null || this.#checking !== null);
+    if (on === this.#draining) return;
+    this.#draining = on;
+    clearTimeout(this.#stallTimer);
+    this.#stallTimer = undefined;
+    this.#stalled = false;
+    if (on) {
+      this.#stallTimer = setTimeout(() => {
+        this.#stallTimer = undefined;
+        this.#stalled = true;
+        this.#publish();
+      }, this.#options.drainStallMs ?? DRAIN_STALL_MS);
+    }
+    this.#options.drain?.(on);
   }
 
   /** `midTurn` for the pages, left out when none is. */
@@ -544,7 +598,9 @@ export class Deployer {
     if (this.#stopped || !ready || !supervised || !this.#approved) return;
     // From the checkout, what would start is whatever it has now.
     if (!deploys && head() !== ready.commit) return;
-    if (!this.#now && this.#landing().length > 0) return;
+    // Waiting for idle, a sub-agent mid-turn is waited for anyway; one
+    // parked or asking the user is kept across the restart.
+    if (!this.#now && !this.#whenIdle && this.#landing().length > 0) return;
     if (
       !this.#now && this.#whenIdle &&
       Object.keys(this.#midTurn()).length > 0

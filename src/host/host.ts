@@ -416,6 +416,7 @@ import { routeCandidates } from "../client/session-match.ts";
 const RANK_SETTLE_MS = 2 * 60_000;
 import { shownDir } from "./real-dir.ts";
 import { MAX_RELATED, relatedNote } from "./related-note.ts";
+import { realTimers, schedule, type Timers } from "./schedule.ts";
 import {
   type AcceptSuggestionCommand,
   type AnswerHeldActCommand,
@@ -689,6 +690,8 @@ export interface HostOptions {
   worktreeChanges?: typeof worktreeChanges;
   /** The clock the bus's rate limits run on. */
   now?: () => number;
+  /** Runs the host's periodic jobs. Left out, real intervals. */
+  timers?: Timers;
   /** Looks up pull requests for the details rail. Left out, with `gh`. */
   pulls?: PullFinder;
   /** Runs git for the overview's landing. Left out, for real. */
@@ -1323,13 +1326,9 @@ export class AgentHost implements HostApi {
   #accounts = new Map<string, ProfileAccount>();
   /** The profiles last found signed out. */
   #signedOut = new Set<string>();
-  /** Looks again, now and then, at the profiles found signed out. */
-  #loginTimer: ReturnType<typeof setInterval> | undefined;
-  /** The bus's burn watch, about once a minute. */
-  #burnTimer: ReturnType<typeof setInterval> | undefined;
-  #healTimer: ReturnType<typeof setInterval> | undefined;
-  /** Ends parks for a while whose time has come. */
-  #unparkTimer: ReturnType<typeof setInterval> | undefined;
+  /** Stops the periodic jobs `start()` scheduled (`schedule.ts`). */
+  #stopTimers: (() => void)[] = [];
+  #timers: Timers;
   #pulls: PullFinder;
   #mergeChecks: MergeChecks;
   /**
@@ -1346,7 +1345,6 @@ export class AgentHost implements HostApi {
   #checkoutHead: () => string | null;
   /** Changes in flight, looked at again now and then (`lifecycle-watch.ts`). */
   #watch: LifecycleWatch;
-  #watchTimer: ReturnType<typeof setInterval> | undefined;
   #watchLooking: Promise<void> | null = null;
   /**
    * The newest pull request link of each unwatched session at its last
@@ -1411,7 +1409,6 @@ export class AgentHost implements HostApi {
   #offersSent = "";
   /** Each targeted team's pace, as last reckoned. */
   #paces = new Map<string, Pace>();
-  #spareTimer: ReturnType<typeof setInterval> | undefined;
   #redCi: RedCiWatch;
   /** Quiet mode: a demo, a low battery (docs/quiet.md). */
   #quiet: Quiet;
@@ -1497,6 +1494,7 @@ export class AgentHost implements HostApi {
     });
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#now = options.now ?? Date.now;
+    this.#timers = options.timers ?? realTimers;
     this.#resolveRepo = options.resolveRepo ?? resolveRepoWithGit;
     this.#guard = options.config.helmDir
       ? new CheckoutGuard(options.config.helmDir)
@@ -2232,12 +2230,24 @@ export class AgentHost implements HostApi {
     }
     // Sessions that failed because their directory went away are healed
     // now; any other whose directory is gone is healed when next spoken to.
-    this.#healCwds();
-    this.#healTimer = setInterval(() => this.#healCwds(), HEAL_SWEEP_MS);
     // Parks for a while that ended while helm was down end now; the rest
     // end on the sweep.
-    this.unparkDue();
-    this.#unparkTimer = setInterval(() => this.unparkDue(), UNPARK_SWEEP_MS);
+    this.#stopTimers.push(schedule(this.#timers, [
+      {
+        name: "heal",
+        every: HEAL_SWEEP_MS,
+        firstNow: true,
+        when: () => true,
+        run: () => this.#healCwds(),
+      },
+      {
+        name: "unpark",
+        every: UNPARK_SWEEP_MS,
+        firstNow: true,
+        when: () => true,
+        run: () => this.unparkDue(),
+      },
+    ]));
     // A turn a usage limit cut off before this helm recognised it (stopped
     // under an older one, or while it was down) is paused now as a fresh
     // stop is. Each is looked at only past its last prompt and wait, so a
@@ -2293,42 +2303,65 @@ export class AgentHost implements HostApi {
       }
     }
     // The human may sign in at a terminal without telling helm.
-    this.#loginTimer = setInterval(() => {
-      for (const profile of this.#signedOut) {
-        const provider = this.#providerOfProfile(profile);
-        if (provider) this.#checkProfile(provider, profile);
-      }
-    }, LOGIN_RECHECK_MS);
-    this.#bus?.recover();
-    if (this.#bus) {
-      this.#burnTimer = setInterval(() => {
-        try {
-          this.#bus?.checkBurn();
-        } catch (error) {
-          console.error("helm: the burn watch failed", error);
+    this.#stopTimers.push(schedule(this.#timers, [{
+      name: "login",
+      every: LOGIN_RECHECK_MS,
+      firstNow: false,
+      when: () => true,
+      run: () => {
+        for (const profile of this.#signedOut) {
+          const provider = this.#providerOfProfile(profile);
+          if (provider) this.#checkProfile(provider, profile);
         }
-      }, 60_000);
-    }
-    if ((this.#config.lifecycleWatch ?? DEFAULT_WATCH_CONFIG).max > 0) {
-      this.#watchTimer = setInterval(() => this.lookAtWatched(), 30_000);
-    }
-    this.#spareTimer = setInterval(() => {
-      try {
-        this.checkSpareRuns();
-      } catch (error) {
-        console.error("helm: the spare-quota check failed", error);
-      }
-      try {
-        this.checkTeams();
-      } catch (error) {
-        console.error("helm: the teams check failed", error);
-      }
-      try {
-        this.#refreshOffers();
-      } catch (error) {
-        console.error("helm: the spare-quota offer failed", error);
-      }
-    }, 60_000);
+      },
+    }]));
+    this.#bus?.recover();
+    this.#stopTimers.push(schedule(this.#timers, [
+      {
+        name: "burn",
+        every: 60_000,
+        firstNow: false,
+        when: () => !!this.#bus,
+        run: () => {
+          try {
+            this.#bus?.checkBurn();
+          } catch (error) {
+            console.error("helm: the burn watch failed", error);
+          }
+        },
+      },
+      {
+        name: "lifecycle",
+        every: 30_000,
+        firstNow: false,
+        when: () =>
+          (this.#config.lifecycleWatch ?? DEFAULT_WATCH_CONFIG).max > 0,
+        run: () => this.lookAtWatched(),
+      },
+      {
+        name: "spare",
+        every: 60_000,
+        firstNow: false,
+        when: () => true,
+        run: () => {
+          try {
+            this.checkSpareRuns();
+          } catch (error) {
+            console.error("helm: the spare-quota check failed", error);
+          }
+          try {
+            this.checkTeams();
+          } catch (error) {
+            console.error("helm: the teams check failed", error);
+          }
+          try {
+            this.#refreshOffers();
+          } catch (error) {
+            console.error("helm: the spare-quota offer failed", error);
+          }
+        },
+      },
+    ]));
   }
 
   /**
@@ -2600,12 +2633,7 @@ export class AgentHost implements HostApi {
 
   async stop(): Promise<void> {
     this.#stopped = true;
-    clearInterval(this.#loginTimer);
-    clearInterval(this.#burnTimer);
-    clearInterval(this.#spareTimer);
-    clearInterval(this.#healTimer);
-    clearInterval(this.#watchTimer);
-    clearInterval(this.#unparkTimer);
+    for (const stop of this.#stopTimers.splice(0)) stop();
     this.#bus?.stop();
     this.#claims.stop();
     this.#redCi.stop();

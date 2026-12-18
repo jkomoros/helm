@@ -439,6 +439,7 @@ export type WaitCondition =
       | "model-changed"
       | "dream-accepted"
       | "update-accepted"
+      | "update-applied"
       | "quiet-ended";
     subject?: string;
     was?: string;

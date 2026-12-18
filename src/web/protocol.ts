@@ -103,6 +103,11 @@ export interface UpdateStatus {
    */
   checking?: boolean;
   /**
+   * While `checking`, the commit that passed before it and is still on
+   * offer (a deploy directory starts it if the user agrees meanwhile).
+   */
+  passed?: string;
+  /**
    * A human pressed Now: the restart waits for no sub-agent, only for a
    * check under way.
    */
@@ -115,6 +120,10 @@ export interface UpdateStatus {
    * running, which it waits for.
    */
   draining?: string[];
+  /** Those sessions' ids, in the same order. */
+  drainingIds?: string[];
+  /** When the drain began, in ms. */
+  drainingSince?: number;
   /** The drain has gone on for a while: the pages say so, with Now. */
   stalled?: boolean;
   /** helm is stopping to restart onto it; the page reloads once it is back. */

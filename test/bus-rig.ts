@@ -1,3 +1,4 @@
+import type { UpdateStatus } from "../src/web/protocol.ts";
 import type { CheckRunner } from "../src/host/lifecycle.ts";
 import type { SelfParkConfig } from "../src/host/waits.ts";
 import { assertEquals } from "@std/assert";
@@ -59,6 +60,8 @@ export interface Options {
   lifecycle?: LifecycleConfig;
   checker?: LifecycleChecker;
   liveCommit?: () => string | null;
+  checkoutHead?: () => string | null;
+  updateStatus?: () => UpdateStatus | null;
   /** Sessions' own waits and their judge. */
   selfPark?: SelfParkConfig;
   /** Runs the commands waits were approved with. */
@@ -133,6 +136,8 @@ export async function rig(options: Options = {}) {
       : {}),
     ...(options.checker ? { lifecycle: options.checker } : {}),
     ...(options.liveCommit ? { liveCommit: options.liveCommit } : {}),
+    ...(options.checkoutHead ? { checkoutHead: options.checkoutHead } : {}),
+    ...(options.updateStatus ? { updateStatus: options.updateStatus } : {}),
     ...(options.waitCheck ? { waitCheck: options.waitCheck } : {}),
     ...(options.machines ? { machines: options.machines } : {}),
     ...(options.load ? { load: options.load } : {}),

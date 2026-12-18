@@ -244,6 +244,8 @@ import {
   sessionPullLinks,
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
+import { helmStatusText } from "./helm-status.ts";
+import type { UpdateStatus } from "../web/protocol.ts";
 import { LoadWatch } from "./load.ts";
 import { CpuWatch, type CpuWatchConfig, type Spawn } from "./cpu-watch.ts";
 import { QuietHold } from "./quiet-hold.ts";
@@ -644,6 +646,13 @@ export interface HostOptions {
    * "deployed" stage: checked and waiting on a restart, or refused.
    */
   liveOffer?: () => HelmOffer | null;
+  /**
+   * The deployer's whole status, as the pages' banner gets it, for the
+   * agents' `helm_status`. Left out, no update is reported.
+   */
+  updateStatus?: () => UpdateStatus | null;
+  /** The commit helm's checkout is at, for `helm_status`. */
+  checkoutHead?: () => string | null;
   /** Runs the commands waits were approved with. Left out, for real. */
   waitCheck?: CheckRunner;
 }
@@ -1274,6 +1283,8 @@ export class AgentHost implements HostApi {
   #lifecycle: LifecycleChecker;
   #liveCommit: () => string | null;
   #liveOffer: () => HelmOffer | null;
+  #updateStatus: () => UpdateStatus | null;
+  #checkoutHead: () => string | null;
   /** Changes in flight, looked at again now and then (`lifecycle-watch.ts`). */
   #watch: LifecycleWatch;
   #watchTimer: ReturnType<typeof setInterval> | undefined;
@@ -1497,6 +1508,15 @@ export class AgentHost implements HostApi {
           released: (rootId, how) => this.#coordinator?.released(rootId, how),
           quiet: (sessionId) => this.#quietHolds(sessionId),
           draining: () => this.#draining,
+          helmStatus: () =>
+            helmStatusText({
+              running: this.#liveCommit(),
+              head: this.#checkoutHead(),
+              update: this.#updateStatus(),
+              quiet: this.#quiet.status(),
+              checkout: this.#checkout,
+              now: Date.now(),
+            }),
           park: (caller, args, options) =>
             this.#waits.park(caller, args, options),
           deployTargets: () => this.#waits.deployTargetNames(),
@@ -1512,6 +1532,8 @@ export class AgentHost implements HostApi {
     this.#lifecycle = options.lifecycle ?? new LifecycleChecker();
     this.#liveCommit = options.liveCommit ?? (() => null);
     this.#liveOffer = options.liveOffer ?? (() => null);
+    this.#updateStatus = options.updateStatus ?? (() => null);
+    this.#checkoutHead = options.checkoutHead ?? (() => null);
     // The coordinator acts through the bus's burn watch: without the bus
     // it has nothing to act with.
     if (options.config.coordinator?.enabled && this.#bus) {

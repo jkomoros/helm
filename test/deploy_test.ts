@@ -433,6 +433,8 @@ Deno.test("Update when idle holds new work until the restart, says when it is st
   await settle();
   assertEquals(host.draining(), true);
   assertEquals(deployer.status()!.draining!.length, 1);
+  assertEquals(deployer.status()!.drainingIds, [busy]);
+  assert(deployer.status()!.drainingSince! <= Date.now());
   assertEquals(deployer.status()!.stalled, undefined);
   await new Promise((resolve) => setTimeout(resolve, 40));
   assertEquals(deployer.status()!.stalled, true);

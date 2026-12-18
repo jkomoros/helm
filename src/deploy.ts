@@ -207,6 +207,8 @@ export class Deployer {
   #heldBack = false;
   /** New work is held, so that the restart comes (`drain`). */
   #draining = false;
+  /** When the drain began (ms), while it holds. */
+  #drainSince: number | null = null;
   /** The drain has gone on past `drainStallMs`. */
   #stalled = false;
   #stallTimer: ReturnType<typeof setTimeout> | undefined;
@@ -269,7 +271,7 @@ export class Deployer {
     const going = {
       ...(this.#now ? { now: true } : {}),
       ...(this.#whenIdle ? { whenIdle: true } : {}),
-      ...(this.#draining ? { draining: this.#stillRunning() } : {}),
+      ...(this.#draining ? this.#drainShown() : {}),
       ...(this.#stalled ? { stalled: true } : {}),
       ...(this.#restarting ? { restarting: true } : {}),
       ...(failure ? { failure } : {}),
@@ -283,6 +285,10 @@ export class Deployer {
         ...this.#midTurnShown(),
         canRestart,
         checking: true,
+        // With a deploy directory, what passed stays on offer meanwhile.
+        ...(this.#ready && this.#ready.commit !== this.#checking.commit
+          ? { passed: this.#ready.commit }
+          : {}),
         ...going,
       };
     }
@@ -455,15 +461,22 @@ export class Deployer {
     return counts;
   }
 
-  /** The titles of the sessions a drain waits for. */
-  #stillRunning(): string[] {
-    return this.#options.host.listSessions()
+  /** The sessions a drain waits for, and since when it has held work. */
+  #drainShown(): Pick<
+    UpdateStatus,
+    "draining" | "drainingIds" | "drainingSince"
+  > {
+    const running = this.#options.host.listSessions()
       .filter((session) =>
         !session.archived &&
         (session.status === "working" || session.status === "listening") &&
         !this.#options.survives?.(session)
-      )
-      .map((session) => session.title);
+      );
+    return {
+      draining: running.map((session) => session.title),
+      drainingIds: running.map((session) => session.id),
+      ...(this.#drainSince !== null ? { drainingSince: this.#drainSince } : {}),
+    };
   }
 
   /**
@@ -477,6 +490,7 @@ export class Deployer {
       (this.#ready !== null || this.#checking !== null);
     if (on === this.#draining) return;
     this.#draining = on;
+    this.#drainSince = on ? Date.now() : null;
     clearTimeout(this.#stallTimer);
     this.#stallTimer = undefined;
     this.#stalled = false;

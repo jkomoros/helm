@@ -120,6 +120,7 @@ ask them to come back and say "done":
 | `model-changed`   | `model?`             | its model is `model` (left out: differs from parking)             |
 | `dream-accepted`  | `id`                 | the dream is accepted, or dropped                                 |
 | `update-accepted` | `commit?` (7–40 hex) | helm runs a version with `commit` (left out: a new version)       |
+| `update-applied`  | `commit?` (7–40 hex) | as `update-accepted`, once the user has accepted: not on the user |
 | `quiet-ended`     |                      | quiet mode's demo is over (docs/quiet.md); not a wait on the user |
 
 Each is read from state only the user's own commands change

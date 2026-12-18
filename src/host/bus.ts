@@ -1837,7 +1837,7 @@ export class Bus {
           "wakes it then with a prompt saying which: a time, another " +
           "session's turn ending or its archiving, the user doing " +
           "something (in helm, or outside it), CI going green, a pull " +
-          "request merging, a commit landing, a release shipping, a " +
+          "request merging, a commit or branch landing, a release shipping, a " +
           "tracked ref changing (someone's reply) or a " +
           "deployment running it. " +
           "Any one condition wakes you. Call it before you end a " +
@@ -1864,7 +1864,11 @@ export class Bus {
               '{"kind": "pr", "repo"?: owner/name, "number": n, "state": ' +
               '"merged" | "closed" (without merging) | "any"}; {"kind": ' +
               '"landed", "ref": a commit or branch} (on its main, in this ' +
-              'repository); {"kind": "deployed", "target": name, "commit": ' +
+              'repository); {"kind": "branch-landed", "repo"?: owner/name, ' +
+              '"branch": name} (the branch\'s work is on main by any route: ' +
+              "a pull request from it merged, squash too, or its tip, which " +
+              "may still move, merged; for a branch with no PR yet); " +
+              '{"kind": "deployed", "target": name, "commit": ' +
               "sha} (a deployment runs a version that includes the commit; " +
               `${deployTargets}); {"kind": "release", "repo"?: owner/name, ` +
               '"tag"?: glob such as "app-*", "asset"?: glob such as ' +

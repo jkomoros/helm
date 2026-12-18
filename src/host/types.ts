@@ -433,6 +433,21 @@ export type WaitCondition =
   }
   /** `branch`: the default branch it lands on, read at park time. */
   | { kind: "landed"; repo: string; ref: string; branch: string }
+  /**
+   * A branch's work is on `base`, the default branch, by any route: a pull
+   * request from it merged (a squash too), or its tip an ancestor of
+   * `base`. `tip` is its tip at park time; `since` when it parked, so a
+   * pull request merged from the branch before then does not count unless
+   * the branch has not moved since.
+   */
+  | {
+    kind: "branch-landed";
+    repo: string;
+    branch: string;
+    base: string;
+    tip: string;
+    since: string;
+  }
   /** Approved as it stands; run in `cwd`. */
   | { kind: "command"; cmd: string; cwd: string }
   /**

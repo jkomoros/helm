@@ -169,6 +169,7 @@ const KINDS = new Set<WaitCondition["kind"]>([
   "ci-green",
   "pr",
   "landed",
+  "branch-landed",
   "command",
   "deployed",
   "release",
@@ -181,7 +182,14 @@ const KINDS = new Set<WaitCondition["kind"]>([
 type Watched = Extract<
   WaitCondition,
   {
-    kind: "pr" | "landed" | "command" | "deployed" | "release" | "ref-changed";
+    kind:
+      | "pr"
+      | "landed"
+      | "branch-landed"
+      | "command"
+      | "deployed"
+      | "release"
+      | "ref-changed";
   }
 >;
 
@@ -374,6 +382,9 @@ export function conditionText(
         : `${condition.repo}#${condition.number} is ${condition.state}`;
     case "landed":
       return `${condition.ref} has landed on ${condition.repo} ${condition.branch}`;
+    case "branch-landed":
+      return `${condition.repo}'s ${condition.branch} has landed on ` +
+        condition.base;
     case "command":
       return `\`${condition.cmd}\` succeeds`;
     case "deployed":
@@ -414,6 +425,11 @@ export function conditionHow(
     case "landed":
       return "git fetch, then merge-base --is-ancestor, every 10 minutes " +
         "(a squash merge is not an ancestor: wait on its pr instead)";
+    case "branch-landed":
+      return "gh, every 10 minutes: a pull request from the branch merged " +
+        "(a squash too), or the branch's tip, read anew each time as it " +
+        `moves, an ancestor of ${condition.base}; the branch deleted ` +
+        "after either still counts";
     case "command":
       return `run in ${condition.cwd} every 10 minutes, for at most ` +
         `${COMMAND_TIMEOUT_MS / 1000}s; exit 0 wakes it`;
@@ -458,6 +474,8 @@ export class WaitWatch {
   readonly #ended = new Map<string, Ended>();
   /** Wakes being given now, so a tick does not give one twice. */
   readonly #waking = new Set<string>();
+  /** Each watched branch's newest tip seen, by repository and branch. */
+  readonly #tips = new Map<string, string>();
   #timer: ReturnType<typeof setInterval> | undefined;
   #ticking: Promise<void> | null = null;
   #again: Promise<void> | null = null;
@@ -776,7 +794,8 @@ export class WaitWatch {
       this.#problem &&
       wait.conditions.some((each) =>
         each.kind === "pr" || each.kind === "ci-green" ||
-        each.kind === "text" || each.kind === "release"
+        each.kind === "text" || each.kind === "release" ||
+        each.kind === "branch-landed"
       )
     ) problems.push(this.#problem);
     if (
@@ -787,7 +806,10 @@ export class WaitWatch {
       )
     ) problems.push(this.#readerProblem);
     for (const [index, each] of wait.conditions.entries()) {
-      if (each.kind !== "deployed" && each.kind !== "ref-changed") continue;
+      if (
+        each.kind !== "deployed" && each.kind !== "ref-changed" &&
+        each.kind !== "branch-landed"
+      ) continue;
       const look = this.#looks.get(`${wait.id}:${index}`);
       if (look?.verdict === "error") problems.push(look.reason);
     }
@@ -862,7 +884,15 @@ export class WaitWatch {
       approve?: ApprovalAsk;
     } = {},
   ): Promise<string> {
-    const raw = args.conditions;
+    let raw = args.conditions;
+    // A client whose schema flattened the list may send it as JSON text.
+    if (typeof raw === "string") {
+      try {
+        raw = JSON.parse(raw);
+      } catch {
+        // Refused below.
+      }
+    }
     if (!Array.isArray(raw)) {
       throw new WaitError(
         "conditions must be a list: [] to stop waiting, or 1 to " +
@@ -1116,6 +1146,8 @@ export class WaitWatch {
           : "main";
         return { kind, repo, ref, branch };
       }
+      case "branch-landed":
+        return await this.#branchCondition(caller, fields, where, now);
       case "command": {
         if (!options.approvedCommand) {
           throw new WaitError(
@@ -1233,6 +1265,149 @@ export class WaitWatch {
       );
     }
     return named;
+  }
+
+  /** A `branch-landed` condition: the branch must be on GitHub now. */
+  async #branchCondition(
+    caller: StoredSession,
+    fields: Record<string, unknown>,
+    where: string,
+    now: number,
+  ): Promise<WaitCondition> {
+    const branch = String(fields.branch ?? "").trim()
+      .replace(/^origin\//, "");
+    if (!BRANCH_PATTERN.test(branch)) {
+      throw new WaitError(`${where}: branch must be a branch's name.`);
+    }
+    const repo = await this.#repo(caller, fields.repo, where);
+    const root = caller.repoRoot;
+    const base = await this.#port.run(
+      "gh",
+      ["api", `repos/${repo}`, "--jq", ".default_branch"],
+      root,
+    );
+    if (!base.ok || !base.stdout.trim()) {
+      throw new WaitError(
+        `${where}: gh could not read ${repo}: ${firstLine(base)}`,
+      );
+    }
+    const tip = await this.#tipOf(repo, branch, root);
+    if (tip === null) {
+      throw new WaitError(`${where}: ${repo} has no branch ${branch}.`);
+    }
+    if ("problem" in tip) {
+      throw new WaitError(
+        `${where}: gh could not read ${branch}: ${tip.problem}`,
+      );
+    }
+    return {
+      kind: "branch-landed",
+      repo,
+      branch,
+      base: base.stdout.trim(),
+      tip: tip.sha,
+      since: new Date(now).toISOString(),
+    };
+  }
+
+  /** A branch's tip on GitHub; null if it has no such branch. */
+  async #tipOf(
+    repo: string,
+    branch: string,
+    root: string,
+  ): Promise<{ sha: string } | { problem: string; result: RunResult } | null> {
+    const result = await this.#port.run(
+      "gh",
+      ["api", `repos/${repo}/branches/${branch}`, "--jq", ".commit.sha"],
+      root,
+    );
+    if (result.ok && result.stdout.trim()) {
+      return { sha: result.stdout.trim() };
+    }
+    if (/\b404\b|Not Found|Branch not found/i.test(result.stderr)) return null;
+    return { problem: firstLine(result), result };
+  }
+
+  /** One look at a `branch-landed`: three gh calls at most. */
+  async #lookAtBranch(
+    session: StoredSession,
+    condition: Extract<WaitCondition, { kind: "branch-landed" }>,
+    look: (verdict: Look["verdict"], reason: string) => Look,
+  ): Promise<Look | null> {
+    const { repo, branch, base } = condition;
+    const root = session.repoRoot;
+    const key = `${repo}|${branch}`;
+    const listed = await this.#port.run("gh", [
+      "pr",
+      "list",
+      "-R",
+      repo,
+      "--head",
+      branch,
+      "--state",
+      "merged",
+      "--json",
+      "number,title,mergedAt,headRefOid",
+      "--limit",
+      "20",
+    ], root);
+    if (this.#unusable(listed)) return null;
+    if (!listed.ok) {
+      return look("error", `gh pr list failed: ${firstLine(listed)}`);
+    }
+    let merged: GhMergedPr[];
+    try {
+      merged = JSON.parse(listed.stdout);
+      if (!Array.isArray(merged)) throw new Error("not a list");
+    } catch {
+      return look("error", "gh pr list gave no JSON");
+    }
+    const tip = await this.#tipOf(repo, branch, root);
+    if (tip && "problem" in tip) {
+      if (this.#unusable(tip.result)) return null;
+      return look("error", `gh could not read ${branch}: ${tip.problem}`);
+    }
+    // The branch moves: what it last pointed at is what must land.
+    const last = tip?.sha ?? this.#tips.get(key) ?? condition.tip;
+    if (tip) this.#tips.set(key, tip.sha);
+    const pr = merged.find((each) =>
+      each.headRefOid === last ||
+      (each.mergedAt &&
+        Date.parse(each.mergedAt) >= Date.parse(condition.since))
+    );
+    if (pr) {
+      return look(
+        "met",
+        `${repo}#${pr.number} "${pr.title}" from ${branch} is merged`,
+      );
+    }
+    const compared = await this.#port.run("gh", [
+      "api",
+      `repos/${repo}/compare/${base}...${last}?per_page=1`,
+      "--jq",
+      ".status",
+    ], root);
+    if (this.#unusable(compared)) return null;
+    const status = compared.ok ? compared.stdout.trim() : "";
+    if (status === "behind" || status === "identical") {
+      return look(
+        "met",
+        `${branch}'s tip ${last.slice(0, 7)} is on ${repo} ${base}`,
+      );
+    }
+    if (!tip) {
+      return look(
+        "error",
+        `${branch} was deleted from ${repo} without landing on ${base}`,
+      );
+    }
+    if (!compared.ok) {
+      return look("error", `gh api compare failed: ${firstLine(compared)}`);
+    }
+    return look(
+      "not-yet",
+      `${branch} (${last.slice(0, 7)}) is not on ${repo} ${base} yet`,
+    );
   }
 
   async #name(root: string): Promise<string | null> {
@@ -1659,6 +1834,8 @@ export class WaitWatch {
       }
       case "release":
         return await this.#lookAtRelease(session, condition, look);
+      case "branch-landed":
+        return await this.#lookAtBranch(session, condition, look);
       case "ref-changed": {
         const reader = this.#readers().find((each) =>
           each.name === condition.reader
@@ -2666,7 +2843,8 @@ function keepEnds(text: string, length: number): string {
 /** Whether the shared watch looks at a condition. */
 function isWatched(condition: WaitCondition): condition is Watched {
   return condition.kind === "pr" || condition.kind === "landed" ||
-    condition.kind === "command" || condition.kind === "deployed" ||
+    condition.kind === "branch-landed" || condition.kind === "command" ||
+    condition.kind === "deployed" ||
     condition.kind === "release" || condition.kind === "ref-changed";
 }
 
@@ -2677,6 +2855,9 @@ function watchKey(condition: Watched): string {
       return `pr|${condition.repo}|${condition.number}|${condition.state}`;
     case "landed":
       return `landed|${condition.repo}|${condition.ref}|${condition.branch}`;
+    case "branch-landed":
+      return `branch-landed|${condition.repo}|${condition.branch}|` +
+        `${condition.base}|${condition.tip}|${condition.since}`;
     case "command":
       return `command|${condition.cwd}|${condition.cmd}`;
     case "deployed":
@@ -2689,6 +2870,17 @@ function watchKey(condition: Watched): string {
         `${condition.after}|${condition.since}|${condition.prerelease}`;
   }
 }
+
+/** A merged pull request, as `gh pr list --json` gives it. */
+interface GhMergedPr {
+  number: number;
+  title: string;
+  mergedAt?: string | null;
+  headRefOid?: string;
+}
+
+/** A branch name a `branch-landed` wait may give. */
+const BRANCH_PATTERN = /^(?!-)(?!.*\.\.)[\w./-]+$/;
 
 /** A release, as `gh release list --json` gives it. */
 export interface GhRelease {

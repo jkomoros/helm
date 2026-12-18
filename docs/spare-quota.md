@@ -115,6 +115,20 @@ now. A climb between two readings far apart is spread evenly between them.
 `headroom` (1.25) covers a rush bigger than any seen, and `floor` (10% of the
 window) is always kept back.
 
+**The rush is met by the whole pool** (revised 2026-12-18). The rush can land on
+any of the provider's everyday accounts, and helm sends new work to the
+least-used one, so it is held back once, across the pool, not again in each
+account. An account's spendable is
+`min(unused - floor, unused + others - headroom * rush)`. Here `others` is what
+the provider's other everyday accounts have unused in that window, less what was
+already offered from them. In each window, offers go first to the account that
+resets soonest, since its quota is the first to go. With one account this is the
+rule above. On 2026-12-18 at 9:30am, claude-third had 48% unused and reset at
+1pm. The busiest 3.5 hours summed across four Claude accounts was 43%. Held back
+on that one account alone, the rule kept 54%, so nothing was spare. The other
+accounts had 150% unused between them, so the rush fits there with room to
+spare. Pooled, 38% is spendable.
+
 This rule accelerates by itself. A week with 60% unused and three days left
 keeps back your busiest three days, which may be all of it, so nothing is spare.
 With 6 hours left it keeps back only your busiest 6 hours, perhaps 15%, so most
@@ -161,6 +175,12 @@ limit refresh. Model-specific pools (Gemini's `3p_*`, Claude's Opus and Sonnet
 weeks) are ignored, as in the forecast.
 
 ## 3. The nudge
+
+An account whose window resets within 6 hours shows its reset as `today 1p` in
+the accent colour. If it has a run's worth spare, a line under its usage row
+reads `✦ ~38% would go unused at 1p` and has **Spend it**. The head's line can
+be taken by a provider that is running dry, so the row line is what still shows
+the nudge then.
 
 The usage panel already shows one forecast line. When something is spare, the
 line gains `✦ Gemini: ~90% spare until 6:42p · Spend it`. It is muted, never a

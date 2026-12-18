@@ -8118,3 +8118,42 @@ helm-browser-view {
   padding: 3px 0;
   font-size: 13px;
 }
+
+/*
+ * A reset within hours (docs/spare-quota.md): what is left of the window goes
+ * then, so the row says "today 1p" in the accent colour, and a run's worth
+ * spare gets its own line with **Spend it** under the row.
+ */
+.usage-when.soon {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.usage-spare-offer {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 1px 0 4px 18px;
+  font-size: var(--rail-small);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.usage-spare-offer.going {
+  font-weight: normal;
+}
+
+.usage-spare-offer button {
+  font: inherit;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+  cursor: pointer;
+}
+
+.usage-spare-offer button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}

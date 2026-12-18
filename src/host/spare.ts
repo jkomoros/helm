@@ -134,6 +134,13 @@ export function busiest(
  * What may be spent of one window by its reset: what is unused, less what
  * the user's worst rush over the time left could need. Null with nothing to
  * go on; 0 when the window refuses requests or has passed its reset.
+ *
+ * `others` is what the provider's other everyday accounts have unused in
+ * the same window (less what was already offered from them). helm puts new
+ * work on the least used account, so a rush is met by the whole pool, not
+ * this account alone: what is kept back is the rush less what the others
+ * can absorb, and never under the floor. With no others this is the plain
+ * rule, `unused - max(floor, headroom * rush)`.
  */
 export function spendable(
   limit: Pick<ProfileLimit, "status" | "utilization" | "resetsAt">,
@@ -141,6 +148,7 @@ export function spendable(
   now: number,
   pace: number | null = null,
   settings: SpareSettings = SPARE_DEFAULTS,
+  others = 0,
 ): number | null {
   if (limit.utilization === null || limit.resetsAt === null) return null;
   if (limit.status !== "allowed" && limit.status !== "allowed_warning") {
@@ -150,8 +158,71 @@ export function spendable(
   if (left <= 0) return 0;
   const need = rush(samples, left, now, pace);
   if (need === null) return null;
-  const keep = Math.max(settings.floor, settings.headroom * need);
-  return Math.max(0, 1 - limit.utilization - keep);
+  const unused = 1 - limit.utilization;
+  return Math.max(
+    0,
+    Math.min(
+      unused - settings.floor,
+      unused + Math.max(0, others) - settings.headroom * need,
+    ),
+  );
+}
+
+/** What a window has unused, as a share of the pool: none if it refuses. */
+function unusedOf(
+  limit: Pick<ProfileLimit, "status" | "utilization">,
+): number {
+  if (limit.utilization === null) return 0;
+  if (limit.status !== "allowed" && limit.status !== "allowed_warning") {
+    return 0;
+  }
+  return Math.max(0, 1 - limit.utilization);
+}
+
+/**
+ * Each window's spendable for every everyday account of one provider, the
+ * pool reckoned together: in each window, the account that resets soonest is
+ * offered first (its quota is the first to go), and what it is offered is no
+ * longer there for the next to count on. A 5-hour window is then capped by
+ * its account's week. `limits` holds the peers' limits, every window.
+ */
+export function spendableForPeers(
+  limits: readonly ProfileLimit[],
+  samples: (window: SpareWindow) => readonly Sample[],
+  now: number,
+  pace: number | null = null,
+  settings: SpareSettings = SPARE_DEFAULTS,
+): Map<string, Map<SpareWindow, number | null>> {
+  const result = new Map<string, Map<SpareWindow, number | null>>();
+  for (const window of SPARE_WINDOWS) {
+    const peers = limits
+      .filter((limit) => limit.window === window)
+      .sort((a, b) => (a.resetsAt ?? Infinity) - (b.resetsAt ?? Infinity));
+    const total = peers.reduce((sum, limit) => sum + unusedOf(limit), 0);
+    let offered = 0;
+    for (const limit of peers) {
+      const amount = spendable(
+        limit,
+        samples(window),
+        now,
+        window === "seven_day" ? pace : null,
+        settings,
+        total - unusedOf(limit) - offered,
+      );
+      if (typeof amount === "number") offered += amount;
+      const windows = result.get(limit.profile) ?? new Map();
+      windows.set(window, amount);
+      result.set(limit.profile, windows);
+    }
+  }
+  for (const windows of result.values()) {
+    const short = windows.get("five_hour");
+    const week = windows.get("seven_day");
+    if (typeof short === "number" && typeof week === "number") {
+      windows.set("five_hour", Math.min(short, week));
+    }
+  }
+  return result;
 }
 
 /** One account's spare quota, in the window that resets soonest. */
@@ -164,43 +235,6 @@ export interface Spare {
   resetsAt: number;
   /** Milliseconds: a run must have stopped by then. */
   cutoff: number;
-}
-
-/**
- * Each window's spendable, for one account's limits: a 5-hour window also
- * draws on its week, so it is capped by the week's. `samples` gives each
- * window's history across the provider's everyday accounts, and `pace` the
- * provider's weekly pace (the forecast's demand), when known.
- */
-export function spendableByWindow(
-  limits: readonly ProfileLimit[],
-  samples: (window: SpareWindow) => readonly Sample[],
-  now: number,
-  pace: number | null = null,
-  settings: SpareSettings = SPARE_DEFAULTS,
-): Map<SpareWindow, number | null> {
-  const result = new Map<SpareWindow, number | null>();
-  for (const window of SPARE_WINDOWS) {
-    const limit = limits.find((each) => each.window === window);
-    if (limit) {
-      result.set(
-        window,
-        spendable(
-          limit,
-          samples(window),
-          now,
-          window === "seven_day" ? pace : null,
-          settings,
-        ),
-      );
-    }
-  }
-  const short = result.get("five_hour");
-  const week = result.get("seven_day");
-  if (typeof short === "number" && typeof week === "number") {
-    result.set("five_hour", Math.min(short, week));
-  }
-  return result;
 }
 
 /**

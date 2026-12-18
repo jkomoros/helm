@@ -633,6 +633,32 @@ export function resetGlance(
   return `${day} ${twelve}${suffix}`;
 }
 
+/** A reset this near is one to act on: what is left of the window goes then. */
+export const RESET_SOON_MS = 6 * 3_600_000;
+
+/** Whether a window resets within `RESET_SOON_MS`. */
+export function resetSoon(resetsAt: number | null, now = Date.now()): boolean {
+  if (!resetsAt) return false;
+  const left = resetsAt * 1000 - now;
+  return left > 0 && left <= RESET_SOON_MS;
+}
+
+/**
+ * A usage row's reset: `resetGlance`, with `today` said outright for a reset
+ * later today, so the soonest stands out by what it shows, not by a day name
+ * it lacks.
+ */
+export function resetRowGlance(
+  resetsAt: number | null,
+  now = Date.now(),
+): string {
+  const glance = resetGlance(resetsAt, now);
+  if (!glance) return "";
+  const today = new Date(resetsAt! * 1000).toDateString() ===
+    new Date(now).toDateString();
+  return today ? `today ${glance}` : glance;
+}
+
 /** When a window resets, in full, for a hover. */
 export function resetFull(resetsAt: number | null): string {
   if (!resetsAt) return "";

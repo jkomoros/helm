@@ -813,6 +813,19 @@ export async function changedFiles(
 const CHECK_ENV = { XPC_SERVICE_NAME: "0", NO_COLOR: "1" };
 
 /**
+ * What a failed task printed, kept to its tail. stderr goes first: there
+ * `deno test` lists every file it type-checks, and on stdout it ends with the
+ * FAILURES summary, which the tail must keep to name the failing tests.
+ */
+export function checkFailure(
+  task: string,
+  stdout: string,
+  stderr: string,
+): string {
+  return tail(`deno task ${task} failed\n${stderr}\n${stdout}`);
+}
+
+/**
  * Runs the checkout's own check and tests. Resolves with what went wrong, or
  * null. Enough for an update to the page alone, which starts nothing.
  */
@@ -835,11 +848,7 @@ export async function checkCheckout(
     ).output();
     if (signal?.aborted) return "The check was stopped.";
     if (!success) {
-      return tail(
-        `deno task ${task} failed\n${decoder.decode(stdout)}\n${
-          decoder.decode(stderr)
-        }`,
-      );
+      return checkFailure(task, decoder.decode(stdout), decoder.decode(stderr));
     }
   }
   return null;

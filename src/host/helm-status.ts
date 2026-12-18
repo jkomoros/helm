@@ -80,6 +80,15 @@ export function helmStatusText(input: HelmStatusInput): string {
     );
   }
 
+  if (input.keepAwake?.locked === true) {
+    out.push(
+      "The Mac's screen is locked: GUI apps, screen capture and computer " +
+        "use won't work until the user unlocks it.",
+    );
+  } else if (input.keepAwake?.locked === false) {
+    out.push("The Mac's screen is unlocked.");
+  }
+
   if (checkout) {
     out.push(
       `helm's checkout has ${checkout.files.length} changed file(s) outside ` +

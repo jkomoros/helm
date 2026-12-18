@@ -16,6 +16,15 @@
  * outlives helm, whatever way helm ends. helm cannot wake a sleeping Mac,
  * and does not try; closing the lid still sleeps it.
  *
+ * GUI work needs more than a Mac that is awake: helm's browser stops
+ * rendering, and screen capture, Accessibility and computer use fail, once
+ * the display sleeps and the screen locks. So while it holds, and an agent
+ * has driven helm's browser within the same grace, the hold also keeps the
+ * display on (`caffeinate -d`), which keeps the display from sleeping and so
+ * from locking the screen on that account; it is dropped when the browser
+ * work ends. CLI agents work fine with the display asleep, so they never
+ * hold it.
+ *
  * Wi-Fi is not among the conditions: macOS hides the network's name from
  * command-line tools that lack Location permission, so a rule on it could
  * not be met. The user's switch, kept in the database, turns it all off.
@@ -55,10 +64,14 @@ export interface KeepAwakeReading {
   /** The screen is locked; null if it cannot be read. */
   locked: boolean | null;
   now: number;
+  /** When an agent last drove helm's browser (ms), or null for never. */
+  lastGuiAt?: number | null;
 }
 
 export interface KeepAwakeDecision {
   hold: boolean;
+  /** The hold keeps the display on too, for GUI work. */
+  display: boolean;
   line: string;
 }
 
@@ -74,9 +87,10 @@ export function decideKeepAwake(
 ): KeepAwakeDecision {
   const not = (why: string) => ({
     hold: false,
+    display: false,
     line: `Not keeping awake: ${why}`,
   });
-  if (!on) return { hold: false, line: "Keep awake is off." };
+  if (!on) return { hold: false, display: false, line: "Keep awake is off." };
 
   const { working, lastWorkAt, power, locked, now } = reading;
   const graceMs = config.graceMinutes * 60_000;
@@ -115,7 +129,10 @@ export function decideKeepAwake(
 
   // The user must have been here when it began; a later lock is fine.
   if (!holding && locked === true) return not("the screen is locked");
-  return { hold: true, line: `Keeping awake: ${parts.join(" · ")}` };
+  const gui = reading.lastGuiAt ?? null;
+  const display = gui !== null && now - gui < graceMs;
+  if (display) parts.push("display on for browser work");
+  return { hold: true, display, line: `Keeping awake: ${parts.join(" · ")}` };
 }
 
 /** A running hold: a `caffeinate` process. */
@@ -125,10 +142,13 @@ export interface AwakeHold {
   exited: Promise<unknown>;
 }
 
-/** Starts `caffeinate -i -w <pid>`. */
-export function caffeinate(pid: number): AwakeHold {
+/**
+ * Starts `caffeinate -i -w <pid>`, with `-d` too when the display is to stay
+ * on.
+ */
+export function caffeinate(pid: number, display = false): AwakeHold {
   const child = new Deno.Command("caffeinate", {
-    args: ["-i", "-w", String(pid)],
+    args: [...(display ? ["-d"] : []), "-i", "-w", String(pid)],
     stdin: "null",
     stdout: "null",
     stderr: "null",
@@ -161,8 +181,8 @@ export interface KeepAwakeOptions {
   working: () => number;
   power: () => Promise<Power | null>;
   locked: () => Promise<boolean | null>;
-  /** Starts the hold. */
-  hold: () => AwakeHold;
+  /** Starts the hold; `display`: keep the display on too. */
+  hold: (display: boolean) => AwakeHold;
   changed: (status: KeepAwakeStatus) => void;
 }
 
@@ -171,9 +191,12 @@ export class KeepAwake {
   readonly #now: () => number;
   #on: boolean;
   #hold: AwakeHold | null = null;
+  /** The hold keeps the display on. */
+  #display = false;
   #power: Power | null | undefined = undefined;
   #locked: boolean | null = null;
   #lastWorkAt: number | null = null;
+  #lastGuiAt: number | null = null;
   #line = "";
   #timer: ReturnType<typeof setInterval> | undefined;
   #reading = false;
@@ -210,7 +233,29 @@ export class KeepAwake {
   }
 
   status(): KeepAwakeStatus {
-    return { on: this.#on, holding: this.#hold !== null, line: this.#line };
+    return {
+      on: this.#on,
+      holding: this.#hold !== null,
+      display: this.#hold !== null && this.#display,
+      locked: this.#locked,
+      line: this.#line,
+    };
+  }
+
+  /**
+   * An agent drove helm's browser: while the hold lasts and for the grace
+   * after, the display stays on too.
+   */
+  guiWork(): void {
+    this.#lastGuiAt = this.#now();
+    this.#decide();
+  }
+
+  /** Reads the lock now, for an agent's GUI tool; null if unreadable. */
+  async readLocked(): Promise<boolean | null> {
+    const locked = await this.#options.locked().catch(() => null);
+    this.#locked = locked;
+    return locked;
   }
 
   /** The user's switch. */
@@ -221,10 +266,7 @@ export class KeepAwake {
     ).run(on ? 1 : 0);
     this.#on = on;
     // What was read before it was turned off is no longer known.
-    if (!on) {
-      this.#power = undefined;
-      this.#locked = null;
-    }
+    if (!on) this.#power = undefined;
     this.#decide(true);
     // Turned on: read power and the lock now, not at the next tick.
     if (on) void this.tick();
@@ -235,14 +277,15 @@ export class KeepAwake {
     if (this.#reading) return;
     this.#reading = true;
     try {
-      if (this.#on) {
-        const [power, locked] = await Promise.all([
-          this.#options.power().catch(() => this.#power),
-          this.#options.locked().catch(() => null),
-        ]);
-        this.#power = power;
-        this.#locked = locked;
-      }
+      // The lock is read even when off: agents and helm_status are told it.
+      const [power, locked] = await Promise.all([
+        this.#on
+          ? this.#options.power().catch(() => this.#power)
+          : Promise.resolve(this.#power),
+        this.#options.locked().catch(() => null),
+      ]);
+      this.#power = power;
+      this.#locked = locked;
       this.#decide();
     } finally {
       this.#reading = false;
@@ -255,35 +298,47 @@ export class KeepAwake {
     const working = this.#on ? this.#options.working() : 0;
     if (working > 0) this.#lastWorkAt = now;
     const before = this.status();
-    const { hold, line } = decideKeepAwake(this.#on, this.#hold !== null, {
-      working,
-      lastWorkAt: this.#lastWorkAt,
-      power: this.#power,
-      locked: this.#locked,
-      now,
-    }, this.#options.config);
-    if (hold && this.#hold === null) this.#take();
-    else if (!hold) this.#release();
+    const { hold, display, line } = decideKeepAwake(
+      this.#on,
+      this.#hold !== null,
+      {
+        working,
+        lastWorkAt: this.#lastWorkAt,
+        power: this.#power,
+        locked: this.#locked,
+        now,
+        lastGuiAt: this.#lastGuiAt,
+      },
+      this.#options.config,
+    );
+    if (hold && this.#hold === null) this.#take(display);
+    else if (hold && display !== this.#display) {
+      // The new hold first, then the old let go: no gap between them.
+      const old = this.#hold;
+      this.#take(display);
+      if (this.#hold !== old) old?.stop();
+    } else if (!hold) this.#release();
     this.#line = hold && this.#hold === null && this.#failed
       ? "Not keeping awake: caffeinate would not start"
       : line;
     const after = this.status();
     if (
       force || after.on !== before.on || after.holding !== before.holding ||
-      after.line !== before.line
+      after.line !== before.line || after.display !== before.display
     ) this.#options.changed(after);
   }
 
-  #take(): void {
+  #take(display: boolean): void {
     let hold: AwakeHold;
     const since = this.#now();
     try {
-      hold = this.#options.hold();
+      hold = this.#options.hold(display);
     } catch {
       this.#failed = true;
       return;
     }
     this.#hold = hold;
+    this.#display = display;
     hold.exited.then(() => {
       // Ended by itself (killed from outside): the next tick takes it again.
       if (this.#hold !== hold) return;

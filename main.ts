@@ -133,7 +133,7 @@ const host = new AgentHost({
   },
   power: readPower,
   keepAwake: {
-    hold: () => caffeinate(Deno.pid),
+    hold: (display) => caffeinate(Deno.pid, display),
     locked: readScreenLocked,
   },
   load: { ps: runPs, pid: Deno.pid },

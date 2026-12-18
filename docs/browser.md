@@ -113,6 +113,12 @@ work from it. A screenshot comes back as a picture (`ToolOutcome.images`), for
 what an outline does not carry, with `browser_click_at` for a model that works
 from pixels.
 
+A page renders only while the display is on and the screen unlocked. While keep
+awake holds (README, `keep-awake.ts`), a browser tool's use also keeps the
+display on, for the same grace as agents' work. A tool used while the screen is
+locked still runs, and its result ends with a note that GUI apps, screen capture
+and computer use won't work until the user unlocks it.
+
 ## In the page
 
 The header menu's **Browser** opens the tab in helm's page

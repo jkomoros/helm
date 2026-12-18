@@ -2445,6 +2445,10 @@ export interface KeepAwakeStatus {
   on: boolean;
   /** helm holds the Mac awake now. */
   holding: boolean;
+  /** The hold keeps the display on too, for an agent's browser work. */
+  display?: boolean;
+  /** The screen is locked now; null if unread. */
+  locked?: boolean | null;
   /** Why, or why not, in one line: "Keeping awake: 3 agents working · …". */
   line: string;
 }

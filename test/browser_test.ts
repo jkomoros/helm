@@ -13,7 +13,7 @@ import { DatabaseSync } from "node:sqlite";
 import { siteAllows, sitesOf } from "../src/browser/sites.ts";
 import { heldTitle } from "../src/client/held-model.ts";
 import { BROWSER_ACT } from "../src/host/types.ts";
-import { browserTools } from "../src/host/browser-tools.ts";
+import { browserTools, LOCKED_NOTE } from "../src/host/browser-tools.ts";
 import type { SessionTool } from "../src/host/driver.ts";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
@@ -123,6 +123,7 @@ function toolsFor(
   sessionId: string,
   refusal: () => string | null = () => null,
   sites: string[] | null = null,
+  guiWork?: () => Promise<string | null>,
 ): Map<string, SessionTool> {
   return new Map(
     browserTools({
@@ -133,6 +134,7 @@ function toolsFor(
       request: (asked, why) =>
         Promise.resolve({ text: `${asked.join(" ")}: ${why}` }),
       titleOf: (id) => `the ${id} session`,
+      ...(guiWork ? { guiWork } : {}),
     }).map((tool) => [tool.name, tool]),
   );
 }
@@ -313,6 +315,35 @@ Deno.test("the tools read, click and type, and never enable what a page can noti
 
   assert(!chrome.methods().includes("Runtime.enable"));
   assert(!chrome.methods().some((method) => method.startsWith("Runtime.")));
+  await browser.close();
+});
+
+Deno.test("browser work is marked, and a locked screen is told to the agent", async () => {
+  const chrome = fakeChrome({});
+  const browser = browserOn(chrome);
+  let marks = 0;
+  let locked = false;
+  const tools = toolsFor(browser, "one", () => null, null, () => {
+    marks++;
+    return Promise.resolve(locked ? LOCKED_NOTE : null);
+  });
+  const opened = await tools.get("browser_navigate")!.run({
+    url: "https://example.com/",
+  });
+  assertEquals(opened.text, "Opened. The page is now https://example.com/");
+  locked = true;
+  const again = await tools.get("browser_navigate")!.run({
+    url: "https://example.com/",
+  });
+  assert(again.text.endsWith(`\n\n${LOCKED_NOTE}`));
+  assertEquals(marks, 2);
+  // A refused call is not browser work.
+  const refused = toolsFor(browser, "two", () => "No.", null, () => {
+    marks++;
+    return Promise.resolve(null);
+  });
+  await refused.get("browser_snapshot")!.run({});
+  assertEquals(marks, 2);
   await browser.close();
 });
 

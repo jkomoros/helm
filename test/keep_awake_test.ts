@@ -41,6 +41,7 @@ function reading(over: Partial<KeepAwakeReading> = {}): KeepAwakeReading {
 Deno.test("decideKeepAwake holds while agents work on good power", () => {
   assertEquals(decideKeepAwake(true, false, reading(), config), {
     hold: true,
+    display: false,
     line: "Keeping awake: 3 agents working · on 96 W power · 92%",
   });
 });
@@ -48,6 +49,7 @@ Deno.test("decideKeepAwake holds while agents work on good power", () => {
 Deno.test("decideKeepAwake: the user's switch, and no work, let go", () => {
   assertEquals(decideKeepAwake(false, true, reading(), config), {
     hold: false,
+    display: false,
     line: "Keep awake is off.",
   });
   assertEquals(
@@ -72,6 +74,7 @@ Deno.test("decideKeepAwake keeps holding for the grace after work", () => {
     );
   assertEquals(after(4), {
     hold: true,
+    display: false,
     line: "Keeping awake: agents finished 4 min ago · on 96 W power · 92%",
   });
   assertEquals(after(10).hold, false);
@@ -125,11 +128,11 @@ Deno.test("decideKeepAwake starts only unlocked, and a later lock keeps it", () 
 });
 
 function fakeHold() {
-  const holds: { stopped: boolean; end: () => void }[] = [];
-  const hold = (): AwakeHold => {
+  const holds: { stopped: boolean; display: boolean; end: () => void }[] = [];
+  const hold = (display = false): AwakeHold => {
     let end!: () => void;
     const exited = new Promise<void>((resolve) => end = resolve);
-    const one = { stopped: false, end };
+    const one = { stopped: false, display, end };
     holds.push(one);
     return {
       stop: () => {
@@ -189,6 +192,8 @@ Deno.test("KeepAwake: the switch lets go and is kept", async () => {
   assertEquals(keep.status(), {
     on: false,
     holding: false,
+    display: false,
+    locked: false,
     line: "Keep awake is off.",
   });
   // A restart reads the switch back.
@@ -336,4 +341,85 @@ Deno.test("helm_status says whether helm keeps the Mac awake", () => {
     now: NOW,
   });
   assert(text.includes("Keep awake is on. Keeping awake: 1 agent"));
+});
+
+Deno.test("decideKeepAwake keeps the display on only for recent browser work", () => {
+  assertEquals(
+    decideKeepAwake(true, false, reading({ lastGuiAt: NOW - 60_000 }), config),
+    {
+      hold: true,
+      display: true,
+      line:
+        "Keeping awake: 3 agents working · on 96 W power · 92% · display on for browser work",
+    },
+  );
+  assertEquals(
+    decideKeepAwake(
+      true,
+      false,
+      reading({ lastGuiAt: NOW - 11 * 60_000 }),
+      config,
+    ).display,
+    false,
+  );
+  // No hold, no display: browser work alone never holds the Mac.
+  assertEquals(
+    decideKeepAwake(
+      true,
+      false,
+      reading({ power: { onBattery: true, percent: 99 }, lastGuiAt: NOW }),
+      config,
+    ),
+    {
+      hold: false,
+      display: false,
+      line: "Not keeping awake: on battery (99%)",
+    },
+  );
+});
+
+Deno.test("KeepAwake swaps to a display hold for browser work, and back", async () => {
+  const { keep, holds, advance } = rig();
+  await keep.tick();
+  assertEquals(holds.map((h) => h.display), [false]);
+  keep.guiWork();
+  assertEquals(holds.map((h) => h.display), [false, true]);
+  assert(holds[0].stopped, "the plain hold let go once the display one runs");
+  assertEquals(keep.status().display, true);
+  assert(keep.status().line.endsWith("· display on for browser work"));
+  keep.guiWork();
+  assertEquals(holds.length, 2, "more browser work keeps the same hold");
+  advance(11 * 60_000);
+  await keep.tick();
+  assertEquals(holds.map((h) => h.display), [false, true, false]);
+  assert(holds[1].stopped);
+  assertEquals(keep.status().display, false);
+  keep.stop();
+  assert(holds[2].stopped);
+});
+
+Deno.test("KeepAwake reads the lock for GUI tools, even when off", async () => {
+  const { keep, state } = rig();
+  keep.set(false);
+  state.locked = true;
+  assertEquals(await keep.readLocked(), true);
+  assertEquals(keep.status().locked, true);
+  await keep.tick();
+  assertEquals(keep.status().locked, true);
+});
+
+Deno.test("helm_status says whether the screen is locked", () => {
+  const status = (locked: boolean | null) =>
+    helmStatusText({
+      running: "abc1234",
+      head: "abc1234",
+      update: null,
+      quiet: { demo: null, lowBattery: null },
+      keepAwake: { on: true, holding: false, locked, line: "x" },
+      checkout: null,
+      now: NOW,
+    });
+  assert(status(true).includes("The Mac's screen is locked: GUI apps"));
+  assert(status(false).includes("The Mac's screen is unlocked."));
+  assert(!status(null).includes("screen is"));
 });

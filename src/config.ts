@@ -106,6 +106,11 @@ export interface HelmConfig {
    */
   nameSessions: boolean;
   /**
+   * Antigravity's processes run under helm's keeper, so that a restart of
+   * helm does not cut their turns off (docs/keeper.md). On unless false.
+   */
+  keeper: boolean;
+  /**
    * Has an agent look, after every few sessions started, for patterns in
    * how they were set up and suggest templates for them, on the Claude
    * login: one small call per look, at most every few hours. On unless
@@ -1094,6 +1099,7 @@ export function resolveConfig(
     defaultSandbox: raw.defaultSandbox === true,
     allowBypassPermissions: raw.allowBypassPermissions === true,
     nameSessions: raw.nameSessions !== false,
+    keeper: raw.keeper !== false,
     suggestTemplates: raw.suggestTemplates !== false,
     claudeExecutable: typeof raw.claudeExecutable === "string"
       ? expandHome(raw.claudeExecutable)

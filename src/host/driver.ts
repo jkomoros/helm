@@ -15,6 +15,7 @@
  */
 
 import type { AgentProcess } from "./load.ts";
+import type { KeptInfo } from "../keeper/client.ts";
 import type { InputOrigin, ProfileDescription } from "./types.ts";
 
 export interface DriverCapabilities {
@@ -399,4 +400,17 @@ export interface AgentDriver {
   release(nativeSessionId: string): Promise<void>;
   /** Whether a provider operation is live for the session. */
   isLive(nativeSessionId: string): boolean;
+  /**
+   * For a driver whose processes helm's keeper runs (docs/keeper.md): those
+   * an earlier helm left running, by session; then `adopt` takes one up, and
+   * `dropKept` ends one no session is left for.
+   */
+  kept?(): Promise<Map<string, KeptInfo>>;
+  adopt?(
+    nativeSessionId: string,
+    context: SessionContext,
+    info: KeptInfo,
+    working: boolean,
+  ): CommandExecutionResult;
+  dropKept?(info: KeptInfo): void;
 }

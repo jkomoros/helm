@@ -6,6 +6,7 @@
  * alive while the web server restarts.
  */
 
+import type { KeptInfo } from "../keeper/client.ts";
 import {
   existsSync,
   mkdirSync,
@@ -926,6 +927,8 @@ export function detachable(act: HeldAct): boolean {
     act.toolName !== BROWSER_ACT;
 }
 
+/** How long an answer waits for a kept process to ask again (`#answerHeldAct`). */
+const REASKED_WAIT_MS = 3_000;
 /** How long the user's answer to a request from before a restart lets it run unasked. */
 const REAPPROVAL_MS = 15 * 60_000;
 
@@ -1919,12 +1922,17 @@ export class AgentHost implements HostApi {
     const interrupted = new Map<string, CutOffAs>();
     // Read before any request is settled: settling one changes its status.
     const sessions = this.#store.listSessions();
+    // Processes helm's keeper ran on across the restart (docs/keeper.md):
+    // their sessions were not cut off, and are taken up as they stand.
+    const kept = await this.#keptAtStart(sessions);
     // A session whose turn only waited for the user's answer is not resumed
     // to ask again: its requests stay in front of the user, and answering
     // one resumes it once (#answerDetached). Resuming it would re-read its
     // whole context only to ask the same thing.
     const pending = new Map<string, HeldAct[]>();
     for (const act of this.#store.pendingHeldActs()) {
+      // Its process still waits for the answer: it asks again when taken up.
+      if (kept.has(act.sessionId)) continue;
       pending.set(act.sessionId, [...pending.get(act.sessionId) ?? [], act]);
     }
     const detached = new Set<string>();
@@ -1944,6 +1952,7 @@ export class AgentHost implements HostApi {
       }
     }
     for (const session of sessions) {
+      if (kept.has(session.id)) continue;
       if (detached.has(session.id)) {
         this.#detachAtStart(session);
         continue;
@@ -2021,6 +2030,18 @@ export class AgentHost implements HostApi {
           this.#onPermissionRequest(request, signal),
         onSessionClosed: (id, error) => this.#onSessionClosed(id, error),
       });
+    }
+    for (const [id, { provider, info }] of kept) {
+      const session = this.#store.session(id)!;
+      const result = this.#drivers.get(provider)!.adopt!(
+        id,
+        this.#context(session),
+        info,
+        session.status === "working" || session.status === "waiting",
+      );
+      if (result.status !== "succeeded") {
+        this.#fail(id, result.error?.message ?? "Could not take it up.");
+      }
     }
     this.#claims.start();
     this.#redCi.start();
@@ -2125,6 +2146,40 @@ export class AgentHost implements HostApi {
         console.error("helm: the spare-quota check failed", error);
       }
     }, 60_000);
+  }
+
+  /**
+   * The processes the keeper kept from the last helm, by session, for the
+   * sessions still here on their provider; any other is ended. None in a
+   * trial start, whose drivers have no keeper.
+   */
+  async #keptAtStart(
+    sessions: StoredSession[],
+  ): Promise<Map<string, { provider: ProviderId; info: KeptInfo }>> {
+    const kept = new Map<string, { provider: ProviderId; info: KeptInfo }>();
+    if (this.#config.trial) return kept;
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    for (const [provider, driver] of this.#drivers) {
+      let found: Map<string, KeptInfo>;
+      try {
+        found = await driver.kept?.() ?? new Map();
+      } catch (error) {
+        console.error("helm: asking the keeper failed", error);
+        continue;
+      }
+      for (const [id, info] of found) {
+        const session = byId.get(id);
+        if (
+          session && !session.archived && session.provider === provider &&
+          this.#store.sessionResumeState(id)?.providerSessionId
+        ) {
+          kept.set(id, { provider, info });
+        } else {
+          driver.dropKept?.(info);
+        }
+      }
+    }
+    return kept;
   }
 
   /**
@@ -9360,7 +9415,29 @@ export class AgentHost implements HostApi {
     return { continued: true };
   }
 
-  #answerHeldAct(
+  /**
+   * A process the keeper kept across a restart asks again for what it was
+   * waiting on as it is taken up (docs/keeper.md). An answer that comes
+   * first waits for that a little, rather than find nothing waiting.
+   */
+  async #answerHeldAct(
+    command: AnswerHeldActCommand,
+  ): Promise<Record<string, unknown>> {
+    const act = this.#store.heldAct(command.heldActId);
+    const session = act ? this.#store.session(act.sessionId) : undefined;
+    if (
+      act?.status === "pending" && session &&
+      this.#drivers.get(session.provider)?.isLive(act.sessionId)
+    ) {
+      const until = Date.now() + REASKED_WAIT_MS;
+      while (!this.#waiters.has(act.id) && Date.now() < until) {
+        await new Promise((done) => setTimeout(done, 25));
+      }
+    }
+    return this.#answerHeldActNow(command);
+  }
+
+  #answerHeldActNow(
     command: AnswerHeldActCommand,
   ): Promise<Record<string, unknown>> {
     const act = this.#store.heldAct(command.heldActId);
@@ -9513,12 +9590,20 @@ export class AgentHost implements HostApi {
         cwd: shellCwd(request.input) ?? asking.cwd,
         home: homedir() || null,
       });
+    const digest = actDigest(request.tool, request.input);
+    // Asked again by a process the keeper kept across a restart, which still
+    // waits for the answer: the act the user already sees is the one.
+    const kept = this.#store.pendingHeldActs(sessionId).find((held) =>
+      !this.#waiters.has(held.id) && held.toolUseId === request.id &&
+      held.digest === digest
+    );
+    if (kept) return this.#awaitAnswer(kept, signal, withdrawn);
     const act = this.#store.createHeldAct({
       id: this.#newId(),
       sessionId,
       toolName: request.tool,
       input: request.input,
-      digest: actDigest(request.tool, request.input),
+      digest,
       toolUseId: request.id,
       agentId: request.agentId ?? null,
       reason: request.title ?? null,
@@ -9550,6 +9635,16 @@ export class AgentHost implements HostApi {
     if (act.toolName === "AskUserQuestion") {
       this.#relays.link(sessionId, this.#asksBelow(sessionId), act.id);
     }
+    return this.#awaitAnswer(act, signal, withdrawn);
+  }
+
+  /** Waits for the human's answer to a held act, or its withdrawal. */
+  #awaitAnswer(
+    act: HeldAct,
+    signal: AbortSignal,
+    withdrawn: PermissionDecision,
+  ): Promise<PermissionDecision> {
+    const sessionId = act.sessionId;
     return new Promise<PermissionDecision>((resolve) => {
       this.#waiters.set(act.id, resolve);
       this.#heldChanged(sessionId);

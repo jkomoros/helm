@@ -33,6 +33,8 @@ export interface StdioServer {
 /** One session's tools, served while its process lives. */
 export interface ToolLease {
   server: StdioServer;
+  /** Its key, for a process kept across a restart to be leased again by. */
+  key?: string;
   /** Ends it: the key is dead, and an open connection is closed. */
   revoke(): void;
 }
@@ -43,6 +45,8 @@ export interface ToolServing {
     sessionId: string,
     tools: SessionTool[],
     instructions?: string,
+    /** A key a process kept across a restart still presents. */
+    key?: string,
   ): ToolLease;
 }
 
@@ -76,10 +80,21 @@ export class ToolSocket implements ToolServing {
     return this.#listener?.addr.port ?? null;
   }
 
-  start(): Promise<void> {
-    this.#listener = Deno.listen({ hostname: "127.0.0.1", port: 0 });
+  /**
+   * Listens on `port` if it is free, so that the pipes of processes kept
+   * across a restart (`src/keeper/`) find it again, else on any.
+   */
+  async start(port = 0): Promise<void> {
+    // A port just let go of can take a moment to be free again.
+    for (let tries = port ? 10 : 0; tries > 0 && !this.#listener; tries--) {
+      try {
+        this.#listener = Deno.listen({ hostname: "127.0.0.1", port });
+      } catch {
+        await new Promise((done) => setTimeout(done, 100));
+      }
+    }
+    this.#listener ??= Deno.listen({ hostname: "127.0.0.1", port: 0 });
     this.#accept(this.#listener);
-    return Promise.resolve();
   }
 
   async stop(): Promise<void> {
@@ -95,12 +110,13 @@ export class ToolSocket implements ToolServing {
     sessionId: string,
     tools: SessionTool[],
     instructions?: string,
+    given?: string,
   ): ToolLease {
     const port = this.port;
     if (port === null) throw new Error("helm's tool socket is not started.");
     const bytes = crypto.getRandomValues(new Uint8Array(32));
-    const key = Array.from(bytes, (b) => b.toString(16).padStart(2, "0"))
-      .join("");
+    const key = given ??
+      Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
     const entry: Entry = { sessionId, tools, instructions, conn: null };
     this.#keys.set(key, entry);
     const env: Record<string, string> = {
@@ -114,6 +130,7 @@ export class ToolSocket implements ToolServing {
     const denoDir = Deno.env.get("DENO_DIR");
     if (denoDir) env.DENO_DIR = denoDir;
     return {
+      key,
       server: {
         name: TOOL_SERVER_NAME,
         command: Deno.execPath(),

@@ -242,6 +242,10 @@ Two halves with a narrow boundary between them, in one process for now.
   and `normalize.ts` gives each its small normalized view under the same kinds
   Claude's use (`delta`, `assistant`, `tool_use`, `tool_result`, `result`), so
   status, the log's delta clean-up and the transcript work alike.
+- `src/keeper/`: the keeper, a small process that owns Antigravity's agent
+  processes so that they outlive a restart of helm, relaying their lines without
+  knowing their protocol; and the client that hands a driver a kept process as
+  an `RpcProcess`. `docs/keeper.md` has the design.
 - `acp-driver.ts`: the driver for an agent that serves the Agent Client Protocol
   (ACP) on stdio, one process per active session. What is particular to one
   agent is an `AcpAgent`; `antigravity.ts` is the only one, for `agy acp`. This
@@ -806,27 +810,32 @@ either kind.
 the wait for the orchestrator's sub-agents. Without the launchd agent nothing
 would start helm again, so the page says to restart by hand.
 
-**Agents carry on.** A session that was mid-turn when helm stopped, for an
-update or a crash, is resumed at the next start: helm tells the agent that it
-was cut off, with any message it may not have received, and the agent continues.
-A command that was running is killed, and an open permission request is dropped;
-the agent decides whether to repeat them. One exception: a session whose turn
-only waited for the user's answer (its own permission request or question,
-nothing running) is not resumed, since that would re-read its whole context only
-to ask again. Its request stays in Needs you across the restart, and the answer
-resumes it once, told what the user said; an allow lets that exact call (same
-digest) run once unasked within 15 minutes, so it is not asked twice. A message
-to the session instead drops the request, and the agent is told. Background work
-does not survive its process either: helm records it as stopped in the session's
-log (`helm.tasks_stopped`), so the session does not stay busy for ever, and a
-turn that is resumed is told what stopped. A session that was only listening
-(its turn over, background work running) is resumed too: helm tells the agent
-which of its background commands and sub-agents stopped, and to start again
-those it still needs. A permission request a restart drops is recorded as
-abandoned, and the resumed agent is told which it was, so it can ask again.
-After two resumes in a row with no word from the agent, helm leaves the session
-for a human. A start on port 0 is a trial and resumes nothing: never start a
-second helm on a copy of the live database with any other port.
+**Agents carry on.** An Antigravity session's process runs under helm's keeper
+([docs/keeper.md](docs/keeper.md)), so a restart does not stop it: its turn runs
+on, what it said meanwhile is taken up once, and a permission request it made
+stays open and is answered to the same process. The rest of this paragraph is
+for every other session, and for one whose keeper was gone. A session that was
+mid-turn when helm stopped, for an update or a crash, is resumed at the next
+start: helm tells the agent that it was cut off, with any message it may not
+have received, and the agent continues. A command that was running is killed,
+and an open permission request is dropped; the agent decides whether to repeat
+them. One exception: a session whose turn only waited for the user's answer (its
+own permission request or question, nothing running) is not resumed, since that
+would re-read its whole context only to ask again. Its request stays in Needs
+you across the restart, and the answer resumes it once, told what the user said;
+an allow lets that exact call (same digest) run once unasked within 15 minutes,
+so it is not asked twice. A message to the session instead drops the request,
+and the agent is told. Background work does not survive its process either: helm
+records it as stopped in the session's log (`helm.tasks_stopped`), so the
+session does not stay busy for ever, and a turn that is resumed is told what
+stopped. A session that was only listening (its turn over, background work
+running) is resumed too: helm tells the agent which of its background commands
+and sub-agents stopped, and to start again those it still needs. A permission
+request a restart drops is recorded as abandoned, and the resumed agent is told
+which it was, so it can ask again. After two resumes in a row with no word from
+the agent, helm leaves the session for a human. A start on port 0 is a trial and
+resumes nothing: never start a second helm on a copy of the live database with
+any other port.
 
 **A checkout with changes is noticed.** helm looks at its checkout before it
 tries a new commit, and every 15 seconds besides. Changes to tracked files,

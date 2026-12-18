@@ -107,6 +107,11 @@ export interface DeployerOptions {
    */
   dirty?: () => string | null;
   restart: (commit: string) => void;
+  /**
+   * Whether a session's turn runs on across a restart, its process kept by
+   * helm's keeper (docs/keeper.md): it is not counted as mid-turn.
+   */
+  survives?: (session: SessionRecord) => boolean;
   /** The lane that reloads the page alone. Without it, every update restarts. */
   page?: PageLane;
   /**
@@ -425,6 +430,7 @@ export class Deployer {
       if (session.status !== "working" && session.status !== "listening") {
         continue;
       }
+      if (this.#options.survives?.(session)) continue;
       counts[session.provider] = (counts[session.provider] ?? 0) + 1;
     }
     return counts;

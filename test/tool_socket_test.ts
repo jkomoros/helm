@@ -127,6 +127,14 @@ Deno.test("a tool's pictures reach the provider as images, after its text", asyn
   }
 });
 
+/**
+ * Whether helm answered: a refused pipe answers its own call with an error,
+ * and tries again, as it does after a restart of helm.
+ */
+function served(answer: unknown): boolean {
+  return typeof answer === "object" && answer !== null && "result" in answer;
+}
+
 Deno.test("a wrong or revoked key gets nothing", async () => {
   const socket = new ToolSocket({ log: () => {} });
   await socket.start();
@@ -136,11 +144,11 @@ Deno.test("a wrong or revoked key gets nothing", async () => {
       ...lease.server,
       env: { ...lease.server.env, HELM_TOOLS_KEY: "0".repeat(64) },
     });
-    assertEquals(await wrong.call(1, "tools/list"), null);
+    assertEquals(served(await wrong.call(1, "tools/list")), false);
     await wrong.close();
     lease.revoke();
     const revoked = client(lease.server);
-    assertEquals(await revoked.call(1, "tools/list"), null);
+    assertEquals(served(await revoked.call(1, "tools/list")), false);
     await revoked.close();
   } finally {
     await socket.stop();
@@ -155,7 +163,7 @@ Deno.test("a second connection with a key in use is refused", async () => {
     const first = client(lease.server);
     assert(await first.call(1, "ping"));
     const second = client(lease.server);
-    assertEquals(await second.call(1, "ping"), null);
+    assertEquals(served(await second.call(1, "ping")), false);
     await second.close();
     assert(await first.call(2, "ping"));
     lease.revoke();
@@ -177,4 +185,40 @@ Deno.test("tools are described with a JSON schema, loaded at once", () => {
     additionalProperties: false,
   });
   assertStringIncludes(JSON.stringify(described._meta), "alwaysLoad");
+});
+
+Deno.test("a pipe reaches helm again after a restart, on the same port and key", async () => {
+  const first = new ToolSocket({ log: () => {} });
+  await first.start();
+  const port = first.port!;
+  const lease = first.lease("s1", [echo]);
+  const pipe = client(lease.server);
+  try {
+    assert(served(await pipe.call(1, "ping")));
+    await first.stop();
+    // helm comes back on its port, and knows the key once it takes the
+    // process up again.
+    const second = new ToolSocket({ log: () => {} });
+    await second.start(port);
+    try {
+      assertEquals(second.port, port);
+      second.lease("s1", [echo], undefined, lease.key);
+      // A call goes through once the pipe has connected again.
+      let answer: Record<string, unknown> | null = null;
+      for (let id = 2; id < 40 && !served(answer); id++) {
+        answer = await pipe.call(id, "tools/call", {
+          name: "echo",
+          arguments: { text: "again" },
+        });
+        if (!served(answer)) {
+          await new Promise((done) => setTimeout(done, 200));
+        }
+      }
+      assert(served(answer), JSON.stringify(answer));
+    } finally {
+      await second.stop();
+    }
+  } finally {
+    await pipe.close();
+  }
 });

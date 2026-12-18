@@ -47,6 +47,23 @@ import {
 } from "./json-rpc.ts";
 import type { ProfileDescription, ProviderId } from "./types.ts";
 import type { StdioServer, ToolLease, ToolServing } from "./tool-socket.ts";
+import type { KeptInfo, KeptProcess, KeptSpawn } from "../keeper/client.ts";
+
+/** What the driver needs of helm's keeper (`src/keeper/`). */
+export interface Keeping {
+  spawn(options: KeptSpawn): KeptProcess;
+  attach(info: KeptInfo): KeptProcess;
+  list(): Promise<KeptInfo[]>;
+}
+
+/** What a kept process carries for the helm that takes it up. */
+interface KeptMeta {
+  /** The key its helm tools pipe presents. */
+  toolKey: string | null;
+}
+
+/** `turn` while the turn a previous helm started runs on. */
+const INHERITED_TURN = -1;
 
 /** Runs the agent's CLI once and resolves to its stdout. */
 export type RunCli = (args: string[]) => Promise<string>;
@@ -87,6 +104,11 @@ export interface AcpDriverOptions {
   version?: string;
   /** Serves helm's own tools to the session, as an MCP server. */
   tools?: ToolServing;
+  /**
+   * Runs the agent's processes so that they outlive a restart of helm
+   * (docs/keeper.md). Left out, helm runs them itself and they end with it.
+   */
+  keeper?: Keeping;
 }
 
 /** helm's tool server as ACP's `mcpServers` names a stdio server. */
@@ -117,14 +139,23 @@ interface LiveSession {
   turn: number | null;
   draft: Draft | null;
   /** Permission requests waiting on the human. */
-  asking: Set<{ id: unknown; controller: AbortController }>;
+  asking: Set<Ask>;
   /** Set when helm itself ends the process, so its end is not an error. */
   closing: boolean;
+  /** helm let go of a kept process to restart: it runs on without it. */
+  detached: boolean;
   pump: Promise<void>;
   /** helm's tools, served to this process while it lives. */
   lease: ToolLease | null;
   /** The names `agy` gives those of them that run unasked. */
   unasked: Set<string>;
+}
+
+interface Ask {
+  id: unknown;
+  controller: AbortController;
+  /** The request as it came, which the keeper holds until it is answered. */
+  message: RpcMessage;
 }
 
 /** Updates about the session, which can come in the middle of a message. */
@@ -207,7 +238,114 @@ export class AcpDriver implements AgentDriver {
 
   async stop(): Promise<void> {
     await Promise.allSettled(
-      [...this.#live.keys()].map((id) => this.release(id)),
+      [...this.#live.entries()].map(([id, live]) =>
+        live.process.detach ? this.#detach(id, live) : this.release(id)
+      ),
+    );
+  }
+
+  /**
+   * Lets go of a kept process as helm stops: it runs on under the keeper,
+   * and the next helm takes it up. A message half put together is put
+   * together now, so its pieces are not left over.
+   */
+  async #detach(id: string, live: LiveSession): Promise<void> {
+    this.#finishDraft(id, live);
+    live.detached = true;
+    live.closing = true;
+    live.process.detach!();
+    await live.pump;
+  }
+
+  /** The agent's processes the keeper kept from an earlier helm, by session. */
+  async kept(): Promise<Map<string, KeptInfo>> {
+    const prefix = `${this.#agent.id}:`;
+    const found = new Map<string, KeptInfo>();
+    for (const info of await this.#options.keeper?.list() ?? []) {
+      if (info.attached || !info.name.startsWith(prefix)) continue;
+      found.set(info.name.slice(prefix.length), info);
+    }
+    return found;
+  }
+
+  /**
+   * Takes up a process an earlier helm left with the keeper: what it said
+   * since comes first, then what it says now, and a request it made that is
+   * still unanswered comes again, for the host to match to its held act.
+   * `working`: a turn that helm started runs on, whose end is an answer to
+   * a request this helm did not make.
+   */
+  adopt(
+    id: string,
+    context: SessionContext,
+    info: KeptInfo,
+    working: boolean,
+  ): CommandExecutionResult {
+    const callbacks = this.#callbacks;
+    const keeper = this.#options.keeper;
+    if (!callbacks || !keeper) {
+      return failed("not-started", "The driver is not started.");
+    }
+    if (!context.providerSessionId) {
+      return failed("no-session", `${this.#agent.name} never named it.`);
+    }
+    const process = keeper.attach(info);
+    // Past any id the previous helm may still be waiting on.
+    const connection = new RpcConnection(process, this.#agent.name, {
+      jsonrpc: "2.0",
+    }, Date.now());
+    const meta = (info.meta ?? {}) as Partial<KeptMeta>;
+    const lease = context.tools?.length && this.#options.tools
+      ? this.#options.tools.lease(
+        id,
+        context.tools,
+        context.toolInstructions,
+        meta.toolKey ?? undefined,
+      )
+      : null;
+    const live: LiveSession = {
+      process,
+      connection,
+      sessionId: context.providerSessionId,
+      turn: working ? INHERITED_TURN : null,
+      draft: null,
+      asking: new Set(),
+      closing: false,
+      detached: false,
+      pump: Promise.resolve(),
+      lease,
+      unasked: this.#unasked(context, lease),
+    };
+    connection.onStray = (response) => {
+      // The answer to the prompt the previous helm sent ends that turn.
+      if (live.turn !== INHERITED_TURN) return;
+      live.turn = null;
+      this.#finishDraft(id, live);
+      this.#emit(
+        id,
+        isRecord(response.result)
+          ? response.result
+          : { error: response.error ?? {} },
+      );
+    };
+    this.#live.set(id, live);
+    live.pump = this.#pump(id, live, callbacks);
+    return { status: "succeeded", result: { adopted: true } };
+  }
+
+  /** Ends a kept process no session is left for. */
+  dropKept(info: KeptInfo): void {
+    const process = this.#options.keeper?.attach(info);
+    process?.kill();
+    process?.detach?.();
+  }
+
+  #unasked(context: SessionContext, lease: ToolLease | null): Set<string> {
+    return new Set(
+      lease
+        ? (context.tools ?? []).filter((tool) => !tool.asksPermission)
+          .map((tool) => `mcp_${lease.server.name}_${tool.name}`)
+        : [],
     );
   }
 
@@ -386,24 +524,33 @@ export class AcpDriver implements AgentDriver {
     if (!this.#agent.modes.includes(context.mode)) {
       return failed("mode-not-offered", `Mode ${context.mode} is not offered.`);
     }
+    // Made again for each process: the key dies with the last one.
+    const lease = context.tools?.length && this.#options.tools
+      ? this.#options.tools.lease(id, context.tools, context.toolInstructions)
+      : null;
     let process: RpcProcess;
     try {
-      process = this.#spawn({
+      const spawned = {
         executable: this.#options.executable,
         args: this.#agent.args,
         cwd: context.cwd,
         env: this.#env(),
-      });
+      };
+      const meta: KeptMeta = { toolKey: lease?.key ?? null };
+      process = this.#options.keeper
+        ? this.#options.keeper.spawn({
+          ...spawned,
+          name: `${this.#agent.id}:${id}`,
+          meta,
+        })
+        : this.#spawn(spawned);
     } catch (error) {
+      lease?.revoke();
       return failed("spawn-failed", error);
     }
     const connection = new RpcConnection(process, this.#agent.name, {
       jsonrpc: "2.0",
     });
-    // Made again for each process: the key dies with the last one.
-    const lease = context.tools?.length && this.#options.tools
-      ? this.#options.tools.lease(id, context.tools, context.toolInstructions)
-      : null;
     const live: LiveSession = {
       process,
       connection,
@@ -412,14 +559,10 @@ export class AcpDriver implements AgentDriver {
       draft: null,
       asking: new Set(),
       closing: false,
+      detached: false,
       pump: Promise.resolve(),
       lease,
-      unasked: new Set(
-        lease
-          ? (context.tools ?? []).filter((tool) => !tool.asksPermission)
-            .map((tool) => `mcp_${lease.server.name}_${tool.name}`)
-          : [],
-      ),
+      unasked: this.#unasked(context, lease),
     };
     this.#live.set(id, live);
     live.pump = this.#pump(id, live, callbacks);
@@ -504,6 +647,8 @@ export class AcpDriver implements AgentDriver {
     live.asking.clear();
     live.lease?.revoke();
     if (this.#live.get(id) === live) this.#live.delete(id);
+    // Let go of as helm stops: it runs on, and nothing of it has ended.
+    if (live.detached) return;
     if (!live.closing) {
       const detail = live.process.stderr().filter(Boolean).slice(-5)
         .join("\n");
@@ -562,6 +707,7 @@ export class AcpDriver implements AgentDriver {
   #withdraw(live: LiveSession): void {
     for (const ask of live.asking) {
       live.connection.respond(ask.id, CANCELLED);
+      live.process.release?.(ask.message);
       ask.controller.abort();
     }
     live.asking.clear();
@@ -602,8 +748,14 @@ export class AcpDriver implements AgentDriver {
       live.connection.respond(message.id, selected(allow));
       return;
     }
-    const ask = { id: message.id, controller: new AbortController() };
+    const ask: Ask = {
+      id: message.id,
+      controller: new AbortController(),
+      message,
+    };
     live.asking.add(ask);
+    // Unanswered when helm restarts, it is given to the next helm again.
+    live.process.hold?.(message);
     let decided: Promise<PermissionDecision>;
     try {
       decided = callbacks.onPermissionRequest({
@@ -619,6 +771,7 @@ export class AcpDriver implements AgentDriver {
       console.error("helm: recording an approval request failed", error);
       live.asking.delete(ask);
       live.connection.respond(message.id, selected(deny));
+      live.process.release?.(message);
       return;
     }
     decided.then((decision) => {
@@ -626,6 +779,7 @@ export class AcpDriver implements AgentDriver {
       if (!live.asking.delete(ask) || live.closing) return;
       const allowed = decision.outcome === "allow";
       live.connection.respond(message.id, selected(allowed ? allow : deny));
+      live.process.release?.(message);
       // ACP's answers carry no message, so the human's note on a denial
       // reaches the agent as part of the turn.
       if (!allowed && decision.note) {

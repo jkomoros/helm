@@ -48,6 +48,9 @@ function rig() {
   git(dataDir, "init", "--quiet", "-b", "main");
   quiet(dataDir);
   Deno.writeTextFileSync(join(dataDir, "local-key"), "secret");
+  Deno.writeTextFileSync(join(dataDir, "keeper-v1.key"), "secret");
+  Deno.writeTextFileSync(join(dataDir, "keeper-v1.port"), "1234");
+  Deno.writeTextFileSync(join(dataDir, "tools.port"), "1234");
   Deno.writeTextFileSync(join(dataDir, "helm.log"), "log");
   Deno.writeTextFileSync(join(dataDir, "helm-before-x.db"), "copy");
   const store = new Store(join(dataDir, "helm.db"));
@@ -129,6 +132,10 @@ Deno.test("an edited .gitignore cannot let the key in", async () => {
   Deno.writeTextFileSync(join(r.dataDir, ".gitignore"), "!local-key\n");
   await backUp(r);
   assert(!r.files().includes("local-key"));
+  // Nor the keeper's key and ports (docs/keeper.md).
+  for (const file of ["keeper-v1.key", "keeper-v1.port", "tools.port"]) {
+    assert(!r.files().includes(file), file);
+  }
 });
 
 Deno.test("a backup with nothing new commits and pushes nothing", async () => {

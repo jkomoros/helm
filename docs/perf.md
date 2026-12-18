@@ -112,19 +112,10 @@ The PR after #67 did three things:
 
 ## Still worth doing, ranked
 
-1. **Move the bodies out of the index's way.** `native` holds 240 MB, mostly
-   tool output. Anything that scans a session's rows (`eventsAbout`,
-   `eventsContaining`'s `instr(native, …)`, `contextEvents`'s `json_extract`)
-   drags it along.
-   - Split the table into `events` (the metadata columns plus small derived
-     columns such as `message_id`) and
-     `event_bodies (session_id, seq,
-     native)`.
-   - Or at least pull the `json_extract` fields that queries filter on
-     (`messageId`, `delivery`, `allow`, `$.type`) into real columns, filled on
-     append.
-   - The log stays append-only either way; this changes the physical layout, not
-     the record.
+1. **Move the bodies out of the index's way.** Done:
+   docs/design/event-bodies.md. Bodies live in `event_bodies`, and `events`
+   keeps `native_type` and `message_id` for the bus's lookups. `host.start` on
+   the live copy went from 4.3–4.8 s to about 1 s.
 2. **Fold derived state on append, don't query it on read.**
    - `#report` runs several log queries per session per notification: attention,
      burn, bus vets, wait, phase.

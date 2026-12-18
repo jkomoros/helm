@@ -1,7 +1,24 @@
 # Splitting event bodies out of the events table
 
-Status: approved (2026-12-18). Being built. docs/perf.md, "Still worth doing"
-#1.
+Status: built (2026-12-18), as designed, in one PR rather than three.
+docs/perf.md, "Still worth doing" #1.
+
+## As built, on a copy of the live database (1.25 GB, 490 sessions)
+
+- **The migration.** `Store` moved the bodies in 19.6 s, then compacted the file
+  in 9.9 s: 29.6 s in all, once. The file went from 1.25 GB to 1.02 GB.
+- **`scripts/perf-harness.ts`, main against this:**
+
+  | step                | main       | split      |
+  | ------------------- | ---------- | ---------- |
+  | `host.start`        | 4.3–4.8 s  | 1.0–1.1 s  |
+  | `listSessions`      | 1.2–1.8 s  | 0.7–1.0 s  |
+  | hello payload       | 650–760 ms | 550–630 ms |
+  | 30 session switches | 250–360 ms | 280–330 ms |
+
+  Switches were already cheap, and stay so.
+- **`test/perf_budget_test.ts`, the sweep case.** It takes about 700 ms of CPU
+  on main and fails there, and about 300 ms split.
 
 ## Why
 

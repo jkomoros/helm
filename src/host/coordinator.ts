@@ -104,7 +104,8 @@ export interface Burn {
  * made, so a long turn is metered while it runs; its output count there is
  * stale, so output is taken from the turn's end (`result.usage`), which
  * totals the turn's. Codex: each call's `last`, as it is reported.
- * Antigravity reports no spend per call yet, so it is not metered.
+ * Antigravity: the turn's total, at its end (`result.usage`; its input
+ * excludes the cached reads, and its output includes the thinking).
  */
 export function burnOf(
   provider: ProviderId,
@@ -137,6 +138,18 @@ export function burnOf(
           output: num(usage.output_tokens),
         })
         : 0,
+    };
+  }
+  if (provider === "antigravity" && kind === "result") {
+    const usage = isRecord(native.usage) ? native.usage : null;
+    if (!usage) return { burn: 0 };
+    return {
+      burn: weigh({
+        fresh: num(usage.inputTokens),
+        written: num(usage.cachedWriteTokens),
+        read: num(usage.cachedReadTokens),
+        output: num(usage.outputTokens),
+      }),
     };
   }
   if (provider === "codex" && kind === CODEX_USAGE_KIND) {

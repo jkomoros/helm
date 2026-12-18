@@ -30,7 +30,8 @@ provider's own usage reports as they are logged (`burnOf` in
   once per message id. The message's output count is stale, so output comes from
   the turn's `result.usage`.
 - Codex: each call's `thread/tokenUsage/updated` `last`, once per running total.
-- Antigravity reports no spend per call, so it is not metered yet.
+- Antigravity: each turn's `result.usage`, at the turn's end (it reports no
+  spend per call), so a long turn is counted when it ends.
 
 The tally is kept in memory and rebuilt from the log after a restart.
 
@@ -79,6 +80,5 @@ It needs the bus: with `bus.enabled` false it is off.
 
 ## Not yet
 
-- Metering Antigravity.
 - Slowing work down rather than stopping it: not every provider lets helm delay
   a tool call, and a stop is the brake they all have.

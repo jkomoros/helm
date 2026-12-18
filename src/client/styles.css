@@ -7777,3 +7777,81 @@ helm-browser-view {
   font-size: 12px;
   padding: 2px 0;
 }
+
+/* Where it goes: spend-view.ts */
+.spend-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.spend-panel .running-list {
+  overflow: visible;
+}
+
+.spend-provider {
+  padding: 8px 0 12px;
+  border-top: 1px solid var(--line);
+}
+
+.spend-provider h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+}
+
+.spend-provider h3 {
+  margin: 10px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.spend-total {
+  font-weight: normal;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.spend-starters {
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.spend-hot {
+  color: var(--waiting);
+  font-weight: 600;
+}
+
+.spend-flags {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--waiting);
+}
+
+.spend-flags li {
+  padding: 2px 0;
+}
+
+.spend-flags a {
+  color: inherit;
+}
+
+.spend-families {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.spend-family {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 3px 0;
+  font-size: 13px;
+}

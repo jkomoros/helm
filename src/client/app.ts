@@ -298,6 +298,8 @@ import { copyable, copyButton, writeClipboard } from "./copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { HEAVY_NOTE, runningPanel, runningRows } from "./running-view.ts";
+import { spendPanel } from "./spend-view.ts";
+import type { BurnReport } from "../host/spend.ts";
 import { isSwitchKey } from "./switch-rank.ts";
 import {
   isRouteKey,
@@ -483,6 +485,10 @@ export class HelmApp extends LitElement {
   #interruptError: string | null = null;
   /** The Running panel is open. */
   #showRunning = false;
+  /** The Where it goes panel is open (docs/spend.md). */
+  #showSpend = false;
+  /** Its figures, once the server sent them. */
+  #spend: BurnReport | null = null;
   #showClaims = false;
   /** The Dreams page (`#/dreams`) is showing. */
   #showDreams = false;
@@ -934,6 +940,7 @@ export class HelmApp extends LitElement {
                 this.#sounds.toggle(),
               openRunning: () => this.#openRunning(),
               running: this.#runningCount(),
+              openSpend: () => this.#openSpend(),
               quiet: this.#quiet.demo !== null,
               toggleQuiet: () => {
                 if (this.#quiet.demo) this.#setQuiet(null);
@@ -1100,6 +1107,9 @@ export class HelmApp extends LitElement {
         }
         break;
       }
+      case "burn":
+        this.#spend = message.report;
+        break;
       case "details":
         this.#details.set(message.details.sessionId, message.details);
         this.#detailsPending.delete(message.details.sessionId);
@@ -1619,6 +1629,10 @@ export class HelmApp extends LitElement {
       running: {
         open: () => this.#showRunning,
         close: () => this.#showRunning = false,
+      },
+      spend: {
+        open: () => this.#showSpend,
+        close: () => this.#showSpend = false,
       },
       "interrupt-dialog": {
         open: () => this.#interruptFor !== null,
@@ -3374,6 +3388,41 @@ export class HelmApp extends LitElement {
     this.#switcher()?.close();
     this.#showRunning = true;
     this.requestUpdate();
+  }
+
+  /** Opens Where it goes, and asks for its figures. */
+  #openSpend(): void {
+    this.#menu()?.close(false);
+    this.#switcher()?.close();
+    this.#showSpend = true;
+    this.#spend = null;
+    this.#connection.send({ type: "burn" });
+    this.requestUpdate();
+  }
+
+  #spendPanel(): TemplateResult | typeof nothing {
+    if (!this.#showSpend) return nothing;
+    const close = () => {
+      this.#showSpend = false;
+      this.requestUpdate();
+    };
+    return spendPanel(
+      this.#spend,
+      new Map(
+        (this.#description?.providers ?? []).map((p) => [p.id, p.label]),
+      ),
+      this.#sessions,
+      {
+        close,
+        refresh: () => this.#openSpend(),
+        open: (id) => {
+          close();
+          location.hash = `#/s/${id}`;
+        },
+        stop: (id) => void this.#command({ kind: "interrupt", sessionId: id }),
+        park: (session) => void this.#park(session, true),
+      },
+    );
   }
 
   #runningPanel(): TemplateResult | typeof nothing {
@@ -5324,6 +5373,16 @@ export class HelmApp extends LitElement {
               `
               : nothing
           }</div>`
+          : nothing}
+        ${expanded
+          ? html`
+            <div class="usage-forecast-detail">
+              <a href="#" @click="${(event: Event) => {
+                event.preventDefault();
+                this.#openSpend();
+              }}">Where it goes →</a>
+            </div>
+          `
           : nothing}
         ${rows.map((row) =>
           expanded ? this.#usageDetail(row) : html`
@@ -10053,7 +10112,8 @@ export class HelmApp extends LitElement {
             </main>
           `}
         ${this.#showFeedback ? this.#feedbackPanel() : nothing}
-        ${this.#runningPanel()} ${this.#interruptPanel()} ${this
+        ${this.#runningPanel()} ${this.#spendPanel()} ${this
+          .#interruptPanel()} ${this
           .#dirDialogPanel()} ${this.#showHelp ? this.#helpPanel() : nothing}
         ${this.#quietSheet
           ? quietSheet(this.#sessions.values(), Date.now(), {

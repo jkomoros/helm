@@ -2632,6 +2632,8 @@ export interface RedCiOwner {
   login?: string;
   /** The pull request that fixes it, if there is one yet. */
   pr?: { number: number; url: string };
+  /** That PR merged into main: the break waits on its CI, not on anyone. */
+  landed?: boolean;
 }
 
 /**

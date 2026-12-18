@@ -137,6 +137,10 @@ function watcher(extra: Partial<RedCiOptions> = {}) {
     pulls: new Set<string>(),
     /** Open PRs `gh pr list` gives. */
     prs: [] as PullRow[],
+    /** Merged PRs `gh pr list --state merged` gives. */
+    merged: [] as PullRow[],
+    /** Branches `git show-ref` finds. */
+    branches: new Set<string>(),
     /** The PR that merged the break, as `gh api …/pulls` gives it. */
     breaking: "",
     /** The PR URLs each session's log links. */
@@ -147,6 +151,10 @@ function watcher(extra: Partial<RedCiOptions> = {}) {
   const now = Date.parse("2026-12-16T15:00:00Z");
   let clock = now;
   const fake: Runner = (program, args) => {
+    if (program === "git" && args[0] === "show-ref") {
+      const found = state.branches.has(args.at(-1)!.replace("refs/heads/", ""));
+      return Promise.resolve({ ok: found, stdout: "", stderr: "" });
+    }
     if (program === "git") {
       return Promise.resolve({
         ok: true,
@@ -165,9 +173,10 @@ function watcher(extra: Partial<RedCiOptions> = {}) {
       return Promise.resolve({ ok: true, stdout: state.breaking, stderr: "" });
     }
     if (args[0] === "pr") {
+      const merged = args.includes("merged");
       return Promise.resolve({
         ok: true,
-        stdout: JSON.stringify(state.prs),
+        stdout: JSON.stringify(merged ? state.merged : state.prs),
         stderr: "",
       });
     }
@@ -294,7 +303,90 @@ Deno.test("a fixer that finds the break claimed shows the claim, and it is offer
   advance(60 * 60 * 1000);
   await watch.tick();
   assertEquals(state.status.cards[0].state, "claimed");
+  // The claim lapses, but the fixer is still there, idle: it holds the
+  // break, and Fix opens it rather than starting a second.
   advance(61 * 60 * 1000);
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "fixing");
+  assertEquals(state.status.cards[0].fixer?.id, "fixer-1");
+  assertEquals(await watch.fix("acme/app", "local", "fixer-2"), "fixer-1");
+  assertEquals(state.started.length, 1);
+  // Archived, it lets go of the break.
+  state.sessions = state.sessions.map((s) =>
+    s.id === "fixer-1" ? { ...s, archived: true } : s
+  );
+  await watch.tick();
+  assertEquals(state.status.cards, []);
+});
+
+Deno.test("a fixer the table forgot is found by its worktree; Fix never trips on an existing branch", async () => {
+  const { state, watch } = watcher();
+  state.runs = red();
+  state.sessions = [
+    session("worker"),
+    session("old-fixer", {
+      title: "Fix red main: acme/app",
+      cwd: "/w/app/red-ci-abc1234",
+      status: "idle",
+      parked: true,
+    }),
+  ];
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "fixing");
+  assertEquals(state.status.cards[0].fixer?.id, "old-fixer");
+  assertEquals(await watch.fix("acme/app", "local", "new"), "old-fixer");
+  assertEquals(state.started, []);
+
+  // Archived, but its branch left behind: a new fixer gets a fresh one.
+  const { watch: second, state: s2 } = watcher();
+  s2.runs = red();
+  s2.branches.add("red-ci/abc1234");
+  await second.tick();
+  assertEquals(s2.status.cards[0].state, "red");
+  await second.fix("acme/app", "local", "fixer-1");
+  assertEquals(s2.started[0].worktree, "red-ci/abc1234-2");
+});
+
+Deno.test("a fix merged since the break shows as landed, CI pending, until a red run after it", async () => {
+  const { state, watch } = watcher();
+  state.runs = red();
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "red");
+  const pr: PullRow = {
+    number: 31,
+    title: "Stub the bridge (fixes main)",
+    headRefName: "bridge-stub",
+    headRefOid: "f13e8fe",
+    createdAt: "2026-12-16T14:10:00Z",
+    updatedAt: "2026-12-16T14:50:00Z",
+    mergedAt: "2026-12-16T14:55:00Z",
+    url: "https://github.com/acme/app/pull/31",
+    author: { login: "bob" },
+  };
+  // Merged before the break: says nothing of it.
+  state.merged = [{ ...pr, mergedAt: "2026-12-16T13:30:00Z" }];
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "red");
+  state.merged = [pr];
+  // CI on the merge still running: pending, and the card says so.
+  state.runs = [
+    run("lint", "merge", "2026-12-16T14:56:00Z", "", "in_progress"),
+    ...red(),
+  ];
+  await watch.tick();
+  const card = state.status.cards[0];
+  assertEquals(card.state, "owned");
+  assertEquals(card.owner?.landed, true);
+  assertEquals(
+    redCardText(card),
+    "acme/app main is red · bob's fix landed (PR #31), CI pending",
+  );
+  assertEquals(redWaiting(state.status), []);
+  // Its CI came back red: it did not fix it, and the break is offered.
+  state.runs = [
+    run("lint", "merge", "2026-12-16T14:56:00Z", "failure"),
+    ...red(),
+  ];
   await watch.tick();
   assertEquals(state.status.cards[0].state, "red");
 });

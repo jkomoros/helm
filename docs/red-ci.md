@@ -143,7 +143,18 @@ The lock is released when the session is archived, or when its turn ends with a
 final report while main is green. Because the lock is a session, it survives a
 restart of helm and needs no lease, heartbeat or cleanup. A fixer the user stops
 by hand still holds the lock until they archive it, which is what they would
-want.
+want. A fixer that is idle or parked holds it too, also after its "already
+claimed" lapses after 2 hours: the card links to it instead of offering Fix
+again. helm also knows a fixer by its worktree, `red-ci-<sha7>`, in case the
+table has forgotten it. Fix with such a fixer still there opens it. With none,
+Fix never trips on a `red-ci/<sha7>` branch left behind: it takes the first free
+`red-ci/<sha7>-N`.
+
+**A fix that landed.** A pull request merged into main since the break that says
+it fixes it (the same matching as an open one: "fixes main", "unbreak", the red
+SHA) shows as "X's fix landed (PR #N), CI pending", a quiet line with no Fix. It
+stays until main goes green, or a red run started after the merge shows that it
+did not fix it; then the break is offered again.
 
 **Between two helms.** Two Macs running helm against the same repo, or two
 people, are what the tracker claim is for. The fixer's tracker check is the

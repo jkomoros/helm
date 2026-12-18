@@ -90,6 +90,8 @@ export interface PullRow {
   updatedAt?: string;
   url: string;
   author?: { login?: string };
+  /** Set for a merged one. */
+  mergedAt?: string;
 }
 
 export const PULL_FIELDS =
@@ -139,6 +141,11 @@ interface Candidate {
   login?: string;
   /** `seen`: when it last changed as gh says (its updatedAt). */
   pr?: { number: number; url: string; head: string; seen: string };
+  /**
+   * When its PR merged into main, since the break: its fix landed and the
+   * break waits on CI, not on anyone.
+   */
+  landed?: string;
 }
 
 /** The owner kept in the table, with when it last moved. */
@@ -199,6 +206,58 @@ export function ownerCandidates(
   return [...ours, ...theirs];
 }
 
+/**
+ * A pull request merged since the break that says it fixes it, newest
+ * first, unless a red run started after it merged: then it did not.
+ */
+export function landedFix(
+  info: Info,
+  merged: PullRow[],
+  latestRed: string | null | undefined,
+  sessions: StoredSession[],
+  pullsOf: (sessionId: string) => string[],
+): Candidate | undefined {
+  const since = info.since ?? "";
+  const pr = merged
+    .filter((pr) => pr.mergedAt && pr.mergedAt >= since && fixesBreak(pr, info))
+    .sort((a, b) => b.mergedAt!.localeCompare(a.mergedAt!))[0];
+  if (!pr || (latestRed && latestRed >= pr.mergedAt!)) return undefined;
+  const session = sessions.find((s) => pullsOf(s.id).includes(pr.url));
+  return {
+    key: pr.url,
+    ...(session ? { sessionId: session.id } : {}),
+    ...(pr.author?.login ? { login: pr.author.login } : {}),
+    pr: {
+      number: pr.number,
+      url: pr.url,
+      head: pr.headRefOid,
+      seen: pr.updatedAt ?? pr.createdAt,
+    },
+    landed: pr.mergedAt,
+  };
+}
+
+/**
+ * The fixer helm started for a break and the user has not archived: the
+ * one the table names, else one working in the break's worktree
+ * (`red-ci-<sha7>`, or a later `-2`), found after the table forgot it.
+ */
+export function liveFixer(
+  repoRoot: string,
+  sha: string | null,
+  fixer: string | null,
+  sessions: StoredSession[],
+): StoredSession | undefined {
+  const named = fixer
+    ? sessions.find((s) => s.id === fixer && !s.archived)
+    : undefined;
+  if (named || !sha) return named;
+  const leaf = new RegExp(`[/\\\\]red-ci-${sha.slice(0, 7)}(-\\d+)?$`);
+  return sessions.find((s) =>
+    !s.archived && s.repoRoot === repoRoot && leaf.test(s.cwd)
+  );
+}
+
 export interface Verdict {
   /** `pending`: nothing is red now, but a workflow whose last run failed is
    * running again. The watch waits for it. */
@@ -207,6 +266,11 @@ export interface Verdict {
   /** The oldest head of the red streaks: the break, as far as CI can tell. */
   sha: string | null;
   since: string | null;
+  /**
+   * The newest failed run of the red workflows: a fix that merged before it
+   * did not make main green.
+   */
+  latest?: string | null;
 }
 
 /**
@@ -225,6 +289,7 @@ export function assessRuns(runs: RunRow[]): Verdict {
   const workflows: RedCiWorkflow[] = [];
   let pending = false;
   let first: RunRow | null = null;
+  let latest: string | null = null;
   for (const [name, list] of byWorkflow) {
     list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const finished = list.filter((run) =>
@@ -245,6 +310,7 @@ export function assessRuns(runs: RunRow[]): Verdict {
       oldest = run;
     }
     workflows.push({ name, url: newest.url });
+    if (!latest || newest.createdAt > latest) latest = newest.createdAt;
     if (!first || oldest.createdAt < first.createdAt) first = oldest;
   }
   workflows.sort((a, b) => a.name.localeCompare(b.name));
@@ -254,6 +320,7 @@ export function assessRuns(runs: RunRow[]): Verdict {
       workflows,
       sha: first.headSha,
       since: first.createdAt,
+      latest,
     };
   }
   return {
@@ -508,7 +575,10 @@ export class RedCiWatch {
       if (!verdict) continue;
       if (shows) {
         await this.#apply(repo, root, verdict);
-        if (verdict.state === "red") await this.#lookForOwner(repo, root);
+        // Pending too: a fix that landed is shown while its CI runs.
+        if (verdict.state !== "green") {
+          await this.#lookForOwner(repo, root, verdict);
+        }
       }
       if (verdict.state === "green") this.#options.green?.(repo);
     }
@@ -646,7 +716,11 @@ export class RedCiWatch {
    * in `OWNER_STALE_MS`, is dropped, and the break waits on the user again.
    * When gh says nothing, the owner found last stands until it goes stale.
    */
-  async #lookForOwner(repo: string, root: string): Promise<void> {
+  async #lookForOwner(
+    repo: string,
+    root: string,
+    verdict: Verdict,
+  ): Promise<void> {
     const row = this.#row(repo);
     if (!row || row.state !== "red" || !row.info?.sha) return;
     const gh = (...args: string[]) => this.#options.run("gh", args, root);
@@ -676,31 +750,43 @@ export class RedCiWatch {
       "--json",
       PULL_FIELDS,
     );
-    let pulls: PullRow[] | null = null;
-    if (list.ok) {
-      try {
-        const parsed = JSON.parse(list.stdout);
-        if (Array.isArray(parsed)) {
-          pulls = (parsed as PullRow[]).filter((pr) =>
-            typeof pr?.url === "string" && typeof pr.title === "string" &&
-            typeof pr.createdAt === "string"
-          );
-        }
-      } catch { /* unread: as if gh said nothing */ }
-    }
+    const pulls = pullRows(list);
+    const mergedList = await gh(
+      "pr",
+      "list",
+      "-R",
+      repo,
+      "--state",
+      "merged",
+      "--limit",
+      "10",
+      "--json",
+      `${PULL_FIELDS},mergedAt`,
+    );
+    const merged = pullRows(mergedList);
     const now = this.#now();
     const stale = new Set(info.stale ?? []);
     const staleKey = (c: Candidate) => `${c.key}@${c.pr?.head ?? ""}`;
+    const sessions = this.#options.sessions().filter((s) =>
+      s.repoRoot === root
+    );
+    const pullsOf = this.#options.pullsOf ?? (() => []);
     let owner: StoredOwner | undefined;
-    if (pulls) {
-      const sessions = this.#options.sessions().filter((s) =>
-        s.repoRoot === root
-      );
+    const landed = merged
+      ? landedFix(info, merged, verdict.latest, sessions, pullsOf)
+      : info.owner?.landed &&
+          !(verdict.latest && verdict.latest >= info.owner.landed)
+      ? info.owner
+      : undefined;
+    if (landed) {
+      // Its CI decides now: no staleness, and no one else is asked.
+      owner = { ...landed, moved: info.owner?.moved ?? now };
+    } else if (pulls) {
       const candidates = ownerCandidates(
         info,
         pulls,
         sessions,
-        this.#options.pullsOf ?? (() => []),
+        pullsOf,
       );
       for (const candidate of candidates) {
         if (stale.has(staleKey(candidate))) continue;
@@ -719,7 +805,10 @@ export class RedCiWatch {
         owner = { ...candidate, moved };
         break;
       }
-    } else if (info.owner && now - info.owner.moved <= OWNER_STALE_MS) {
+    } else if (
+      info.owner && !info.owner.landed &&
+      now - info.owner.moved <= OWNER_STALE_MS
+    ) {
       owner = info.owner;
     }
     const next: Info = { ...info, owner, stale: [...stale] };
@@ -766,16 +855,29 @@ export class RedCiWatch {
       );
     }
     const sha7 = row.info.sha.slice(0, 7);
+    // A fixer of this break still there, idle or parked: Fix opens it.
+    const existing = liveFixer(
+      row.root,
+      row.info.sha,
+      row.fixer,
+      this.#options.sessions(),
+    );
+    if (existing) {
+      this.#write({ ...row, state: "fixing", fixer: existing.id });
+      this.#options.changed(this.status());
+      return existing.id;
+    }
     // Held before the start is awaited, so a second click finds it taken.
     const info = { ...row.info, owner: undefined };
     this.#write({ ...row, info, state: "fixing", fixer: null });
     try {
+      const worktree = await this.#freeBranch(row.root, `red-ci/${sha7}`);
       await this.#options.start({
         id,
         cwd: row.root,
         prompt: fixerBrief(repo, row.info, this.#options.config.tracker),
         title: `Fix red main: ${repo}`,
-        worktree: `red-ci/${sha7}`,
+        worktree,
         issuedBy,
       });
       this.#write({ ...row, info, state: "fixing", fixer: id });
@@ -786,6 +888,20 @@ export class RedCiWatch {
     } finally {
       this.#options.changed(this.status());
     }
+  }
+
+  /** `branch`, or `branch-2` and on, the first not in `root` yet. */
+  async #freeBranch(root: string, branch: string): Promise<string> {
+    for (let n = 1; n < 10; n++) {
+      const name = n === 1 ? branch : `${branch}-${n}`;
+      const found = await this.#options.run(
+        "git",
+        ["show-ref", "--verify", "--quiet", `refs/heads/${name}`],
+        root,
+      );
+      if (!found.ok) return name;
+    }
+    return `${branch}-${this.#now()}`;
   }
 
   /** The user's "Not now": this break is not offered again. */
@@ -876,12 +992,24 @@ export class RedCiWatch {
         since: row.info.since,
       };
       const fixer = row.fixer ? sessions.get(row.fixer) : undefined;
-      // A session owner archived since the last look is no owner.
+      // A fixer of this break not archived holds it, idle or parked too.
+      const live = row.state === "red"
+        ? liveFixer(row.root, row.info.sha, row.fixer, [...sessions.values()])
+        : undefined;
+      // A session owner archived since the last look is no owner; a fix
+      // that landed stays, by its author.
       const stored = row.state === "red" ? row.info.owner : undefined;
-      const gone = stored?.sessionId &&
+      const gone = !stored?.landed && stored?.sessionId &&
         (sessions.get(stored.sessionId)?.archived ?? true);
       const owner = gone ? undefined : stored;
-      if (owner) {
+      // A fix that landed says the most; then the user's own fixer.
+      if (live && !owner?.landed) {
+        cards.push({
+          ...base,
+          state: "fixing",
+          fixer: { id: live.id, title: live.title },
+        });
+      } else if (owner) {
         cards.push({
           ...base,
           state: "owned",
@@ -956,11 +1084,28 @@ function ownerFor(
   sessions: Map<string, StoredSession>,
 ): RedCiOwner {
   const session = owner.sessionId ? sessions.get(owner.sessionId) : undefined;
+  const live = session && !session.archived ? session : undefined;
   return {
-    ...(session ? { session: { id: session.id, title: session.title } } : {}),
+    ...(live ? { session: { id: live.id, title: live.title } } : {}),
     ...(owner.login ? { login: owner.login } : {}),
     ...(owner.pr ? { pr: { number: owner.pr.number, url: owner.pr.url } } : {}),
+    ...(owner.landed ? { landed: true } : {}),
   };
+}
+
+/** The pull requests gh listed; null when it said nothing readable. */
+function pullRows(result: RunResult): PullRow[] | null {
+  if (!result.ok) return null;
+  try {
+    const parsed = JSON.parse(result.stdout);
+    if (!Array.isArray(parsed)) return null;
+    return (parsed as PullRow[]).filter((pr) =>
+      typeof pr?.url === "string" && typeof pr.title === "string" &&
+      typeof pr.createdAt === "string"
+    );
+  } catch {
+    return null;
+  }
 }
 
 function emptyInfo(): Info {

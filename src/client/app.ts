@@ -2689,7 +2689,8 @@ export class HelmApp extends LitElement {
 
   /**
    * A red main someone is on: a quiet line naming them. One of the user's
-   * sessions links to it, and offers nothing to press. Someone else's PR
+   * sessions links to it, and offers nothing to press; nor does a fix that
+   * landed, while its CI runs. Someone else's PR
    * links out, with Fix anyway and Off for this repo in a menu only.
    */
   #redCiOwned(
@@ -2711,8 +2712,10 @@ export class HelmApp extends LitElement {
     return html`
       <div class="red-ci-line red-ci-owned" title="${text}">
         ${icon(owner.session ? "chat" : "person")}
-        <span>${card.repo} main is red · ${who} is on it${pr}</span>
-        ${owner.session ? nothing : html`
+        <span>${card.repo} main is red · ${owner.landed
+          ? html`${who}'s fix landed${pr}, CI pending`
+          : html`${who} is on it${pr}`}</span>
+        ${owner.session || owner.landed ? nothing : html`
           <button
             class="row-more"
             aria-label="More for ${card.repo}"

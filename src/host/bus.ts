@@ -77,6 +77,7 @@ import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { MAX_SUMMARY, WaitError } from "./waits.ts";
 import { attentionOf } from "./attention.ts";
+import { BusLedger } from "./bus-ledger.ts";
 import { type HeldProposal, proposalOf, proposalWhere } from "./proposal.ts";
 import { type ArchiveGate, gateRefusal, gateWhy } from "./archive-gate.ts";
 import {
@@ -1388,17 +1389,12 @@ interface TurnEnd extends Omit<BusTurn, "report"> {
 
 export class Bus {
   #port: BusPort;
+  #ledger: BusLedger;
   #config: BusConfig;
   #now: () => number;
   #waiters = new Set<Waiter>();
   /** Messages being given to their agent now, by id: in memory, as nothing outlives a restart in flight. */
   #giving = new Map<string, Promise<unknown>>();
-  /**
-   * Reports a wait took in this process: their result is read in this
-   * process's turns. One taken by a process that stopped may never have
-   * been read, which `#unread` sorts out.
-   */
-  #takenHere = new Set<string>();
   /**
    * When each session lately sent something, for the rate limit. The one
    * limit kept in memory: a restart forgets at most a minute of it. Every
@@ -1420,6 +1416,7 @@ export class Bus {
 
   constructor(port: BusPort, config: BusConfig, now: () => number = Date.now) {
     this.#port = port;
+    this.#ledger = new BusLedger(port);
     this.#config = config;
     this.#now = now;
   }
@@ -2720,7 +2717,7 @@ export class Bus {
         `it failed (${failure}). helm gives it when the session next runs; ` +
         `do not send it again.`;
     }
-    if (!this.#acked(target.id, messageId)) {
+    if (!this.#ledger.acked(target.id, messageId)) {
       const held = this.#port.store.session(target.id);
       return `Recorded for ${label(target)}, your ${relation}, and held: ` +
         (held && live(held.status) && relation === "child"
@@ -2823,7 +2820,7 @@ export class Bus {
         `Carry on, or end your turn.`
       : `It has none of helm's tools, so it cannot answer you over the ` +
         `bus: read_session shows what it says.`;
-    if (this.#acked(targetId, messageId)) {
+    if (this.#ledger.acked(targetId, messageId)) {
       return `Delivered to ${who}. ` +
         (wasLive
           ? "It was working, so the message joins its running turn. "
@@ -4854,7 +4851,7 @@ export class Bus {
       session,
       message,
       sessions,
-      this.#acked(sessionId, message.messageId),
+      this.#ledger.acked(sessionId, message.messageId),
     );
     if (held) {
       if (held === "parked") this.#park(this.#root(session, sessions));
@@ -4964,7 +4961,7 @@ export class Bus {
     }
     if (
       store.busVetted(sessionId, messageId) ||
-      this.#acked(sessionId, messageId)
+      this.#ledger.acked(sessionId, messageId)
     ) {
       throw new BusError("that message was already answered, or given.");
     }
@@ -5678,20 +5675,14 @@ export class Bus {
 
   // Messages and reports
 
-  #acked(sessionId: string, messageId: string): boolean {
-    return !this.#port.store.undeliveredBus(sessionId).some((event) =>
-      (event.native as BusReceived).messageId === messageId
-    );
-  }
-
   /** Records that a session's agent was given a message. Said once. */
   delivered(
     sessionId: string,
     messageId: string,
     taken?: { received: number; call: string | undefined },
   ): void {
-    if (this.#acked(sessionId, messageId)) return;
-    if (taken) this.#takenHere.add(messageId);
+    if (this.#ledger.acked(sessionId, messageId)) return;
+    if (taken) this.#ledger.takenHere.add(messageId);
     const received = this.#port.store.busReceived(sessionId, messageId)
       ?.native as BusReceived | undefined;
     const peer = received?.relation === "peer" ? { peer: true as const } : {};
@@ -5704,102 +5695,6 @@ export class Bus {
       }
       : { messageId, ...peer };
     this.#port.append([[sessionId, ledgerEvent(BUS_DELIVERED, null, native)]]);
-  }
-
-  /**
-   * Reports a wait took or made in an earlier helm process that the agent
-   * may never have read, as the rows to give again, once, as messages. One
-   * counts as read only if the provider logged the result of the wait call
-   * that took it, matched by its tool-use id; anything else may have been
-   * cut off by helm stopping, and a duplicate is better than a loss. Read
-   * from the whole log each time it is asked. Takes made in this process
-   * are never among them: their result is read in this process's turns.
-   */
-  #unread(sessionId: string): { rows: EventRecord[]; taken: Set<string> } {
-    const { store } = this.#port;
-    const all = (kinds: string[], after: number) => {
-      const found: EventRecord[] = [];
-      for (;;) {
-        const page = store.eventsOfKinds(sessionId, kinds, after);
-        found.push(...page);
-        if (page.length < 1000) return found;
-        after = page.at(-1)!.seq;
-      }
-    };
-    const delivered = all([BUS_DELIVERED], 0);
-    const taken = new Map<string, EventRecord>();
-    const again = new Set<string>();
-    for (const event of delivered) {
-      const native = event.native as BusDelivered;
-      if (native.via === "wait") taken.set(native.messageId, event);
-      // A plain row after a take: it was given again as a message.
-      else if (taken.has(native.messageId)) again.add(native.messageId);
-    }
-    const pending = [...taken.values()].filter((event) => {
-      const native = event.native as BusDelivered;
-      return !this.#takenHere.has(native.messageId) &&
-        !again.has(native.messageId);
-    });
-    if (pending.length === 0) return { rows: [], taken: new Set(taken.keys()) };
-    const answered = new Set(
-      all(["tool_result"], Math.min(...pending.map((event) => event.seq)))
-        .filter((event) =>
-          event.source === "provider" && !event.parentToolUseId
-        )
-        .flatMap((event) => toolResultIds(event.native)),
-    );
-    const rows: EventRecord[] = [];
-    for (const event of pending) {
-      const native = event.native as BusDelivered;
-      if (native.call && answered.has(native.call)) continue;
-      // A report the wait made was recorded with its take, just before it.
-      const row = store.event(sessionId, native.received ?? event.seq - 1);
-      if (
-        row?.kind === BUS_RECEIVED &&
-        (row.native as BusReceived).messageId === native.messageId
-      ) rows.push(row);
-    }
-    return { rows, taken: new Set(taken.keys()) };
-  }
-
-  /** The rows to give a session: what it is owed, and any to give again. */
-  #owed(sessionId: string, again: EventRecord[]): EventRecord[] {
-    const { store } = this.#port;
-    const owed = store.undeliveredBus(sessionId);
-    const session = store.session(sessionId);
-    // A report a wait took is given again only if the agent may not have
-    // read it, whatever its age; never as an ordinary repeat.
-    const unread = this.#unread(sessionId);
-    const rows = [
-      ...again.filter((event) =>
-        !unread.taken.has((event.native as BusReceived).messageId)
-      ),
-      ...unread.rows,
-    ];
-    // What the user declined to pass on is owed to nobody, and was never
-    // given: a restart does not give it "again".
-    const declined = (event: EventRecord) =>
-      (store.busVetted(sessionId, (event.native as BusReceived).messageId)
-        ?.native as BusVetted | undefined)?.allow === false;
-    return [
-      ...rows.filter((event) =>
-        !owed.some((one) => one.seq === event.seq) && !declined(event)
-      ),
-      ...owed,
-    ].filter((event) => {
-      // What a session's parent sent it and it had not had when the user
-      // took it over is never given: it answers to the user now. The
-      // message stays in its log, for the user to read.
-      const { type, from, relation, proposal } = event.native as BusReceived;
-      return (type !== "spawn" && type !== "message") ||
-        // A top-level session's brief is the one it was proposed with.
-        (type === "spawn" && proposal?.topLevel === true) ||
-        // A peer's message was never its parent's, and is given whoever
-        // the session answers to now.
-        relation === "peer" ||
-        from === session?.parentId ||
-        store.session(from)?.parentId === sessionId;
-    }).sort((a, b) => a.seq - b.seq);
   }
 
   /**
@@ -5961,19 +5856,21 @@ export class Bus {
     const id = (event: EventRecord) => (event.native as BusReceived).messageId;
     // What it had before this began is given again on purpose; anything
     // else a wait may take while an earlier one is being given.
-    const unread = new Set(this.#unread(sessionId).rows.map((e) => e.seq));
+    const unread = new Set(
+      this.#ledger.unread(sessionId).rows.map((e) => e.seq),
+    );
     const had = new Set(
-      again.filter((event) => this.#acked(sessionId, id(event)))
+      again.filter((event) => this.#ledger.acked(sessionId, id(event)))
         .map((event) => event.seq),
     );
     // Once one is held, those after it wait behind it, except one sent on
     // the user's word to interrupt, which does not wait.
     let blocked = false;
-    for (const event of this.#owed(sessionId, again)) {
+    for (const event of this.#ledger.owed(sessionId, again)) {
       if (blocked && !(event.native as BusReceived).interrupt) continue;
       if (
         !had.has(event.seq) && !unread.has(event.seq) &&
-        this.#acked(sessionId, id(event))
+        this.#ledger.acked(sessionId, id(event))
       ) continue;
       const outcome = await this.#give(sessionId, event);
       if (outcome === "held") {
@@ -5999,13 +5896,13 @@ export class Bus {
     const session = store.session(sessionId);
     if (!session) return false;
     const sessions = store.listSessions();
-    for (const event of this.#owed(sessionId, again)) {
+    for (const event of this.#ledger.owed(sessionId, again)) {
       const message = event.native as BusReceived;
       const held = this.#held(
         session,
         message,
         sessions,
-        this.#acked(sessionId, message.messageId),
+        this.#ledger.acked(sessionId, message.messageId),
       );
       if (held === null) return true;
       if (!aside(held)) return false;
@@ -6024,7 +5921,7 @@ export class Bus {
   #flushLater(sessionId: string): void {
     if (
       this.#port.store.undeliveredBus(sessionId).length === 0 &&
-      this.#unread(sessionId).rows.length === 0
+      this.#ledger.unread(sessionId).rows.length === 0
     ) return;
     this.#port.enqueue(sessionId, () => this.give(sessionId)).catch((
       error,
@@ -6218,7 +6115,7 @@ export class Bus {
     if (carried) {
       this.#port.setArchiveRequest(fresh.id, { ...carried, report: messageId });
     }
-    if (via === "wait") this.#takenHere.add(messageId);
+    if (via === "wait") this.#ledger.takenHere.add(messageId);
     this.#port.append([
       ...busEvents(
         "report",
@@ -6292,7 +6189,7 @@ export class Bus {
       const request = child.archiveRequest;
       if (
         child.parentId === session.id && request?.to === "parent" &&
-        request.report && this.#acked(session.id, request.report)
+        request.report && this.#ledger.acked(session.id, request.report)
       ) {
         this.#toUser(child, "its parent did not archive it");
       }
@@ -6512,7 +6409,7 @@ function contentBlocks(message: unknown): Record<string, unknown>[] {
 }
 
 /** The tool-use ids every tool_result block of a provider message answers. */
-function toolResultIds(native: unknown): string[] {
+export function toolResultIds(native: unknown): string[] {
   if (!isRecord(native)) return [];
   return contentBlocks(native.message).flatMap((block) =>
     block.type === "tool_result" && typeof block.tool_use_id === "string"

@@ -17,14 +17,17 @@ make it worth doing now:
    in 80). Nearly every feature PR touches its field list, its constructor and
    `start()`, so two sessions working on unrelated features rebase into each
    other's conflicts.
-3. **Tests.** The periodic work (burn, heal, unpark, login recheck, lifecycle
-   watch, spare runs and teams) is driven by bare `setInterval`s in
-   `AgentHost.start()`. It can only be tested through a whole host and real
-   time. A watch that owns its timer and takes a clock can be tested alone, in
-   milliseconds.
+3. **Tests.** The tick bodies of the host's periodic work are already public and
+   tested (`unparkDue`, `checkSpareRuns`, `checkTeams`, `lookAtWatched`). What
+   is untested is their _scheduling_: six bare `setInterval`s in
+   `AgentHost.start()`, each with its own start condition. That is a small gain,
+   and the doc keeps the fix to match (one scheduler table, not a class
+   hierarchy).
 
 This is not a rewrite. Every step is a move that preserves behaviour, and each
-lands as its own short-lived PR.
+lands as its own short-lived PR. It was reviewed adversarially against the code.
+The review corrected the bus seam, the timer plan and the expected size of
+host.ts after the series.
 
 ## 1. As it is
 
@@ -59,15 +62,20 @@ Shared state that every area reaches into: `this.#store.` (320 uses), `#append`
 (65), `#notify` (57), `#now()` (50), `#report` (29), `#setStatus` (27),
 `#enqueue` (21), `#unparkFor` (10). Many periodic jobs already live in modules
 of their own (`RedCiWatch`, `WaitWatch`, `CpuWatch`, `LoadWatch`,
-`LifecycleWatch`, `Coordinator`). Only `RedCiWatch` owns its timer. The others
-are ticked from `start()`.
+`LifecycleWatch`, `Coordinator`). Most of them (`RedCiWatch`, `WaitWatch`,
+`Quiet`, `KeepAwake`, `LoadWatch`, `CpuWatch`) already own their timers. Six
+stanzas in `start()` do not (heal, unpark, login, burn, lifecycle look,
+spare/teams). `AgentHost` and `Bus` already take a `now` option.
 
 **The folds today.** `#activity`, `#contextUse` and `#overview` are
 `Map<sessionId, Fold>`. They are made lazily on the first read and kept up
-inline in `#append`. `#appendAll` keeps up only `#overview`, so bus appends skip
-activity and context: that latent gap is one reason for a single entry point.
-Attention, burn, waits, phase and the bus's undelivered and vet-open sets are
-recomputed from the log on each `#report` (perf.md #2).
+inline in `#append`. `#appendAll` keeps up only `#overview`. That is not a gap:
+its callers append only `helm.bus.*`, `helm.prompt` and `helm.decided`, none of
+which the activity or context folds read (`ACTIVITY_KINDS` in `tasks.ts`,
+`aboutContext` in `context.ts`). One entry point applies both paths uniformly,
+which is a no-op by kind today. Attention, burn, waits, phase and the bus's
+undelivered and vet-open sets are recomputed from the log on each `#report`
+(perf.md #2).
 
 ### `src/host/bus.ts`: 6,348 lines, class `Bus` (1320–6200)
 
@@ -82,10 +90,13 @@ recomputed from the log on each `#report` (perf.md #2).
 | 5810–6200 | turn end, reports, adoption, recover, stop                                                                  |   390 |
 
 `Bus` talks to the host only through `BusPort` (149 `this.#port.` uses). That is
-already the right shape. The delivery queue's state is `#giving`, `#takenHere`
-and `#graceTimers`, plus the log (`store.undeliveredBus`, `busReceived`). Its
-callers are the tool handlers (`#send`, `#wait`) and `turnEnded` /
-`statusChanged`.
+already the right shape. Delivery is less separable than it looks. The read side
+(`#unread`, `#owed`, `#acked`, `#takenHere`, over `store.undeliveredBus` and
+`busReceived`) is pure. But `#acked`, `#unread` and `#flushLater` are also used
+by `#send`, wait and turn-end. `#giving` is read by `#flying` for waits.
+`#graceTimers` belong to the turn-end report path. `#give` calls policy:
+`#held`, `#park(#root)`, `#askUser` (which appends a vet), `#hasTools`,
+`port.standingNote` and `busEnvelope`.
 
 ### `src/client/app.ts`: 10,959 lines, one Lit element `HelmApp`
 
@@ -109,152 +120,130 @@ that reads `this.#…` state directly, and `requestUpdate()` (130 calls).
 
 ## 2. Proposed modules
 
-### Folds: `src/host/folds.ts` (shared with #108)
+### Folds: `src/host/folds.ts` (owned by #108)
 
-This is **the same seam as `derived-folds.md`, not a competing one**. #108 owns
-its shape. Agreed with that session:
+This is the same seam as `docs/design/derived-folds.md` (#108) §2, not a
+competing one. Its interface is #108's (`FoldDef` entries, `of(def, id)`,
+`apply(record)` returning the names that changed, `drop`); this doc defines none
+of its own. Decided with #108, for reasons in the code:
 
-```ts
-class Folds {
-  constructor(store: FoldSource /* reads the log to build a fold lazily */);
-  apply(record: EventRecord): FoldChange; // { session?, context?, overview?, attention?, ... }
-  activityOf(id): SessionActivity;
-  contextOf(id): ContextFold;
-  overviewOf(id): OverviewFold; // + attention, burn, undelivered, vetsOpen (#108)
-  forget(id): void; // archive, move
-}
-```
+- **The store calls `apply`** after its append transaction commits, and on
+  `setSeen`. The deciding reasons are on the read side: `Bus` reads
+  `port.store.attention`, `undeliveredBus` and `busVetsOpen` directly (bus.ts
+  2329, 5433, 5519, 5723, …), and attention changes on `setSeen`, which is not
+  an append.
+- The host constructs `Folds` and injects it into `Store`. The change set comes
+  back with the record, from `appendEvent` / `appendEvents`. The host keeps the
+  reaction (`#notify`, `#setStatus`, `#unparkFor`, the family spread of
+  `BUS_PARKED`/`BUS_REFILLED` via `#below`) and keeps today's order: the `event`
+  push first, then `session` rows.
+- A fold that depends on the session row (`#contextOf` rebuilds when the
+  provider changes, host.ts 3170) gets it from its `FoldDef`, not the host.
+- Moving `#activity`, `#contextUse`, `#overview` in is #108's step 5. It comes
+  **after #108 steps 1–4**, and is a pure move: applying them on `#appendAll` is
+  a no-op by kind today (§1), so there is no behaviour change to test for.
 
-- The **store** calls `folds.apply(record)` after its append transaction commits
-  (`appendEvent`, `appendEvents`, `setSeen`). No append path can skip it, and
-  the bus's ~25 `store.attention` / `undeliveredBus` / `busVetsOpen` reads keep
-  their signatures. The host gets the `FoldChange` back and decides what to push
-  (`#notify`, `#setStatus`, `#unparkFor`). That is the policy part of `#append`
-  / `#markMoved` that stays in the host.
-- This split moves only the three folds that already exist (it is #108's step
-  5). Attention, burn and the bus sets land in the same module as #108's own
-  PRs.
+### Host timers: one scheduler table, not a `Watch` hierarchy
 
-### Bus delivery queue: `src/host/bus-delivery.ts`
-
-```ts
-class Delivery {
-  constructor(port: BusPort, held: HeldCheck, now: () => number);
-  give(sessionId, again?): Promise<void>;
-  gives(sessionId, again?): boolean;
-  delivered(sessionId, messageId, taken?): void;
-  flushAll(): void;
-  flushLater(sessionId): void;
-  stop(): void; // clears the grace timers
-}
-```
-
-The state that moves is `#giving`, `#takenHere`, `#graceTimers`, `#unread`,
-`#owed`, `#acked` and `#give`. `#held` (the vetting rules) stays in `Bus` and is
-passed in as `HeldCheck`, so delivery is mechanism and `Bus` stays policy. `Bus`
-keeps its public `give` / `delivered` / `flushAll` as one-line forwards, so
-neither the host nor the tests change. Later, independent PRs could take
-`toolsFor` with `busInstructions` (`bus-tools.ts`, about 1,200 lines of schemas
-and text) and the limits (`bus-limits.ts`) out the same way.
-
-### Periodic watches: `src/host/watches/`
-
-There is one small contract, modelled on `RedCiWatch`:
+The tick bodies are already public, tested, and stay in host.ts. Only the six
+`setInterval` stanzas in `start()` move, into a table run by one small scheduler
+that takes the host's existing `now` and an injectable timer pair:
 
 ```ts
-interface Clock {
-  now(): number;
-  every(ms, fn): Stop;
-  after(ms, fn): Stop;
+interface Timers {
+  every(ms: number, fn: () => void): () => void;
 }
-abstract class Watch {
-  constructor(clock: Clock, every: number);
-  start(): void;
-  stop(): void; // owns its timer
-  abstract tick(): void | Promise<void>; // try/catch + console.error once, here
+interface Periodic {
+  name: string;
+  every: number;
+  firstNow: boolean;
+  when(): boolean;
+  run(): void | Promise<void>;
 }
+function schedule(timers: Timers, jobs: Periodic[]): () => void; // returns stop
 ```
 
-`systemClock` is used in production. `test/fake-clock.ts` (new) provides
-`advance(ms)`, which runs the timers that are due, in order.
+Each row keeps exactly what `start()` does today:
 
-One `Watch` replaces each `setInterval` in `start()`: `LoginRecheck`,
-`BurnWatch` (calls `bus.checkBurn`), `HealSweep`, `UnparkSweep`,
-`LifecycleLook`, and `SpareTick` (spare runs plus teams). Each takes a narrow
-port (the two or three host methods it calls), not the host. `start()` then
-becomes a list of `watch.start()` calls, and `stop()` loops over the watches.
-`RedCiWatch`, the coordinator and `CpuWatch` adopt the `Clock` when they are
-next touched, not in this series.
+| Job            | Starts when                                    | First tick                      | Errors                 |
+| -------------- | ---------------------------------------------- | ------------------------------- | ---------------------- |
+| heal           | not a trial start                              | synchronously, then every 5 min | not caught             |
+| unpark         | not a trial start                              | synchronously, then every 30 s  | not caught             |
+| login recheck  | after resume (skipped if `!resumeInterrupted`) | after 10 min                    | not caught             |
+| burn           | as above, and a bus exists                     | after 60 s                      | caught, logged         |
+| lifecycle look | as above, and `lifecycleWatch.max > 0`         | after 30 s                      | promise unhandled      |
+| spare + teams  | as above                                       | after its interval              | caught per job, logged |
+
+The scheduler does **not** catch. Wrapping each job's errors the same way would
+change crash behaviour: there is no global handler, so an uncaught timer error
+ends the process and launchd restarts it. If that should change, that is its own
+logic PR. That the four later jobs never start when `resumeInterrupted` is off
+looks like a latent bug. Keep it in the move, and raise it separately.
+
+Tests use `@std/testing/time`'s `FakeTime` rather than a new fake clock. They
+pin each row's condition, first tick and interval.
+
+### Bus: extract the ledger reader first
+
+The pure read side moves to `src/host/bus-ledger.ts`: `unread`, `owed`, `acked`,
+and the `takenHere` set, over `store.undeliveredBus` and `busReceived`. `Bus`
+calls it from `#send`, wait, turn-end and `give`. `#give`, `#giving` and
+`#graceTimers` stay in `Bus`, because they carry policy (vets, parking,
+`#askUser`, envelopes) and the wait and report paths. Moving `give` out would
+need a port of about eight methods, which is a sign it belongs where it is.
+Independent later candidates: `toolsFor` plus `busInstructions` (`bus-tools.ts`,
+about 1,200 lines of schemas and text) and the limits (`bus-limits.ts`).
 
 ### `app.ts`: the page
 
-The same move four times: a render area becomes a function module that takes a
-narrow `ctx` object (state read-only, plus callbacks), as the `*-view.ts`
-modules already do. `HelmApp` keeps the state, `#onMessage`, routing and
-`requestUpdate`.
+The same move four times. A render area becomes a function module that takes a
+narrow `ctx` (state read-only, plus callbacks), as the `*-view.ts` modules
+already do. `HelmApp` keeps the state, `#onMessage` (the page's single reducer),
+routing and `requestUpdate`.
 
-1. `limits-view.ts` (5786–6738): usage, forecast, load. It is pure reading.
+1. `limits-view.ts` (5786–6738): usage, forecast, load. It only reads.
 2. `decisions-view.ts` (8320–9338): Needs you cards.
 3. `new-session-view.ts` (6738–8320): form, templates, quick route.
 4. `sidebar-view.ts` (3914–5786): the largest, done last.
 
-`#onMessage` stays in `HelmApp`: it is the page's single reducer, which is the
-right seam already.
+### What stays in `host.ts`, and how much it shrinks
 
-### What stays in `host.ts`
-
-`AgentHost` stays the `HostApi` façade and the policy. It keeps lifecycle
-(`start`/`stop`/resume), command dispatch, the session verbs (start, spawn,
-prompt, deliver, move, archive), provider-event intake, and the reaction to a
-`FoldChange`. It keeps the per-session `#enqueue` chain too: host delivery
-(`#deliver`) is the turn machinery, not the bus's queue. The goal is under about
-9k lines after this series. Further cuts (spare/teams/offers at 1,275 lines,
-held acts and permissions at 595) are good later candidates by the same pattern,
-and are out of scope here.
+`AgentHost` stays the `HostApi` façade and the policy. It keeps lifecycle,
+command dispatch, the session verbs, provider-event intake, the reaction to fold
+changes, the tick bodies and the per-session `#enqueue` chain. This series takes
+only about 300 lines out of host.ts: the fold accessors and plumbing, and the
+timer stanzas. Expect about 12.2k lines afterwards. Its real wins are the folds
+seam (perf) and smaller `bus.ts` and `app.ts` files. A host.ts that is actually
+smaller, with fewer conflicts, needs later cuts by the same pattern, in order of
+churn: spare/teams/offers (5227–6503, 1,275 lines), then held acts and
+permissions (10708–11304). Each would get a design note of its own.
 
 ## 3. PR sequence
 
-Each PR is one mechanical move, or one logic change, never both. Each one passes
+Each PR is one mechanical move or one logic change, never both. Each one passes
 `deno task check` and `deno task test` unchanged, except for tests the PR adds.
 
-| #   | PR                                                                          | Kind     | Checked by                                                                                                                                                   |
-| --- | --------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 1   | `Clock` + `Watch` + `test/fake-clock.ts`; no callers                        | new code | new `watch_test.ts`: start, tick, stop, error isolation                                                                                                      |
-| 2   | Move the 6 `setInterval`s into `Watch`es; `start()`/`stop()` loop           | move     | existing `host_test`, `host_login_test`, `lifecycle_watch_test`; new fake-clock test per watch (e.g. `UnparkSweep` wakes a due park after `advance(30_000)`) |
-| 3   | `folds.ts` with the 3 existing folds; the store calls `apply` (#108 step 5) | move     | `host_test`, `perf_budget_test`; the `#appendAll` gap closing is the one behaviour change, called out in its own commit with a test                          |
-| 4…  | Attention, burn, bus sets into `Folds`                                      | logic    | #108's own plan                                                                                                                                              |
-| 5   | `bus-delivery.ts`                                                           | move     | all `bus_*_test.ts` (about 20 files) unchanged                                                                                                               |
-| 6–9 | `app.ts` views, one PR each                                                 | move     | `deno task check`, page tests, a screenshot of each moved area                                                                                               |
+| #   | PR                                                        | Kind   | Checked by                                                                                                         |
+| --- | --------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------ |
+| 1   | Scheduler table for the six host timers                   | move   | existing `host_test`, `host_login_test`, `park_test`, `lifecycle_watch_test`; new `FakeTime` test pinning each row |
+| 2   | #108 steps 1–4, then step 5 (existing folds into `Folds`) | #108's | #108's plan; step 5 is a pure move under its check mode                                                            |
+| 3   | `bus-ledger.ts`                                           | move   | the ~20 `bus_*_test.ts` files unchanged                                                                            |
+| 4–7 | `app.ts` views, one PR each                               | move   | `deno task check`, page tests, a screenshot of each moved area                                                     |
 
-PRs 1–2, 3 and 5 touch different code and can run in parallel. PR 3 waits for
-#108 to be approved, not implemented. The page PRs are independent of all the
-others.
+PRs 1, 3 and 4–7 touch different code and can go in any order. Step 5 of PR 2
+waits for #108's steps 1–4. The session that writes each PR merges it once its
+checks pass, as is usual for helm PRs.
 
 ## 4. Risks
 
-- **Conflicts on a hot file.** host.ts changes in about half of all commits. A
-  move PR that lives a day will conflict. To prevent that:
-  - Make each move PR mechanically: cut and paste, and forward the call sites.
-    Write no prose and no renames in the same PR. Keep the script or steps in
-    the PR body so it can be **redone** on a fresh main rather than rebased.
-  - Open it, run the checks and merge within an hour or two. Announce it on the
-    bus (a short message to live helm sessions) just before it merges, so that
-    in-flight sessions rebase once.
-  - Order the work by how often each area churns: watches and folds first, since
-    they are small and rarely edited, and the spare/teams area (which churns
-    most) not in this series.
-- **Lost behaviour in a move.** Some timers swallow errors and others do not.
-  `Watch.tick` keeps each original `try/catch` as it is. PR 2's fake-clock tests
-  pin each watch's interval and first-tick timing, as `start()` has them today.
-- **Two designs, one seam.** If #108 changes `Folds`' interface, this doc
-  follows it. PR 3 is #108's step 5, not a separate design.
-- **Indirection.** A narrow port per watch adds a few interfaces. The cost is
-  worth it only if each port stays at 2–4 methods. A watch that needs more of
-  the host is a sign it belongs in the host.
-
-## Open questions
-
-1. Should the folds' `apply` be called by the store (as agreed with #108), or by
-   a host-owned append wrapper? This doc goes with the store.
-2. Should the move PRs land without review, as mechanical moves, and be merged
-   by the session as soon as checks pass?
+- **Conflicts on a hot file.** host.ts changes in about half of all commits.
+  Keep each move PR mechanical: cut and paste, and forward the call sites, with
+  no renames or prose in the same diff. Write its steps in the PR body so it can
+  be **redone on a fresh main, not rebased**. Land it within an hour or two.
+- **Lost behaviour in a move.** The scheduler table above is the inventory to
+  check against. The `FakeTime` tests pin it, including the uncaught-error and
+  resume-skip quirks that a tidy-up would otherwise "fix" silently.
+- **Two designs, one seam.** `Folds` is #108's. If its interface changes, this
+  doc follows.
+- **Indirection for its own sake.** A cut that needs a port of more than a few
+  methods (like `give` above) is a sign the code belongs where it is. Leave it.

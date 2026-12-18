@@ -85,20 +85,21 @@ A condition whose kind needs a shell command (`command`) is given only through
 
 ### Condition kinds
 
-| Kind          | Arguments                                         | Checked by                                                   | When                      |
-| ------------- | ------------------------------------------------- | ------------------------------------------------------------ | ------------------------- |
-| `time`        | `at`: ISO time or `30m`, `2h`, `1d`               | helm's clock                                                 | within 15 s               |
-| `session`     | `sessionId`, `on`: `turn-ends` \| `archived`      | helm's own status changes and archiving                      | at once                   |
-| `user`        | `action`, `after?: true`                          | the user: Needs you shows it; a reply wakes                  | at once                   |
-| `ci-green`    | `repo?`, `branch?` (default: the default branch)  | `gh run list`, as the red-CI watch reads it                  | every 5 min               |
-| `pr`          | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                                    | every 10 min              |
-| `landed`      | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`                      | every 10 min              |
-| `command`     | `cmd`                                             | runs in the session's directory; exit 0 = met                | every 10 min              |
-| `deployed`    | `target`, `commit` (7–40 hex digits)              | the target's configured check; exit 0 = met                  | every 10 min              |
-| `release`     | `repo?`, `tag?`, `asset?`, `after?`, or `target`  | `gh release list` (+ `view` for assets)                      | every 10 min              |
-| `ref-changed` | `ref` (one a configured reader reads)             | its `follow`, pushed; else its output vs. a park-time digest | at once; else every 5 min |
-| `text`        | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence                             | every `every` hours       |
-| `helm`        | `action`, and its target (below)                  | the state the user's commands change                         | at once                   |
+| Kind            | Arguments                                         | Checked by                                                               | When                      |
+| --------------- | ------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------- |
+| `time`          | `at`: ISO time or `30m`, `2h`, `1d`               | helm's clock                                                             | within 15 s               |
+| `session`       | `sessionId`, `on`: `turn-ends` \| `archived`      | helm's own status changes and archiving                                  | at once                   |
+| `user`          | `action`, `after?: true`                          | the user: Needs you shows it; a reply wakes                              | at once                   |
+| `ci-green`      | `repo?`, `branch?` (default: the default branch)  | `gh run list`, as the red-CI watch reads it                              | every 5 min               |
+| `pr`            | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                                                | every 10 min              |
+| `landed`        | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`                                  | every 10 min              |
+| `branch-landed` | `repo?`, `branch`                                 | `gh pr list --head --state merged`; the tip vs. main by `gh api compare` | every 10 min              |
+| `command`       | `cmd`                                             | runs in the session's directory; exit 0 = met                            | every 10 min              |
+| `deployed`      | `target`, `commit` (7–40 hex digits)              | the target's configured check; exit 0 = met                              | every 10 min              |
+| `release`       | `repo?`, `tag?`, `asset?`, `after?`, or `target`  | `gh release list` (+ `view` for assets)                                  | every 10 min              |
+| `ref-changed`   | `ref` (one a configured reader reads)             | its `follow`, pushed; else its output vs. a park-time digest             | at once; else every 5 min |
+| `text`          | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence                                         | every `every` hours       |
+| `helm`          | `action`, and its target (below)                  | the state the user's commands change                                     | at once                   |
 
 A `user` condition is the user's to do now: Needs you lists the session at once.
 For a step they cannot do until something else happens ("once the app's release
@@ -460,6 +461,16 @@ queue, a recorded system prompt (reason `wake`), then the driver. It says:
 - `ci-green` watches the default branch only; a pull request's checks are what
   `pr` is for. `pr`'s `closed` means closed without merging; `any` is either.
 - `landed` is read in the session's own repository (its primary checkout).
+- `branch-landed` is for a long-lived branch with no pull request yet, which may
+  still move: it is met when a pull request from the branch is merged (squash
+  included; one merged before the wait began counts only if the branch has not
+  moved since), or when the branch's tip, read anew at each look, is an ancestor
+  of the default branch (a merge commit or fast-forward). A branch deleted after
+  its last-seen tip landed still counts; one deleted without landing shows as a
+  problem on the card. It reads any repository through gh, at most three calls a
+  look: the merged pull requests, the tip, a compare.
+- Tools' list parameters are served to ACP and Codex agents as JSON arrays of
+  objects; `park_until` also reads `conditions` given as a JSON string.
 - A condition read mechanically that is true already is not parked on: the reply
   says "Not parked: … already" and the agent goes on.
 

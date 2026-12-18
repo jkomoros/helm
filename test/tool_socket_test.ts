@@ -187,6 +187,29 @@ Deno.test("tools are described with a JSON schema, loaded at once", () => {
   assertStringIncludes(JSON.stringify(described._meta), "alwaysLoad");
 });
 
+Deno.test("lists stay lists in the schema ACP and Codex agents are served", () => {
+  const described = describe({
+    ...echo,
+    parameters: {
+      conditions: { type: "objects", description: "Conditions." },
+      done: { type: "numbers", description: "Items.", optional: true },
+    },
+  });
+  assertEquals(described.inputSchema, {
+    type: "object",
+    properties: {
+      conditions: {
+        type: "array",
+        items: { type: "object" },
+        description: "Conditions.",
+      },
+      done: { type: "array", items: { type: "number" }, description: "Items." },
+    },
+    required: ["conditions"],
+    additionalProperties: false,
+  });
+});
+
 Deno.test("a pipe reaches helm again after a restart, on the same port and key", async () => {
   const first = new ToolSocket({ log: () => {} });
   await first.start();

@@ -26,6 +26,7 @@ import type {
   Receipt,
   RedCiCard,
   RedCiStatus,
+  RemoteCpuStatus,
   SendDraft,
   SessionDetails,
   SessionLoad,
@@ -310,6 +311,7 @@ import {
 import "./quick-route.ts";
 import { NeedsGrace } from "./needs-grace.ts";
 import { chipText, chipTitle, heavyLoad, machineLine } from "./load.ts";
+import { remoteCpuChip } from "./remote-cpu.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
@@ -627,6 +629,8 @@ export class HelmApp extends LitElement {
   #quiet: QuietStatus = NOT_QUIET;
   /** What helm and its sessions use of the CPU; null where unsampled. */
   #load: LoadStatus | null = null;
+  /** Remote machines' CPU, for their chips in the footer. */
+  #remoteCpu: RemoteCpuStatus[] = [];
   /** The system notifications of a demo's end (src/client/quiet-alerts.ts). */
   #quietAlerts = new QuietAlerts();
   /** The sheet a demo's quiet starts from is open. */
@@ -980,6 +984,9 @@ export class HelmApp extends LitElement {
       case "load":
         this.#load = message.load;
         break;
+      case "remote-cpu":
+        this.#remoteCpu = message.remotes;
+        break;
       case "quiet":
         this.#quiet = message.quiet;
         this.#quietAlerts.set(this.#quiet);
@@ -1021,6 +1028,7 @@ export class HelmApp extends LitElement {
         this.#quiet = message.description.quiet ?? NOT_QUIET;
         this.#quietAlerts.set(this.#quiet);
         this.#load = message.description.load ?? null;
+        this.#remoteCpu = message.description.remoteCpu ?? [];
         this.#directoryAsked = "";
         this.#claims = message.claims;
         // What it held may be from before the connection dropped.
@@ -4307,7 +4315,7 @@ export class HelmApp extends LitElement {
             : nothing}
         </div>
         <footer>
-          ${this.#loadView()} ${this.#limitsView()}
+          ${this.#remoteCpuView()} ${this.#loadView()} ${this.#limitsView()}
           <button
             class="plain shortcuts-button"
             title="${tip("Keyboard shortcuts", "help")}"
@@ -6040,6 +6048,53 @@ export class HelmApp extends LitElement {
     return html`<span class="cpu-hot" title="${chipTitle(load)}"><span
         aria-hidden="true"
       >⚙</span> ${chipText(load)}</span>`;
+  }
+
+  /**
+   * A small chip for each remote machine's CPU, always there: a sparkline
+   * of the last half hour and the latest value. Clicking one opens the
+   * new-session form with a prompt to look into it.
+   */
+  #remoteCpuView(): TemplateResult | typeof nothing {
+    if (this.#remoteCpu.length === 0) return nothing;
+    const now = Date.now();
+    return html`
+      <section class="remote-cpu">
+        ${this.#remoteCpu.map((status) => {
+          const chip = remoteCpuChip(status, now);
+          return html`
+            <button class="remote-cpu-chip ${chip.tone}" title="${chip.title}"
+              @click="${() => this.#lookIntoCpu(chip.prompt)}"
+            >
+              <span class="name">${chip.name}</span>
+              <svg viewBox="0 0 ${chip.width} ${chip.height}" width="${chip
+                .width}"
+                height="${chip.height}" aria-hidden="true"
+              >
+                <path d="${chip.path}" />
+              </svg>
+              <span class="value">${chip.value}</span>
+            </button>
+          `;
+        })}
+      </section>
+    `;
+  }
+
+  /** The new-session form, with a prompt to look into a remote's CPU. */
+  async #lookIntoCpu(prompt: string): Promise<void> {
+    this.#drafts.set("new:prompt", prompt);
+    this.#openNew();
+    location.hash = "";
+    this.requestUpdate();
+    await this.updateComplete;
+    const box = this.querySelector<HTMLTextAreaElement>(
+      ".new-session textarea[name=prompt]",
+    );
+    if (box) {
+      box.value = prompt;
+      box.focus();
+    }
   }
 
   /**

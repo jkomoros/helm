@@ -43,6 +43,7 @@ import {
   type QuietStatus,
   type Receipt,
   type RedCiStatus,
+  type RemoteCpuStatus,
   type SessionDetails,
   type SessionOverview,
   type SessionRecord,
@@ -178,6 +179,8 @@ export type ServerMessage =
   | { type: "quiet"; quiet: QuietStatus }
   /** What helm and its sessions use of the CPU changed. */
   | { type: "load"; load: LoadStatus }
+  /** A remote machine's CPU moved (`cpu-watch.ts`). */
+  | { type: "remote-cpu"; remotes: RemoteCpuStatus[] }
   /**
    * The answer to `directory`; `info` is null for no directory. The
    * suggestions are folders the typed path could go on to, or near matches

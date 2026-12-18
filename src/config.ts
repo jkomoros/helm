@@ -26,6 +26,10 @@ import { type LifecycleConfig, lifecycleConfig } from "./host/lifecycle.ts";
 import { DEFAULT_RED_CI_CONFIG, type RedCiConfig } from "./host/red-ci.ts";
 import { DEFAULT_QUIET_CONFIG, type QuietConfig } from "./host/quiet.ts";
 import {
+  type CpuWatchConfig,
+  DEFAULT_CPU_WATCH_CONFIG,
+} from "./host/cpu-watch.ts";
+import {
   DEFAULT_SELF_PARK_CONFIG,
   type DeployTarget,
   type RefReader,
@@ -254,6 +258,24 @@ export interface HelmConfig {
    * next turn.
    */
   lifecycleWatch: WatchConfig;
+  /**
+   * Remote machines whose CPU the page graphs, a small chip each
+   * (`src/host/cpu-watch.ts`):
+   *
+   * ```json
+   * "cpuWatch": { "remotes": [
+   *   { "name": "cloud",
+   *     "command": "ssh host.example vmstat -n 5 | awk 'NR>3 { print 100 - $15; fflush() }'" }
+   * ] }
+   * ```
+   *
+   * `command` runs with `/bin/sh -c` and keeps running, printing one
+   * CPU-busy percent (0 to 100) a line; helm starts it again with a backoff
+   * when it ends. `hotPercent` (80) and `hotMinutes` (5): busy at or over
+   * that for that long tints the chip. Keys helm does not know are ignored,
+   * so a config written for a newer helm does not stop an older one.
+   */
+  cpuWatch: CpuWatchConfig;
 }
 
 /** One repository's settings: see `HelmConfig.repos`. */
@@ -585,6 +607,43 @@ export function redCiConfig(raw: unknown): RedCiConfig {
     }
     config.tracker = given.tracker.trim();
   }
+  return config;
+}
+
+export function cpuWatchConfig(raw: unknown): CpuWatchConfig {
+  const config: CpuWatchConfig = { ...DEFAULT_CPU_WATCH_CONFIG, remotes: [] };
+  if (raw === undefined || raw === null) return config;
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error("helm config: cpuWatch must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  for (const key of ["hotPercent", "hotMinutes"] as const) {
+    const value = given[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !(value > 0)) {
+      throw new Error(`helm config: cpuWatch.${key} must be a positive number`);
+    }
+    config[key] = value;
+  }
+  if (given.remotes === undefined) return config;
+  if (!Array.isArray(given.remotes)) {
+    throw new Error("helm config: cpuWatch.remotes must be a list");
+  }
+  given.remotes.forEach((item, i) => {
+    const remote = (item ?? {}) as Record<string, unknown>;
+    if (
+      typeof remote.name !== "string" || !remote.name.trim() ||
+      typeof remote.command !== "string" || !remote.command.trim()
+    ) {
+      throw new Error(
+        `helm config: cpuWatch.remotes[${i}] needs a name and a command`,
+      );
+    }
+    config.remotes.push({
+      name: remote.name.trim(),
+      command: remote.command.trim(),
+    });
+  });
   return config;
 }
 
@@ -1139,6 +1198,7 @@ export function resolveConfig(
     quiet: quietConfig(raw.quiet),
     browser: browserConfig(raw.browser),
     lifecycleWatch: watchConfig(raw.lifecycleWatch),
+    cpuWatch: cpuWatchConfig(raw.cpuWatch),
   };
 }
 

@@ -131,9 +131,34 @@ Deno.test("a commit marked good takes over boot.sh, and forgets its starts and a
     assertEquals(goodDeploy(checkout), "bbb");
     assertEquals(Deno.readTextFileSync(join(root, "boot.sh")), "# bbb\n");
     assertEquals(readRolledBack(checkout), null);
-    // Never pruned.
+    // A page-only update takes no boot.sh; a script that does not parse is
+    // never taken.
+    Deno.writeTextFileSync(join(root, "notified"), "bbb\n");
+    Deno.mkdirSync(join(root, "ccc", "scripts"), { recursive: true });
+    Deno.writeTextFileSync(join(root, "ccc", "scripts", "boot.sh"), "# ccc\n");
+    markGood(checkout, "ccc", { script: false });
+    assertEquals(Deno.readTextFileSync(join(root, "boot.sh")), "# bbb\n");
+    assert(!existsSync(join(root, "notified")));
+    Deno.writeTextFileSync(
+      join(root, "ccc", "scripts", "boot.sh"),
+      "if then\n",
+    );
+    markGood(checkout, "ccc");
+    assertEquals(goodDeploy(checkout), "ccc");
+    assertEquals(Deno.readTextFileSync(join(root, "boot.sh")), "# bbb\n");
+    // Good is never pruned, oldest though it is.
+    markGood(checkout, "aaa", { script: false });
+    for (const [i, name] of ["d1", "d2", "d3", "d4", "d5"].entries()) {
+      Deno.mkdirSync(join(root, name));
+      const later = new Date(Date.now() + (i + 1) * 60_000);
+      Deno.utimeSync(join(root, name), later, later);
+    }
+    const old = new Date(Date.now() - 3600_000);
+    Deno.utimeSync(join(root, "aaa"), old, old);
+    Deno.utimeSync(join(root, "bbb"), old, old);
     prune(checkout);
-    assert(existsSync(join(root, "bbb")));
+    assert(existsSync(join(root, "aaa")));
+    assert(!existsSync(join(root, "bbb")));
   } finally {
     Deno.removeSync(checkout, { recursive: true });
   }

@@ -29,6 +29,7 @@ import {
   checkoutOf,
   deployedCommit,
   exportCommit,
+  goodDeploy,
   markGood,
   readRolledBack,
   runningCommit,
@@ -59,7 +60,7 @@ const codeDir = import.meta.dirname!;
 const projectDir = checkoutOf(codeDir);
 const CHECKOUT_INTERVAL_MS = 15_000;
 /** How long a restarted commit stays up before it counts as good. */
-const HEALTHY_AFTER_MS = 2 * 60_000;
+const HEALTHY_AFTER_MS = 10 * 60_000;
 const config = loadConfig(projectDir);
 // Read before anything slow, so a commit that lands during startup is noticed.
 const running = runningCommit(codeDir);
@@ -209,8 +210,14 @@ const deployer: Deployer = new Deployer({
     build: async (commit) => {
       const files = await buildPage(await copy(commit));
       return () => {
-        // A crash then starts the page that is live.
+        // A crash then starts the page that is live. It runs the same server
+        // code as this process, so it is as good as this is; its boot.sh is
+        // not taken, never having started anything.
         setCurrent(projectDir, commit);
+        const deployed = deployedCommit(codeDir);
+        if (deployed && goodDeploy(projectDir) === deployed) {
+          markGood(projectDir, commit, { script: false });
+        }
         return assets.replace(files, commit);
       };
     },
@@ -278,6 +285,11 @@ if (deploys && deployed && !trial) {
       }
     },
     fail: (problem) => {
+      // Already good: a slow first answer is not a reason to go down.
+      if (goodDeploy(projectDir) === deployed) {
+        console.error(`helm: its own page did not answer: ${problem}`);
+        return;
+      }
       // A start that failed: launchd counts it, and goes back after a few.
       console.error(
         `helm: ${deployed.slice(0, 7)} does not serve its page: ${problem}`,

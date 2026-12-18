@@ -221,11 +221,14 @@ export class Deployer {
   #stallTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: DeployerOptions) {
-    this.#options = options;
-    this.#running = options.running;
-    this.#approved = options.automatic ?? false;
     const back = options.rolledBack;
-    if (back && back.bad !== options.running) {
+    const rolled = back && back.bad !== options.running;
+    // After a rollback, nothing restarts by itself: a newer commit built on
+    // the bad one may crash the same way, and each crash cuts every turn off.
+    this.#options = rolled ? { ...options, automatic: false } : options;
+    this.#running = options.running;
+    this.#approved = this.#options.automatic ?? false;
+    if (back && rolled) {
       this.#refused = {
         commit: back.bad,
         problem: rollbackText(back),

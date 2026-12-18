@@ -5,8 +5,8 @@
 #
 # It starts .deploy/current. When that commit has started MAX_BOOTS times in
 # WINDOW seconds without becoming good (helm points .deploy/good at a commit
-# once it has served its page and stayed up), it goes back to good and says so
-# in .deploy/rolled-back, which the restored helm shows on its banner. It never
+# once it has served its page and stayed up ten minutes), it goes back to good
+# and says so in .deploy/rolled-back, which the restored helm shows on its banner. It never
 # goes further back than good, so it cannot loop: if good itself keeps exiting,
 # it posts one notification and leaves it to launchd, as before.
 # docs/design/update-rollback.md
@@ -18,7 +18,7 @@ task=$2
 log=$3
 dir=.deploy
 max=${HELM_MAX_BOOTS:-3}
-window=${HELM_BOOT_WINDOW:-600}
+window=${HELM_BOOT_WINDOW:-1800}
 now=$(date +%s)
 current=$(readlink "$dir/current" 2>/dev/null)
 good=$(readlink "$dir/good" 2>/dev/null)

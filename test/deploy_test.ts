@@ -174,6 +174,9 @@ Deno.test("a commit launchd went back from is shown as failed, and held back unt
     assertEquals(state.preflights, 1);
     assertEquals(deployer.status()!.commit, "cccccccccccc");
     assertEquals(deployer.status()!.problem, null);
+    // It may crash the same way: it waits for the user's Update.
+    assertEquals(state.restarts, 0);
+    assertEquals(deployer.status()!.approved, false);
   } finally {
     await stop();
   }

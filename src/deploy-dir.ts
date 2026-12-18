@@ -23,6 +23,13 @@ const GOOD = "good";
 const BOOTS = "boots";
 export const ROLLED_BACK = "rolled-back";
 const BOOT_SCRIPT = "boot.sh";
+/** The commit boot.sh last posted a notification for. */
+const NOTIFIED = "notified";
+
+function parses(script: string): boolean {
+  return new Deno.Command("/bin/sh", { args: ["-n", script], stderr: "null" })
+    .outputSync().success;
+}
 /** Copies kept besides the one running and the one launchd would start. */
 const KEPT = 4;
 
@@ -113,18 +120,23 @@ export function readRolledBack(checkout: string): RolledBack | null {
  * rollback's note goes once another commit is good: the one it went back to
  * keeps it, so the banner still says why.
  */
-export function markGood(checkout: string, commit: string): void {
+export function markGood(
+  checkout: string,
+  commit: string,
+  options: { script?: boolean } = {},
+): void {
   const root = join(checkout, DEPLOY_DIR);
   const link = join(root, `.${GOOD}-${crypto.randomUUID()}`);
   Deno.symlinkSync(commit, link);
   Deno.renameSync(link, join(root, GOOD));
   const script = join(root, commit, "scripts", BOOT_SCRIPT);
-  if (existsSync(script)) {
+  // Only a script that parses: launchd falls back only when there is none.
+  if ((options.script ?? true) && existsSync(script) && parses(script)) {
     const scratch = join(root, `.${BOOT_SCRIPT}-${crypto.randomUUID()}`);
     Deno.copyFileSync(script, scratch);
     Deno.renameSync(scratch, join(root, BOOT_SCRIPT));
   }
-  const gone = [BOOTS];
+  const gone = [BOOTS, NOTIFIED];
   if (readRolledBack(checkout)?.good !== commit) gone.push(ROLLED_BACK);
   for (const name of gone) {
     try {

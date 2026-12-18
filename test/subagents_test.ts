@@ -17,6 +17,7 @@ import {
   tallyBelow,
   underDots,
   underLine,
+  UNFOLD_MS,
 } from "../src/client/subagents.ts";
 import type { SubagentSummary } from "../src/host/types.ts";
 
@@ -192,6 +193,34 @@ Deno.test("a folded row says what is under it, all idle or not", () => {
     underLine({ total: 4, working: 2, needsYou: 0, failed: 1 }),
     "4 sub-agents · 1 failed · 2 running",
   );
+});
+
+Deno.test("an unfolded row folds again a day after it was opened", () => {
+  const saved = new Map<string, string>();
+  const storage = {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => void saved.set(key, value),
+  };
+  const clock = { now: 0 };
+  const rail = new RailState(storage, () => clock.now);
+  rail.toggle("s1");
+  clock.now = UNFOLD_MS - 1;
+  assertEquals(rail.isOpen("s1"), true);
+  assertEquals(new RailState(storage, () => clock.now).isOpen("s1"), true);
+  clock.now = UNFOLD_MS;
+  assertEquals(rail.isOpen("s1"), false);
+  assertEquals(new RailState(storage, () => clock.now).isOpen("s1"), false);
+  // Toggling a row that folded by age opens it again, for another day.
+  rail.toggle("s1");
+  assertEquals(rail.isOpen("s1"), true);
+});
+
+Deno.test("rows kept open before they expired read as opened now", () => {
+  const storage = {
+    getItem: () => JSON.stringify(["s1"]),
+    setItem: () => {},
+  };
+  assertEquals(new RailState(storage).isOpen("s1"), true);
 });
 
 Deno.test("opening a rail row keeps it open, and is kept", () => {

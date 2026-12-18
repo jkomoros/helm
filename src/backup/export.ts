@@ -56,9 +56,12 @@ function* exportFiles(db: DatabaseSync): Generator<[string, string]> {
     // Events are filed by session and sequence number, so a new event in one
     // session, or a delta removed, leaves every other file alone.
     const isEvents = table === "events";
+    // Their bodies are filed by id, which only grows, so a delta's body
+    // removed leaves the files after it alone (docs/design/event-bodies.md).
+    const isBodies = table === "event_bodies";
     const rows = db.prepare(
       `SELECT * FROM ${quoted(table)}${
-        isEvents ? " ORDER BY session_id, seq" : ""
+        isEvents ? " ORDER BY session_id, seq" : isBodies ? " ORDER BY id" : ""
       }`,
     ).iterate() as Iterable<Row>;
     let path = "";
@@ -66,7 +69,8 @@ function* exportFiles(db: DatabaseSync): Generator<[string, string]> {
     let index = 0;
     for (const row of rows) {
       const chunk = Math.floor(
-        (isEvents ? row.seq as number : index++) / CHUNK,
+        (isEvents ? row.seq as number : isBodies ? row.id as number : index++) /
+          CHUNK,
       );
       const name = `${String(chunk).padStart(6, "0")}.jsonl`;
       const next = isEvents

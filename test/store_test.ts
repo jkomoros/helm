@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { assertEquals, assertThrows } from "@std/assert";
-import { Store } from "../src/host/store.ts";
+import { splitFaults, Store } from "../src/host/store.ts";
 import type { NewEvent } from "../src/host/store.ts";
 
 function newStore(): Store {
@@ -329,6 +329,203 @@ Deno.test("lookups by kind use events_by_kind, on a new file and an old one", ()
   raw.close();
   const reopened = new Store(path);
   assertEquals(byKind(reopened).includes("events_by_kind"), true);
+  reopened.close();
+  Deno.removeSync(dir, { recursive: true });
+});
+
+/** A file whose events still keep their natives in a column of their own. */
+function oldLayoutFile(natives: unknown[]): string {
+  const dir = Deno.makeTempDirSync({ prefix: "helm-split-" });
+  const path = `${dir}/helm.db`;
+  const store = new Store(path);
+  for (const id of ["a", "b"]) {
+    store.createSession({
+      id,
+      provider: "claude",
+      title: id,
+      cwd: `/tmp/${id}`,
+      repoRoot: `/tmp/${id}`,
+      profile: "~/.claude",
+      mode: "auto",
+      sandbox: true,
+      sandboxWritePaths: [],
+    });
+  }
+  store.close();
+  const raw = new DatabaseSync(path);
+  raw.exec(`DROP TABLE events; DROP TABLE event_bodies;
+    CREATE TABLE events (
+      session_id TEXT NOT NULL, seq INTEGER NOT NULL, ts TEXT NOT NULL,
+      source TEXT NOT NULL, kind TEXT NOT NULL, role TEXT NOT NULL,
+      text TEXT, tool_name TEXT, tool_use_id TEXT, parent_tool_use_id TEXT,
+      native TEXT NOT NULL, PRIMARY KEY (session_id, seq)) WITHOUT ROWID;
+    CREATE INDEX events_by_kind ON events (session_id, kind, seq);`);
+  const insert = raw.prepare(
+    `INSERT INTO events VALUES (?, ?, '2026-12-18T00:00:00.000Z', 'helm', ?,
+       'system', ?, NULL, NULL, NULL, ?)`,
+  );
+  // Interleaved, so the bodies' order is not the order they were written.
+  natives.forEach((native, i) => {
+    const session = i % 2 === 0 ? "b" : "a";
+    insert.run(
+      session,
+      Math.floor(i / 2) + 1,
+      `k${i}`,
+      `t${i}`,
+      JSON.stringify(native),
+    );
+  });
+  raw.exec(`UPDATE sessions SET last_seq =
+    (SELECT max(seq) FROM events WHERE session_id = sessions.id)`);
+  raw.close();
+  return path;
+}
+
+const ODD_NATIVES = [
+  { type: "message", messageId: "m1", delivery: "prompt" },
+  { type: "user", bulk: "x".repeat(10_000) },
+  "a bare string",
+  [1, 2, 3],
+  null,
+  { messageId: { nested: true }, type: true },
+  { messageId: 7, text: "ünïcödé ✓" },
+];
+
+Deno.test("an old file's natives move to event_bodies byte for byte", () => {
+  const path = oldLayoutFile(ODD_NATIVES);
+  const raw = new DatabaseSync(path, { readOnly: true });
+  const before = raw.prepare(
+    "SELECT * FROM events ORDER BY session_id, seq",
+  ).all();
+  raw.close();
+  const store = new Store(path);
+  const after = [
+    ...store.eventsAfter("a", 0),
+    ...store.eventsAfter("b", 0),
+  ];
+  assertEquals(after.length, ODD_NATIVES.length);
+  for (const row of before) {
+    const record = after.find((e) =>
+      e.sessionId === row.session_id && e.seq === row.seq
+    )!;
+    assertEquals(
+      [record.kind, record.text, JSON.stringify(record.native)],
+      [row.kind, row.text, row.native],
+    );
+  }
+  // The columns copied out agree with what appending them now would give.
+  assertEquals(store.busVetAsked("b", "m1"), false);
+  assertEquals(store.lastEventOfKind("b", "k0", "message")?.seq, 1);
+  const copied = store.database.prepare(
+    "SELECT native_type, message_id FROM events ORDER BY session_id, seq",
+  ).all().map((row) => [row.native_type, row.message_id]);
+  const fresh = new Store(":memory:");
+  fresh.createSession({
+    id: "c",
+    provider: "claude",
+    title: "c",
+    cwd: "/tmp/c",
+    repoRoot: "/tmp/c",
+    profile: "~/.claude",
+    mode: "auto",
+    sandbox: true,
+    sandboxWritePaths: [],
+  });
+  const order = before.map((row) =>
+    ODD_NATIVES[
+      (Number(row.seq) - 1) * 2 + (row.session_id === "b" ? 0 : 1)
+    ]
+  );
+  for (const native of order) {
+    fresh.appendEvent("c", { ...event("k"), native });
+  }
+  assertEquals(
+    fresh.database.prepare(
+      "SELECT native_type, message_id FROM events ORDER BY seq",
+    ).all().map((row) => [row.native_type, row.message_id]),
+    copied,
+  );
+  fresh.close();
+  store.close();
+  // A second open finds nothing to move.
+  const again = new Store(path);
+  assertEquals(
+    again.eventsAfter("a", 0).length + again.eventsAfter("b", 0).length,
+    ODD_NATIVES.length,
+  );
+  again.close();
+});
+
+Deno.test("a move of event bodies cut short leaves the old layout, and the next open finishes it", () => {
+  const path = oldLayoutFile(ODD_NATIVES);
+  splitFaults.afterBodies = () => {
+    throw new Error("crash");
+  };
+  try {
+    assertThrows(() => new Store(path), Error, "crash");
+  } finally {
+    splitFaults.afterBodies = () => {};
+  }
+  const raw = new DatabaseSync(path, { readOnly: true });
+  const columns = raw.prepare("PRAGMA table_info(events)").all()
+    .map((column) => column.name);
+  assertEquals(columns.includes("native"), true);
+  assertEquals(
+    raw.prepare("SELECT count(*) AS n FROM events").get()!.n,
+    ODD_NATIVES.length,
+  );
+  raw.close();
+  const store = new Store(path);
+  assertEquals(
+    store.eventsAfter("a", 0).length + store.eventsAfter("b", 0).length,
+    ODD_NATIVES.length,
+  );
+  store.close();
+});
+
+Deno.test("a delta superseded takes its body with it", () => {
+  const store = newStore();
+  const delta = (text: string): NewEvent => ({ ...event("delta", text) });
+  store.appendEvent("a", delta("He"));
+  store.appendEvent("a", delta("llo"));
+  store.appendEvent("a", event("assistant", "Hello"));
+  const count = (table: string) =>
+    store.database.prepare(`SELECT count(*) AS n FROM ${table}`).get()!.n;
+  assertEquals([count("events"), count("event_bodies")], [1, 1]);
+  store.close();
+});
+
+Deno.test("an event's body is reached by its id, on a new file and an old one", () => {
+  const dir = Deno.makeTempDirSync();
+  const path = `${dir}/helm.db`;
+  const page = (store: Store) =>
+    store.queryPlan(
+      `SELECT * FROM events JOIN event_bodies ON event_bodies.id = events.body
+       WHERE session_id = ? AND seq < ? AND kind != ?
+       ORDER BY seq DESC LIMIT ?`,
+      "s",
+      9,
+      "delta",
+      5,
+    ).join(" ");
+  const fresh = new Store(path);
+  const plan = page(fresh);
+  assertEquals(
+    plan.includes("event_bodies USING INTEGER PRIMARY KEY"),
+    true,
+    plan,
+  );
+  fresh.close();
+  const raw = new DatabaseSync(path);
+  raw.exec("DELETE FROM sqlite_stat1");
+  raw.close();
+  const reopened = new Store(path);
+  const again = page(reopened);
+  assertEquals(
+    again.includes("event_bodies USING INTEGER PRIMARY KEY"),
+    true,
+    again,
+  );
   reopened.close();
   Deno.removeSync(dir, { recursive: true });
 });

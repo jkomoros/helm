@@ -117,6 +117,7 @@ Deno.test("a backup pushes the data, without the key, database or logs", async (
   assertEquals(r.files(), [
     ".gitattributes",
     ".gitignore",
+    "db/event_bodies/000000.jsonl",
     "db/events/a/000000.jsonl",
     "db/events/b/000000.jsonl",
     "db/schema.sql",
@@ -150,7 +151,7 @@ Deno.test("a backup with nothing new commits and pushes nothing", async () => {
   assertEquals(r.commits(), 1);
 });
 
-Deno.test("a new event changes only its own session's newest file", async () => {
+Deno.test("a new event changes only its own session's newest file, and the newest bodies", async () => {
   using r = rig();
   for (let i = 0; i < 1500; i++) r.append("a", `${i}`);
   await backUp(r);
@@ -158,7 +159,11 @@ Deno.test("a new event changes only its own session's newest file", async () => 
   await backUp(r);
   assertEquals(
     git(r.remote, "diff", "--name-only", "main~1", "main").split("\n"),
-    ["db/events/a/000001.jsonl", "db/sessions/000000.jsonl"],
+    [
+      "db/event_bodies/000001.jsonl",
+      "db/events/a/000001.jsonl",
+      "db/sessions/000000.jsonl",
+    ],
   );
 });
 

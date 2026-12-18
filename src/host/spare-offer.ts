@@ -6,19 +6,25 @@
  * pinned to that account. Pure: when to offer, what it costs, what to pick.
  */
 
-import type { Dream, DreamSize } from "./dreams.ts";
+import type { DatabaseSync } from "node:sqlite";
+import { type Dream, type DreamSize, isAccepted } from "./dreams.ts";
 import type { SpareRun } from "./spare-run.ts";
-import type { Spare, SpareWindow } from "./spare.ts";
+import {
+  type Spare,
+  SPARE_DEFAULTS,
+  spareOf,
+  type SpareSettings,
+  type SpareWindow,
+} from "./spare.ts";
+import type { ProfileLimit } from "./types.ts";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 
-/** Less spendable than this is not worth interrupting the user for. */
-export const OFFER_MIN_SPEND = 0.15;
 /** An offer first appears only with this long left before the cutoff. */
 export const OFFER_LEAD_MS = 2 * HOUR;
-/** Once shown, it stays until the cutoff is this near. */
-export const OFFER_HOLD_MS = 45 * MINUTE;
+/** Once shown, it stays until the cutoff is this near: an S no longer fits. */
+export const OFFER_HOLD_MS = HOUR;
 /** "Not now" holds at least this long, past the window's reset if later. */
 export const OFFER_SNOOZE_MS = 12 * HOUR;
 /** At most this many sessions start from one offer. */
@@ -30,7 +36,8 @@ export const SIZE_UNITS: Record<DreamSize, number> = { S: 1, M: 2.5, L: 6 };
 /** An item's default cost, as a share of the window, with no history. */
 export const DEFAULT_COST: Record<SpareWindow, Record<DreamSize, number>> = {
   seven_day: { S: 0.03, M: 0.08, L: 0.20 },
-  five_hour: { S: 0.15, M: 0.40, L: 1.0 },
+  // An L is never offered on a 5-hour window.
+  five_hour: { S: 0.15, M: 0.40, L: Infinity },
 };
 
 /** How long before the cutoff an item of a size needs to be started. */
@@ -81,6 +88,7 @@ export function costOf(
 ): number {
   // Left at a PR, it only lands: as small as anything is.
   const size: DreamSize = dream.status === "ready" ? "S" : dream.size;
+  if (window === "five_hour" && size === "L") return Infinity;
   return unit === null ? DEFAULT_COST[window][size] : unit * SIZE_UNITS[size];
 }
 
@@ -118,18 +126,42 @@ export interface SpareOffer {
 }
 
 /**
- * Whether an account's spare is worth an offer now: enough spendable, and
- * time enough before the cutoff. `shown`: it was offered already for this
- * window, so it holds until the cutoff is nearer.
+ * Whether an account's spare leaves time for an offer: two hours before
+ * the cutoff to first show it, or, once shown (`shown`), one.
  */
 export function offerWorthy(
   spare: Spare,
   now: number,
   shown: boolean,
 ): boolean {
-  const left = spare.cutoff - now;
-  return spare.spendable >= OFFER_MIN_SPEND &&
-    left >= (shown ? OFFER_HOLD_MS : OFFER_LEAD_MS);
+  return spare.cutoff - now >= (shown ? OFFER_HOLD_MS : OFFER_LEAD_MS);
+}
+
+/**
+ * The spare an offer is made on: the week's when it qualifies (the week is
+ * where a reset strands the most, and its percent is the one the user
+ * reads), else the 5-hour window's. `shown(window)`: offered already.
+ */
+export function offerSpare(
+  limits: readonly (ProfileLimit & { spendable?: number | null })[],
+  now: number,
+  shown: (spare: Spare) => boolean,
+  settings: SpareSettings = SPARE_DEFAULTS,
+): Spare | null {
+  for (const window of ["seven_day", "five_hour"] as const) {
+    const spare = spareOf(
+      limits.filter((limit) => limit.window === window),
+      now,
+      settings,
+    );
+    if (spare && offerWorthy(spare, now, shown(spare))) return spare;
+  }
+  return null;
+}
+
+/** The key an offer is shown, snoozed and started under. */
+export function offerKey(spare: Pick<Spare, "profile" | "window">): string {
+  return `${spare.profile}|${spare.window}`;
 }
 
 /** When the user's "Not now" ends. */
@@ -160,7 +192,7 @@ export function offerOf(
   let late = 0;
   for (const dream of candidates) {
     const size: DreamSize = dream.status === "ready" ? "S" : dream.size;
-    if (SIZE_TIME_MS[size] > left) {
+    if (SIZE_TIME_MS[size] > left || costOf(dream, spare.window, unit) > 1) {
       late++;
       continue;
     }
@@ -171,7 +203,7 @@ export function offerOf(
       kind: dream.kind,
       size: dream.size,
       risk: dream.risk,
-      accepted: dream.accepted ?? dream.source === "user",
+      accepted: isAccepted(dream),
       ready: dream.status === "ready",
       cost: costOf(dream, spare.window, unit),
     };
@@ -216,4 +248,124 @@ export function offerLine(
       ? "nothing fits"
       : `${count} suggestion${count === 1 ? "" : "s"}`
   }`;
+}
+
+/**
+ * The user's word on offers, kept in `spare_offer_holds`: "Not now" on an
+ * account's window until a time, and "Don't offer" for an account.
+ */
+export class OfferHolds {
+  constructor(private readonly db: DatabaseSync) {
+    db.exec(`CREATE TABLE IF NOT EXISTS spare_offer_holds (
+      key TEXT PRIMARY KEY,
+      until INTEGER,
+      set_at INTEGER NOT NULL
+    )`);
+  }
+
+  /** Not now: no offer under `key` until `until`. */
+  snooze(key: string, until: number, at: number): void {
+    this.db.prepare(
+      `INSERT INTO spare_offer_holds (key, until, set_at) VALUES (?, ?, ?)
+       ON CONFLICT (key) DO UPDATE SET until = excluded.until,
+         set_at = excluded.set_at`,
+    ).run(key, until, at);
+  }
+
+  /** Don't offer for an account, or offer again. */
+  never(profile: string, on: boolean, at: number): void {
+    if (on) {
+      this.db.prepare(
+        `INSERT INTO spare_offer_holds (key, until, set_at) VALUES (?, NULL, ?)
+         ON CONFLICT (key) DO UPDATE SET until = NULL, set_at = excluded.set_at`,
+      ).run(`never|${profile}`, at);
+    } else {
+      this.db.prepare("DELETE FROM spare_offer_holds WHERE key = ?").run(
+        `never|${profile}`,
+      );
+    }
+  }
+
+  /** Accounts the user said not to offer for. */
+  nevers(): string[] {
+    return this.db.prepare(
+      "SELECT key FROM spare_offer_holds WHERE key LIKE 'never|%'",
+    ).all().map((row) => String(row.key).slice("never|".length));
+  }
+
+  /** Whether an offer under `key` is held now. */
+  held(key: string, profile: string, now: number): boolean {
+    if (this.nevers().includes(profile)) return true;
+    const row = this.db.prepare(
+      "SELECT until FROM spare_offer_holds WHERE key = ?",
+    ).get(key);
+    return row !== undefined && Number(row.until) > now;
+  }
+}
+
+/** The brief of one session an offer starts, for one dream. */
+export function memberBrief(
+  dream: Dream,
+  offer: Pick<SpareOffer, "profile" | "window" | "cutoff">,
+  keepGoing: boolean,
+  providerLabel: string,
+  clock: (ms: number) => string,
+): string {
+  const window = offer.window === "five_hour" ? "5-hour window" : "week";
+  const accepted = isAccepted(dream);
+  return `# ${dream.title}
+
+The user started you from a spare-quota offer: their ${providerLabel}
+account ${offer.profile} had quota in its ${window} that would otherwise go
+unused, and they picked this dream from their backlog for it. You run on
+that account; so does anything you start. A few other sessions work on
+other dreams beside you, as a team.
+
+${
+    keepGoing
+      ? `The user asked you to keep going after ${
+        clock(offer.cutoff)
+      }: from then on you are an ordinary session.`
+      : `This is bonus work only: helm tells you to wrap up shortly before ${
+        clock(offer.cutoff)
+      } and stops you then. Leave things so the next run can pick up.`
+  }
+
+## The dream
+
+${dream.kind}, size ${dream.size}, in ${dream.repo}
+${dream.body ? `\n${dream.body}\n` : ""}${
+    dream.note ? `\nWhere an earlier run got to: ${dream.note}\n` : ""
+  }${dream.pr ? `\nLeft at: ${dream.pr}\n` : ""}
+## How to work
+
+- ${
+    dream.risk === "safe"
+      ? dream.kind === "build"
+        ? "Build it to a pull request: commit, rebase on origin's main, run " +
+          "the checks, push, and open the PR with the usual body."
+        : "Do it, and write up what you found."
+      : 'This one is "ask first": write only its design, a doc or a ' +
+        "pitch for the user. No code."
+  }
+- ${
+    accepted
+      ? "The user accepted it: it may land by the repo's usual rules " +
+        "(its CLAUDE.md, checks green), and nothing further."
+      : "The user has not accepted it yet: stop at the open pull request. " +
+        "helm refuses `gh pr merge` for it."
+  }
+- Record where it got to with update_dream (id ${dream.id}): "ready" with
+  the PR's link, or "open" with a note if it is not finished.
+- helm may tell you the team's pace against the account's quota: ahead
+  means finish what you have and start nothing new; behind means there is
+  room to do the item properly.
+- Follow-ups you find go to propose_dream. End with a short report.
+`;
+}
+
+/** `~/.claude-third` as `claude-third`, as the page names an account. */
+export function accountName(profile: string): string {
+  const last = profile.split("/").filter(Boolean).pop() ?? profile;
+  return last.replace(/^\.+/, "") || profile;
 }

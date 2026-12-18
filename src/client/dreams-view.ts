@@ -8,6 +8,7 @@
 
 import { html, nothing, type TemplateResult } from "lit";
 import { icon } from "./icons.ts";
+import { clockWithDay } from "./park-time.ts";
 import { inlineMarkdown, markdown } from "./markdown.ts";
 import {
   type Dream,
@@ -51,12 +52,8 @@ const END_WORDS = {
   stopped: "stopped",
 } as const;
 
-function clock(ms: number): string {
-  return new Date(ms).toLocaleTimeString([], {
-    hour: "numeric",
-    minute: "2-digit",
-  });
-}
+/** A time, with its day unless it is today ("Sun 9:00 AM"). */
+const clock = (ms: number): string => clockWithDay(ms);
 
 export interface DreamsPaneOptions {
   /** Sends a command; resolves true when it succeeded. */

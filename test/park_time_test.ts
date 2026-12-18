@@ -1,5 +1,6 @@
 import { assertEquals } from "@std/assert";
 import {
+  clockWithDay,
   PARK_FOR,
   parkedAhead,
   parkedUntilLabel,
@@ -58,4 +59,15 @@ Deno.test("a refused park is put back, unless helm's row has come", () => {
   // helm sent a row of its own since: it stands.
   const sent = { ...before, parked: true, parkedUntil: "1970-01-01T00:31Z" };
   assertEquals(parkRolledBack(sent, ahead, before), null);
+});
+
+Deno.test("a spare window's reset names its day unless it is today", () => {
+  // A Friday afternoon; the weekly window resets Sunday 9 AM.
+  const now = new Date(2026, 11, 18, 15, 0).getTime();
+  const at = (days: number, hour: number) =>
+    new Date(2026, 11, 18 + days, hour).getTime();
+  const say = (ms: number) => clockWithDay(ms, now, "en-US");
+  assertEquals(say(at(0, 21)), "9:00 PM");
+  assertEquals(say(at(1, 9)), "tomorrow 9:00 AM");
+  assertEquals(say(at(2, 9)), "Sun 9:00 AM");
 });

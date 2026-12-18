@@ -2631,6 +2631,7 @@ export class HelmApp extends LitElement {
           }
         },
       );
+    if (card.state === "owned") return this.#redCiOwned(card, text, answer);
     if (card.state !== "red") {
       return html`
         <div class="red-ci-line" title="${text}">
@@ -2673,6 +2674,67 @@ export class HelmApp extends LitElement {
             @click="${() => answer("off")}"
           >Off for this repo</button>
         </div>
+      </div>
+    `;
+  }
+
+  /**
+   * A red main someone is on: a quiet line naming them. One of the user's
+   * sessions links to it, and offers nothing to press. Someone else's PR
+   * links out, with Fix anyway and Off for this repo in a menu only.
+   */
+  #redCiOwned(
+    card: RedCiCard,
+    text: string,
+    answer: (action: "fix" | "not-now" | "off") => Promise<unknown>,
+  ): TemplateResult {
+    const owner = card.owner ?? {};
+    const key = `red-ci-menu:${card.repo}`;
+    const pr = owner.pr
+      ? html`
+        (<a href="${owner.pr.url}" target="_blank" rel="noopener"
+              >PR #${owner.pr.number}</a>)
+      `
+      : nothing;
+    const who = owner.session
+      ? html`<a href="#/s/${owner.session.id}" title="Open ${owner.session.title}">${owner.session.title}</a>`
+      : html`${owner.login ?? "someone"}`;
+    return html`
+      <div class="red-ci-line red-ci-owned" title="${text}">
+        ${icon(owner.session ? "chat" : "person")}
+        <span>${card.repo} main is red · ${who} is on it${pr}</span>
+        ${owner.session ? nothing : html`
+          <button
+            class="row-more"
+            aria-label="More for ${card.repo}"
+            title="More"
+            aria-haspopup="menu"
+            aria-expanded="${this.#menuFor === key}"
+            @click="${(event: Event) => {
+              const button = event.currentTarget as HTMLElement;
+              if (this.#menu()?.justClosed(key)) return;
+              this.#showMenu(
+                [
+                  {
+                    kind: "action",
+                    label: "Fix anyway",
+                    title: "Start a fixer of your own, as Fix it does",
+                    run: () => void answer("fix"),
+                  },
+                  {
+                    kind: "action",
+                    label: "Off for this repo",
+                    run: () => void answer("off"),
+                  },
+                ],
+                button.getBoundingClientRect(),
+                key,
+                `Red main of ${card.repo}`,
+                button,
+              );
+            }}"
+          >${icon("more")}</button>
+        `}
       </div>
     `;
   }

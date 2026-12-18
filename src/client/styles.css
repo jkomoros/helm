@@ -7053,6 +7053,32 @@ button.plain.parked-chip {
   text-overflow: ellipsis;
 }
 
+/* A red default branch someone is on: the line, an icon, and a menu. */
+.red-ci-line.red-ci-owned {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+/* It wraps, so the PR link is never cut off. */
+.red-ci-line.red-ci-owned > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: normal;
+}
+
+.red-ci-owned a {
+  color: inherit;
+}
+
+.red-ci-owned > .icon {
+  margin-top: 0.2em;
+}
+
+.red-ci-owned .row-more {
+  opacity: 1;
+}
+
 /* What a session parked itself on: quiet, like its dimmed row. */
 .ov-wait > h2 {
   margin-bottom: 6px;

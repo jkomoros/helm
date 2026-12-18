@@ -2579,14 +2579,28 @@ export interface RedCiWorkflow {
 }
 
 /**
- * A red default branch, for the sidebar. `red`: offered, waiting on the
- * user. `fixing`: a fixer holds it. `claimed`: the fixer found someone else
- * on it, as `claim` says.
+ * Who helm found on a red main before asking the user (docs/red-ci.md):
+ * one of the user's sessions, or someone on GitHub, by their pull request.
+ */
+export interface RedCiOwner {
+  /** One of the user's live sessions. */
+  session?: { id: string; title: string };
+  /** Someone else, by GitHub login. */
+  login?: string;
+  /** The pull request that fixes it, if there is one yet. */
+  pr?: { number: number; url: string };
+}
+
+/**
+ * A red default branch, for the sidebar. `red`: offered, no one on it,
+ * waiting on the user. `owned`: offered, but `owner` is on it, so it is a
+ * quiet line. `fixing`: a fixer holds it. `claimed`: the fixer found
+ * someone else on it, as `claim` says.
  */
 export interface RedCiCard {
   /** `owner/name`. */
   repo: string;
-  state: "red" | "fixing" | "claimed";
+  state: "red" | "owned" | "fixing" | "claimed";
   workflows: RedCiWorkflow[];
   /** The first red commit. */
   sha: string;
@@ -2594,6 +2608,7 @@ export interface RedCiCard {
   since: string;
   fixer?: { id: string; title: string };
   claim?: string;
+  owner?: RedCiOwner;
 }
 
 /** The red CI watch's cards, and the repositories the user turned off. */

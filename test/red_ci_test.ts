@@ -9,6 +9,8 @@ import {
   activeRoots,
   assessRuns,
   fixerBrief,
+  fixesBreak,
+  type PullRow,
   RedCiError,
   type RedCiOptions,
   RedCiWatch,
@@ -19,7 +21,7 @@ import { runCommand, type Runner } from "../src/host/pulls.ts";
 import { Store } from "../src/host/store.ts";
 import type { Command, RedCiStatus, StoredSession } from "../src/host/types.ts";
 import { redCiConfig } from "../src/config.ts";
-import { newlyRed, redCardText } from "../src/client/red-ci.ts";
+import { newlyRed, redCardText, redWaiting } from "../src/client/red-ci.ts";
 import { FakeDriver } from "./fake-driver.ts";
 import { git, tempRepo } from "./git-repo.ts";
 
@@ -133,6 +135,12 @@ function watcher(extra: Partial<RedCiOptions> = {}) {
     started: [] as { id: string; prompt: string; worktree: string }[],
     interrupted: [] as string[],
     pulls: new Set<string>(),
+    /** Open PRs `gh pr list` gives. */
+    prs: [] as PullRow[],
+    /** The PR that merged the break, as `gh api …/pulls` gives it. */
+    breaking: "",
+    /** The PR URLs each session's log links. */
+    linked: {} as Record<string, string[]>,
     status: { cards: [], off: [] } as RedCiStatus,
     ghCalls: 0,
   };
@@ -152,6 +160,16 @@ function watcher(extra: Partial<RedCiOptions> = {}) {
     }
     if (args[0] === "repo") {
       return Promise.resolve({ ok: true, stdout: "main\n", stderr: "" });
+    }
+    if (args[0] === "api") {
+      return Promise.resolve({ ok: true, stdout: state.breaking, stderr: "" });
+    }
+    if (args[0] === "pr") {
+      return Promise.resolve({
+        ok: true,
+        stdout: JSON.stringify(state.prs),
+        stderr: "",
+      });
     }
     return Promise.resolve({
       ok: true,
@@ -178,6 +196,7 @@ function watcher(extra: Partial<RedCiOptions> = {}) {
       return Promise.resolve();
     },
     hasPull: (id) => state.pulls.has(id),
+    pullsOf: (id) => state.linked[id] ?? [],
     changed: (status) => state.status = status,
     ...extra,
   });
@@ -381,6 +400,10 @@ Deno.test("through the host: Fix it starts a root fixer in a red-ci worktree, on
     program === "git" ? runCommand(program, args, cwd) : Promise.resolve(
       args[0] === "repo"
         ? { ok: true, stdout: "main\n", stderr: "" }
+        : args[0] === "pr"
+        ? { ok: true, stdout: "[]", stderr: "" }
+        : args[0] === "api"
+        ? { ok: true, stdout: "", stderr: "" }
         : { ok: true, stdout: JSON.stringify(runs), stderr: "" },
     );
   const store = new Store(":memory:");
@@ -563,5 +586,173 @@ Deno.test("the fixer claims on the configured tracker, else GitHub issues", () =
   assertEquals(
     redCiConfig({ tracker: " the team board. " }).tracker,
     "the team board.",
+  );
+});
+
+function pr(
+  number: number,
+  title: string,
+  extra: Partial<PullRow> = {},
+): PullRow {
+  return {
+    number,
+    title,
+    body: "",
+    headRefName: `branch-${number}`,
+    headRefOid: `head-${number}`,
+    createdAt: "2026-12-16T14:50:00Z",
+    url: `https://github.com/acme/app/pull/${number}`,
+    author: { login: "bob" },
+    ...extra,
+  };
+}
+
+const breakInfo = {
+  workflows: [{ name: "lint", url: "u" }],
+  sha: "abc1234def",
+  since: "2026-12-16T14:02:00Z",
+};
+
+Deno.test("a PR fixes the break when it says so, narrowly", () => {
+  const says = (title: string, extra: Partial<PullRow> = {}) =>
+    fixesBreak(pr(1, title, extra), breakInfo);
+  assert(says("Fix red main"));
+  assert(says("Revert the rename", { body: "It broke abc1234." }));
+  assert(says("Restore the import", { body: "Broken by abc1234." }));
+  assert(says("Fix lint after the rename"));
+  assert(says("Tidy", { headRefName: "fix-ci" }));
+  assert(says("Unbreak the build"));
+  assert(
+    fixesBreak(pr(1, "Revert #9"), {
+      ...breakInfo,
+      breaking: "https://github.com/acme/app/pull/9",
+    }),
+  );
+  assert(!says("Add a parser"));
+  assert(!says("Fix a typo in the README"));
+  assert(!says("Revert the parser"));
+  assert(!says("Fix login redirect", { body: "Fixes lint; adds tests." }));
+  assert(!says("Nav", { headRefName: "fix/main-nav" }));
+  assert(!says("Lint config tweaks"));
+});
+
+Deno.test("one of the user's sessions with a fix PR since the break owns it: a quiet line, not Needs you", async () => {
+  const { state, watch, advance } = watcher();
+  state.sessions = [session("worker"), session("fixer", { title: "Fix lint" })];
+  state.runs = red();
+  state.prs = [
+    pr(12, "Fix lint after the rename", { author: { login: "me" } }),
+  ];
+  state.linked = { fixer: ["https://github.com/acme/app/pull/12"] };
+  await watch.tick();
+  const card = state.status.cards[0];
+  assertEquals(card.state, "owned");
+  assertEquals(card.owner, {
+    session: { id: "fixer", title: "Fix lint" },
+    pr: { number: 12, url: "https://github.com/acme/app/pull/12" },
+  });
+  assertEquals(redWaiting(state.status), []);
+  assertStringIncludes(
+    redCardText(card),
+    "acme/app main is red · Fix lint is on it (PR #12)",
+  );
+
+  // A new commit on it keeps it; 30 quiet minutes, main still red, do not.
+  advance(25 * 60 * 1000);
+  state.prs = [{ ...state.prs[0], headRefOid: "head-12b" }];
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "owned");
+  advance(25 * 60 * 1000);
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "owned");
+  advance(10 * 60 * 1000);
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "red");
+  assertEquals(redWaiting(state.status).length, 1);
+  assertStringIncludes(redCardText(state.status.cards[0]), "no one on it yet");
+  // And it does not come back while the PR stays where it went quiet.
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "red");
+});
+
+Deno.test("the session whose PR merged the break owns it, any PR of its since, or none yet for 30 minutes", async () => {
+  const { state, watch, advance } = watcher();
+  state.sessions = [
+    session("worker"),
+    session("merger", { title: "Weaver bridge hiding" }),
+  ];
+  // Red since 14:45; the clock reads 15:00.
+  state.runs = [
+    run("lint", "abc1234def", "2026-12-16T14:45:00Z", "failure"),
+    run("lint", "0000000", "2026-12-16T13:00:00Z", "success"),
+  ];
+  state.breaking = "https://github.com/acme/app/pull/9\n";
+  state.linked = { merger: ["https://github.com/acme/app/pull/9"] };
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "owned");
+  assertEquals(state.status.cards[0].owner, {
+    session: { id: "merger", title: "Weaver bridge hiding" },
+  });
+  assertStringIncludes(
+    redCardText(state.status.cards[0]),
+    "Weaver bridge hiding is on it",
+  );
+
+  // Its next PR, whatever it says, is the fix.
+  state.prs = [pr(10, "Follow-up", { createdAt: "2026-12-16T14:55:00Z" })];
+  state.linked = {
+    merger: [
+      "https://github.com/acme/app/pull/10",
+      "https://github.com/acme/app/pull/9",
+    ],
+  };
+  await watch.tick();
+  assertEquals(state.status.cards[0].owner?.pr?.number, 10);
+
+  // The PR closed unmerged: back to the session with none, which goes
+  // quiet 30 minutes after the break.
+  state.prs = [];
+  advance(10 * 60 * 1000);
+  await watch.tick();
+  assertEquals(state.status.cards[0].owner?.pr, undefined);
+  advance(10 * 60 * 1000);
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "red");
+});
+
+Deno.test("someone else's fix PR since the break is a quiet line; Fix anyway still starts a fixer", async () => {
+  const { state, watch } = watcher();
+  state.runs = red();
+  state.prs = [
+    // Before the break: not about it.
+    pr(3, "Fix red main", { createdAt: "2026-12-16T13:00:00Z" }),
+    pr(4, "Add a parser"),
+    pr(5, "Revert the rename", {
+      author: { login: "hixie" },
+      body: "Reverts abc1234.",
+    }),
+  ];
+  await watch.tick();
+  const card = state.status.cards[0];
+  assertEquals(card.state, "owned");
+  assertEquals(card.owner, {
+    login: "hixie",
+    pr: { number: 5, url: "https://github.com/acme/app/pull/5" },
+  });
+  assertStringIncludes(redCardText(card), "hixie is on it (PR #5)");
+  assertEquals(redWaiting(state.status), []);
+  await watch.fix("acme/app", "local", "fixer-1");
+  assertEquals(state.status.cards[0].state, "fixing");
+});
+
+Deno.test("no one on it, or gh saying nothing at first, offers the card as before", async () => {
+  const { state, watch } = watcher();
+  state.runs = red();
+  state.prs = [pr(4, "Add a parser")];
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "red");
+  assertStringIncludes(
+    redCardText(state.status.cards[0], new Date("2026-12-16T15:00:00Z")),
+    "acme/app main is red · lint · since abc1234, ",
   );
 });

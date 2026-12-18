@@ -117,11 +117,14 @@ Deno.test("merged, but CI on its merge commit pending or red: refused", async ()
   assertEquals(outcome.isError, true);
   assertStringIncludes(outcome.text, "is pending");
   r.clock.now += 60_000;
+  // Pending offers nothing.
+  assertEquals(request(), null);
   gh.state.mergeRuns = red;
   outcome = await ask();
   assertEquals(outcome.isError, true);
   assertStringIncludes(outcome.text, "is failing");
-  assertEquals(request(), null);
+  // Red is the user's to judge: offered anyway, marked refused.
+  assertStringIncludes(request()?.refused ?? "", "is failing");
   await r.host.stop();
 });
 
@@ -188,6 +191,44 @@ Deno.test("a red merge commit with main still red after it: refused", async () =
   gh.state.mainRuns = [mainRun(20, "fff0000", "success")];
   outcome = await ask();
   assertEquals(outcome.isError, true);
+  // Refused, so the user is offered it anyway: never as an ordinary request.
+  assertStringIncludes(request()?.refused ?? "", "is failing");
+  await r.host.stop();
+});
+
+Deno.test("refused for red CI on main: the user is offered it anyway, and an ordinary request once main is green", async () => {
+  const { r, id, gh, ask, request } = await setUp();
+  gh.state.pulls = [{ state: "MERGED" }];
+  gh.state.mergeRuns = red;
+  gh.state.mainRuns = [mainRun(10, SHA, "failure")];
+  const outcome = await ask();
+  assertEquals(outcome.isError, true);
+  assertStringIncludes(outcome.text, "offers the user to archive");
+  assertEquals(request()?.to, "user");
+  assertEquals(request()?.reason, "the fix landed");
+  assertStringIncludes(request()?.refused ?? "", "is failing");
+  // Still red when helm looks again: it stands, refused.
+  r.clock.now += 60_000;
+  await r.host.sessionDetails(id, true);
+  assertStringIncludes(request()?.refused ?? "", "is failing");
+  // main went green past it: an ordinary request.
+  r.clock.now += 60_000;
+  gh.state.mainRuns = [
+    mainRun(20, "fff0000", "success"),
+    mainRun(10, SHA, "failure"),
+  ];
+  await r.host.sessionDetails(id, true);
+  assertEquals(request()?.reason, "the fix landed");
+  assertEquals(request()?.refused, undefined);
+  await r.host.stop();
+});
+
+Deno.test("refused for an open pull request: nothing is offered", async () => {
+  const { r, gh, ask, request } = await setUp();
+  gh.state.pulls = [{ state: "OPEN" }];
+  const outcome = await ask();
+  assertEquals(outcome.isError, true);
+  assert(!outcome.text.includes("offers the user"));
   assertEquals(request(), null);
   await r.host.stop();
 });

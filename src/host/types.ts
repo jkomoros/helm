@@ -238,6 +238,13 @@ export interface ArchiveRequest {
   to: "parent" | "user";
   /** With `to: "parent"`: the report that carried it, once one did. */
   report?: string;
+  /**
+   * Why helm's archive gate refused it (`archive-gate.ts`), where every pull
+   * request that blocked is merged and only its CI on main is not green: the
+   * user is offered to archive it anyway, as they may archive any session.
+   * Dropped once the gate passes; always `to: "user"`.
+   */
+  refused?: string;
 }
 
 /** The kind of the events that record a request to be archived, step by step. */

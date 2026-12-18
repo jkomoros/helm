@@ -28,6 +28,8 @@ export interface Unfinished {
   pull: PullSummary;
   /** Why it blocks, in a few words: "is open", "merged; CI on main pending". */
   why: string;
+  /** Merged, with CI on its merge commit not green: how it stands. */
+  ci?: "pending" | "failing";
 }
 
 export interface ArchiveGate {
@@ -194,6 +196,7 @@ export async function archiveGate(
     if (ci === "pending" || ci === "failing") {
       unfinished.push({
         pull,
+        ci,
         why: `is merged, but CI on its merge commit ${
           pull.mergeCommit.slice(0, 7)
         } is ${ci}`,

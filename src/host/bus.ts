@@ -77,7 +77,7 @@ import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { MAX_SUMMARY, WaitError } from "./waits.ts";
 import { attentionOf } from "./attention.ts";
-import { type ArchiveGate, gateRefusal } from "./archive-gate.ts";
+import { type ArchiveGate, gateRefusal, gateWhy } from "./archive-gate.ts";
 import {
   assessBurn,
   type BurnThresholds,
@@ -3824,7 +3824,39 @@ export class Bus {
       }
     }
     const gate = await this.#gate(caller.id);
-    if (gate.unfinished.length > 0) throw new BusError(gateRefusal(gate));
+    if (gate.unfinished.length > 0) {
+      // Merged, and only red CI on main in the way: the user may judge
+      // that red for themselves, so the request is theirs to take anyway.
+      // An open pull request is work not done, and pending CI is soon
+      // settled: neither offers anything.
+      if (
+        gate.unfinished.every(({ ci }) => ci === "failing") &&
+        !this.#port.store.session(caller.id)?.archived
+      ) {
+        const refused = gateWhy(gate);
+        this.#port.setArchiveRequest(
+          caller.id,
+          {
+            reason,
+            at: new Date(this.#now()).toISOString(),
+            to: "user",
+            refused,
+          },
+          {
+            action: "requested",
+            reason,
+            to: "user",
+            why: `refused: ${refused}`,
+          },
+        );
+        throw new BusError(
+          `${gateRefusal(gate)} Meanwhile helm offers the user to archive ` +
+            `this session anyway, with why it refused; once CI on main is ` +
+            `green, the offer stands as an ordinary request.`,
+        );
+      }
+      throw new BusError(gateRefusal(gate));
+    }
     const unread = gate.unknown
       ? ` Note: helm could not check your pull requests (${gate.unknown}), ` +
         `so it took your word that they are merged and green on main.`

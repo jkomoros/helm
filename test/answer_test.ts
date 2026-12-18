@@ -1,0 +1,148 @@
+import { assert, assertEquals } from "@std/assert";
+import { Store } from "../src/host/store.ts";
+import { rig, settle } from "./bus-rig.ts";
+import { phaseChip } from "../src/client/phase.ts";
+import { answerUnread } from "../src/client/session-model.ts";
+import { overviewLayout } from "../src/client/overview-model.ts";
+
+const record = (r: Awaited<ReturnType<typeof rig>>, id: string) =>
+  r.host.listSessions().find((each) => each.id === id)!;
+
+Deno.test("an answer to the user's message outlasts later wake turns", async () => {
+  const r = await rig();
+  const id = await r.start("did my re-pairing cause this?");
+  r.finish(id, "It was a regression. Your re-pairing didn't cause it.");
+  await settle();
+  // The PR watcher wakes it, twice; each says something else.
+  r.finish(id, "The watcher woke on my own reply, not new feedback.");
+  r.finish(id, "Still waiting on CI.");
+  await settle();
+  const overview = r.host.sessionOverview(id)!;
+  assertEquals(overview.latest?.text, "Still waiting on CI.");
+  assertEquals(
+    overview.answer?.text,
+    "It was a regression. Your re-pairing didn't cause it.",
+  );
+  assertEquals(overview.answer?.asked, "did my re-pairing cause this?");
+  // The row says so, and lists it under Answers until opened.
+  const row = record(r, id);
+  assertEquals(row.phase?.answer?.unread, true);
+  assert(answerUnread(row));
+  assertEquals(
+    phaseChip(row.phase, { status: "idle", needsShown: false })?.text,
+    "answer",
+  );
+  await r.host.stop();
+});
+
+Deno.test("acknowledging an answer takes it off, and survives a restart", async () => {
+  const store = new Store(":memory:");
+  const r = await rig({ store });
+  const id = await r.start("why is it red?");
+  r.finish(id, "A flaky test.");
+  r.finish(id, "Woke on CI.");
+  await settle();
+  const answer = r.host.sessionOverview(id)!.answer!;
+  // Only the user acknowledges.
+  const refused = await r.execute({
+    kind: "ack-answer",
+    sessionId: id,
+    answer: answer.end,
+    issuedBy: "helm",
+  });
+  assertEquals(refused.status, "failed");
+  const acked = await r.execute({
+    kind: "ack-answer",
+    sessionId: id,
+    answer: answer.end,
+  });
+  assertEquals(acked.status, "succeeded", JSON.stringify(acked));
+  await settle();
+  assertEquals(r.host.sessionOverview(id)!.answer, undefined);
+  assertEquals(record(r, id).phase?.answer, undefined);
+  await r.host.stop();
+  const again = await rig({ store });
+  assertEquals(again.host.sessionOverview(id)!.answer, undefined);
+  await again.host.stop();
+});
+
+Deno.test("a new message of the user's acknowledges the answer before it", async () => {
+  const r = await rig();
+  const id = await r.start("first question?");
+  r.finish(id, "First answer.");
+  await settle();
+  assertEquals(r.host.sessionOverview(id)!.answer?.text, "First answer.");
+  const sent = await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "second question?",
+  });
+  assertEquals(sent.status, "succeeded", JSON.stringify(sent));
+  await settle();
+  // Until it is answered, there is no answer card at all.
+  assertEquals(r.host.sessionOverview(id)!.answer, undefined);
+  r.finish(id, "Second answer.");
+  await settle();
+  const overview = r.host.sessionOverview(id)!;
+  assertEquals(overview.answer?.text, "Second answer.");
+  assertEquals(overview.answer?.asked, "second question?");
+  await r.host.stop();
+});
+
+Deno.test("a turn that marked its final message has no answer card", async () => {
+  const r = await rig();
+  const id = await r.start("what did you do?");
+  const marked = await r.driver.tool(id, "mark_message", { label: "report" });
+  assertEquals(marked.isError, false, marked.text);
+  r.finish(id, "Here is the report.");
+  await settle();
+  const overview = r.host.sessionOverview(id)!;
+  assertEquals(overview.marks[0]?.label, "report");
+  assertEquals(overview.answer, undefined);
+  assertEquals(record(r, id).phase?.answer, undefined);
+  await r.host.stop();
+});
+
+Deno.test("opening the session reads the answer; the card stays until acknowledged", async () => {
+  const r = await rig();
+  const id = await r.start("a question?");
+  r.finish(id, "The answer.");
+  await settle();
+  assertEquals(record(r, id).phase?.answer?.unread, true);
+  const seen = await r.execute({
+    kind: "set-read",
+    sessionId: id,
+    state: "read",
+  });
+  assertEquals(seen.status, "succeeded", JSON.stringify(seen));
+  await settle();
+  const row = record(r, id);
+  assertEquals(row.phase?.answer?.unread, false);
+  assertEquals(answerUnread(row), false);
+  assertEquals(r.host.sessionOverview(id)!.answer?.text, "The answer.");
+  await r.host.stop();
+});
+
+Deno.test("the answer card stands in for the latest reply of the same words", async () => {
+  const r = await rig();
+  const id = await r.start("a question?");
+  r.finish(id, "The answer.");
+  await settle();
+  const overview = r.host.sessionOverview(id)!;
+  const layout = overviewLayout(overview, null, null, "idle");
+  assert(layout.sections.includes("answer"));
+  assert(!layout.sections.includes("reply"));
+  r.finish(id, "A wake's words.");
+  await settle();
+  const later = overviewLayout(
+    r.host.sessionOverview(id)!,
+    null,
+    null,
+    "idle",
+  );
+  assertEquals(
+    later.sections.filter((each) => each === "answer" || each === "reply"),
+    ["answer", "reply"],
+  );
+  await r.host.stop();
+});

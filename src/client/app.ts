@@ -4519,7 +4519,8 @@ export class HelmApp extends LitElement {
     const held = this.#heldCount(session);
     const needs = this.#needs(session);
     const tone = this.#toneOf(session);
-    const toneLabel = answerUnread(session) && tone === "unread"
+    const toneLabel = answerUnread(session) &&
+        (tone === "unread" || session.kind !== "question")
       ? "New answer"
       : tone === "asks"
       ? asksLabel(session) ?? TONE_LABEL[tone]
@@ -9831,6 +9832,11 @@ export class HelmApp extends LitElement {
           `keep:${keeper}`,
         ),
       dismiss: (mark) => this.#dismissMark(id, mark),
+      ackAnswer: (end) =>
+        this.#command(
+          { kind: "ack-answer", sessionId: id, answer: end },
+          `ack-answer:${end}`,
+        ),
       restore: (mark) =>
         this.#command({
           kind: "dismiss-mark",

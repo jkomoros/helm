@@ -1028,6 +1028,11 @@ export interface SessionPhase {
   reached?: "landed" | "deployed" | "active";
   /** When the lifecycle parts were looked up (ISO). */
   checkedAt?: string;
+  /**
+   * An answer to the user's message they have not acknowledged; `unread`
+   * while they have not had the session open since it came.
+   */
+  answer?: { end: number; unread: boolean };
 }
 
 /** Another Mac linked to this helm. See `docs/machines.md`. */
@@ -1184,6 +1189,12 @@ export interface SessionOverview {
   dismissed?: OverviewMark[];
   /** The session's newest final message, marked or not. */
   latest: OverviewReply | null;
+  /**
+   * The answer to the user's newest message, until they acknowledge it
+   * (`answer-ack.ts`): kept above the latest reply whatever later turns
+   * say. Left out when there is none.
+   */
+  answer?: OverviewAnswer;
   /** Everything below it over the bus, parents before children. */
   members: OverviewMember[];
   /** What waits on the user here and below, apart from held acts. */
@@ -1339,6 +1350,18 @@ export interface OverviewReview {
   status: SessionStatus;
   /** Its newest report to the session it reviews for. */
   report: { text: string; at: string; outcome?: "completed" | "failed" } | null;
+}
+
+/** The final message of the turn that answered what the user typed. */
+export interface OverviewAnswer {
+  /** The turn end that closed it: what `ack-answer` names. */
+  end: number;
+  /** The event the words were read from, as `OverviewReply.seq`. */
+  seq: number;
+  text: string;
+  at: string;
+  /** The first line of what the user had typed. */
+  asked: string;
 }
 
 export interface OverviewReply {
@@ -1988,6 +2011,16 @@ export interface UnkeepCommand extends CommandBase {
   kind: "unkeep";
   sessionId: string;
   keeper: number;
+}
+
+/**
+ * The user acknowledges the answer the turn ending at `answer` gave their
+ * message, which takes its card off the overview. Their view only.
+ */
+export interface AckAnswerCommand extends CommandBase {
+  kind: "ack-answer";
+  sessionId: string;
+  answer: number;
 }
 
 /**
@@ -2657,6 +2690,7 @@ export type Command =
   | MarkMessageCommand
   | DecideCommand
   | DismissMarkCommand
+  | AckAnswerCommand
   | KeepCommand
   | UnkeepCommand
   | SettleAssumptionCommand

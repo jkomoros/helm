@@ -25,7 +25,7 @@ import type {
 } from "../host/types.ts";
 import type { markStale } from "../host/mark-stale.ts";
 import { asksLabel } from "./attention.ts";
-import { pullBadges } from "./details.ts";
+import { ago, pullBadges } from "./details.ts";
 import { lifecycleStrip } from "./lifecycle-view.ts";
 import { copyButton } from "./copy.ts";
 import {
@@ -121,6 +121,8 @@ export interface OverviewContext {
   unkeep: (keeper: number) => void;
   /** Takes a mark off the overview; the page offers Undo. */
   dismiss: (mark: OverviewMark) => void;
+  /** The user has the answer to their message: its card goes. */
+  ackAnswer: (end: number) => void;
   /** Puts a dismissed mark back on the overview. */
   restore: (mark: OverviewMark) => void;
   /** The user locks an open assumption. */
@@ -930,6 +932,55 @@ function replyCard(
         ? html`<button class="plain more" @click="${() =>
           context.toggle(key)}">${open ? "Less" : "More"}</button>`
         : nothing}
+    </article>
+  `;
+}
+
+/**
+ * The answer to what the user typed, kept until they say they have it,
+ * whatever later turns (wakes, watchers, other sessions) have said since.
+ * Folds to its header; a long one is clamped as the latest reply is.
+ */
+function answerCard(
+  answer: NonNullable<SessionOverview["answer"]>,
+  context: OverviewContext,
+): TemplateResult {
+  const key = `answer:${answer.end}`;
+  const folded = context.open.has(`${key}:fold`);
+  const open = context.open.has(key);
+  const long = answer.text.split("\n").length > LONG_REPLY_LINES ||
+    answer.text.length > LONG_REPLY_CHARS;
+  const ack = () => context.ackAnswer(answer.end);
+  return html`
+    <article class="ov-card latest answer-card ${folded ? "folded" : ""}">
+      <header>
+        <button
+          class="plain answer-fold"
+          aria-expanded="${!folded}"
+          title="${folded ? "Show the answer" : "Fold the answer"}"
+          @click="${() => context.toggle(`${key}:fold`)}"
+        >
+          <span class="mark-label">answer to</span>
+          <span class="answer-asked">${answer.asked || "your message"}</span>
+        </button>
+        <span class="muted">${ago(answer.at)}</span>
+        ${copyButton(answer.text, "card-copy")}
+        <button class="plain answer-ack" title="Got it: take it off the overview"
+          @click="${ack}">✓ Got it</button>
+        <button class="plain dismiss" aria-label="Dismiss the answer"
+          title="Dismiss" @click="${ack}">✕</button>
+      </header>
+      ${folded ? nothing : html`
+        <div class="ov-text ${long && !open ? "clamped" : ""}"
+          data-comment-on="reply" data-reply="${answer.seq}">${markdown(
+            answer.text,
+            context.session.id,
+          )}</div>
+        ${long
+          ? html`<button class="plain more" @click="${() =>
+            context.toggle(key)}">${open ? "Less" : "More"}</button>`
+          : nothing}
+      `}
     </article>
   `;
 }
@@ -1858,9 +1909,10 @@ export function overviewView(given: OverviewContext): TemplateResult {
     work: () => workSection(overview, context),
     needs: () => needsSection(overview, context),
     said: () => saidBlock(said!, layout.waiting, context),
+    answer: () => answerCard(overview.answer!, context),
     reply: () => replyCard(reply!, context),
   };
-  const bottom = new Set(["said", "reply"]);
+  const bottom = new Set(["answer", "said", "reply"]);
   return html`
     <section class="overview ${given.session.kind ?? ""}">
       ${goalSection(overview, context)} ${context.since ?? nothing}

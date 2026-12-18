@@ -1,0 +1,55 @@
+/**
+ * Answers the user has not yet acknowledged. When a turn ends that follows a
+ * message the user typed, its final message is that message's answer, and
+ * the overview keeps it as a card ("Answer to: …") until the user says they
+ * have it: ✓ or ✕ on the card (a `helm.answer.ack` event, appended here), or
+ * a new message of theirs, which acknowledges whatever came before it.
+ *
+ * Why: a session that also wakes on its own (a PR watcher, a bus message)
+ * goes on to say other things, and the overview's latest reply then shows
+ * those. The user came back to find their answer gone. The fold of this
+ * lives in `OverviewFold` (`overview.ts`); this is only the event.
+ */
+
+import { fromHuman } from "./bus.ts";
+import type { NewEvent } from "./store.ts";
+
+export const ANSWER_ACK_KIND = "helm.answer.ack";
+
+/** `native` of a `helm.answer.ack` event. */
+export interface AnswerAck {
+  /** The turn end whose final message answered the user. */
+  answer: number;
+  issuedBy: string;
+  origin: { kind: "human"; issuedBy: string };
+}
+
+export class AnswerAckError extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+  }
+}
+
+/** The user says they have the answer the turn ending at `answer` gave. */
+export function ackOf(answer: number, issuedBy: string): AnswerAck {
+  if (!fromHuman(issuedBy)) {
+    throw new AnswerAckError(
+      "not-the-user",
+      "Only the user acknowledges an answer.",
+    );
+  }
+  return { answer, issuedBy, origin: { kind: "human", issuedBy } };
+}
+
+export function answerAckEvent(native: AnswerAck): NewEvent {
+  return {
+    source: "helm",
+    kind: ANSWER_ACK_KIND,
+    role: "system",
+    text: "Answer acknowledged",
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native,
+  };
+}

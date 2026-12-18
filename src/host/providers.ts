@@ -49,6 +49,12 @@ export interface ProviderFacts {
   arrival: { asking: string; edits: string; wide: string };
   /** What confines its commands, where helm's sandbox switch does not. */
   confinement?: string;
+  /**
+   * Its agent takes a message sent in mid-turn only between tool calls: one
+   * that comes after the turn's last tool call waits, and is answered by a
+   * turn of its own. Left out, a message in mid-turn steers the turn at once.
+   */
+  queuesAfterTools?: true;
 }
 
 export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
@@ -57,6 +63,7 @@ export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
     agent: "Claude Code",
     aliases: ["anthropic"],
     configDir: "~/.claude",
+    queuesAfterTools: true,
     defaultMode: "auto",
     arrival: { asking: "default", edits: "acceptEdits", wide: "auto" },
     modes: {

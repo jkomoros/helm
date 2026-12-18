@@ -3772,21 +3772,32 @@ export class Bus {
    * message the agent itself said since the turn began. If a message from
    * the user or the bus came in mid-turn after the request, what the turn
    * ended on answers that, not the request: the last message the agent
-   * said between the request and it, or none.
+   * said between the request and it, or none. An agent that takes such a
+   * message only between tool calls (Claude) has not taken one that came
+   * after the turn's last tool call: that waits for a turn of its own, and
+   * the turn's end still answers the request.
    */
   #closingMessage(
     sessionId: string,
     requested: number,
     end: EventRecord,
   ): { seq: number; text: string } | null {
-    const interjection = this.#port.store.eventsOfKinds(
+    const { store } = this.#port;
+    const provider = store.session(sessionId)?.provider;
+    const atTools = !!provider && PROVIDERS[provider]?.queuesAfterTools;
+    const lastTool = atTools
+      ? this.#ownNewest(sessionId, ["tool_result"], end.seq, requested)
+        .next().value?.seq ?? 0
+      : end.seq;
+    const interjection = store.eventsOfKinds(
       sessionId,
       ["helm.prompt", BUS_DELIVERED],
       requested,
       end.seq,
     ).find((event) =>
-      event.kind === "helm.prompt" ||
-      (event.native as BusDelivered).via !== "wait"
+      event.seq < lastTool &&
+      (event.kind === "helm.prompt" ||
+        (event.native as BusDelivered).via !== "wait")
     );
     if (interjection) {
       for (

@@ -246,3 +246,17 @@ Deno.test("only the newest message's flag counts: an unflagged one after it clea
   assertEquals(r.host.sessionOverview(id)!.answer?.flagged, undefined);
   await r.host.stop();
 });
+
+Deno.test("an answer that ends on a question says so, for its reply box", async () => {
+  const r = await rig();
+  const id = await r.start("is the deploy out?");
+  r.finish(id, "It went out at noon.\n\nShall I tell the team?");
+  r.finish(id, "A watcher woke.");
+  await settle();
+  assertEquals(r.host.sessionOverview(id)!.answer?.asks, true);
+  await r.execute({ kind: "prompt", sessionId: id, text: "what changed?" });
+  r.finish(id, "Only the docs.");
+  await settle();
+  assertEquals(r.host.sessionOverview(id)!.answer?.asks, undefined);
+  await r.host.stop();
+});

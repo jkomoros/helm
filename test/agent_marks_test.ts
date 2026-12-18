@@ -203,7 +203,11 @@ Deno.test("a message that came after the turn's last tool call waits: the turn's
   // stands in for it.
   const r = await rig();
   const id = await r.start();
-  await r.execute({ kind: "prompt", sessionId: id, text: "how should it work?" });
+  await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "how should it work?",
+  });
   await r.driver.tool(id, "mark_message", { label: "pitch" });
   r.driver.emit(id, claudeEvents.toolResult("toolu_9", "ok"));
   await r.execute({ kind: "prompt", sessionId: id, text: "also, hi" });

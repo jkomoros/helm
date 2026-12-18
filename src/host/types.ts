@@ -1407,6 +1407,8 @@ export interface OverviewAnswer {
   asked: string;
   /** The user asked to be told of it: it is listed in Needs you too. */
   flagged?: boolean;
+  /** It ends by asking the user something: its card has a box to answer. */
+  asks?: boolean;
 }
 
 export interface OverviewReply {

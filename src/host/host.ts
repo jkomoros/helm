@@ -362,7 +362,7 @@ import {
   type SubagentTarget,
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
-import { type Attention, attentionOf, byWords } from "./attention.ts";
+import { asksUser, type Attention, attentionOf, byWords } from "./attention.ts";
 import { NOTES_INSTRUCTIONS } from "./notes.ts";
 import {
   KIND_GUIDANCE,
@@ -3784,6 +3784,7 @@ export class AgentHost implements HostApi {
         at: event.ts,
         asked: fold.typedText,
         ...(fold.answerFlagged ? { flagged: true } : {}),
+        ...(asksUser(spoken.text) ? { asks: true } : {}),
       }
       : null;
     this.#answers.set(session.id, { end, answer });

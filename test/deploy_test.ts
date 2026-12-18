@@ -1,5 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
 import {
+  checkFailure,
   commitSubjects,
   Deployer,
   describeCheckout,
@@ -11,6 +12,7 @@ import { headCommit } from "../src/version.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 import { tempRepo } from "./git-repo.ts";
 import type { UpdateStatus } from "../src/web/protocol.ts";
+import { failingTests } from "../src/client/banner-text.ts";
 
 // helm's own checkout, where only the orchestrator works, and somewhere else
 // for other sessions.
@@ -864,4 +866,19 @@ Deno.test("Fix it hands the failure to an orchestrator started since", async () 
   assertEquals(call.input.origin, { kind: "system", reason: "helm" });
   assert(call.input.text.includes("  > it broke"));
   await stop();
+});
+
+Deno.test("a failed test run keeps the FAILURES summary past a long Check list", () => {
+  const checked = Array.from(
+    { length: 300 },
+    (_, i) => `Check test/file_${i}_test.ts`,
+  ).join("\n");
+  const problem = checkFailure(
+    "test",
+    "running 1 test from ./test/a_test.ts\n" +
+      "two ... FAILED (5ms)\n\n FAILURES \n\n" +
+      "two => ./test/a_test.ts:10:6\n\nFAILED | 0 passed | 1 failed (1s)\n",
+    `${checked}\nerror: Test failed\n`,
+  );
+  assertEquals(failingTests(problem), ["two"]);
 });

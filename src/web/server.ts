@@ -4,7 +4,12 @@
  * is the host's.
  */
 
-import { type HostApi, type HostNotification } from "../host/types.ts";
+import {
+  type HostApi,
+  type HostNotification,
+  type SessionOverview,
+} from "../host/types.ts";
+import { diffOverview } from "./overview-diff.ts";
 import { PANEL_CSP, panelPage } from "./panel-page.ts";
 import { type BrowserView, parseBrowserInput } from "../browser/view.ts";
 import { SERVICE_WORKER } from "./service-worker.ts";
@@ -103,6 +108,11 @@ interface Connection {
   openSession: string | null;
   /** The page is on helm's own Mac (`onThisMachine`). */
   local: boolean;
+  /**
+   * The overview this page was last sent, so the next can go as a diff
+   * (`overview-diff.ts`). Null until one is sent.
+   */
+  overview: { version: number; overview: SessionOverview } | null;
 }
 
 /**
@@ -162,6 +172,48 @@ export function createHandler(options: WebServerOptions) {
     socket.send(JSON.stringify(message));
   };
 
+  // An overview as the page receives it, and as it stays when the host's
+  // folds move on: a later diff is made against exactly what the page holds.
+  const snapshot = (sessionId: string): SessionOverview | undefined => {
+    const overview = host.sessionOverview(sessionId);
+    return overview && JSON.parse(JSON.stringify(overview));
+  };
+
+  // The open session's overview, whole: on open, and when the page asks.
+  const sendOverview = (connection: Connection, sessionId: string) => {
+    const overview = snapshot(sessionId);
+    if (!overview) return;
+    const version = (connection.overview?.version ?? 0) + 1;
+    connection.overview = { version, overview };
+    send(connection, { type: "overview", overview, version });
+  };
+
+  // What changed since the overview this page holds, or the whole overview
+  // if it holds another session's.
+  const sendOverviewChange = (
+    connection: Connection,
+    overview: SessionOverview,
+  ) => {
+    const last = connection.overview;
+    if (!last || last.overview.sessionId !== overview.sessionId) {
+      const version = (last?.version ?? 0) + 1;
+      connection.overview = { version, overview };
+      send(connection, { type: "overview", overview, version });
+      return;
+    }
+    const diff = diffOverview(last.overview, overview);
+    if (!diff) return;
+    const version = last.version + 1;
+    connection.overview = { version, overview };
+    send(connection, {
+      type: "overview-diff",
+      sessionId: overview.sessionId,
+      base: last.version,
+      version,
+      diff,
+    });
+  };
+
   // Overviews that changed, sent at most once per OVERVIEW_COALESCE_MS: a
   // busy session's changes on most of its events, and a long family's
   // overview is tens of kilobytes to put together and to draw
@@ -173,16 +225,13 @@ export function createHandler(options: WebServerOptions) {
     const changed = [...changedOverviews];
     changedOverviews.clear();
     // Each overview is put together once, however many pages show it.
-    const overviews = new Map<
-      string,
-      ReturnType<typeof host.sessionOverview>
-    >();
+    const overviews = new Map<string, SessionOverview | undefined>();
     for (const connection of connections) {
       const open = connection.openSession;
       if (!open || !changed.includes(open)) continue;
-      if (!overviews.has(open)) overviews.set(open, host.sessionOverview(open));
+      if (!overviews.has(open)) overviews.set(open, snapshot(open));
       const overview = overviews.get(open);
-      if (overview) send(connection, { type: "overview", overview });
+      if (overview) sendOverviewChange(connection, overview);
     }
   };
 
@@ -297,12 +346,16 @@ export function createHandler(options: WebServerOptions) {
             hasMoreBefore: page.hasMoreBefore,
           });
         }
-        const overview = host.sessionOverview(sessionId);
-        if (overview) send(connection, { type: "overview", overview });
+        sendOverview(connection, sessionId);
         return;
       }
       case "close":
         connection.openSession = null;
+        return;
+      case "overview":
+        if (connection.openSession === message.sessionId) {
+          sendOverview(connection, message.sessionId);
+        }
         return;
       case "landing": {
         const landing = await host.familyLanding(
@@ -413,6 +466,7 @@ export function createHandler(options: WebServerOptions) {
       socket,
       user,
       openSession: null,
+      overview: null,
       local,
     };
     socket.onopen = () => {

@@ -16,6 +16,7 @@ import { loadConfig } from "../src/config.ts";
 import { AgentHost } from "../src/host/host.ts";
 import { Store } from "../src/host/store.ts";
 import { FakeDriver } from "../test/fake-driver.ts";
+import { diffOverview } from "../src/web/overview-diff.ts";
 
 const [dataDir, sessionId, countArg] = Deno.args;
 if (!dataDir || !sessionId) {
@@ -64,7 +65,11 @@ await host.start();
 // A page: the sidebar from hello, and this session open.
 JSON.stringify(host.listSessions());
 host.eventsTail(sessionId, 200);
-host.sessionOverview(sessionId);
+let lastOverview: object = JSON.parse(
+  JSON.stringify(host.sessionOverview(sessionId)),
+);
+// What the overviews would have cost as diffs (`overview-diff.ts`).
+let diffBytes = 0;
 let bytes = 0;
 const kinds = new Map<string, number>();
 const sizes = new Map<string, number>();
@@ -85,7 +90,13 @@ host.subscribe((notification) => {
   kinds.set(notification.type, (kinds.get(notification.type) ?? 0) + 1);
   if (notification.type === "overview") {
     if (notification.sessionIds.includes(sessionId)) {
-      sent("overview", host.sessionOverview(sessionId));
+      const overview = JSON.parse(
+        JSON.stringify(host.sessionOverview(sessionId)),
+      );
+      sent("overview", overview);
+      const diff = diffOverview(lastOverview, overview);
+      if (diff) diffBytes += JSON.stringify(diff).length;
+      lastOverview = overview;
     }
   } else if (
     notification.type !== "event" ||
@@ -116,7 +127,7 @@ console.log(
     JSON.stringify(
       [...sizes].map(([type, size]) => [type, Math.round(size / 1024)]),
     )
-  }`,
+  }, overviews as diffs ${(diffBytes / 1024).toFixed(0)} KiB`,
 );
 await host.stop();
 store.close();

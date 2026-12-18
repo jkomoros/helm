@@ -95,6 +95,7 @@ import {
   step,
 } from "./shortcuts.ts";
 import { Connection, type NewCommand } from "./connection.ts";
+import { patchOverview } from "../web/overview-diff.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
 import {
   PARK_FOR,
@@ -470,6 +471,8 @@ export class HelmApp extends LitElement {
   #viewChoice = new ViewChoice(tabStorage());
   /** The open session's overview, as helm last sent it. */
   #overviews = new Map<string, SessionOverview>();
+  /** The version of the newest overview this socket was sent and applied. */
+  #overviewVersion: number | null = null;
   /** Where each family's work stands in git, as last asked. */
   #landing = new Map<string, FamilyLanding>();
   #landingPending = new Set<string>();
@@ -1188,7 +1191,32 @@ export class HelmApp extends LitElement {
         break;
       case "overview":
         this.#overviews.set(message.overview.sessionId, message.overview);
+        this.#overviewVersion = message.version;
         break;
+      case "overview-diff": {
+        // A diff applies only to the overview it was made from; anything
+        // else, and the whole overview is asked for again.
+        const before = this.#overviews.get(message.sessionId);
+        let after: SessionOverview | null = null;
+        if (before && this.#overviewVersion === message.base) {
+          try {
+            after = patchOverview(before, message.diff);
+          } catch {
+            after = null;
+          }
+        }
+        if (after) {
+          this.#overviews.set(message.sessionId, after);
+          this.#overviewVersion = message.version;
+        } else {
+          this.#overviewVersion = null;
+          this.#connection.send({
+            type: "overview",
+            sessionId: message.sessionId,
+          });
+        }
+        break;
+      }
       case "landing":
         this.#landing.set(message.landing.sessionId, message.landing);
         this.#landingPending.delete(message.landing.sessionId);

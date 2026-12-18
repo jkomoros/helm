@@ -297,6 +297,7 @@ import {
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 import { copyable, copyButton, writeClipboard } from "./copy.ts";
+import { copyRange } from "./clean-copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { HEAVY_NOTE, runningPanel, runningRows } from "./running-view.ts";
@@ -556,6 +557,14 @@ export class HelmApp extends LitElement {
   #comments = new CommentDrafts(this.#drafts);
   /** Selected words that Quote and Comment are offered by. */
   #selected: CommentSpot | null = null;
+  /**
+   * The selected range, kept apart from the page's selection: a tap on Copy
+   * may clear that before its click lands.
+   */
+  #selectedRange: Range | null = null;
+  /** Copy was just pressed: the popover says Copied a moment. */
+  #copied = false;
+  #copiedTimer: ReturnType<typeof setTimeout> | null = null;
   /** The comment box, open on a quote. */
   #commenting: CommentSpot | null = null;
   #selectionTimer: ReturnType<typeof setTimeout> | null = null;
@@ -3074,6 +3083,9 @@ export class HelmApp extends LitElement {
     this.#selectionTimer = null;
     const rect = range.getBoundingClientRect();
     const chat = on.hasAttribute("data-quote-seq");
+    this.#selectedRange = range.cloneRange();
+    // Another selection has not been copied yet.
+    if (this.#selected?.quote !== quote) this.#copied = false;
     this.#selected = {
       sessionId,
       ...(chat
@@ -3087,6 +3099,26 @@ export class HelmApp extends LitElement {
       y: rect.bottom,
     };
     this.requestUpdate();
+  }
+
+  /** Copies the selected words, clean, and says so on the button. */
+  #copySelected(): void {
+    const spot = this.#selected;
+    const range = this.#selectedRange;
+    if (!spot) return;
+    const copied = range
+      ? copyRange(range, spot.quote)
+      : writeClipboard(spot.quote);
+    copied.then(() => {
+      this.#copied = true;
+      if (this.#copiedTimer) clearTimeout(this.#copiedTimer);
+      this.#copiedTimer = setTimeout(() => {
+        this.#copiedTimer = null;
+        this.#copied = false;
+        this.requestUpdate();
+      }, 1400);
+      this.requestUpdate();
+    }, () => this.#note("Could not copy"));
   }
 
   /** Puts the selected words in the composer as a chip. */
@@ -9695,6 +9727,8 @@ export class HelmApp extends LitElement {
             ? this.#commenting
             : null,
           quote: () => this.#quoteSelected(),
+          copy: () => this.#copySelected(),
+          copied: this.#copied,
           start: () => this.#startComment(),
           ...(session.kind === "notes"
             ? { keep: () => this.#keepSelected() }

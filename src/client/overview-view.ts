@@ -171,7 +171,7 @@ export interface CommentSpot {
 }
 
 /**
- * Comment and Add to message by a selection, or the one-line box Comment
+ * Comment, Add to message and Copy by a selection, or the one-line box Comment
  * opens. Comment is the default: its box sends the words, with what the user
  * types, to the agent at once. Add to message puts them in the composer as
  * a chip instead, to go with more. Fixed to the window, just below the
@@ -183,6 +183,10 @@ export function commentPopover(options: {
   commenting: CommentSpot | null;
   /** Adds the selection to the composer as a chip. */
   quote: () => void;
+  /** Copies the selection, clean, to the clipboard. */
+  copy: () => void;
+  /** The selection was just copied. */
+  copied: boolean;
   /** Opens the box on the selection. */
   start: () => void;
   /** Keeps the selection on a notes session's Keepers list. */
@@ -202,8 +206,8 @@ export function commentPopover(options: {
   const half = options.commenting
     ? Math.min(210, width / 2 - 8) + 8
     : options.keep
-    ? 150
-    : 110;
+    ? 180
+    : 140;
   const left = Math.min(Math.max(spot.x, half), width - half);
   const top = Math.min(spot.y + 10, height - 70);
   if (!options.commenting) {
@@ -224,6 +228,11 @@ export function commentPopover(options: {
           aria-keyshortcuts="q"
           @click="${options.quote}"
         >Add to message</button>
+        <button
+          title="Copy these words, as plain markdown"
+          aria-live="polite"
+          @click="${options.copy}"
+        >${options.copied ? "Copied" : "Copy"}</button>
         ${options.keep
           ? html`
             <button

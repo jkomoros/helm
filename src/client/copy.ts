@@ -90,15 +90,33 @@ export function copyButton(text: string, extra = ""): TemplateResult {
 }
 
 /**
- * Puts text on the clipboard. The clipboard API needs a secure context, which
- * loopback and the tailnet's https address both are; anywhere else, the old
- * way of copying a selection still works.
+ * Puts text on the clipboard, and with `html` a rich flavour beside it. The
+ * clipboard API needs a secure context, which loopback and the tailnet's
+ * https address both are; anywhere else, the old way of copying a selection
+ * still works.
  */
-export async function writeClipboard(text: string): Promise<void> {
-  if (globalThis.isSecureContext && navigator.clipboard?.writeText) {
+export async function writeClipboard(
+  text: string,
+  html?: string,
+): Promise<void> {
+  if (globalThis.isSecureContext && navigator.clipboard) {
     try {
-      await navigator.clipboard.writeText(text);
-      return;
+      if (
+        html !== undefined && navigator.clipboard.write &&
+        globalThis.ClipboardItem
+      ) {
+        await navigator.clipboard.write([
+          new ClipboardItem({
+            "text/plain": new Blob([text], { type: "text/plain" }),
+            "text/html": new Blob([html], { type: "text/html" }),
+          }),
+        ]);
+        return;
+      }
+      if (navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return;
+      }
     } catch {
       // Refused, as when the page is not focused: try the old way.
     }
@@ -111,10 +129,20 @@ export async function writeClipboard(text: string): Promise<void> {
   area.style.pointerEvents = "none";
   document.body.append(area);
   const focused = document.activeElement as HTMLElement | null;
+  // The copy this fires carries both flavours, set here first.
+  const both = (event: ClipboardEvent) => {
+    if (html === undefined || !event.clipboardData) return;
+    event.clipboardData.setData("text/plain", text);
+    event.clipboardData.setData("text/html", html);
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  document.addEventListener("copy", both, true);
   area.select();
   try {
     if (!document.execCommand("copy")) throw new Error("copy refused");
   } finally {
+    document.removeEventListener("copy", both, true);
     area.remove();
     focused?.focus?.({ preventScroll: true });
   }

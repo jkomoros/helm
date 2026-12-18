@@ -617,13 +617,22 @@ Deno.test("a PR fixes the break when it says so, narrowly", () => {
   const says = (title: string, extra: Partial<PullRow> = {}) =>
     fixesBreak(pr(1, title, extra), breakInfo);
   assert(says("Fix red main"));
-  assert(says('Revert "Add the parser"'));
+  assert(says("Revert the rename", { body: "It broke abc1234." }));
   assert(says("Restore the import", { body: "Broken by abc1234." }));
   assert(says("Fix lint after the rename"));
-  assert(says("Tidy", { headRefName: "fix-main" }));
+  assert(says("Tidy", { headRefName: "fix-ci" }));
   assert(says("Unbreak the build"));
+  assert(
+    fixesBreak(pr(1, "Revert #9"), {
+      ...breakInfo,
+      breaking: "https://github.com/acme/app/pull/9",
+    }),
+  );
   assert(!says("Add a parser"));
   assert(!says("Fix a typo in the README"));
+  assert(!says("Revert the parser"));
+  assert(!says("Fix login redirect", { body: "Fixes lint; adds tests." }));
+  assert(!says("Nav", { headRefName: "fix/main-nav" }));
   assert(!says("Lint config tweaks"));
 });
 
@@ -718,7 +727,10 @@ Deno.test("someone else's fix PR since the break is a quiet line; Fix anyway sti
     // Before the break: not about it.
     pr(3, "Fix red main", { createdAt: "2026-12-16T13:00:00Z" }),
     pr(4, "Add a parser"),
-    pr(5, "Revert the rename", { author: { login: "hixie" } }),
+    pr(5, "Revert the rename", {
+      author: { login: "hixie" },
+      body: "Reverts abc1234.",
+    }),
   ];
   await watch.tick();
   const card = state.status.cards[0];

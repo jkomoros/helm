@@ -325,10 +325,13 @@ reads them). Then, best first:
    sessions, that says it fixes it.
 4. **No one.**
 
-"Says it fixes it" (`fixesBreak`) is narrow on purpose: the title, body or
-branch names the first red commit, or says main or CI is red or broken, or fixes
-main or CI, or is a revert, or fixes a red workflow by name. A miss shows "no
-one on it yet", which is what v1 showed.
+"Says it fixes it" (`fixesBreak`) is narrow on purpose. Anywhere in the PR
+(title, body or branch): the first red commit's SHA, or the number of the PR
+that merged it. In the title or branch only, as a phrase: main or CI is red or
+broken, "unbreak", "fix CI" or "fix main" at its end, or "fix <a red
+workflow>". A PR template's body, a revert of something else, or a branch such
+as `fix/main-nav` says nothing. A miss shows "no one on it yet", which is what
+v1 showed.
 
 The card then reads:
 
@@ -346,7 +349,7 @@ the user again (with the chime of a new card). "Moved" is its `updatedAt` when
 first found, then each new head helm sees; a session with no PR moves only at
 the break. An owner dropped for going quiet is not taken again until its PR has
 a new head. When `gh pr list` fails, the owner found last stands until it goes
-quiet.
+quiet. A session owner archived is no owner.
 
 **Not owners.** A session parked on the repo's `ci-green` is waiting for someone
 else to fix main, not fixing it, so it does not count. A running fixer is the

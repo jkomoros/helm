@@ -7056,19 +7056,23 @@ button.plain.parked-chip {
 /* A red default branch someone is on: the line, an icon, and a menu. */
 .red-ci-line.red-ci-owned {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
 }
 
-.red-ci-owned > span {
+/* It wraps, so the PR link is never cut off. */
+.red-ci-line.red-ci-owned > span {
   flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
 }
 
 .red-ci-owned a {
   color: inherit;
+}
+
+.red-ci-owned > .icon {
+  margin-top: 0.2em;
 }
 
 .red-ci-owned .row-more {

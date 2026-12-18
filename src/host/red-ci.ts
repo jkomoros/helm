@@ -96,33 +96,39 @@ export const PULL_FIELDS =
   "number,title,body,headRefName,headRefOid,createdAt,updatedAt,url,author";
 
 /**
- * Whether a pull request's title, body or branch says it fixes this break:
- * it names the first red commit, says main (or CI) is red or broken, says
- * it fixes main or CI, is a revert, or fixes a red workflow by name. Kept
- * narrow: a miss shows "no one on it", as before.
+ * Whether a pull request says it fixes this break. Anywhere in it (title,
+ * body or branch): the first red commit, or the PR that merged it by number.
+ * In its title or branch only, as a whole phrase: main or CI is red or
+ * broken, "fix CI", "fix main", "unbreak", or "fix <red workflow>". Kept
+ * narrow, since a PR template's body or a branch such as fix/main-nav says
+ * little: a miss shows "no one on it", as before.
  */
 export function fixesBreak(pr: PullRow, info: Info): boolean {
-  const raw = `${pr.title}\n${pr.body ?? ""}\n${pr.headRefName}`
+  const all = `${pr.title}\n${pr.body ?? ""}\n${pr.headRefName}`
     .toLowerCase();
-  const text = raw.replace(/[-_/]+/g, " ");
   const sha7 = (info.sha ?? "").slice(0, 7).toLowerCase();
-  if (sha7.length === 7 && raw.includes(sha7)) return true;
-  if (/^revert\b/.test(pr.title.trim().toLowerCase())) return true;
-  if (
-    /\b(red|broken|failing) (main|ci|build)\b|\bmain is (red|broken)\b|\bunbreak/
-      .test(text)
-  ) {
-    return true;
+  if (sha7.length === 7 && all.includes(sha7)) return true;
+  const merged = /\/pull\/(\d+)$/.exec(info.breaking ?? "")?.[1];
+  if (merged && new RegExp(`(#|/pull/)${merged}\\b`).test(all)) return true;
+  // Title and branch, each a phrase of words.
+  for (const line of [pr.title, pr.headRefName]) {
+    const text = line.toLowerCase().replace(/[^a-z0-9.]+/g, " ").trim();
+    if (
+      /\b(red|broken|failing) (main|ci|build)\b|\bmain is (red|broken)\b/
+        .test(text) || /\bunbreak/.test(text)
+    ) {
+      return true;
+    }
+    const fix = "(fix|fixes|fixing|repair|repairs)( the)?( red| broken)?";
+    if (new RegExp(`\\b${fix} (main|ci|build)$`).test(text)) return true;
+    for (const w of info.workflows) {
+      const name = w.name.toLowerCase().replace(/[^a-z0-9.]+/g, " ").trim();
+      if (!name) continue;
+      const at = new RegExp(`\\b${fix} ${name.replace(/\./g, "\\.")}\\b`);
+      if (at.test(text)) return true;
+    }
   }
-  const acts = /\b(fix|fixes|fixed|fixing|repair|repairs|revert|reverts)\b/;
-  if (!acts.test(text)) return false;
-  if (/\b(fix|fixes|fixing|repair)\b[^\n]{0,30}\b(main|ci)\b/.test(text)) {
-    return true;
-  }
-  return info.workflows.some((w) => {
-    const name = w.name.toLowerCase().replace(/[-_/]+/g, " ").trim();
-    return name.length >= 3 && text.includes(name);
-  });
+  return false;
 }
 
 /** Someone helm takes to be on a break, before the staleness check. */
@@ -652,9 +658,11 @@ export class RedCiWatch {
         "--jq",
         ".[].html_url",
       );
-      if (merged.ok) {
-        info = { ...info, breaking: merged.stdout.trim().split("\n")[0] };
-      }
+      // Asked once: a commit GitHub knows no PR of counts as none.
+      info = {
+        ...info,
+        breaking: merged.ok ? merged.stdout.trim().split("\n")[0] : "",
+      };
     }
     const list = await gh(
       "pr",
@@ -868,7 +876,11 @@ export class RedCiWatch {
         since: row.info.since,
       };
       const fixer = row.fixer ? sessions.get(row.fixer) : undefined;
-      const owner = row.state === "red" ? row.info.owner : undefined;
+      // A session owner archived since the last look is no owner.
+      const stored = row.state === "red" ? row.info.owner : undefined;
+      const gone = stored?.sessionId &&
+        (sessions.get(stored.sessionId)?.archived ?? true);
+      const owner = gone ? undefined : stored;
       if (owner) {
         cards.push({
           ...base,

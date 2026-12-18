@@ -18,6 +18,11 @@ import {
 } from "../host/dreams.ts";
 import type { SpareRun } from "../host/spare-run.ts";
 import type { Spare } from "../host/spare.ts";
+import {
+  type OfferItem,
+  offerKey,
+  type SpareOffer,
+} from "../host/spare-offer.ts";
 
 /** What the Dreams page shows beside the dreams. */
 export interface DreamsContext {
@@ -27,6 +32,10 @@ export interface DreamsContext {
   runs: readonly SpareRun[];
   /** The user's switch: helm starts runs by itself. */
   auto: boolean;
+  /** Offers now, one per account (docs/spare-quota.md §3½). */
+  offers: readonly SpareOffer[];
+  /** Accounts the user said not to offer for. */
+  never: readonly string[];
   /** A profile's short name. */
   name: (profile: string) => string;
   /** Opens a session. */
@@ -80,6 +89,11 @@ export class DreamsPane {
   #options: DreamsPaneOptions;
   #adding = false;
   #open = new Set<string>();
+  /** Each offer's ticks, by its key and reset: what Start these starts. */
+  #ticks = new Map<
+    string,
+    { ticked: Set<string>; keep: Set<string>; more: boolean }
+  >();
 
   constructor(options: DreamsPaneOptions) {
     this.#options = options;
@@ -241,10 +255,189 @@ export class DreamsPane {
     `;
   }
 
+  /** An offer's ticks, the picks ticked when first seen. */
+  #ticksOf(offer: SpareOffer) {
+    const key = `${offerKey(offer)}|${offer.resetsAt}`;
+    let ticks = this.#ticks.get(key);
+    if (!ticks) {
+      ticks = {
+        ticked: new Set(offer.picks.map((item) => item.id)),
+        keep: new Set(),
+        more: false,
+      };
+      this.#ticks.set(key, ticks);
+    }
+    return ticks;
+  }
+
+  /**
+   * One offer: the account, budget and deadline; the picks, ticked, and
+   * more to swap in; a running total; Start these, Not now, Don't offer.
+   */
+  #offer(offer: SpareOffer, context: DreamsContext): TemplateResult {
+    const ticks = this.#ticksOf(offer);
+    const name = context.name(offer.profile);
+    const window = offer.window === "five_hour" ? "5-hour window" : "week";
+    const items = [...offer.picks, ...offer.more];
+    const total = items.filter((item) => ticks.ticked.has(item.id))
+      .reduce((sum, item) => sum + item.cost, 0);
+    const over = total > offer.spendable + 1e-9;
+    const percent = (share: number) => `${Math.round(share * 100)}%`;
+    const line = (item: OfferItem) => {
+      const ticked = ticks.ticked.has(item.id);
+      const keep = ticks.keep.has(item.id);
+      return html`
+        <li class="offer-item ${ticked ? "ticked" : ""}">
+          <label>
+            <input
+              type="checkbox"
+              .checked="${ticked}"
+              @change="${() => {
+                if (ticked) ticks.ticked.delete(item.id);
+                else ticks.ticked.add(item.id);
+                this.#options.update();
+              }}"
+            >
+            <span class="offer-title">${inlineMarkdown(item.title)}</span>
+          </label>
+          <span class="dream-tags muted">
+            ${item.repo.split("/").filter(Boolean).pop()} · ${item.size} ·
+            ${item.ready
+              ? "land it"
+              : item.risk === "safe"
+              ? item.kind === "build" ? "build to a PR" : item.kind
+              : "design only"}${item.accepted ? "" : " · not accepted"}
+            · ~${percent(item.cost)}
+          </span>
+          ${ticked
+            ? html`
+              <button
+                class="plain offer-keep"
+                title="${keep
+                  ? "Keeps going after " + clock(offer.cutoff) +
+                    " as an ordinary session. Tap for bonus only."
+                  : "Bonus only: wrapped up and held at " +
+                    clock(offer.cutoff) + ". Tap to let it keep going."}"
+                @click="${() => {
+                  if (keep) ticks.keep.delete(item.id);
+                  else ticks.keep.add(item.id);
+                  this.#options.update();
+                }}"
+              >${keep ? "keeps going after" : "bonus only"}</button>
+            `
+            : nothing}
+        </li>
+      `;
+    };
+    const ticked = items.filter((item) => ticks.ticked.has(item.id));
+    return html`
+      <section class="spare-offer">
+        <h2>
+          ✦ ${name} has ~${percent(offer.spendable)} of its ${window} spare
+          until ${clock(offer.resetsAt)}
+        </h2>
+        <p class="muted">
+          Quota that would go unused at the reset, even if you came in now
+          with your busiest stretch. What you start runs on ${name} only,
+          paced together to use it, and stops at ${clock(offer.cutoff)}
+          unless you let it keep going.
+        </p>
+        ${offer.empty
+          ? html`<p class="offer-empty">${offer.empty}</p>`
+          : nothing}
+        ${offer.picks.length > 0
+          ? html`<ul class="offer-list">${offer.picks.map(line)}</ul>`
+          : nothing}
+        ${offer.more.length > 0
+          ? ticks.more || offer.picks.length === 0
+            ? html`
+              <h3>More it could take</h3>
+              <ul class="offer-list">${offer.more.map(line)}</ul>
+            `
+            : html`
+              <button
+                class="plain offer-more"
+                @click="${() => {
+                  ticks.more = true;
+                  this.#options.update();
+                }}"
+              >More suggestions (${offer.more.length})</button>
+            `
+          : nothing}
+        <div class="offer-actions">
+          <span class="offer-total ${over ? "over" : ""}">
+            ${ticked.length} ticked · ~${percent(total)} of
+            ~${percent(offer.spendable)}${over ? " (over budget)" : ""}
+          </span>
+          <button
+            class="primary"
+            ?disabled="${ticked.length === 0}"
+            @click="${() =>
+              this.#options.command({
+                kind: "spare-offer",
+                action: "start",
+                profile: offer.profile,
+                window: offer.window,
+                items: ticked.map((item) => ({
+                  id: item.id,
+                  keepGoing: ticks.keep.has(item.id),
+                })),
+              })}"
+          >Start these</button>
+          <button
+            title="Not for this ${window}: asked again after its reset, and not within 12 hours"
+            @click="${() =>
+              this.#options.command({
+                kind: "spare-offer",
+                action: "snooze",
+                profile: offer.profile,
+                window: offer.window,
+              })}"
+          >Not now</button>
+          <button
+            class="plain"
+            title="Never offer spare quota on ${name}; undo it below"
+            @click="${() =>
+              this.#options.command({
+                kind: "spare-offer",
+                action: "never",
+                profile: offer.profile,
+              })}"
+          >Don't offer for ${name}</button>
+        </div>
+      </section>
+    `;
+  }
+
+  /** Accounts not offered for, each with Offer again. */
+  #never(context: DreamsContext): TemplateResult | typeof nothing {
+    if (context.never.length === 0) return nothing;
+    return html`
+      <p class="muted offer-never">
+        Not offered for: ${context.never.map((profile) =>
+          html`
+            ${context.name(profile)}
+            <button
+              class="plain"
+              @click="${() =>
+                this.#options.command({
+                  kind: "spare-offer",
+                  action: "allow",
+                  profile,
+                })}"
+            >Offer again</button>
+          `
+        )}
+      </p>
+    `;
+  }
+
   #spare(context: DreamsContext, ranked: number): TemplateResult {
     const going = context.runs.filter((run) => run.endedAt === null);
+    // An account with an offer above has its card there instead.
     const offered = context.spares.filter((spare) =>
-      !going.some((run) => run.profile === spare.profile)
+      !going.some((run) => run.profile === spare.profile) &&
+      !context.offers.some((offer) => offer.profile === spare.profile)
     );
     if (going.length === 0 && offered.length === 0) return html``;
     return html`
@@ -357,6 +550,7 @@ export class DreamsPane {
             left. One you accepted may land by the repo's usual rules; any
             other stops at its pull request until you accept it.
           </p>
+          ${context.offers.map((offer) => this.#offer(offer, context))}
           ${this.#spare(
             context,
             dreams.filter((d) => d.status === "open").length,
@@ -448,7 +642,7 @@ export class DreamsPane {
               </details>
             `
             : nothing}
-          ${this.#runs(context)}
+          ${this.#never(context)} ${this.#runs(context)}
         </div>
       </main>
     `;

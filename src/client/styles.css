@@ -8183,3 +8183,94 @@ helm-browser-view {
 .team-chip button:hover {
   color: var(--text);
 }
+
+/* The spare-quota offer (docs/spare-quota.md §3½). */
+
+.dot.spare {
+  background: var(--accent);
+}
+
+.spare-offer {
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+  padding: 10px 14px;
+  margin: 10px 0 14px;
+}
+
+.spare-offer h2 {
+  margin: 0 0 4px;
+  font-size: 1.05em;
+  color: var(--accent);
+}
+
+.spare-offer h3 {
+  margin: 10px 0 2px;
+  font-size: 0.95em;
+  color: var(--muted);
+}
+
+.offer-list {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+
+.offer-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+
+.offer-item label {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: 1 1 260px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.offer-item:not(.ticked) .offer-title {
+  color: var(--muted);
+}
+
+.offer-keep {
+  font-size: 0.85em;
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.offer-more {
+  color: var(--accent);
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.offer-empty {
+  color: var(--muted);
+}
+
+.offer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.offer-total {
+  margin-right: auto;
+  color: var(--muted);
+}
+
+.offer-total.over {
+  color: var(--waiting);
+}
+
+.offer-never button {
+  color: var(--accent);
+  cursor: pointer;
+}

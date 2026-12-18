@@ -873,6 +873,26 @@ export const MESSAGE_SCHEMAS: { [T in MessageType]: Shape<MessageBody<T>> } = {
 };
 
 /**
+ * The id of a command the parser refused, if the message is a command that
+ * names one, so the server can answer it with a failed receipt: without one
+ * the page keeps the command pending and sends it again at every reconnect.
+ */
+export function refusedCommandId(data: string): string | null {
+  try {
+    const raw: unknown = JSON.parse(data);
+    if (!isRecord(raw) || raw.type !== "command" || !isRecord(raw.command)) {
+      return null;
+    }
+    const id = raw.command.id;
+    return typeof id === "string" && id.length > 0 && id.length <= 100
+      ? id
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Checks a message from a page. Throws on anything malformed. `issuedBy` is
  * the authenticated user, never something the page said.
  */

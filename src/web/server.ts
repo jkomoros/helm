@@ -31,6 +31,7 @@ import {
   MAX_CATCH_UP,
   PAGE_SIZE,
   parseClientMessage,
+  refusedCommandId,
   type ServerMessage,
   type UpdateStatus,
 } from "./protocol.ts";
@@ -313,10 +314,22 @@ export function createHandler(options: WebServerOptions) {
     try {
       message = parseClientMessage(data, connection.user);
     } catch (error) {
-      send(connection, {
-        type: "error",
-        message: error instanceof Error ? error.message : "Bad message",
-      });
+      const text = error instanceof Error ? error.message : "Bad message";
+      // A command the parser refuses still gets its receipt: without one the
+      // page keeps it pending and sends it again at every reconnect.
+      const commandId = refusedCommandId(data);
+      if (commandId) {
+        send(connection, {
+          type: "receipt",
+          receipt: {
+            commandId,
+            sessionId: null,
+            status: "failed",
+            error: { code: "bad-command", message: text },
+            updatedAt: new Date().toISOString(),
+          },
+        });
+      } else send(connection, { type: "error", message: text });
       return;
     }
     switch (message.type) {

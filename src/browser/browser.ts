@@ -258,11 +258,15 @@ export class Browser implements BrowserView {
       this.#guarded = null;
     });
     try {
-      const page = new Page(launched.cdp, await this.#attach(launched));
+      const page: Page = new Page(launched.cdp, await this.#attach(launched), {
+        casting: () => this.#castOn === page,
+      });
       this.#page = page;
       this.#lastFrame = null;
       launched.cdp.on("Page.screencastFrame", (params, from) => {
-        if (from !== page.session) return;
+        // Frames of no view's cast are a screenshot's (`Page.screenshot`),
+        // which acknowledges them itself.
+        if (from !== page.session || this.#castOn !== page) return;
         // Chrome sends the next frame only once this one is acknowledged.
         launched.cdp.send(
           "Page.screencastFrameAck",

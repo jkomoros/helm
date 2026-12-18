@@ -21,6 +21,18 @@ export interface RpcProcess {
   kill(): void;
   /** Its process id, for the load watch. */
   pid?: number;
+  /**
+   * A process helm's keeper runs (`src/keeper/client.ts`), which outlives a
+   * restart of helm. `handled` says a message is stored and need not be
+   * given again; `hold` gives one to the next helm all the same (a request
+   * still unanswered) until `release`; `detach` lets go without ending it;
+   * `replayed` says a message came from before this helm took it up.
+   */
+  handled?(message: RpcMessage): void;
+  hold?(message: RpcMessage): void;
+  release?(message: RpcMessage): void;
+  detach?(): void;
+  replayed?(message: RpcMessage): boolean;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -155,11 +167,27 @@ export class RpcConnection {
   >();
   #ended: Error | null = null;
 
-  /** `name` is what an error message calls the process. */
-  constructor(process: RpcProcess, name: string, envelope: RpcMessage = {}) {
+  /**
+   * The answer to a request no request of this connection made: one a
+   * previous helm sent to a process it left running.
+   */
+  onStray: ((message: RpcMessage) => void) | null = null;
+
+  /**
+   * `name` is what an error message calls the process. `firstId` numbers
+   * this connection's requests past those a previous helm may still be
+   * waiting on, for a process taken up after a restart.
+   */
+  constructor(
+    process: RpcProcess,
+    name: string,
+    envelope: RpcMessage = {},
+    firstId = 0,
+  ) {
     this.#process = process;
     this.#name = name;
     this.#envelope = envelope;
+    this.#next = firstId;
   }
 
   /**
@@ -213,20 +241,27 @@ export class RpcConnection {
         if ("id" in message && !hasMethod) {
           const waiter = this.#pending.get(message.id as number);
           this.#pending.delete(message.id as number);
-          if (!waiter) continue;
-          waiter.onResponse?.(message);
-          if (isRecord(message.error)) {
-            waiter.reject(
-              new RpcError(String(message.error.message ?? "request failed")),
-            );
+          if (!waiter) {
+            this.onStray?.(message);
           } else {
-            waiter.resolve(message.result);
+            waiter.onResponse?.(message);
+            if (isRecord(message.error)) {
+              waiter.reject(
+                new RpcError(
+                  String(message.error.message ?? "request failed"),
+                ),
+              );
+            } else {
+              waiter.resolve(message.result);
+            }
           }
         } else if (hasMethod && "id" in message) {
           onRequest(message);
         } else if (hasMethod) {
           onNotification(message);
         }
+        // Stored, or answered or held: a later helm need not see it again.
+        this.#process.handled?.(message);
       }
     } finally {
       this.#ended = new Error(`${this.#name} exited.`);

@@ -37,6 +37,10 @@ const GIT_TIMEOUT_MS = 5 * 60 * 1000;
 const IGNORES = `# Written by helm's backup; edits are overwritten.
 # The key that lets a local page drive helm. A new one is made on first start.
 /local-key
+# The keeper's key and port, and helm's tool socket's port (docs/keeper.md):
+# made again as needed, and the key must not leave this Mac.
+/keeper-v*
+/tools.port
 # Backed up as text in ${EXPORT_DIR}/. \`deno task restore\` rebuilds it.
 # Copies of it set aside by hand (helm-before-x.db) stay local.
 /helm*.db*

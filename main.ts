@@ -7,6 +7,7 @@ import { scheduleBackups } from "./src/backup/schedule.ts";
 import { loadConfig } from "./src/config.ts";
 import { AcpDriver } from "./src/host/acp-driver.ts";
 import { ToolSocket } from "./src/host/tool-socket.ts";
+import { Keeper } from "./src/keeper/client.ts";
 import { Browser } from "./src/browser/browser.ts";
 import { ANTIGRAVITY } from "./src/host/antigravity.ts";
 import { ClaudeDriver } from "./src/host/claude-driver.ts";
@@ -68,13 +69,20 @@ const machines = new Machines(enrolment);
 const browser = config.browser.enabled && config.port !== 0
   ? new Browser(config.browser)
   : undefined;
-// helm's own tools for Codex and Antigravity sessions, over a Unix socket.
-const toolSocket = new ToolSocket();
-await toolSocket.start();
-// Made once the host is: until then helm's own "deployed" is not known.
-const live: { deployer?: Deployer } = {};
 // A trial start of new code (`preflightCheckout` in `deploy.ts`).
 const trial = config.port === 0;
+// helm's own tools for Codex and Antigravity sessions, over a loopback
+// socket. On the port the last helm had, so that the processes the keeper
+// kept find it again.
+const toolSocket = new ToolSocket();
+const toolPortFile = join(config.dataDir, "tools.port");
+await toolSocket.start(trial ? 0 : readPort(toolPortFile));
+if (!trial) Deno.writeTextFileSync(toolPortFile, String(toolSocket.port));
+// Runs agent processes so that they outlive a restart (docs/keeper.md).
+// Never for a trial start: what it keeps is the running helm's.
+const keeper = config.keeper && !trial ? new Keeper(config.dataDir) : undefined;
+// Made once the host is: until then helm's own "deployed" is not known.
+const live: { deployer?: Deployer } = {};
 const host = new AgentHost({
   store,
   machines,
@@ -103,6 +111,7 @@ const host = new AgentHost({
           agent: ANTIGRAVITY,
           executable: config.antigravityExecutable,
           tools: toolSocket,
+          keeper,
         }),
       ]
       : []),
@@ -164,6 +173,9 @@ const deployer: Deployer = new Deployer({
     const quiet = host.quiet();
     return quiet.demo || quiet.lowBattery;
   },
+  // Antigravity's turns run on under the keeper: a restart costs them nothing.
+  survives: (session) =>
+    keeper !== undefined && session.provider === "antigravity",
   restart: (commit) => {
     setCurrent(projectDir, commit);
     void stop();
@@ -247,3 +259,13 @@ async function stop() {
 }
 Deno.addSignalListener("SIGINT", stop);
 Deno.addSignalListener("SIGTERM", stop);
+
+/** A port written down by an earlier helm, or 0 for any. */
+function readPort(path: string): number {
+  try {
+    const port = Number(Deno.readTextFileSync(path).trim());
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : 0;
+  } catch {
+    return 0;
+  }
+}

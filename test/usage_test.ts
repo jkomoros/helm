@@ -755,3 +755,40 @@ Deno.test("Claude's scoped weekly limit is read whether claimed or not", () => {
     null,
   );
 });
+
+Deno.test("the top-tier model's weekly limit holds only work on that model", () => {
+  // a refuses the top-tier model's week; b is busier overall but takes it.
+  const refusing = [
+    on("a", "seven_day", 0.2),
+    on("a", SCOPE_WINDOW, 1, { status: "rejected" }),
+    on("b", "seven_day", 0.5),
+  ];
+  assertEquals(pickOf(["a", "b"], refusing, none, { now: NOW }), "a");
+  assertEquals(
+    pickOf(["a", "b"], refusing, none, { now: NOW, topTier: false }),
+    "a",
+  );
+  assertEquals(
+    pickOf(["a", "b"], refusing, none, { now: NOW, topTier: true }),
+    "b",
+  );
+  // Only a refusing it: none for top-tier work, a for any other.
+  assertEquals(
+    pickOf(["a"], refusing, none, { now: NOW, topTier: true }),
+    null,
+  );
+  assertEquals(pickOf(["a"], refusing, none, { now: NOW }), "a");
+  // Near full on it, not refusing: tight for top-tier work only.
+  const near = [
+    on("a", "seven_day", 0.2),
+    on("a", SCOPE_WINDOW, 0.95),
+    on("b", "seven_day", 0.5),
+  ];
+  assertEquals(pickOf(["a", "b"], near, none, { now: NOW }), "a");
+  assertEquals(
+    pickOf(["a", "b"], near, none, { now: NOW, topTier: true }),
+    "b",
+  );
+  assertEquals(profileLoad(near.slice(0, 2), NOW), 0.2);
+  assertEquals(profileLoad(near.slice(0, 2), NOW, true), 0.95);
+});

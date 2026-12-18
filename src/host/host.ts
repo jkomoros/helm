@@ -277,6 +277,7 @@ import { turnSucceeded } from "./dialect.ts";
 import { claudeScopeLimit, SCOPE_WINDOW } from "./usage-scope.ts";
 import { codexWindows } from "./codex-driver.ts";
 import { blockedUntil, chooseProfile, shortRisk } from "../client/usage.ts";
+import { DEFAULT_TOP_TIER, isTopTier } from "../client/top-tier.ts";
 import {
   PullFinder,
   pullLinks,
@@ -3106,9 +3107,10 @@ export class AgentHost implements HostApi {
    * The profile a new session starts on when none is named: of the
    * provider's everyday profiles signed in, the one whose quota is most at
    * risk of going unused, by the limits it last reported and their pace
-   * (`chooseProfile`, the same rule the page's form follows).
+   * (`chooseProfile`, the same rule the page's form follows). `model` is
+   * the one the session will run, when known; left out, its default.
    */
-  #startProfile(provider: ProviderId): string {
+  #startProfile(provider: ProviderId, model?: string | null): string {
     // An account a team is pacing itself on gets other new work last, so
     // the user's own work does not crowd the team out or read as it
     // running ahead (docs/session-groups.md §4).
@@ -3132,6 +3134,7 @@ export class AgentHost implements HostApi {
       {
         preferred: this.#defaultProfile(provider),
         now: this.#now(),
+        topTier: this.#runsTopTier(provider, model),
         login: (profile) =>
           this.#signedOut.has(profile)
             ? "signed-out"
@@ -3140,6 +3143,23 @@ export class AgentHost implements HostApi {
             : "unknown",
       },
     )?.profile ?? this.#defaultProfile(provider);
+  }
+
+  /**
+   * Whether a new session of the provider on `model` (left out, the
+   * provider's default, as its profiles list it) runs a top-tier model, so
+   * that model's own weekly limit decides its account too.
+   */
+  #runsTopTier(provider: ProviderId, model?: string | null): boolean {
+    const models = this.#profiles(provider).flatMap((profile) =>
+      this.#models.get(profile) ?? []
+    );
+    const id = model || models.find((each) => each.default)?.id;
+    return isTopTier(
+      id,
+      models,
+      this.#config.topTierModels ?? DEFAULT_TOP_TIER,
+    );
   }
 
   /** When a profile's usage limit lifts, ms; null if it is not blocked. */
@@ -8445,7 +8465,8 @@ export class AgentHost implements HostApi {
           "make one with Claude.",
       );
     }
-    const profile = command.profile ?? this.#startProfile(provider);
+    const profile = command.profile ??
+      this.#startProfile(provider, command.model);
     if (!this.#profiles(provider).includes(profile)) {
       throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
     }
@@ -8791,7 +8812,7 @@ export class AgentHost implements HostApi {
           `your turn.`,
       );
     }
-    const profile = pin ? pin.profile : this.#startProfile(provider);
+    const profile = pin ? pin.profile : this.#startProfile(provider, model);
     // Nothing new goes into a usage limit: `#startProfile` skips a blocked
     // account, so one picked blocked means every one is.
     const blocked = this.#blockedUntil(profile);

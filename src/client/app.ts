@@ -4,12 +4,10 @@
  */
 
 import { foldedAsks } from "../host/folded-asks.ts";
-import { proposalTerms, proposalWhere } from "../host/proposal.ts";
 import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
 import { PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
 import type {
-  ApprovalAsk,
   CheckoutReport,
   DirectoryInfo,
   FamilyLanding,
@@ -30,7 +28,6 @@ import type {
   RedCiCard,
   RedCiStatus,
   RemoteCpuStatus,
-  SendDraft,
   SessionDetails,
   SessionOverview,
   SessionRecord,
@@ -39,7 +36,7 @@ import type {
   TemplateSuggestion,
 } from "../host/types.ts";
 import type { ClaimsSummary } from "../host/claims/types.ts";
-import { type Dream, isAccepted } from "../host/dreams.ts";
+import type { Dream } from "../host/dreams.ts";
 import type {
   ServerMessage,
   UpdateFailure,
@@ -60,24 +57,7 @@ import { ClaimsPane } from "./claims-view.ts";
 import { SENT_TAG } from "../host/claims/policy.ts";
 import { sendOnChord } from "./keys.ts";
 import { keycap, MAC, tip } from "./keycaps.ts";
-import {
-  NO,
-  questionParts,
-  type QuickAnswer,
-  readQuestion,
-  YES,
-} from "./answers.ts";
-import {
-  type Decision,
-  type DecisionAnswer,
-  decisionCard,
-} from "./decision-view.ts";
-import {
-  inlineMarkdown,
-  markdown,
-  plainInline,
-  renderMarkdown,
-} from "./markdown.ts";
+import { plainInline } from "./markdown.ts";
 import {
   afterPark,
   caughtUpNote,
@@ -149,10 +129,9 @@ import {
   needsText,
   questionAnswers,
   questionDrafts,
-  sessionNeeds,
 } from "./held-model.ts";
-import { heldCard, needsView, panelDraft } from "./held-view.ts";
-import { openPanelCard, openPanelNote, panelState } from "./panel-view.ts";
+import { needsView, panelDraft } from "./held-view.ts";
+import { openPanelNote, panelState } from "./panel-view.ts";
 import {
   type CommentDraft,
   CommentDrafts,
@@ -209,14 +188,10 @@ import {
   answerPending,
   answerUnread,
   archiveAsk,
-  archiveHeld,
   contextGauge,
-  DRAFT_FOLDED_ROWS,
-  draftRows,
   fullModelId,
   nextAfterArchive,
   offeredModel,
-  prefilledLink,
   serviceAndModel,
 } from "./session-model.ts";
 import { choiceLabel, isTopTier } from "./top-tier.ts";
@@ -301,8 +276,8 @@ import {
 } from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
-import { copyButton, writeClipboard } from "./copy.ts";
-import { cleanCopy, copyRange } from "./clean-copy.ts";
+import { writeClipboard } from "./copy.ts";
+import { copyRange } from "./clean-copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { HEAVY_NOTE, runningPanel, runningRows } from "./running-view.ts";
@@ -333,6 +308,15 @@ import {
   remoteCpuView,
   spares,
 } from "./limits-view.ts";
+import {
+  archiveLine,
+  decisionCards,
+  type DecisionsCtx,
+  heldCardView,
+  needsOf,
+  openPanelCardView,
+  overageCard,
+} from "./decisions-view.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
@@ -7850,128 +7834,90 @@ export class HelmApp extends LitElement {
 
   /** What a session waits on the human for, in a few words, if anything. */
   #needs(session: SessionRecord) {
-    // A change shipped or its CI broke: a line of its own, not a question.
-    if (session.lifecycle && !session.asks && this.#heldCount(session) === 0) {
-      return {
-        text: session.lifecycle.text,
-        more: 0,
-        lifecycle: session.lifecycle.failed
-          ? "failed" as const
-          : "done" as const,
-      };
-    }
-    if (session.overage === "held") {
-      return { text: "allow usage credits?", more: 0 };
-    }
-    const acts = this.#held.get(session.id) ?? [];
-    if (acts.length > 0) return sessionNeeds(acts);
-    // Counted by the host, not yet sent to this page.
-    if (session.heldCount > 0) {
-      return { text: "answer a request", more: session.heldCount - 1 };
-    }
-    // A message another session sent it, held for the human's yes.
-    if (session.busVets) {
-      // A session an agent proposed outside its own repository.
-      if (session.busVetProposed) {
-        return { text: "start a proposed session?", more: 0 };
-      }
-      // A child's brief held because its account is paused.
-      if (this.#isPaused(session.profile) && session.parentId) {
-        return { text: "start on a paused account?", more: 0 };
-      }
-      return { text: "pass on a message?", more: session.busVets - 1 };
-    }
-    // Its family burns fast, or was throttled for it.
-    return session.burn
-      ? {
-        text: session.burn.throttled
-          ? "throttled: burning fast"
-          : "burning fast",
-        more: 0,
-      }
-      : null;
+    return needsOf({
+      held: this.#held,
+      heldCount: (each) => this.#heldCount(each),
+      isPaused: (profile) => this.#isPaused(profile),
+    }, session);
   }
 
-  /**
-   * A session stopped for spending usage credits: the human lets it, for
-   * this session, or leaves it stopped.
-   */
-  #overageCard(session: SessionRecord): TemplateResult {
-    const busy = `overage:${session.id}`;
-    const answer = (decision: "allow" | "deny") =>
-      this.#command(
-        { kind: "answer-overage", sessionId: session.id, decision },
-        busy,
-      );
-    return html`
-      <div class="held-list">
-        <section class="held overage" tabindex="0" aria-label="Usage credits">
-          <div class="held-head">
-            <strong>This session started using usage credits (extra usage).
-              Allow it for this session?</strong>
-          </div>
-          <div class="held-reason">
-            helm stopped it as soon as ${this.#profileName(
-              session.profile,
-            )} said
-            so; anything spent before then is spent. Allowed, it may use them
-            on this account from now on, and carries on. Not allowed, it stays
-            stopped.
-          </div>
-          <div class="held-actions">
-            <span class="spacer"></span>
-            <button
-              class="held-deny"
-              ?disabled="${this.#busy.has(busy)}"
-              @click="${() => answer("deny")}"
-            >Keep it stopped</button>
-            <button
-              class="primary held-allow"
-              ?disabled="${this.#busy.has(busy)}"
-              @click="${() => answer("allow")}"
-            >Allow for this session</button>
-          </div>
-        </section>
-      </div>
-    `;
-  }
-
-  /**
-   * What the session waits on the user for, each as a decision card (see
-   * `decision-view.ts`): a request to be archived, something to do outside
-   * helm, a wait that ran out, a pitch or plan to decide on, a question.
-   * On the overview, a pitch or plan is its own mark card, so it is left
-   * out here.
-   */
-  #decisions(session: SessionRecord, view: SessionView): Decision[] {
-    return [
-      // The chat offers it under the closing words instead: `#archiveLine`.
-      view === "overview" ? this.#archiveDecision(session) : null,
-      this.#actionDecision(session),
-      this.#deadlineDecision(session),
-      view === "chat" ? this.#markDecision(session) : null,
-      // The chat draws it in the transcript, under the brief.
-      view === "overview" ? this.#startDecision(session) : null,
-      this.#questionDecision(session),
-    ].filter((each): each is Decision => each !== null);
-  }
-
-  #decisionCards(
-    session: SessionRecord,
-    view: SessionView,
-  ): TemplateResult | typeof nothing {
-    const decisions = this.#decisions(session, view);
-    if (decisions.length === 0) return nothing;
-    const ui = {
-      open: this.#overviewOpen,
-      toggle: (key: string) => {
+  /** What the Needs you cards read of the page, and the actions they offer. */
+  #decisionsCtx(): DecisionsCtx {
+    return {
+      description: this.#description,
+      sessions: this.#sessions,
+      held: this.#held,
+      overviews: this.#overviews,
+      currentId: this.#currentId,
+      transcript: this.#transcript,
+      busy: this.#busy,
+      overviewOpen: this.#overviewOpen,
+      expandedHeld: this.#expandedHeld,
+      sendEdits: this.#sendEdits,
+      sendOpen: this.#sendOpen,
+      sendEditing: this.#sendEditing,
+      heldCount: (session) => this.#heldCount(session),
+      isPaused: (profile) => this.#isPaused(profile),
+      profileName: (profile) => this.#profileName(profile),
+      replyFiles: (key) => this.#replyFiles(key),
+      draft: (key) => this.#drafts.get(key),
+      setDraft: (key, value) => this.#drafts.set(key, value),
+      alwaysAllow: (act) => this.#alwaysAllow(act),
+      refresh: () => this.requestUpdate(),
+      toggleOpen: (key) => {
         if (!this.#overviewOpen.delete(key)) this.#overviewOpen.add(key);
         this.requestUpdate();
       },
+      toggleHeld: (key) => {
+        if (!this.#expandedHeld.delete(key)) this.#expandedHeld.add(key);
+        this.requestUpdate();
+      },
+      setSendEdit: (key, value) => {
+        if (value === undefined) this.#sendEdits.delete(key);
+        else this.#sendEdits.set(key, value);
+      },
+      toggleSendOpen: (key) => {
+        if (!this.#sendOpen.delete(key)) this.#sendOpen.add(key);
+        this.requestUpdate();
+      },
+      toggleSendEditing: (key) => {
+        const editing = this.#sendEditing.has(key);
+        if (editing) this.#sendEditing.delete(key);
+        else this.#sendEditing.add(key);
+        this.requestUpdate();
+        if (!editing) {
+          void this.updateComplete.then(() =>
+            this.querySelector<HTMLTextAreaElement>(
+              `.send-draft[data-key="${CSS.escape(key)}"]`,
+            )?.focus()
+          );
+        }
+      },
+      forgetSend: (key) => {
+        this.#sendEdits.delete(key);
+        this.#sendOpen.delete(key);
+        this.#sendEditing.delete(key);
+      },
+      command: (command, busy) => this.#command(command, busy),
+      tell: (session, text, busy, quoted, files, quick) =>
+        this.#tell(session, text, busy, quoted, files, quick),
+      archive: (session, busy) => this.#archive(session, true, busy),
+      setRead: (session, state) => this.#setRead(session, state),
+      note: (message) => this.#note(message),
+      setView: (sessionId, view) => this.#setView(sessionId, view),
+      approve: (sessionId, mark) => this.#approve(sessionId, mark),
+      pushBack: (sessionId, mark, text, files) =>
+        this.#pushBackWith(sessionId, mark, text, files),
+      answer: (act, decision, card, always) =>
+        this.#answer(act, decision, card, always),
+      panelSend: (panel, card) => this.#panelSend(panel, card),
+      closePanel: (panel) =>
+        this.#command({
+          kind: "panel-close",
+          sessionId: panel.sessionId,
+          panelId: panel.id,
+        }, panel.id),
     };
-    return html`<div class="decision-list on-${view}">${
-      decisions.map((each) => decisionCard(each, ui))
-    }</div>`;
   }
 
   /** Sends the user's words to a session; true once helm has them. */
@@ -8000,771 +7946,6 @@ export class HelmApp extends LitElement {
         : {}),
     }, busy);
     return receipt.status === "succeeded";
-  }
-
-  /**
-   * A session's request to be archived, when it is the user's to answer:
-   * Archive, where it can be brought back; or words that say not yet,
-   * which give it more to do and then turn the request down. The request
-   * stands through later turns otherwise, so a question asked another way
-   * leaves it offered.
-   */
-  #archiveDecision(session: SessionRecord): Decision | null {
-    const reason = archiveAsk(session);
-    if (reason === null) return null;
-    const busy = `archive-ask:${session.id}`;
-    const held = archiveHeld(session);
-    return {
-      key: `archive:${session.id}`,
-      tone: "archive",
-      label: held
-        ? "Asked to be archived; helm held it"
-        : "Asks to be archived",
-      ask: html`${markdown(reason || "It says its work is done.")}${
-        held ? html`<p class="archive-refused">${held}</p>` : nothing
-      }`,
-      answers: [{
-        label: held ? "Archive anyway" : "Archive",
-        title: "Archive it. You can unarchive it later.",
-        primary: true,
-        key: "y",
-        run: () => this.#archive(session, true, busy),
-      }],
-      box: {
-        placeholder: "Not yet: tell it what is left…",
-        send: "Send",
-        title: "Keep it, and tell it this",
-        attach: this.#replyFiles(`archive:${session.id}`),
-        run: async (text, files) => {
-          const sent = await this.#tell(session, text, busy, undefined, files);
-          if (sent) {
-            await this.#command(
-              { kind: "dismiss-archive-request", sessionId: session.id },
-              busy,
-            );
-          }
-          return sent;
-        },
-      },
-      quiet: [{
-        label: "Keep it, say nothing",
-        title: "Turn the request down without telling it anything",
-        run: () =>
-          this.#command(
-            { kind: "dismiss-archive-request", sessionId: session.id },
-            busy,
-          ),
-      }],
-      busy: this.#busy.has(busy),
-    };
-  }
-
-  /**
-   * In the chat, a session's request to be archived, when it is the user's
-   * to answer: one line right under its closing words, where the eye is
-   * when the turn ends, with Archive and Keep. Words that say not yet go in
-   * the composer; the request stands through them, as on the overview.
-   */
-  #archiveLine(session: SessionRecord): TemplateResult | typeof nothing {
-    const reason = archiveAsk(session);
-    if (reason === null) return nothing;
-    const busy = `archive-ask:${session.id}`;
-    const working = this.#busy.has(busy);
-    const held = archiveHeld(session);
-    return html`
-      <div class="item archive-line" role="group" aria-label="Asks to be archived">
-        <span
-          class="archive-line-text"><strong>${held
-            ? "Asked to be archived; helm held it"
-            : "Ready to archive"}</strong>${reason
-            ? html`
-              · <span title="${plainInline(reason)}">${inlineMarkdown(
-                reason,
-              )}</span>
-            `
-            : nothing}</span>
-        <span class="archive-line-actions">
-          <button
-            class="primary"
-            ?disabled="${working}"
-            title="${held
-              ? `${held} Archive it anyway; you can unarchive it later.`
-              : "Archive it. You can unarchive it later."}"
-            @click="${() => this.#archive(session, true, busy)}"
-          >${held ? "Archive anyway" : "Archive"}</button>
-          <button
-            ?disabled="${working}"
-            title="Keep it: turn the request down"
-            @click="${() =>
-              this.#command(
-                { kind: "dismiss-archive-request", sessionId: session.id },
-                busy,
-              )}"
-          >Keep</button>
-        </span>
-      </div>
-    `;
-  }
-
-  /**
-   * A session held unstarted for the user's yes, on the overview: one an
-   * agent proposed outside its own repository, or a child's brief on a
-   * paused account. The same question the chat asks under the brief, with
-   * the brief folded in. It takes no words: nothing reaches it unstarted.
-   */
-  #startDecision(session: SessionRecord): Decision | null {
-    if (!session.busVets || this.#currentId !== session.id) return null;
-    const held = heldStart(this.#transcript);
-    if (!held) return null;
-    const busy = `vet:${held.messageId}`;
-    const vet = (allow: boolean) => () =>
-      this.#command({
-        kind: "vet-bus-message",
-        sessionId: session.id,
-        messageId: held.messageId,
-        allow,
-      }, busy);
-    const who = html`<a href="#/s/${held.from}">${
-      held.fromTitle ||
-      held.from
-    }</a>`;
-    const briefKey = `start:${held.messageId}:brief`;
-    const briefOpen = this.#overviewOpen.has(briefKey);
-    return {
-      key: `start:${held.messageId}`,
-      tone: "action",
-      label: held.proposed
-        ? "Start a proposed session?"
-        : "Start it on a paused account?",
-      ask: html`
-        <p>${held.proposed
-          ? html`${who} proposes this session, ${
-            proposalWhere(held.proposal, held.proposed)
-          }. ${proposalTerms(held.proposal)}${
-            held.paused
-              ? html`
-                It would run on ${held.paused}, an account you paused.
-              `
-              : nothing
-          }`
-          : html`${who} asked for this session on ${held.paused}, an account
-            you paused. It starts only if you say so; if not, it is archived
-            and its parent is told.`}</p>
-        ${held.said
-          ? html`
-            <p class="muted">Your words, which it passed on:</p>
-            <blockquote class="start-said">${held.said}</blockquote>
-          `
-          : nothing}
-        ${held.brief
-          ? html`
-            <button class="plain decision-more" aria-expanded="${briefOpen}"
-              @click="${() => {
-                if (!this.#overviewOpen.delete(briefKey)) {
-                  this.#overviewOpen.add(briefKey);
-                }
-                this.requestUpdate();
-              }}">${briefOpen ? "Hide its brief" : "Read its brief"}</button>
-            ${briefOpen
-              ? html`<div class="start-brief">${markdown(held.brief)}</div>`
-              : nothing}
-          `
-          : nothing}
-      `,
-      answers: [{
-        label: "Start it",
-        title: "Give it its brief: it starts now",
-        primary: true,
-        key: "y",
-        run: vet(true),
-      }, {
-        label: "Don't start",
-        title: "Archive it unstarted; the proposer is told",
-        key: "x",
-        run: vet(false),
-      }],
-      busy: this.#busy.has(busy),
-    };
-  }
-
-  /**
-   * What a session waits on the user to do outside helm (`waiting_on_user`):
-   * each command in it with a Copy button, and Done, which tells the agent
-   * the user did it.
-   */
-  #actionDecision(session: SessionRecord): Decision | null {
-    if (!session.asks || session.awaits?.kind !== "action") return null;
-    // A guess from its last words, once it asked to be archived, is about
-    // that: the archive card answers it.
-    if (session.awaits.approve?.guessed && archiveAsk(session) !== null) {
-      return null;
-    }
-    if (session.awaits.send) {
-      return this.#sendDecision(session, session.awaits.send);
-    }
-    if (session.awaits.approve) {
-      return this.#approvalDecision(session, session.awaits.approve);
-    }
-    const dream = session.awaits.dream
-      ? this.#description?.dreams.find((each) =>
-        each.id === (session.awaits as { dream?: string }).dream
-      )
-      : undefined;
-    if (
-      dream && !isAccepted(dream) && dream.status !== "done" &&
-      dream.status !== "dropped"
-    ) {
-      return this.#dreamDecision(session, dream);
-    }
-    const action = session.awaits.action;
-    const busy = `waiting:${session.id}`;
-    const parts = action.split(/`([^`\n]+)`/);
-    const words = this.#newestWords(session);
-    return {
-      key: `action:${session.id}:${action}`,
-      tone: "action",
-      label: "Waiting on you to",
-      ask: html`<p>${
-        parts.map((part, index) =>
-          index % 2 === 0
-            ? inlineMarkdown(part)
-            : html`<code>${part}</code>${copyButton(part, "waiting-copy")}`
-        )
-      }</p>`,
-      answers: [{
-        label: "Done",
-        title: "Tell it you have done this",
-        primary: true,
-        key: "y",
-        run: () =>
-          this.#command(
-            {
-              kind: "prompt",
-              sessionId: session.id,
-              text: `Done: ${action}`,
-              quick: true,
-            },
-            busy,
-          ),
-      }],
-      box: {
-        placeholder: "Tell it something different…",
-        send: "Send",
-        title: "Send, with what it asked quoted",
-        attach: this.#replyFiles(`action:${session.id}`),
-        run: (text, files) =>
-          this.#tell(
-            session,
-            text,
-            busy,
-            { quote: action, seq: words.seq },
-            files,
-          ),
-      },
-      busy: this.#busy.has(busy),
-    };
-  }
-
-  /**
-   * A dream the session waits on the user to accept (a park on
-   * `dream-accepted`, as a spare-quota run's merge refusal suggests): the
-   * item itself, with Accept and Drop, which save it as Dreams' own buttons
-   * do. Its wait sees the change and wakes it; nothing is said for the user.
-   */
-  #dreamDecision(session: SessionRecord, dream: Dream): Decision {
-    const busy = `dream:${session.id}`;
-    const words = this.#newestWords(session);
-    const save = (status: string) => () =>
-      void this.#command(
-        { kind: "save-dream", dreamId: dream.id, fields: {}, status },
-        busy,
-      );
-    const answers: DecisionAnswer[] = [{
-      label: "Accept",
-      title: "Accept it, as in Dreams: it may land, and the session wakes",
-      primary: true,
-      key: "y",
-      // Accept on a proposal is `open`; on one under way, its own status.
-      run: save(dream.status === "proposed" ? "open" : dream.status),
-    }, {
-      label: "Drop",
-      title: "Take it off Dreams; the session wakes and is told",
-      key: "x",
-      run: save("dropped"),
-    }];
-    if (dream.pr && /^https?:\/\//.test(dream.pr)) {
-      const link = dream.pr;
-      answers.push({
-        label: "Open PR ↗",
-        title: `Open ${link}`,
-        run: () => void open(link, "_blank", "noopener"),
-      });
-    }
-    return {
-      key: `dream:${session.id}:${dream.id}`,
-      tone: "pitch",
-      label: "Wants you to accept the dream",
-      ask: html`<p class="approve-act"><strong>${
-        inlineMarkdown(dream.title)
-      }</strong></p>${dream.body ? markdown(dream.body) : nothing}`,
-      long: dream.body.length > 400,
-      answers,
-      box: {
-        placeholder: "Tell it something else…",
-        send: "Send",
-        title: "Send it these words",
-        attach: this.#replyFiles(`dream:${session.id}`),
-        run: (text, files) =>
-          this.#tell(session, text, busy, {
-            quote: dream.title,
-            seq: words.seq,
-          }, files),
-      },
-      busy: this.#busy.has(busy),
-    };
-  }
-
-  /**
-   * An act the agent stopped short of for the user's go
-   * (`request_approval`), or helm guessed it waits on their go from its
-   * last words: Approve, which gives it the user's words "Approved: <act>"
-   * and nothing more, Don't, and a box to tell it something else.
-   */
-  #approvalDecision(session: SessionRecord, ask: ApprovalAsk): Decision {
-    if (ask.handoff) return this.#handoffDecision(session, ask);
-    if (ask.model) return this.#modelDecision(session, ask);
-    const busy = `approve:${session.id}`;
-    const words = this.#newestWords(session);
-    // A guessed act is the agent's sentence: quoted, not repeated. One it
-    // asked for is named in the words themselves.
-    const quoted = ask.guessed ? { quote: ask.act, seq: words.seq } : undefined;
-    const say = (text: string) => () => {
-      this.#tell(session, text, busy, quoted, [], true);
-    };
-    // A brief left for the user to copy belongs in a proposed session.
-    const copy = ask.step === true && /\b(?:copy|paste)\b/i.test(ask.act);
-    const answers: DecisionAnswer[] = ask.step
-      ? [
-        ...(copy
-          ? [{
-            label: "Propose as a session",
-            title: "Ask it to propose the session itself, for your one tap",
-            primary: true,
-            key: "y" as const,
-            run: say(
-              "Don't leave it for me to copy: propose it with " +
-                "spawn_session, its cwd set to the directory it is for, " +
-                "and I'll start it with one tap.",
-            ),
-          }]
-          : []),
-        {
-          label: "Done",
-          title: "Tell it you did it, as your message",
-          ...(copy ? {} : { primary: true, key: "y" as const }),
-          run: say("Done."),
-        },
-      ]
-      : [{
-        label: "Approve",
-        title: "Give it your go, as your message",
-        primary: true,
-        key: "y",
-        run: say(ask.guessed ? "Approved: go ahead." : `Approved: ${ask.act}`),
-      }, {
-        label: "Don't",
-        title: "Tell it no",
-        key: "x",
-        run: say(
-          ask.guessed
-            ? "Not approved: don't do it."
-            : `Not approved: don't ${ask.act}`,
-        ),
-      }];
-    if (ask.link) {
-      const link = ask.link;
-      answers.push({
-        label: "Open ↗",
-        title: `Open ${link}`,
-        run: () => void open(link, "_blank", "noopener"),
-      });
-    }
-    return {
-      key: `approve:${session.id}:${ask.act}`,
-      tone: "pitch",
-      label: ask.step
-        ? "Seems to wait for you"
-        : ask.guessed
-        ? "Seems to wait for your go"
-        : "Wants your go to",
-      ask: ask.guessed
-        ? html`<blockquote class="approve-act">${
-          markdown(ask.act)
-        }</blockquote>`
-        : html`<p class="approve-act"><strong>${ask.act}</strong></p>${
-          ask.detail ? markdown(ask.detail) : nothing
-        }`,
-      answers,
-      box: {
-        placeholder: "No, or tell it something else…",
-        send: "Send",
-        title: "Send it these words",
-        attach: this.#replyFiles(`approve:${session.id}`),
-        run: (text, files) => this.#tell(session, text, busy, quoted, files),
-      },
-      ...(ask.guessed
-        ? {
-          quiet: [{
-            label: "Not waiting on me",
-            title: "helm read it wrong: mark it done, as Mark as done does",
-            run: () => this.#setRead(session, "done"),
-          }],
-        }
-        : {}),
-      busy: this.#busy.has(busy),
-    };
-  }
-
-  /**
-   * A model the agent suggested for itself (`suggest_model`): Switch, which
-   * changes its model as the header's picker does and then tells it, as the
-   * user's words, which wakes it if idle; Keep, which tells it the user kept
-   * the one it is on.
-   */
-  #modelDecision(session: SessionRecord, ask: ApprovalAsk): Decision {
-    const model = ask.model!;
-    const busy = `approve:${session.id}`;
-    return {
-      key: `model:${session.id}:${model.id}`,
-      tone: "pitch",
-      label: "Suggests another model",
-      ask:
-        html`<p class="approve-act"><strong>Switch to ${model.label}?</strong>
-          It is on ${model.fromLabel}.</p>${
-          ask.detail ? markdown(ask.detail) : nothing
-        }`,
-      answers: [{
-        label: "Switch",
-        title: `Switch it to ${model.label}, and tell it`,
-        primary: true,
-        key: "y",
-        run: async () => {
-          const receipt = await this.#command(
-            { kind: "set-model", sessionId: session.id, model: model.id },
-            busy,
-          );
-          if (receipt.status !== "succeeded") return;
-          await this.#tell(
-            session,
-            `Switched you to ${model.label}. Carry on.`,
-            busy,
-            undefined,
-            [],
-            true,
-          );
-        },
-      }, {
-        label: `Keep ${model.fromLabel}`,
-        title: "Tell it you kept the model it is on",
-        key: "x",
-        run: () =>
-          void this.#tell(
-            session,
-            `Kept you on ${model.fromLabel}, not ${model.label}. Carry on.`,
-            busy,
-            undefined,
-            [],
-            true,
-          ),
-      }],
-      box: {
-        placeholder: "Or tell it something else…",
-        send: "Send",
-        title: "Send it these words",
-        attach: this.#replyFiles(`approve:${session.id}`),
-        run: (text, files) => this.#tell(session, text, busy, undefined, files),
-      },
-      busy: this.#busy.has(busy),
-    };
-  }
-
-  /**
-   * A hand-off the agent proposed (`propose_handoff`): Hand off, which
-   * sends the session it named this one's original request as the user's
-   * words and archives this one; Keep here, which tells it to carry on.
-   */
-  #handoffDecision(session: SessionRecord, ask: ApprovalAsk): Decision {
-    const handoff = ask.handoff!;
-    const busy = `approve:${session.id}`;
-    const target = this.#sessions.get(handoff.to);
-    const title = target?.title ?? handoff.toTitle;
-    return {
-      key: `handoff:${session.id}:${handoff.to}`,
-      tone: "pitch",
-      label: "Thinks another session should handle this",
-      ask: html`<p class="approve-act">
-          <strong>${session.title}</strong> thinks
-          <a href="#/s/${handoff.to}">${title}</a>${
-        target?.archived ? " (archived)" : ""
-      } should handle this.
-        </p>${ask.detail ? markdown(ask.detail) : nothing}`,
-      answers: [{
-        label: "Hand off",
-        title: `Send ${title} this session's original request, as your ` +
-          "words, and archive this one",
-        primary: true,
-        key: "y",
-        run: async () => {
-          const receipt = await this.#command(
-            { kind: "handoff", sessionId: session.id },
-            busy,
-          );
-          if (receipt.status === "succeeded") {
-            this.#note(`Handed to ${title}`);
-            location.hash = `#/s/${handoff.to}`;
-          }
-        },
-      }, {
-        label: "Keep here",
-        title: "Tell it to carry on with the task itself",
-        key: "x",
-        run: () =>
-          void this.#tell(
-            session,
-            `Keep here: don't hand this off to ${title}; carry on with it ` +
-              "yourself.",
-            busy,
-            undefined,
-            [],
-            true,
-          ),
-      }],
-      box: {
-        placeholder: "Or tell it something else…",
-        send: "Send",
-        title: "Send it these words",
-        attach: this.#replyFiles(`approve:${session.id}`),
-        run: (text, files) => this.#tell(session, text, busy, undefined, files),
-      },
-      busy: this.#busy.has(busy),
-    };
-  }
-
-  /**
-   * A message the agent drafted for the user to send someone
-   * (`ask_user_to_send`): the draft to edit, Copy, Open where it gave a
-   * link, and Sent, which takes it out of Needs you. The box passes their
-   * reply back to the agent, as the user's own message. helm sends nothing
-   * anywhere: the user does.
-   */
-  #sendDecision(session: SessionRecord, draft: SendDraft): Decision {
-    const busy = `send:${session.id}`;
-    const key = `send:${session.id}:${draft.message}`;
-    const text = () => this.#sendEdits.get(key) ?? draft.message;
-    const answers: DecisionAnswer[] = [{
-      label: "Copy",
-      title: "Copy the message, to paste where you send it",
-      primary: true,
-      key: "y",
-      run: () =>
-        // The markdown as written, for GitHub, chat or email; beside it the
-        // same drawn as bare HTML, for an editor that pastes formatting.
-        writeClipboard(text(), draftHtml(text())).then(
-          () => this.#note("Copied the message"),
-          () => this.#note("Could not copy: select the text and copy it"),
-        ),
-    }];
-    if (draft.link) {
-      const link = draft.link;
-      answers.push({
-        label: "Open ↗",
-        title: `Open ${link}`,
-        // A new GitHub issue opens with the draft's title and body in it.
-        run: () => void open(prefilledLink(link, text()), "_blank", "noopener"),
-      });
-    }
-    answers.push({
-      label: "Sent",
-      title: "You sent it: take it out of Needs you",
-      key: "x",
-      run: () => {
-        this.#sendEdits.delete(key);
-        this.#sendOpen.delete(key);
-        this.#sendEditing.delete(key);
-        this.#setRead(session, "done");
-        this.#note(`Marked the message to ${draft.to} sent`);
-      },
-    });
-    // The draft shows drawn, as it will read once sent; Edit shows the
-    // markdown to change, Done draws it again. A long one shows folded,
-    // with More to show it whole; Copy takes it whole either way.
-    const rows = draftRows(text());
-    const long = rows > DRAFT_FOLDED_ROWS;
-    const whole = this.#sendOpen.has(key);
-    const editing = this.#sendEditing.has(key);
-    const toggleEdit = () => {
-      if (editing) this.#sendEditing.delete(key);
-      else this.#sendEditing.add(key);
-      this.requestUpdate();
-      if (!editing) {
-        void this.updateComplete.then(() =>
-          this.querySelector<HTMLTextAreaElement>(
-            `.send-draft[data-key="${CSS.escape(key)}"]`,
-          )?.focus()
-        );
-      }
-    };
-    return {
-      key,
-      tone: "action",
-      label: `Send to ${plainInline(draft.to)} · ${plainInline(draft.via)}`,
-      ask: html`
-        ${editing
-          ? html`
-            <textarea
-              class="send-draft ${long && whole ? "whole" : ""}"
-              data-key="${key}"
-              rows="${long && !whole ? DRAFT_FOLDED_ROWS : rows}"
-              aria-label="The message to send ${draft.to}, as markdown"
-              .value="${text()}"
-              @input="${(event: Event) =>
-                this.#sendEdits.set(
-                  key,
-                  (event.target as HTMLTextAreaElement).value,
-                )}"
-            ></textarea>
-          `
-          : markdown(
-            text(),
-            undefined,
-            `md send-draft-view ${long && !whole ? "folded" : ""}`,
-          )}
-        <div class="send-draft-tools">
-          ${long
-            ? html`
-              <button
-                class="plain decision-more"
-                title="${whole ? "Fold the message" : "Show the whole message"}"
-                @click="${() => {
-                  if (whole) this.#sendOpen.delete(key);
-                  else this.#sendOpen.add(key);
-                  this.requestUpdate();
-                }}"
-              >${whole ? "Less" : "More"}</button>
-            `
-            : nothing}
-          <button
-            class="plain decision-more send-draft-edit"
-            title="${editing
-              ? "Show the message as it will read"
-              : "Change the message, as markdown"}"
-            @click="${toggleEdit}"
-          >${editing ? icon("check") : icon("pencil")}${editing
-            ? "Done"
-            : "Edit"}</button>
-        </div>
-      `,
-      answers,
-      box: {
-        placeholder: `${draft.to}'s reply, to pass on…`,
-        send: "Pass to agent",
-        title: `Send it ${draft.to}'s reply, as your message`,
-        run: async (reply) => {
-          const sent = await this.#tell(
-            session,
-            `${draft.to} replied on ${draft.via}:\n\n${reply}`,
-            busy,
-          );
-          if (sent) this.#sendEdits.delete(key);
-          return sent;
-        },
-      },
-      busy: this.#busy.has(busy),
-    };
-  }
-
-  /**
-   * A wait of the session's own that reached its deadline with nothing it
-   * waited on having happened: Wake now, or Stop waiting.
-   */
-  #deadlineDecision(session: SessionRecord): Decision | null {
-    if (!session.asks || session.awaits?.kind !== "deadline") return null;
-    const awaits = session.awaits;
-    const busy = `wait:${session.id}`;
-    const act = (action: "wake" | "stop") => () =>
-      this.#command({ kind: "wait", sessionId: session.id, action }, busy);
-    return {
-      key: `deadline:${session.id}`,
-      tone: "wait",
-      label: `Its wait ran out: nothing happened in ${awaits.days}d`,
-      ask: html`<p>It waited for: ${inlineMarkdown(awaits.summary)}</p>`,
-      answers: [{
-        label: "Wake now",
-        title: "Wake it, saying its wait ran out",
-        primary: true,
-        key: "y",
-        run: act("wake"),
-      }, {
-        label: "Stop waiting",
-        title: "Leave it be: it waits on nothing now",
-        key: "x",
-        run: act("stop"),
-      }],
-      box: {
-        placeholder: "Tell it something different…",
-        send: "Send",
-        title: "Wake it with these words",
-        attach: this.#replyFiles(`deadline:${session.id}`),
-        run: (text, files) => this.#tell(session, text, busy, undefined, files),
-      },
-      busy: this.#busy.has(busy),
-    };
-  }
-
-  /**
-   * A pitch or plan the agent marked, waiting on the user's decision, in
-   * the chat: what it says (whole behind "Read it all"), Approve, and words
-   * that push back on it.
-   */
-  #markDecision(session: SessionRecord): Decision | null {
-    const awaits = session.awaits;
-    if (
-      !session.asks || (awaits?.kind !== "pitch" && awaits?.kind !== "plan")
-    ) {
-      return null;
-    }
-    const mark = this.#overviews.get(session.id)?.marks.find((each) =>
-      each.seq === awaits.mark
-    );
-    if (!mark) return null;
-    const busy = `decide:${mark.seq}`;
-    return {
-      key: `mark:${mark.seq}`,
-      tone: "pitch",
-      label: `Its ${mark.label} v${mark.version} waits on you`,
-      ask: markdown(mark.text),
-      long: mark.text.length > 500 || mark.text.split("\n").length > 10,
-      answers: [{
-        label: "Approve",
-        title: `Approve this ${mark.label}`,
-        primary: true,
-        key: "y",
-        run: () => this.#approve(session.id, mark),
-      }],
-      box: {
-        placeholder: "Push back: tell it what to change…",
-        send: "Push back",
-        title: `Send, and record that you pushed back on this ${mark.label}`,
-        attach: this.#replyFiles(`mark:${session.id}:${mark.seq}`),
-        run: (text, files) => this.#pushBackWith(session.id, mark, text, files),
-      },
-      quiet: [{
-        label: "Open the overview",
-        title: "See it with its reviews and what changed",
-        run: () => this.#setView(session.id, "overview"),
-      }],
-      busy: this.#busy.has(busy),
-    };
   }
 
   #approve(sessionId: string, mark: OverviewMark): void {
@@ -8804,118 +7985,6 @@ export class HelmApp extends LitElement {
       ...(text ? { note: text } : {}),
     }, busy);
     return true;
-  }
-
-  /**
-   * The question a session's last words ended on, when that is why it waits
-   * on the user: the question whole, the words before it, and answers that
-   * fit it: its choices, Yes and No for a plain yes-or-no question, or for
-   * an open one only the box. A quiet "Not a question" marks it done when
-   * helm read wrong.
-   */
-  #questionDecision(session: SessionRecord): Decision | null {
-    if (!session.asks || session.awaits || !session.question) return null;
-    const question = session.question;
-    const words = this.#newestWords(session);
-    const quoted = { quote: question, seq: words.seq };
-    const busy = `answer:${session.id}`;
-    const read = readQuestion(question, words.text);
-    const parts = questionParts(question, words.text);
-    const answer = (each: QuickAnswer) => () => {
-      this.#tell(session, each.text, busy, quoted, [], true);
-    };
-    const answers: DecisionAnswer[] = read.kind === "choices"
-      ? read.choices.map((each) => ({
-        label: plainInline(each.label),
-        title: `Answer: ${each.text}`,
-        run: answer(each),
-      }))
-      : read.kind === "yes-no"
-      ? [{
-        label: YES.label,
-        title: "Answer yes, with the question quoted",
-        primary: true,
-        key: "y",
-        run: answer(YES),
-      }, {
-        label: NO.label,
-        title: "Answer no, with the question quoted",
-        key: "x",
-        run: answer(NO),
-      }]
-      : [];
-    return {
-      key: `question:${session.id}:${question}`,
-      tone: "asks",
-      label: "Asks you",
-      ask: markdown(parts.ask),
-      lead: parts.lead,
-      context: parts.context,
-      answers,
-      other: read.kind === "choices",
-      box: {
-        placeholder: read.kind === "open"
-          ? "Your answer…"
-          : "Tell it something different…",
-        main: read.kind === "open",
-        send: read.kind === "open" ? "Answer" : "Send",
-        title: "Send, with the question quoted",
-        attach: this.#replyFiles(`question:${session.id}`),
-        run: (text, files) => this.#tell(session, text, busy, quoted, files),
-      },
-      quiet: [{
-        label: "Not a question",
-        title: "It asks nothing: mark it done, as Mark as done does",
-        run: () => this.#setRead(session, "done"),
-      }],
-      busy: this.#busy.has(busy),
-    };
-  }
-
-  /** The agent's newest words in the open session's chat, if they show. */
-  #newestWords(session: SessionRecord): { text: string; seq?: number } {
-    const reply = this.#currentId === session.id
-      ? newestReply(this.#transcript)
-      : null;
-    return reply && !reply.streaming
-      ? { text: reply.text, seq: reply.seq }
-      : { text: "" };
-  }
-
-  #heldCard(act: HeldAct): TemplateResult {
-    return heldCard(act, {
-      busy: this.#busy.has(act.id),
-      expanded: this.#expandedHeld,
-      toggle: (key) => {
-        if (!this.#expandedHeld.delete(key)) this.#expandedHeld.add(key);
-        this.requestUpdate();
-      },
-      answer: (decision, card, always) =>
-        this.#answer(act, decision, card, always),
-      alwaysAllow: this.#alwaysAllow(act),
-      draft: (key) => this.#drafts.get(key),
-      setDraft: (key, value) => this.#drafts.set(key, value),
-      refresh: () => this.requestUpdate(),
-    });
-  }
-
-  #openPanelCard(panel: OpenPanel): TemplateResult {
-    return openPanelCard(panel, {
-      busy: this.#busy.has(panel.id),
-      draft: (key) => this.#drafts.get(key),
-      expanded: this.#expandedHeld,
-      toggle: (key) => {
-        if (!this.#expandedHeld.delete(key)) this.#expandedHeld.add(key);
-        this.requestUpdate();
-      },
-      send: (card) => this.#panelSend(panel, card),
-      close: () =>
-        this.#command({
-          kind: "panel-close",
-          sessionId: panel.sessionId,
-          panelId: panel.id,
-        }, panel.id),
-    });
   }
 
   /** Sends what an open panel gave, with the human's words, if any. */
@@ -9662,12 +8731,20 @@ export class HelmApp extends LitElement {
             .notes="${session.kind === "notes"}"
           ></helm-transcript>
         </div>
-        ${session.overage === "held" ? this.#overageCard(session) : nothing}
-        ${view === "chat" ? this.#decisionCards(session, view) : nothing}
+        ${session.overage === "held"
+          ? overageCard(this.#decisionsCtx(), session)
+          : nothing}
+        ${view === "chat"
+          ? decisionCards(this.#decisionsCtx(), session, view)
+          : nothing}
         ${(held.length > 0 || panels.length > 0) && view === "chat"
           ? html`<div class="held-list">${
-            held.map((act) => this.#heldCard(act))
-          }${panels.map((panel) => this.#openPanelCard(panel))}</div>`
+            held.map((act) => heldCardView(this.#decisionsCtx(), act))
+          }${
+            panels.map((panel) =>
+              openPanelCardView(this.#decisionsCtx(), panel)
+            )
+          }</div>`
           : nothing}
         ${session.role === "claims"
           ? html`
@@ -9818,11 +8895,11 @@ export class HelmApp extends LitElement {
       sessions: this.#sessions,
       held: (each) =>
         view === "chat" && each === id ? [] : this.#held.get(each) ?? [],
-      heldCard: (act) => this.#heldCard(act),
+      heldCard: (act) => heldCardView(this.#decisionsCtx(), act),
       panels: view === "chat"
         ? []
         : (this.#panels.get(id) ?? []).map((panel) =>
-          this.#openPanelCard(panel)
+          openPanelCardView(this.#decisionsCtx(), panel)
         ),
       landing: this.#landing.get(id) ?? null,
       landingPending: this.#landingPending.has(id),
@@ -9844,7 +8921,7 @@ export class HelmApp extends LitElement {
         this.#pushBackWith(id, mark, text, files),
       replyFiles: (key) => this.#replyFiles(key),
       decisions: view === "overview"
-        ? this.#decisionCards(session, view)
+        ? decisionCards(this.#decisionsCtx(), session, view)
         : nothing,
       family: this.#familyStrip(session),
       since: !session.parentId && this.#overviews.get(id)
@@ -10469,7 +9546,9 @@ export class HelmApp extends LitElement {
       : "";
     if (main && main.tailKey !== tailKey) {
       main.tailKey = tailKey;
-      main.tail = session ? this.#archiveLine(session) : nothing;
+      main.tail = session
+        ? archiveLine(this.#decisionsCtx(), session)
+        : nothing;
       main.requestUpdate();
     }
     for (const view of [main, nested]) {
@@ -10669,11 +9748,4 @@ function store(key: string, value: string): void {
 /** Who said a chip's words, in a word or two. */
 function chipWho(who: string | undefined): string {
   return !who || who === "agent" ? "agent" : who;
-}
-
-/** A draft to send drawn as bare HTML, for the clipboard's rich flavour. */
-function draftHtml(text: string): string {
-  const box = document.createElement("div");
-  box.innerHTML = renderMarkdown(text, false);
-  return cleanCopy(box).html;
 }

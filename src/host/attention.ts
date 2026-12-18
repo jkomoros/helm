@@ -36,7 +36,11 @@
  *
  * Apart from both, a change of its that shipped or whose CI broke
  * (`helm.lifecycle.changed`, from the lifecycle watch) is a notice for the
- * human until they open the session or say it is done, working or not.
+ * human, working or not. Good news is told until they open the session; it
+ * is a line on its row, not an item of Needs you. A failure is in Needs you
+ * with a card on the session's own overview, so opening the session does
+ * not clear it: Done on that card does, or the change's next news (CI
+ * passing, a stage no longer failing).
  */
 
 import type { AttentionState } from "./store.ts";
@@ -65,7 +69,10 @@ export function attentionOf(
   return notice ? { ...attention, lifecycle: notice } : attention;
 }
 
-/** A change's notice the human has not yet seen or said is done. */
+/**
+ * A change's notice the human has not yet seen (good news) or said is done
+ * (a failure, which waits on them with a card until they do).
+ */
 export function lifecycleNotice(
   session: Pick<StoredSession, "archived" | "role">,
   state: AttentionState | undefined,
@@ -74,7 +81,8 @@ export function lifecycleNotice(
   if (
     !event || event.cleared || session.archived ||
     session.role === "claims" ||
-    event.seq <= state.seenSeq || event.seq <= state.doneSeq
+    (!event.failed && event.seq <= state.seenSeq) ||
+    event.seq <= state.doneSeq
   ) return undefined;
   return {
     seq: event.seq,

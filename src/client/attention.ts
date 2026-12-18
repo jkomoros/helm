@@ -92,11 +92,24 @@ export function quiet(
 }
 
 /**
+ * Whether a change's notice waits on the human: a failure does, as a card
+ * on the session's overview with Done; good news is a line on its row only.
+ * Needs you and the overview both ask this, so neither lists what the
+ * other does not.
+ */
+export function lifecycleNeedsYou(
+  notice: { failed: boolean } | undefined,
+): boolean {
+  return notice?.failed === true;
+}
+
+/**
  * Whether a session waits on the human: a held act, usage credits, a
- * message held for their yes, or a question its turn ended on. An archived
- * one does not, whatever it still holds: it is out of "Needs you" and the
- * tab's count, and what it holds shows again if it is unarchived. Nor does
- * a quiet one: parked, or waiting on something else.
+ * message held for their yes, a question its turn ended on, or a change
+ * whose CI broke. An archived one does not, whatever it still holds: it is
+ * out of "Needs you" and the tab's count, and what it holds shows again if
+ * it is unarchived. Nor does a quiet one: parked, or waiting on something
+ * else.
  */
 export function waitsOnYou(
   session:
@@ -111,7 +124,7 @@ export function waitsOnYou(
   if (session.archived || quiet(session)) return false;
   return held > 0 || session.overage === "held" || session.asks ||
     (session.busVets ?? 0) > 0 || session.burn !== undefined ||
-    session.lifecycle !== undefined;
+    lifecycleNeedsYou(session.lifecycle);
 }
 
 /**
@@ -136,7 +149,7 @@ export function waitingCount(
     if (session.archived || quiet(session)) continue;
     // A change that shipped is good news, not a count; a CI failure is one.
     count += heldOf(session.id) + (session.asks ? 1 : 0) +
-      (session.busVets ?? 0) + (session.lifecycle?.failed ? 1 : 0);
+      (session.busVets ?? 0) + (lifecycleNeedsYou(session.lifecycle) ? 1 : 0);
   }
   return count;
 }

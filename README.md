@@ -748,9 +748,12 @@ look reuses the pull-request and check caches. When a watched change's furthest
 stage moves forward (landed, deployed, active) or its CI settles failing or
 passing, helm writes `helm.lifecycle.changed` to that session's log, once: what
 it last saw is kept, so a restart does not tell anything again. The line shows
-in the transcript and in **Needs you** ("CI failing on #34: lint", red; "Change
-deployed: v1.4.2 installed", quiet) until the user opens the session or marks it
-done (Done on a parent's overview). **Sounds**: the error tone for a CI failure,
+in the transcript and on the session's row. Good news ("Change deployed: v1.4.2
+installed", quiet) stays on the row until the user opens the session; it is no
+item of **Needs you**, as nothing there is owed. A failure ("CI failing on #34:
+lint", red) is in **Needs you**, with a card on the session's overview (and its
+parent's) whose Done clears it; opening the session does not, nor does anything
+but Done or the change's next news. **Sounds**: the error tone for a CI failure,
 the soft done chime for landed or shipped, none for CI passing; muted with the
 sound toggle, and silent for a session the user is watching. The agent is not
 woken. An idle one whose CI failed is told so on helm's channel, without a turn

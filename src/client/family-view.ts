@@ -126,9 +126,22 @@ export function familyStrip<S extends FamilySession>(
     family.children.length > 0 ? family.archivedChildren : [],
     `family:children:${self.id}`,
   );
+  // A session of the user's own that another started: where it came from.
+  const from = above.length === 0 && self.startedFrom
+    ? html`
+      <div class="fam-line fam-from">
+        <span class="fam-label"
+          title="It is not that session's child: it reports to nobody"
+        >started from</span>
+        <a class="fam-crumb" href="${placeHash(self.startedFrom.sessionId)}"
+          @click="${() => context.go(self.startedFrom!.sessionId)}"
+        ><span class="fam-name">${self.startedFrom.title}</span></a>
+      </div>
+    `
+    : nothing;
   return html`
     <nav class="ov-family" aria-label="This session's family">
-      ${crumbs}
+      ${from}${crumbs}
       ${beside === nothing && below === nothing ? nothing : html`
         <div class="fam-line fam-kin">${beside}${below}</div>
       `}

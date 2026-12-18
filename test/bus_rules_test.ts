@@ -203,7 +203,7 @@ Deno.test("a bus child listening on work of its own takes a place, and the user'
   await host.stop();
 });
 
-Deno.test("a child runs on its parent's model, and may name a cheaper one but not a costlier", async () => {
+Deno.test("a child runs on its parent's model, may name a cheaper one, and a costlier one is only proposed", async () => {
   const { host, driver, store, start, execute } = await rig();
   driver.models = ["haiku", "sonnet", "opus"].map((id, i) => ({
     id,
@@ -238,9 +238,15 @@ Deno.test("a child runs on its parent's model, and may name a cheaper one but no
     name: "costlier",
     model: "opus",
   });
-  assertEquals(costlier.isError, true);
-  assertStringIncludes(costlier.text, "only the user");
-  assertEquals(modelOf("costlier"), undefined);
+  // Only the user gives a session a costlier model: held for their yes.
+  assertEquals(costlier.isError, false, costlier.text);
+  assertStringIncludes(costlier.text, "Proposed session");
+  assertStringIncludes(costlier.text, "opus costs more than sonnet");
+  assertEquals(modelOf("costlier"), "opus");
+  assertEquals(
+    host.listSessions().find((s) => s.title === "costlier")?.busVetProposed,
+    true,
+  );
 
   // The provider reports the full id, which is not the one a model is
   // chosen by.
@@ -256,6 +262,6 @@ Deno.test("a child runs on its parent's model, and may name a cheaper one but no
     name: "still costlier",
     model: "opus",
   });
-  assertEquals(still.isError, true);
+  assertStringIncludes(still.text, "Proposed session");
   await host.stop();
 });

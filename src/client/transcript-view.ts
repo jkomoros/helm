@@ -4,6 +4,7 @@
  * session of thousands of events costs what its last screenfuls cost.
  */
 
+import { proposalTerms, proposalWhere } from "../host/proposal.ts";
 import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { guard } from "lit/directives/guard.js";
 import { repeat } from "lit/directives/repeat.js";
@@ -557,14 +558,11 @@ export class TranscriptView extends LitElement {
                 ? html`
                   <a href="#/s/${item.from}">${item.fromTitle ||
                     item.from}</a>
-                  proposes this session, in <code>${item.proposed}</code>,
-                  outside its own repository. Its brief is above. Nothing
-                  has started: it starts only if you say so, as a child that
-                  reports back to it, never with wider permissions. Starting
-                  it also trusts that directory's own instructions, settings
-                  and hooks, as you would when first starting a session
-                  there. If you say no, it is archived and the proposer is
-                  told.${item.paused
+                  proposes this session, ${proposalWhere(
+                    item.proposal,
+                    item.proposed,
+                  )}. Its brief is above. ${proposalTerms(item.proposal)}${item
+                      .paused
                     ? html`
                       It would run on ${item.paused}, an account you
                                           paused.

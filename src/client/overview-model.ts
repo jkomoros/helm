@@ -5,6 +5,7 @@
  * `overview-view.ts` draws it.
  */
 
+import type { HeldProposal } from "../host/proposal.ts";
 import type {
   FamilyLanding,
   MemberLanding,
@@ -375,12 +376,16 @@ export interface HeldStart {
   messageId: string;
   from: string;
   fromTitle: string;
-  /** The directory it is proposed in, outside the proposer's repository. */
+  /** The directory it is proposed in, for the user's yes. */
   proposed?: string;
+  /** With `proposed`: why it waits on the user. */
+  proposal?: HeldProposal;
   /** The paused account it would run on. */
   paused?: string;
   /** The brief it starts with once the user says yes. */
   brief: string;
+  /** The user's own words the proposer carried with it, verified by helm. */
+  said?: string;
 }
 
 /** The open held start in the open session's transcript, if there is one. */
@@ -401,8 +406,12 @@ export function heldStart(transcript: Transcript | null): HeldStart | null {
       from: vet.from,
       fromTitle: vet.fromTitle,
       ...(vet.proposed ? { proposed: vet.proposed } : {}),
+      ...(vet.proposal ? { proposal: vet.proposal } : {}),
       ...(vet.paused ? { paused: vet.paused } : {}),
       brief: brief?.type === "bus" ? brief.text : "",
+      ...(brief?.type === "bus" && brief.relay
+        ? { said: brief.relay.text }
+        : {}),
     };
   }
   return null;

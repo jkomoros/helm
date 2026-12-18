@@ -77,6 +77,7 @@ import type { OverviewFold } from "./overview.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { MAX_SUMMARY, WaitError } from "./waits.ts";
 import { attentionOf } from "./attention.ts";
+import { type HeldProposal, proposalOf, proposalWhere } from "./proposal.ts";
 import { type ArchiveGate, gateRefusal, gateWhy } from "./archive-gate.ts";
 import {
   assessBurn,
@@ -261,6 +262,16 @@ export interface SpawnRequest {
    * its brief waits for the user's yes, which also trusts the directory.
    */
   proposed?: true;
+  /**
+   * The agent asked for a session of the user's own, not a child: held for
+   * the user's yes, and on it, started with no parent (`release`).
+   */
+  topLevel?: true;
+  /**
+   * Set by the host: the model asked for costs more than the parent's
+   * (`over`), so the child is a proposal, held for the user's yes.
+   */
+  costlier?: { model: string; over: string | null };
   /**
    * Refuses if the parent may no longer start it. Called as the session is
    * made: the user may have stopped, archived or narrowed the parent while
@@ -641,6 +652,14 @@ sessions at once. ${choice}
   tap; then it is your child and reports to you. helm already asks them: do not
   ask them to start it as well (no question, AskUserQuestion or "needs
   your tap"), or they see one decision twice. End your turn, or carry on.
+- **When the user asks for a model, name it in spawn_session's \`model\` and
+  pass their words with \`relay\`.** Left out, the session runs on your own
+  model. One costlier than yours is held for the user's tap the same way, with
+  the model on its card. The result names the model the session got: check
+  it against what was asked.
+- **When the user asks for "a new session" or a top-level one, pass
+  \`topLevel: true\`.** It is held for their tap, and once started it is a
+  session of their own, not your child: it never reports to you.
 - To start sessions as part of a pitch or plan, propose them with
   spawn_session before you mark it, in the same turn: the marked card lists
   them, each with its directory and brief, and the user's Approve starts
@@ -1133,10 +1152,13 @@ function declinedNotice(
   start: string,
   paused?: string,
   proposed?: string,
+  proposal?: HeldProposal,
 ): string {
   if (proposed) {
     return `From helm, not the user's words: the user declined the session ` +
-      `you proposed, ${label(target)}, in ${proposed}. It was never ` +
+      `you proposed, ${label(target)}, ${
+        proposalWhere(proposal, proposed, "proposer")
+      }. It was never ` +
       `started, and is archived. Do not propose it again or ask the user ` +
       `to start it by hand: do without, or say in your turn what you ` +
       `needed, for the user to read.`;
@@ -1199,6 +1221,7 @@ export function busEnvelope(
     | "awaitsApproval"
     | "declinedStart"
     | "declinedProposal"
+    | "proposal"
   >,
   from: StoredSession,
   relation: BusRelation,
@@ -1217,10 +1240,17 @@ export function busEnvelope(
         message.text,
         message.declinedStart,
         message.declinedProposal,
+        message.proposal,
       )
     }`;
   }
-  const head = type === "spawn"
+  const head = type === "spawn" && message.proposal?.topLevel
+    ? `${tag} This session was proposed by helm session ${label(from)}, ` +
+      `and the user started it as a session of their own: it is not your ` +
+      `parent, and you do not report to it. Its brief follows. ` +
+      `${NOT_THE_USER} When your turn ends, your final message is the ` +
+      `user's to read.`
+    : type === "spawn"
     ? `${tag} This session was started by helm session ${label(from)}, ` +
       `your parent. Its brief follows. ${NOT_THE_USER} When your turn ends, ` +
       `your final message is sent to your parent as your report, so end ` +
@@ -1459,6 +1489,10 @@ export class Bus {
           "resets; helm puts a child on an account not about to hit its " +
           "5-hour limit when it can. For work in another repository, set " +
           "`cwd` to it: helm holds the session for the user's one tap. " +
+          "A `model` costlier than yours, or `topLevel`, is held for the " +
+          "user's tap the same way. When the user asked for a model, name " +
+          "it in `model` and pass their words with `relay`; the result says " +
+          "the model the session got. " +
           "To start sessions as part of a plan or pitch, propose them " +
           "before you mark it, in the same turn: the user's Approve of the " +
           "mark starts them. " +
@@ -1505,8 +1539,19 @@ export class Bus {
           model: {
             type: "string",
             description:
-              "A model id helm offers, no costlier than your own. Left " +
-              "out, the model you run on.",
+              "A model id helm offers. Left out, the model you run on. " +
+              "One costlier than yours is proposed, not started: helm " +
+              "holds the session until the user says yes. Name it whenever " +
+              "the user asked for a model.",
+            optional: true,
+          },
+          topLevel: {
+            type: "boolean",
+            description: "true: a session of the user's own, not your " +
+              'child, for when the user asks for "a new session" or a ' +
+              "top-level one. Always held for the user's tap. Once started " +
+              "it has no parent: its final message goes to nobody, not to " +
+              "you, and you cannot message, wait for or stop it.",
             optional: true,
           },
           name: {
@@ -2281,8 +2326,11 @@ export class Bus {
     const sessions = store.listSessions();
     const { cwd, proposed } = this.#childDirectory(parent, args.cwd);
     const depth = this.#lineage(parent, sessions).length - 1;
-    // A proposal is the user's to start, so depth does not refuse it.
-    if (!proposed && depth >= this.#config.maxDepth) {
+    // A session of the user's own is held for their tap, like a proposal.
+    const topLevel = args.topLevel === true || args.topLevel === "true";
+    // A proposal is the user's to start, so depth does not refuse it; nor a
+    // top-level one, which starts with no parent.
+    if (!proposed && !topLevel && depth >= this.#config.maxDepth) {
       throw new BusError(
         `this session is ${depth} generation(s) below the one the user ` +
           `started, and helm allows ${this.#config.maxDepth} ` +
@@ -2363,6 +2411,7 @@ export class Bus {
         ...(reviews ? { reviews } : {}),
         ...(providerNamed ? { providerNamed } : {}),
         ...(proposed ? { proposed } : {}),
+        ...(topLevel ? { topLevel: true as const } : {}),
       });
     } finally {
       const held = (this.#spawning.get(parent.id) ?? 1) - 1;
@@ -2373,11 +2422,29 @@ export class Bus {
     const brief = store.undeliveredBus(childId)[0]?.native as
       | BusReceived
       | undefined;
+    const on = `on ${child.model ?? "its provider's default model"}`;
     if (brief?.proposed) {
-      return `Proposed session ${label(child)} in ${child.cwd}. It is ` +
-        `outside your repository, so it starts only when the user says ` +
-        `yes in Needs you; helm has not started it. When it starts it is ` +
-        `your child and reports to you. If the user says no, you are told. ` +
+      const why = proposalOf(brief.proposal);
+      const because = [
+        ...(why.outside ? ["it is outside your repository"] : []),
+        ...(why.costlier
+          ? [
+            `${why.costlier.model} costs more than ${
+              why.costlier.over ?? "the model you run on"
+            }`,
+          ]
+          : []),
+        ...(why.topLevel ? ["it is a top-level session"] : []),
+      ].join(", and ");
+      return `Proposed session ${label(child)} in ${child.cwd}, ${on}. ` +
+        `Because ${because}, it starts only when the user says yes in ` +
+        `Needs you; helm has not started it. ${
+          why.topLevel
+            ? "When it starts it is a session of the user's own, not your " +
+              "child: it never reports to you, and you cannot message, " +
+              "wait for or stop it."
+            : "When it starts it is your child and reports to you."
+        } If the user says no, you are told. ` +
         `helm already lists it under Needs you for the user's tap: do not ` +
         `ask the user to start it (no question, no AskUserQuestion, no ` +
         `"needs your tap"), or they see one decision twice, and do not ` +
@@ -2386,18 +2453,20 @@ export class Bus {
         `starts it. End your turn, or carry on.`;
     }
     if (brief?.paused) {
-      return `Created session ${label(child)} in ${child.cwd}, on a ` +
+      return `Created session ${label(child)} in ${child.cwd}, ${on}, on a ` +
         `${PROVIDERS[child.provider].label} account the user has paused. ` +
         `helm holds its brief until the user says yes in Needs you; then ` +
         `it starts. If they say no, you are told. Do not ask again.`;
     }
     if (store.undeliveredBus(childId).length > 0) {
-      return `Created session ${label(child)} in ${child.cwd}, but helm is ` +
+      return `Created session ${label(child)} in ${child.cwd}, ${on}, but ` +
+        `helm is ` +
         `holding its brief (the user is needed, or something above it ` +
         `changed as it started). It starts when that clears; ` +
         `list_sessions shows it.`;
     }
-    return `Started session ${label(child)} in ${child.cwd}. It is working ` +
+    return `Started session ${label(child)} in ${child.cwd}, ${on}. It is ` +
+      `working ` +
       `now. Its final message will be delivered to you when its turn ends; ` +
       `wait_for_session blocks until then.`;
   }
@@ -4802,6 +4871,7 @@ export class Bus {
       receiverSandbox: confined(session),
       ...(message.paused ? { paused: message.paused } : {}),
       ...(message.proposed ? { proposed: message.proposed } : {}),
+      ...(message.proposal ? { proposal: message.proposal } : {}),
     };
     this.#port.append([[
       session.id,
@@ -4809,7 +4879,7 @@ export class Bus {
         BUS_VET,
         message.proposed
           ? `Held for your yes: “${oneLine(from.title)}” proposes this ` +
-            `session, in ${message.proposed}`
+            `session, ${proposalWhere(message.proposal, message.proposed)}`
           : message.paused
           ? `Held for your yes: “${oneLine(from.title)}” asked to start ` +
             `this session on ${message.paused}, an account you paused`
@@ -4843,7 +4913,7 @@ export class Bus {
     ) {
       throw new BusError("that message was already answered, or given.");
     }
-    const { fromTitle, from, text, paused, proposed } = received
+    const { fromTitle, from, text, paused, proposed, proposal } = received
       .native as BusReceived;
     const target = store.session(sessionId);
     // Discarded, the sender is told, in helm's words and through the
@@ -4859,6 +4929,7 @@ export class Bus {
         delivery: "prompt",
         ...(paused ? { declinedStart: paused } : {}),
         ...(proposed ? { declinedProposal: proposed } : {}),
+        ...(proposed && proposal ? { proposal } : {}),
       }
       : null;
     this.#port.append([
@@ -4868,8 +4939,12 @@ export class Bus {
           BUS_VETTED,
           proposed
             ? allow
-              ? `You started the session proposed in ${proposed}`
-              : `You declined the session proposed in ${proposed}`
+              ? `You started the session proposed ${
+                proposalWhere(proposal, proposed)
+              }`
+              : `You declined the session proposed ${
+                proposalWhere(proposal, proposed)
+              }`
             : paused
             ? allow
               ? `You let it start on ${paused}`
@@ -4897,6 +4972,10 @@ export class Bus {
     // A child never started is of no use: it leaves the list.
     if (!allow && (paused || proposed) && target && !target.archived) {
       this.#port.archive(sessionId, issuedBy);
+    }
+    // Asked for as a session of the user's own: it starts with no parent.
+    if (allow && proposed && proposal?.topLevel && target?.parentId) {
+      this.release(sessionId, issuedBy);
     }
     if (allow) this.#flushLater(sessionId);
     else if (notice) this.#flushLater(from);
@@ -4927,6 +5006,7 @@ export class Bus {
         title: child.title,
         cwd: brief.proposed,
         brief: brief.text,
+        ...(brief.proposal ? { proposal: brief.proposal } : {}),
       });
     }
     return held;
@@ -5655,8 +5735,10 @@ export class Bus {
       // What a session's parent sent it and it had not had when the user
       // took it over is never given: it answers to the user now. The
       // message stays in its log, for the user to read.
-      const { type, from, relation } = event.native as BusReceived;
+      const { type, from, relation, proposal } = event.native as BusReceived;
       return (type !== "spawn" && type !== "message") ||
+        // A top-level session's brief is the one it was proposed with.
+        (type === "spawn" && proposal?.topLevel === true) ||
         // A peer's message was never its parent's, and is given whoever
         // the session answers to now.
         relation === "peer" ||
@@ -5758,6 +5840,58 @@ export class Bus {
     }
     this.#flushLater(parent.id);
     return parent.id;
+  }
+
+  /**
+   * A session an agent proposed as top-level, which the user has just said
+   * yes to: from here it is the user's own, as `detach` makes one, before its
+   * brief is given. Its proposer is not told (spawn_session said it would
+   * never hear from it); its log says where it came from.
+   */
+  release(childId: string, issuedBy: string): void {
+    const { store } = this.#port;
+    const child = store.session(childId);
+    const parent = child?.parentId ? store.session(child.parentId) : undefined;
+    if (!child || !parent) return;
+    const root = this.#root(child, store.listSessions());
+    const family = store.lastEventOfKind(root.id, BUS_FAMILY);
+    const waiters = [...this.#waiters].filter((waiter) =>
+      waiter.childId === child.id
+    );
+    store.updateSession(child.id, { parentId: null }, { touch: false });
+    const promoted: PromotedEvent = {
+      from: {
+        sessionId: parent.id,
+        sessionTitle: parent.title,
+        subagentId: child.id,
+        description: child.title,
+        seq: parent.lastSeq,
+      },
+      issuedBy,
+      interrupted: false,
+      carry: "thread",
+      proposed: true,
+    };
+    this.#port.append([
+      [
+        child.id,
+        ledgerEvent(
+          PROMOTED_KIND,
+          `Started from “${parent.title}”, which proposed it as a session ` +
+            `of your own`,
+          promoted,
+        ),
+      ],
+      ...(family
+        ? [[child.id, ledgerEvent(BUS_FAMILY, null, family.native)] as [
+          string,
+          NewEvent,
+        ]]
+        : []),
+    ]);
+    this.#refill(store.session(child.id)!, issuedBy, "detached");
+    for (const waiter of waiters) waiter.finish("detached");
+    this.#port.changed(parent.id);
   }
 
   /**
@@ -6375,6 +6509,8 @@ export function busEvents(
     paused?: string;
     /** On a spawn: the directory it is proposed in; it waits on the user. */
     proposed?: string;
+    /** With `proposed`: why it waits on the user. */
+    proposal?: HeldProposal;
     /** helm stopped the receiver's turn for it, on the user's word. */
     interrupt?: true;
   } = {},
@@ -6387,6 +6523,7 @@ export function busEvents(
     reviews,
     paused,
     proposed,
+    proposal,
     interrupt,
   } = extra;
   // A brief goes to a child, and a report to a parent.
@@ -6429,6 +6566,7 @@ export function busEvents(
     ...(awaitsApproval !== undefined ? { awaitsApproval } : {}),
     ...(paused ? { paused } : {}),
     ...(proposed ? { proposed } : {}),
+    ...(proposed && proposal ? { proposal } : {}),
     ...(interrupt ? { interrupt } : {}),
   };
   const event = (

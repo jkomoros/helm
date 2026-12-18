@@ -15,6 +15,7 @@ import { spokenText } from "./dialect.ts";
 import { fromHuman, humanTyped } from "./bus.ts";
 import type { NewEvent } from "./store.ts";
 import type { EventRecord } from "./types.ts";
+import type { HeldProposal } from "./proposal.ts";
 
 export const MARK_KIND = "helm.mark";
 export const DECIDED_KIND = "helm.decided";
@@ -69,6 +70,8 @@ export interface MarkProposal {
   cwd: string;
   /** The brief, whole, as the agent wrote it. */
   brief: string;
+  /** Why it is held; left out for one outside the repository. */
+  proposal?: HeldProposal;
 }
 
 /**

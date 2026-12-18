@@ -6,6 +6,7 @@
  * `docs/overview.md` has the design. This only draws: the page sends.
  */
 
+import { proposalHow, proposalOf } from "../host/proposal.ts";
 import { html, nothing, type TemplateResult } from "lit";
 import { icon, type IconName } from "./icons.ts";
 import { keyed } from "lit/directives/keyed.js";
@@ -546,6 +547,14 @@ function proposalsBlock(
   if (proposals.length === 0) return nothing;
   const held = proposals.filter((each) => each.state === "held");
   const dirs = [...new Set(held.map((each) => homeShort(each.cwd)))];
+  // Only a directory outside the agent's repository is newly trusted.
+  const outside = [
+    ...new Set(
+      held.filter((each) => proposalOf(each.proposal).outside).map((each) =>
+        homeShort(each.cwd)
+      ),
+    ),
+  ];
   const count = held.length === 1
     ? "this session"
     : `these ${held.length} sessions`;
@@ -566,6 +575,11 @@ function proposalsBlock(
             <div class="mark-proposal-head">
               <strong>${each.title}</strong>
               <code>${homeShort(each.cwd)}</code>
+              ${proposalHow(each.proposal)
+                ? html`<span class="mark-proposal-why">${
+                  proposalHow(each.proposal)
+                }</span>`
+                : nothing}
               <span class="mark-proposal-state">${stateOf[each.state]}</span>
               <button class="plain" aria-expanded="${open}"
                 @click="${() => context.toggle(key)}">${open
@@ -582,10 +596,25 @@ function proposalsBlock(
       })}</ul>
       ${decidable && held.length > 0
         ? html`<p class="mark-proposals-note muted">Approving starts ${count}
-          in ${dirs.join(", ")}, as children that report back, never with
-          wider permissions, and trusts ${
-          dirs.length === 1 ? "that directory's" : "those directories'"
-        } own instructions, settings and hooks. Pushing back declines
+          in ${dirs.join(", ")}, ${
+          held.every((each) => proposalOf(each.proposal).topLevel)
+            ? "as sessions of your own"
+            : held.some((each) => proposalOf(each.proposal).topLevel)
+            ? "as children that report back or sessions of your own"
+            : "as children that report back"
+        }, never with wider permissions${
+          outside.length > 0
+            ? html`, and trusts ${
+              outside.length === 1 ? "that directory's" : "those directories'"
+            } own instructions, settings and hooks${
+              outside.length < dirs.length
+                ? html`
+                  (${outside.join(", ")})
+                `
+                : nothing
+            }`
+            : nothing
+        }. Pushing back declines
           ${held.length === 1 ? "it" : "them"}; the agent is told.</p>`
         : nothing}
     </section>

@@ -110,6 +110,34 @@ The PR after #67 did three things:
 - **Session rows throttled.** A session's row now goes to the pages at once,
   then at most once per 150 ms while it keeps changing, the newest winning.
 
+## Follow-up: a family, a page, and CI
+
+`test/perf_budget_test.ts` gained two budgets, and the suite now runs on GitHub
+Actions (`.github/workflows/check.yml`) on every pull request and push to main.
+
+- **A family.** An orchestrator with five children, on long logs (3,000 events
+  for the orchestrator, 800 for each child, mostly 8 KB tool output). Each
+  round, the orchestrator works and briefs every child; each child works and
+  reports; a plan-mode child's word to a sibling is held for the user's yes and
+  let pass; the orchestrator takes the reports. Four rounds, turn by turn.
+  - It measures about 3.2 ms of CPU per event, and fails above 10.
+  - With the statistics seed removed from `Store` (an in-memory store has no
+    `optimize` to fall back on), it measures about 18 ms and fails.
+- **A page.** The same family, with the real server in-process and a WebSocket
+  open on the orchestrator. Two rounds, with a pause after each turn ends longer
+  than the server's 150 ms coalescing, so each turn's overview and rows go out
+  as they would at a human pace. Children's reports are report-sized (1.5 KB).
+  - Before overview diffs (#107) it was sent about 2,340 bytes per provider
+    event (events 72 KB, session rows 52 KB, overviews 105 KB over 98 events).
+    With them, about 1,600 (overview diffs 32 KB). It fails above 2,000, which
+    whole overviews would cross again. Bytes hardly depend on the machine, so
+    this budget is tight.
+  - Before #107, with overview coalescing off (`OVERVIEW_COALESCE_MS = 0`), it
+    was sent about 4,470 bytes per event. With diffs that is about 1,900: small
+    diffs make coalescing matter less.
+  - CPU, for the server and the socket reading it back, is about 3.5 ms per
+    event, against a budget of 15.
+
 ## Still worth doing, ranked
 
 1. **Move the bodies out of the index's way.** Done:
@@ -154,9 +182,8 @@ The PR after #67 did three things:
    - Each watch should own its timer and be testable alone with a fake clock.
    - Then a perf problem shows up as one module's cost, not as
      `#onProviderEvent`.
-6. **Widen the CPU budget.** `test/perf_budget_test.ts` covers one busy session.
-   Add a family (an orchestrator with children, bus traffic between them), and a
-   page connected through the server.
+6. ~~**Widen the CPU budget.**~~ Done: see "Follow-up: a family, a page, and CI"
+   below.
 
 The periodic host work listed in the brief was checked for this problem:
 

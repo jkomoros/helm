@@ -479,38 +479,47 @@ Deno.test("a restart of helm finds what its sessions had running", async () => {
   }
 });
 
-Deno.test("stopping a session or taking the machine back stops its command", async () => {
-  const helm = await rig();
-  try {
-    await helm.link_up();
-    const session = await helm.session();
-    for (
-      const stop of [
-        () => helm.command({ kind: "interrupt", sessionId: session.id }),
-        () => session.allow(false),
-      ]
-    ) {
-      await session.allow();
-      const pid = `${helm.dir}/pid`;
-      // A child of the shell's, which has to go with it.
-      const ran = session.run(`sleep 300 & echo $! > ${pid}; wait`);
-      await until(() => {
-        try {
-          return Deno.readTextFileSync(pid).trim() !== "";
-        } catch {
-          return false;
-        }
-      }, "it starts");
-      const child = Number(Deno.readTextFileSync(pid));
-      await stop();
-      assert((await ran).text.startsWith("Stopped by the user."));
-      assertThrows(() => Deno.kill(child, "SIGCONT"));
-      Deno.removeSync(pid);
+// The machines helm links are Macs (docs/machines.md): the join line refuses
+// any other computer, and how a stopped command's children go is checked as
+// macOS reaps them. CI runs on Linux, so these two run only on a Mac.
+const onMac = { ignore: Deno.build.os !== "darwin" };
+
+Deno.test(
+  "stopping a session or taking the machine back stops its command",
+  onMac,
+  async () => {
+    const helm = await rig();
+    try {
+      await helm.link_up();
+      const session = await helm.session();
+      for (
+        const stop of [
+          () => helm.command({ kind: "interrupt", sessionId: session.id }),
+          () => session.allow(false),
+        ]
+      ) {
+        await session.allow();
+        const pid = `${helm.dir}/pid`;
+        // A child of the shell's, which has to go with it.
+        const ran = session.run(`sleep 300 & echo $! > ${pid}; wait`);
+        await until(() => {
+          try {
+            return Deno.readTextFileSync(pid).trim() !== "";
+          } catch {
+            return false;
+          }
+        }, "it starts");
+        const child = Number(Deno.readTextFileSync(pid));
+        await stop();
+        assert((await ran).text.startsWith("Stopped by the user."));
+        assertThrows(() => Deno.kill(child, "SIGCONT"));
+        Deno.removeSync(pid);
+      }
+    } finally {
+      await helm.stop();
     }
-  } finally {
-    await helm.stop();
-  }
-});
+  },
+);
 
 Deno.test("the executor bounds time, output and what it waits for", async () => {
   const done: Finished[] = [];
@@ -838,119 +847,123 @@ Deno.test("a script is only ever given a plain host, and a Mac a plain name", ()
   assertEquals(machineName("a".repeat(30) + " b"), "a".repeat(30));
 });
 
-Deno.test("the join line links a Mac from nothing, and run again updates it", async () => {
-  const dir = Deno.makeTempDirSync({ prefix: "helm-join-run-" });
-  const there = join(dir, "there");
-  const enrolment = new Enrolment(dir);
-  const checkout = new URL("..", import.meta.url).pathname;
-  const deployed = deployedCommit(checkout);
-  const source = async () => {
-    // A deploy directory's copy is one commit: what home would serve.
-    if (deployed) return archiveCommit(checkoutOf(checkout), deployed);
-    // As the commit's archive is, with what is not committed yet.
-    const { stdout } = await new Deno.Command("/bin/bash", {
-      args: [
-        "-c",
-        "git ls-files -co --exclude-standard -z | tar -czf - --null -T -",
-      ],
-      cwd: checkout,
-    }).output();
-    return new Uint8Array(stdout);
-  };
-  const server = serve({
-    host: { subscribe: () => () => {} } as unknown as AgentHost,
-    machines: {
-      authenticate: (name, key) => enrolment.matches(name, key),
-      attach: () => {},
-      enrol: (code) => enrolment.enrol(code),
-      source,
-    },
-    port: 0,
-    allowedLogins: [],
-    assets: new PageAssets({ script: "", styles: "" }, "test"),
-  });
-  // It stands in for the tailnet address, which is HTTPS.
-  // Deno is there already, so nothing is downloaded, and launchd is a stub:
-  // a test installs nothing on the Mac it runs on.
-  const bin = join(there, ".local/share/helm-link/bin");
-  Deno.mkdirSync(bin, { recursive: true });
-  Deno.symlinkSync(Deno.execPath(), join(bin, "deno"));
-  const asked = join(dir, "launchctl.txt");
-  Deno.writeTextFileSync(
-    join(bin, "launchctl"),
-    // It knows a job once it was given one.
-    `#!/bin/bash
+Deno.test(
+  "the join line links a Mac from nothing, and run again updates it",
+  onMac,
+  async () => {
+    const dir = Deno.makeTempDirSync({ prefix: "helm-join-run-" });
+    const there = join(dir, "there");
+    const enrolment = new Enrolment(dir);
+    const checkout = new URL("..", import.meta.url).pathname;
+    const deployed = deployedCommit(checkout);
+    const source = async () => {
+      // A deploy directory's copy is one commit: what home would serve.
+      if (deployed) return archiveCommit(checkoutOf(checkout), deployed);
+      // As the commit's archive is, with what is not committed yet.
+      const { stdout } = await new Deno.Command("/bin/bash", {
+        args: [
+          "-c",
+          "git ls-files -co --exclude-standard -z | tar -czf - --null -T -",
+        ],
+        cwd: checkout,
+      }).output();
+      return new Uint8Array(stdout);
+    };
+    const server = serve({
+      host: { subscribe: () => () => {} } as unknown as AgentHost,
+      machines: {
+        authenticate: (name, key) => enrolment.matches(name, key),
+        attach: () => {},
+        enrol: (code) => enrolment.enrol(code),
+        source,
+      },
+      port: 0,
+      allowedLogins: [],
+      assets: new PageAssets({ script: "", styles: "" }, "test"),
+    });
+    // It stands in for the tailnet address, which is HTTPS.
+    // Deno is there already, so nothing is downloaded, and launchd is a stub:
+    // a test installs nothing on the Mac it runs on.
+    const bin = join(there, ".local/share/helm-link/bin");
+    Deno.mkdirSync(bin, { recursive: true });
+    Deno.symlinkSync(Deno.execPath(), join(bin, "deno"));
+    const asked = join(dir, "launchctl.txt");
+    Deno.writeTextFileSync(
+      join(bin, "launchctl"),
+      // It knows a job once it was given one.
+      `#!/bin/bash
 [ "$1" != print ] || { grep -q ^bootstrap '${asked}' 2>/dev/null; exit; }
 echo "$*" >> '${asked}'
 `,
-    { mode: 0o755 },
-  );
-  const cache = JSON.parse(
-    new TextDecoder().decode(
-      new Deno.Command(Deno.execPath(), { args: ["info", "--json"] })
-        .outputSync().stdout,
-    ),
-  ).denoDir;
-  const run = async (expected = 0) => {
-    const { code, stdout, stderr } = await new Deno.Command("/bin/bash", {
-      args: [
-        "-c",
-        `set -o pipefail; curl -fsSL http://127.0.0.1:${server.port}/join | bash -s -- studio`,
-      ],
-      env: { HOME: there, DENO_DIR: cache },
-    }).output();
-    const out = new TextDecoder().decode(stdout) +
-      new TextDecoder().decode(stderr);
-    assertEquals(code, expected, out);
-    return out;
-  };
-  try {
-    assert((await run()).includes("Linked as studio."));
-    const file = join(there, ".config/helm/machine.json");
-    const link = JSON.parse(Deno.readTextFileSync(file));
-    assertEquals(link.home, `http://127.0.0.1:${server.port}`);
-    assert(await enrolment.matches("studio", link.key));
-    assertEquals(Deno.statSync(file).mode! & 0o777, 0o600);
-    const plist = Deno.readTextFileSync(
-      join(there, "Library/LaunchAgents/dev.helm.machine.plist"),
+      { mode: 0o755 },
     );
-    assert(plist.includes(join(bin, "deno")));
-    assert(Deno.readTextFileSync(asked).includes("bootstrap"));
-
-    const app = join(there, ".local/share/helm-link/app");
-    Deno.writeTextFileSync(join(app, "data/machine.log"), "before");
-    Deno.writeTextFileSync(join(app, "old.ts"), "");
-    Deno.writeTextFileSync(asked, "bootstrap\n");
-    assert((await run()).includes("Linked as studio."));
-    // Restarted by launchd in one step, never unloaded first: the line may
-    // have come over the very link it restarts.
-    assertEquals(
-      Deno.readTextFileSync(asked).split("\n").slice(1).map((line) =>
-        line.split(" ")[0]
+    const cache = JSON.parse(
+      new TextDecoder().decode(
+        new Deno.Command(Deno.execPath(), { args: ["info", "--json"] })
+          .outputSync().stdout,
       ),
-      ["kickstart", ""],
-    );
-    assertEquals(JSON.parse(Deno.readTextFileSync(file)), link);
-    assertEquals(
-      Deno.readTextFileSync(join(app, "data/machine.log")),
-      "before",
-    );
-    assertEquals(existsSync(join(app, "old.ts")), false);
+    ).denoDir;
+    const run = async (expected = 0) => {
+      const { code, stdout, stderr } = await new Deno.Command("/bin/bash", {
+        args: [
+          "-c",
+          `set -o pipefail; curl -fsSL http://127.0.0.1:${server.port}/join | bash -s -- studio`,
+        ],
+        env: { HOME: there, DENO_DIR: cache },
+      }).output();
+      const out = new TextDecoder().decode(stdout) +
+        new TextDecoder().decode(stderr);
+      assertEquals(code, expected, out);
+      return out;
+    };
+    try {
+      assert((await run()).includes("Linked as studio."));
+      const file = join(there, ".config/helm/machine.json");
+      const link = JSON.parse(Deno.readTextFileSync(file));
+      assertEquals(link.home, `http://127.0.0.1:${server.port}`);
+      assert(await enrolment.matches("studio", link.key));
+      assertEquals(Deno.statSync(file).mode! & 0o777, 0o600);
+      const plist = Deno.readTextFileSync(
+        join(there, "Library/LaunchAgents/dev.helm.machine.plist"),
+      );
+      assert(plist.includes(join(bin, "deno")));
+      assert(Deno.readTextFileSync(asked).includes("bootstrap"));
 
-    // A Mac home has forgotten is linked afresh.
-    enrolment.remove("studio");
-    assert((await run()).includes("Linked as studio."));
-    const { key } = JSON.parse(Deno.readTextFileSync(file));
-    assert(await enrolment.matches("studio", key));
+      const app = join(there, ".local/share/helm-link/app");
+      Deno.writeTextFileSync(join(app, "data/machine.log"), "before");
+      Deno.writeTextFileSync(join(app, "old.ts"), "");
+      Deno.writeTextFileSync(asked, "bootstrap\n");
+      assert((await run()).includes("Linked as studio."));
+      // Restarted by launchd in one step, never unloaded first: the line may
+      // have come over the very link it restarts.
+      assertEquals(
+        Deno.readTextFileSync(asked).split("\n").slice(1).map((line) =>
+          line.split(" ")[0]
+        ),
+        ["kickstart", ""],
+      );
+      assertEquals(JSON.parse(Deno.readTextFileSync(file)), link);
+      assertEquals(
+        Deno.readTextFileSync(join(app, "data/machine.log")),
+        "before",
+      );
+      assertEquals(existsSync(join(app, "old.ts")), false);
 
-    // A name another Mac has is refused, and leaves this Mac's link alone.
-    enrolment.remove("studio");
-    await enrolment.add("studio");
-    const before = Deno.readTextFileSync(file);
-    assert((await run(1)).includes("machine remove studio"));
-    assertEquals(Deno.readTextFileSync(file), before);
-  } finally {
-    await server.stop();
-    Deno.removeSync(dir, { recursive: true });
-  }
-});
+      // A Mac home has forgotten is linked afresh.
+      enrolment.remove("studio");
+      assert((await run()).includes("Linked as studio."));
+      const { key } = JSON.parse(Deno.readTextFileSync(file));
+      assert(await enrolment.matches("studio", key));
+
+      // A name another Mac has is refused, and leaves this Mac's link alone.
+      enrolment.remove("studio");
+      await enrolment.add("studio");
+      const before = Deno.readTextFileSync(file);
+      assert((await run(1)).includes("machine remove studio"));
+      assertEquals(Deno.readTextFileSync(file), before);
+    } finally {
+      await server.stop();
+      Deno.removeSync(dir, { recursive: true });
+    }
+  },
+);

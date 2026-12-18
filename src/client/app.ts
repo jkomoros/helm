@@ -71,7 +71,12 @@ import {
   type DecisionAnswer,
   decisionCard,
 } from "./decision-view.ts";
-import { inlineMarkdown, markdown, plainInline } from "./markdown.ts";
+import {
+  inlineMarkdown,
+  markdown,
+  plainInline,
+  renderMarkdown,
+} from "./markdown.ts";
 import {
   afterPark,
   caughtUpNote,
@@ -238,6 +243,7 @@ import {
   fullModelId,
   nextAfterArchive,
   offeredModel,
+  prefilledLink,
   serviceAndModel,
 } from "./session-model.ts";
 import { choiceLabel, isTopTier, TOP_TIER_MARK } from "./top-tier.ts";
@@ -324,7 +330,7 @@ import {
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
 import { copyable, copyButton, writeClipboard } from "./copy.ts";
-import { copyRange } from "./clean-copy.ts";
+import { cleanCopy, copyRange } from "./clean-copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { HEAVY_NOTE, runningPanel, runningRows } from "./running-view.ts";
@@ -523,6 +529,8 @@ export class HelmApp extends LitElement {
   #sendEdits = new Map<string, string>();
   /** Drafts to send the user opened whole, by their card's key. */
   #sendOpen = new Set<string>();
+  /** Drafts to send the user is editing, as raw markdown, by card key. */
+  #sendEditing = new Set<string>();
   #showFeedback = false;
   /** The session the Interrupt-with-message box is open for. */
   #interruptFor: string | null = null;
@@ -9235,7 +9243,9 @@ export class HelmApp extends LitElement {
       primary: true,
       key: "y",
       run: () =>
-        writeClipboard(text()).then(
+        // The markdown as written, for GitHub, chat or email; beside it the
+        // same drawn as bare HTML, for an editor that pastes formatting.
+        writeClipboard(text(), draftHtml(text())).then(
           () => this.#note("Copied the message"),
           () => this.#note("Could not copy: select the text and copy it"),
         ),
@@ -9245,7 +9255,8 @@ export class HelmApp extends LitElement {
       answers.push({
         label: "Open ↗",
         title: `Open ${link}`,
-        run: () => void open(link, "_blank", "noopener"),
+        // A new GitHub issue opens with the draft's title and body in it.
+        run: () => void open(prefilledLink(link, text()), "_blank", "noopener"),
       });
     }
     answers.push({
@@ -9255,44 +9266,79 @@ export class HelmApp extends LitElement {
       run: () => {
         this.#sendEdits.delete(key);
         this.#sendOpen.delete(key);
+        this.#sendEditing.delete(key);
         this.#setRead(session, "done");
         this.#note(`Marked the message to ${draft.to} sent`);
       },
     });
-    // A long draft shows folded, scrolling, with More to show it whole;
-    // Copy takes it whole either way.
+    // The draft shows drawn, as it will read once sent; Edit shows the
+    // markdown to change, Done draws it again. A long one shows folded,
+    // with More to show it whole; Copy takes it whole either way.
     const rows = draftRows(text());
     const long = rows > DRAFT_FOLDED_ROWS;
     const whole = this.#sendOpen.has(key);
+    const editing = this.#sendEditing.has(key);
+    const toggleEdit = () => {
+      if (editing) this.#sendEditing.delete(key);
+      else this.#sendEditing.add(key);
+      this.requestUpdate();
+      if (!editing) {
+        void this.updateComplete.then(() =>
+          this.querySelector<HTMLTextAreaElement>(
+            `.send-draft[data-key="${CSS.escape(key)}"]`,
+          )?.focus()
+        );
+      }
+    };
     return {
       key,
       tone: "action",
       label: `Send to ${plainInline(draft.to)} · ${plainInline(draft.via)}`,
       ask: html`
-        <textarea
-          class="send-draft ${long && whole ? "whole" : ""}"
-          rows="${long && !whole ? DRAFT_FOLDED_ROWS : rows}"
-          aria-label="The message to send ${draft.to}"
-          .value="${text()}"
-          @input="${(event: Event) =>
-            this.#sendEdits.set(
-              key,
-              (event.target as HTMLTextAreaElement).value,
-            )}"
-        ></textarea>
-        ${long
+        ${editing
           ? html`
-            <button
-              class="plain decision-more"
-              title="${whole ? "Fold the message" : "Show the whole message"}"
-              @click="${() => {
-                if (whole) this.#sendOpen.delete(key);
-                else this.#sendOpen.add(key);
-                this.requestUpdate();
-              }}"
-            >${whole ? "Less" : "More"}</button>
+            <textarea
+              class="send-draft ${long && whole ? "whole" : ""}"
+              data-key="${key}"
+              rows="${long && !whole ? DRAFT_FOLDED_ROWS : rows}"
+              aria-label="The message to send ${draft.to}, as markdown"
+              .value="${text()}"
+              @input="${(event: Event) =>
+                this.#sendEdits.set(
+                  key,
+                  (event.target as HTMLTextAreaElement).value,
+                )}"
+            ></textarea>
           `
-          : nothing}
+          : markdown(
+            text(),
+            undefined,
+            `md send-draft-view ${long && !whole ? "folded" : ""}`,
+          )}
+        <div class="send-draft-tools">
+          ${long
+            ? html`
+              <button
+                class="plain decision-more"
+                title="${whole ? "Fold the message" : "Show the whole message"}"
+                @click="${() => {
+                  if (whole) this.#sendOpen.delete(key);
+                  else this.#sendOpen.add(key);
+                  this.requestUpdate();
+                }}"
+              >${whole ? "Less" : "More"}</button>
+            `
+            : nothing}
+          <button
+            class="plain decision-more send-draft-edit"
+            title="${editing
+              ? "Show the message as it will read"
+              : "Change the message, as markdown"}"
+            @click="${toggleEdit}"
+          >${editing ? icon("check") : icon("pencil")}${editing
+            ? "Done"
+            : "Edit"}</button>
+        </div>
       `,
       answers,
       box: {
@@ -11314,4 +11360,11 @@ function providerMark(provider: string): TemplateResult | string {
   return isIconName(provider) && provider in PROVIDER_MARK
     ? icon(provider)
     : providerGlyph(provider);
+}
+
+/** A draft to send drawn as bare HTML, for the clipboard's rich flavour. */
+function draftHtml(text: string): string {
+  const box = document.createElement("div");
+  box.innerHTML = renderMarkdown(text, false);
+  return cleanCopy(box).html;
 }

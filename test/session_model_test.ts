@@ -1,11 +1,14 @@
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import {
   archiveAsk,
   archiveHeld,
   DRAFT_FOLDED_ROWS,
   draftRows,
+  draftTitle,
   fullModelId,
   nextAfterArchive,
+  PREFILL_BODY_LIMIT,
+  prefilledLink,
   serviceAndModel,
 } from "../src/client/session-model.ts";
 import type { ModelDescription } from "../src/host/types.ts";
@@ -128,4 +131,59 @@ Deno.test("draftRows sizes a draft to show whole, folding long ones", () => {
     draftRows(Array(20).fill("- a point").join("\n")) > DRAFT_FOLDED_ROWS,
     true,
   );
+});
+
+Deno.test("draftTitle takes a draft's own title line, bold or plain", () => {
+  assertEquals(draftTitle("**Title:** Crash on save\n\n### Repro\n1. a"), {
+    title: "Crash on save",
+    body: "### Repro\n1. a",
+  });
+  assertEquals(draftTitle("Title: Plain one\nbody"), {
+    title: "Plain one",
+    body: "body",
+  });
+  assertEquals(
+    draftTitle("**Title: Inside bold**\nbody")?.title,
+    "Inside bold",
+  );
+  assertEquals(draftTitle("Hi bob,\nTitle: not first"), null);
+  assertEquals(draftTitle("**Title:**\nbody"), null);
+});
+
+Deno.test("prefilledLink fills a GitHub new-issue link, and only that", () => {
+  const text = "**Title:** Crash & burn\n\nSteps:\n```js\nx()\n```";
+  const url = new URL(
+    prefilledLink("https://github.com/acme/app/issues/new", text),
+  );
+  assertEquals(url.searchParams.get("title"), "Crash & burn");
+  assertEquals(url.searchParams.get("body"), "Steps:\n```js\nx()\n```");
+  // Keeps a template it was given.
+  const templated = new URL(
+    prefilledLink(
+      "https://github.com/acme/app/issues/new?template=bug.md",
+      text,
+    ),
+  );
+  assertEquals(templated.searchParams.get("template"), "bug.md");
+  assertEquals(templated.searchParams.get("title"), "Crash & burn");
+  // Others pass through as they are.
+  for (
+    const link of [
+      "https://github.com/acme/app/issues/12",
+      "https://example.com/acme/app/issues/new",
+      "not a url",
+    ]
+  ) assertEquals(prefilledLink(link, text), link);
+  assertEquals(
+    prefilledLink("https://github.com/acme/app/issues/new", "No title\nhere"),
+    "https://github.com/acme/app/issues/new",
+  );
+  // A long body is cut.
+  const long = new URL(
+    prefilledLink(
+      "https://github.com/acme/app/issues/new",
+      `Title: Long\n${"y".repeat(PREFILL_BODY_LIMIT * 2)}`,
+    ),
+  );
+  assert(long.searchParams.get("body")!.length < PREFILL_BODY_LIMIT + 100);
 });

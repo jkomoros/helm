@@ -2851,6 +2851,32 @@ details.bus[open] .bus-who {
   padding: 8px 10px;
 }
 
+/* The draft drawn, as it will read once sent; folded, a glimpse of it. */
+.decision-ask .send-draft-view {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+
+.decision-ask .send-draft-view.folded {
+  max-height: 13em;
+  overflow: hidden;
+  mask-image: linear-gradient(to bottom, black 75%, transparent);
+}
+
+.decision-ask .send-draft-tools {
+  display: flex;
+  gap: 16px;
+  margin-top: 4px;
+}
+
+.decision-ask .send-draft-edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 /* A long draft opened whole: as tall as its text, where the browser can. */
 .decision-ask .send-draft.whole {
   field-sizing: content;

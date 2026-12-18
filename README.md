@@ -1395,16 +1395,20 @@ branch of its own, because nothing but instructions said not to. Now:
   followed. It fails closed where it cannot read a path: one with a variable it
   does not know, a substitution's output or a glob in it counts as in the
   checkout when what can be read of it leads there or to a directory above it
-  (`~/Code/$X`, `~/Code/hel*`), or when the command starts in the checkout or
-  names it in so many words; a branch name it cannot read counts as main. So
-  `cat <checkout>/README.md > "$OUT"` is refused, and ordinary work in a
-  worktree (`cd "$(git rev-parse --show-toplevel)"`, `for f in src/*.ts`,
-  `xargs rm` there) is not. Not seen: a path assembled at run time from pieces
-  that never name the checkout or a directory above it, a script (`./x.sh`,
-  `source`, `bash x.sh`: its file is not read, and may not exist until the
-  command makes it), a program piped to a shell from outside the checkout
-  without naming it, and programs that write files on their own (`deno eval`,
-  `python -c`, a build tool, git's own hooks).
+  (`~/Code/$X`, `~/Code/hel*`, `~/Code/{helm,x}`), or when the command starts in
+  the checkout, names it (by a path, or through `--git-common-dir`,
+  `worktree list` or `${PWD%…}`); a branch name it cannot read counts as main.
+  So `cat <checkout>/README.md > "$OUT"` is refused, and ordinary work in a
+  worktree (`cd "$(git rev-parse --show-toplevel)"`, `"$(mktemp -d)"`,
+  `$TMPDIR`, `for f in src/*.ts`, `xargs rm` there) is not. Not seen: a path
+  assembled at run time from pieces that never name the checkout or a directory
+  above it, a script (`./x.sh`, `source`, `bash x.sh`: its file is not read, and
+  may not exist until the command makes it), a program piped to a shell from
+  outside the checkout without naming it, a link made to it and then used
+  (`ln -s <checkout> h`), a `case` pattern's `)` inside `$(...)`, `env -S`, the
+  checkout spelled in another case on a case-insensitive disk, and programs that
+  write files on their own (`deno eval`, `python -c`, a build tool, git's own
+  hooks).
 - **Best-effort, for Claude sessions: main moves only by pull request.** In
   helm's repository, the checkout or any linked worktree of it (known by the
   files git keeps there), the hook refuses a `git push` that would move main:

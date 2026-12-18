@@ -35,7 +35,7 @@
  */
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir, userInfo } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 
 /** The tools whose `file_path` (or `notebook_path`) names what they write. */
@@ -122,7 +122,7 @@ export class CheckoutGuard {
 
   /** Whether `ref` names main as a branch, or may: unread, or a glob. */
   #isMain(ref: string): boolean {
-    const name = ref.replace(/^refs\/heads\//, "");
+    const name = ref.replace(/^(refs\/)?heads\//, "");
     return name === this.main || name.includes("*") || hasOpaque(name);
   }
 
@@ -240,9 +240,19 @@ export class CheckoutGuard {
     return this.#run(command, {
       dir: cwd,
       vars: new Map(),
-      suspicious: this.inside(cwd, cwd) || this.#mentions(command),
+      suspicious: this.inside(cwd, cwd) || this.#mentions(command) ||
+        this.#names(command, cwd),
       depth: 0,
+      previous: cwd,
     });
+  }
+
+  /** Whether a literal word of the command, read from `cwd`, is inside. */
+  #names(command: string, cwd: string): boolean {
+    return tokenize(command, true).some((token) =>
+      token.type === "word" && !/[$\u{E000}\u{E001}]/u.test(token.value) &&
+      !token.value.startsWith("-") && this.inside(token.value, cwd)
+    );
   }
 
   /**
@@ -257,6 +267,12 @@ export class CheckoutGuard {
         const rest = dir.slice(home.length + 1);
         spellings.push(`~/${rest}`, `$HOME/${rest}`, `\${HOME}/${rest}`);
       }
+    }
+    // Ways to the checkout from a worktree of it, through git or `$PWD`.
+    if (
+      /--git-common-dir|--git-dir\b|worktree\s+list|\$\{PWD[%#/]/.test(command)
+    ) {
+      return true;
     }
     const bare = command.replace(/["'\\]/g, "");
     return spellings.some((spelling) => {
@@ -332,6 +348,8 @@ export class CheckoutGuard {
         const known = context.vars.get(name);
         if (known !== undefined) return known;
         if (name === "HOME") return homedir();
+        if (name === "TMPDIR") return tmpdir();
+        if (name === "OLDPWD") return context.previous;
         if (name === "PWD") return context.dir;
         if (name === "USER" || name === "LOGNAME") return userInfo().username;
         return OPAQUE;
@@ -350,6 +368,12 @@ export class CheckoutGuard {
     context: Context,
     ancestor = false,
   ): boolean {
+    const alternatives = braces(word);
+    if (alternatives.length > 1) {
+      return alternatives.some((each) =>
+        this.#reaches(each, context, ancestor)
+      );
+    }
     const dir = context.dir;
     const cut = word.search(new RegExp(`[${OPAQUE}*?[]`));
     if (cut < 0) {
@@ -425,12 +449,15 @@ export class CheckoutGuard {
     switch (name) {
       case "cd":
       case "pushd": {
-        const target = args.find((arg) => !arg.startsWith("-"));
+        const target = args.find((arg) => arg === "-" || !arg.startsWith("-"));
         if (name === "pushd") dirs.push(dir);
+        const from = context.dir;
         if (target === undefined) context.dir = homedir();
+        else if (target === "-") context.dir = context.previous;
         else if (!hasOpaque(target)) context.dir = realPath(target, dir);
         // Where it goes cannot be read: the checkout if it may be.
         else if (this.#reaches(target, context)) context.dir = this.#real;
+        context.previous = from;
         return null;
       }
       case "popd":
@@ -459,6 +486,10 @@ export class CheckoutGuard {
           }
         }
         return null;
+      case "trap":
+        // Its first operand runs later, in this shell.
+        if (args[0] === undefined || args[0].startsWith("-")) return null;
+        return this.#run(args[0], { ...context, depth: context.depth + 1 });
       case "eval":
         return this.#run(args.join(" "), {
           ...context,
@@ -492,7 +523,12 @@ export class CheckoutGuard {
       case "find":
         return this.#find(args, context);
       case "git":
-        return this.#git(args, context);
+        return this.#git(args, context, [
+          ...expanded.filter((word) => /^GIT_(DIR|WORK_TREE)=/.test(word)),
+          ...["GIT_DIR", "GIT_WORK_TREE"].flatMap((key) =>
+            context.vars.has(key) ? [`${key}=${context.vars.get(key)}`] : []
+          ),
+        ]);
     }
     if (hasOpaque(name)) {
       // A program the guard cannot name: any path it is given may be written.
@@ -525,7 +561,13 @@ export class CheckoutGuard {
   #find(args: string[], context: Context): string | null {
     const first = args.findIndex((arg) => /^[-(!]/.test(arg));
     const starts = first < 0 ? args : args.slice(0, first);
-    const writes = args.some((arg) => FIND_WRITES.has(arg));
+    // It writes if it deletes or prints to a file, or runs what is not a
+    // reader.
+    const writes = args.some((arg, at) =>
+      FIND_WRITES.has(arg) &&
+      (!["-exec", "-execdir", "-ok", "-okdir"].includes(arg) ||
+        !reads(basename(args[at + 1] ?? ""), args.slice(at + 2)))
+    );
     if (writes) {
       const start = (starts.length > 0 ? starts : ["."]).find((path) =>
         this.#reaches(path, context)
@@ -551,9 +593,16 @@ export class CheckoutGuard {
     return null;
   }
 
-  #git(args: string[], context: Context): string | null {
+  #git(
+    args: string[],
+    context: Context,
+    environment: string[] = [],
+  ): string | null {
     let dir = context.dir;
-    let elsewhere = false;
+    // `GIT_DIR` and `GIT_WORK_TREE`, as `--git-dir` and `--work-tree`.
+    let elsewhere = environment.some((word) =>
+      this.#reaches(word.slice(word.indexOf("=") + 1), context)
+    );
     let index = 0;
     while (index < args.length && args[index].startsWith("-")) {
       const option = args[index];
@@ -612,6 +661,8 @@ interface Context {
    */
   suspicious: boolean;
   depth: number;
+  /** Where `cd -` goes. */
+  previous: string;
 }
 
 /** A subshell's context: what it changes stays in it. */
@@ -619,11 +670,29 @@ function nested(context: Context): Context {
   return { ...context, vars: new Map(context.vars), depth: context.depth + 1 };
 }
 
-const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*\+?=/;
 
 function assign(word: string, context: Context) {
   const at = word.indexOf("=");
-  context.vars.set(word.slice(0, at), word.slice(at + 1));
+  const append = word[at - 1] === "+";
+  const name = word.slice(0, append ? at - 1 : at);
+  const value = word.slice(at + 1);
+  context.vars.set(
+    name,
+    append ? (context.vars.get(name) ?? OPAQUE) + value : value,
+  );
+}
+
+/** A word's brace expansion, one level at a time: `a{b,c}` is ab and ac. */
+function braces(word: string): string[] {
+  const found = /\{([^{}]*,[^{}]*)\}/.exec(word);
+  if (!found) return [word];
+  return found[1].split(",").flatMap((part) =>
+    braces(
+      word.slice(0, found.index) + part +
+        word.slice(found.index + found[0].length),
+    )
+  );
 }
 
 function hasOpaque(word: string): boolean {
@@ -741,9 +810,13 @@ export const OPAQUE = "\u{E001}";
 /** In a word, a `$` the shell takes literally (quoted or escaped). */
 const DOLLAR = "\u{E000}";
 
-/** Where the `)` that closes the `(` at `open` is, skipping quotes. */
+/**
+ * Where the `)` that closes the `(` at `open` is, skipping quotes and the
+ * lines of here-documents (whose apostrophes and parentheses are text).
+ */
 function closing(command: string, open: number): number {
   let depth = 0;
+  const heredocs: { tag: string; strip: boolean }[] = [];
   for (let index = open; index < command.length; index++) {
     const char = command[index];
     if (char === "\\") {
@@ -755,6 +828,27 @@ function closing(command: string, open: number): number {
       for (index++; index < command.length && command[index] !== '"'; index++) {
         if (command[index] === "\\") index++;
       }
+    } else if (command.startsWith("<<", index) && command[index + 2] !== "<") {
+      const found = /^<<(-?)[ \t]*(['"]?)([^\s'";&|<>()]+)\2/.exec(
+        command.slice(index),
+      );
+      if (found) {
+        heredocs.push({ tag: found[3], strip: found[1] === "-" });
+        index += found[0].length - 1;
+      } else {
+        index++;
+      }
+    } else if (char === "\n" && heredocs.length > 0) {
+      let at = index + 1;
+      for (const { tag, strip } of heredocs.splice(0)) {
+        while (at < command.length) {
+          const next = command.indexOf("\n", at);
+          const line = command.slice(at, next < 0 ? undefined : next);
+          at = next < 0 ? command.length : next + 1;
+          if ((strip ? line.replace(/^\t+/, "") : line) === tag) break;
+        }
+      }
+      index = at - 1;
     } else if (char === "(") {
       depth++;
     } else if (char === ")" && --depth === 0) {
@@ -762,6 +856,22 @@ function closing(command: string, open: number): number {
     }
   }
   return command.length;
+}
+
+/**
+ * What a substitution's output is known to be, as a word the guard
+ * expands: where the shell is, or a new directory under the system's
+ * temporary one.
+ */
+function known(command: string): string | null {
+  const plain = command.trim();
+  if (plain === "pwd" || plain === "git rev-parse --show-toplevel") {
+    return "${PWD}";
+  }
+  if (/^mktemp(\s+-[dtq]+)*$/.test(plain)) { // A new name: never the checkout, or above it.
+    return `${tmpdir()}/mktemp.XXXXXXXX`;
+  }
+  return null;
 }
 
 /** Where the backtick that closes the one at `open` is. */
@@ -837,11 +947,21 @@ export function tokenize(command: string, lenient = false): Token[] {
       index = close + 1;
     } else {
       const close = closing(command, index + 1);
-      if (command[index] === "$" && command[index + 2] === "(") {
+      // `$((` is arithmetic only if it ends `))`; else a subshell in a
+      // substitution.
+      if (
+        command[index] === "$" && command[index + 2] === "(" &&
+        closing(command, index + 2) === close - 1
+      ) {
         // Arithmetic: not a command, though it may hold one.
         subsIn(command.slice(index + 3, close));
       } else {
-        tokens.push({ type: "sub", command: command.slice(index + 2, close) });
+        const inner = command.slice(index + 2, close);
+        tokens.push({ type: "sub", command: inner });
+        index = close + 1;
+        word += known(inner) ?? OPAQUE;
+        inWord = true;
+        return;
       }
       index = close + 1;
     }
@@ -885,6 +1005,13 @@ export function tokenize(command: string, lenient = false): Token[] {
   };
   while (index < command.length) {
     const char = command[index];
+    if (
+      char === "$" && (command[index + 1] === "'" || command[index + 1] === '"')
+    ) {
+      // ANSI-C and locale quoting: the quotes, read as plain ones.
+      index++;
+      continue;
+    }
     if (char === "'") {
       const close = command.indexOf("'", index + 1);
       if (close < 0 && !lenient) throw new Error("unclosed quote");
@@ -1069,6 +1196,25 @@ function destination(args: string[]): string[] {
   return all.length > 1 ? [all[all.length - 1]] : [];
 }
 
+/** The values of the options named, as `-o x`, `-ox` or `--output=x`. */
+function valueOf(args: string[], names: string[]): string[] {
+  const values: string[] = [];
+  args.forEach((arg, at) => {
+    for (const name of names) {
+      if (arg === name && args[at + 1] !== undefined) values.push(args[at + 1]);
+      else if (name.startsWith("--") && arg.startsWith(`${name}=`)) {
+        values.push(arg.slice(name.length + 1));
+      } else if (
+        !name.startsWith("--") && arg.startsWith(name) && arg.length > 2 &&
+        name.length === 2
+      ) {
+        values.push(arg.slice(2));
+      }
+    }
+  });
+  return values;
+}
+
 function inPlace(args: string[]): boolean {
   return args.some((arg) =>
     /^-[a-zA-Z]*[iI]/.test(arg) || arg.startsWith("--in-place")
@@ -1090,12 +1236,26 @@ const WRITERS: Record<string, (args: string[]) => string[]> = {
   shred: operands,
   cp: destination,
   ln: destination,
-  install: destination,
+  install: (args) => args.includes("-d") ? operands(args) : destination(args),
   rsync: destination,
   ditto: destination,
   sed: (args) => inPlace(args) ? operands(args).slice(1) : [],
   perl: (args) => inPlace(args) ? operands(args).slice(1) : [],
-  patch: () => [],
+  patch: (args) => valueOf(args, ["-d", "--directory", "-o", "--output"]),
+  tar: (args) =>
+    args.some((arg) => /^-?[a-zA-Z]*x/.test(arg) || arg === "--extract")
+      ? [...valueOf(args, ["-C", "--directory"]), "."]
+      : valueOf(args, ["-f", "--file"]),
+  unzip: (args) => [...valueOf(args, ["-d"]), "."],
+  curl: (args) => valueOf(args, ["-o", "--output"]),
+  wget: (args) => valueOf(args, ["-O", "--output-document", "-P"]),
+  sort: (args) => valueOf(args, ["-o", "--output"]),
+  dd: (args) =>
+    args.filter((arg) => arg.startsWith("of=")).map((arg) => arg.slice(3)),
+  deno: (args) =>
+    args[0] === "fmt" && !args.includes("--check")
+      ? operands(args.slice(1))
+      : [],
 };
 
 /** Tools that only read, and may run in the checkout. */
@@ -1148,6 +1308,7 @@ const READERS = new Set([
   "nl",
   "fold",
   "wait",
+  "[[",
   // Ends of compound commands, and the no-op.
   ":",
   "done",
@@ -1311,6 +1472,8 @@ function readOnlyGit(command: string, args: string[], main: string): boolean {
           flag === "-r" || flag.startsWith("--rebase") ||
           flag === "--no-ff" || flag === "--squash"
         ) &&
+        // From a remote, by name: not from a path to another repository.
+        !/[/.:]/.test(positional[0] ?? "") &&
         (positional.length <= 1 ||
           (positional.length === 2 &&
             positional[1].replace(/^refs\/heads\//, "") === main));

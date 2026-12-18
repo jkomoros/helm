@@ -201,8 +201,8 @@ stuff we could kick off on it". It is a proactive call to start several
 sessions, all on that one account, pacing themselves together to use it.
 
 It is a thin layer over the general primitives in `docs/session-groups.md`:
-detection (§2), plus a proposal the user ticks, started as a group with a pin
-and a quota target.
+detection (§2), plus a proposal the user ticks, started as a team with pins,
+deadlines and a quota target.
 
 ### What the user sees
 
@@ -232,30 +232,31 @@ qualify, "nothing fits" would otherwise be the most common line in Needs you.
 
 ### Start these
 
-**Start these** is a batch start (`docs/session-groups.md` §4):
+**Start these** is a batch start (`docs/session-groups.md` §3):
 
-- a group titled `Spare: claude-third until 1p`, with the target "use this
-  window to 95% by the cutoff" and `concurrent` = `childrenFor(budget)` (1 to
-  6). The rest of the ticked items wait in the group's queue and start as the
-  pace allows. Six sessions at once on one account would overshoot between
-  limit refreshes; the queue starts them as the account can take them;
+- a team titled `Spare: claude-third until 1p`, with the target "use this
+  window to its goal (95%, at most `1 − floor`) by the cutoff" and
+  `concurrent` = `childrenFor(budget)` (1 to 6). The rest of the ticked items
+  wait in the team's queue and start as the pace allows: six sessions at once
+  on one account would overshoot between limit readings;
 - one session per ticked item, in a new worktree of the item's repository,
-  pinned to the account until the cutoff. A **bonus only** item's pin ends in
-  `stop`; it is wrapped up and held, and its dream goes back to `open` with a
-  note of where it got to. A **keep going** item's pin ends in `release`; it
-  carries on as an ordinary session. The user can flip either on the group's
-  row while it runs;
+  pinned to the account until the cutoff. A **bonus only** item has a deadline
+  at the cutoff: it is wrapped up and held, and its dream goes back to `open`
+  with a note of where it got to. A **keep going** item has none: at the
+  cutoff its pin is cleared and it carries on as an ordinary session. The user
+  can flip either on the team's row while it runs;
 - each briefed with its dream (body, where an earlier run got to, its PR), the
   deadline, the risk rule (a `safe` build goes to a ready PR; an `ask` item
   gets only a design), and what the pace lines mean.
 
-There is no spender session. The group is also a `spare_runs` row (`groupId`,
-`rootIds`, `picked`), so what a run has applies unchanged: helm records each
-item as its session's from the start, `update_dream` works (and is refused for
-an item not ticked), the merge refusal holds for any item the user did not
-accept, also after the reset for a "keep going" session, the run ends when
-nothing is spendable (a rush of the user's own wins: bonus members are stopped,
-keep-going ones released), and the record feeds sizing.
+There is no spender session. The team is also a `spare_runs` row that names
+it (`teamId`), with its members read from the team, so what a run has applies
+unchanged: helm records each item as its session's from the start,
+`update_dream` works (and is refused for an item not ticked), the merge
+refusal holds for any item the user did not accept (also after the cutoff, for
+a "keep going" session), the run ends when nothing is spendable (a rush of the
+user's own wins: the queue is held, bonus members are wrapped up and held now,
+keep-going ones are unpinned), and the record feeds sizing.
 
 Start re-checks everything at the tap: the account is everyday and has no run
 going (a second tab's tap is refused), each item is still runnable and still

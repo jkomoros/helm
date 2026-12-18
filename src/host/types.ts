@@ -222,6 +222,32 @@ export interface StoredSession {
    */
   visitAt?: string | null;
   visitFrom?: string | null;
+  /**
+   * On a root: it and what it starts stay on one account, until a time
+   * (docs/session-groups.md §1). Left out: placed as usual.
+   */
+  pin?: SessionPin | null;
+  /** On a root: at a time, helm wraps it up and holds it (§2). */
+  deadline?: SessionDeadline | null;
+  /** On a root: the team it is listed and acted on with (§3). */
+  teamId?: string | null;
+}
+
+/** A family kept on one account (docs/session-groups.md §1). */
+export interface SessionPin {
+  profile: string;
+  /** Milliseconds; null: until the user unpins it. Cleared at this time. */
+  until: number | null;
+}
+
+/** When a family is wrapped up and held (docs/session-groups.md §2). */
+export interface SessionDeadline {
+  /** Milliseconds. */
+  at: number;
+  /** When helm told it to wrap up, `WRAP_MS` before. */
+  wrappedAt?: number;
+  /** When helm stopped and held it: it fires once. */
+  firedAt?: number;
 }
 
 /**

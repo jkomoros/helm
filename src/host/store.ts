@@ -40,6 +40,8 @@ import {
   type Receipt,
   type ReceiptStatus,
   type SendDraft,
+  type SessionDeadline,
+  type SessionPin,
   type SessionRole,
   type SessionStatus,
   type SessionTemplate,
@@ -107,7 +109,13 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- When a park for a while ends (ISO); null for "until something new".
   parked_until TEXT,
   -- The template it was started from, if any.
-  template_id TEXT
+  template_id TEXT,
+  -- It stays on one account until a time, as JSON (SessionPin), or null.
+  pin TEXT,
+  -- When it is wrapped up and held, as JSON (SessionDeadline), or null.
+  deadline TEXT,
+  -- The team it is listed and acted on with (session_teams), or null.
+  team_id TEXT
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -333,6 +341,9 @@ export interface NewSession {
   instructions?: string | null;
   makesTemplates?: boolean;
   templateId?: string | null;
+  pin?: SessionPin | null;
+  deadline?: SessionDeadline | null;
+  teamId?: string | null;
 }
 
 /** See `Store.attention`. */
@@ -493,6 +504,11 @@ function sessionFromRow(row: Row): StoredSession {
     ...(row.private === 1 ? { private: true } : {}),
     visitAt: (row.visit_at as string | null) ?? null,
     visitFrom: (row.visit_from as string | null) ?? null,
+    ...(row.pin ? { pin: JSON.parse(row.pin as string) as SessionPin } : {}),
+    ...(row.deadline
+      ? { deadline: JSON.parse(row.deadline as string) as SessionDeadline }
+      : {}),
+    ...(row.team_id ? { teamId: row.team_id as string } : {}),
   };
 }
 
@@ -650,6 +666,15 @@ export class Store {
     if (!columns.has("template_id")) {
       this.#db.exec("ALTER TABLE sessions ADD COLUMN template_id TEXT");
     }
+    if (!columns.has("pin")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN pin TEXT");
+    }
+    if (!columns.has("deadline")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN deadline TEXT");
+    }
+    if (!columns.has("team_id")) {
+      this.#db.exec("ALTER TABLE sessions ADD COLUMN team_id TEXT");
+    }
     if (!columns.has("private")) {
       this.#db.exec(
         "ALTER TABLE sessions ADD COLUMN private INTEGER NOT NULL DEFAULT 0",
@@ -730,8 +755,10 @@ export class Store {
     this.#run(
       `INSERT INTO sessions (id, provider, title, cwd, repo_root, profile, mode,
          model, sandbox, status, created_at, updated_at, sandbox_write_paths,
-         role, parent_id, instructions, makes_templates, template_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?)`,
+         role, parent_id, instructions, makes_templates, template_id, pin,
+         deadline, team_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?,
+         ?, ?)`,
       session.id,
       session.provider,
       session.title,
@@ -749,6 +776,9 @@ export class Store {
       session.instructions || null,
       session.makesTemplates ? 1 : 0,
       session.templateId ?? null,
+      session.pin ? JSON.stringify(session.pin) : null,
+      session.deadline ? JSON.stringify(session.deadline) : null,
+      session.teamId ?? null,
     );
     return this.session(session.id)!;
   }
@@ -1158,6 +1188,9 @@ export class Store {
         | "parked"
         | "parkedUntil"
         | "private"
+        | "pin"
+        | "deadline"
+        | "teamId"
         | "provider"
         | "profile"
         | "sandbox"
@@ -1195,6 +1228,16 @@ export class Store {
     if (changes.private !== undefined) {
       columns.push(["private", changes.private ? 1 : 0]);
     }
+    if (changes.pin !== undefined) {
+      columns.push(["pin", changes.pin ? JSON.stringify(changes.pin) : null]);
+    }
+    if (changes.deadline !== undefined) {
+      columns.push([
+        "deadline",
+        changes.deadline ? JSON.stringify(changes.deadline) : null,
+      ]);
+    }
+    if (changes.teamId !== undefined) columns.push(["team_id", changes.teamId]);
     if (changes.provider !== undefined) {
       columns.push(["provider", changes.provider]);
     }

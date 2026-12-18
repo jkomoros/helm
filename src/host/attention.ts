@@ -124,6 +124,7 @@ function attentionOfWords(
         action: waiting.action,
         ...(waiting.send ? { send: waiting.send } : {}),
         ...(waiting.approve ? { approve: waiting.approve } : {}),
+        ...(waiting.dream ? { dream: waiting.dream } : {}),
       },
     };
   }

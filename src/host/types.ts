@@ -331,6 +331,11 @@ export interface WaitingOnUserEvent {
   send?: SendDraft;
   /** An act the agent waits on the user's go for (`request_approval`). */
   approve?: ApprovalAsk;
+  /**
+   * The id of a dream it waits on the user to accept or drop (a park on
+   * `dream-accepted`): its card shows the item with Accept and Drop.
+   */
+  dream?: string;
 }
 
 /**
@@ -410,7 +415,14 @@ export interface SendDraft {
  * with nothing it waited on having happened (docs/self-park.md).
  */
 export type Awaits =
-  | { kind: "action"; action: string; send?: SendDraft; approve?: ApprovalAsk }
+  | {
+    kind: "action";
+    action: string;
+    send?: SendDraft;
+    approve?: ApprovalAsk;
+    /** A dream to accept or drop, by id (`WaitingOnUserEvent.dream`). */
+    dream?: string;
+  }
   | { kind: "pitch" | "plan"; mark: number }
   | { kind: "deadline"; summary: string; days: number };
 

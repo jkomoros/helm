@@ -9,7 +9,7 @@ import {
   SEED_DREAMS,
   similarTitles,
 } from "../src/host/dreams.ts";
-import { landRefusal, runnable } from "../src/host/spare-run.ts";
+import { landRefusal, runnable, saysLand } from "../src/host/spare-run.ts";
 import { FOLLOW_UP_NUDGE } from "../src/host/bus.ts";
 import { rig } from "./bus-rig.ts";
 
@@ -248,4 +248,27 @@ Deno.test("an agent revises or withdraws only its own waiting proposal", async (
   const late = await r.driver.tool(mine, "revise_dream", { id, body: "y" });
   assertEquals(late.isError, true);
   await r.host.stop();
+});
+
+Deno.test("saysLand: only a whole message that says to land or merge", () => {
+  for (
+    const yes of [
+      "land it",
+      "Land it.",
+      "OK, merge it!",
+      "go ahead and land it",
+      "yes merge PR #109",
+      "please merge",
+      "Approved: Merge PR #12 (squash) in acme/app",
+    ]
+  ) assert(saysLand(yes), yes);
+  for (
+    const no of [
+      "don't land it",
+      "land it once CI is green?",
+      "can you merge it later",
+      "why did the merge fail",
+      "Not approved: don't merge PR #12",
+    ]
+  ) assert(!saysLand(no), no);
 });

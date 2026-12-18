@@ -98,12 +98,36 @@ export function landRefusal(mine: readonly Dream[]): string | null {
     !isAccepted(dream) || dream.risk !== "safe"
   );
   if (held.length === 0) return null;
+  const unaccepted = held.filter((dream) => !isAccepted(dream));
+  // The user may well have said "land it" in chat: their word is Accept,
+  // which a park shows them in place, on this session's own card.
+  const ask = unaccepted.length === 0 ? "" : " If the user wants it landed " +
+    "(they said so here, or you think they will), ask them to accept it " +
+    "where they are: park_until " +
+    unaccepted.map((dream) =>
+      `{"kind": "helm", "action": "dream-accepted", "id": "${dream.id}"}`
+    ).join(" or ") +
+    ", summary saying why, and end your turn. Your card then shows the " +
+    "item with Accept and Drop; Accept wakes you, and the merge goes through.";
   return why +
     held.map((dream) =>
-      `"${dream.title}" is ${
+      `"${dream.title}" [${dream.id}] is ${
         isAccepted(dream) ? "ask first" : "not accepted by the user"
       }`
-    ).join("; ") + ". " + after;
+    ).join("; ") + ". " + after + ask;
+}
+
+/**
+ * Whether the user's whole message tells a session to land its work: "land
+ * it", "ok, merge it", "go ahead and merge PR #12", or the Approve of a
+ * merge it asked for. Kept to the whole message, so "don't land it yet" or
+ * a question that mentions merging is no go.
+ */
+export function saysLand(text: string): boolean {
+  const said = text.trim().toLowerCase().replace(/[.!\s]+$/, "");
+  return /^approved:\s*(?:land|merge)\b/.test(said) ||
+    /^(?:(?:ok(?:ay)?|yes|yep|sure|great|lgtm|good|go ahead)[,.!]?\s+)?(?:(?:please|go ahead and|you can|you may)\s+)?(?:land|merge)(?:\s+(?:it|this|that|them|the prs?|prs?\s*#?\d+|#\d+))?(?:\s+(?:now|please))?$/
+      .test(said);
 }
 
 /** The run with an item's latest word recorded. */

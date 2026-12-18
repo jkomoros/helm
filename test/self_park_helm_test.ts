@@ -215,6 +215,12 @@ Deno.test("a dream's acceptance wakes a wait on it; the agent's own tools do not
   assertStringIncludes(call.text, "accept or drop the dream “Next step”");
   r.finish(id, "Parked.");
   await settle();
+  // Its card carries the item, for Accept and Drop in place.
+  assertEquals(record(r, id).awaits, {
+    kind: "action",
+    action: "Accept or drop the dream “Next step”",
+    dream: dream.id,
+  });
   // The agent revising its own proposal, or posing as the user, is nothing.
   await r.driver.tool(id, "revise_dream", { id: dream.id, title: "Next" });
   const posed = await r.host.execute({

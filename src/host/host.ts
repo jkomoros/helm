@@ -3150,16 +3150,13 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * Its row's part of a pending answer: whether the user has had the
-   * session open since it came. Read from the fold alone, as the chip's
-   * other parts are: a turn that answered with no words still counts.
+   * Its row's part of a pending answer, read from the fold alone, as the
+   * chip's other parts are: a turn that answered with no words still counts.
    */
   #answerPhase(session: StoredSession): SessionPhase["answer"] | null {
     if (this.#question(session)) return null;
     const end = this.#overviewOf(session.id).pendingAnswer();
-    if (!end) return null;
-    const seen = this.#store.attention(session.id)?.seenSeq ?? 0;
-    return { end, unread: end > seen };
+    return end ? { end } : null;
   }
 
   #phaseFacts(session: StoredSession): { phase?: SessionPhase } {
@@ -6995,6 +6992,7 @@ export class AgentHost implements HostApi {
     attached: SavedAttachment[] = [],
     rejects?: string,
     commented?: { comments: Quoted[]; said: string },
+    quick = false,
   ): void {
     const human = origin.kind === "human";
     // Found before the prompt is appended: the agent's turn it answers.
@@ -7007,6 +7005,9 @@ export class AgentHost implements HostApi {
         origin,
         ...(human && typed !== undefined ? { typed } : {}),
         ...(human && rejects !== undefined ? { rejects } : {}),
+        // Words a button on the page sent: what answers them is no answer
+        // the overview keeps (`answer-ack.ts`).
+        ...(human && quick ? { quick: true } : {}),
         // The quotes are kept apart, with who said them: `typed` holds
         // only what the user typed now, and `said` what they wrote besides
         // comments. A quote of their own earlier words is no exception.
@@ -7747,6 +7748,8 @@ export class AgentHost implements HostApi {
     rejects?: string,
     /** The passages the user points at, which `text` frames. */
     commented?: { comments: Quoted[]; said: string },
+    /** Sent by a button on the page, not typed: no answer to keep. */
+    quick = false,
   ): Promise<Record<string, unknown>> {
     const session = this.#requireSession(sessionId);
     if (!text.trim()) throw new CommandError("empty-prompt", "Write a prompt.");
@@ -7779,6 +7782,7 @@ export class AgentHost implements HostApi {
       attached,
       rejects,
       commented,
+      quick,
     );
     if (session.archived) this.#archive(sessionId, false, issuedBy);
     // The user is here: the family's allowance is theirs to give back, and
@@ -7810,7 +7814,16 @@ export class AgentHost implements HostApi {
       each.quote.trim()
     );
     if (files.length === 0 && rejects === undefined && comments.length === 0) {
-      return await this.#prompt(sessionId, command.text, command.issuedBy);
+      return await this.#prompt(
+        sessionId,
+        command.text,
+        command.issuedBy,
+        undefined,
+        [],
+        undefined,
+        undefined,
+        command.quick === true,
+      );
     }
     const session = this.#requireSession(sessionId);
     // Who said each passage, and when, is helm's to say, from its own log:
@@ -7893,6 +7906,7 @@ export class AgentHost implements HostApi {
       attached,
       rejected?.id,
       passages.length > 0 ? { comments: passages, said } : undefined,
+      command.quick === true,
     );
     if (rejected) {
       // The message has gone: the reject is recorded, with only the words

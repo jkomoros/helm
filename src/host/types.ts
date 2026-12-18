@@ -1028,11 +1028,8 @@ export interface SessionPhase {
   reached?: "landed" | "deployed" | "active";
   /** When the lifecycle parts were looked up (ISO). */
   checkedAt?: string;
-  /**
-   * An answer to the user's message they have not acknowledged; `unread`
-   * while they have not had the session open since it came.
-   */
-  answer?: { end: number; unread: boolean };
+  /** An answer to the user's message they have not acknowledged. */
+  answer?: { end: number };
 }
 
 /** Another Mac linked to this helm. See `docs/machines.md`. */
@@ -1734,6 +1731,12 @@ export interface PromptCommand extends CommandBase {
    * `text` is the user's words, never the quote, even of their own words.
    */
   comments?: PromptComment[];
+  /**
+   * Sent by a button on the page (a quick answer, Done, Keep here, a push
+   * back), not typed: the turn that follows is no answer the overview
+   * keeps. It still acknowledges the answer before it.
+   */
+  quick?: boolean;
 }
 
 /** A passage of the session the user points at, with their comment. */

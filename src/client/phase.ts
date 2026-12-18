@@ -77,14 +77,13 @@ export function phaseChip(
     }
   }
   // An answer to the user's message they have not acknowledged: kept on
-  // its overview, however much the session said after it.
+  // its overview, and a quiet line in Needs you, until they do.
   if (phase.answer && !busy) {
     return {
       text: "answer",
-      title: phase.answer.unread
-        ? "A new answer to your message: open it to read"
-        : "An answer to your message, on its overview until you mark it read",
-      tone: phase.answer.unread ? "needs" : "quiet",
+      title:
+        "An answer to your message, on its overview until you mark it read",
+      tone: "quiet",
     };
   }
   // 2. CI failing.

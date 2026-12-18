@@ -214,6 +214,7 @@ import {
   WINDOW_LABEL,
 } from "./usage.ts";
 import {
+  answerPending,
   answerUnread,
   archiveAsk,
   archiveHeld,
@@ -3940,8 +3941,11 @@ export class HelmApp extends LitElement {
       // Needs you is a todo list of items: each session that waits on the
       // user, one line, transcluded. It stays in its place below as well.
       if (
-        waitsOnYou(session, this.#heldCount(session)) &&
-        this.#grace.settled(session.id)
+        (waitsOnYou(session, this.#heldCount(session)) &&
+          this.#grace.settled(session.id)) ||
+        // An answer to their own message they have not acknowledged: one
+        // quiet line, until they do.
+        answerPending(session)
       ) needsYou.push(session);
       // An unread answer is not a todo, but it is what the user asked for:
       // listed above the fold, in its place below as well, until opened.
@@ -4519,9 +4523,10 @@ export class HelmApp extends LitElement {
     const held = this.#heldCount(session);
     const needs = this.#needs(session);
     const tone = this.#toneOf(session);
-    const toneLabel = answerUnread(session) &&
-        (tone === "unread" || session.kind !== "question")
+    const toneLabel = answerUnread(session) && tone === "unread"
       ? "New answer"
+      : answerPending(session) && tone !== "asks"
+      ? "answer ready"
       : tone === "asks"
       ? asksLabel(session) ?? TONE_LABEL[tone]
       : TONE_LABEL[tone];
@@ -4566,7 +4571,9 @@ export class HelmApp extends LitElement {
               ${kindMark(session.kind) ?? nothing}${session.title}
               <span class="session-meta">${needs
                 ? html`<span class="needs">${needsView(needs, false)}</span>`
-                : html`<span class="needs">${
+                : html`<span class="needs ${
+                  toneLabel === "answer ready" ? "quiet" : ""
+                }">${
                   toneLabel ??
                     STATUS_LABEL[session.status]
                 }</span>`}${root
@@ -8185,12 +8192,15 @@ export class HelmApp extends LitElement {
     busy: string,
     quoted?: { quote: string; seq?: number; mark?: number },
     files: Attachment[] = [],
+    /** A button's words, not typed: its reply is no answer to keep. */
+    quick = false,
   ): Promise<boolean> {
     const receipt = await this.#command({
       kind: "prompt",
       sessionId: session.id,
       text,
       ...(files.length > 0 ? { files: sentFiles(files) } : {}),
+      ...(quick ? { quick: true } : {}),
       ...(quoted
         ? { comments: forHelm([{ ...quoted, who: "agent", text: "" }]) }
         : {}),
@@ -8420,7 +8430,12 @@ export class HelmApp extends LitElement {
         key: "y",
         run: () =>
           this.#command(
-            { kind: "prompt", sessionId: session.id, text: `Done: ${action}` },
+            {
+              kind: "prompt",
+              sessionId: session.id,
+              text: `Done: ${action}`,
+              quick: true,
+            },
             busy,
           ),
       }],
@@ -8456,7 +8471,7 @@ export class HelmApp extends LitElement {
     // asked for is named in the words themselves.
     const quoted = ask.guessed ? { quote: ask.act, seq: words.seq } : undefined;
     const say = (text: string) => () => {
-      this.#tell(session, text, busy, quoted);
+      this.#tell(session, text, busy, quoted, [], true);
     };
     // A brief left for the user to copy belongs in a proposed session.
     const copy = ask.step === true && /\b(?:copy|paste)\b/i.test(ask.act);
@@ -8588,6 +8603,9 @@ export class HelmApp extends LitElement {
             `Keep here: don't hand this off to ${title}; carry on with it ` +
               "yourself.",
             busy,
+            undefined,
+            [],
+            true,
           ),
       }],
       box: {
@@ -8800,11 +8818,13 @@ export class HelmApp extends LitElement {
     files: Attachment[] = [],
   ): Promise<boolean> {
     const busy = `decide:${mark.seq}`;
+    // A push back is a decision on the card, not a question: no answer card.
     const receipt = await this.#command({
       kind: "prompt",
       sessionId,
       text,
       ...(files.length > 0 ? { files: sentFiles(files) } : {}),
+      quick: true,
     }, busy);
     if (receipt.status !== "succeeded") return false;
     await this.#command({
@@ -8833,7 +8853,7 @@ export class HelmApp extends LitElement {
     const read = readQuestion(question, words.text);
     const parts = questionParts(question, words.text);
     const answer = (each: QuickAnswer) => () => {
-      this.#tell(session, each.text, busy, quoted);
+      this.#tell(session, each.text, busy, quoted, [], true);
     };
     const answers: DecisionAnswer[] = read.kind === "choices"
       ? read.choices.map((each) => ({

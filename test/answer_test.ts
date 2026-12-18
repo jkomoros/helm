@@ -2,7 +2,7 @@ import { assert, assertEquals } from "@std/assert";
 import { Store } from "../src/host/store.ts";
 import { rig, settle } from "./bus-rig.ts";
 import { phaseChip } from "../src/client/phase.ts";
-import { answerUnread } from "../src/client/session-model.ts";
+import { answerPending, answerUnread } from "../src/client/session-model.ts";
 import { overviewLayout } from "../src/client/overview-model.ts";
 
 const record = (r: Awaited<ReturnType<typeof rig>>, id: string) =>
@@ -24,10 +24,12 @@ Deno.test("an answer to the user's message outlasts later wake turns", async () 
     "It was a regression. Your re-pairing didn't cause it.",
   );
   assertEquals(overview.answer?.asked, "did my re-pairing cause this?");
-  // The row says so, and lists it under Answers until opened.
+  // The row says so, and is one quiet line in Needs you, not under the
+  // question sessions' Answers.
   const row = record(r, id);
-  assertEquals(row.phase?.answer?.unread, true);
-  assert(answerUnread(row));
+  assert(row.phase?.answer);
+  assert(answerPending(row));
+  assert(!answerUnread(row));
   assertEquals(
     phaseChip(row.phase, { status: "idle", needsShown: false })?.text,
     "answer",
@@ -60,6 +62,7 @@ Deno.test("acknowledging an answer takes it off, and survives a restart", async 
   await settle();
   assertEquals(r.host.sessionOverview(id)!.answer, undefined);
   assertEquals(record(r, id).phase?.answer, undefined);
+  assert(!answerPending(record(r, id)));
   await r.host.stop();
   const again = await rig({ store });
   assertEquals(again.host.sessionOverview(id)!.answer, undefined);
@@ -103,12 +106,11 @@ Deno.test("a turn that marked its final message has no answer card", async () =>
   await r.host.stop();
 });
 
-Deno.test("opening the session reads the answer; the card stays until acknowledged", async () => {
+Deno.test("opening the session does not clear the answer: only acknowledging does", async () => {
   const r = await rig();
   const id = await r.start("a question?");
   r.finish(id, "The answer.");
   await settle();
-  assertEquals(record(r, id).phase?.answer?.unread, true);
   const seen = await r.execute({
     kind: "set-read",
     sessionId: id,
@@ -116,10 +118,39 @@ Deno.test("opening the session reads the answer; the card stays until acknowledg
   });
   assertEquals(seen.status, "succeeded", JSON.stringify(seen));
   await settle();
-  const row = record(r, id);
-  assertEquals(row.phase?.answer?.unread, false);
-  assertEquals(answerUnread(row), false);
+  assert(answerPending(record(r, id)));
   assertEquals(r.host.sessionOverview(id)!.answer?.text, "The answer.");
+  await r.host.stop();
+});
+
+Deno.test("a button's words are no question: their reply gets no answer card", async () => {
+  const r = await rig();
+  const id = await r.start("first question?");
+  r.finish(id, "First answer.");
+  await settle();
+  // A quick answer (Yes, Done, Keep here, a push back) is sent as quick.
+  const sent = await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "Yes.",
+    quick: true,
+  });
+  assertEquals(sent.status, "succeeded", JSON.stringify(sent));
+  await settle();
+  r.finish(id, "Going ahead.");
+  await settle();
+  // It acknowledged the answer before it, and starts none of its own.
+  assertEquals(r.host.sessionOverview(id)!.answer, undefined);
+  assert(!answerPending(record(r, id)));
+  // Free text after it is a question again.
+  await r.execute({ kind: "prompt", sessionId: id, text: "why that way?" });
+  await settle();
+  r.finish(id, "Because it is simpler.");
+  await settle();
+  assertEquals(
+    r.host.sessionOverview(id)!.answer?.text,
+    "Because it is simpler.",
+  );
   await r.host.stop();
 });
 

@@ -3520,6 +3520,21 @@ details.bus[open] .bus-who {
   overflow-wrap: anywhere;
 }
 
+/*
+ * Every banner wraps: its words keep a readable width, and where the row
+ * cannot hold them and the buttons too (a narrow sidebar on any screen),
+ * the buttons go below. Not a media query: the sidebar's width is not the
+ * window's.
+ */
+.update {
+  flex-wrap: wrap;
+}
+
+.update > span:not(.spinner) {
+  flex: 1 1 12em;
+  min-width: min(12em, 100%);
+}
+
 .update .spinner {
   flex: none;
   width: 12px;

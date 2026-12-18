@@ -4,7 +4,7 @@ Agents in helm are meant to work hard and to start sub-agents freely. The
 coordinator is for the edge case: a request whose agents spend the user's quota
 far out of proportion to what was asked, the kind where the user would say
 "wait, why are you using all my quota on this?". It meters, asks a model, and
-nudges, then throttles.
+nudges, then throttles; polling it redirects to helm's waits instead.
 
 It is a source for the burn watch (`docs/bus-convergence.md`, "Burn watch"), not
 a brake of its own. The burn watch counts turns, spawns, sessions working and
@@ -67,6 +67,35 @@ and its most repeated call, with the agents' text fenced as data. It answers
   each session the throttle stopped is told to carry on (reason
   `coordinator-release`), except the root when the user typed to it. A child's
   "carry on" turn is reported to its parent as a message's would be.
+
+## Polling
+
+A common waste is polling: an agent checking CI, a pull request or a merge again
+and again, a sleep-and-check loop, or re-parking on a timer only to look again.
+helm already has the remedy, `park_until` with `pr`, `ci-green`,
+`branch-landed`, `landed` or `ref-changed`, which costs nothing while it waits.
+So polling is met with a redirect, not a hold: the user's words were "push them
+onto that, not stop ALL of their work".
+
+- The judge says whether polling is most of the waste (`polling`), which
+  sessions poll (`pollers`, by the titles it was shown) and the condition that
+  would replace it (`waitFor`, with the repo and PR where it can tell).
+- **A polling verdict** raises the flag as any "wasteful" does, and helm at once
+  tells each session polling (else the busiest) to stop, park on that wait, and
+  carry on with the rest of its work (a `helm.prompt` of origin `system`, reason
+  `coordinator-redirect`: into its turn if it is working, as a turn of its own
+  if it is idle, the usual case for one re-parked on a timer). A
+  `helm.coordinator.redirect` line on the root says who was told.
+- **Once per session per request**: a session told since the request began, or
+  since the user lifted a throttle or said fine, is not told again. A polling
+  verdict is no strike, so helm never throttles for polling on its own; the card
+  still offers **Throttle** for a real runaway.
+- **The card** shows who was redirected. Where someone found polling was not
+  told yet (the look came while the family was throttled), **Redirect to wait**
+  comes first: it tells them, and lifts a throttle.
+
+The burn watch's own signals (turns, spawns, sessions working, usage) cannot
+tell polling from other work, so only the coordinator's verdict redirects.
 
 A throttle survives a restart (it is in the root's log), and a session it
 stopped is not carried on at start.

@@ -995,6 +995,23 @@ export interface BurnFlag {
   /** The family is throttled: its bus spawns and wakes are held. */
   throttled: boolean;
   auto: boolean;
+  /**
+   * The coordinator found the waste is polling: who to redirect to helm's
+   * waits, and who was (`docs/coordinator.md`, "Polling").
+   */
+  redirect?: RedirectView;
+}
+
+/** A burn card's redirect of polling sessions to helm's waits. */
+export interface RedirectView {
+  /** The park_until condition the coordinator named, if it could. */
+  waitFor?: string;
+  /** Found polling and not yet redirected in this request. */
+  pending: { sessionId: string; title: string }[];
+  /** Redirected in this request. */
+  done: { sessionId: string; title: string }[];
+  /** Who redirected the newest: helm on its own, or the user. */
+  by?: "helm" | "user";
 }
 
 /**
@@ -1987,6 +2004,16 @@ export interface AnswerBurnCommand extends CommandBase {
 }
 
 /**
+ * The user's "Redirect to wait" on a burn card the coordinator found to be
+ * polling: the sessions polling are told to park on helm's wait and carry
+ * on, and a throttle on the family is lifted. Only the user may issue it.
+ */
+export interface RedirectBurnCommand extends CommandBase {
+  kind: "redirect-burn";
+  sessionId: string;
+}
+
+/**
  * The user's answer to a peer's message helm held for it (`helm.bus.vet`):
  * pass it on to `sessionId`'s agent, or never. Only the user may issue it.
  */
@@ -2852,6 +2879,7 @@ export type Command =
   | DetachSessionCommand
   | RefillBusBudgetCommand
   | AnswerBurnCommand
+  | RedirectBurnCommand
   | VetBusMessageCommand
   | MoveCommand
   | SetGroupCommand

@@ -87,6 +87,7 @@ import {
   Coordinator,
   COORDINATOR_NUDGE,
   COORDINATOR_PAUSED,
+  COORDINATOR_REDIRECT_REASON,
   COORDINATOR_RELEASE,
   type CoordinatorConfig,
 } from "./coordinator.ts";
@@ -1646,6 +1647,7 @@ export class AgentHost implements HostApi {
               console.error("helm: stopping a session failed", sessionId, error)
             ),
           carryOn: (sessionId) => this.#carryOn(sessionId),
+          redirect: (sessionId, text) => this.#redirectToWait(sessionId, text),
           flag: (rootId, detail, burn, threshold) =>
             bus.flagBurn(rootId, detail, burn, threshold),
           throttle: (rootId, detail) => bus.throttle(rootId, detail, true),
@@ -3310,16 +3312,23 @@ export class AgentHost implements HostApi {
   #burnOfHead(
     head: StoredSession,
   ): { sessionId: string; flag: BurnFlag } | null {
-    const flag = this.#bus?.burnFlag(head) ?? null;
+    const flag = this.#withRedirect(head, this.#bus?.burnFlag(head) ?? null);
     return flag ? { sessionId: head.id, flag } : null;
   }
 
   /** A burn flag on a family's root, for its row. */
   #burnOf(session: StoredSession): { burn?: BurnFlag } {
     const flag = this.#bus && !session.archived
-      ? this.#bus.burnFlag(session)
+      ? this.#withRedirect(session, this.#bus.burnFlag(session))
       : null;
     return flag ? { burn: flag } : {};
+  }
+
+  /** A root's burn flag, with the coordinator's redirect when it found polling. */
+  #withRedirect(root: StoredSession, flag: BurnFlag | null): BurnFlag | null {
+    if (!flag) return null;
+    const redirect = this.#coordinator?.redirectView(root.id) ?? null;
+    return redirect ? { ...flag, redirect } : flag;
   }
 
   /**
@@ -3335,6 +3344,29 @@ export class AgentHost implements HostApi {
       await this.#give(session, text, origin);
     }).catch((error) =>
       console.error("helm: nudging a session failed", sessionId, error)
+    );
+  }
+
+  /**
+   * The coordinator's redirect of a polling session to helm's waits: into
+   * its turn if it is working, else as a turn of its own (an idle session
+   * re-parked on a timer is the usual one). One waiting on the user is
+   * skipped: it is not polling while it waits.
+   */
+  #redirectToWait(sessionId: string, text: string): void {
+    this.#enqueue(sessionId, async () => {
+      const session = this.#store.session(sessionId);
+      if (!session || session.archived) return;
+      if (session.status !== "working" && session.status !== "idle") return;
+      const origin: InputOrigin = {
+        kind: "system",
+        reason: COORDINATOR_REDIRECT_REASON,
+      };
+      this.#recordPrompt(session, text, HELM_ISSUER, origin);
+      if (session.status === "idle") this.#setStatus(sessionId, "working");
+      await this.#give(this.#store.session(sessionId)!, text, origin);
+    }).catch((error) =>
+      console.error("helm: redirecting a session failed", sessionId, error)
     );
   }
 
@@ -6749,6 +6781,28 @@ export class AgentHost implements HostApi {
         }
         if (command.throttle) this.#bus?.throttle(sessionId, null, false);
         else this.#bus?.burnOk(sessionId, command.issuedBy);
+        return Promise.resolve({});
+      }
+      case "redirect-burn": {
+        const session = this.#requireSession(sessionId);
+        // The user's own tap, as a permission is: never an agent's or helm's.
+        if (
+          promptOrigin(command.issuedBy).kind !== "human" ||
+          command.issuedBy.startsWith("session:")
+        ) {
+          throw new CommandError(
+            "not-the-user",
+            "Only the user redirects a family from its burn card.",
+          );
+        }
+        const root = this.#lineage(session.id).at(-1)!;
+        // Told first, while the verdict that found them polling is still
+        // this episode's; then a throttle is lifted, since the remedy is
+        // a wait, not a hold.
+        this.#coordinator?.redirectByUser(root.id);
+        if (this.#bus?.burnFlag(root)?.throttled) {
+          this.#bus.refill(root.id, command.issuedBy);
+        }
         return Promise.resolve({});
       }
       case "vet-bus-message": {

@@ -13,6 +13,7 @@ import {
   sessionTemplate,
   templateDrafts,
 } from "../src/client/templates.ts";
+import type { DraftValue } from "../src/client/drafts.ts";
 import { parseClientMessage } from "../src/web/protocol.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 
@@ -284,6 +285,93 @@ Deno.test("picking another template, or none, takes the last one's prompt out", 
     ).set,
   );
   assertEquals(next.get("new:prompt"), "Fix:\n\nit");
+});
+
+/** Drafts as a map, with what picking a template (or none) does to them. */
+function pick(
+  drafts: Map<string, DraftValue>,
+  picked: SessionTemplate | null,
+  previous: SessionTemplate | null,
+): void {
+  const changes = templateDrafts(
+    picked,
+    "claude",
+    "~/.claude",
+    "",
+    previous,
+    (key) => drafts.get(key),
+  );
+  for (const prefix of changes.clear) {
+    for (const key of [...drafts.keys()]) {
+      if (key.startsWith(prefix)) drafts.delete(key);
+    }
+  }
+  for (const key of changes.forget) drafts.delete(key);
+  for (const [key, value] of changes.set) drafts.set(key, value);
+}
+
+const restorable = [
+  "new:cwd",
+  "new:provider",
+  "new:profile:claude",
+  "new:model:~/.claude",
+  "new:mode:claude",
+  "new:sandbox",
+];
+
+function shown(drafts: Map<string, DraftValue>) {
+  return Object.fromEntries(restorable.map((key) => [key, drafts.get(key)]));
+}
+
+Deno.test("clearing a template puts back what it set", () => {
+  const drafts = new Map<string, DraftValue>([
+    ["new:mode:claude", "default"],
+    ["new:sandbox", true],
+  ]);
+  const before = shown(drafts);
+  const bugFix = template({
+    cwd: "~/Code/app",
+    provider: "claude",
+    profile: "~/.claude",
+    model: "small",
+    mode: "plan",
+    sandbox: false,
+  });
+  pick(drafts, bugFix, null);
+  assertEquals(drafts.get("new:model:~/.claude"), "small");
+  assertEquals(drafts.get("new:mode:claude"), "plan");
+  pick(drafts, null, bugFix);
+  assertEquals(shown(drafts), before);
+  assertEquals(drafts.has("new:template"), false);
+  assertEquals(drafts.has("new:template-undo"), false);
+});
+
+Deno.test("clearing a template keeps a field changed since it was picked", () => {
+  const drafts = new Map<string, DraftValue>([["new:mode:claude", "default"]]);
+  const bugFix = template({ model: "small", mode: "plan" });
+  pick(drafts, bugFix, null);
+  drafts.set("new:model:~/.claude", "large");
+  pick(drafts, null, bugFix);
+  assertEquals(drafts.get("new:model:~/.claude"), "large");
+  assertEquals(drafts.get("new:mode:claude"), "default");
+});
+
+Deno.test("picking A, then B, then none puts back what was there before A", () => {
+  const drafts = new Map<string, DraftValue>([
+    ["new:model:~/.claude", "medium"],
+    ["new:sandbox", true],
+  ]);
+  const before = shown(drafts);
+  const a = template({ id: "a", model: "small", mode: "plan", sandbox: null });
+  const b = template({ id: "b", model: "large", mode: null, sandbox: false });
+  pick(drafts, a, null);
+  pick(drafts, b, a);
+  // B's own, and A's mode is undone: B leaves the mode alone.
+  assertEquals(drafts.get("new:model:~/.claude"), "large");
+  assertEquals(drafts.has("new:mode:claude"), false);
+  assertEquals(drafts.get("new:sandbox"), false);
+  pick(drafts, null, b);
+  assertEquals(shown(drafts), before);
 });
 
 Deno.test("the form saved as a template keeps what it does not show", () => {

@@ -38,6 +38,14 @@ export interface SpareRun {
    * said: for sizing later runs from history. Left out on older runs.
    */
   items?: SpareItem[];
+  /**
+   * A run started from an offer: the team of sessions, one per item the
+   * user ticked, with no spender (docs/spare-quota.md §3½). `rootId` is
+   * then the team's id.
+   */
+  teamId?: string;
+  /** The dreams the user ticked: the run touches no other. */
+  picked?: string[];
 }
 
 /** One item a run touched, and how far it got. */
@@ -212,6 +220,13 @@ export class SpareRuns {
   /** The active run whose family has this root, if any. */
   forRoot(rootId: string): SpareRun | undefined {
     return this.active().find((run) => run.rootId === rootId);
+  }
+
+  /** The run of a team, active or (with `ended`) not. */
+  forTeam(teamId: string, ended = false): SpareRun | undefined {
+    return (ended ? this.recent(100) : this.active()).find((run) =>
+      run.teamId === teamId
+    );
   }
 
   /** How many started since `since` (ms). */

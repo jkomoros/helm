@@ -63,6 +63,92 @@ export interface Team {
   held?: boolean;
   /** The user broke it up: its sessions are listed as before. */
   ended?: boolean;
+  /** Use an account to a share by a time, together (§4). */
+  target?: QuotaTarget;
+}
+
+/** Where a team stands against its quota target. */
+export type Pace = "ahead" | "behind" | "on";
+
+/**
+ * A team's quota target (docs/session-groups.md §4): use `profile`'s
+ * `window` to `goal` by `by`, from `startUsed` at `startedAt`.
+ */
+export interface QuotaTarget {
+  profile: string;
+  window: string;
+  /** 0 to 1. */
+  goal: number;
+  /** Milliseconds. */
+  by: number;
+  startUsed: number;
+  startedAt: number;
+  /** The pace last told to the members. */
+  told?: Pace;
+  toldAt?: number;
+}
+
+/** How far off the line a figure must be to read ahead or behind. */
+export const PACE_BAND = 0.05;
+/** A change of pace is told at most this often. */
+export const PACE_TELL_MS = 30 * MINUTE;
+
+/** Where the window's use should be by now, on a straight line to the goal. */
+export function expectedUse(target: QuotaTarget, now: number): number {
+  const span = target.by - target.startedAt;
+  const done = span <= 0
+    ? 1
+    : Math.min(1, Math.max(0, (now - target.startedAt) / span));
+  return target.startUsed + (target.goal - target.startUsed) * done;
+}
+
+/** The team's pace: ahead or behind past the band, else on pace. */
+export function paceOf(target: QuotaTarget, used: number, now: number): Pace {
+  const expected = expectedUse(target, now);
+  if (used > expected + PACE_BAND) return "ahead";
+  if (used < expected - PACE_BAND) return "behind";
+  return "on";
+}
+
+/**
+ * Whether a pace should be told to the members now: it changed from what
+ * they were last told (starting from "on pace", which the brief covers),
+ * and nothing was told in the last `PACE_TELL_MS`.
+ */
+export function paceToTell(
+  target: QuotaTarget,
+  pace: Pace,
+  now: number,
+): boolean {
+  if (pace === (target.told ?? "on")) return false;
+  return target.toldAt === undefined || now - target.toldAt >= PACE_TELL_MS;
+}
+
+/** The line helm puts into the members' working turns for a pace. */
+export function paceText(
+  target: QuotaTarget,
+  pace: Pace,
+  used: number,
+  now: number,
+  name: string,
+  clock: string,
+): string {
+  const figures =
+    `${Math.round(used * 100)}% of ${name}'s ${
+      target.window === "five_hour" ? "5-hour window" : "week"
+    } used, ${Math.round(expectedUse(target, now) * 100)}% expected by now, ` +
+    `${Math.round(target.goal * 100)}% by ${clock}`;
+  if (pace === "ahead") {
+    return `helm: your team is ahead of its quota target (${figures}). ` +
+      `Finish what you have, skip optional extras, start nothing new.`;
+  }
+  if (pace === "behind") {
+    return `helm: your team is behind its quota target (${figures}): ` +
+      `there is room. Finish your item properly (tests, a review), and ` +
+      `don't cut corners.`;
+  }
+  return `helm: your team is back on pace with its quota target ` +
+    `(${figures}). Carry on as you were.`;
 }
 
 /** What a deadline does at `now`, once each: wrap up, then hold. */

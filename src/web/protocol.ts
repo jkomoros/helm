@@ -20,6 +20,7 @@ import type { AllowRule } from "../host/allow-rules.ts";
 import type { Dream } from "../host/dreams.ts";
 import type { BurnReport } from "../host/spend.ts";
 import type { Team } from "../host/teams.ts";
+import type { SpareOffer } from "../host/spare-offer.ts";
 import type { SpareRun } from "../host/spare-run.ts";
 import { MAX_RELATED } from "../host/related-note.ts";
 import {
@@ -177,6 +178,7 @@ export type ServerMessage =
   /** A spare-quota run started, moved on or ended; here are the latest. */
   | { type: "spare-runs"; runs: SpareRun[]; auto: boolean }
   | { type: "teams"; teams: Team[] }
+  | { type: "spare-offers"; offers: SpareOffer[]; never: string[] }
   /** Suggested templates, or the look for them, changed. */
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "account"; profile: string; account: ProfileAccount }

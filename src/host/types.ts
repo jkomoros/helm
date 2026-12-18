@@ -9,6 +9,7 @@ import type { BrowserView } from "../browser/view.ts";
 import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
 import type { Team, TeamStart } from "./teams.ts";
+import type { SpareOffer } from "./spare-offer.ts";
 import type { BurnReport } from "./spend.ts";
 import type { SpareRun } from "./spare-run.ts";
 import type {
@@ -2662,6 +2663,20 @@ export interface StartTeamCommand extends CommandBase {
   starts: TeamStart[];
 }
 
+/**
+ * The user's word on a spare-quota offer (docs/spare-quota.md §3½): start
+ * the ticked dreams, not now (for that window), never for the account, or
+ * offer again.
+ */
+export interface SpareOfferCommand extends CommandBase {
+  kind: "spare-offer";
+  action: "start" | "snooze" | "never" | "allow";
+  profile: string;
+  window?: "five_hour" | "seven_day";
+  /** With `start`: the ticked dreams, each bonus only unless `keepGoing`. */
+  items?: { id: string; keepGoing?: boolean }[];
+}
+
 /** The user's word on a team: from its row's menu. */
 export interface TeamCommand extends CommandBase {
   kind: "team";
@@ -2716,6 +2731,7 @@ export interface SetSpareAutoCommand extends CommandBase {
 export type Command =
   | StartCommand
   | StartTeamCommand
+  | SpareOfferCommand
   | TeamCommand
   | SetPinCommand
   | SetDeadlineCommand
@@ -2964,6 +2980,10 @@ export interface HostDescription {
   spareAuto: boolean;
   /** Teams with a member or a start left (docs/session-groups.md §3). */
   teams: Team[];
+  /** Spare-quota offers now (docs/spare-quota.md §3½). */
+  spareOffers: SpareOffer[];
+  /** Accounts the user said not to offer for. */
+  spareOfferNever: string[];
   suggestions: TemplateSuggestions;
   /** Red default branches, and repositories the watch is off for. */
   redCi: RedCiStatus;
@@ -3057,6 +3077,8 @@ export type HostNotification =
   | { type: "spare-runs"; runs: SpareRun[]; auto: boolean }
   /** Teams changed; here are the live ones. */
   | { type: "teams"; teams: Team[] }
+  /** The spare-quota offers changed. */
+  | { type: "spare-offers"; offers: SpareOffer[]; never: string[] }
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "red-ci"; redCi: RedCiStatus }
   | { type: "quiet"; quiet: QuietStatus }

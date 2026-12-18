@@ -167,6 +167,7 @@ import {
 import { MAIN_SCOPE, Transcript } from "./model.ts";
 import { type Spare, spareOf } from "../host/spare.ts";
 import { DreamsPane } from "./dreams-view.ts";
+import { offerLine, type SpareOffer } from "../host/spare-offer.ts";
 import { allowRulesPage } from "./allow-rules-view.ts";
 import "./browser-view.ts";
 import { shellCommand, shellCwd, suggestRule } from "../host/allow-rules.ts";
@@ -1210,6 +1211,12 @@ export class HelmApp extends LitElement {
         break;
       case "teams":
         if (this.#description) this.#description.teams = message.teams;
+        break;
+      case "spare-offers":
+        if (this.#description) {
+          this.#description.spareOffers = message.offers;
+          this.#description.spareOfferNever = message.never;
+        }
         break;
       case "spare-runs":
         if (this.#description) {
@@ -3975,6 +3982,10 @@ export class HelmApp extends LitElement {
         ]);
       } else roots.push(session);
     }
+    // Spare-quota offers with something to start: one quiet line each.
+    const offers = (this.#description?.spareOffers ?? []).filter((offer) =>
+      offer.picks.length > 0
+    );
     const parkedCount =
       sessions.filter((session) => session.parked && !session.archived).length;
     const row = (
@@ -4440,10 +4451,11 @@ export class HelmApp extends LitElement {
                 Number(a.role === "claims") - Number(b.role === "claims")
               ).map((session) => row(session))}</section>`
             : nothing}
-          ${needsYou.length > 0 || parkedCount > 0
+          ${needsYou.length > 0 || parkedCount > 0 || offers.length > 0
             ? html`
               <section class="needs-you">
                 <h2>Needs you</h2>
+                ${offers.map((offer) => this.#offerItem(offer))}
                 ${needsYou.map((session) => this.#needsItem(session))}
                 ${parkedCount > 0
                   ? html`
@@ -4715,6 +4727,39 @@ export class HelmApp extends LitElement {
         >${deadline
           ? `bonus only · until ${clock(at)}`
           : `keeps going after ${clock(at)}`}</button>
+      </div>
+    `;
+  }
+
+  /**
+   * A spare-quota offer as an item of Needs you (docs/spare-quota.md §3½):
+   * one quiet line that opens the offer on the Dreams page. It stays until
+   * the user answers it there, or it lapses.
+   */
+  #offerItem(offer: SpareOffer): TemplateResult {
+    const until = new Date(offer.resetsAt).toLocaleTimeString([], {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+    return html`
+      <div class="session-entry needs-entry">
+        <div class="rail-line">
+          <a
+            class="session-row needs-item offer-item-line"
+            href="#/dreams"
+            title="${offerLine(offer, shortProfile(offer.profile), until)}"
+          >
+            <span class="dot spare"></span>
+            <span class="session-title">
+              ✦ Spare quota: ${shortProfile(offer.profile)}
+              <span class="session-meta"><span class="needs quiet"
+              >~${Math.round(offer.spendable * 100)}% until ${until} · ${offer
+                .picks.length} suggestion${offer.picks.length === 1
+                ? ""
+                : "s"}</span></span>
+            </span>
+          </a>
+        </div>
       </div>
     `;
   }
@@ -10764,6 +10809,8 @@ export class HelmApp extends LitElement {
             spares: this.#spares(),
             runs: this.#description?.spareRuns ?? [],
             auto: this.#description?.spareAuto ?? false,
+            offers: this.#description?.spareOffers ?? [],
+            never: this.#description?.spareOfferNever ?? [],
             name: (profile) => shortProfile(profile),
             open: (sessionId) => location.hash = `#/s/${sessionId}`,
             now: Date.now(),

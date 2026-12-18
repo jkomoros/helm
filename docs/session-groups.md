@@ -1,7 +1,7 @@
 # Session groups: pins, groups, quota targets, batch starts
 
-Status: approved design. Step 1 (pins, deadlines, teams) is built; steps 2 and 3
-are not yet.
+Status: approved and built (`src/host/teams.ts`, `src/host/spare-offer.ts`), but
+for the pace line in `helm_status`.
 
 ## Why
 
@@ -115,9 +115,9 @@ ping-ponging.
 - **Members are told when it changes**, one line into their working turns:
   ahead, "the team is ahead of its quota target: finish what you have, skip
   optional extras, start nothing new"; behind, "there is room: finish your item
-  properly (tests, a review), don't cut corners". `helm_status` gives the line
-  to a member that asks. A member released at the reset (keep going) no longer
-  hears it.
+  properly (tests, a review), don't cut corners". Each member's brief says what
+  the lines mean. (Not built: the same line in `helm_status`.) A member released
+  at the reset (keep going) no longer hears it.
 - **Other work keeps off the account.** While a team targets an account,
   `#startProfile` places other new sessions there last, so the user's ordinary
   work does not crowd the team out, or read as the team running ahead.
@@ -130,6 +130,6 @@ ping-ponging.
 1. Pins, deadlines and teams: on roots, the start command's options, placement,
    the minute check, the sidebar row and its actions, `start-team` with its
    queue. The spare run's placement moves onto the pin.
-2. Quota targets: the pace, the line on change, `helm_status`, the queue's
-   lever, `#startProfile` keeping off.
+2. Quota targets: the pace, the line on change, the queue's lever,
+   `#startProfile` keeping off. (`helm_status`'s line: not yet.)
 3. The spare-quota offer (`docs/spare-quota.md` §3½).

@@ -240,6 +240,7 @@ Claims' only on its own page, so neither clashes.
 | Keys      | Does                                                                                                                 |
 | --------- | -------------------------------------------------------------------------------------------------------------------- |
 | **`⌘↵`**  | Send / start / save, in every box (already being added)                                                              |
+| **`⌘⇧↵`** | In the session's composer: send, and tell me when it is answered (ticks the bell; `docs/overview.md` item 8)         |
 | `↵`       | Sends in the composers with a keyboard, as now. On a phone it makes a new line                                       |
 | `⇧↵`      | New line                                                                                                             |
 | **`Esc`** | Leave the box. The draft stays (`drafts.ts` keeps every keystroke). In a rename field Esc cancels the rename, as now |

@@ -1390,6 +1390,8 @@ export interface OverviewAnswer {
   at: string;
   /** The first line of what the user had typed. */
   asked: string;
+  /** The user asked to be told of it: it is listed in Needs you too. */
+  flagged?: boolean;
 }
 
 export interface OverviewReply {
@@ -1777,6 +1779,16 @@ export interface PromptCommand extends CommandBase {
    * keeps. It still acknowledges the answer before it.
    */
   quick?: boolean;
+  /**
+   * The user asked to be told when it is answered ("Tell me when
+   * answered"): its answer is listed in Needs you until acknowledged.
+   */
+  flagged?: boolean;
+  /**
+   * What the page's rules guessed for `flagged` before the user sent it
+   * (`src/client/tell-me.ts`): with `flagged`, a labelled example.
+   */
+  guessed?: boolean;
 }
 
 /** A passage of the session the user points at, with their comment. */

@@ -954,7 +954,7 @@ function answerCard(
   return html`
     <article class="ov-card latest answer answer-card ${folded
       ? "folded"
-      : ""}">
+      : ""} ${answer.flagged ? "" : "quiet"}">
       <header>
         <button
           class="plain answer-fold"
@@ -962,7 +962,9 @@ function answerCard(
           title="${folded ? "Show the answer" : "Fold the answer"}"
           @click="${() => context.toggle(`${key}:fold`)}"
         >
-          <span class="mark-label">answer to</span>
+          <span class="mark-label">${answer.flagged
+            ? "🔔 "
+            : ""}answer to</span>
           <span class="answer-asked">${answer.asked || "your message"}</span>
         </button>
         <span class="muted">${ago(answer.at)}</span>

@@ -748,6 +748,8 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
           ? {}
           : { comments: promptComments(raw.comments) }),
         ...(raw.quick === true ? { quick: true } : {}),
+        ...(raw.flagged === true ? { flagged: true } : {}),
+        ...(typeof raw.guessed === "boolean" ? { guessed: raw.guessed } : {}),
       };
     case "feedback":
       return {

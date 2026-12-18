@@ -241,6 +241,8 @@ export class OverviewFold {
    * that turn ended in error or the prompt was a button's, 0 until one has.
    */
   answerEnd = 0;
+  /** Whether the user asked to be told when `lastTyped` is answered. */
+  answerFlagged = false;
   /** The newest turn end whose answer the user acknowledged. */
   acked = 0;
   report: Logged<BusSent> | null = null;
@@ -338,6 +340,7 @@ export class OverviewFold {
         // are decisions, whose replies are the latest reply alone.
         const asks = native.quick !== true && native.rejects === undefined;
         this.answerEnd = asks ? 0 : -1;
+        this.answerFlagged = asks && native.flagged === true;
         const said = typeof native.typed === "string" && native.typed.trim()
           ? native.typed
           : typeof native.said === "string" && native.said.trim()

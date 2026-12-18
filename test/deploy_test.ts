@@ -376,6 +376,56 @@ Deno.test("an agreed update waits for the orchestrator's sub-agents, and can be 
   await stop();
 });
 
+Deno.test("Update when idle waits until no session is mid-turn; one waiting on the user does not count", async () => {
+  const { host, driver, deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+  });
+  const start = async (prompt: string) =>
+    (await host.execute({
+      id: prompt,
+      kind: "start",
+      issuedBy: "local",
+      cwd: elsewhere,
+      prompt,
+      trustDirectory: true,
+    })).sessionId!;
+  const busy = await start("other work");
+  const held = await start("held");
+  driver.ask(held, "Bash", { command: "ls" });
+  state.head = NEW;
+  await endTurn();
+  // The orchestrator's turn is over; one other session works, one waits.
+  assertEquals(deployer.status()!.midTurn, { claude: 1 });
+  deployer.approve(NEW, true, false, true);
+  await settle();
+  assertEquals(state.restarts, 0);
+  assertEquals(deployer.status()!.whenIdle, true);
+  await endTurn(busy);
+  assertEquals(state.restarts, 1);
+  await stop();
+});
+
+Deno.test("Update now does not wait for sessions mid-turn", async () => {
+  const { host, deployer, state, endTurn, stop } = await rig({
+    automatic: false,
+  });
+  await host.execute({
+    id: "s",
+    kind: "start",
+    issuedBy: "local",
+    cwd: elsewhere,
+    prompt: "other work",
+    trustDirectory: true,
+  });
+  state.head = NEW;
+  await endTurn();
+  assertEquals(deployer.status()!.midTurn, { claude: 1 });
+  deployer.approve(NEW, true);
+  await settle();
+  assertEquals(state.restarts, 1);
+  await stop();
+});
+
 Deno.test("an agreed update waits for a session the orchestrator started over the bus", async () => {
   const { host, driver, id, deployer, state, endTurn, stop } = await rig({
     automatic: false,

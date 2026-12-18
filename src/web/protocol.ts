@@ -81,6 +81,13 @@ export interface UpdateStatus {
   approved: boolean;
   /** The orchestrator's running sub-agents it would wait for now. */
   waitingFor: string[];
+  /**
+   * Sessions a restart would cut off mid-turn, by provider: each is resumed
+   * after it, re-reading its context. One waiting only for the user's
+   * answer to a request is not counted: a restart keeps that open. Left
+   * out when none is.
+   */
+  midTurn?: Record<string, number>;
   /** False when nothing would start helm again, so a human has to. */
   canRestart: boolean;
   /**
@@ -98,6 +105,8 @@ export interface UpdateStatus {
    * check under way.
    */
   now?: boolean;
+  /** The restart waits until no session is mid-turn (`midTurn` empty). */
+  whenIdle?: boolean;
   /** helm is stopping to restart onto it; the page reloads once it is back. */
   restarting?: boolean;
   /**
@@ -233,6 +242,8 @@ export type ClientMessage =
     commit: string;
     approved: boolean;
     now?: boolean;
+    /** Wait until no session is mid-turn, then restart. */
+    whenIdle?: boolean;
   }
   /**
    * Hands a commit that failed its checks to the orchestrator, or with none
@@ -1216,6 +1227,7 @@ export function parseClientMessage(
         commit: text(raw.commit, "commit", 100),
         approved: raw.approved === true,
         now: raw.now === true,
+        whenIdle: raw.whenIdle === true,
       };
     case "fix-update":
       return { type: "fix-update", commit: text(raw.commit, "commit", 100) };

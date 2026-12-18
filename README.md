@@ -775,15 +775,20 @@ either kind.
    spare port against a copy of the database;
 2. on a failure, keeps running the old code, says so in the page, and sends the
    output to the orchestrator if there is one;
-3. otherwise shows **Update available** in every page. **Update** restarts helm
-   at once: it does not wait for sessions that are working, waiting on an answer
-   or running background work, because the next start picks them up (below). It
-   waits only while the orchestrator has a sub-agent running: those are landing
-   code, and each landing brings another update anyway. While it waits, the page
-   names them and offers **Now**, which does not wait, and **Not yet**. launchd
-   starts helm again on the new code: the deploy directory's `current`, which
-   helm points at what passed just before it exits. When more lands while an
-   update is offered, the update offered stays on offer while the newer code is
+3. otherwise shows **Update available** in every page, with how many sessions
+   are mid-turn, by provider: each one a restart cuts off is resumed after it,
+   re-reading its context, which is what a restart costs. With any mid-turn, the
+   page offers **Update when idle**, which restarts as soon as none is (a
+   session only waiting for the user's answer does not count: see "Agents carry
+   on"), beside **Update now**. **Update** (now) restarts helm at once: it does
+   not wait for sessions that are working, waiting on an answer or running
+   background work, because the next start picks them up (below). It waits only
+   while the orchestrator has a sub-agent running: those are landing code, and
+   each landing brings another update anyway. While it waits, the page names
+   them and offers **Now**, which does not wait, and **Not yet**. launchd starts
+   helm again on the new code: the deploy directory's `current`, which helm
+   points at what passed just before it exits. When more lands while an update
+   is offered, the update offered stays on offer while the newer code is
    checked, and **Update** restarts onto it at once; once the newer code passes
    it is offered instead, and an answer already given stands for it (a failed
    check clears it). An answer from a page showing an update that is no longer
@@ -800,17 +805,23 @@ would start helm again, so the page says to restart by hand.
 update or a crash, is resumed at the next start: helm tells the agent that it
 was cut off, with any message it may not have received, and the agent continues.
 A command that was running is killed, and an open permission request is dropped;
-the agent decides whether to repeat them. Background work does not survive its
-process either: helm records it as stopped in the session's log
-(`helm.tasks_stopped`), so the session does not stay busy for ever, and a turn
-that is resumed is told what stopped. A session that was only listening (its
-turn over, background work running) is resumed too: helm tells the agent which
-of its background commands and sub-agents stopped, and to start again those it
-still needs. A permission request a restart drops is recorded as abandoned, and
-the resumed agent is told which it was, so it can ask again. After two resumes
-in a row with no word from the agent, helm leaves the session for a human. A
-start on port 0 is a trial and resumes nothing: never start a second helm on a
-copy of the live database with any other port.
+the agent decides whether to repeat them. One exception: a session whose turn
+only waited for the user's answer (its own permission request or question,
+nothing running) is not resumed, since that would re-read its whole context only
+to ask again. Its request stays in Needs you across the restart, and the answer
+resumes it once, told what the user said; an allow lets that exact call (same
+digest) run once unasked within 15 minutes, so it is not asked twice. A message
+to the session instead drops the request, and the agent is told. Background work
+does not survive its process either: helm records it as stopped in the session's
+log (`helm.tasks_stopped`), so the session does not stay busy for ever, and a
+turn that is resumed is told what stopped. A session that was only listening
+(its turn over, background work running) is resumed too: helm tells the agent
+which of its background commands and sub-agents stopped, and to start again
+those it still needs. A permission request a restart drops is recorded as
+abandoned, and the resumed agent is told which it was, so it can ask again.
+After two resumes in a row with no word from the agent, helm leaves the session
+for a human. A start on port 0 is a trial and resumes nothing: never start a
+second helm on a copy of the live database with any other port.
 
 **A checkout with changes is noticed.** helm looks at its checkout before it
 tries a new commit, and every 15 seconds besides. Changes to tracked files,

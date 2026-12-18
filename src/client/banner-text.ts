@@ -3,7 +3,12 @@
  * the rest for its info bubble.
  */
 
-import type { CheckoutReport, SessionRecord } from "../host/types.ts";
+import type {
+  CheckoutReport,
+  ProviderId,
+  SessionRecord,
+} from "../host/types.ts";
+import { PROVIDERS } from "../host/providers.ts";
 import type { UpdateFailure, UpdateStatus } from "../web/protocol.ts";
 
 export interface BannerText {
@@ -19,10 +24,33 @@ export interface BannerText {
 const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
 
+/** Sessions mid-turn, by provider: "9 Antigravity, 2 Claude". */
+export function midTurnText(midTurn?: Record<string, number>): string {
+  return Object.entries(midTurn ?? {})
+    .sort(([, a], [, b]) => b - a)
+    .map(([provider, count]) =>
+      `${count} ${PROVIDERS[provider as ProviderId]?.label ?? provider}`
+    )
+    .join(", ");
+}
+
+/** How many sessions in all a restart would cut off mid-turn. */
+export function midTurnCount(midTurn?: Record<string, number>): number {
+  return Object.values(midTurn ?? {}).reduce((sum, n) => sum + n, 0);
+}
+
 const quoted = (titles: string[]) => titles.map((t) => `“${t}”`).join(", ");
 
 export function updateText(update: UpdateStatus): BannerText {
   const waiting = update.waitingFor;
+  const busy = midTurnCount(update.midTurn);
+  const cost = busy === 0
+    ? "No session is mid-turn, so a restart costs nothing."
+    : `${plural(busy, "session is", "sessions are")} mid-turn (${
+      midTurnText(update.midTurn)
+    }). A restart cuts each off, and resuming it re-reads its whole ` +
+      "context, which spends quota. A session only waiting for your answer " +
+      "is not counted: its request stays open across a restart.";
   const changes = { list: update.changes, listHeading: "What it adds" };
   if (update.dirty) {
     return {
@@ -88,14 +116,37 @@ export function updateText(update: UpdateStatus): BannerText {
   }
   if (!update.approved) {
     return {
-      label: "Update ready",
+      label: busy === 0
+        ? "Update ready"
+        : `Update ready · ${plural(busy, "session", "sessions")} mid-turn`,
       about: [
-        waiting.length === 0
+        busy > 0
+          ? "Update when idle restarts helm as soon as no session is " +
+            "mid-turn. Update now restarts it at once" +
+            (waiting.length === 0 ? "." : ", once the orchestrator's " +
+              `${
+                waiting.length === 1 ? "sub-agent lands" : "sub-agents land"
+              }: ${quoted(waiting)}.`)
+          : waiting.length === 0
           ? "Update restarts helm now."
           : `Update restarts helm once the orchestrator's ${
             waiting.length === 1 ? "sub-agent lands" : "sub-agents land"
           }: ${quoted(waiting)}.`,
+        cost,
         "Other sessions continue after it.",
+      ],
+      ...changes,
+    };
+  }
+  if (update.whenIdle && !update.now && (busy > 0 || waiting.length > 0)) {
+    return {
+      label: `Update when idle · ${
+        plural(busy, "session", "sessions")
+      } mid-turn`,
+      about: [
+        "helm restarts as soon as no session is mid-turn.",
+        cost,
+        "Now restarts it at once; Not yet calls it off.",
       ],
       ...changes,
     };

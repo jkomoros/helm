@@ -173,6 +173,13 @@ export class Deployer {
   #approved: boolean;
   /** Restart without waiting even for the orchestrator's sub-agents. */
   #now = false;
+  /**
+   * Restart once no session is mid-turn: each one cut off is resumed after
+   * it, re-reading its whole context, which is what a restart costs.
+   */
+  #whenIdle = false;
+  /** Each session's status as last heard, to react only to a change. */
+  #statuses = new Map<string, string>();
   /** The restart has begun: the last thing the pages are told. */
   #restarting = false;
   #published = "null";
@@ -202,6 +209,14 @@ export class Deployer {
         return;
       }
       if (notification.type !== "session") return;
+      const { id, status } = notification.session;
+      const changed = this.#statuses.get(id) !== status;
+      this.#statuses.set(id, status);
+      // The count of sessions mid-turn, which an update waits on or names.
+      if (changed && (this.#ready || this.#checking)) {
+        this.#publish();
+        if (this.#whenIdle) this.#restartIfReady();
+      }
       // The orchestrator ending a turn may have landed something, and an
       // update that is ready waits for its sub-agents alone.
       if (
@@ -232,6 +247,7 @@ export class Deployer {
     const failure = this.#failure();
     const going = {
       ...(this.#now ? { now: true } : {}),
+      ...(this.#whenIdle ? { whenIdle: true } : {}),
       ...(this.#restarting ? { restarting: true } : {}),
       ...(failure ? { failure } : {}),
     };
@@ -241,6 +257,7 @@ export class Deployer {
         problem: null,
         approved: this.#approved,
         waitingFor: this.#landing(),
+        ...this.#midTurnShown(),
         canRestart,
         checking: true,
         ...going,
@@ -252,6 +269,7 @@ export class Deployer {
         problem: null,
         approved: this.#approved,
         waitingFor: this.#landing(),
+        ...this.#midTurnShown(),
         canRestart,
         ...going,
       };
@@ -350,7 +368,12 @@ export class Deployer {
    * newer code that passes its checks after it, until a check fails. Returns
    * why it could not be taken, or null.
    */
-  approve(commit: string, approved: boolean, now = false): string | null {
+  approve(
+    commit: string,
+    approved: boolean,
+    now = false,
+    whenIdle = false,
+  ): string | null {
     if (!this.#options.supervised) {
       return "Nothing would start helm again, so restart it by hand.";
     }
@@ -364,6 +387,7 @@ export class Deployer {
     }
     this.#approved = approved;
     this.#now = approved && now;
+    this.#whenIdle = approved && !now && whenIdle;
     this.#publish();
     this.consider();
     return null;
@@ -389,6 +413,29 @@ export class Deployer {
    * running, which are landing code. Every other session is cut off and
    * resumed by the next start, told what stopped.
    */
+  /**
+   * Sessions a restart would cut off mid-turn, by provider. One waiting only
+   * for the user's answer is not: the restart keeps its request open and
+   * resumes it only once answered.
+   */
+  #midTurn(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const session of this.#options.host.listSessions()) {
+      if (session.archived) continue;
+      if (session.status !== "working" && session.status !== "listening") {
+        continue;
+      }
+      counts[session.provider] = (counts[session.provider] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  /** `midTurn` for the pages, left out when none is. */
+  #midTurnShown(): { midTurn?: Record<string, number> } {
+    const midTurn = this.#midTurn();
+    return Object.keys(midTurn).length > 0 ? { midTurn } : {};
+  }
+
   #landing(): string[] {
     const orchestrator = this.#orchestrator();
     if (!orchestrator) return [];
@@ -492,6 +539,10 @@ export class Deployer {
     // From the checkout, what would start is whatever it has now.
     if (!deploys && head() !== ready.commit) return;
     if (!this.#now && this.#landing().length > 0) return;
+    if (
+      !this.#now && this.#whenIdle &&
+      Object.keys(this.#midTurn()).length > 0
+    ) return;
     this.#note(`Restarting onto ${ready.commit.slice(0, 7)}`);
     // The pages hear it before their sockets close, and say so until they
     // reload onto the new code.
@@ -523,6 +574,7 @@ export class Deployer {
       this.#refused = { commit, problem: dirt, dirty: true };
       this.#approved = automatic ?? false;
       this.#now = false;
+      this.#whenIdle = false;
       this.#note(
         `${name} was not tried: helm's checkout has changes outside a ` +
           "worktree. The page offers to move them to one.",
@@ -619,6 +671,7 @@ export class Deployer {
     this.#refused = refused;
     this.#approved = this.#options.automatic ?? false;
     this.#now = false;
+    this.#whenIdle = false;
     const name = commit.slice(0, 7);
     if (!this.#orchestrator()) return;
     this.#note(`${name} failed its checks; not deployed`);

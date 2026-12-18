@@ -413,6 +413,18 @@ export type WaitCondition =
    */
   | { kind: "deployed"; target: string; commit: string }
   /**
+   * What a configured `selfPark.refReaders` reader prints for `ref` changes:
+   * `digest` is a SHA-384 of its output at park time, read in `cwd` (the
+   * session's directory) unless the reader names its own.
+   */
+  | {
+    kind: "ref-changed";
+    ref: string;
+    reader: string;
+    digest: string;
+    cwd: string;
+  }
+  /**
    * A published release of `repo` whose tag matches the glob `tag` (null:
    * any) and is newer than `after`: published after `since` (the `after`
    * release's date, or the park's if no `after` was named), or, where

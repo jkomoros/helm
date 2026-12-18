@@ -163,7 +163,7 @@ import {
   SPARE_WINDOWS,
   spareOf,
   type SpareWindow,
-  spendableByWindow,
+  spendableForPeers,
 } from "./spare.ts";
 import { acpUpdate } from "./acp.ts";
 import { healCwd, healNote, healText, lostAction } from "./heal.ts";
@@ -3483,11 +3483,13 @@ export class AgentHost implements HostApi {
         }
     );
     const spendable = new Map<string, Map<SpareWindow, number | null>>();
-    for (const profile of new Set(paced.map((limit) => limit.profile))) {
-      const provider = this.#providerOfProfile(profile);
-      if (!provider || !this.#everyday(profile)) continue;
-      // The provider's everyday accounts: a rush of the user's lands on
-      // whichever `chooseProfile` picks, which may be this one.
+    const providers = new Set(
+      paced.map((limit) => this.#providerOfProfile(limit.profile)),
+    );
+    for (const provider of providers) {
+      if (!provider) continue;
+      // The provider's everyday accounts, reckoned as one pool: a rush of
+      // the user's lands on whichever `chooseProfile` picks, the least used.
       const peers = new Set(
         this.#profiles(provider).filter((each) => this.#everyday(each)),
       );
@@ -3498,16 +3500,14 @@ export class AgentHost implements HostApi {
             : sum,
         0,
       );
-      spendable.set(
-        profile,
-        spendableByWindow(
-          paced.filter((limit) => limit.profile === profile),
-          (window) =>
-            history.get(window)!.filter((sample) => peers.has(sample.profile)),
-          now,
-          pace,
-        ),
+      const shares = spendableForPeers(
+        paced.filter((limit) => peers.has(limit.profile)),
+        (window) =>
+          history.get(window)!.filter((sample) => peers.has(sample.profile)),
+        now,
+        pace,
       );
+      for (const [profile, windows] of shares) spendable.set(profile, windows);
     }
     return paced.map((limit) => {
       const amount = spendable.get(limit.profile)?.get(

@@ -4,7 +4,7 @@ import {
   rush,
   spareOf,
   spendable,
-  spendableByWindow,
+  spendableForPeers,
 } from "../src/host/spare.ts";
 import type { ProfileLimit } from "../src/host/types.ts";
 import { spareLine } from "../src/client/usage.ts";
@@ -98,20 +98,50 @@ Deno.test("nothing is spendable from a refusing or passed window", () => {
 Deno.test("a 5-hour window is capped by its week", () => {
   const limits = [limit("five_hour", 0, 2), limit("seven_day", 0.8, 100)];
   const quiet = [at(100, 0), at(0, 0)];
-  const result = spendableByWindow(
+  const result = spendableForPeers(
     limits,
     (window) => window === "seven_day" ? RUSH : quiet,
     NOW,
-  );
+  ).get("a")!;
   assertAlmostEquals(result.get("five_hour")!, 0);
   assertAlmostEquals(result.get("seven_day")!, 0);
-  const roomy = spendableByWindow(
+  const roomy = spendableForPeers(
     [limit("five_hour", 0, 2), limit("seven_day", 0.01, 100)],
     () => quiet,
     NOW,
-  );
+  ).get("a")!;
   // The 5-hour window keeps its floor (0.9), the week its own (0.89).
   assertAlmostEquals(roomy.get("five_hour")!, 0.89);
+});
+
+Deno.test("a rush is met by the provider's whole pool", () => {
+  // Four accounts, summed busiest 3.5 hours 0.43; this one 52% used and
+  // resetting in 3.5 hours, the others with room to spare.
+  const rushed = [at(30, 0.1), at(28, 0.53), at(1, 0.53)];
+  const mine = limit("seven_day", 0.52, 3.5);
+  // Alone, the rush (0.43 × 1.25) keeps back more than is unused.
+  assertEquals(spendable(mine, rushed, NOW), 0);
+  const peer = (profile: string, utilization: number) => ({
+    ...limit("seven_day", utilization, 100),
+    profile,
+  });
+  const shares = spendableForPeers(
+    [mine, peer("b", 0.74), peer("c", 0.51), peer("d", 0.25)],
+    () => rushed,
+    NOW,
+  );
+  // With the others' room, only the floor is kept back here.
+  assertAlmostEquals(shares.get("a")!.get("seven_day")!, 0.48 - 0.1);
+  // Offered once: the next to reset counts on what is left of the pool.
+  const tight = spendableForPeers(
+    [mine, { ...peer("b", 0.6), resetsAt: mine.resetsAt! + 1 }],
+    () => rushed,
+    NOW,
+  );
+  // a: min(0.38, 0.48 + 0.4 - 0.43 × 1.25).
+  assertAlmostEquals(tight.get("a")!.get("seven_day")!, 0.3425);
+  // b, 100 hours out: its longer rush, less what a was offered, leaves none.
+  assertAlmostEquals(tight.get("b")!.get("seven_day")!, 0);
 });
 
 Deno.test("the spare offered is the window that resets soonest", () => {

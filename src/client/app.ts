@@ -194,8 +194,11 @@ import {
   profileUsage,
   providerBlockedUntil,
   providerGlyph,
+  RESET_SOON_MS,
   resetFull,
   resetGlance,
+  resetRowGlance,
+  resetSoon,
   resetTime,
   resumeQueue,
   shortProfile,
@@ -5646,7 +5649,9 @@ export class HelmApp extends LitElement {
                 ? html`<span class="usage-none">no usage yet</span>`
                 : this.#usageBar(row)}
             </button>
-            ${this.#resumeQueueView(row.profile)}
+            ${this.#spareOffer(row.profile)} ${this.#resumeQueueView(
+              row.profile,
+            )}
           `
         )}
         ${reserveLine}
@@ -5954,12 +5959,63 @@ export class HelmApp extends LitElement {
 
   /** When the window shown resets, tiny and muted; blank when unknown. */
   #resetGlance(limit: ProfileLimit | null): TemplateResult {
-    const label = resetGlance(limit?.resetsAt ?? null);
+    const resetsAt = limit?.resetsAt ?? null;
+    const label = resetRowGlance(resetsAt);
+    const soon = resetSoon(resetsAt);
     return html`
       <span
-        class="usage-when"
-        title="${label ? `Resets ${resetFull(limit?.resetsAt ?? null)}` : ""}"
+        class="usage-when ${soon ? "soon" : ""}"
+        title="${label
+          ? `Resets ${resetFull(resetsAt)}${
+            soon ? ": what is left of the window goes then." : ""
+          }`
+          : ""}"
       >${label}</span>
+    `;
+  }
+
+  /**
+   * Under an account's usage row, when its window resets soon with a run's
+   * worth spare: how much would go unused, and **Spend it**, right there
+   * (docs/spare-quota.md, the nudge). While a run spends it, when it stops.
+   */
+  #spareOffer(profile: string): TemplateResult | typeof nothing {
+    const spare = this.#spares().find((each) => each.profile === profile);
+    const going = (this.#description?.spareRuns ?? []).find((run) =>
+      run.profile === profile && run.endedAt === null
+    );
+    if (going) {
+      return html`
+        <div class="usage-spare-offer going">
+          ✦ Spending spare quota · stops ${resetGlance(
+            (going.wrappedAt ? going.resetsAt : going.cutoff) / 1000,
+          )}
+        </div>
+      `;
+    }
+    if (!spare || spare.resetsAt - Date.now() > RESET_SOON_MS) return nothing;
+    return html`
+      <div class="usage-spare-offer">
+        <span
+          title="Would go unused at the reset even if you came in now with your busiest stretch of work."
+        >✦ ~${Math.round(
+          spare.spendable * 100,
+        )}% would go unused at ${resetGlance(
+          spare.resetsAt / 1000,
+        )}</span>
+        <button
+          type="button"
+          title="Start a run on this account: it works down the Dreams list until ${resetGlance(
+            spare.cutoff / 1000,
+          )}, and stops at ready pull requests"
+          ?disabled="${this.#busy.has(`spend:${profile}`)}"
+          @click="${() =>
+            this.#command(
+              { kind: "spend-spare", profile },
+              `spend:${profile}`,
+            )}"
+        >Spend it</button>
+      </div>
     `;
   }
 

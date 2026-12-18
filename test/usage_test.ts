@@ -15,6 +15,8 @@ import {
   PROVIDER_MARK,
   providerGlyph,
   resetGlance,
+  resetRowGlance,
+  resetSoon,
   resetTime,
   shortProfile,
   shortWindowLabel,
@@ -134,6 +136,21 @@ Deno.test("a reset at a glance: the time today, day and hour later on", () => {
   assertEquals(resetGlance(at(0, 30, 17), now), "Thu 12a");
   assertEquals(resetGlance(at(9, 0, 17), now), "Thu 9a");
   assertEquals(resetGlance(at(21, 0, 22), now), "Tue 9p");
+});
+
+Deno.test("a usage row says today outright, and a reset within 6h is soon", () => {
+  const at = (h: number, m = 0, d = 18) =>
+    new Date(2026, 11, d, h, m).getTime() / 1000;
+  const now = new Date(2026, 11, 18, 9, 26).getTime();
+  assertEquals(resetRowGlance(at(13), now), "today 1p");
+  assertEquals(resetRowGlance(at(15, 40), now), "today 3:40p");
+  assertEquals(resetRowGlance(at(9, 0, 20), now), "Sun 9a");
+  assertEquals(resetRowGlance(at(9), now), "");
+  assertEquals(resetSoon(at(13), now), true);
+  assertEquals(resetSoon(at(15, 26), now), true);
+  assertEquals(resetSoon(at(15, 27), now), false);
+  assertEquals(resetSoon(at(9), now), false);
+  assertEquals(resetSoon(null, now), false);
 });
 
 Deno.test("how much of the panel shows is remembered", () => {

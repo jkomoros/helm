@@ -1,0 +1,112 @@
+# The sidebar's listing model
+
+Status: proposed. Only the first step, "Needs you lists items", is built.
+
+## The problem
+
+The sidebar mixes two kinds of list and treats them the same.
+
+- **Todo lists.** Needs you (and, by the same logic, answers waiting to be read)
+  is a list of things for the user to do, one per decision. Its worth is that it
+  can be read at a glance: short, flat, and each line says what to do.
+- **The tree.** Projects, then root sessions, then the sessions and sub-agents
+  each one started. Its worth is being the map: where everything is and how it
+  hangs together.
+
+Until now a session that needed the user was moved out of the tree into Needs
+you as a full tree row: its subtree, its "N done" fold, its sub-agent dots and
+its chevron came too. One session waiting on one question could fill the screen
+and push everything else below the fold. The same thing happens more quietly in
+the tree: one root with a busy family unfolded outweighs ten quiet ones.
+
+## The design: an attention lane over a quiet tree
+
+### 1. The attention lane: items, transcluded (built)
+
+Needs you is a list of items, not a section of the tree. Each item is exactly
+the session that needs the user, wherever it is in the tree, as one or two
+lines:
+
+- its title;
+- what it needs ("answer a question", "approve pitch"), plus "· in _root_" when
+  it is a sub-session;
+- its count of held acts, and the "⋯" menu (Not now parks it).
+
+Never its subtree, its folds, its sub-agent dots or a chevron. Clicking opens
+that session. The session stays in its own place in the tree as well: Needs you
+transcludes it; it does not move it. One row per decision still holds, because
+what counts as needing the user (`waitsOnYou`, the grace period, a proposal and
+its question being one item) has not changed, only how an item is drawn.
+
+Later, the same lane can carry other todo-like items in the same shape: a report
+or answer not yet read (for question sessions), a red CI card, an update to
+accept. Each is a line that says what to do and links to where to do it. None of
+them brings its context along.
+
+### 2. The tree: roots, folded by default, one-line summaries
+
+- Projects (or states, or flat, as the rail view chooses) hold root sessions.
+- A root's children are folded by default, as now. The folded row says what is
+  under it in one line, as it does now ("3 sub-agents · 1 needs you · 2
+  running"), and its dots.
+- Unfolding is a per-browser choice that today is kept forever. It should not be
+  kept for long: a family unfolded yesterday is folded again today, so the tree
+  drifts back to quiet instead of accumulating open branches.
+- "N done" folds stay as they are.
+
+### 3. How a sub-session surfaces
+
+A sub-session is shown above its fold in only two cases:
+
+- **It needs the user.** Then it is an item in the attention lane. The tree does
+  not need to unfold to show it: the root's summary line already says "1 needs
+  you", and the item names the root.
+- **It runs something heavy.** The Running panel lists it, and the root's
+  summary line says so. It does not get a row of its own in the tree.
+
+Otherwise a sub-session is reached by unfolding its root, by the switcher (⌘K),
+or from its parent's overview.
+
+### 4. Session kinds
+
+The kinds (code, notes, question; question is still a pitch with the user, not
+built) change what an item says, not where it goes:
+
+- a **code** session's item reads as now (a question, a pitch, a held act);
+- a **notes** session keeps its notes mark in both lane and tree;
+- a **question** session, if built, would put its answer in the lane as an item
+  to read ("answer ready"), and in the tree it would sit folded like any root,
+  or in a Questions group of its own if the rail groups by kind.
+
+The listing model does not depend on which kinds exist: a kind decides the words
+of an item and perhaps its group, never whether its family unfolds.
+
+## Why it is well layered
+
+- **What needs the user** is decided once, by the host and `waitsOnYou`, as
+  before. **How it is shown** is the sidebar's alone. The fix touched only how
+  an item is drawn.
+- **The lane** draws items; **the tree** draws structure. Neither draws the
+  other: the lane never renders a subtree, and the tree never promotes a
+  descendant out of its fold. A new kind of item (an unread answer, a red CI)
+  joins the lane by being an item, without touching the tree.
+- Keyboard navigation reads row ids once each, first seen, so a session in both
+  places is one stop.
+
+## Why it will not be regretted in six months
+
+- The lane stays as short as the number of decisions waiting, however large the
+  families behind them grow: more sub-agents make the tree's summary lines
+  longer, not the todo list.
+- Transclusion, not moving, means a session never jumps out of its place in the
+  tree when it starts or stops needing the user: the map stays still and only
+  the lane changes.
+- It is a convention (items are lines, the tree folds) rather than a mechanism,
+  so new surfaces follow it without new code paths.
+
+## Steps
+
+1. Needs you lists items, transcluded (done).
+2. The tree forgets unfolds after a day (children already fold by default).
+3. The lane takes other todo items (unread answers, red CI, updates) in the item
+   shape, if the user wants them there.

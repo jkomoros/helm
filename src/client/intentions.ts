@@ -180,7 +180,8 @@ export const STALLED_MS = 3 * 24 * 60 * 60_000;
 
 /**
  * Which section a root session's intention goes in. Waiting on the user is
- * not here: those are already pulled up into Needs you.
+ * not a section: Needs you, above, lists those as items, and each is in its
+ * section here too.
  *
  * - done: landed (or further), or it asked to be archived;
  * - moving: it or something below it works, or it waits on something

@@ -1,9 +1,43 @@
 /**
  * The quick router's pure part (quick-route.ts draws it): the key that opens
- * it, and what ↵ can do with the router's answer.
+ * it, the sessions that match what is typed before anyone asks the router,
+ * and what ↵ can do with the router's answer.
  */
 
-import type { ChordPress } from "./switch-rank.ts";
+import type { SessionRecord } from "../host/types.ts";
+import { routeCandidates } from "./session-match.ts";
+import { type ChordPress, rankSessions } from "./switch-rank.ts";
+
+/** The most sessions matched locally while typing. */
+export const LOCAL_LIMIT = 5;
+
+/** How long typing pauses before the local matches follow it. */
+export const LOCAL_PAUSE_MS = 120;
+
+/**
+ * The sessions that match what is typed, on the page alone: no server, no
+ * model. First the ⌘K switcher's match (every word in a session's title,
+ * directory, repository, goal or id), which finds a session named by a few
+ * words; if that finds none, as a sentence of news usually does, the word
+ * overlap the router itself starts from (`routeCandidates`), the sessions
+ * sharing a word with it. Links are left out: a pasted link alone matches
+ * nothing, and ↵ asks the router as ever.
+ */
+export function localMatches(
+  text: string,
+  sessions: Iterable<SessionRecord>,
+  now = Date.now(),
+  limit = LOCAL_LIMIT,
+): SessionRecord[] {
+  const words = text.replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, " ").trim();
+  if (!words) return [];
+  const all = [...sessions].filter((session) => session.role !== "claims");
+  const named = rankSessions(all, words, true, limit);
+  if (named.length > 0) return named.map((hit) => hit.session);
+  return routeCandidates(words, all, now, limit)
+    .filter((each) => each.score > 0)
+    .map((each) => each.session);
+}
 
 /** The router's answer (route.ts), as the page reads it. */
 export interface Routed {

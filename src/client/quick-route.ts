@@ -1,7 +1,10 @@
 /**
  * The quick router: ⌘J (Ctrl-J off a Mac), ⌘N in the Mac app, or the arrow
  * in the sidebar header opens a box over the page. Type or paste what
- * happened (words, a link, a screenshot), ↵, and helm's router (route.ts,
+ * happened (words, a link, a screenshot). As the words are typed, the
+ * sessions they match on the page are listed under "Ask the router": ↑ ↓
+ * pick one and ↵ sends it there at once, with no model call. Plain ↵ asks
+ * helm's router (route.ts,
  * the same one as the new-session form's "Find its session") says which
  * session should hear it, or proposes a new one. ↵ again sends it there as
  * the user's message, or starts the new session; ↑ ↓ pick another answer.
@@ -13,10 +16,15 @@ import { html, LitElement, nothing } from "lit";
 import type { SessionRecord } from "../host/types.ts";
 import { moveSelection } from "./switch-rank.ts";
 import {
+  LOCAL_PAUSE_MS,
+  localMatches,
   type RouteChoice,
   routeChoices,
   type Routed,
 } from "./quick-route-model.ts";
+
+/** A row of the list: one of the router's answers, or "ask the router". */
+type Row = RouteChoice | { kind: "ask" };
 
 export { isRouteKey, type Routed } from "./quick-route-model.ts";
 import type { Attachments } from "./attachments.ts";
@@ -28,6 +36,11 @@ import {
   dropTarget,
   pasted,
 } from "./attach-view.ts";
+
+/** The last part of a path. */
+function baseName(path: string): string {
+  return path.split("/").filter(Boolean).pop() ?? "";
+}
 
 /** The text box's draft key, so a reload keeps what was typed. */
 const TEXT_KEY = "helm.quick-route";
@@ -55,6 +68,9 @@ export class QuickRoute extends LitElement {
   #sessions: ReadonlyMap<string, SessionRecord> = new Map();
   #open = false;
   #text = "";
+  /** The words the local matches follow, a pause behind the typing. */
+  #query = "";
+  #timer: ReturnType<typeof setTimeout> | undefined;
   #routed: Routed | null = null;
   #selected = 0;
   #busy = false;
@@ -67,6 +83,7 @@ export class QuickRoute extends LitElement {
     super();
     try {
       this.#text = sessionStorage.getItem(TEXT_KEY) ?? "";
+      this.#query = this.#text;
     } catch {
       // Without storage, the words last as long as the page.
     }
@@ -103,6 +120,8 @@ export class QuickRoute extends LitElement {
   close(): void {
     if (!this.#open) return;
     this.#open = false;
+    clearTimeout(this.#timer);
+    this.#query = this.#text;
     this.requestUpdate();
     const opener = this.#opener;
     this.#opener = null;
@@ -120,6 +139,7 @@ export class QuickRoute extends LitElement {
 
   #setText(text: string): void {
     this.#text = text;
+    if (!text) this.#query = "";
     try {
       if (text) sessionStorage.setItem(TEXT_KEY, text);
       else sessionStorage.removeItem(TEXT_KEY);
@@ -163,10 +183,25 @@ export class QuickRoute extends LitElement {
     this.requestUpdate();
   }
 
-  async #run(choice: RouteChoice): Promise<void> {
+  /** The rows ↑ ↓ move through: the router's answer, or the local matches. */
+  #rows(): Row[] {
+    if (this.#routed) return routeChoices(this.#routed);
+    const matches = localMatches(this.#query, this.#sessions.values());
+    if (matches.length === 0) return [];
+    return [
+      { kind: "ask" },
+      ...matches.map((session): Row => ({
+        kind: "send",
+        sessionId: session.id,
+        reason: "",
+      })),
+    ];
+  }
+
+  async #run(choice: Row): Promise<void> {
     const host = this.host;
-    const routed = this.#routed;
-    if (!host || !routed || this.#busy) return;
+    if (!host || this.#busy) return;
+    if (choice.kind === "ask") return void this.#ask();
     const text = this.#text.trim();
     if (choice.kind === "send") {
       this.#busy = true;
@@ -177,6 +212,8 @@ export class QuickRoute extends LitElement {
       else this.requestUpdate();
       return;
     }
+    const routed = this.#routed;
+    if (!routed) return;
     const related = choice.kind === "new"
       ? routed.picks.map((pick) => pick.sessionId)
       : [];
@@ -185,9 +222,9 @@ export class QuickRoute extends LitElement {
     await host.startNew(text, proposed, related, choice.kind === "start");
   }
 
-  #key(event: KeyboardEvent, choices: RouteChoice[]): void {
+  #key(event: KeyboardEvent, choices: Row[]): void {
     if (event.isComposing || event.keyCode === 229) return;
-    const answered = this.#routed !== null && choices.length > 0;
+    const answered = choices.length > 0;
     if (
       answered && (event.key === "ArrowDown" || event.key === "ArrowUp") &&
       !event.shiftKey
@@ -210,7 +247,7 @@ export class QuickRoute extends LitElement {
     event.stopPropagation();
   }
 
-  #choiceView(choice: RouteChoice, at: number) {
+  #choiceView(choice: Row, at: number) {
     const selected = at === this.#selected;
     const select = () => {
       if (this.#selected === at) return;
@@ -235,16 +272,24 @@ export class QuickRoute extends LitElement {
         </li>
       `;
     const proposed = this.#routed?.proposed;
+    const local = this.#routed === null;
     switch (choice.kind) {
+      case "ask":
+        return row(
+          html`Ask the router which session should hear it`,
+          "Ask",
+        );
       case "send": {
         const session = this.#sessions.get(choice.sessionId);
         if (!session) return nothing;
+        const where = local ? baseName(session.repoRoot) : "";
         return row(
           html`
-            ${at === 0 ? "Send to" : "Or"} <strong>${session.title}</strong>
+            ${at === 0 ? "Send to" : local ? "" : "Or"} <strong>${session
+              .title}</strong>
             <span class="muted">(${session.archived
               ? "archived"
-              : session.status})</span>
+              : session.status}${where ? ` · ${where}` : ""})</span>
             ${choice.reason
               ? html`<span class="quick-route-reason">— ${choice.reason}</span>`
               : nothing}
@@ -282,12 +327,14 @@ export class QuickRoute extends LitElement {
     if (!this.#open) return nothing;
     const target = this.#target();
     const routed = this.#routed;
-    const choices = routed ? routeChoices(routed) : [];
+    const choices = this.#rows();
     if (this.#selected >= choices.length) this.#selected = 0;
     const hint = this.#busy
       ? "Finding its session…"
       : routed
       ? "↑ ↓ to choose · ↵ to do it · Esc to close"
+      : choices.length > 0
+      ? "↑ ↓ to choose · ↵ to do it · ⇧↵ for a new line · Esc to close"
       : "↵ to find its session · ⇧↵ for a new line · Esc to close";
     return html`
       <div
@@ -313,6 +360,12 @@ export class QuickRoute extends LitElement {
                 this.#setText((event.target as HTMLTextAreaElement).value);
                 // Changed words need asking again: ↵ finds afresh.
                 this.#routed = null;
+                this.#selected = 0;
+                clearTimeout(this.#timer);
+                this.#timer = setTimeout(() => {
+                  this.#query = this.#text;
+                  this.requestUpdate();
+                }, LOCAL_PAUSE_MS);
                 this.requestUpdate();
               }}"
               @paste="${(event: ClipboardEvent) =>
@@ -322,12 +375,12 @@ export class QuickRoute extends LitElement {
             ${target ? attachButton(target) : nothing}
           </div>
           ${this.files ? attachedList(this.files) : nothing}
-          ${routed && choices.length > 0
+          ${choices.length > 0
             ? html`
               <ul class="quick-route-choices" role="listbox">
                 ${choices.map((choice, at) => this.#choiceView(choice, at))}
               </ul>
-              ${routed.via === "words"
+              ${routed?.via === "words"
                 ? html`<p class="quick-route-note">Matched by words only${
                   routed.why ? `: ${routed.why}` : ""
                 }</p>`

@@ -594,11 +594,14 @@ export function sessionMenu(
         },
       ),
     ]),
-    action(
-      session.archived ? "Unarchive" : "Archive",
-      () => actions.archive(!session.archived),
-      key("archive"),
-    ),
+    // The helm orchestrator stays for the next feedback: never archived.
+    ...(session.role === "orchestrator" && !session.archived ? [] : [
+      action(
+        session.archived ? "Unarchive" : "Archive",
+        () => actions.archive(!session.archived),
+        key("archive"),
+      ),
+    ]),
   ]);
 }
 

@@ -559,6 +559,7 @@ export const ESCAPE_ORDER = [
   "help",
   "fullscreen-panel",
   "directory-dialog",
+  "archive-family-dialog",
   "interrupt-dialog",
   "running",
   "spend",

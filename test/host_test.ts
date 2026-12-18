@@ -852,17 +852,18 @@ Deno.test("feedback starts one orchestrator and then keeps using it", async () =
   assertEquals(prompted.input.text, "and a search box");
   assertEquals(host.listSessions().map((s) => s.role), ["orchestrator"]);
 
-  // Archiving retires it.
-  await host.execute({
+  // It is never archived: feedback keeps going to it.
+  const archive = await host.execute({
     id: "a1",
     kind: "archive",
     issuedBy: "local",
     sessionId: first.sessionId!,
     archived: true,
   });
-  const third = await send("f3", "start over");
-  assert(third.sessionId !== first.sessionId);
-  assertEquals(store.orchestrator()?.id, third.sessionId);
+  assertEquals(archive.error?.code, "orchestrator");
+  const third = await send("f3", "and more");
+  assertEquals(third.sessionId, first.sessionId);
+  assertEquals(store.orchestrator()?.id, first.sessionId);
   await host.stop();
 });
 

@@ -769,11 +769,18 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
       if (typeof raw.archived !== "boolean") {
         throw new Error("archived must be true or false");
       }
+      if (
+        raw.family !== undefined && raw.family !== "only" &&
+        raw.family !== "all"
+      ) {
+        throw new Error('family must be "only" or "all"');
+      }
       return {
         ...base,
         kind: "archive",
         sessionId: sessionId(),
         archived: raw.archived,
+        ...(raw.family ? { family: raw.family } : {}),
       };
     case "dismiss-archive-request":
       return {

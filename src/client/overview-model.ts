@@ -17,7 +17,12 @@ import type {
 } from "../host/types.ts";
 import { markStale } from "../host/mark-stale.ts";
 import { DRAFT } from "../host/notes.ts";
-import { MAIN_SCOPE, type SentFile, type Transcript } from "./model.ts";
+import {
+  MAIN_SCOPE,
+  type PendingMark,
+  type SentFile,
+  type Transcript,
+} from "./model.ts";
 import { plainInline } from "./inline-markdown.ts";
 
 export type SessionView = "overview" | "chat";
@@ -397,12 +402,6 @@ export function lastSaid(
   return null;
 }
 
-/** The last few lines of a text, for a strip that shows what is newest. */
-export function tail(text: string, lines = 4): string {
-  const all = text.trimEnd().split("\n");
-  return all.length > lines ? `…\n${all.slice(-lines).join("\n")}` : text;
-}
-
 const LANDING_LABEL: Record<MemberLanding["state"], string> = {
   uncommitted: "uncommitted changes",
   committed: "committed, not landed",
@@ -646,6 +645,56 @@ export function latestReply(
     : null;
 }
 
+/**
+ * A card the agent is writing: it called `mark_message`, so its turn's final
+ * message will be this label's next version. The overview draws it as that
+ * card at once, in the place the card will settle into, with the words as they
+ * stream, so the message is never drawn as a reply and then moved.
+ */
+export interface WritingMark {
+  label: string;
+  /** The version it will be. */
+  version: number;
+  /** The words so far: empty until the agent says something after the call. */
+  text: string;
+  streaming: boolean;
+  request: number;
+}
+
+/**
+ * The card being written, if any: a pending mark the overview does not show
+ * yet. Its words are the newest reply, once that comes after the call.
+ */
+export function writingMark(
+  overview: SessionOverview,
+  pending: PendingMark | null,
+  reply: Reply,
+): WritingMark | null {
+  if (!pending) return null;
+  const marks = [...overview.marks, ...(overview.dismissed ?? [])]
+    .filter((mark) => mark.label === pending.label);
+  if (
+    pending.settled !== null &&
+    marks.some((mark) => mark.seq >= pending.settled!)
+  ) {
+    return null;
+  }
+  const current = marks.reduce<OverviewMark | null>(
+    (best, mark) => !best || mark.seq > best.seq ? mark : best,
+    null,
+  );
+  const words = reply && (reply.streaming || reply.seq > pending.request)
+    ? reply
+    : null;
+  return {
+    label: pending.label,
+    version: (current?.version ?? 0) + 1,
+    text: words?.text ?? "",
+    streaming: words?.streaming ?? false,
+    request: pending.request,
+  };
+}
+
 export type OverviewSection =
   | "marks"
   | "assumptions"
@@ -670,9 +719,12 @@ export function overviewLayout(
   reply: Reply,
   said: Said,
   status: SessionStatus,
+  pending: PendingMark | null = null,
 ): {
   sections: OverviewSection[];
   reply: ReturnType<typeof latestReply>;
+  /** The card the agent is writing, drawn among the marks. */
+  writing: WritingMark | null;
   /** The user's message has no reply yet, and the agent is at work. */
   waiting: boolean;
 } {
@@ -681,8 +733,17 @@ export function overviewLayout(
   if (answer && shown && !shown.streaming && shown.seq === answer.seq) {
     shown = null;
   }
+  const writing = writingMark(overview, pending, reply);
+  // Its words are on the card being written, not twice.
+  if (
+    writing && shown && pending &&
+    (shown.streaming || shown.seq > pending.request)
+  ) {
+    shown = null;
+  }
   const sections: OverviewSection[] = [
-    ...(overview.marks.length > 0 || (overview.dismissed?.length ?? 0) > 0
+    ...(overview.marks.length > 0 || (overview.dismissed?.length ?? 0) > 0 ||
+        writing
       ? ["marks" as const]
       : []),
     ...(overview.keepers?.length ? ["keepers" as const] : []),
@@ -698,7 +759,12 @@ export function overviewLayout(
   if (showSaid && answered) sections.push("said");
   if (shown) sections.push("reply");
   if (showSaid && !answered) sections.push("said");
-  return { sections, reply: shown, waiting: showSaid && !answered && busy };
+  return {
+    sections,
+    reply: shown,
+    writing,
+    waiting: showSaid && !answered && busy,
+  };
 }
 
 /**

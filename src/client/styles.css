@@ -5995,6 +5995,33 @@ helm-info[open] .info-bubble {
   -webkit-mask-image: linear-gradient(to bottom, black 75%, transparent);
 }
 
+/*
+ * A reply still streaming: the whole of it, drawn as markdown that only
+ * grows, in a box that grows to the clamp and then keeps its height, showing
+ * the newest lines at the bottom. No line is cut out of its block.
+ */
+.ov-card.latest .streaming-text {
+  max-height: 12em;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+}
+
+.ov-card.latest .streaming-text.clamped {
+  mask-image: linear-gradient(to top, black 75%, transparent);
+  -webkit-mask-image: linear-gradient(to top, black 75%, transparent);
+}
+
+/* A mark card the agent is still writing: its actions wait for the end. */
+.ov-card.mark.writing .writing-note {
+  font-style: italic;
+}
+
+.ov-card.mark.writing .writing-actions {
+  opacity: 0.55;
+}
+
 .ov-latest {
   margin-top: 16px;
 }

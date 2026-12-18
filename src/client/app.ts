@@ -10247,6 +10247,9 @@ export class HelmApp extends LitElement {
       landing: this.#landing.get(id) ?? null,
       landingPending: this.#landingPending.has(id),
       reply: this.#currentId === id ? newestReply(this.#transcript) : null,
+      pending: this.#currentId === id
+        ? this.#transcript?.pendingMark() ?? null
+        : null,
       heldBrief: this.#currentId === id
         ? heldStart(this.#transcript)?.brief || null
         : null,

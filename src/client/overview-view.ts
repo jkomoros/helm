@@ -34,7 +34,7 @@ import {
   plainInline,
   renderMarkdown,
 } from "./markdown.ts";
-import { busGist } from "./model.ts";
+import { busGist, type PendingMark } from "./model.ts";
 import {
   draftChanged,
   draftQuestions,
@@ -53,10 +53,11 @@ import {
   settledLine,
   staleNote,
   statusLine,
-  tail,
   turnsAgo,
   waitingOnTitle,
+  type WritingMark,
 } from "./overview-model.ts";
+import { streamableMarkdown } from "./stream-markdown.ts";
 import { keycap, tip } from "./keycaps.ts";
 import { steerBox } from "./decision-view.ts";
 import {
@@ -86,6 +87,8 @@ export interface OverviewContext {
   landingPending: boolean;
   /** What the open transcript holds of the newest reply. */
   reply: ReturnType<typeof newestReply>;
+  /** A `mark_message` call the open transcript holds, not yet a card. */
+  pending?: PendingMark | null;
   /** What the open transcript holds of the user's newest message. */
   said: ReturnType<typeof lastSaid>;
   /** The brief of a session held unstarted for the user's yes. */
@@ -830,6 +833,63 @@ function keepersSection(
 }
 
 /**
+ * Words still arriving, drawn as markdown that only grows
+ * (`streamableMarkdown`), and not kept in the render cache: each is drawn
+ * once.
+ */
+function streamingMarkdown(text: string, session: string): TemplateResult {
+  return html`<div class="md">${
+    unsafeHTML(renderMarkdown(streamableMarkdown(text), false, session))
+  }</div>`;
+}
+
+/**
+ * The card the agent is writing: the chrome of the mark card it will settle
+ * into, with the words as they stream and its actions held until the turn
+ * ends, so the card fills in place and settles without moving.
+ */
+function writingCard(
+  writing: WritingMark,
+  context: OverviewContext,
+): TemplateResult {
+  const draft = context.session.kind === "notes" && writing.label === DRAFT;
+  const label = draft ? "working draft" : writing.label;
+  return html`
+    <article
+      class="ov-card mark writing ${draft
+        ? "draft"
+        : KNOWN_CARDS.has(writing.label)
+        ? writing.label
+        : "custom"} by-agent said-by-agent"
+      aria-busy="true">
+      <header>
+        <span class="mark-label">${label} v${writing.version}</span>
+        <span class="muted writing-note">writing…</span>
+      </header>
+      <div class="ov-text">${writing.text.trim()
+        ? streamingMarkdown(writing.text, context.session.id)
+        : html`<p class="muted writing-empty">The agent is writing this ${label}…</p>`}</div>
+      ${writing.label === "pitch"
+        ? html`
+          <div class="writing-actions" inert>
+            <footer>
+              <button class="primary" disabled
+                title="Waits for the agent to finish writing">Approve</button>
+            </footer>
+            ${steerBox({
+              placeholder: "Push back: tell it what to change…",
+              send: "Push back",
+              title: "Waits for the agent to finish writing",
+              run: () => Promise.resolve(false),
+            }, true)}
+          </div>
+        `
+        : nothing}
+    </article>
+  `;
+}
+
+/**
  * The marks: those still open, whole (the pitch, then each other label,
  * newest first); then "N earlier ▸", which lists those closed one line each:
  * decided on, gone stale, or dismissed. Each line opens to its card.
@@ -837,15 +897,42 @@ function keepersSection(
 function markCards(
   overview: SessionOverview,
   context: OverviewContext,
+  /**
+   * The card the agent is writing: it takes the place its label's next
+   * version will have, and the version it replaces is not drawn.
+   */
+  writing: WritingMark | null = null,
 ): TemplateResult | typeof nothing {
+  const mine = (mark: OverviewMark) => mark.label !== writing?.label;
   const marks = markOrder(
-    overview.marks,
+    overview.marks.filter(mine),
     Date.now(),
     context.session.kind === "notes",
   );
   const open = marks.filter((each) => !each.settled);
   const closed = marks.filter((each) => each.settled);
-  const dismissed = overview.dismissed ?? [];
+  const dismissed = (overview.dismissed ?? []).filter(mine);
+  // The newest mark goes first among those open, after a pitch (and in notes,
+  // the living draft), which lead.
+  const leading = writing
+    ? writing.label === "pitch" ||
+        (context.session.kind === "notes" && writing.label === DRAFT)
+      ? 0
+      : open.filter(({ mark }) =>
+        mark.label === "pitch" ||
+        (context.session.kind === "notes" && mark.label === DRAFT)
+      ).length
+    : 0;
+  const openCards = open.map(({ mark }) =>
+    keyed(mark.seq, markCard(mark, context))
+  );
+  if (writing) {
+    openCards.splice(
+      leading,
+      0,
+      keyed(`writing:${writing.request}`, writingCard(writing, context)),
+    );
+  }
   // With nothing open, the newest stays in view as its one line.
   const lifted = liftedMark(
     open.map((each) => each.mark),
@@ -855,12 +942,12 @@ function markCards(
   const liftedEntry = closed.find((each) => each.mark === lifted);
   const earlier = closed.filter((each) => each !== liftedEntry);
   const count = earlier.length + dismissed.length;
-  if (open.length === 0 && closed.length === 0 && count === 0) return nothing;
+  if (openCards.length === 0 && closed.length === 0 && count === 0) {
+    return nothing;
+  }
   const key = `earlier:${overview.sessionId}`;
   const showing = context.open.has(key);
-  return html`<div class="ov-marks">${
-    open.map(({ mark }) => keyed(mark.seq, markCard(mark, context)))
-  }${
+  return html`<div class="ov-marks">${openCards}${
     liftedEntry
       ? keyed(
         liftedEntry.mark.seq,
@@ -921,13 +1008,17 @@ function replyCard(
           : nothing}
         ${reply.streaming ? nothing : copyButton(reply.text, "card-copy")}
       </header>
-      ${reply.streaming ? markdown(tail(reply.text, LONG_REPLY_LINES)) : html`
-        <div class="ov-text ${long && !open ? "clamped" : ""}"
-          data-comment-on="reply" data-reply="${reply.seq}">${markdown(
-            reply.text,
-            context.session.id,
-          )}</div>
-      `}
+      ${reply.streaming
+        ? html`<div class="ov-text streaming-text ${long ? "clamped" : ""}">${
+          streamingMarkdown(reply.text, context.session.id)
+        }</div>`
+        : html`
+          <div class="ov-text ${long && !open ? "clamped" : ""}"
+            data-comment-on="reply" data-reply="${reply.seq}">${markdown(
+              reply.text,
+              context.session.id,
+            )}</div>
+        `}
       ${long && !reply.streaming
         ? html`<button class="plain more" @click="${() =>
           context.toggle(key)}">${open ? "Less" : "More"}</button>`
@@ -1902,6 +1993,7 @@ export function overviewView(given: OverviewContext): TemplateResult {
     context.reply,
     context.said,
     context.session.status,
+    question ? null : context.pending ?? null,
   );
   if (question) {
     layout.sections = layout.sections.filter((each) => each !== "assumptions");
@@ -1909,7 +2001,7 @@ export function overviewView(given: OverviewContext): TemplateResult {
   const reply = layout.reply;
   const said = context.said;
   const parts: Record<string, () => unknown> = {
-    marks: () => markCards(overview, context),
+    marks: () => markCards(overview, context, layout.writing),
     keepers: () => keepersSection(overview, context),
     assumptions: () => assumptionsSection(overview, context),
     work: () => workSection(overview, context),

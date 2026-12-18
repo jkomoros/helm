@@ -10,13 +10,14 @@ import {
   marked,
   newestReply,
   openPulls,
+  overviewLayout,
   redline,
   statusLine,
   turnsAgo,
   ViewChoice,
   waitingOnTitle,
 } from "../src/client/overview-model.ts";
-import { Transcript } from "../src/client/model.ts";
+import { pendingMarkOf, Transcript } from "../src/client/model.ts";
 import type {
   EventRecord,
   OverviewMark,
@@ -421,4 +422,111 @@ Deno.test("with no mark open, the newest closed one stays in view", () => {
   assertEquals(liftedMark([], [mark(7)], [mark(8)]), null);
   assertEquals(liftedMark([], [mark(7)], [mark(2)])?.seq, 7);
   assertEquals(liftedMark([], [], []), null);
+});
+
+Deno.test("a marked message streams into its card, and settles there without moving", () => {
+  const transcript = new Transcript();
+  let seq = 10;
+  const add = (kind: string, native: unknown) =>
+    transcript.add([{
+      sessionId: "s",
+      seq: ++seq,
+      ts: "",
+      source: kind.startsWith("helm.") ? "helm" : "provider",
+      kind,
+      role: "assistant",
+      text: null,
+      toolName: null,
+      toolUseId: null,
+      parentToolUseId: null,
+      native,
+    } as EventRecord]);
+  const pitch1 = {
+    seq: 1,
+    label: "pitch",
+    version: 1,
+    text: "Old pitch.",
+    source: { from: 0, to: 0 },
+  } as OverviewMark;
+  let shown: SessionOverview = { ...overview({}), marks: [pitch1] };
+  const layout = () =>
+    overviewLayout(
+      shown,
+      newestReply(transcript),
+      null,
+      "working",
+      transcript.pendingMark(),
+    );
+  add("assistant", claudeEvents.assistant("Let me mark it."));
+  assertEquals(layout().writing, null);
+  assertEquals(layout().reply?.text, "Let me mark it.");
+  add("helm.mark.requested", { label: "pitch" });
+  // Called, nothing said since: an empty card, the words before it below.
+  assertEquals(layout().writing?.text, "");
+  assertEquals(layout().writing?.version, 2);
+  assertEquals(layout().reply?.text, "Let me mark it.");
+  add("delta", claudeEvents.delta("## The pitch\nWe should"));
+  // Streaming: in the card, and not again as the latest reply.
+  assertEquals(layout().writing?.text, "## The pitch\nWe should");
+  assertEquals(layout().writing?.streaming, true);
+  assertEquals(layout().reply, null);
+  assertEquals(layout().sections.includes("marks"), true);
+  add("assistant", claudeEvents.assistant("## The pitch\nWe should."));
+  add("result", { type: "result", subtype: "success" });
+  // The turn ended before helm marked it: still the card, now whole.
+  assertEquals(layout().writing?.text, "## The pitch\nWe should.");
+  assertEquals(layout().writing?.streaming, false);
+  assertEquals(layout().reply, null);
+  add("helm.mark", { label: "pitch", op: "mark", request: 12 });
+  // Marked, but the overview has not caught up: the card stays.
+  assertEquals(layout().writing?.text, "## The pitch\nWe should.");
+  shown = {
+    ...shown,
+    marks: [{
+      ...pitch1,
+      seq: 16,
+      version: 2,
+      text: "## The pitch\nWe should.",
+      source: { from: 14, to: 14, turnEnd: 15 },
+    }],
+  };
+  assertEquals(layout().writing, null);
+  assertEquals(layout().reply, null);
+});
+
+Deno.test("a mark the turn could not settle, or one replaced since, is not being written", () => {
+  const event = (seq: number, kind: string, native: unknown) =>
+    ({ seq, kind, native }) as EventRecord;
+  assertEquals(
+    pendingMarkOf([
+      event(1, "helm.mark.requested", { label: "plan" }),
+      event(2, "helm.mark.refused", { request: 1, label: "plan" }),
+    ]),
+    null,
+  );
+  // Marked, then unmarked by the user before the page caught up.
+  assertEquals(
+    pendingMarkOf([
+      event(1, "helm.mark.requested", { label: "plan" }),
+      event(2, "helm.mark", { label: "plan", request: 1 }),
+      event(3, "helm.mark", { label: "plan", op: "unmark" }),
+    ]),
+    null,
+  );
+  // Marked, and the user has typed since: long settled.
+  assertEquals(
+    pendingMarkOf([
+      event(1, "helm.mark.requested", { label: "plan" }),
+      event(2, "helm.mark", { label: "plan", request: 1 }),
+      event(3, "helm.prompt", { text: "ok" }),
+    ]),
+    null,
+  );
+  assertEquals(
+    pendingMarkOf([
+      event(1, "helm.mark.requested", { label: "report" }),
+      event(2, "assistant", {}),
+    ]),
+    { request: 1, label: "report", settled: null },
+  );
 });

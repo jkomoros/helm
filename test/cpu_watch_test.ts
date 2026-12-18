@@ -2,7 +2,7 @@ import { assert, assertEquals, assertThrows } from "@std/assert";
 import {
   CpuWatch,
   DEFAULT_CPU_WATCH_CONFIG,
-  parseCpuLine,
+  parseLine,
   remoteStatus,
   type Sample,
   shellSpawn,
@@ -10,20 +10,33 @@ import {
   type Stream,
 } from "../src/host/cpu-watch.ts";
 import { cpuWatchConfig, resolveConfig } from "../src/config.ts";
-import { ago, remoteCpuChip, sparkPath } from "../src/client/remote-cpu.ts";
-import type { RemoteCpuStatus } from "../src/host/types.ts";
+import {
+  ago,
+  formatValue,
+  level,
+  remoteCpuChip,
+  sparkRuns,
+} from "../src/client/remote-cpu.ts";
+import type { RemoteCpuStatus, RemoteMetric } from "../src/host/types.ts";
 
 const MIN = 60_000;
 
-Deno.test("parseCpuLine takes a number a line, clamped, and skips the rest", () => {
-  assertEquals(parseCpuLine("34"), 34);
-  assertEquals(parseCpuLine(" 12.5 "), 12.5);
-  assertEquals(parseCpuLine("40%"), 40);
-  assertEquals(parseCpuLine("140"), 100);
-  assertEquals(parseCpuLine("-3"), 0);
-  assertEquals(parseCpuLine(""), null);
-  assertEquals(parseCpuLine("procs ---memory---"), null);
-  assertEquals(parseCpuLine("r b swpd"), null);
+Deno.test("parseLine takes a bare CPU number or named values, and skips the rest", () => {
+  assertEquals(parseLine("34"), { cpu: 34 });
+  assertEquals(parseLine(" 12.5 "), { cpu: 12.5 });
+  assertEquals(parseLine("40%"), { cpu: 40 });
+  assertEquals(parseLine("140"), { cpu: 100 });
+  assertEquals(parseLine("-3"), { cpu: 0 });
+  assertEquals(parseLine(""), null);
+  assertEquals(parseLine("procs ---memory---"), null);
+  assertEquals(parseLine("r b swpd"), null);
+  assertEquals(parseLine("cpu=34 mem=1.25 io=8.5"), {
+    cpu: 34,
+    mem: 1.25,
+    io: 8.5,
+  });
+  assertEquals(parseLine("io=450ms mem=3% later=9"), { io: 450, mem: 3 });
+  assertEquals(parseLine("later=9 other"), null);
 });
 
 Deno.test("cpuWatchConfig defaults, validates, and ignores keys it does not know", () => {
@@ -50,19 +63,26 @@ Deno.test("cpuWatchConfig defaults, validates, and ignores keys it does not know
 Deno.test("remoteStatus buckets by minute, and says no data once stale", () => {
   const now = 100 * MIN;
   const samples: Sample[] = [
-    { at: now - 29.5 * MIN, cpu: 10 },
-    { at: now - 2 * MIN - 1, cpu: 20 },
-    { at: now - 10_000, cpu: 40 },
-    { at: now - 5_000, cpu: 60 },
+    { at: now - 29.5 * MIN, values: { cpu: 10 } },
+    { at: now - 2 * MIN - 1, values: { cpu: 20, io: 3 } },
+    { at: now - 10_000, values: { cpu: 40 } },
+    { at: now - 5_000, values: { cpu: 60, io: 4.25 } },
   ];
   const status = remoteStatus("cloud", samples, now, DEFAULT_CPU_WATCH_CONFIG);
-  assertEquals(status.points.length, 30);
-  assertEquals(status.points[0], 10);
-  assertEquals(status.points[27], 20);
-  assertEquals(status.points[29], 50);
-  assertEquals(status.points[15], null);
-  assertEquals(status.current, 60);
-  assertEquals([status.min, status.max], [10, 60]);
+  assertEquals(status.metrics.map((m) => m.key), ["cpu", "io"]);
+  const [cpu, io] = status.metrics;
+  assertEquals(cpu.points.length, 30);
+  assertEquals(cpu.points[0], 10);
+  assertEquals(cpu.points[27], 20);
+  assertEquals(cpu.points[29], 50);
+  assertEquals(cpu.points[15], null);
+  assertEquals(cpu.current, 60);
+  assertEquals([cpu.min, cpu.max], [10, 60]);
+  assertEquals([cpu.warn, cpu.crit], [60, 80]);
+  assertEquals(cpu.hot, false);
+  assertEquals(io.points[29], 4.3);
+  assertEquals(io.current, 4.3);
+  assertEquals(io.unit, "ms");
   assertEquals(status.hot, false);
   const stale = remoteStatus(
     "cloud",
@@ -71,7 +91,7 @@ Deno.test("remoteStatus buckets by minute, and says no data once stale", () => {
     DEFAULT_CPU_WATCH_CONFIG,
     "exited 255",
   );
-  assertEquals(stale.current, null);
+  assertEquals(stale.metrics[0].current, null);
   assertEquals(stale.error, "exited 255");
 });
 
@@ -80,7 +100,7 @@ Deno.test("remoteStatus is hot only when high for the whole span", () => {
   const high = (from: number) =>
     Array.from({ length: from * 12 }, (_, i) => ({
       at: now - from * MIN + i * 5000 + 5000,
-      cpu: 95,
+      values: { cpu: 95, mem: 1 } as Sample["values"],
     }));
   const config = DEFAULT_CPU_WATCH_CONFIG;
   assert(remoteStatus("c", high(6), now, config).hot);
@@ -88,8 +108,14 @@ Deno.test("remoteStatus is hot only when high for the whole span", () => {
   assert(!remoteStatus("c", high(2), now, config).hot);
   // One dip in the span: not hot.
   const dipped = high(6);
-  dipped[dipped.length - 3].cpu = 30;
+  dipped[dipped.length - 3].values = { cpu: 30, mem: 1 };
   assert(!remoteStatus("c", dipped, now, config).hot);
+  // Any metric red for the span is hot; hotPercent moves CPU's red.
+  const thrash = high(6).map((s) => ({ ...s, values: { cpu: 5, mem: 25 } }));
+  const status = remoteStatus("c", thrash, now, config);
+  assert(status.hot);
+  assertEquals(status.metrics.map((m) => m.hot), [false, true]);
+  assert(!remoteStatus("c", high(6), now, { ...config, hotPercent: 96 }).hot);
 });
 
 /** A command the test feeds by hand. */
@@ -156,8 +182,8 @@ Deno.test("CpuWatch takes samples and restarts a dead command with backoff", asy
   started[0].fake.push("procs");
   started[0].fake.push("42");
   await tick();
-  assertEquals(watch.status()[0].current, 42);
-  assertEquals(told.at(-1)![0].current, 42);
+  assertEquals(watch.status()[0].metrics[0].current, 42);
+  assertEquals(told.at(-1)![0].metrics[0].current, 42);
 
   // It dies: started again after the backoff, which doubles while it fails.
   started[0].fake.end();
@@ -180,7 +206,7 @@ Deno.test("CpuWatch takes samples and restarts a dead command with backoff", asy
   started[3].fake.end();
   await tick(90);
   assertEquals(started.length, 5);
-  assertEquals(watch.status()[0].current, 7);
+  assertEquals(watch.status()[0].metrics[0].current, 7);
 
   watch.stop();
   assert((started[4].fake.stream as Stream & { killed: boolean }).killed);
@@ -200,36 +226,108 @@ Deno.test("shellSpawn streams a real command's lines, and kill ends it", async (
   assert((await stream.status).length > 0);
 });
 
-Deno.test("the chip: sparkline, value, tone and title", () => {
-  const now = 100 * MIN;
-  const status: RemoteCpuStatus = {
-    name: "cloud",
+function metric(over: Partial<RemoteMetric> = {}): RemoteMetric {
+  return {
+    key: "cpu",
+    label: "cpu",
+    name: "CPU busy",
+    unit: "%",
     points: [0, null, 100],
     current: 34,
     min: 0,
     max: 100,
+    warn: 60,
+    crit: 80,
+    top: 100,
+    hot: false,
+    ...over,
+  };
+}
+
+Deno.test("the chip: sparklines, values, levels, tone, title and prompt", () => {
+  const now = 100 * MIN;
+  const status: RemoteCpuStatus = {
+    name: "cloud",
+    metrics: [metric()],
     lastAt: now - 10_000,
     hot: false,
   };
   const chip = remoteCpuChip(status, now);
-  assertEquals(chip.value, "34%");
+  assertEquals(chip.metrics.map((m) => [m.value, m.level]), [["34%", "ok"]]);
   assertEquals(chip.tone, "");
-  assertEquals(chip.path, "M0 11.5M30 0.5");
-  assert(chip.title.includes("Now: 34%"));
-  assert(chip.title.includes("Last 30 min: 0% to 100%"));
+  // Two lone points: a dot each, at its own level.
+  assertEquals(chip.metrics[0].runs, [
+    { level: "ok", line: "M0 13h0", area: "" },
+    { level: "crit", line: "M30 1h0", area: "" },
+  ]);
+  assert(chip.title.includes("CPU busy: 34% of the whole machine"));
+  assert(chip.title.includes("last 30 min: 0% to 100%"));
+  assert(chip.title.includes("amber from 60%, red from 80%"));
   assert(chip.title.includes("Last sample: 10 s ago"));
-  assertEquals(chip.prompt, "Look into high CPU on cloud.");
-  assertEquals(remoteCpuChip({ ...status, hot: true }, now).tone, "hot");
-  const off = remoteCpuChip(
-    { ...status, current: null, error: "exited 255" },
-    now,
+  assertEquals(chip.prompt, "Look into the load on cloud (now: CPU 34%).");
+
+  // The worst metric names the prompt.
+  const busy = remoteCpuChip({
+    ...status,
+    metrics: [
+      metric(),
+      metric({
+        key: "io",
+        label: "io",
+        name: "Disk latency",
+        unit: "ms",
+        current: 120,
+        warn: 20,
+        crit: 100,
+        top: 200,
+      }),
+    ],
+  }, now);
+  assertEquals(busy.metrics.map((m) => [m.value, m.level]), [
+    ["34%", "ok"],
+    ["120ms", "crit"],
+  ]);
+  assertEquals(
+    busy.prompt,
+    "Look into high disk latency on cloud (now: CPU 34%, disk latency 120ms).",
   );
-  assertEquals(off.value, "no data");
+  assertEquals(remoteCpuChip({ ...status, hot: true }, now).tone, "hot");
+
+  const off = remoteCpuChip({
+    ...status,
+    metrics: [metric({ current: null })],
+    error: "exited 255",
+  }, now);
+  assertEquals(off.metrics[0].value, "–");
+  assertEquals(off.metrics[0].level, "off");
   assertEquals(off.tone, "off");
   assert(off.title.includes("No data (exited 255)"));
-  assertEquals(sparkPath([50, 50]), "M0 6L30 6");
-  assertEquals(sparkPath([]), "");
+  assertEquals(remoteCpuChip({ ...status, metrics: [] }, now).tone, "off");
   assertEquals(ago(now - 3 * MIN, now), "3 min ago");
+});
+
+Deno.test("sparkRuns cuts the line by level, a stretch taking the worse end", () => {
+  const spec = { warn: 60, crit: 80, top: 100 };
+  assertEquals(sparkRuns([], spec), []);
+  assertEquals(sparkRuns([50, 50], spec), [
+    { level: "ok", line: "M0 7L30 7", area: "M0 7L30 7L30 14L0 14Z" },
+  ]);
+  const runs = sparkRuns([10, 20, 70, 70, 90, null, 10, 10], spec, 70);
+  assertEquals(runs.map((r) => r.level), ["ok", "warn", "crit", "ok"]);
+  assertEquals(runs[0].line, "M0 11.8L10 10.6");
+  assertEquals(runs[1].line, "M10 10.6L20 4.6L30 4.6");
+  assertEquals(runs[2].line, "M30 4.6L40 2.2");
+  assertEquals(runs[3].line, "M60 11.8L70 11.8");
+  // Over the top is drawn at it.
+  assertEquals(
+    sparkRuns([500, 500], { ...spec, top: 200 })[0].line,
+    "M0 1L30 1",
+  );
+  assertEquals(level(80, spec), "crit");
+  assertEquals(level(59.9, spec), "ok");
+  assertEquals(formatValue(1.25, "%"), "1.3%");
+  assertEquals(formatValue(4, "ms"), "4ms");
+  assertEquals(formatValue(107.5, "ms"), "108ms");
 });
 
 Deno.test("CpuWatch restarts a silent command, and gives the new run its own time", async () => {
@@ -301,7 +399,7 @@ Deno.test("CpuWatch keeps at most one sample a second, and tells the page sparin
   }
   await tick();
   assertEquals(told, 1, "the first sample at once, the rest held");
-  assertEquals(watch.status()[0].max, 10);
+  assertEquals(watch.status()[0].metrics[0].max, 10);
   await tick(600);
   assertEquals(told, 2);
   watch.stop();

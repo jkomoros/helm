@@ -4,8 +4,13 @@
  * that says something is off before anything fails.
  *
  * Each remote is a shell command, from config only (`cpuWatch.remotes`),
- * that keeps running and prints one CPU-busy percent (0 to 100) a line,
- * every few seconds: an ssh running `vmstat 5` through a little awk, say.
+ * that keeps running and prints a line every few seconds: an ssh running a
+ * little awk over `/proc`, say. A line is named values, any of
+ * `cpu=34 mem=1.2 io=8.5`: CPU busy (percent), memory pressure (percent of
+ * time tasks stalled on memory, Linux PSI `some avg10`) and disk latency
+ * (milliseconds a request took, on average). A bare number is CPU, as the
+ * first version of this took it, so a command that prints only that still
+ * works. Each value is coloured by how bad it is (`METRICS`).
  * One long-lived connection, not one per sample. helm keeps it running:
  * when it exits, or prints nothing for `SILENT_MS`, it is started again
  * after a backoff that doubles from `BACKOFF_MS` to `MAX_BACKOFF_MS`, and
@@ -14,8 +19,12 @@
  * starts empty.
  */
 
-import type { RemoteCpuStatus } from "./types.ts";
-export type { RemoteCpuStatus };
+import type {
+  RemoteCpuStatus,
+  RemoteMetric,
+  RemoteMetricKey,
+} from "./types.ts";
+export type { RemoteCpuStatus, RemoteMetric, RemoteMetricKey };
 
 export interface CpuRemote {
   /** Shown on the chip: "cloud". */
@@ -26,9 +35,9 @@ export interface CpuRemote {
 
 export interface CpuWatchConfig {
   remotes: CpuRemote[];
-  /** Busy at or over this percent ... */
+  /** CPU busy at or over this percent (red) ... */
   hotPercent: number;
-  /** ... for this many minutes tints the chip. */
+  /** ... or any metric at red, for this many minutes tints the chip. */
   hotMinutes: number;
 }
 
@@ -53,17 +62,91 @@ export const MIN_GAP_MS = 1_000;
 /** The pages are told at most once in this. */
 export const NOTIFY_MS = 10_000;
 
-/** A line's percent, or null for a line that is not one. */
-export function parseCpuLine(line: string): number | null {
-  const text = line.trim().replace(/%$/, "");
-  if (!/^-?\d+(\.\d+)?$/.test(text)) return null;
-  const value = Number(text);
-  return Math.min(100, Math.max(0, value));
+interface MetricSpec {
+  key: RemoteMetricKey;
+  label: string;
+  name: string;
+  unit: "%" | "ms";
+  warn: number;
+  crit: number;
+  top: number;
+}
+
+/**
+ * What each metric is, and where amber and red begin. CPU's red is
+ * `hotPercent`, its amber three quarters of that. Memory pressure: a few
+ * percent of stalled time is felt, a fifth is thrashing. Disk latency: a
+ * local SSD or a cloud disk answers in a few ms; tens of ms is a queue.
+ */
+export const METRICS: readonly MetricSpec[] = [
+  {
+    key: "cpu",
+    label: "cpu",
+    name: "CPU busy",
+    unit: "%",
+    warn: 60,
+    crit: 80,
+    top: 100,
+  },
+  {
+    key: "mem",
+    label: "mem",
+    name: "Memory pressure",
+    unit: "%",
+    warn: 5,
+    crit: 20,
+    top: 40,
+  },
+  {
+    key: "io",
+    label: "io",
+    name: "Disk latency",
+    unit: "ms",
+    warn: 20,
+    crit: 100,
+    top: 200,
+  },
+];
+
+const KEYS = new Set<string>(METRICS.map((m) => m.key));
+
+export type Values = Partial<Record<RemoteMetricKey, number>>;
+
+/**
+ * A line's values, or null for a line with none: `cpu=34 mem=1.2 io=8.5`
+ * (a `%` or `ms` after a value is allowed), or a bare number for CPU.
+ * Names helm does not know are skipped, so a newer command still works.
+ */
+export function parseLine(line: string): Values | null {
+  const values: Values = {};
+  const text = line.trim();
+  const bare = text.replace(/%$/, "");
+  if (/^-?\d+(\.\d+)?$/.test(bare)) {
+    values.cpu = clamp("cpu", Number(bare));
+    return values;
+  }
+  for (const token of text.split(/\s+/)) {
+    const match = /^([a-z]+)=(-?\d+(?:\.\d+)?)(?:%|ms)?$/.exec(token);
+    if (!match || !KEYS.has(match[1])) continue;
+    const key = match[1] as RemoteMetricKey;
+    values[key] = clamp(key, Number(match[2]));
+  }
+  return Object.keys(values).length ? values : null;
+}
+
+function clamp(key: RemoteMetricKey, value: number): number {
+  const high = key === "io" ? Infinity : 100;
+  return Math.min(high, Math.max(0, value));
+}
+
+/** One decimal. */
+function round(value: number): number {
+  return Math.round(value * 10) / 10;
 }
 
 export interface Sample {
   at: number;
-  cpu: number;
+  values: Values;
 }
 
 /** What the page is told of one remote, from its samples. */
@@ -75,40 +158,66 @@ export function remoteStatus(
   error?: string,
 ): RemoteCpuStatus {
   const kept = samples.filter((s) => s.at > now - WINDOW_MS);
+  const metrics: RemoteMetric[] = [];
+  for (const spec of METRICS) {
+    const series = kept.flatMap((s) =>
+      s.values[spec.key] === undefined
+        ? []
+        : [{ at: s.at, value: s.values[spec.key]! }]
+    );
+    if (series.length === 0) continue;
+    const levels = spec.key === "cpu"
+      ? { warn: round(config.hotPercent * 0.75), crit: config.hotPercent }
+      : { warn: spec.warn, crit: spec.crit };
+    metrics.push({
+      ...spec,
+      ...levels,
+      ...seriesStatus(series, now, levels.crit, config.hotMinutes),
+    });
+  }
+  const last = kept.at(-1);
+  const fresh = last !== undefined && now - last.at <= STALE_MS;
+  return {
+    name,
+    metrics,
+    lastAt: last?.at ?? null,
+    hot: metrics.some((m) => m.hot),
+    ...(error && !fresh ? { error } : {}),
+  };
+}
+
+function seriesStatus(
+  series: { at: number; value: number }[],
+  now: number,
+  crit: number,
+  hotMinutes: number,
+): Pick<RemoteMetric, "points" | "current" | "min" | "max" | "hot"> {
   const buckets = WINDOW_MS / BUCKET_MS;
   const sums = new Array<number>(buckets).fill(0);
   const counts = new Array<number>(buckets).fill(0);
-  for (const sample of kept) {
-    const back = Math.floor((now - sample.at) / BUCKET_MS);
-    const index = buckets - 1 - Math.min(buckets - 1, Math.max(0, back));
-    sums[index] += sample.cpu;
-    counts[index]++;
-  }
-  const points = sums.map((sum, i) =>
-    counts[i] ? Math.round(sum / counts[i]) : null
-  );
-  const last = kept.at(-1);
-  const fresh = last !== undefined && now - last.at <= STALE_MS;
   let min = Infinity;
   let max = -Infinity;
-  for (const sample of kept) {
-    min = Math.min(min, sample.cpu);
-    max = Math.max(max, sample.cpu);
+  for (const { at, value } of series) {
+    const back = Math.floor((now - at) / BUCKET_MS);
+    const index = buckets - 1 - Math.min(buckets - 1, Math.max(0, back));
+    sums[index] += value;
+    counts[index]++;
+    min = Math.min(min, value);
+    max = Math.max(max, value);
   }
+  const last = series.at(-1)!;
+  const fresh = now - last.at <= STALE_MS;
   // Hot: samples reach back the whole span, and none of them is under.
-  const since = now - config.hotMinutes * 60_000;
-  const recent = kept.filter((s) => s.at >= since);
-  const hot = fresh && kept.length > 0 && kept[0].at <= since + BUCKET_MS &&
-    recent.length > 0 && recent.every((s) => s.cpu >= config.hotPercent);
+  const since = now - hotMinutes * 60_000;
+  const recent = series.filter((s) => s.at >= since);
+  const hot = fresh && series[0].at <= since + BUCKET_MS &&
+    recent.length > 0 && recent.every((s) => s.value >= crit);
   return {
-    name,
-    points,
-    current: fresh ? Math.round(last.cpu) : null,
-    min: kept.length ? Math.round(min) : null,
-    max: kept.length ? Math.round(max) : null,
-    lastAt: last?.at ?? null,
+    points: sums.map((sum, i) => counts[i] ? round(sum / counts[i]) : null),
+    current: fresh ? round(last.value) : null,
+    min: round(min),
+    max: round(max),
     hot,
-    ...(error && !fresh ? { error } : {}),
   };
 }
 
@@ -219,6 +328,12 @@ export interface CpuWatchOptions {
   minGapMs?: number;
 }
 
+function freshKey(status: RemoteCpuStatus[]): string {
+  return status.map((s) =>
+    s.metrics.map((m) => m.current === null ? 0 : 1).join("")
+  ).join("/");
+}
+
 class Remote {
   samples: Sample[] = [];
   error = "starting";
@@ -293,14 +408,14 @@ export class CpuWatch {
         }
         if (this.#fresh() !== this.#shownFresh) this.#changed(true);
       } catch (error) {
-        console.error("helm: the CPU watch failed", error);
+        console.error("helm: the remote watch failed", error);
       }
     }, Math.min(15_000, silent));
   }
 
   /** Which remotes have a current value, as a key. */
   #fresh(): string {
-    return this.status().map((s) => s.current === null ? 0 : 1).join("");
+    return freshKey(this.status());
   }
 
   stop(): void {
@@ -334,7 +449,7 @@ export class CpuWatch {
     this.#notifyTimer = undefined;
     this.#toldAt = Date.now();
     const status = this.status();
-    this.#shownFresh = status.map((s) => s.current === null ? 0 : 1).join("");
+    this.#shownFresh = freshKey(status);
     this.#options.changed(status);
   }
 
@@ -360,14 +475,14 @@ export class CpuWatch {
         while (true) {
           const next = await Promise.race([lines.next(), ended]);
           if (next === null || next.done) break;
-          const cpu = parseCpuLine(next.value);
-          if (cpu === null) continue;
+          const values = parseLine(next.value);
+          if (values === null) continue;
           const now = this.#now();
           const last = remote.samples.at(-1);
           if (last && now - last.at < (this.#options.minGapMs ?? MIN_GAP_MS)) {
             continue;
           }
-          remote.samples.push({ at: now, cpu });
+          remote.samples.push({ at: now, values });
           while (
             remote.samples.length && remote.samples[0].at <= now - WINDOW_MS
           ) remote.samples.shift();

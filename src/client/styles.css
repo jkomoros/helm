@@ -834,7 +834,8 @@ pre code {
   text-overflow: ellipsis;
 }
 
-.needs-item .session-meta > .needs-in {
+.needs-item .session-meta > .needs-in,
+.needs-item .session-meta > .needs-also {
   flex: 0 0 auto;
   max-width: 45%;
   overflow: hidden;

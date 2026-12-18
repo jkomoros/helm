@@ -3,6 +3,7 @@
  * arrives over the WebSocket; this element holds the page's copy of it.
  */
 
+import { foldedAsks } from "../host/folded-asks.ts";
 import { proposalTerms, proposalWhere } from "../host/proposal.ts";
 import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { keyed } from "lit/directives/keyed.js";
@@ -1352,9 +1353,15 @@ export class HelmApp extends LitElement {
   /** Says in the tab what the page is on, and how much waits on the human. */
   #showTab(): void {
     // Mid-demo the tab shows no count to the room.
+    const folds = foldedAsks(this.#sessions.values());
     const held = this.#quiet.demo ? 0 : waitingCount(
       [...this.#sessions.values()].filter((session) =>
         this.#grace.settled(session.id)
+      ).map((session) =>
+        // Asked once, below: counted there (folded-asks.ts).
+        folds.has(session.id) && this.#sessions.has(folds.get(session.id)!)
+          ? { ...session, asks: false }
+          : session
       ),
       (id) => this.#held.get(id)?.length ?? 0,
     ) + redWaiting(this.#redCi).length;
@@ -4130,6 +4137,10 @@ export class HelmApp extends LitElement {
     const sessions = [...this.#sessions.values()].sort((a, b) =>
       b.updatedAt.localeCompare(a.updatedAt)
     );
+    // An ancestor's ask passed on from a pitch or plan below is listed as
+    // that one, once (folded-asks.ts).
+    const folds = foldedAsks(sessions);
+    const alsoAsked = new Map<string, SessionRecord[]>();
     // A session another one spawned is listed under it, for as long as both
     // are in view: an archived one goes with the archived. One still live
     // under an archived session is listed under the nearest one above that
@@ -4162,8 +4173,15 @@ export class HelmApp extends LitElement {
       }
       // Needs you is a todo list of items: each session that waits on the
       // user, one line, transcluded. It stays in its place below as well.
+      const folded = folds.get(session.id);
+      const ownAsk = folded && this.#sessions.has(folded)
+        ? { ...session, asks: false }
+        : session;
+      if (ownAsk !== session && session.asks) {
+        alsoAsked.set(folded!, [...(alsoAsked.get(folded!) ?? []), session]);
+      }
       if (
-        (waitsOnYou(session, this.#heldCount(session)) &&
+        (waitsOnYou(ownAsk, this.#heldCount(session)) &&
           this.#grace.settled(session.id)) ||
         // An answer to their own message they have not acknowledged: one
         // quiet line, until they do.
@@ -4659,7 +4677,9 @@ export class HelmApp extends LitElement {
               <section class="needs-you">
                 <h2>Needs you</h2>
                 ${offers.map((offer) => this.#offerItem(offer))}
-                ${needsYou.map((session) => this.#needsItem(session))}
+                ${needsYou.map((session) =>
+                  this.#needsItem(session, alsoAsked.get(session.id) ?? [])
+                )}
                 ${parkedCount > 0
                   ? html`
                     <button
@@ -4976,7 +4996,11 @@ export class HelmApp extends LitElement {
    * is in the tree, as a line or two: what it needs, and the root it is
    * under. Never what is under it: that stays in the tree below.
    */
-  #needsItem(session: SessionRecord): TemplateResult {
+  #needsItem(
+    session: SessionRecord,
+    /** Sessions above whose ask folds into this one's pitch or plan. */
+    also: SessionRecord[] = [],
+  ): TemplateResult {
     const held = this.#heldCount(session);
     const needs = this.#needs(session);
     const tone = this.#toneOf(session);
@@ -4991,6 +5015,8 @@ export class HelmApp extends LitElement {
     // as is in view (the root would say "in the orchestrator" of nearly
     // every one). The whole path is in the tooltip and on its overview.
     const parent = this.#shownParent(session);
+    // Sessions above that passed its pitch on, other than the parent shown.
+    const others = also.filter((each) => each.id !== parent?.id);
     const path: string[] = [];
     for (
       let at: SessionRecord | undefined = parent, hops = 0;
@@ -5035,7 +5061,15 @@ export class HelmApp extends LitElement {
                   toneLabel ??
                     STATUS_LABEL[session.status]
                 }</span>`}${parent
-                ? html`<span class="needs-in"> · in ${parent.title}</span>`
+                ? html`<span class="needs-in"> · ${
+                  also.some((each) => each.id === parent.id)
+                    ? "also asked by"
+                    : "in"
+                } ${parent.title}</span>`
+                : nothing}${others.length > 0
+                ? html`<span class="needs-also"> · also asked by ${
+                  others.map((each) => each.title).join(", ")
+                }</span>`
                 : nothing}</span>
             </span>
             ${held > 0

@@ -78,6 +78,7 @@ import type { NewEvent, Store } from "./store.ts";
 import { MAX_SUMMARY, WaitError } from "./waits.ts";
 import { attentionOf } from "./attention.ts";
 import { BusLedger } from "./bus-ledger.ts";
+import { decides } from "./folded-asks.ts";
 import { type HeldProposal, proposalOf, proposalWhere } from "./proposal.ts";
 import { type ArchiveGate, gateRefusal, gateWhy } from "./archive-gate.ts";
 import {
@@ -810,7 +811,9 @@ question open, helm takes yours to be the same one: once the user answers
 either, helm withdraws the other and gives its agent the answer.
 A child's report that says it awaits the user's approval is the same: the
 user has its Approve card already. Do not relay it or ask it again; carry
-on with other work, or end your turn.
+on with other work, or end your turn. While a pitch or plan below you is
+open, helm marks no pitch or plan of yours, and lists what your turn ends
+asking under that one, as the same decision.
 Set your session's goal with set_goal early on: one to three sentences of
 what must be true before this session is done. Re-read it before ending a
 turn, and keep your work within it, or update it if the user widened the
@@ -3582,6 +3585,23 @@ export class Bus {
       if (error instanceof MarkError) throw new BusError(error.message);
       throw error;
     }
+    // A pitch or plan below still open is before the user already: marking
+    // a summary of it would ask them twice (folded-asks.ts).
+    if (label === "pitch" || label === "plan") {
+      const below = this.#decidingBelow(caller.id);
+      if (below) {
+        return `Not marked: your ${
+          below.session.parentId === caller.id ? "child" : "descendant"
+        } "${below.session.title}" (${below.session.id}) has its ` +
+          `${below.label}${
+            below.version ? ` v${below.version}` : ""
+          } before the user already, and the user decides it there. Don't ` +
+          `re-ask it or sum it up as your own ${label}: end your turn, or ` +
+          `carry on with other work. Its decision reaches it; if it is ` +
+          `yours to act on too, you hear it in its report. Mark only a ` +
+          `${label} of your own, once that one is decided.`;
+      }
+    }
     this.#port.append([[
       caller.id,
       markRequestedEvent({ label } satisfies MarkRequested),
@@ -3589,6 +3609,33 @@ export class Bus {
     return `Noted. When this turn ends, its final message is marked ` +
       `"${label}" for the user. Make that message the ${label} itself, ` +
       `whole, and say nothing after it.`;
+  }
+
+  /** The nearest session below `sessionId` with a pitch or plan open. */
+  #decidingBelow(
+    sessionId: string,
+  ): { session: StoredSession; label: string; version: number | null } | null {
+    for (const below of this.descendants(sessionId)) {
+      const { asks, awaits } = attentionOf(
+        below,
+        this.#port.store.attention(below.id),
+      );
+      if (
+        !decides({
+          id: below.id,
+          parentId: below.parentId,
+          archived: below.archived,
+          asks,
+          ...(awaits ? { awaits } : {}),
+          ...(below.parked ? { parked: true } : {}),
+        })
+      ) continue;
+      const label = awaits!.kind;
+      const mark = this.#port.overview(below.id).view()
+        .find((each) => each.label === label);
+      return { session: below, label, version: mark?.version ?? null };
+    }
+    return null;
   }
 
   /**

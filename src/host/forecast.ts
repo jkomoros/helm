@@ -54,6 +54,59 @@ export function usageRate(
   return limit.utilization / (Math.max(now - began, HOUR) / HOUR);
 }
 
+/**
+ * Below this an account is known to have room, and is chosen before one helm
+ * knows nothing of; from it on (where the panel turns to warn), after.
+ */
+export const ROOMY = 0.8;
+
+const WEEK_HOURS = 7 * 24;
+
+/**
+ * How an account ranks as a place to start new work: lower `tier` first,
+ * then higher `score`. 0 known room that lasts, 1 nothing known, 2 runs dry
+ * first, 3 tight.
+ */
+export interface Placement {
+  tier: 0 | 1 | 2 | 3;
+  score: number;
+  /** With a week running and room: hours to its reset (at least 1). */
+  hours?: number;
+  /** With a week running and room: expected leftover at its reset. */
+  leftover?: number;
+}
+
+/**
+ * Where an account with known room stands (`chooseProfile`'s rule, less its
+ * 5-hour check): `load`, its tightest window, at `ROOMY` or over is tight;
+ * otherwise its week decides. The expected leftover at the week's reset is
+ * its room less what its own pace (`rate`) uses before then; spread over
+ * the hours left, that is how fast the quota must be spent not to lose it.
+ * With no week running, the room over a whole week, so accounts without
+ * resets rank by how used they are.
+ */
+export function placement(
+  load: number,
+  week: { used: number; resetsAt: number; rate: number } | null,
+  now: number,
+): Placement {
+  if (load >= ROOMY) return { tier: 3, score: -load };
+  if (!week) return { tier: 0, score: (1 - load) / WEEK_HOURS };
+  const hours = Math.max((week.resetsAt - now) / HOUR, 1);
+  const leftover = 1 - week.used - week.rate * hours;
+  return {
+    tier: leftover < 0 ? 2 : 0,
+    score: leftover / hours,
+    hours,
+    leftover,
+  };
+}
+
+/** Sorts placements best first; equal ones keep their order. */
+export function byPlacement(a: Placement, b: Placement): number {
+  return a.tier - b.tier || b.score - a.score;
+}
+
 /** One account as the simulation draws on it. */
 export interface CoverageAccount {
   profile: string;
@@ -74,8 +127,9 @@ export interface Gap {
 /**
  * The first stretch, within a week, when no account has room, if the
  * accounts' summed pace keeps up wherever it lands: each step's demand is
- * drawn from the least-used account with room, spilling to the next, as
- * helm chooses one. An account resets to 0 at its reset and weekly after;
+ * drawn from the account helm would place new work on (`placement`, as
+ * `chooseProfile` ranks them: the quota soonest to go unused first),
+ * spilling to the next in that order. An account resets to 0 at its reset and weekly after;
  * one with no week running starts one when first drawn on.
  */
 export function coverageGap(
@@ -99,7 +153,20 @@ export function coverageGap(
       while (account.resetsAt <= t) account.resetsAt += WEEK_MS;
     }
     const open = state.filter((account) => account.used < 1)
-      .sort((a, b) => a.used - b.used);
+      .map((account) => ({
+        account,
+        rank: placement(
+          account.used,
+          account.resetsAt === null ? null : {
+            used: account.used,
+            resetsAt: account.resetsAt,
+            rate: account.rate,
+          },
+          t,
+        ),
+      }))
+      .sort((a, b) => byPlacement(a.rank, b.rank))
+      .map(({ account }) => account);
     if (open.length === 0) return dry(t);
     const want = demand * STEP_MS / HOUR;
     let left = want;

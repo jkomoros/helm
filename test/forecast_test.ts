@@ -82,6 +82,20 @@ Deno.test("an unused account is fresh, its week starting when drawn on", () => {
   assertEquals(coverageGap(accounts, NOW), null);
 });
 
+Deno.test("demand goes where helm places it: the quota soonest unused", () => {
+  // a is half used and resets in a day; b, busy, resets in 6 days. helm
+  // places new work on a first (its half would go unused), so a's room is
+  // spent before its reset: dry 110h out. Drawing from the least used (b)
+  // first would leave a's room to lapse, and run dry at 97h.
+  const accounts = [
+    account("a", 0.5, 24),
+    { ...account("b", 0.1, 150), rate: 0.02 },
+  ];
+  const gap = coverageGap(accounts, NOW)!;
+  assertAlmostEquals(gap.start, NOW + 110 * HOUR, 60_000);
+  assertEquals(gap.end, NOW + 150 * HOUR);
+});
+
 function limit(
   profile: string,
   utilization: number,

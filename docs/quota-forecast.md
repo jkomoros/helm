@@ -49,12 +49,17 @@ No smoothing beyond that. Pure, in `src/host/forecast.ts`.
 Per provider, over its everyday accounts (not reserve, not signed out): the
 demand is the sum of their rates, the user's pace wherever it lands. A short
 simulation steps a week ahead in 15-minute steps; each step's demand is drawn
-from the least-used account with room, spilling to the next (a simpler rule than
-`chooseProfile`, which helm picks by: enough to see whether the accounts
-together last). An account resets to 0 at its reset, then every 7 days after;
-one with no figures is fresh, its week starting when first drawn on. A step
-whose demand cannot be met is dry; consecutive dry steps are a gap, ending when
-some account resets.
+from the account helm would place new work on, spilling to the next in that
+order. The order is `chooseProfile`'s, from the one pure ranking both use
+(`placement` in `src/host/forecast.ts`): known room that lasts first, the
+largest expected leftover at the week's reset per hour left; then those at their
+pace out before their reset; then those at 80% or over. So quota about to lapse
+is spent first, as helm spends it, and the forecast does not count as lost room
+helm would in fact use. (The simulation sees only the weekly window, so it
+leaves out `chooseProfile`'s 5-hour check.) An account resets to 0 at its reset,
+then every 7 days after; one with no figures is fresh, its week starting when
+first drawn on. A step whose demand cannot be met is dry; consecutive dry steps
+are a gap, ending when some account resets.
 
 ## The 5-hour warning
 

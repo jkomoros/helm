@@ -189,6 +189,122 @@ with that budget. While a run is going, the line reads
 `✦ Spending Gemini · 3
 working · stops 6:27p` with **Stop**.
 
+## 3½. The offer
+
+### Why
+
+The nudge (§3) is a muted line in the usage panel. On 2026-12-18 an account
+sat at 52% of its week with its reset at 1pm, 55 dreams were open, and nothing
+was spent: nobody looked at the panel, and the switch (§4) was off. The user
+asked for helm to come to them: "this account has extra quota, here's some
+stuff we could kick off on it". It is a proactive call to start several
+sessions, all on that one account, pacing themselves together to use it.
+
+It is a thin layer over the general primitives in `docs/session-groups.md`:
+detection (§2), plus a proposal the user ticks, started as a group with a pin
+and a quota target.
+
+### What the user sees
+
+When an everyday account has spare quota early enough to use it, and at least
+one dream fits, Needs you gets one quiet line (drawn like "answer ready", never
+a chime):
+
+    ✦ Spare quota: claude-third · ~38% until 1p · 4 suggestions
+
+It opens the offer at the top of the Dreams page:
+
+- the account, the budget (percent of the window) and the deadline;
+- the suggestions, pre-ticked: dreams that fit the budget and the time, in the
+  backlog's order. Each shows its title, repo, size, what it gets (built to a
+  PR, or design only), its estimated share of the budget, and **bonus only** /
+  **keep going after the reset** (bonus only by default);
+- "More", unticked: the other dreams the account could take, to swap in;
+- a running total of the ticked items against the budget (over budget is
+  allowed, and shown in the warning colour);
+- **Start these**, **Not now**, and **Don't offer for this account**.
+
+When nothing fits (no dream the account could take, none in a repo that
+provider has worked in, none that fits the time), there is no Needs you line:
+the Dreams page says so beside the account's spare, and why. The reviewer of
+this design pointed out that on Gemini, where only accepted, safe dreams
+qualify, "nothing fits" would otherwise be the most common line in Needs you.
+
+### Start these
+
+**Start these** is a batch start (`docs/session-groups.md` §4):
+
+- a group titled `Spare: claude-third until 1p`, with the target "use this
+  window to 95% by the cutoff" and `concurrent` = `childrenFor(budget)` (1 to
+  6). The rest of the ticked items wait in the group's queue and start as the
+  pace allows. Six sessions at once on one account would overshoot between
+  limit refreshes; the queue starts them as the account can take them;
+- one session per ticked item, in a new worktree of the item's repository,
+  pinned to the account until the cutoff. A **bonus only** item's pin ends in
+  `stop`; it is wrapped up and held, and its dream goes back to `open` with a
+  note of where it got to. A **keep going** item's pin ends in `release`; it
+  carries on as an ordinary session. The user can flip either on the group's
+  row while it runs;
+- each briefed with its dream (body, where an earlier run got to, its PR), the
+  deadline, the risk rule (a `safe` build goes to a ready PR; an `ask` item
+  gets only a design), and what the pace lines mean.
+
+There is no spender session. The group is also a `spare_runs` row (`groupId`,
+`rootIds`, `picked`), so what a run has applies unchanged: helm records each
+item as its session's from the start, `update_dream` works (and is refused for
+an item not ticked), the merge refusal holds for any item the user did not
+accept, also after the reset for a "keep going" session, the run ends when
+nothing is spendable (a rush of the user's own wins: bonus members are stopped,
+keep-going ones released), and the record feeds sizing.
+
+Start re-checks everything at the tap: the account is everyday and has no run
+going (a second tab's tap is refused), each item is still runnable and still
+fits the time left. An item whose start fails (no git repository there, a
+branch taken) stays `open` and the card says why; the others start.
+
+### When the offer appears, and when it goes
+
+An offer is shown when all hold:
+
+- the account has a spare window (`spareOf`'s rule, preferring the **week**
+  when both qualify: the week is where a reset strands the most, and a 5-hour
+  window's percent is in other units) whose cutoff is at least **2 hours**
+  away. An S item takes an agent 30 to 60 minutes to a PR, and the user may
+  not look for half an hour. Once shown, it stays until the cutoff is an hour
+  away, when the smallest item no longer fits;
+- at least one dream fits (above);
+- the account is everyday, signed in, not paused, and has no run going;
+- "Spend spare quota by itself" is off (when it is on, the run starts and its
+  report says what it picked);
+- quiet mode and low battery do not hold;
+- it is not snoozed, and the account is not opted out.
+
+It stays until the user acts or it lapses. Opening it does not clear it, as
+with an answer (`docs/overview.md` item 7).
+
+- **Not now**, and an offer that lapses unanswered, snooze that account's
+  window until the later of its reset and 12 hours from now. Per window, so a
+  snoozed 5-hour offer never hides the week's.
+- **Don't offer for this account** is kept per account in helm.db
+  (`spare_offer_holds`) and undone on the Dreams page, which lists the
+  accounts not offered for.
+
+### Sizing a pick
+
+An item's estimated cost is a share of the window. With no history it is a
+default per size (week: S 3%, M 8%, L 20%; 5-hour window: S 15%, M 40%; an L
+is never offered on a 5-hour window). Once the provider has three ended runs
+with figures on that kind of window, the cost is the median of each run's use
+per unit of size (S 1, M 2.5, L 6 units, from the defaults' ratios) times the
+item's units. An item must also fit in time: L needs 4 hours to the cutoff, M
+2, S 1. Picks are taken in order, each if it fits what is left of the budget
+and the time, up to 6. An accepted item left at a PR ("land it") costs an S.
+
+The candidates are those a run on that provider could take (`runnableOn`),
+whose repository the provider has worked in before: a start in a new one
+needs the user's yes to the directory's hooks and settings, which an offer
+does not ask for.
+
 ## 4. The automatic trigger
 
 The switch is "Spend spare quota by itself" on the Dreams page, kept in a

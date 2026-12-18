@@ -23,6 +23,7 @@ import type { Team } from "../host/teams.ts";
 import type { SpareOffer } from "../host/spare-offer.ts";
 import type { SpareRun } from "../host/spare-run.ts";
 import { MAX_RELATED } from "../host/related-note.ts";
+import type { OverviewDiff } from "./overview-diff.ts";
 import {
   type AttachedFile,
   type CheckoutReport,
@@ -233,10 +234,23 @@ export type ServerMessage =
   /** The answer to `details`. */
   | { type: "details"; details: SessionDetails }
   /**
-   * The open session's overview: sent when it is opened, and again whenever
-   * it or anything below it changes.
+   * The open session's overview: sent whole when it is opened or asked for,
+   * then as `overview-diff`s whenever it or anything below it changes.
+   * `version` counts the overviews sent on this socket.
    */
-  | { type: "overview"; overview: SessionOverview }
+  | { type: "overview"; overview: SessionOverview; version: number }
+  /**
+   * The change from the overview of version `base` to `version`
+   * (`overview-diff.ts`). A page that does not hold `base` asks for the
+   * whole overview again.
+   */
+  | {
+    type: "overview-diff";
+    sessionId: string;
+    base: number;
+    version: number;
+    diff: OverviewDiff;
+  }
   /** The answer to `landing`. */
   | { type: "landing"; landing: FamilyLanding }
   /** The answer to `burn`. */
@@ -253,6 +267,8 @@ export type ClientMessage =
   | { type: "open"; sessionId: string; afterSeq?: number }
   | { type: "close" }
   | { type: "older"; sessionId: string; beforeSeq: number }
+  /** The open session's whole overview again, after a diff that missed. */
+  | { type: "overview"; sessionId: string }
   /**
    * What the details rail shows beyond the session's record. With `fresh`,
    * looked up again rather than reused.
@@ -1270,6 +1286,11 @@ export function parseClientMessage(
         type: "details",
         sessionId: text(raw.sessionId, "sessionId", 100),
         fresh: raw.fresh === true,
+      };
+    case "overview":
+      return {
+        type: "overview",
+        sessionId: text(raw.sessionId, "sessionId", 100),
       };
     case "burn":
       return { type: "burn" };

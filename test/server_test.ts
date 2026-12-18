@@ -4,6 +4,7 @@ import { Store } from "../src/host/store.ts";
 import type { ServerMessage } from "../src/web/protocol.ts";
 import { PageAssets } from "../src/web/assets.ts";
 import { serve, VERSION_HEADER } from "../src/web/server.ts";
+import { patchOverview } from "../src/web/overview-diff.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 
 const cwd = Deno.makeTempDirSync({ prefix: "helm-test-" });
@@ -476,5 +477,45 @@ Deno.test("the folder dialog opens only for a page on this Mac", async () => {
   assertEquals(Array.isArray(answer.suggestions), true);
   await here.close();
   Deno.removeSync(marker);
+  await stop();
+});
+
+Deno.test("an open page is sent its overview whole, then only what changed", async () => {
+  const { base, driver, host, stop } = await rig();
+  const page = await connect(base);
+  await page.next("hello");
+  page.send({
+    type: "command",
+    command: {
+      id: "c1",
+      kind: "start",
+      trustDirectory: true,
+      cwd,
+      prompt: "hi",
+      issuedBy: "x",
+    },
+  });
+  const id = (await page.next("receipt")).receipt.sessionId!;
+  page.send({ type: "open", sessionId: id });
+  const opened = await page.next("overview");
+  let overview = opened.overview;
+
+  driver.emit(id, claudeEvents.assistant("Hello"));
+  driver.emit(id, claudeEvents.result());
+  const change = await page.next("overview-diff");
+  assertEquals(change.sessionId, id);
+  assertEquals(change.base, opened.version);
+  overview = patchOverview(overview, change.diff);
+  assertEquals(
+    overview,
+    JSON.parse(JSON.stringify(host.sessionOverview(id))),
+  );
+
+  // A page that lost track asks again, and is sent it whole.
+  page.send({ type: "overview", sessionId: id });
+  const again = await page.next("overview");
+  assertEquals(again.version, change.version + 1);
+  assertEquals(again.overview, overview);
+  await page.close();
   await stop();
 });

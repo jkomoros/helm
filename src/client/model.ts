@@ -376,6 +376,46 @@ export function isSubagentTool(name: string): boolean {
   return name === "Task" || name === "Agent";
 }
 
+/**
+ * A `mark_message` call the page can see that has not yet become a card on the
+ * overview: the agent said its final message will be the `label`, and helm
+ * has not marked it yet (`settled` null), or has (`settled`, the seq of the
+ * `helm.mark`) but the overview may not show it yet.
+ */
+export interface PendingMark {
+  /** The `helm.mark.requested` event. */
+  request: number;
+  label: string;
+  settled: number | null;
+}
+
+/**
+ * The newest pending mark in a scope's events, oldest first: a request not
+ * refused, and not replaced since by another mark of its label, an unmark, or
+ * the user's next message.
+ */
+export function pendingMarkOf(events: EventRecord[]): PendingMark | null {
+  let pending: PendingMark | null = null;
+  for (const event of events) {
+    const native = isRecord(event.native) ? event.native : {};
+    if (event.kind === "helm.mark.requested") {
+      if (typeof native.label === "string") {
+        pending = { request: event.seq, label: native.label, settled: null };
+      }
+    } else if (!pending) {
+      continue;
+    } else if (event.kind === "helm.mark.refused") {
+      if (native.request === pending.request) pending = null;
+    } else if (event.kind === "helm.mark") {
+      if (native.request === pending.request) pending.settled = event.seq;
+      else if (native.label === pending.label) pending = null;
+    } else if (event.kind === "helm.prompt" && pending.settled !== null) {
+      pending = null;
+    }
+  }
+  return pending;
+}
+
 /** One session's log as the page holds it. */
 export class Transcript {
   /** Whose it is: the page draws the images its messages name from there. */
@@ -399,6 +439,7 @@ export class Transcript {
   #asked = new Set<string>();
   #given = new Set<string>();
   #firstSeq = 0;
+  #pending: { at: string; value: PendingMark | null } | null = null;
 
   /** Sequence number of the oldest complete event held; 0 when none. */
   get firstSeq(): number {
@@ -573,6 +614,17 @@ export class Transcript {
   /** What is streaming in a scope right now. */
   draft(scope: string): DraftBlock[] {
     return this.#drafts.get(scope) ?? [];
+  }
+
+  /** The newest `mark_message` call not yet shown as its card. */
+  pendingMark(): PendingMark | null {
+    const events = this.#events.get(MAIN_SCOPE) ?? [];
+    // Older pages come in at the front: the length tells those apart.
+    const at = `${events.length}:${events.at(-1)?.seq ?? 0}`;
+    if (this.#pending?.at !== at) {
+      this.#pending = { at, value: pendingMarkOf(events) };
+    }
+    return this.#pending.value;
   }
 
   childCount(toolUseId: string): number {

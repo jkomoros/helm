@@ -15,6 +15,7 @@ import { CodexDriver } from "./src/host/codex-driver.ts";
 import {
   changedFiles,
   checkCheckout,
+  checkPage,
   commitSubjects,
   Deployer,
   describeCheckout,
@@ -24,9 +25,13 @@ import {
 } from "./src/deploy.ts";
 import {
   archiveCommit,
+  becomeGood,
   checkoutOf,
   deployedCommit,
   exportCommit,
+  goodDeploy,
+  markGood,
+  readRolledBack,
   runningCommit,
   setCurrent,
 } from "./src/deploy-dir.ts";
@@ -54,6 +59,8 @@ import { serve } from "./src/web/server.ts";
 const codeDir = import.meta.dirname!;
 const projectDir = checkoutOf(codeDir);
 const CHECKOUT_INTERVAL_MS = 15_000;
+/** How long a restarted commit stays up before it counts as good. */
+const HEALTHY_AFTER_MS = 10 * 60_000;
 const config = loadConfig(projectDir);
 // Read before anything slow, so a commit that lands during startup is noticed.
 const running = runningCommit(codeDir);
@@ -161,6 +168,8 @@ const deployer: Deployer = new Deployer({
   automatic: config.updateAutomatically,
   deploys,
   head: () => headCommit(projectDir),
+  // A commit launchd went back from is held back until main moves past it.
+  rolledBack: trial ? null : readRolledBack(projectDir),
   changes: (from, to) => commitSubjects(projectDir, from, to),
   checkout: projectDir,
   dirty: () => {
@@ -201,8 +210,14 @@ const deployer: Deployer = new Deployer({
     build: async (commit) => {
       const files = await buildPage(await copy(commit));
       return () => {
-        // A crash then starts the page that is live.
+        // A crash then starts the page that is live. It runs the same server
+        // code as this process, so it is as good as this is; its boot.sh is
+        // not taken, never having started anything.
         setCurrent(projectDir, commit);
+        const deployed = deployedCommit(codeDir);
+        if (deployed && goodDeploy(projectDir) === deployed) {
+          markGood(projectDir, commit, { script: false });
+        }
         return assets.replace(files, commit);
       };
     },
@@ -249,6 +264,40 @@ if (config.backupRemote) {
 
 // One may have landed while this was starting.
 if (!trial) deployer.consider();
+
+// Started from a copy, this commit becomes the one launchd goes back to once
+// it has served its page and stayed up (docs/design/update-rollback.md).
+const deployed = deployedCommit(codeDir);
+if (deploys && deployed && !trial) {
+  void becomeGood({
+    check: () =>
+      checkPage(config.port).catch((error) =>
+        `The page did not answer: ${error}`
+      ),
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    afterMs: HEALTHY_AFTER_MS,
+    good: () => {
+      if (stopping) return;
+      try {
+        markGood(projectDir, deployed);
+      } catch (error) {
+        console.error("helm: marking this commit good failed", error);
+      }
+    },
+    fail: (problem) => {
+      // Already good: a slow first answer is not a reason to go down.
+      if (goodDeploy(projectDir) === deployed) {
+        console.error(`helm: its own page did not answer: ${problem}`);
+        return;
+      }
+      // A start that failed: launchd counts it, and goes back after a few.
+      console.error(
+        `helm: ${deployed.slice(0, 7)} does not serve its page: ${problem}`,
+      );
+      Deno.exit(3);
+    },
+  });
+}
 
 let stopping = false;
 async function stop() {

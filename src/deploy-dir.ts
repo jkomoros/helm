@@ -4,6 +4,9 @@
  *
  *   <checkout>/.deploy/<commit>/   one commit's files, exported by git
  *   <checkout>/.deploy/current     a symbolic link to the one launchd starts
+ *   <checkout>/.deploy/good        a symbolic link to the last that ran healthy
+ *   <checkout>/.deploy/boot.sh     launchd's start, the last good commit's own
+ *   <checkout>/.deploy/rolled-back what boot.sh wrote when it went back to good
  *
  * It sits inside the checkout, ignored by git, so the guard that keeps
  * sessions out of the checkout keeps them out of it too. helm alone writes it.
@@ -15,6 +18,18 @@ import { headCommit } from "./version.ts";
 
 export const DEPLOY_DIR = ".deploy";
 const CURRENT = "current";
+const GOOD = "good";
+/** Each start of a commit, `<commit> <seconds>`, written by boot.sh. */
+const BOOTS = "boots";
+export const ROLLED_BACK = "rolled-back";
+const BOOT_SCRIPT = "boot.sh";
+/** The commit boot.sh last posted a notification for. */
+const NOTIFIED = "notified";
+
+function parses(script: string): boolean {
+  return new Deno.Command("/bin/sh", { args: ["-n", script], stderr: "null" })
+    .outputSync().success;
+}
 /** Copies kept besides the one running and the one launchd would start. */
 const KEPT = 4;
 
@@ -50,6 +65,104 @@ export function currentDeploy(checkout: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The commit `good` points at, or null. */
+export function goodDeploy(checkout: string): string | null {
+  try {
+    return basename(realpathSync(join(checkout, DEPLOY_DIR, GOOD)));
+  } catch {
+    return null;
+  }
+}
+
+/** What boot.sh wrote when it went back to the last good commit. */
+export interface RolledBack {
+  /** The commit that would not stay up. */
+  bad: string;
+  /** The commit it went back to. */
+  good: string;
+  /** How often the bad one was started. */
+  boots: number;
+  /** When, in ms. */
+  at: number;
+  /** The tail of helm's log then. */
+  log: string;
+}
+
+/** The rollback boot.sh last made, or null. */
+export function readRolledBack(checkout: string): RolledBack | null {
+  let text: string;
+  try {
+    text = Deno.readTextFileSync(join(checkout, DEPLOY_DIR, ROLLED_BACK));
+  } catch {
+    return null;
+  }
+  const [first, ...rest] = text.split("\n");
+  const fields = new Map(
+    first.split(" ").map((pair) => pair.split("=") as [string, string]),
+  );
+  const bad = fields.get("bad");
+  const good = fields.get("good");
+  if (!bad || !good) return null;
+  return {
+    bad,
+    good,
+    boots: Number(fields.get("boots") ?? 0),
+    at: Number(fields.get("at") ?? 0) * 1000,
+    log: rest.join("\n").trim(),
+  };
+}
+
+/**
+ * The commit has run healthy (docs/design/update-rollback.md): `good` points
+ * at it, its boot.sh becomes launchd's start, and its starts are forgotten. A
+ * rollback's note goes once another commit is good: the one it went back to
+ * keeps it, so the banner still says why.
+ */
+export function markGood(
+  checkout: string,
+  commit: string,
+  options: { script?: boolean } = {},
+): void {
+  const root = join(checkout, DEPLOY_DIR);
+  const link = join(root, `.${GOOD}-${crypto.randomUUID()}`);
+  Deno.symlinkSync(commit, link);
+  Deno.renameSync(link, join(root, GOOD));
+  const script = join(root, commit, "scripts", BOOT_SCRIPT);
+  // Only a script that parses: launchd falls back only when there is none.
+  if ((options.script ?? true) && existsSync(script) && parses(script)) {
+    const scratch = join(root, `.${BOOT_SCRIPT}-${crypto.randomUUID()}`);
+    Deno.copyFileSync(script, scratch);
+    Deno.renameSync(scratch, join(root, BOOT_SCRIPT));
+  }
+  const gone = [BOOTS, NOTIFIED];
+  if (readRolledBack(checkout)?.good !== commit) gone.push(ROLLED_BACK);
+  for (const name of gone) {
+    try {
+      Deno.removeSync(join(root, name));
+    } catch (error) {
+      if (!(error instanceof Deno.errors.NotFound)) throw error;
+    }
+  }
+}
+
+/**
+ * Once the code this process runs has served its own page and stayed up for
+ * `afterMs`, calls `good`. If the page fails, `fail` is called with why, and
+ * the process should exit, as a start that failed.
+ */
+export async function becomeGood(options: {
+  check: () => Promise<string | null>;
+  sleep: (ms: number) => Promise<void>;
+  afterMs: number;
+  good: () => void;
+  fail: (problem: string) => void;
+}): Promise<void> {
+  const problem = await options.check();
+  if (problem !== null) return options.fail(problem);
+  await options.sleep(options.afterMs);
+  options.good();
 }
 
 /**
@@ -136,12 +249,17 @@ export function setCurrent(checkout: string, commit: string): void {
 }
 
 /**
- * Removes all but the newest few copies. Never the one `current` names, or
+ * Removes all but the newest few copies. Never the one `current` or `good`
+ * names, or
  * those in `keep` (the ones running). Leftovers of an interrupted copy go too.
  */
 export function prune(checkout: string, keep: (string | null)[] = []): void {
   const root = join(checkout, DEPLOY_DIR);
-  const kept = new Set([...keep, currentDeploy(checkout)]);
+  const kept = new Set([
+    ...keep,
+    currentDeploy(checkout),
+    goodDeploy(checkout),
+  ]);
   let entries: { name: string; time: number }[];
   try {
     entries = readdirSync(root, { withFileTypes: true })

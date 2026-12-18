@@ -3,12 +3,17 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import {
   archiveCommit,
+  becomeGood,
   checkoutOf,
   currentDeploy,
   deployedCommit,
   deployPath,
   exportCommit,
+  goodDeploy,
+  markGood,
   prune,
+  readRolledBack,
+  ROLLED_BACK,
   runningCommit,
   setCurrent,
 } from "../src/deploy-dir.ts";
@@ -90,4 +95,93 @@ Deno.test("old copies are pruned, never the current one or one kept", async () =
   } finally {
     repo.remove();
   }
+});
+
+Deno.test("a commit marked good takes over boot.sh, and forgets its starts and an older rollback", () => {
+  const checkout = Deno.makeTempDirSync({ prefix: "helm-good-" });
+  try {
+    const root = join(checkout, ".deploy");
+    for (const commit of ["aaa", "bbb"]) {
+      Deno.mkdirSync(join(root, commit, "scripts"), { recursive: true });
+      Deno.writeTextFileSync(
+        join(root, commit, "scripts", "boot.sh"),
+        `# ${commit}\n`,
+      );
+    }
+    assertEquals(goodDeploy(checkout), null);
+    Deno.writeTextFileSync(join(root, "boots"), "aaa 1\n");
+    Deno.writeTextFileSync(
+      join(root, ROLLED_BACK),
+      "bad=ccc good=aaa boots=3 at=5\nlog line\n",
+    );
+    // The commit gone back to keeps the note, so the banner still says why.
+    markGood(checkout, "aaa");
+    assertEquals(goodDeploy(checkout), "aaa");
+    assertEquals(Deno.readTextFileSync(join(root, "boot.sh")), "# aaa\n");
+    assert(!existsSync(join(root, "boots")));
+    assertEquals(readRolledBack(checkout), {
+      bad: "ccc",
+      good: "aaa",
+      boots: 3,
+      at: 5000,
+      log: "log line",
+    });
+    // A newer commit good: the note goes.
+    markGood(checkout, "bbb");
+    assertEquals(goodDeploy(checkout), "bbb");
+    assertEquals(Deno.readTextFileSync(join(root, "boot.sh")), "# bbb\n");
+    assertEquals(readRolledBack(checkout), null);
+    // A page-only update takes no boot.sh; a script that does not parse is
+    // never taken.
+    Deno.writeTextFileSync(join(root, "notified"), "bbb\n");
+    Deno.mkdirSync(join(root, "ccc", "scripts"), { recursive: true });
+    Deno.writeTextFileSync(join(root, "ccc", "scripts", "boot.sh"), "# ccc\n");
+    markGood(checkout, "ccc", { script: false });
+    assertEquals(Deno.readTextFileSync(join(root, "boot.sh")), "# bbb\n");
+    assert(!existsSync(join(root, "notified")));
+    Deno.writeTextFileSync(
+      join(root, "ccc", "scripts", "boot.sh"),
+      "if then\n",
+    );
+    markGood(checkout, "ccc");
+    assertEquals(goodDeploy(checkout), "ccc");
+    assertEquals(Deno.readTextFileSync(join(root, "boot.sh")), "# bbb\n");
+    // Good is never pruned, oldest though it is.
+    markGood(checkout, "aaa", { script: false });
+    for (const [i, name] of ["d1", "d2", "d3", "d4", "d5"].entries()) {
+      Deno.mkdirSync(join(root, name));
+      const later = new Date(Date.now() + (i + 1) * 60_000);
+      Deno.utimeSync(join(root, name), later, later);
+    }
+    const old = new Date(Date.now() - 3600_000);
+    Deno.utimeSync(join(root, "aaa"), old, old);
+    Deno.utimeSync(join(root, "bbb"), old, old);
+    prune(checkout);
+    assert(existsSync(join(root, "aaa")));
+    assert(!existsSync(join(root, "bbb")));
+  } finally {
+    Deno.removeSync(checkout, { recursive: true });
+  }
+});
+
+Deno.test("a commit is good only once its page is served and it has stayed up", async () => {
+  const calls: string[] = [];
+  const run = (problem: string | null) =>
+    becomeGood({
+      check: () => Promise.resolve(problem),
+      sleep: (ms) => {
+        calls.push(`sleep ${ms}`);
+        return Promise.resolve();
+      },
+      afterMs: 120_000,
+      good: () => calls.push("good"),
+      fail: (why) => {
+        calls.push(`fail ${why}`);
+      },
+    });
+  await run(null);
+  assertEquals(calls, ["sleep 120000", "good"]);
+  calls.length = 0;
+  await run("/ answered 500.");
+  assertEquals(calls, ["fail / answered 500."]);
 });

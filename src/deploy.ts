@@ -18,6 +18,7 @@
 
 import { join } from "node:path";
 import { configPath } from "./config.ts";
+import type { RolledBack } from "./deploy-dir.ts";
 import { lines } from "./lines.ts";
 import type {
   CheckoutReport,
@@ -109,6 +110,12 @@ export interface DeployerOptions {
    */
   dirty?: () => string | null;
   restart: (commit: string) => void;
+  /**
+   * What launchd's boot.sh wrote when it went back to the last good commit
+   * (docs/design/update-rollback.md). Its bad commit is shown as a failed
+   * update, and held back until the checkout moves past it.
+   */
+  rolledBack?: RolledBack | null;
   /**
    * Whether a session's turn runs on across a restart, its process kept by
    * helm's keeper (docs/keeper.md): it is not counted as mid-turn.
@@ -214,9 +221,20 @@ export class Deployer {
   #stallTimer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: DeployerOptions) {
-    this.#options = options;
+    const back = options.rolledBack;
+    const rolled = back && back.bad !== options.running;
+    // After a rollback, nothing restarts by itself: a newer commit built on
+    // the bad one may crash the same way, and each crash cuts every turn off.
+    this.#options = rolled ? { ...options, automatic: false } : options;
     this.#running = options.running;
-    this.#approved = options.automatic ?? false;
+    this.#approved = this.#options.automatic ?? false;
+    if (back && rolled) {
+      this.#refused = {
+        commit: back.bad,
+        problem: rollbackText(back),
+        at: back.at,
+      };
+    }
     this.#unsubscribe = options.host.subscribe((notification) => {
       if (notification.type === "quiet") {
         if (this.#heldBack && !this.#options.held?.()) this.consider();
@@ -770,6 +788,13 @@ export class Deployer {
   }
 }
 
+/** What the banner and a fixer are told of a rollback. */
+export function rollbackText(back: RolledBack): string {
+  return `helm restarted onto ${back.bad.slice(0, 7)}, which exited ` +
+    `${back.boots} times without staying up, so it went back to ` +
+    `${back.good.slice(0, 7)}.` + (back.log ? `\n${back.log}` : "");
+}
+
 /**
  * What a session is told of a commit that failed its checks. The checks ran
  * code from the commit, and their output says what that code chose to print.
@@ -982,6 +1007,22 @@ export async function preflightCheckout(options: {
   }
 }
 
+/**
+ * Whether the server on `port` serves the page: what a trial start checks, and
+ * what a restarted helm checks of itself before it counts as good. Resolves
+ * with what went wrong, or null.
+ */
+export async function checkPage(port: number): Promise<string | null> {
+  for (const path of ["/", "/assets/app.js", "/assets/app.css"]) {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`, {
+      signal: AbortSignal.timeout(10_000),
+    });
+    const body = await response.text();
+    if (!response.ok || !body) return `${path} answered ${response.status}.`;
+  }
+  return null;
+}
+
 async function tryStart(
   projectDir: string,
   env: Record<string, string>,
@@ -1029,16 +1070,8 @@ async function tryStart(
         } in a trial start.\n${output}`,
       );
     }
-    for (const path of ["/", "/assets/app.js", "/assets/app.css"]) {
-      const response = await fetch(`http://127.0.0.1:${port}${path}`, {
-        signal: AbortSignal.timeout(10_000),
-      });
-      const body = await response.text();
-      if (!response.ok || !body) {
-        return `In a trial start, ${path} answered ${response.status}.`;
-      }
-    }
-    return null;
+    const served = await checkPage(port);
+    return served && `In a trial start, ${served}`;
   } catch (error) {
     return tail(`The trial start did not answer: ${error}\n${output}`);
   } finally {

@@ -56,6 +56,11 @@ export class Drafts {
     this.#write();
   }
 
+  /** Forgets the draft of `key` alone. */
+  delete(key: string): void {
+    if (this.#values.delete(key)) this.#write();
+  }
+
   /** Forgets every draft whose key starts with `prefix`. */
   clear(prefix: string): void {
     for (const key of [...this.#values.keys()]) {

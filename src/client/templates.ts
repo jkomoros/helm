@@ -13,10 +13,31 @@ import type {
 } from "../host/types.ts";
 import type { DraftValue } from "./drafts.ts";
 
-/** Draft changes: keys to forget by prefix, then values to set. */
+/** Draft changes: keys to forget by prefix, then by name, then values to set. */
 export interface DraftChanges {
   clear: string[];
+  forget: string[];
   set: [string, DraftValue][];
+}
+
+/**
+ * The draft that remembers, for each field a picked template set, what the
+ * field held before (null: nothing) and what the template put there, so that
+ * clearing the template can put back what it replaced. It starts with
+ * "new:template", so whatever forgets the picked template forgets it too.
+ */
+export const TEMPLATE_UNDO = "new:template-undo";
+
+type Undo = Record<string, [DraftValue | null, DraftValue]>;
+
+function readUndo(value: DraftValue | undefined): Undo {
+  if (typeof value !== "string") return {};
+  try {
+    const parsed = JSON.parse(value);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
 }
 
 /**
@@ -25,6 +46,11 @@ export interface DraftChanges {
  * `profile` are the ones the form will show once it is picked. The prompt
  * the human typed stays, after the template's own; the one a template
  * picked before put there goes.
+ *
+ * The folder, agent, profile, model, mode and sandbox the template before
+ * set (`get` reads the drafts) go back to what they were before it, each
+ * unless the human has changed it since; so picking A, then B, then none
+ * leaves them as they were before A.
  */
 export function templateDrafts(
   template: SessionTemplate | null,
@@ -32,25 +58,44 @@ export function templateDrafts(
   profile: string,
   typed: string,
   previous: SessionTemplate | null,
+  get: (key: string) => DraftValue | undefined = () => undefined,
 ): DraftChanges {
   const clear: string[] = [];
+  const forget: string[] = [];
   const set: [string, DraftValue][] = [];
   let own = typed;
   if (previous?.prompt && own.startsWith(previous.prompt)) {
     own = own.slice(previous.prompt.length).replace(/^\s+/, "");
   }
+  // Undo what the template before put, where it still stands.
+  const restored = new Map<string, DraftValue | undefined>();
+  for (
+    const [key, [before, put]] of Object.entries(readUndo(get(TEMPLATE_UNDO)))
+  ) {
+    if (get(key) !== put) continue;
+    restored.set(key, before ?? undefined);
+    if (before === null) forget.push(key);
+    else set.push([key, before]);
+  }
+  const now = (key: string) => restored.has(key) ? restored.get(key) : get(key);
   if (!template) {
     clear.push("new:template");
     set.push(["new:instructions", ""], ["new:prompt", own]);
-    return { clear, set };
+    return { clear, forget, set };
   }
   set.push(["new:template", template.id]);
-  if (template.cwd) set.push(["new:cwd", template.cwd]);
-  if (template.provider) set.push(["new:provider", template.provider]);
-  if (template.profile) set.push([`new:profile:${provider}`, template.profile]);
-  if (template.model) set.push([`new:model:${profile}`, template.model]);
-  if (template.mode) set.push([`new:mode:${provider}`, template.mode]);
-  if (template.sandbox !== null) set.push(["new:sandbox", template.sandbox]);
+  const undo: Undo = {};
+  const put = (key: string, value: DraftValue) => {
+    undo[key] = [now(key) ?? null, value];
+    set.push([key, value]);
+  };
+  if (template.cwd) put("new:cwd", template.cwd);
+  if (template.provider) put("new:provider", template.provider);
+  if (template.profile) put(`new:profile:${provider}`, template.profile);
+  if (template.model) put(`new:model:${profile}`, template.model);
+  if (template.mode) put(`new:mode:${provider}`, template.mode);
+  if (template.sandbox !== null) put("new:sandbox", template.sandbox);
+  set.push([TEMPLATE_UNDO, JSON.stringify(undo)]);
   if (template.worktree !== null) {
     // Each directory keeps its own choice; the template's stands over all.
     clear.push("new:worktree:");
@@ -63,7 +108,7 @@ export function templateDrafts(
       ? own.trim() ? `${template.prompt}\n\n${own}` : template.prompt
       : own,
   ]);
-  return { clear, set };
+  return { clear, forget, set };
 }
 
 /** Where the form shows a choice that saving it as a template keeps. */

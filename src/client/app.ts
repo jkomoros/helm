@@ -7691,14 +7691,26 @@ export class HelmApp extends LitElement {
       profile,
       typed,
       this.#pickedTemplate(),
+      (key) => this.#drafts.get(key),
     );
     for (const prefix of changes.clear) this.#drafts.clear(prefix);
+    for (const key of changes.forget) this.#drafts.delete(key);
     for (const [key, value] of changes.set) this.#drafts.set(key, value);
     this.#otherFolder = false;
     this.#folderNote = null;
     if (template) {
       this.#newProvider = provider.id;
       this.#newProfile = profile;
+    } else {
+      // The agent and profile as the drafts now have them, put back or not.
+      const chosen = this.#drafts.get("new:provider");
+      this.#newProvider = PROVIDER_IDS.includes(chosen as ProviderId)
+        ? chosen as ProviderId
+        : null;
+      const kept = this.#drafts.get(
+        `new:profile:${this.#newProvider ?? "claude"}`,
+      );
+      this.#newProfile = typeof kept === "string" ? kept : null;
     }
     this.#formKey++;
     this.requestUpdate();

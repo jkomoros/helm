@@ -240,6 +240,10 @@ Deno.test("an idle session's menu offers what helm can do with it", () => {
     "  * Its own directory",
     "  --",
     "  app is a notes repo",
+    "Kind >",
+    "  * Code",
+    "  Notes",
+    "  Question",
     "--",
     "Copy session ID",
     "Copy working directory",
@@ -256,6 +260,19 @@ Deno.test("an idle session's menu offers what helm can do with it", () => {
     "Keep private",
     "Archive",
   ]);
+});
+
+Deno.test("the menu sets a session's kind, and checks the one it is", () => {
+  const { calls, actions } = recorder();
+  const items = sessionMenu(
+    { ...session(), kind: "question" },
+    context(actions),
+  );
+  const kind = find(items, "Kind");
+  assert(kind?.kind === "submenu");
+  assertEquals(outline(kind.items), ["Code", "Notes", "* Question"]);
+  choose(kind.items, "Code");
+  assertEquals(calls.at(-1), ["setKind", "code"]);
 });
 
 Deno.test("reserve accounts wait behind one muted line in the move menu", () => {

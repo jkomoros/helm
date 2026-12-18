@@ -46,6 +46,7 @@ Fifteen tools, offered to every Claude session by an in-process MCP server named
 | `note_assumption`        | Records a judgement call of the caller's, `text` (one sentence), optionally `replaces` an earlier one; the user locks or rejects it. See `docs/overview.md`.                                                        |
 | `set_goal`               | Sets the caller's goal, `text` (one to three sentences, at most 500 characters): what must be true before the session is done. Set early, update when the scope changes, not for progress. See `docs/overview.md`.  |
 | `rename_session`         | Renames the caller's own session to `title` (at most 60 characters), for a `reason` the user is shown; refused once the user named it, or within an hour.                                                           |
+| `set_kind`               | Sets the caller's own session's kind (code, notes or question; README, "Three kinds of session"), once, in its first three turns; refused once the user chose it.                                                   |
 
 Sessions are named by helm session ids. To any session, every other is one of
 three things: its **parent**, its **child**, or a **peer** (a sibling, a session

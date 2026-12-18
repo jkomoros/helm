@@ -70,7 +70,7 @@ import {
 import type { Attachment } from "./attachments.ts";
 import { placeHash } from "./subagents.ts";
 import { sentFilesView } from "./sent-files.ts";
-import { notesMark } from "./notes-mark.ts";
+import { notesMark, questionMark } from "./notes-mark.ts";
 import { DRAFT } from "../host/notes.ts";
 
 export interface OverviewContext {
@@ -807,13 +807,20 @@ function replyCard(
 ): TemplateResult {
   const key = `reply:${reply.seq}`;
   const open = context.open.has(key);
-  const long = reply.text.split("\n").length > LONG_REPLY_LINES ||
-    reply.text.length > LONG_REPLY_CHARS;
+  // A question session's answer is the work: shown whole.
+  const answer = context.session.kind === "question";
+  const long = !answer &&
+    (reply.text.split("\n").length > LONG_REPLY_LINES ||
+      reply.text.length > LONG_REPLY_CHARS);
   return html`
-    <article class="ov-card latest ${reply.streaming ? "streaming" : ""}">
+    <article class="ov-card latest ${reply.streaming
+      ? "streaming"
+      : ""} ${answer ? "answer" : ""}">
       <header>
         <span class="mark-label unmarked">${reply.streaming
-          ? "replying"
+          ? answer ? "answering" : "replying"
+          : answer
+          ? "answer"
           : "latest reply"}</span>
         ${reply.turnsAgo !== undefined
           ? html`<span class="muted">${turnsAgo(reply.turnsAgo)}</span>`
@@ -1720,9 +1727,10 @@ function saidBlock(
 }
 
 export function overviewView(given: OverviewContext): TemplateResult {
-  // Notes have no commits, pull requests or CI to show.
+  // Notes and questions have no commits, pull requests or CI to show.
   const notes = given.session.kind === "notes";
-  const context = notes ? { ...given, landing: null } : given;
+  const question = given.session.kind === "question";
+  const context = notes || question ? { ...given, landing: null } : given;
   const { overview } = context;
   if (!overview) {
     // Until helm sends it, what waits on the user is still shown.
@@ -1735,12 +1743,19 @@ export function overviewView(given: OverviewContext): TemplateResult {
     `;
   }
   const line = statusLine(overview, context.session.statusDetail);
+  // A question session is a conversation: its latest answer, whatever its
+  // agent marked, and what is open with the user; no pitch, plan or report.
   const layout = overviewLayout(
-    overview,
+    question
+      ? { ...overview, marks: [], dismissed: [], keepers: [] }
+      : overview,
     context.reply,
     context.said,
     context.session.status,
   );
+  if (question) {
+    layout.sections = layout.sections.filter((each) => each !== "assumptions");
+  }
   const reply = layout.reply;
   const said = context.said;
   const parts: Record<string, () => unknown> = {
@@ -1754,7 +1769,7 @@ export function overviewView(given: OverviewContext): TemplateResult {
   };
   const bottom = new Set(["said", "reply"]);
   return html`
-    <section class="overview ${notes ? "notes" : ""}">
+    <section class="overview ${given.session.kind ?? ""}">
       ${goalSection(overview, context)} ${context.since ?? nothing}
       ${context.decisions}
       <div class="ov-status" role="status" title="${waitingOnTitle(
@@ -1768,6 +1783,8 @@ export function overviewView(given: OverviewContext): TemplateResult {
         )}
         ${notes
           ? html`<span class="notes-tag">${notesMark()}Ideas</span>`
+          : question
+          ? html`<span class="notes-tag question-tag">${questionMark()}Question</span>`
           : nothing}
       </div>
       ${lifecycleStrip(

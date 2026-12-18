@@ -501,6 +501,22 @@ their project's heading wears the mark), start with no worktree unless
 skips them, and no CI notice puts them in Needs you. Questions, the bus and
 archive offers work as for any session.
 
+**Three kinds of session.** Every session is code, notes or a question
+(`src/host/kinds.ts`). It starts as its repository's kind; its agent may set its
+own once, in its first turns (`set_kind`: a question when the user asked it to
+explain or find out, not to change anything), and the user may set it at any
+time from the menu's **Kind**. Each change is a `helm.kind` event in the
+session's log, saying who made it; the newest wins over the repository's, and
+the user's over the agent's. A **question** session is a conversation, not a
+job: it wears a **?** mark, shows no pull requests or CI, and its overview shows
+its latest answer whole above the reply box, with no pitch, plan or report. Its
+agent's `request_archive` is refused until the user's newest message stands it
+down (thanks, that's all, stop), and a question in its words does not put it in
+Needs you: while its answer is unread its row is listed under **Answers**, above
+the fold, as well as in its place. Once the user has read it and a day has
+passed idle, the page offers the archive itself (`questionSettled`); "not now"
+starts the day again.
+
 **Picking the directory.** A path typed in the new-session form is offered the
 folders it could go on to (`folderSuggestions` in `src/host/folders.ts`, shown
 as the field's autocomplete). One that is not there is said so at the field,

@@ -132,13 +132,55 @@ export function contextRemaining(context: ContextUsage | null): string | null {
  * decides, or its turn runs on, nothing is offered.
  */
 export function archiveAsk(
-  session: Pick<SessionRecord, "archived" | "archiveRequest" | "status">,
+  session: ArchiveAskable,
+  now = Date.now(),
 ): string | null {
-  const request = session.archiveRequest;
+  const request = session.archiveRequest ??
+    (questionSettled(session, now)
+      ? { reason: QUESTION_SETTLED_REASON, to: "user" }
+      : null);
   if (!request || request.to !== "user" || session.archived) return null;
   return session.status === "idle" || session.status === "error"
     ? request.reason
     : null;
+}
+
+type ArchiveAskable =
+  & Pick<SessionRecord, "archived" | "archiveRequest" | "status">
+  & Partial<
+    Pick<SessionRecord, "kind" | "unread" | "asks" | "parentId" | "updatedAt">
+  >;
+
+/** How long a read answer sits before helm offers to archive its session. */
+export const QUESTION_SETTLE_MS = 24 * 60 * 60_000;
+
+export const QUESTION_SETTLED_REASON =
+  "You read the answer a day ago, and nothing has happened since.";
+
+/**
+ * Whether a question session (`kinds.ts`) has settled: a top-level one, not
+ * at work, whose answer the user has read, idle for a day. Then the user is
+ * offered to archive it, as its agent never asks on its own.
+ */
+export function questionSettled(
+  session: ArchiveAskable,
+  now = Date.now(),
+): boolean {
+  return session.kind === "question" && !session.archived &&
+    !session.parentId && session.status === "idle" && !session.unread &&
+    !session.asks && session.updatedAt !== undefined &&
+    now - Date.parse(session.updatedAt) >= QUESTION_SETTLE_MS;
+}
+
+/**
+ * Whether a question session has an answer the user has not opened: its
+ * row is listed under Answers, above the fold, until they do.
+ */
+export function answerUnread(
+  session: Pick<SessionRecord, "kind" | "unread" | "archived" | "status">,
+): boolean {
+  return session.kind === "question" && session.unread && !session.archived &&
+    session.status !== "working";
 }
 
 /**

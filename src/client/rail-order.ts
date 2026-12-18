@@ -155,7 +155,7 @@ export const IDEAS_LABEL = "Ideas";
  * `waitingOnly` sinks those that only wait below those at work.
  */
 export function railSections<
-  T extends Sortable & { group: string; kind?: "notes" },
+  T extends Sortable & { group: string; kind?: "notes" | "question" },
 >(
   rows: readonly T[],
   view: RailView,

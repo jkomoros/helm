@@ -648,6 +648,19 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         repoRoot: text(raw.repoRoot, "repoRoot", 4096),
         repoKind: raw.repoKind,
       };
+    case "set-session-kind":
+      if (
+        raw.sessionKind !== "code" && raw.sessionKind !== "notes" &&
+        raw.sessionKind !== "question"
+      ) {
+        throw new Error('sessionKind must be "code", "notes" or "question"');
+      }
+      return {
+        ...base,
+        kind: "set-session-kind",
+        sessionId: sessionId(),
+        sessionKind: raw.sessionKind,
+      };
     case "set-quiet": {
       const until = raw.until;
       if (

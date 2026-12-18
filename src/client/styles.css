@@ -7539,6 +7539,31 @@ helm-browser-view {
   font-weight: 600;
 }
 
+/* A question session (`kinds.ts`): its mark, and its answer shown whole. */
+.question-mark {
+  flex: none;
+  margin-right: 4px;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.ov-status .question-tag {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
+.ov-card.answer {
+  border-left: 3px solid var(--accent);
+}
+
+.ov-card.answer .mark-label {
+  color: var(--accent);
+}
+
+.needs-you.answers h2 {
+  color: var(--accent);
+}
+
 /* A notes session's living draft (`markCard`), in the notes accent. */
 .ov-card.draft {
   border-left: 3px solid var(--notes);

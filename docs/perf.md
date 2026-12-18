@@ -131,8 +131,17 @@ The PR after #67 did three things:
      300 events, against 2.2 MB for the events themselves.
    - Overviews and `session` rows are now coalesced (above).
    - The orchestrator's overview has since grown to about 40 KB: 27 KB of member
-     reports and 12 KB of mark text. Send a diff (sections keyed by id) rather
-     than the whole overview.
+     reports and 12 KB of mark text.
+   - Done: after the first, the open page is sent `overview-diff`s
+     (`src/web/overview-diff.ts`): top-level fields that changed, and lists
+     keyed by `id`, `sessionId`, `seq` or `label` as their new order plus only
+     the items that changed. Each diff names the version it applies to; a page
+     that does not hold it asks for the whole overview again. On a copy of the
+     live db, `perf-replay.ts` over 300 events (uncoalesced, so an upper bound
+     either way): the orchestrator's overviews (167 sends of about 13.5 KB) fell
+     from 2250 KiB to 164 KiB; a planning session's (27 sends of about 33 KB)
+     from 906 KiB to 69 KiB. Sends that would repeat the last overview now go
+     not at all.
 4. **Fold less at startup.** `host.start` folds activity (`eventsAbout`) for all
    160 sessions, archived ones included, for about 290 ms. It needs the folds to
    record tasks a restart cut off, so this is low on the list.

@@ -334,7 +334,7 @@ export class QuickRoute extends LitElement {
       : routed
       ? "↑ ↓ to choose · ↵ to do it · Esc to close"
       : choices.length > 0
-      ? "↑ ↓ to pick a match · ↵ to ask the router or send · ⇧↵ for a new line · Esc to close"
+      ? "↑ ↓ to choose · ↵ to do it · ⇧↵ for a new line · Esc to close"
       : "↵ to find its session · ⇧↵ for a new line · Esc to close";
     return html`
       <div

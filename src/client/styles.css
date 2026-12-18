@@ -6379,6 +6379,69 @@ helm-info[open] .info-bubble {
 }
 
 /* Who reviewed a mark, under its header. */
+/* The sessions a pitch or plan proposes, which its Approve starts. */
+.mark-proposals {
+  margin: 10px 0 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--raised);
+}
+
+.mark-proposals-title {
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 11px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+
+.mark-proposals ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.mark-proposal + .mark-proposal {
+  border-top: 1px solid var(--line);
+}
+
+.mark-proposal-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  padding: 4px 0;
+}
+
+.mark-proposal-head code {
+  font-size: 12px;
+}
+
+.mark-proposal-state {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.mark-proposal.state-started .mark-proposal-state {
+  color: var(--ok, var(--accent));
+}
+
+.mark-proposal.state-declined,
+.mark-proposal.state-gone {
+  opacity: 0.65;
+}
+
+.mark-proposal-head button {
+  margin-left: auto;
+}
+
+.mark-proposals-note {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+}
+
 .reviews {
   margin: 0 0 6px;
   font-size: 12.5px;

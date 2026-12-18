@@ -280,6 +280,7 @@ import {
   MARK_KIND,
   markDismissedEvent,
   MarkError,
+  type MarkEvent,
   markEvent,
   markLabel,
   markOf,
@@ -385,6 +386,7 @@ import {
   BROWSER_ACT,
   type BurnFlag,
   type BusReceived,
+  type BusVetted,
   CARRY_FAILED_KIND,
   type CheckoutReport,
   type CheckProfileCommand,
@@ -418,6 +420,7 @@ import {
   type OpenPanel,
   OVERAGE_KIND,
   type OverageEvent,
+  type OverviewProposal,
   type OverviewReply,
   PANEL_ACT,
   PANEL_DATA_MAX,
@@ -3198,9 +3201,34 @@ export class AgentHost implements HostApi {
     if (open === 0) return {};
     const brief = this.#store.undeliveredBus(session.id)[0]
       ?.native as BusReceived | undefined;
+    if (brief?.proposed && this.#planned(session, brief)) return {};
     return brief?.proposed
       ? { busVets: open, busVetProposed: true }
       : { busVets: open };
+  }
+
+  /**
+   * Whether a held proposal is listed on its proposer's pitch or plan that
+   * waits on the user's decision: the user answers it there, by approving
+   * the plan, so it is not asked again on a card of its own. Once the plan
+   * no longer waits (decided, answered in words, dismissed), its own card
+   * shows again.
+   */
+  #planned(child: StoredSession, brief: BusReceived): boolean {
+    if (child.archived || child.parentId !== brief.from) return false;
+    const proposer = this.#store.session(brief.from);
+    if (!proposer || proposer.archived) return false;
+    const awaits = attentionOf(
+      proposer,
+      this.#store.attention(proposer.id),
+      false,
+    ).awaits;
+    if (awaits?.kind !== "pitch" && awaits?.kind !== "plan") return false;
+    const mark = this.#store.event(proposer.id, awaits.mark)
+      ?.native as MarkEvent | undefined;
+    return mark?.proposals?.some((each) =>
+      each.sessionId === child.id && each.messageId === brief.messageId
+    ) === true;
   }
 
   eventsAfter(
@@ -3602,7 +3630,31 @@ export class AgentHost implements HostApi {
       this.#overviewOf(head.id).isParked() ? head.id : null,
       reviewers,
       this.#burnOfHead(head),
+      (childId, messageId) =>
+        this.#proposalState(sessionId, childId, messageId),
     );
+  }
+
+  /** Where a session a mark proposed got to, for the mark's card. */
+  #proposalState(
+    proposerId: string,
+    childId: string,
+    messageId: string,
+  ): OverviewProposal["state"] {
+    const vetted = this.#store.busVetted(childId, messageId)?.native as
+      | BusVetted
+      | undefined;
+    if (vetted) return vetted.allow ? "started" : "declined";
+    const held = this.#store.undeliveredBus(childId).some((event) =>
+      (event.native as BusReceived).messageId === messageId
+    );
+    if (!held) return "started";
+    // Only what the mark's Approve would start reads "will start": not one
+    // archived, nor one taken from under the proposer since.
+    return this.#bus?.stillHeld(proposerId, [{ sessionId: childId, messageId }])
+        .length
+      ? "held"
+      : "gone";
   }
 
   /**
@@ -8411,6 +8463,34 @@ export class AgentHost implements HostApi {
     return seq === undefined ? undefined : this.#store.event(sessionId, seq);
   }
 
+  /**
+   * Starts (or declines) the proposals a mark lists that still wait, on the
+   * user's decision on it. Returns the ones it answered.
+   */
+  #answerProposals(
+    session: StoredSession,
+    mark: MarkEvent,
+    allow: boolean,
+    issuedBy: string,
+  ): { title: string; cwd: string }[] {
+    const listed = mark.proposals ?? [];
+    if (listed.length === 0 || !this.#bus || session.archived) return [];
+    const answered = this.#bus.answerProposals(
+      session.id,
+      listed,
+      allow,
+      issuedBy,
+    );
+    for (const each of answered) {
+      this.#proposalDecided(each.sessionId);
+      const child = this.#store.session(each.sessionId);
+      if (child) {
+        this.#notify({ type: "session", session: this.#report(child) });
+      }
+    }
+    return answered;
+  }
+
   /** The user approves a marked message, or sends it back. */
   #decide(
     command: Extract<Command, { kind: "decide" }>,
@@ -8442,19 +8522,38 @@ export class AgentHost implements HostApi {
       )
         ?.version;
       const session = this.#store.session(sessionId)!;
+      // The sessions the mark listed, proposed outside the agent's
+      // repository: the user saw them on the card they decided on, so an
+      // approval starts them, and a push back declines them. Only those
+      // listed: one proposed since waits on its own card.
+      // They are answered after the decision is written, so none starts
+      // without a decision in the log to say why.
+      const listed = (mark!.native as MarkEvent).proposals ?? [];
+      const toStart = native.verdict === "approve" && this.#bus &&
+          !session.archived
+        ? this.#bus.stillHeld(sessionId, listed)
+        : [];
+      const answer = () =>
+        this.#answerProposals(
+          session,
+          mark!.native as MarkEvent,
+          native.verdict === "approve",
+          command.issuedBy,
+        );
       if (
         native.verdict !== "approve" || told || version === undefined ||
         label === null || session.role === "claims" || session.archived ||
         session.overage === "held"
       ) {
         const record = this.#append(sessionId, decidedEvent(native));
+        answer();
         return { seq: record.seq };
       }
       // The decision and helm's note of it are written together, so a
       // restart finds both or neither. A session left "working" with the
       // note unanswered is resumed with it after a restart, once, as any
       // of helm's own words are.
-      const text = approvalNote(label, version, native.note);
+      const text = approvalNote(label, version, native.note, toStart);
       const origin: InputOrigin = { kind: "system", reason: APPROVED_REASON };
       const [record] = this.#appendAll([
         [sessionId, decidedEvent(native)],
@@ -8468,6 +8567,7 @@ export class AgentHost implements HostApi {
           }),
         ],
       ]);
+      answer();
       if (session.status !== "waiting") this.#setStatus(sessionId, "working");
       // Behind whatever the session's queue holds, as a prompt would be; it
       // joins a running turn, or starts one.
@@ -10442,6 +10542,12 @@ export class AgentHost implements HostApi {
       }
       const now = this.#store.session(session.id) ?? session;
       this.#notify({ type: "session", session: this.#report(now) });
+      // A held proposal's own card hides while the plan listing it waits,
+      // and shows again when it no longer does.
+      for (const child of this.#store.childrenOf(session.id)) {
+        if (child.archived || !this.#store.busVetsOpen(child.id)) continue;
+        this.#notify({ type: "session", session: this.#report(child) });
+      }
     }
   }
 

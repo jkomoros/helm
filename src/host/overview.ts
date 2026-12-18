@@ -38,6 +38,7 @@ import type {
   OverviewMember,
   OverviewNeed,
   OverviewProgress,
+  OverviewProposal,
   OverviewReply,
   OverviewReview,
   SessionOverview,
@@ -433,6 +434,11 @@ export class OverviewFold {
      * view, and a dismissal must not change it.
      */
     withDismissed = false,
+    /** Where a session the mark proposed got to; read by the host. */
+    proposalState: (
+      sessionId: string,
+      messageId: string,
+    ) => OverviewProposal["state"] = () => "held",
   ): OverviewMark[] {
     // The reviews of a label's version: those started after the version
     // before it was marked and before it was (of the draft it became), and
@@ -510,6 +516,17 @@ export class OverviewFold {
         reviews,
         reviewedBefore,
         progress: this.progressOf(last),
+        ...(last.native.proposals?.length
+          ? {
+            proposals: last.native.proposals.map((each) => ({
+              sessionId: each.sessionId,
+              title: each.title,
+              cwd: each.cwd,
+              brief: each.brief,
+              state: proposalState(each.sessionId, each.messageId),
+            })),
+          }
+          : {}),
       });
     }
     return marks.sort((a, b) => b.seq - a.seq);
@@ -600,6 +617,11 @@ export function composeOverview(
   reviewers: FamilyMember[] = [],
   /** The family's burn flag, from its head's log. */
   burn: { sessionId: string; flag: BurnFlag } | null = null,
+  /** Where a session one of root's marks proposed got to. */
+  proposalState?: (
+    sessionId: string,
+    messageId: string,
+  ) => OverviewProposal["state"],
 ): SessionOverview {
   const byParent = new Map<string, FamilyMember[]>();
   for (const member of descendants) {
@@ -694,7 +716,7 @@ export function composeOverview(
   }
 
   // The ones the user dismissed are kept apart, for "N earlier" alone.
-  const allMarks = root.fold.view(reviewOf(reviewers), true);
+  const allMarks = root.fold.view(reviewOf(reviewers), true, proposalState);
   return {
     sessionId: self.id,
     status: {

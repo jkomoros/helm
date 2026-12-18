@@ -17,6 +17,7 @@ import type {
   OverviewMark,
   OverviewMember,
   OverviewProgress,
+  OverviewProposal,
   PullSummary,
   SessionOverview,
   SessionRecord,
@@ -496,6 +497,71 @@ function restoreButton(
   `;
 }
 
+/** A path with the home directory as ~, for a line a person reads. */
+function homeShort(path: string): string {
+  return path.replace(/^\/(Users|home)\/[^/]+(?=\/|$)/, "~");
+}
+
+/**
+ * The sessions a pitch or plan proposes in other repositories: each with
+ * its directory and its brief, collapsed. Approving the mark starts those
+ * still held, and these alone, so every one is listed, none cut.
+ */
+function proposalsBlock(
+  mark: OverviewMark,
+  context: OverviewContext,
+  decidable: boolean,
+): TemplateResult | typeof nothing {
+  const proposals = mark.proposals ?? [];
+  if (proposals.length === 0) return nothing;
+  const held = proposals.filter((each) => each.state === "held");
+  const dirs = [...new Set(held.map((each) => homeShort(each.cwd)))];
+  const count = held.length === 1
+    ? "this session"
+    : `these ${held.length} sessions`;
+  const stateOf: Record<OverviewProposal["state"], string> = {
+    held: "will start",
+    started: "started",
+    declined: "declined",
+    gone: "archived unstarted",
+  };
+  return html`
+    <section class="mark-proposals">
+      <div class="mark-proposals-title">Sessions it will start</div>
+      <ul>${proposals.map((each) => {
+        const key = `proposal:${mark.seq}:${each.sessionId}`;
+        const open = context.open.has(key);
+        return html`
+          <li class="mark-proposal state-${each.state}">
+            <div class="mark-proposal-head">
+              <strong>${each.title}</strong>
+              <code>${homeShort(each.cwd)}</code>
+              <span class="mark-proposal-state">${stateOf[each.state]}</span>
+              <button class="plain" aria-expanded="${open}"
+                @click="${() => context.toggle(key)}">${open
+                  ? "Hide brief ▾"
+                  : "Brief ▸"}</button>
+            </div>
+            ${open
+              ? html`<div class="start-brief">${
+                markdown(each.brief, context.session.id)
+              }</div>`
+              : nothing}
+          </li>
+        `;
+      })}</ul>
+      ${decidable && held.length > 0
+        ? html`<p class="mark-proposals-note muted">Approving starts ${count}
+          in ${dirs.join(", ")}, as children that report back, never with
+          wider permissions, and trusts ${
+          dirs.length === 1 ? "that directory's" : "those directories'"
+        } own instructions, settings and hooks. Pushing back declines
+          ${held.length === 1 ? "it" : "them"}; the agent is told.</p>`
+        : nothing}
+    </section>
+  `;
+}
+
 /** One mark: the pitch, the plan, or the user's own label. */
 function markCard(
   mark: OverviewMark,
@@ -508,7 +574,12 @@ function markCard(
   const changesKey = `changes:${mark.seq}`;
   const showing = context.open.has(changesKey);
   const awaited = context.awaited === mark.seq;
-  const pitch = mark.label === "pitch" || awaited;
+  // A mark that proposes sessions still held is put to the user to decide,
+  // whatever its label: its Approve is what starts them.
+  const proposing = (mark.proposals ?? []).some((each) =>
+    each.state === "held"
+  );
+  const pitch = mark.label === "pitch" || awaited || proposing;
   const decision = mark.decision;
   // A notes session's living draft: no decision, and what changed since the
   // user last looked.
@@ -583,6 +654,11 @@ function markCard(
       ${mark.progress?.note
         ? html`<p class="progress-note muted">${mark.progress.note}</p>`
         : nothing}
+      ${proposalsBlock(
+        mark,
+        context,
+        pitch && !stale && !dismissed && mark.decision?.verdict !== "approve",
+      )}
       ${pitch && !stale
         ? html`
           <footer>
@@ -600,10 +676,17 @@ function markCard(
               <button
                 class="primary"
                 data-key="${awaited ? "y" : ""}"
-                title="Approve this ${mark.label}${awaited ? " (y)" : ""}"
+                title="Approve this ${mark.label}${proposing
+                  ? ", and start the sessions it lists"
+                  : ""}${awaited ? " (y)" : ""}"
                 ?disabled="${context.busy(`decide:${mark.seq}`)}"
                 @click="${() => context.approve(mark)}"
-              >Approve${awaited ? keycap("answer-yes") : nothing}</button>
+              >${proposing
+                ? `Approve and start ${
+                  (mark.proposals ?? []).filter((each) => each.state === "held")
+                    .length
+                }`
+                : "Approve"}${awaited ? keycap("answer-yes") : nothing}</button>
             `}
           </footer>
           ${steerBox({

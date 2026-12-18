@@ -1319,6 +1319,14 @@ export class AgentHost implements HostApi {
   /** What a restart cut off running, by session, until it is resumed. */
   #cutOff = new Map<string, string[]>();
   /**
+   * Archived sessions whose activity start did not fold (docs/perf.md #4):
+   * folding every archived session's log made start, and the first list of
+   * sessions, slow. Their rows show no activity or context until each is
+   * folded when first needed (opened, unarchived, or written to), and only
+   * then is what the restart cut off recorded, before anything newer.
+   */
+  #restartUnfolded = new Set<string>();
+  /**
    * A call the user allowed after a restart, by session: its digest, and
    * until when that exact call runs once unasked.
    */
@@ -2148,6 +2156,16 @@ export class AgentHost implements HostApi {
           statusDetail: "helm restarted, which ended what this session was " +
             "waiting for. Send a message to start it again.",
         }, { touch: false });
+      }
+      // An archived session at rest is not resumed: its fold, and the
+      // record of what the restart cut off, wait until it is needed.
+      if (
+        session.archived && session.status !== "working" &&
+        session.status !== "waiting" && session.status !== "listening" &&
+        !this.#activity.has(session.id)
+      ) {
+        this.#restartUnfolded.add(session.id);
+        continue;
       }
       // Whatever ran in the previous process ended with it, and the log says
       // so, so that it is not counted as running again.
@@ -3227,6 +3245,21 @@ export class AgentHost implements HostApi {
         this.#store.eventsAbout(session.id, ACTIVITY_KINDS, ACTIVITY_TOOLS),
       );
       this.#activity.set(session.id, activity);
+      // Its restart was put off at start: record now what it cut off.
+      if (this.#restartUnfolded.delete(session.id)) {
+        const running = activity.running();
+        if (running.length > 0) {
+          this.#append(
+            session.id,
+            helmEvent(
+              TASKS_STOPPED_KIND,
+              "system",
+              `Stopped when helm restarted: ${running.join("; ")}`,
+              { tasks: running },
+            ),
+          );
+        }
+      }
     }
     return activity;
   }
@@ -3245,7 +3278,10 @@ export class AgentHost implements HostApi {
 
   /** A session as pages and the deployer see it. */
   #report(session: StoredSession): SessionRecord {
-    const activity = this.#activityOf(session);
+    // An archived session not yet folded since start lists nothing running
+    // and no context: opening it folds it, and sends its row again.
+    const unfolded = session.archived && this.#restartUnfolded.has(session.id);
+    const activity = unfolded ? null : this.#activityOf(session);
     const cleared = this.#store.clearedSubagents(session.id);
     const machines = this.#machinesOf(session.id);
     const browserGrant = this.#browser
@@ -3264,11 +3300,11 @@ export class AgentHost implements HostApi {
       cwd: shownDir(session.cwd),
       repoRoot: shownDir(session.repoRoot),
       ...(machines.length > 0 ? { machines } : {}),
-      running: activity.running(),
-      subagents: activity.subagents().map((agent) =>
+      running: activity?.running() ?? [],
+      subagents: (activity?.subagents() ?? []).map((agent) =>
         cleared.has(agent.id) ? { ...agent, cleared: true } : agent
       ),
-      context: this.#contextOf(session).summary(),
+      context: unfolded ? null : this.#contextOf(session).summary(),
       group: shownDir(session.groupRoot ?? session.repoRoot),
       ...this.#attentionOf(session),
       ...this.#waitOf(session),
@@ -3959,6 +3995,12 @@ export class AgentHost implements HostApi {
   sessionOverview(sessionId: string): SessionOverview | undefined {
     const session = this.#store.session(sessionId);
     if (!session) return undefined;
+    // Opened: an archived session start skipped is folded now, and its row,
+    // with what it ran, sent again.
+    if (this.#restartUnfolded.has(sessionId)) {
+      this.#activityOf(session);
+      this.#notify({ type: "session", session: this.#report(session) });
+    }
     const member = (each: StoredSession): FamilyMember => ({
       session: each,
       fold: this.#overviewOf(each.id),
@@ -11923,6 +11965,11 @@ export class AgentHost implements HostApi {
   // Shared
 
   #append(sessionId: string, event: NewEvent): EventRecord {
+    // What the restart cut off goes in the log before anything newer.
+    if (this.#restartUnfolded.has(sessionId)) {
+      const session = this.#store.session(sessionId);
+      if (session) this.#activityOf(session);
+    }
     const record = this.#store.appendEvent(sessionId, event);
     this.#notify({ type: "event", event: record });
     this.#foldOverview(record);

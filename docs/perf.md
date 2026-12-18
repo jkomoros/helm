@@ -142,9 +142,30 @@ The PR after #67 did three things:
      from 2250 KiB to 164 KiB; a planning session's (27 sends of about 33 KB)
      from 906 KiB to 69 KiB. Sends that would repeat the last overview now go
      not at all.
-4. **Fold less at startup.** `host.start` folds activity (`eventsAbout`) for all
-   160 sessions, archived ones included, for about 290 ms. It needs the folds to
-   record tasks a restart cut off, so this is low on the list.
+4. **Fold less at startup.** Done (December 2026). `host.start` folded activity
+   (`eventsAbout`) for every session, archived ones included, to record tasks a
+   restart cut off; the first `listSessions()` then folded every archived
+   session's context too.
+   - Now start skips the fold of an archived session at rest (not working,
+     waiting or listening, so not resumed). Its row lists no activity and no
+     context until it is first needed: opened (`sessionOverview`, which sends
+     its row again), unarchived, or written to. Only then is what the restart
+     cut off recorded, before any newer event, so the log reads as before.
+   - An archived session can still have a running task (archiving does not stop
+     its own process), which is why the cut-off is deferred, not dropped.
+   - On a copy of the live database (449 sessions, 383 archived, 250k events,
+     1.1 GB), median of two runs each, OS cache warm:
+
+     | step           | before  | after  |
+     | -------------- | ------- | ------ |
+     | `host.start`   | 1360 ms | 490 ms |
+     | `listSessions` | 540 ms  | 220 ms |
+
+     With the file cold in the OS cache, start was 43 s before and 21–27 s
+     after: `eventsAbout`'s outer query walks a session's whole primary key (the
+     `OR … IN (calls)` keeps it off `events_by_kind`), dragging its tool output
+     through the cache. That is #1's problem; the live sessions' folds still pay
+     it.
 5. **Split `host.ts` (7.6k lines) and `bus.ts` (4.9k).**
    - Split along their seams:
      - the derived-state folds (activity, context, overview, attention, burn) as

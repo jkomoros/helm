@@ -176,3 +176,43 @@ Deno.test("the host paces each 5-hour window, and a child goes to the safe accou
   );
   await r.host.stop();
 });
+
+Deno.test("a session on the top-tier model skips an account refusing that model's week", async () => {
+  const r = await rig({ profiles: ["~/.claude-a", "~/.claude-b"] });
+  r.driver.models.push({
+    id: "fable",
+    resolved: "fake-fable-1",
+    label: "Fable 1",
+    description: "",
+    secondary: false,
+    default: false,
+  });
+  const resetsAt = (r.clock.now + 48 * HOUR) / 1000;
+  const write = (profile: string, window: string, utilization: number) =>
+    r.store.writeLimit({
+      profile,
+      window,
+      status: utilization >= 1 ? "rejected" : "allowed",
+      utilization,
+      resetsAt,
+    });
+  write("~/.claude-a", "seven_day", 0.2);
+  write("~/.claude-a", "seven_day_scope", 1);
+  write("~/.claude-b", "seven_day", 0.5);
+  const profileOf = async (model?: string) => {
+    const receipt = await r.execute({
+      kind: "start",
+      trustDirectory: true,
+      cwd: "/tmp",
+      prompt: "go",
+      ...(model ? { model } : {}),
+    });
+    assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
+    return r.host.listSessions().find((s) => s.id === receipt.sessionId)!
+      .profile;
+  };
+  assertEquals(await profileOf(), "~/.claude-a");
+  assertEquals(await profileOf("small"), "~/.claude-a");
+  assertEquals(await profileOf("fable"), "~/.claude-b");
+  await r.host.stop();
+});

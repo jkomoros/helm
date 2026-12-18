@@ -1988,7 +1988,9 @@ function limitSection(
 /** Scrolls the overview to the card of a draft to send, and to its text. */
 function showDraft(event: Event): void {
   const card = (event.currentTarget as HTMLElement).closest(".overview")
-    ?.querySelector<HTMLElement>(".decision-card:has(.send-draft)");
+    ?.querySelector<HTMLElement>(
+      ".decision-card:is(:has(.send-draft), :has(.send-draft-view))",
+    );
   if (!card) return;
   card.scrollIntoView({ block: "center", behavior: "smooth" });
   card.querySelector<HTMLTextAreaElement>(".send-draft")?.focus({

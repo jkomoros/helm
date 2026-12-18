@@ -1,0 +1,272 @@
+// deno-lint-ignore-file no-explicit-any -- DevTools replies are untyped JSON
+/**
+ * Checks the card of a draft to send (`ask_user_to_send`): the draft shows
+ * drawn from its markdown, Edit shows the markdown to change and Done draws
+ * it again, Copy puts the markdown and HTML beside it on the clipboard, and
+ * Open fills in a new GitHub issue's title and body. It runs a throwaway
+ * host with the fake driver (no agent, no quota) and loads the page in a
+ * headless Chrome on a profile of its own.
+ *
+ *   deno run -A scripts/send-draft-check.ts [screenshot-prefix]
+ *
+ * Chrome is $CHROME, else the Mac's Google Chrome. Exits 1 on a failure.
+ */
+
+import { join } from "node:path";
+import { buildPage, PageAssets } from "../src/web/assets.ts";
+import { loadLocalKey } from "../src/web/auth.ts";
+import { serve } from "../src/web/server.ts";
+import { rig, settle } from "../test/bus-rig.ts";
+
+const shot = Deno.args[0];
+const chrome = Deno.env.get("CHROME") ??
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+const codeDir = join(import.meta.dirname!, "..");
+const keyDir = await Deno.makeTempDir({ prefix: "helm-send-" });
+
+const DRAFT = `**Title:** Saving a note twice loses the second edit
+
+### Repro
+1. Open a note and type \`hello\`.
+2. Save, then type \`world\` and save again.
+3. Reload: only \`hello\` is there.
+
+### Expected
+Both edits are kept.
+
+\`\`\`js
+await note.save("hello");
+await note.save("hello world"); // lost
+\`\`\`
+
+### Notes
+- Happens on every browser tried.
+- Started after the autosave change.
+- A **workaround**: wait a second between saves.
+
+Thanks for looking!`;
+
+const r = await rig();
+const id = await r.start();
+const outcome = await r.driver.tool(id, "ask_user_to_send", {
+  to: "bob",
+  via: "GitHub issue",
+  message: DRAFT,
+  link: "https://github.com/acme/app/issues/new",
+});
+if (outcome.isError) throw new Error(outcome.text);
+r.finish(id, "Drafted the issue; it waits for you to file it.");
+await settle();
+
+const key = loadLocalKey(keyDir);
+const server = serve({
+  host: r.host,
+  port: 0,
+  allowedLogins: [],
+  localKey: key,
+  assets: new PageAssets(await buildPage(codeDir), "send-draft-check"),
+});
+const base = `http://127.0.0.1:${server.port}`;
+
+// The browser, spoken to over the DevTools protocol.
+const profile = await Deno.makeTempDir({ prefix: "helm-send-chrome-" });
+const browser = new Deno.Command(chrome, {
+  args: [
+    "--headless=new",
+    "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`,
+    "--no-first-run",
+    "--hide-scrollbars",
+    "about:blank",
+  ],
+  stderr: "piped",
+  stdout: "null",
+}).spawn();
+const reader = browser.stderr.pipeThrough(new TextDecoderStream()).getReader();
+let wsUrl = "";
+for (let seen = ""; !wsUrl;) {
+  const { value, done } = await reader.read();
+  if (done) throw new Error("Chrome ended before it listened");
+  seen += value;
+  wsUrl = /DevTools listening on (ws:\S+)/.exec(seen)?.[1] ?? "";
+}
+reader.releaseLock();
+browser.stderr.cancel().catch(() => {});
+
+const ws = new WebSocket(wsUrl);
+await new Promise((resolve) => ws.onopen = resolve);
+let next = 0;
+const pending = new Map<number, (m: Record<string, unknown>) => void>();
+ws.onmessage = (event) => {
+  const message = JSON.parse(event.data);
+  pending.get(message.id)?.(message);
+  pending.delete(message.id);
+};
+async function send(
+  method: string,
+  params = {},
+  sessionId?: string,
+): Promise<any> {
+  const msgId = ++next;
+  ws.send(JSON.stringify({ id: msgId, method, params, sessionId }));
+  const reply = await new Promise<Record<string, unknown>>((resolve) =>
+    pending.set(msgId, resolve)
+  );
+  if (reply.error) throw new Error(`${method}: ${JSON.stringify(reply.error)}`);
+  return reply.result;
+}
+const { targetId } = await send("Target.createTarget", { url: "about:blank" });
+const { sessionId: page } = await send("Target.attachToTarget", {
+  targetId,
+  flatten: true,
+});
+const call = (method: string, params = {}) => send(method, params, page);
+const evaluate = async (expression: string): Promise<any> =>
+  (await call("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+  })).result.value;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+const failures: string[] = [];
+const expect = (ok: boolean, what: string) => {
+  console.log(`${ok ? "ok" : "FAIL"}: ${what}`);
+  if (!ok) failures.push(what);
+};
+const capture = async (name: string) => {
+  if (!shot) return;
+  const { data } = await call("Page.captureScreenshot", {});
+  const path = `${shot}-${name}.png`;
+  await Deno.writeFile(
+    path,
+    Uint8Array.from(atob(data), (c) => c.charCodeAt(0)),
+  );
+  console.log(`screenshot: ${path}`);
+};
+const card = `document.querySelector(".decision-card:has(.send-draft-tools)")`;
+const click = (label: string) =>
+  evaluate(`[...${card}.querySelectorAll("button")]
+    .find((b) => b.textContent.trim().startsWith(${JSON.stringify(label)}))
+    .click()`);
+
+try {
+  await call("Emulation.setDeviceMetricsOverride", {
+    width: 1100,
+    height: 900,
+    deviceScaleFactor: 2,
+    mobile: false,
+  });
+  await call("Page.navigate", { url: `${base}/#key=${key}` });
+  await sleep(1500);
+  await evaluate(`location.hash = "#/s/${id}"`);
+  await sleep(1000);
+  await evaluate(`${card}?.scrollIntoView({ block: "start" })`);
+  await sleep(300);
+
+  const view = await evaluate(`(() => {
+    const c = ${card};
+    if (!c) return null;
+    const v = c.querySelector(".send-draft-view");
+    return {
+      textarea: !!c.querySelector("textarea.send-draft"),
+      h3: v?.querySelectorAll("h3").length ?? 0,
+      code: !!v?.querySelector("pre code"),
+      folded: v?.classList.contains("folded"),
+      raw: v?.textContent.includes("**Title:**"),
+    };
+  })()`);
+  expect(view !== null, "the card is there");
+  expect(
+    view?.h3 === 3 && view?.code,
+    `drawn: headings and code (${JSON.stringify(view)})`,
+  );
+  expect(view?.raw === false, "no raw markdown shows");
+  expect(view?.textarea === false, "no textarea until Edit");
+  expect(view?.folded === true, "a long draft shows folded");
+  await capture("folded");
+
+  await click("More");
+  await sleep(300);
+  await capture("whole");
+
+  await click("Edit");
+  await sleep(300);
+  const editing = await evaluate(`(() => {
+    const a = ${card}.querySelector("textarea.send-draft");
+    return { value: a?.value, focused: document.activeElement === a };
+  })()`);
+  expect(editing.value === DRAFT, "Edit shows the markdown as written");
+  expect(editing.focused, "Edit focuses the textarea");
+  await evaluate(`(() => {
+    const a = ${card}.querySelector("textarea.send-draft");
+    a.value = a.value.replace("Thanks for looking!", "Thanks, **bob**!");
+    a.dispatchEvent(new Event("input"));
+  })()`);
+  await capture("editing");
+  await click("Done");
+  await sleep(300);
+  const done = await evaluate(`(() => {
+    const v = ${card}.querySelector(".send-draft-view");
+    return { text: v?.textContent ?? "", strong: [...(v?.querySelectorAll("strong") ?? [])].map((s) => s.textContent) };
+  })()`);
+  expect(done.strong.includes("bob"), "Done draws the edit");
+
+  // Copy: stub the clipboard and read both flavours.
+  await evaluate(`(() => {
+    window.__copied = null;
+    navigator.clipboard.write = async (items) => {
+      const item = items[0];
+      window.__copied = {
+        text: await (await item.getType("text/plain")).text(),
+        html: await (await item.getType("text/html")).text(),
+      };
+    };
+    window.__opened = null;
+    window.open = (url) => { window.__opened = url; return null; };
+  })()`);
+  await click("Copy");
+  await sleep(500);
+  const copied = await evaluate(`window.__copied`);
+  expect(
+    copied?.text?.startsWith("**Title:**") &&
+      copied.text.includes("Thanks, **bob**!"),
+    "Copy gives the edited markdown",
+  );
+  expect(
+    copied?.html?.includes("<h3>") && copied.html.includes("<pre>") &&
+      !copied.html.includes("class="),
+    `Copy gives bare HTML too (${copied?.html?.slice(0, 80)})`,
+  );
+
+  await click("Open");
+  await sleep(300);
+  const opened = new URL(await evaluate(`window.__opened`));
+  expect(
+    opened.pathname === "/acme/app/issues/new",
+    "Open goes to the new issue",
+  );
+  expect(
+    opened.searchParams.get("title") ===
+      "Saving a note twice loses the second edit",
+    "with the title",
+  );
+  expect(
+    opened.searchParams.get("body")?.startsWith("### Repro") ?? false,
+    "and the body",
+  );
+} finally {
+  ws.close();
+  browser.kill();
+  await browser.status;
+  await server.stop();
+  await r.host.stop();
+  r.store.close();
+  for (const dir of [keyDir, profile]) {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+  }
+}
+if (failures.length) {
+  console.error(`${failures.length} failed`);
+  Deno.exit(1);
+}

@@ -252,3 +252,53 @@ export function draftRows(text: string): number {
   );
   return Math.max(3, rows);
 }
+
+/**
+ * The title a draft gives itself on its first line (`**Title:** …` or
+ * `Title: …`), and the body after it. Null when it gives none.
+ */
+export function draftTitle(
+  text: string,
+): { title: string; body: string } | null {
+  const lines = text.replace(/^\s*\n/, "").split("\n");
+  const match = /^\s*(?:\*\*|__)?title:?(?:\*\*|__)?:?\s*(.+?)\s*$/i.exec(
+    lines[0] ?? "",
+  );
+  const title = match?.[1].replace(/^(?:\*\*|__)|(?:\*\*|__)$/g, "").trim();
+  if (!title) return null;
+  return { title, body: lines.slice(1).join("\n").trim() };
+}
+
+/** A body this long or longer is cut, to keep the link under GitHub's. */
+export const PREFILL_BODY_LIMIT = 6000;
+
+/**
+ * Where Open goes for a draft: a GitHub "new issue" link, when the draft
+ * gives itself a title, with the title and body filled in, so the user
+ * need not paste them. Any other link, as it is.
+ */
+export function prefilledLink(link: string, text: string): string {
+  let url: URL;
+  try {
+    url = new URL(link);
+  } catch {
+    return link;
+  }
+  if (
+    url.hostname !== "github.com" ||
+    !/^\/[^/]+\/[^/]+\/issues\/new\/?$/.test(url.pathname)
+  ) {
+    return link;
+  }
+  const parts = draftTitle(text);
+  if (!parts) return link;
+  let body = parts.body;
+  if (body.length > PREFILL_BODY_LIMIT) {
+    body = `${
+      body.slice(0, PREFILL_BODY_LIMIT).trimEnd()
+    }\n\n…(cut: paste the rest from helm)`;
+  }
+  url.searchParams.set("title", parts.title.slice(0, 250));
+  if (body) url.searchParams.set("body", body);
+  return url.toString();
+}

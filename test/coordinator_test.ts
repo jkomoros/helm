@@ -103,6 +103,24 @@ Deno.test("the judge's answer is read, or is unknown", () => {
     ),
     { verdict: "fine", reason: "Big refactor." },
   );
+  // Polling, who polls and the wait that would replace it, with "wasteful".
+  assertEquals(
+    parseVerdict(
+      '{"verdict": "wasteful", "reason": "Polls CI.", "polling": true, ' +
+        '"pollers": ["Ship it", 3], "waitFor": "pr acme/app#12 merged"}',
+    ),
+    {
+      verdict: "wasteful",
+      reason: "Polls CI.",
+      polling: true,
+      pollers: ["Ship it"],
+      waitFor: "pr acme/app#12 merged",
+    },
+  );
+  assertEquals(
+    parseVerdict('{"verdict": "fine", "reason": "Ok.", "polling": true}'),
+    { verdict: "fine", reason: "Ok." },
+  );
   assertEquals(parseVerdict("no idea").verdict, "unknown");
   assertEquals(
     parseVerdict('{"verdict": "maybe", "reason": "?"}').verdict,
@@ -203,12 +221,21 @@ async function rig(hotBurn = 1000) {
       }),
     );
   /** The judge answers. */
-  const answer = async (verdict: "fine" | "wasteful", reason: string) => {
+  const answer = async (
+    verdict: "fine" | "wasteful",
+    reason: string,
+    extra: Record<string, unknown> = {},
+  ) => {
     const call = judge()!;
     driver.emit(
       call.id,
       claudeEvents.result(
-        JSON.stringify({ verdict, reason, advice: "Stop re-running it." }),
+        JSON.stringify({
+          verdict,
+          reason,
+          advice: "Stop re-running it.",
+          ...extra,
+        }),
       ),
     );
     await settle();
@@ -358,5 +385,110 @@ Deno.test("typing to the root starts a new request, and no 'carry on' for it", a
     r.host.listSessions().filter((s) => s.role === "claims").length,
     judges,
   );
+  await r.host.stop();
+});
+
+const POLLING = {
+  polling: true,
+  waitFor: '{"kind":"pr","repo":"acme/app","number":12,"state":"merged"}',
+};
+
+Deno.test("polling is redirected to a wait, once, and never throttled", async () => {
+  const r = await rig(1000);
+  r.spend(1200);
+  await settle();
+  await r.answer("wasteful", "Parks 20m to check CI, over and over.", {
+    ...POLLING,
+    pollers: [r.session().title],
+  });
+  // Told in its turn, naming the wait; no "narrow the scope" nudge.
+  const told = r.host.eventsAfter(r.id, 0).filter((e) =>
+    e.kind === "helm.prompt"
+  );
+  assertEquals(reasons(r.host, r.id), [undefined, "coordinator-redirect"]);
+  // The whole of it, as the agent was given it (the line shown is clipped).
+  const text = JSON.stringify(told.at(-1)!.native);
+  assert(text.includes("park_until"));
+  assert(text.includes("number"));
+  assert(text.includes("carry on with the rest of your work"));
+  // The card: flagged, with who was redirected and by whom.
+  const burn = r.session().burn!;
+  assertEquals(burn.throttled, false);
+  assertEquals(burn.redirect?.done.map((one) => one.sessionId), [r.id]);
+  assertEquals(burn.redirect?.pending, []);
+  assertEquals(burn.redirect?.by, "helm");
+  assert(
+    r.host.eventsAfter(r.id, 0).some((e) =>
+      e.kind === "helm.coordinator.redirect"
+    ),
+  );
+
+  // Still polling at the next look: no throttle, and not told twice.
+  r.spend(2400);
+  await settle();
+  await r.answer("wasteful", "Still polling.", POLLING);
+  assertEquals(r.session().burn?.throttled, false);
+  assertEquals(
+    reasons(r.host, r.id).filter((x) => x === "coordinator-redirect").length,
+    1,
+  );
+  assertEquals(
+    r.host.eventsAfter(r.id, 0).filter((e) => e.kind === "helm.interrupt"),
+    [],
+  );
+  await r.host.stop();
+});
+
+Deno.test("an idle session parked on a timer is given the redirect as a turn", async () => {
+  const r = await rig(1000);
+  r.spend(1200);
+  r.driver.emit(r.id, claudeEvents.result("parked 20m"));
+  await settle();
+  assertEquals(r.session().status, "idle");
+  await r.answer("wasteful", "Re-parks to look at CI.", POLLING);
+  // No poller named: the busiest, which is this one.
+  assertEquals(r.session().status, "working");
+  assertEquals(
+    reasons(r.host, r.id).filter((x) => x === "coordinator-redirect").length,
+    1,
+  );
+  await r.host.stop();
+});
+
+Deno.test("Redirect to wait on a throttled card lifts it and redirects", async () => {
+  const r = await rig(1000);
+  r.spend(1200);
+  await settle();
+  // The user throttled first; the look then finds polling, and only notes it.
+  await r.run({ kind: "answer-burn", sessionId: r.id, throttle: true });
+  await r.answer("wasteful", "Polls the PR.", {
+    ...POLLING,
+    pollers: [r.session().title],
+  });
+  const burn = r.session().burn;
+  // The look started before the throttle: the burn watch flag was not
+  // raised by it, so the throttle's card is the one shown.
+  assertEquals(burn?.throttled, true);
+  assertEquals(burn?.redirect?.pending.map((one) => one.sessionId), [r.id]);
+  assertEquals(
+    reasons(r.host, r.id).filter((x) => x === "coordinator-redirect").length,
+    0,
+  );
+  const done = await r.run({ kind: "redirect-burn", sessionId: r.id });
+  assertEquals(done.status, "succeeded");
+  await settle();
+  assertEquals(
+    reasons(r.host, r.id).filter((x) => x === "coordinator-redirect").length,
+    1,
+  );
+  assertEquals(r.session().burn, undefined);
+  // Only the user's tap.
+  const agent = await r.host.execute({
+    id: "c-agent",
+    issuedBy: "session:other",
+    kind: "redirect-burn",
+    sessionId: r.id,
+  } as Command);
+  assertEquals(agent.status, "failed");
   await r.host.stop();
 });

@@ -9890,6 +9890,11 @@ export class HelmApp extends LitElement {
         this.#burnAnswered.set(key, throttle ? "throttled" : "dismissed");
         this.requestUpdate();
       },
+      redirectBurn: (sessionId) => {
+        const busy = `burn:${sessionId}`;
+        if (this.#busy.has(busy)) return;
+        this.#command({ kind: "redirect-burn", sessionId }, busy);
+      },
       burnAnswered: (sessionId, detail) =>
         this.#burnAnswered.get(`${sessionId}\n${detail}`) ?? null,
       busy: (key) => this.#busy.has(key),

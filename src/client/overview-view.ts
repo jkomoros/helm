@@ -162,6 +162,11 @@ export interface OverviewContext {
    * starts nothing). Once per flag: a second tap sends nothing.
    */
   answerBurn: (sessionId: string, detail: string, throttle: boolean) => void;
+  /**
+   * The user's "Redirect to wait": the sessions the coordinator found
+   * polling are told to park on helm's wait, and a throttle is lifted.
+   */
+  redirectBurn: (sessionId: string) => void;
   /** How the user answered this flag on this page, until it goes. */
   burnAnswered: (
     sessionId: string,
@@ -1692,6 +1697,28 @@ function needsSection(
             need.sessionId,
             need.flag.detail,
           );
+          const redirect = need.flag.redirect;
+          const titles = (list: { title: string }[]) =>
+            list.map((one) => one.title).join(", ");
+          // Polling is met with a wait, not a hold: offered first.
+          const redirectButton = redirect && redirect.pending.length > 0
+            ? html`
+              <button
+                ?disabled="${busy}"
+                title="Tells ${titles(
+                  redirect
+                    .pending,
+                )} to stop polling and park on helm's wait${redirect
+                    .waitFor
+                  ? ` (${redirect.waitFor})`
+                  : ""}, and carry on with the rest of their work${need.flag
+                    .throttled
+                  ? "; lifts the throttle"
+                  : ""}"
+                @click="${() => context.redirectBurn(need.sessionId)}"
+              >Redirect to wait</button>
+            `
+            : nothing;
           return html`
             <div class="need burn">
               ${need.flag.throttled
@@ -1701,9 +1728,28 @@ function needsSection(
                 : html`<strong>Burning fast.</strong>`} ${need.flag.detail}.
               ${need.flag.throttled
                 ? "Its sub-agents' spawns and messages are held."
-                : nothing} ${where(need.sessionId)}
+                : nothing} ${where(need.sessionId)} ${redirect &&
+                  redirect.done.length > 0
+                ? html`
+                  <div class="muted"
+                    role="status">${redirect.by ===
+                        "user"
+                      ? "Redirected"
+                      : "helm redirected"} ${titles(
+                        redirect.done,
+                      )} from polling to helm's wait; the rest of their work goes on.</div>
+                `
+                : redirect && redirect.pending.length > 0
+                ? html`
+                  <div
+                    class="muted">Found polling: ${titles(
+                      redirect.pending,
+                    )}. Redirect to wait tells them to park on helm's wait instead, and carry on.</div>
+                `
+                : nothing}
               <div class="burn-actions">${need.flag.throttled
                 ? html`
+                  ${redirectButton}
                   <button
                     ?disabled="${context.busy(`refill:${need.sessionId}`)}"
                     title="Lets its spawns and messages pass again, and carries on any session helm stopped"
@@ -1718,6 +1764,7 @@ function needsSection(
                     : "Dismissed: not flagged again for an hour."
                 }</span>`
                 : html`
+                  ${redirectButton}
                   <button
                     ?disabled="${busy}"
                     title="Holds its sub-agents' spawns and messages until you let it continue"

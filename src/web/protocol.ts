@@ -904,6 +904,8 @@ function parseCommand(raw: unknown, issuedBy: string): Command {
         sessionId: sessionId(),
         throttle: raw.throttle,
       };
+    case "redirect-burn":
+      return { ...base, kind: "redirect-burn", sessionId: sessionId() };
     case "refill-bus-budget":
       return { ...base, kind: "refill-bus-budget", sessionId: sessionId() };
     case "vet-bus-message":

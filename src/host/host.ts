@@ -5754,20 +5754,22 @@ export class AgentHost implements HostApi {
     ) {
       void this.#reap(sessionId, session.cwd);
     }
-    // An archived session's family stops with it: work it handed out does
-    // not run on without it. An orchestrator's is not stopped: the user
-    // archives one to start afresh, not to drop the work it set going,
-    // which the next orchestrator takes over (`#adoptOrphans`).
-    if (archived && session.role === "orchestrator") this.#adoptOrphans();
-    else if (archived) this.#stopFamily(sessionId, true);
-    else this.#bus?.unarchived(sessionId);
+    // An archived session's family goes quiet with it: nothing it
+    // started keeps working, or sending, where the user no longer looks.
+    if (archived) this.#stopFamily(sessionId, true);
+    else {
+      this.#bus?.unarchived(sessionId);
+      // An orchestrator brought back may be the one in use again.
+      if (session.role === "orchestrator") this.#adoptOrphans();
+    }
   }
 
   /**
    * The orchestrator in use adopts the live sessions every archived
    * orchestrator left behind, so that work it set going stays in a family
    * the user looks at, and its reports reach a session that reads them.
-   * Run at start, when an orchestrator is made, and when one is archived.
+   * Only orchestrators archived before they no longer could be leave any.
+   * Run at start, when an orchestrator is made, and when one is unarchived.
    */
   #adoptOrphans(): void {
     const heir = this.#store.orchestrator();

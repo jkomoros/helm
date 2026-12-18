@@ -380,13 +380,16 @@ Deno.test("CpuWatch restarts a silent command, and gives the new run its own tim
 });
 
 Deno.test("shellSpawn's kill ends what the shell's children started", async () => {
-  const stream = shellSpawn("sh -c 'sleep 31.4159' | cat");
+  // A marker of this run's own, so a concurrent run of this test (helm checks
+  // several commits at once) does not leave sleeps that match it.
+  const marker = `sleep 31.${crypto.getRandomValues(new Uint32Array(1))[0]}`;
+  const stream = shellSpawn(`sh -c '${marker}' | cat`);
   await tick(200);
   stream.kill();
   await stream.status;
   await tick(200);
   const left = await new Deno.Command("pgrep", {
-    args: ["-f", "sleep 31.4159"],
+    args: ["-f", marker],
     stdout: "piped",
   }).output();
   assertEquals(new TextDecoder().decode(left.stdout).trim(), "");

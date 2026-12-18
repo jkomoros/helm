@@ -5,7 +5,7 @@
  * Esc or a press outside closes. What it lists comes from `switch-rank.ts`.
  */
 
-import { html, LitElement, nothing } from "lit";
+import { html, LitElement, nothing, type TemplateResult } from "lit";
 import type { SessionRecord } from "../host/types.ts";
 import {
   ARCHIVED_PAUSE_MS,
@@ -38,6 +38,8 @@ export class Switcher extends LitElement {
   onInterrupt: ((id: string) => void) | null = null;
   /** Opens the Running panel, offered above the sessions. */
   onRunning: (() => void) | null = null;
+  /** A session's spark if it is spare-quota work (spare-mark.ts). */
+  markOf: (id: string) => TemplateResult | typeof nothing = () => nothing;
 
   protected override createRenderRoot() {
     return this;
@@ -258,7 +260,9 @@ export class Switcher extends LitElement {
                   }}"
                   @click="${() => this.#choose(session.id)}"
                 >
-                  <span class="switcher-title">${session.title}</span>
+                  <span class="switcher-title">${this.markOf(
+                    session.id,
+                  )}${session.title}</span>
                   <span class="switcher-meta">${where}${session.status ===
                       "working"
                     ? " · working"

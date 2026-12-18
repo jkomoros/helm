@@ -80,6 +80,8 @@ export interface OverviewContext {
   session: SessionRecord;
   overview: SessionOverview | null;
   sessions: Map<string, SessionRecord>;
+  /** A line saying it is spare-quota work (spare-mark.ts), if it is. */
+  spare?: unknown;
   held: (sessionId: string) => HeldAct[];
   heldCard: (act: HeldAct) => TemplateResult;
   /** The session's open panels, drawn. */
@@ -2076,10 +2078,8 @@ export function overviewView(given: OverviewContext): TemplateResult {
   const bottom = new Set(["answer", "said", "reply"]);
   return html`
     <section class="overview ${given.session.kind ?? ""}">
-      ${context.family ?? nothing} ${goalSection(
-        overview,
-        context,
-      )} ${context.since ?? nothing}
+      ${context.family ?? nothing} ${goalSection(overview, context)}
+      ${context.spare ?? nothing} ${context.since ?? nothing}
       ${context.decisions}
       <div class="ov-status" role="status" title="${waitingOnTitle(
         context.session.statusDetail,

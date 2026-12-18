@@ -4,7 +4,11 @@
  *
  * The pull requests are those the details rail shows (`pulls.ts`): from the
  * session's branch, and those its log links. One blocks while it is open or a
- * draft, or merged with its merge commit's checks pending or failing. A closed
+ * draft, or merged with its merge commit's checks pending or failing. A
+ * merge commit whose checks failed does not block once main has gone green
+ * past it: every workflow that failed on it has run again on a later commit
+ * of main and passed, and main is green now as the red CI watch reads it
+ * (`assessRuns`). That red was another change's, fixed after. A closed
  * one does not block, nor does a merged one last touched more than
  * `SETTLED_MS` ago, whose CI is long settled one way or the other. Where gh
  * cannot say, nothing blocks: the gate falls back to asking nothing, and says
@@ -12,6 +16,7 @@
  */
 
 import { type Runner, summarizeChecks } from "./pulls.ts";
+import { assessRuns, FAILED, RUN_FIELDS, type RunRow } from "./red-ci.ts";
 import type { ChecksState, PullSummary, SessionDetails } from "./types.ts";
 
 /** A merged pull request older than this is not looked at again. */
@@ -23,6 +28,8 @@ export interface Unfinished {
   pull: PullSummary;
   /** Why it blocks, in a few words: "is open", "merged; CI on main pending". */
   why: string;
+  /** Merged, with CI on its merge commit not green: how it stands. */
+  ci?: "pending" | "failing";
 }
 
 export interface ArchiveGate {
@@ -40,6 +47,8 @@ export class MergeChecks {
   #run: Runner;
   #now: () => number;
   #cache = new Map<string, { at: number; checks: ChecksState }>();
+  #past = new Map<string, { at: number; green: boolean }>();
+  #branches = new Map<string, string>();
 
   constructor(run: Runner, now: () => number = Date.now) {
     this.#run = run;
@@ -84,6 +93,71 @@ export class MergeChecks {
     this.#cache.set(key, { at: this.#now(), checks });
     return checks;
   }
+
+  /**
+   * Whether main went green past a merge commit whose checks failed: each
+   * workflow that failed on it ran again later on main and passed, and
+   * main is green now. A yes is kept for good; false when gh cannot say.
+   */
+  async greenPast(repo: string, sha: string, cwd: string): Promise<boolean> {
+    const key = `${repo}@${sha}`;
+    const known = this.#past.get(key);
+    if (known && (known.green || this.#now() - known.at < CHECKS_REUSE_MS)) {
+      return known.green;
+    }
+    const green = await this.#greenPast(repo, sha, cwd);
+    this.#past.set(key, { at: this.#now(), green });
+    return green;
+  }
+
+  async #greenPast(repo: string, sha: string, cwd: string): Promise<boolean> {
+    let branch = this.#branches.get(repo);
+    if (!branch) {
+      const view = await this.#run("gh", [
+        "repo",
+        "view",
+        repo,
+        "--json",
+        "defaultBranchRef",
+        "--jq",
+        ".defaultBranchRef.name",
+      ], cwd);
+      branch = view.ok ? view.stdout.trim() : "";
+      if (!branch) return false;
+      this.#branches.set(repo, branch);
+    }
+    const list = await this.#run("gh", [
+      "run",
+      "list",
+      "-R",
+      repo,
+      "--branch",
+      branch,
+      "--limit",
+      "50",
+      "--json",
+      RUN_FIELDS,
+    ], cwd);
+    if (!list.ok) return false;
+    let runs: RunRow[];
+    try {
+      const parsed = JSON.parse(list.stdout);
+      if (!Array.isArray(parsed)) return false;
+      runs = parsed as RunRow[];
+    } catch {
+      return false;
+    }
+    // Its own failed runs must be in sight: a failure from a check that is
+    // not a workflow, or one too far back, is not judged here.
+    const failed = runs.filter((run) =>
+      run.headSha === sha && run.status === "completed" &&
+      FAILED.has(run.conclusion)
+    );
+    if (failed.length === 0) return false;
+    // Green now means each workflow's newest finished run passed; each that
+    // failed on the merge commit therefore passed on a later run.
+    return assessRuns(runs).state === "green";
+  }
 }
 
 /** Which of a session's pull requests keep it from asking to be archived. */
@@ -115,9 +189,14 @@ export async function archiveGate(
     // No checks on the merge commit, where the pull request had some: its
     // workflows have yet to start.
     const ci = state === "none" && pull.checks !== "none" ? "pending" : state;
+    if (
+      ci === "failing" &&
+      await checks.greenPast(pull.repo, pull.mergeCommit, cwd)
+    ) continue;
     if (ci === "pending" || ci === "failing") {
       unfinished.push({
         pull,
+        ci,
         why: `is merged, but CI on its merge commit ${
           pull.mergeCommit.slice(0, 7)
         } is ${ci}`,

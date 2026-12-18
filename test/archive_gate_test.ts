@@ -23,6 +23,8 @@ function fakeGh() {
     pulls: [] as Pull[],
     /** The merge commit's check runs, as the REST API gives them; null: gh fails. */
     mergeRuns: [] as Record<string, unknown>[] | null,
+    /** main's workflow runs, newest first, as `gh run list` gives them. */
+    mainRuns: [] as Record<string, unknown>[],
     ghBroken: false,
   };
   const ok = (stdout: string) =>
@@ -62,6 +64,10 @@ function fakeGh() {
       return state.mergeRuns === null
         ? Promise.resolve({ ok: false, stdout: "", stderr: "HTTP 502" })
         : ok(JSON.stringify({ check_runs: state.mergeRuns }));
+    }
+    if (line.startsWith("repo view acme/app")) return ok("main\n");
+    if (line.startsWith("run list -R acme/app --branch main")) {
+      return ok(JSON.stringify(state.mainRuns));
     }
     return Promise.resolve({ ok: false, stdout: "", stderr: "unexpected" });
   };
@@ -111,10 +117,118 @@ Deno.test("merged, but CI on its merge commit pending or red: refused", async ()
   assertEquals(outcome.isError, true);
   assertStringIncludes(outcome.text, "is pending");
   r.clock.now += 60_000;
+  // Pending offers nothing.
+  assertEquals(request(), null);
   gh.state.mergeRuns = red;
   outcome = await ask();
   assertEquals(outcome.isError, true);
   assertStringIncludes(outcome.text, "is failing");
+  // Red is the user's to judge: offered anyway, marked refused.
+  assertStringIncludes(request()?.refused ?? "", "is failing");
+  await r.host.stop();
+});
+
+/** One workflow run on main. */
+function mainRun(
+  id: number,
+  sha: string,
+  conclusion: string,
+  status = "completed",
+) {
+  return {
+    databaseId: id,
+    workflowName: "test",
+    headSha: sha,
+    status,
+    conclusion: status === "completed" ? conclusion : "",
+    createdAt: `2025-12-31T23:${String(id).padStart(2, "0")}:00Z`,
+    url: `https://github.com/acme/app/actions/runs/${id}`,
+  };
+}
+
+Deno.test("a red merge commit that main has since gone green past: accepted", async () => {
+  const { r, gh, ask, request } = await setUp();
+  gh.state.pulls = [{ state: "MERGED" }];
+  gh.state.mergeRuns = red;
+  // Red on the merge commit, and nothing after it yet: refused.
+  gh.state.mainRuns = [mainRun(10, SHA, "failure")];
+  let outcome = await ask();
+  assertEquals(outcome.isError, true);
+  assertStringIncludes(outcome.text, "is failing");
+  // A later commit's run under way: still refused.
+  r.clock.now += 60_000;
+  gh.state.mainRuns = [
+    mainRun(20, "fff0000", "", "in_progress"),
+    mainRun(10, SHA, "failure"),
+  ];
+  outcome = await ask();
+  assertEquals(outcome.isError, true);
+  // It passed: main went green past the stale red.
+  r.clock.now += 60_000;
+  gh.state.mainRuns = [
+    mainRun(20, "fff0000", "success"),
+    mainRun(10, SHA, "failure"),
+  ];
+  outcome = await ask();
+  assertEquals(outcome.isError, false, outcome.text);
+  assertEquals(request()?.reason, "the fix landed");
+  await r.host.stop();
+});
+
+Deno.test("a red merge commit with main still red after it: refused", async () => {
+  const { r, gh, ask, request } = await setUp();
+  gh.state.pulls = [{ state: "MERGED" }];
+  gh.state.mergeRuns = red;
+  gh.state.mainRuns = [
+    mainRun(20, "fff0000", "failure"),
+    mainRun(10, SHA, "failure"),
+  ];
+  let outcome = await ask();
+  assertEquals(outcome.isError, true);
+  assertStringIncludes(outcome.text, "is failing");
+  // A failure main's workflow runs do not show is not judged past either.
+  r.clock.now += 60_000;
+  gh.state.mainRuns = [mainRun(20, "fff0000", "success")];
+  outcome = await ask();
+  assertEquals(outcome.isError, true);
+  // Refused, so the user is offered it anyway: never as an ordinary request.
+  assertStringIncludes(request()?.refused ?? "", "is failing");
+  await r.host.stop();
+});
+
+Deno.test("refused for red CI on main: the user is offered it anyway, and an ordinary request once main is green", async () => {
+  const { r, id, gh, ask, request } = await setUp();
+  gh.state.pulls = [{ state: "MERGED" }];
+  gh.state.mergeRuns = red;
+  gh.state.mainRuns = [mainRun(10, SHA, "failure")];
+  const outcome = await ask();
+  assertEquals(outcome.isError, true);
+  assertStringIncludes(outcome.text, "offers the user to archive");
+  assertEquals(request()?.to, "user");
+  assertEquals(request()?.reason, "the fix landed");
+  assertStringIncludes(request()?.refused ?? "", "is failing");
+  // Still red when helm looks again: it stands, refused.
+  r.clock.now += 60_000;
+  await r.host.sessionDetails(id, true);
+  assertStringIncludes(request()?.refused ?? "", "is failing");
+  // main went green past it: an ordinary request.
+  r.clock.now += 60_000;
+  gh.state.mainRuns = [
+    mainRun(20, "fff0000", "success"),
+    mainRun(10, SHA, "failure"),
+  ];
+  await r.host.sessionDetails(id, true);
+  assertEquals(request()?.reason, "the fix landed");
+  assertEquals(request()?.refused, undefined);
+  await r.host.stop();
+});
+
+Deno.test("refused for an open pull request: nothing is offered", async () => {
+  const { r, gh, ask, request } = await setUp();
+  gh.state.pulls = [{ state: "OPEN" }];
+  const outcome = await ask();
+  assertEquals(outcome.isError, true);
+  assert(!outcome.text.includes("offers the user"));
   assertEquals(request(), null);
   await r.host.stop();
 });

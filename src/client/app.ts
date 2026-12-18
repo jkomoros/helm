@@ -8141,13 +8141,23 @@ export class HelmApp extends LitElement {
     const reason = archiveAsk(session);
     if (reason === null) return null;
     const busy = `archive-ask:${session.id}`;
+    const refused = session.archiveRequest?.refused;
     return {
       key: `archive:${session.id}`,
       tone: "archive",
-      label: "Asks to be archived",
-      ask: markdown(reason || "It says its work is done."),
+      label: refused
+        ? "Asked to be archived; helm held it"
+        : "Asks to be archived",
+      ask: html`${markdown(reason || "It says its work is done.")}${
+        refused
+          ? html`<p class="archive-refused">
+            helm held it, by your rule that its pull requests land green on
+            main first: ${refused}.
+          </p>`
+          : nothing
+      }`,
       answers: [{
-        label: "Archive",
+        label: refused ? "Archive anyway" : "Archive",
         title: "Archive it. You can unarchive it later.",
         primary: true,
         key: "y",
@@ -8196,7 +8206,9 @@ export class HelmApp extends LitElement {
     return html`
       <div class="item archive-line" role="group" aria-label="Asks to be archived">
         <span
-          class="archive-line-text"><strong>Ready to archive</strong>${reason
+          class="archive-line-text"><strong>${session.archiveRequest?.refused
+            ? "Asked to be archived; helm held it"
+            : "Ready to archive"}</strong>${reason
             ? html`
               · <span title="${plainInline(reason)}">${inlineMarkdown(
                 reason,
@@ -8207,9 +8219,13 @@ export class HelmApp extends LitElement {
           <button
             class="primary"
             ?disabled="${working}"
-            title="Archive it. You can unarchive it later."
+            title="${session.archiveRequest?.refused
+              ? `helm held it: ${session.archiveRequest.refused}. Archive it anyway; you can unarchive it later.`
+              : "Archive it. You can unarchive it later."}"
             @click="${() => this.#archive(session, true, busy)}"
-          >Archive</button>
+          >${session.archiveRequest?.refused
+            ? "Archive anyway"
+            : "Archive"}</button>
           <button
             ?disabled="${working}"
             title="Keep it: turn the request down"
@@ -8309,6 +8325,11 @@ export class HelmApp extends LitElement {
    */
   #actionDecision(session: SessionRecord): Decision | null {
     if (!session.asks || session.awaits?.kind !== "action") return null;
+    // A guess from its last words, once it asked to be archived, is about
+    // that: the archive card answers it.
+    if (session.awaits.approve?.guessed && archiveAsk(session) !== null) {
+      return null;
+    }
     if (session.awaits.send) {
       return this.#sendDecision(session, session.awaits.send);
     }

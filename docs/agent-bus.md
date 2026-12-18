@@ -722,14 +722,23 @@ landed and shown green CI on the base branch (`src/host/archive-gate.ts`). Its
 pull requests are those the details rail shows: from its branch, and those its
 log links. One blocks while it is open or a draft, or merged with its merge
 commit's check runs pending or failing (or none yet, where the pull request had
-checks). A closed one does not block, nor a merged one last updated more than a
-day ago. `request_archive` refuses a blocked request, naming what blocks and the
-`park_until` (`pr` merged, then `ci-green`) to use instead. Where gh cannot say
-(not installed, offline), nothing blocks, and the reply says so. A standing
-request is looked at again whenever helm reads the session's pull requests (the
-rail, a turn's end, the lifecycle watch): blocked, helm takes it back
-(`withdrawn`, with why) and holds it in memory, and offers it again
-(`requested`) once nothing blocks. The user can archive any session at any time.
+checks). A merge commit whose checks failed does not block once main has gone
+green past it: each workflow that failed on it ran again later on main and
+passed, and main is green now as the red CI watch reads it (`assessRuns`), so
+the red was another change's, fixed after. A closed one does not block, nor a
+merged one last updated more than a day ago. `request_archive` refuses a blocked
+request, naming what blocks and the `park_until` (`pr` merged, then `ci-green`)
+to use instead. Where all that blocks is merged pull requests whose CI on main
+is failing, the user may judge that red for themselves: the refused request is
+kept for the user anyway, with why helm refused it (`archiveRequest.refused`),
+and the page offers "Archive anyway" with that line; once main is green it
+stands as an ordinary request. An open pull request or pending CI offers
+nothing. Where gh cannot say (not installed, offline), nothing blocks, and the
+reply says so. A standing request is looked at again whenever helm reads the
+session's pull requests (the rail, a turn's end, the lifecycle watch): blocked,
+helm takes it back (`withdrawn`, with why) and holds it in memory, and offers it
+again (`requested`) once nothing blocks. The user can archive any session at any
+time.
 
 The page offers a request that is the user's only once the session rests (idle,
 or stopped on an error): an Archive card, with the reason, Archive, "Keep it,

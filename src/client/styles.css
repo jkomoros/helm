@@ -2713,6 +2713,11 @@ details.bus[open] .bus-who {
   overflow-wrap: anywhere;
 }
 
+.archive-refused {
+  color: var(--muted);
+  font-size: 13px;
+}
+
 .archive-line-actions {
   display: flex;
   gap: 6px;

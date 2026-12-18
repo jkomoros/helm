@@ -3488,6 +3488,31 @@ export class AgentHost implements HostApi {
     }
     const session = this.#store.session(sessionId);
     if (!session || session.archived) return;
+    // A request the gate refused is the user's to take anyway: it stays
+    // while CI on main is not green, and is an ordinary request once it is.
+    const refused = session.archiveRequest?.refused;
+    const red = gate.unfinished.length > 0 &&
+      gate.unfinished.every(({ ci }) => ci === "failing");
+    if (refused !== undefined && (red || gate.unfinished.length === 0)) {
+      if (red) {
+        const now = gateWhy(gate);
+        if (now !== refused) {
+          this.#updateSession(sessionId, {
+            archiveRequest: { ...session.archiveRequest!, refused: now },
+          }, false);
+        }
+      } else if (!gate.unknown) {
+        const { refused: _refused, ...request } = session.archiveRequest!;
+        this.#updateSession(sessionId, { archiveRequest: request }, false);
+        this.#logArchiveRequest(sessionId, {
+          action: "requested",
+          reason: request.reason,
+          to: request.to,
+          why: "its pull requests have landed green",
+        });
+      }
+      return;
+    }
     if (gate.unfinished.length > 0 && session.archiveRequest) {
       const request = session.archiveRequest;
       this.#updateSession(sessionId, { archiveRequest: null }, false);

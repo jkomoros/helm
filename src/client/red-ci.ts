@@ -43,6 +43,11 @@ export function redCardText(card: RedCiCard, now = new Date()): string {
 export function ownerText(card: RedCiCard): string {
   const owner = card.owner ?? {};
   const who = owner.session?.title ?? owner.login ?? "someone";
+  if (owner.landed) {
+    return `${who}'s fix landed${
+      owner.pr ? ` (PR #${owner.pr.number})` : ""
+    }, CI pending`;
+  }
   return `${who} is on it${owner.pr ? ` (PR #${owner.pr.number})` : ""}`;
 }
 

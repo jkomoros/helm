@@ -72,11 +72,12 @@ Deno.test("archived sessions show only once settled, below every live one", () =
     session("kid", "deploy child", { archived: false, parentId: "old" }),
     session("live", "Something about deploy"),
   ];
-  assertEquals(ids(rankSessions(sessions, "deploy", false)), ["live"]);
+  // A live session an archived one started is live, not put away with it.
+  assertEquals(ids(rankSessions(sessions, "deploy", false)), ["kid", "live"]);
   const all = rankSessions(sessions, "deploy", true);
   // The exact title match is archived, so it still comes after the live.
-  assertEquals(ids(all), ["live", "old", "kid"]);
-  assertEquals(all.map((h) => h.archived), [false, true, true]);
+  assertEquals(ids(all), ["kid", "live", "old"]);
+  assertEquals(all.map((h) => h.archived), [false, false, true]);
 });
 
 Deno.test("a parent loop does not hang", () => {

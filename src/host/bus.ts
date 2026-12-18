@@ -200,6 +200,21 @@ export const BUS_REVIVED = "helm.bus.revived";
  * worktrees its repository listed then. `native` is `{ worktrees }`.
  */
 export const BUS_FAMILY = "helm.bus.family";
+/**
+ * The orchestrator in use took over a live session an archived one had
+ * started; in the adopted session's log, and its new parent's. `native` is
+ * `BusAdopted`.
+ */
+export const BUS_ADOPTED = "helm.bus.adopted";
+
+/** The `native` of a `helm.bus.adopted` event. */
+export interface BusAdopted {
+  /** The parent it had, kept for provenance. */
+  from: { sessionId: string; title: string };
+  to: { sessionId: string; title: string };
+  /** The sessions adopted, in the new parent's event. */
+  adopted?: { sessionId: string; title: string }[];
+}
 /** How lately the user's words must have been typed to interrupt on them. */
 export const INTERRUPT_FRESH_MS = 15 * 60_000;
 /** The `reason` of an interrupt that follows the user stopping a session above. */
@@ -5841,6 +5856,89 @@ export class Bus {
     ]]);
     for (const id of budget.family) this.#flushLater(id);
     if (parked) this.#port.released?.(root.id, how);
+  }
+
+  /**
+   * The live sessions an archived one left behind: those it started that
+   * are not archived, and those started under an archived one of them, at
+   * any remove. What a live one started stays with it.
+   */
+  orphans(sessionId: string): StoredSession[] {
+    const sessions = this.#port.store.listSessions();
+    const left: StoredSession[] = [];
+    const walk = (parentId: string, depth: number) => {
+      if (depth > 64) return;
+      for (const child of sessions) {
+        if (child.parentId !== parentId) continue;
+        if (child.archived) walk(child.id, depth + 1);
+        else left.push(child);
+      }
+    };
+    walk(sessionId, 0);
+    return left;
+  }
+
+  /**
+   * The orchestrator in use takes over what an archived one left live: each
+   * becomes its child, for the page's tree, the bus, its reports and the
+   * family's limits. The parent it had is kept in its log. A report it still
+   * owes goes to the heir. The adopted are told nothing more than any child
+   * is: the heir briefs them.
+   */
+  adopt(fromId: string, heirId: string): StoredSession[] {
+    const { store } = this.#port;
+    const from = store.session(fromId);
+    const heir = store.session(heirId);
+    if (!from || !heir || !from.archived || heir.archived) return [];
+    // Never under itself, or under one it started.
+    const above = new Set(this.lineage(heirId).map((one) => one.id));
+    const adopted = this.orphans(fromId).filter((one) => !above.has(one.id));
+    if (adopted.length === 0) return [];
+    // A wait the archived one had on them ends: their reports are the heir's.
+    for (const waiter of [...this.#waiters]) {
+      if (adopted.some((one) => one.id === waiter.childId)) {
+        waiter.finish("cancelled");
+      }
+    }
+    const link = (one: StoredSession) => ({
+      sessionId: one.id,
+      title: one.title,
+    });
+    const events: [string, NewEvent][] = [];
+    for (const child of adopted) {
+      const was = (child.parentId && store.session(child.parentId)) || from;
+      store.updateSession(child.id, { parentId: heir.id }, { touch: false });
+      events.push([
+        child.id,
+        ledgerEvent(
+          BUS_ADOPTED,
+          `Now a child of ${label(heir)}: ${
+            label(was)
+          }, which started it, is archived`,
+          { from: link(was), to: link(heir) } satisfies BusAdopted,
+        ),
+      ]);
+    }
+    events.push([
+      heir.id,
+      ledgerEvent(
+        BUS_ADOPTED,
+        `Took over ${adopted.length} live session(s) left by ` +
+          `${label(from)}, which is archived: ${adopted.map(label).join(", ")}`,
+        {
+          from: link(from),
+          to: link(heir),
+          adopted: adopted.map(link),
+        } satisfies BusAdopted,
+      ),
+    ]);
+    this.#port.append(events);
+    for (const child of adopted) {
+      const fresh = store.session(child.id);
+      if (fresh && this.#turnEnd(fresh)) this.#deliverReport(child.id);
+      else this.#flushLater(child.id);
+    }
+    return adopted.map((one) => store.session(one.id) ?? one);
   }
 
   /** A session was unarchived: it and those below it take what was held. */

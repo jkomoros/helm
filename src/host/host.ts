@@ -2101,6 +2101,9 @@ export class AgentHost implements HostApi {
         !this.#waits.openOf(session.id)
       ) this.#limitStopCheck(session.id);
     }
+    // What an archived orchestrator left live goes to the one in use, before
+    // anything is resumed or reported.
+    this.#adoptOrphans();
     if (!this.#config.resumeInterrupted) {
       this.#cutOff.clear();
       // What the bus owes is owed whether or not cut-off turns are resumed.
@@ -5754,7 +5757,32 @@ export class AgentHost implements HostApi {
     // An archived session's family goes quiet with it: nothing it
     // started keeps working, or sending, where the user no longer looks.
     if (archived) this.#stopFamily(sessionId, true);
-    else this.#bus?.unarchived(sessionId);
+    else {
+      this.#bus?.unarchived(sessionId);
+      // An orchestrator brought back may be the one in use again.
+      if (session.role === "orchestrator") this.#adoptOrphans();
+    }
+  }
+
+  /**
+   * The orchestrator in use adopts the live sessions every archived
+   * orchestrator left behind, so that work it set going stays in a family
+   * the user looks at, and its reports reach a session that reads them.
+   * Only orchestrators archived before they no longer could be leave any.
+   * Run at start, when an orchestrator is made, and when one is unarchived.
+   */
+  #adoptOrphans(): void {
+    const heir = this.#store.orchestrator();
+    if (!heir || !this.#bus) return;
+    for (const session of this.#store.listSessions()) {
+      if (
+        session.role !== "orchestrator" || !session.archived ||
+        session.id === heir.id
+      ) continue;
+      for (const adopted of this.#bus.adopt(session.id, heir.id)) {
+        this.#notify({ type: "session", session: this.#report(adopted) });
+      }
+    }
   }
 
   /** Removes an archived session's worktree, if that loses nothing. */
@@ -7172,6 +7200,8 @@ export class AgentHost implements HostApi {
         ? command.templateId
         : null,
     });
+    // A new orchestrator takes over what the archived ones left live.
+    if (role === "orchestrator") this.#adoptOrphans();
     // Sessions the form thought may own this work, that the human started
     // a new one beside: named in a note of helm's after the prompt, so the
     // agent checks with them. What the human typed stays theirs.

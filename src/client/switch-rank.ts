@@ -4,8 +4,9 @@
  * page, archived ones too, so nothing here asks the server.
  *
  * Each word typed must appear somewhere in a session: its title, directory,
- * repository, goal or id. Live sessions come first; archived ones (and those
- * started under one) only once the user pauses, below every live one. Within
+ * repository, goal or id. Live sessions come first; archived ones only once
+ * the user pauses, below every live one (a live one an archived session
+ * started is live: archiving puts away only the session archived). Within
  * each, a title that is the query, then one that starts with it, then one
  * with a word starting with it, then any other match; ties go to the most
  * lately active.
@@ -25,7 +26,7 @@ export interface Switchable {
 
 export interface SwitchHit<T extends Switchable> {
   session: T;
-  /** Archived, or started under an archived session. */
+  /** Archived itself. */
   archived: boolean;
 }
 
@@ -63,29 +64,11 @@ export function rankSessions<T extends Switchable>(
   withArchived: boolean,
   limit = SWITCH_LIMIT,
 ): SwitchHit<T>[] {
-  const byId = new Map(sessions.map((session) => [session.id, session]));
-  const archivedMemo = new Map<string, boolean>();
-  const isArchived = (session: T): boolean => {
-    const known = archivedMemo.get(session.id);
-    if (known !== undefined) return known;
-    // Bounded, in case stored links ever formed a loop.
-    let result = false;
-    let at: T | undefined = session;
-    for (let depth = 0; at && depth < 16; depth++) {
-      if (at.archived) {
-        result = true;
-        break;
-      }
-      at = at.parentId ? byId.get(at.parentId) : undefined;
-    }
-    archivedMemo.set(session.id, result);
-    return result;
-  };
   const phrase = query.trim().toLowerCase().replace(/\s+/g, " ");
   const words = phrase ? phrase.split(" ") : [];
   const scored: { hit: SwitchHit<T>; rank: number }[] = [];
   for (const session of sessions) {
-    const archived = isArchived(session);
+    const archived = session.archived;
     if (archived && !withArchived) continue;
     if (words.length > 0) {
       const hay = [

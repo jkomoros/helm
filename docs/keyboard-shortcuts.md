@@ -28,10 +28,9 @@ Mac), from anywhere including a text box, or the magnifier in the sidebar header
 session's title, directory, repository, goal or id. Live sessions are listed
 first: a title equal to the query, then one starting with it, then one with a
 word starting with it, then any other match, ties by most lately active. Once
-typing pauses for 300 ms, archived sessions (and those under an archived one)
-join below an "Archived" divider. ↑ ↓ (or Ctrl-N / Ctrl-P) move, ↵ opens, Esc or
-a press outside closes. The page already holds every session, archived ones too,
-so it asks the server nothing.
+typing pauses for 300 ms, archived sessions join below an "Archived" divider. ↑
+↓ (or Ctrl-N / Ctrl-P) move, ↵ opens, Esc or a press outside closes. The page
+already holds every session, archived ones too, so it asks the server nothing.
 
 ## Quick router (⌘J; ⌘N in the Mac app)
 

@@ -122,6 +122,12 @@ Delivery is a ledger in the log, and nothing about it lives only in memory:
   with the origin it was received with, never as the user's. What helm had
   written itself (a failed deploy's output) is repeated as helm's, apart from
   anything the user typed.
+- An orchestrator is never archived now, but one archived before that rule may
+  have left live sessions under it. The orchestrator in use adopts them
+  (`Bus.adopt`), at each start and whenever an orchestrator is made or
+  unarchived: each becomes its child, `helm.bus.adopted` in both logs keeps the
+  parent it had, a wait the archived one had on it ends, and a report it still
+  owes goes to the heir. This runs before interrupted turns are resumed.
 - A child that is archived, or under an archived session, is not picked up again
   at start: its log says so. A family that was parked when helm stopped does
   resume the turns it was in, which were already spent from its budget; it

@@ -1326,6 +1326,11 @@ export class AgentHost implements HostApi {
   /** Quiet mode: a demo, a low battery (docs/quiet.md). */
   #quiet: Quiet;
   #load: LoadWatch | null = null;
+  /**
+   * An Update when idle is pending (docs/deploy-dir.md, "Draining"): no turn
+   * starts by itself, so the running ones end and the restart comes.
+   */
+  #draining = false;
   /** Builds held for a demo (`quiet-hold.ts`); with the load watch only. */
   #hold: QuietHold | null = null;
   /**
@@ -1481,6 +1486,7 @@ export class AgentHost implements HostApi {
             this.#setKind(sessionId, kind, "agent", `session:${sessionId}`),
           released: (rootId, how) => this.#coordinator?.released(rootId, how),
           quiet: (sessionId) => this.#quietHolds(sessionId),
+          draining: () => this.#draining,
           park: (caller, args, options) =>
             this.#waits.park(caller, args, options),
           deployTargets: () => this.#waits.deployTargetNames(),
@@ -1636,7 +1642,7 @@ export class AgentHost implements HostApi {
       changed: (redCi) => this.#notify({ type: "red-ci", redCi }),
       waited: () => this.#waits.ciWaited(),
       green: (repo) => this.#waits.ciGreen(repo),
-      held: () => this.#quiet.demo(),
+      held: () => this.#quiet.demo() || this.#draining,
     });
     const redCi = this.#redCi;
     const ciOn = options.config.redCi?.enabled ?? false;
@@ -1648,7 +1654,8 @@ export class AgentHost implements HostApi {
       newId: this.#newId,
       append: (sessionId, event) => this.#append(sessionId, event),
       throttled: (sessionId) =>
-        (this.#bus?.parked(sessionId) ?? false) || this.#quietHolds(sessionId),
+        (this.#bus?.parked(sessionId) ?? false) ||
+        this.#quietHolds(sessionId) || this.#draining,
       limitGate: (due) => this.#limitGate(due),
       limitPlace: (sessionId) => this.#limitPlace(sessionId),
       limitRank: (sessionId) => this.#limitRank(sessionId),
@@ -3750,6 +3757,28 @@ export class AgentHost implements HostApi {
     return { demo: this.#quiet.demo(), lowBattery: this.#quiet.lowBattery() };
   }
 
+  /**
+   * Holds, or lets go, every turn that would start by itself while an
+   * Update when idle is pending (docs/deploy-dir.md, "Draining"): bus
+   * messages to a session not mid-turn, a child's brief, waits' wakes and
+   * usage-limit resumes, spare-quota runs, red CI's fixer. What the user
+   * types still goes through. What is held is not lost: the next start
+   * gives it, or this gives it at once when the update is called off.
+   */
+  setDraining(on: boolean): void {
+    if (this.#draining === on) return;
+    this.#draining = on;
+    if (on || this.#stopped) return;
+    this.#bus?.flushAll();
+    void this.#waits.tick();
+    void this.#redCi.tick();
+  }
+
+  /** Whether an Update when idle holds new work now. */
+  draining(): boolean {
+    return this.#draining;
+  }
+
   /** The root of a session's family. */
   #rootOf(sessionId: string): string {
     let id = sessionId;
@@ -5121,7 +5150,7 @@ export class AgentHost implements HostApi {
       spares,
       this.#spareRuns.recent(100),
       now,
-      this.#quiet.demo() || this.#quiet.lowBattery(),
+      this.#quiet.demo() || this.#quiet.lowBattery() || this.#draining,
       this.#dreams.list().filter(runnable).length,
     );
     if (!pick) return;

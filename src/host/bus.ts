@@ -354,6 +354,13 @@ export interface BusPort {
    */
   quiet?(sessionId: string): boolean;
   /**
+   * Whether an Update when idle is pending (docs/deploy-dir.md, "Draining"):
+   * a message that would start a turn is held, given after the restart or
+   * by `flushAll` if the update is called off. One to a session mid-turn
+   * still joins its turn. Left out, nothing is held for it.
+   */
+  draining?(): boolean;
+  /**
    * The agent's `park_until`: begins, replaces or ends its own wait, and
    * returns the reply. Throws `WaitError` for a refusal.
    */
@@ -975,6 +982,11 @@ function relationOf(
  * Whether a reason to hold a message is the message's own, so that others
  * owed to the session need not wait behind it.
  */
+/** Why a message is held while helm drains for an update. */
+const DRAINING_HELD = "helm is about to restart onto an update and starts " +
+  "no new work until then; it gives the message after the restart. Do not " +
+  "send it again.";
+
 function aside(held: string): boolean {
   return held === "vet" || held === "peer-user-driving";
 }
@@ -2486,6 +2498,8 @@ export class Bus {
         (held && live(held.status) && relation === "child"
           ? `the user is working with it now, and it is given your ` +
             `message when that turn ends.`
+          : this.#port.draining?.()
+          ? DRAINING_HELD
           : `helm gives it once the user lets this family of sessions go on.`) +
         carried;
     }
@@ -2602,6 +2616,8 @@ export class Bus {
           `when that turn ends.`
         : why === "quiet"
         ? `the user is giving a demo, and helm gives it when the demo ends.`
+        : why === "draining"
+        ? DRAINING_HELD
         : `helm gives it once the user lets that session go on.`) +
       ` ${answer}`;
   }
@@ -4334,6 +4350,7 @@ export class Bus {
     | "peer-user-driving"
     | "vet"
     | "quiet"
+    | "draining"
     | null {
     // Stopped for spending usage credits, it waits on the human's answer.
     if (session.overage === "held") return "overage";
@@ -4384,6 +4401,11 @@ export class Bus {
     if (counted || urgent) return null;
     // The user is giving a demo: nothing new starts until it ends.
     if (this.#port.quiet?.(session.id)) return "quiet";
+    // helm is draining for an update: what would start a turn waits for it.
+    if (
+      this.#port.draining?.() && session.status !== "working" &&
+      session.status !== "waiting"
+    ) return "draining";
     const budget = this.#budget(session, sessions);
     return budget.left <= 0 || this.#isParked(budget.root) ? "parked" : null;
   }

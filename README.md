@@ -806,6 +806,20 @@ either kind.
    own commit can be offered: the page says newer code is being checked and
    waits for it, and a commit that lands during a check throws that check away.
 
+**Draining.** Waiting for idle only converges if nothing new starts. So once the
+user picks **Update when idle** (or **Now** waits behind a check), helm holds
+every turn that would start by itself (`setDraining` in `src/host/host.ts`): a
+bus message or a child's brief to a session that is not mid-turn (a message into
+a running turn still joins it), a wait's wake and a usage-limit resume, a
+spare-quota run, red CI's fixer. What the user types still goes through. Nothing
+held is lost: the next start gives it, and **Not yet** lets it all go at once.
+Waiting for idle does not also wait for the orchestrator's sub-agents: one
+mid-turn is waited for anyway, and one parked or asking the user is kept across
+the restart. The banner reads "Holding new work · 3 still running", naming them
+in its bubble. After 15 minutes still draining it says "Still not idle" with the
+sessions still running (a session listening on a long background command never
+goes idle); it never restarts by itself, and **Now** and **Not yet** stay.
+
 `updateAutomatically` in the config takes away the question, not the checks or
 the wait for the orchestrator's sub-agents. Without the launchd agent nothing
 would start helm again, so the page says to restart by hand.

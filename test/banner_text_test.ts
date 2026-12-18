@@ -52,7 +52,17 @@ Deno.test("each update state has a short label, the rest in the bubble", () => {
     ],
     [
       { approved: true, whenIdle: true, midTurn: { claude: 1 } },
-      "Update when idle · 1 session mid-turn",
+      "Holding new work · 1 still running",
+    ],
+    [
+      {
+        approved: true,
+        whenIdle: true,
+        midTurn: { claude: 2 },
+        draining: ["A", "B"],
+        stalled: true,
+      },
+      "Still not idle · 2 sessions running",
     ],
     [{ approved: true, whenIdle: true }, "Restarting…"],
     [

@@ -2636,7 +2636,7 @@ export class HelmApp extends LitElement {
     const going = update.problem === null && update.canRestart &&
       update.approved &&
       (update.restarting || update.now ||
-        (waiting.length === 0 && (!update.whenIdle || busy === 0)));
+        (update.whenIdle ? busy === 0 : waiting.length === 0));
     // A press while the socket is down would go nowhere.
     const off = !this.#connected;
     return html`
@@ -2673,7 +2673,7 @@ export class HelmApp extends LitElement {
                 )}">Not yet</button>
             `
             : nothing
-          : waiting.length > 0 || (update.whenIdle && busy > 0)
+          : (update.whenIdle ? busy > 0 : waiting.length > 0)
           ? html`
             <button class="plain" ?disabled="${off}"
               @click="${approve(

@@ -17,6 +17,7 @@ import { githubName } from "./lifecycle.ts";
 import type { Runner, RunResult } from "./pulls.ts";
 import type {
   RedCiCard,
+  RedCiOwner,
   RedCiStatus,
   RedCiWorkflow,
   StoredSession,
@@ -53,6 +54,13 @@ export const ACTIVE_MS = 24 * 60 * 60 * 1000;
 /** A failure someone else claimed is offered again after this long. */
 export const CLAIMED_MS = 2 * 60 * 60 * 1000;
 
+/**
+ * An owner with no new commit on their pull request (or, a session with
+ * none yet, since the break) for this long, main still red, is no longer
+ * taken to be on it.
+ */
+export const OWNER_STALE_MS = 30 * 60 * 1000;
+
 /** One run, as `gh run list --json` gives it. */
 export interface RunRow {
   databaseId: number;
@@ -69,6 +77,121 @@ export const RUN_FIELDS =
 
 export const FAILED = new Set(["failure", "timed_out", "startup_failure"]);
 const IGNORED = new Set(["cancelled", "skipped", "neutral", "stale"]);
+
+/** One open pull request, as `gh pr list --json` gives it. */
+export interface PullRow {
+  number: number;
+  title: string;
+  body?: string;
+  headRefName: string;
+  headRefOid: string;
+  createdAt: string;
+  /** Its last change of any kind: a push, a comment, a label. */
+  updatedAt?: string;
+  url: string;
+  author?: { login?: string };
+}
+
+export const PULL_FIELDS =
+  "number,title,body,headRefName,headRefOid,createdAt,updatedAt,url,author";
+
+/**
+ * Whether a pull request's title, body or branch says it fixes this break:
+ * it names the first red commit, says main (or CI) is red or broken, says
+ * it fixes main or CI, is a revert, or fixes a red workflow by name. Kept
+ * narrow: a miss shows "no one on it", as before.
+ */
+export function fixesBreak(pr: PullRow, info: Info): boolean {
+  const raw = `${pr.title}\n${pr.body ?? ""}\n${pr.headRefName}`
+    .toLowerCase();
+  const text = raw.replace(/[-_/]+/g, " ");
+  const sha7 = (info.sha ?? "").slice(0, 7).toLowerCase();
+  if (sha7.length === 7 && raw.includes(sha7)) return true;
+  if (/^revert\b/.test(pr.title.trim().toLowerCase())) return true;
+  if (
+    /\b(red|broken|failing) (main|ci|build)\b|\bmain is (red|broken)\b|\bunbreak/
+      .test(text)
+  ) {
+    return true;
+  }
+  const acts = /\b(fix|fixes|fixed|fixing|repair|repairs|revert|reverts)\b/;
+  if (!acts.test(text)) return false;
+  if (/\b(fix|fixes|fixing|repair)\b[^\n]{0,30}\b(main|ci)\b/.test(text)) {
+    return true;
+  }
+  return info.workflows.some((w) => {
+    const name = w.name.toLowerCase().replace(/[-_/]+/g, " ").trim();
+    return name.length >= 3 && text.includes(name);
+  });
+}
+
+/** Someone helm takes to be on a break, before the staleness check. */
+interface Candidate {
+  /** The pull request's URL, or `session:<id>` for a session with none. */
+  key: string;
+  sessionId?: string;
+  login?: string;
+  /** `seen`: when it last changed as gh says (its updatedAt). */
+  pr?: { number: number; url: string; head: string; seen: string };
+}
+
+/** The owner kept in the table, with when it last moved. */
+interface StoredOwner extends Candidate {
+  /**
+   * When it last moved (ms): its PR's last change when first found (gh
+   * gives no cheaper time of its last commit), then each new head helm sees.
+   */
+  moved: number;
+}
+
+/**
+ * Who is on a break, best first: one of the user's live sessions with an
+ * open PR opened since the break that fixes it (or any such PR of the
+ * session whose PR merged the break); that session itself, with no PR yet;
+ * else someone else's open PR since the break that fixes it.
+ */
+export function ownerCandidates(
+  info: Info,
+  pulls: PullRow[],
+  sessions: StoredSession[],
+  pullsOf: (sessionId: string) => string[],
+): Candidate[] {
+  const since = info.since ?? "";
+  const live = sessions.filter((s) => !s.archived);
+  const sessionOf = new Map<string, string>();
+  for (const session of live) {
+    for (const url of pullsOf(session.id)) {
+      if (!sessionOf.has(url)) sessionOf.set(url, session.id);
+    }
+  }
+  const breaker = info.breaking ? sessionOf.get(info.breaking) : undefined;
+  const ours: Candidate[] = [];
+  const theirs: Candidate[] = [];
+  const fresh = pulls.filter((pr) => pr.createdAt >= since)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  for (const pr of fresh) {
+    const sessionId = sessionOf.get(pr.url);
+    const fixes = fixesBreak(pr, info);
+    const ref = {
+      key: pr.url,
+      pr: {
+        number: pr.number,
+        url: pr.url,
+        head: pr.headRefOid,
+        seen: pr.updatedAt ?? pr.createdAt,
+      },
+    };
+    if (sessionId && (fixes || sessionId === breaker)) {
+      ours.push({ ...ref, sessionId });
+    } else if (!sessionId && fixes && pr.author?.login) {
+      theirs.push({ ...ref, login: pr.author.login });
+    }
+  }
+  if (breaker && !ours.some((c) => c.sessionId === breaker)) {
+    ours.push({ key: `session:${breaker}`, sessionId: breaker });
+  }
+  return [...ours, ...theirs];
+}
 
 export interface Verdict {
   /** `pending`: nothing is red now, but a workflow whose last run failed is
@@ -213,6 +336,15 @@ export interface Info {
   sha: string | null;
   since: string | null;
   claim?: string;
+  /**
+   * The pull request that merged the first red commit: its URL, "" when it
+   * has none, left out until looked up (once a break).
+   */
+  breaking?: string;
+  /** Who is on it now, as helm last found. */
+  owner?: StoredOwner;
+  /** Owners that went quiet, as `key@head`: not taken again. */
+  stale?: string[];
 }
 
 type State = "green" | "red" | "not-now" | "fixing" | "claimed" | "spent";
@@ -268,6 +400,11 @@ export interface RedCiOptions {
   interrupt: (sessionId: string, note: string) => Promise<void>;
   /** Whether a session's log shows it opened or pushed to a pull request. */
   hasPull: (sessionId: string) => boolean;
+  /**
+   * The pull requests a session's log links, by URL: how helm tells which
+   * open PR is one of the user's sessions'. Left out, none is.
+   */
+  pullsOf?: (sessionId: string) => string[];
   /** The cards changed. */
   changed: (status: RedCiStatus) => void;
   /**
@@ -363,7 +500,10 @@ export class RedCiWatch {
       const verdict = await this.#look(repo, root);
       if (verdict === "gh-unusable") break;
       if (!verdict) continue;
-      if (shows) await this.#apply(repo, root, verdict);
+      if (shows) {
+        await this.#apply(repo, root, verdict);
+        if (verdict.state === "red") await this.#lookForOwner(repo, root);
+      }
       if (verdict.state === "green") this.#options.green?.(repo);
     }
     this.#active = active;
@@ -494,6 +634,92 @@ export class RedCiWatch {
     });
   }
 
+  /**
+   * Who is on a break offered to the user, from its open pull requests and
+   * the one that merged it. An owner whose PR closed, or that has not moved
+   * in `OWNER_STALE_MS`, is dropped, and the break waits on the user again.
+   * When gh says nothing, the owner found last stands until it goes stale.
+   */
+  async #lookForOwner(repo: string, root: string): Promise<void> {
+    const row = this.#row(repo);
+    if (!row || row.state !== "red" || !row.info?.sha) return;
+    const gh = (...args: string[]) => this.#options.run("gh", args, root);
+    let info: Info = row.info;
+    if (info.breaking === undefined) {
+      const merged = await gh(
+        "api",
+        `repos/${repo}/commits/${info.sha}/pulls`,
+        "--jq",
+        ".[].html_url",
+      );
+      if (merged.ok) {
+        info = { ...info, breaking: merged.stdout.trim().split("\n")[0] };
+      }
+    }
+    const list = await gh(
+      "pr",
+      "list",
+      "-R",
+      repo,
+      "--state",
+      "open",
+      "--limit",
+      "30",
+      "--json",
+      PULL_FIELDS,
+    );
+    let pulls: PullRow[] | null = null;
+    if (list.ok) {
+      try {
+        const parsed = JSON.parse(list.stdout);
+        if (Array.isArray(parsed)) {
+          pulls = (parsed as PullRow[]).filter((pr) =>
+            typeof pr?.url === "string" && typeof pr.title === "string" &&
+            typeof pr.createdAt === "string"
+          );
+        }
+      } catch { /* unread: as if gh said nothing */ }
+    }
+    const now = this.#now();
+    const stale = new Set(info.stale ?? []);
+    const staleKey = (c: Candidate) => `${c.key}@${c.pr?.head ?? ""}`;
+    let owner: StoredOwner | undefined;
+    if (pulls) {
+      const sessions = this.#options.sessions().filter((s) =>
+        s.repoRoot === root
+      );
+      const candidates = ownerCandidates(
+        info,
+        pulls,
+        sessions,
+        this.#options.pullsOf ?? (() => []),
+      );
+      for (const candidate of candidates) {
+        if (stale.has(staleKey(candidate))) continue;
+        const before = info.owner?.key === candidate.key
+          ? info.owner
+          : undefined;
+        const moved = before && before.pr?.head === candidate.pr?.head
+          ? before.moved
+          : before
+          ? now
+          : Date.parse(candidate.pr?.seen ?? info.since ?? "") || now;
+        if (now - moved > OWNER_STALE_MS) {
+          stale.add(staleKey(candidate));
+          continue;
+        }
+        owner = { ...candidate, moved };
+        break;
+      }
+    } else if (info.owner && now - info.owner.moved <= OWNER_STALE_MS) {
+      owner = info.owner;
+    }
+    const next: Info = { ...info, owner, stale: [...stale] };
+    if (JSON.stringify(next) !== JSON.stringify(row.info)) {
+      this.#write({ ...row, info: next });
+    }
+  }
+
   /** A fixer archived lets go of its break, which is not offered again. */
   #settleFixers(): void {
     const sessions = new Map(this.#options.sessions().map((s) => [s.id, s]));
@@ -533,7 +759,8 @@ export class RedCiWatch {
     }
     const sha7 = row.info.sha.slice(0, 7);
     // Held before the start is awaited, so a second click finds it taken.
-    this.#write({ ...row, state: "fixing", fixer: null });
+    const info = { ...row.info, owner: undefined };
+    this.#write({ ...row, info, state: "fixing", fixer: null });
     try {
       await this.#options.start({
         id,
@@ -543,7 +770,7 @@ export class RedCiWatch {
         worktree: `red-ci/${sha7}`,
         issuedBy,
       });
-      this.#write({ ...row, state: "fixing", fixer: id });
+      this.#write({ ...row, info, state: "fixing", fixer: id });
       return id;
     } catch (error) {
       this.#write(row);
@@ -641,7 +868,14 @@ export class RedCiWatch {
         since: row.info.since,
       };
       const fixer = row.fixer ? sessions.get(row.fixer) : undefined;
-      if (row.state === "red") cards.push({ ...base, state: "red" });
+      const owner = row.state === "red" ? row.info.owner : undefined;
+      if (owner) {
+        cards.push({
+          ...base,
+          state: "owned",
+          owner: ownerFor(owner, sessions),
+        });
+      } else if (row.state === "red") cards.push({ ...base, state: "red" });
       else if (row.state === "fixing" && !fixer?.archived) {
         cards.push({
           ...base,
@@ -702,6 +936,19 @@ export class RedCiWatch {
       new Date(this.#now()).toISOString(),
     );
   }
+}
+
+/** An owner as the page shows it. */
+function ownerFor(
+  owner: StoredOwner,
+  sessions: Map<string, StoredSession>,
+): RedCiOwner {
+  const session = owner.sessionId ? sessions.get(owner.sessionId) : undefined;
+  return {
+    ...(session ? { session: { id: session.id, title: session.title } } : {}),
+    ...(owner.login ? { login: owner.login } : {}),
+    ...(owner.pr ? { pr: { number: owner.pr.number, url: owner.pr.url } } : {}),
+  };
 }
 
 function emptyInfo(): Info {

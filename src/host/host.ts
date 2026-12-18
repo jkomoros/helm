@@ -1780,6 +1780,7 @@ export class AgentHost implements HostApi {
         });
       },
       hasPull: (sessionId) => this.#linkedPulls(sessionId).length > 0,
+      pullsOf: (sessionId) => this.#linkedPulls(sessionId),
       changed: (redCi) => this.#notify({ type: "red-ci", redCi }),
       waited: () => this.#waits.ciWaited(),
       green: (repo) => this.#waits.ciGreen(repo),

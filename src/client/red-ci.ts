@@ -25,12 +25,25 @@ export function redCardText(card: RedCiCard, now = new Date()): string {
   const since = `since ${card.sha.slice(0, 7)}, ${sinceLabel(card.since, now)}`;
   switch (card.state) {
     case "red":
-      return `${card.repo} main is red · ${workflows} · ${since}`;
+      return `${card.repo} main is red · ${workflows} · ${since} · no one ` +
+        "on it yet";
+    case "owned":
+      return `${card.repo} main is red · ${ownerText(card)}`;
     case "fixing":
       return `${card.repo} main red · fixing in`;
     case "claimed":
       return `${card.repo} main red · claimed: ${card.claim ?? ""}`;
   }
+}
+
+/**
+ * "Fix lint is on it (PR #12)", "bob is on it (PR #12)": who helm found on
+ * the break, by session title or GitHub login.
+ */
+export function ownerText(card: RedCiCard): string {
+  const owner = card.owner ?? {};
+  const who = owner.session?.title ?? owner.login ?? "someone";
+  return `${who} is on it${owner.pr ? ` (PR #${owner.pr.number})` : ""}`;
 }
 
 /** The cards that wait on the user: only those offered, not yet answered. */

@@ -295,10 +295,62 @@ minutes. Not in v1.
   `issuedBy`, so only the user's own command can start one, on the automatically
   picked non-reserve account as any start is, in the user's default mode.
 
-Left out of v1: the hint of a session's PR opened since the break (section 3),
-and the one line sent to a running fixer when another workflow goes red. A key
-is the oldest red SHA among the 30 newest runs; a red streak longer than that
-keeps the key it had.
+Left out of v1: the one line sent to a running fixer when another workflow goes
+red. The hint of a session's PR opened since the break (section 3) became "Who's
+on it", below. A key is the oldest red SHA among the 30 newest runs; a red
+streak longer than that keeps the key it had.
+
+## Who's on it (2026-12-18)
+
+The user clicked Fix it on a red main, and the fixer found that one of their own
+sessions had merged the breaking PR and opened the fix seven minutes earlier. A
+card asking "fix it?" while one of the user's own sessions is on it costs a
+click and a fixer's turn for nothing. So before the card asks, helm looks for
+who is on it, with two cheap `gh` calls and what it already knows of sessions:
+
+- `gh api repos/<repo>/commits/<sha>/pulls`, once a break: the pull request that
+  merged the first red commit.
+- `gh pr list --state open --limit 30`, each tick while the break waits on the
+  user: the open PRs, with title, body, branch, head and author.
+
+A session's PRs are the PR links in its log (`pullsOf`, as the lifecycle line
+reads them). Then, best first:
+
+1. **One of the user's live sessions**, with an open PR opened since the break
+   that says it fixes it, or any PR opened since the break by the session whose
+   PR merged it.
+2. **That session itself**, with no PR yet: by the user's rules, the session
+   that merged a break owns main until it is green.
+3. **Someone else**: an open PR opened since the break, not of the user's
+   sessions, that says it fixes it.
+4. **No one.**
+
+"Says it fixes it" (`fixesBreak`) is narrow on purpose: the title, body or
+branch names the first red commit, or says main or CI is red or broken, or fixes
+main or CI, or is a revert, or fixes a red workflow by name. A miss shows "no
+one on it yet", which is what v1 showed.
+
+The card then reads:
+
+- "acme/app main is red · _Fix lint_ is on it (PR #12)": a quiet line, the
+  session's title linking to it, nothing to press. Not Needs you.
+- "acme/app main is red · bob is on it (PR #12)": a quiet line linking to the
+  PR, with Fix anyway and Off for this repo in its menu only.
+- "acme/app main is red · lint · since abc1234, 14:02 · no one on it yet": the
+  card of v1, Fix it / Not now / Off for this repo, in Needs you.
+
+**When the owner goes quiet.** An owner's PR that closes drops out of the open
+list, so the owner goes. One whose PR has not moved for 30 minutes
+(`OWNER_STALE_MS`) while main stays red is dropped too, and the break waits on
+the user again (with the chime of a new card). "Moved" is its `updatedAt` when
+first found, then each new head helm sees; a session with no PR moves only at
+the break. An owner dropped for going quiet is not taken again until its PR has
+a new head. When `gh pr list` fails, the owner found last stands until it goes
+quiet.
+
+**Not owners.** A session parked on the repo's `ci-green` is waiting for someone
+else to fix main, not fixing it, so it does not count. A running fixer is the
+lock, as before. A fixer started with Fix anyway takes the break as Fix it does.
 
 ## Waiting for green (`wait_for_green`)
 

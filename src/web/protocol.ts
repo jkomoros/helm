@@ -18,6 +18,7 @@ import {
 } from "../host/claims/types.ts";
 import type { AllowRule } from "../host/allow-rules.ts";
 import type { Dream } from "../host/dreams.ts";
+import type { BurnReport } from "../host/spend.ts";
 import type { SpareRun } from "../host/spare-run.ts";
 import { MAX_RELATED } from "../host/related-note.ts";
 import {
@@ -211,6 +212,8 @@ export type ServerMessage =
   | { type: "overview"; overview: SessionOverview }
   /** The answer to `landing`. */
   | { type: "landing"; landing: FamilyLanding }
+  /** The answer to `burn`. */
+  | { type: "burn"; report: BurnReport }
   | { type: "error"; message: string };
 
 /** A command as the page sends it: the server fills in who issued it. */
@@ -233,6 +236,8 @@ export type ClientMessage =
    * looked up again rather than reused.
    */
   | { type: "landing"; sessionId: string; fresh?: boolean }
+  /** Where each provider's quota went over the last day (docs/spend.md). */
+  | { type: "burn" }
   /**
    * Agrees to an update, or takes that back. With `now`, sessions at work are
    * cut off and resumed rather than waited for.
@@ -1215,6 +1220,8 @@ export function parseClientMessage(
         sessionId: text(raw.sessionId, "sessionId", 100),
         fresh: raw.fresh === true,
       };
+    case "burn":
+      return { type: "burn" };
     case "landing":
       return {
         type: "landing",

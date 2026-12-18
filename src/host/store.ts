@@ -375,6 +375,14 @@ export interface AttentionState {
 
 export type NewEvent = Omit<EventRecord, "seq" | "ts" | "sessionId">;
 
+/** An event as the burn view reads it: its native cut to what it meters. */
+export interface BurnEvent {
+  seq: number;
+  kind: string;
+  text: string | null;
+  native: Record<string, unknown>;
+}
+
 export interface NewHeldAct {
   id: string;
   sessionId: string;
@@ -2064,6 +2072,70 @@ export class Store {
       "DELETE FROM limit_samples WHERE at < ?",
       at - SAMPLES_KEPT_MS,
     );
+  }
+
+  /**
+   * For the burn view (docs/burn.md): each session updated since `since`
+   * (ISO) with its events of these kinds logged since then, oldest first,
+   * and the newest of `before` kinds logged before it. Only the fields the
+   * meter and the view read are kept of `native`, so a day of a busy log is
+   * not parsed whole.
+   */
+  burnEvents(
+    since: string,
+    kinds: string[],
+    before: string[],
+  ): Map<string, { starter: EventRecord | null; events: BurnEvent[] }> {
+    const out = new Map<
+      string,
+      { starter: EventRecord | null; events: BurnEvent[] }
+    >();
+    const ids = this.#all(
+      "SELECT id FROM sessions WHERE updated_at >= ?",
+      since,
+    ).map((row) => row.id as string);
+    for (const id of ids) {
+      const events = this.#all(
+        `SELECT kind, text, json_object(
+           'message', json_object(
+             'id', json_extract(native, '$.message.id'),
+             'usage', json_extract(native, '$.message.usage')),
+           'usage', json_extract(native, '$.usage'),
+           'params', json_extract(native, '$.params'),
+           'origin', json_extract(native, '$.origin'),
+           'issuedBy', json_extract(native, '$.issuedBy'),
+           'heldAct', json_object(
+             'digest', json_extract(native, '$.heldAct.digest'),
+             'toolName', json_extract(native, '$.heldAct.toolName'))
+         ) AS slim, seq
+         FROM events
+         WHERE session_id = ? AND kind IN (${
+          kinds.map(() => "?").join(", ")
+        }) AND ts >= ?
+         ORDER BY seq`,
+        id,
+        ...kinds,
+        since,
+      ).map((row): BurnEvent => ({
+        seq: row.seq as number,
+        kind: row.kind as string,
+        text: row.text as string | null,
+        native: JSON.parse(row.slim as string),
+      }));
+      if (events.length === 0) continue;
+      const starter = this.#get(
+        `SELECT * FROM events
+         WHERE session_id = ? AND kind IN (${
+          before.map(() => "?").join(", ")
+        }) AND seq < ?
+         ORDER BY seq DESC LIMIT 1`,
+        id,
+        ...before,
+        events[0].seq,
+      );
+      out.set(id, { starter: starter ? eventFromRow(starter) : null, events });
+    }
+    return out;
   }
 
   /** The figures kept for a window since `since` (ms), oldest first. */

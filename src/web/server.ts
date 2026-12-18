@@ -326,6 +326,10 @@ export function createHandler(options: WebServerOptions) {
         });
         return;
       }
+      case "burn": {
+        send(connection, { type: "burn", report: host.burn() });
+        return;
+      }
       case "details": {
         const details = await host.sessionDetails(
           message.sessionId,

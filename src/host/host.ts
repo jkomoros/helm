@@ -75,6 +75,7 @@ import {
   type QuietStatus,
 } from "./quiet.ts";
 import {
+  BURN_KINDS as METERED_KINDS,
   CARRY_ON_TEXT,
   Coordinator,
   COORDINATOR_NUDGE,
@@ -82,6 +83,17 @@ import {
   COORDINATOR_RELEASE,
   type CoordinatorConfig,
 } from "./coordinator.ts";
+import {
+  BURN_SPAN_MS,
+  type BurnReport,
+  burnReport,
+  climbs,
+  HELD_KIND,
+  type SessionTally,
+  STARTER_KINDS,
+  starterOf,
+  TallyBuilder,
+} from "./spend.ts";
 import {
   type AgentAnswer,
   type AgentCall,
@@ -650,6 +662,8 @@ const RESUME_LOOKBACK = 200;
 const CONTEXT_LOOKBACK = 60;
 /** Resumes in a row with no word from the agent before helm leaves it be. */
 const MAX_FRUITLESS_RESUMES = 2;
+/** How long the burn view's figures are reused. */
+const BURN_CACHE_MS = 2 * 60_000;
 /** The newest agent messages and tool results that mention GitHub. */
 const LINK_SCAN = 200;
 /** More events than a session's log holds. */
@@ -3149,6 +3163,63 @@ export class AgentHost implements HostApi {
   /** Runs the bus's burn watch now; the host runs it once a minute. */
   checkBurn(): string[] {
     return this.#bus?.checkBurn() ?? [];
+  }
+
+  #burnCache: { at: number; report: BurnReport } | null = null;
+
+  /**
+   * Where each provider's quota went over the last day (docs/spend.md). Read
+   * from the log, so worked out again at most every two minutes.
+   */
+  burn(): BurnReport {
+    const now = this.#now();
+    if (this.#burnCache && now - this.#burnCache.at < BURN_CACHE_MS) {
+      return this.#burnCache.report;
+    }
+    const since = now - BURN_SPAN_MS;
+    const read = this.#store.burnEvents(
+      new Date(since).toISOString(),
+      [...METERED_KINDS, ...STARTER_KINDS, HELD_KIND],
+      STARTER_KINDS,
+    );
+    const sessions = this.#store.listSessions();
+    const byId = new Map(sessions.map((session) => [session.id, session]));
+    const tallies: SessionTally[] = [];
+    for (const [id, { starter, events }] of read) {
+      const session = byId.get(id);
+      if (!session) continue;
+      const tally = new TallyBuilder(
+        id,
+        session.provider,
+        starter ? starterOf(starter.kind, starter.native) : null,
+      );
+      for (const event of events) {
+        tally.add(event.kind, event.native, event.text);
+      }
+      tallies.push(tally.build());
+    }
+    const report = burnReport({
+      sessions: sessions.map((session) => ({
+        id: session.id,
+        title: session.title,
+        provider: session.provider,
+        profile: session.profile,
+        model: session.model ?? null,
+        parentId: session.parentId ?? null,
+        status: session.status,
+        archived: session.archived,
+      })),
+      tallies,
+      climbs: climbs(
+        this.#store.limitSamples(since - 6 * 3_600_000, "seven_day"),
+        since,
+        now,
+      ),
+      since,
+      until: now,
+    });
+    this.#burnCache = { at: now, report };
+    return report;
   }
 
   /**

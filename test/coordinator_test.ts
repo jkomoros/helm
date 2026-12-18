@@ -48,7 +48,7 @@ Deno.test("burn: a Claude message repeated per content block counts once", () =>
   assertEquals(burnOfEvents("claude", events), 100);
 });
 
-Deno.test("burn: Codex's last call; Antigravity is not metered", () => {
+Deno.test("burn: Codex's last call; Antigravity's turn at its end", () => {
   // inputTokens 900, outputTokens 100, nothing cached: 900 + 500.
   assertEquals(
     burnOf(
@@ -62,6 +62,21 @@ Deno.test("burn: Codex's last call; Antigravity is not metered", () => {
   assertEquals(
     burnOf("antigravity", "acp.usage_update", { update: { used: 5 } }).burn,
     0,
+  );
+  // 1000 fresh + 0.1 × 20000 cached + 5 × 100 output.
+  assertEquals(
+    burnOf("antigravity", "result", {
+      stopReason: "end_turn",
+      usage: {
+        inputTokens: 1000,
+        outputTokens: 100,
+        cachedReadTokens: 20_000,
+        cachedWriteTokens: 0,
+        thoughtTokens: 60,
+        totalTokens: 21_100,
+      },
+    }).burn,
+    3500,
   );
 });
 

@@ -561,6 +561,7 @@ export const ESCAPE_ORDER = [
   "directory-dialog",
   "interrupt-dialog",
   "running",
+  "spend",
   "feedback",
   "text-box",
   "subagent",

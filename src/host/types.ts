@@ -8,6 +8,7 @@
 import type { BrowserView } from "../browser/view.ts";
 import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
+import type { BurnReport } from "./spend.ts";
 import type { SpareRun } from "./spare-run.ts";
 import type {
   ClaimAction,
@@ -2856,6 +2857,8 @@ export interface HostApi {
    */
   browserView(): BrowserView | undefined;
   limits(): ProfileLimit[];
+  /** Where each provider's quota went over the last day (docs/spend.md). */
+  burn(): BurnReport;
   /**
    * What the details rail shows beyond the session's record. A recent answer
    * is reused unless `fresh`. Undefined for a session that does not exist.

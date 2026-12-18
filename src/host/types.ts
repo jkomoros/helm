@@ -2388,8 +2388,19 @@ export interface RemoteCpuStatus {
   lastAt: number | null;
   /** A metric is hot. */
   hot: boolean;
-  /** Why there is no data: "exited 255", "silent". */
+  /**
+   * Why there is no data: "exited 1: ERROR: ...", "silent for 2 min". Only
+   * while there is no fresh sample.
+   */
   error?: string;
+  /**
+   * The command's stderr says a sign-in is needed (`signInFix` in
+   * cpu-watch.ts): what to run, "gcloud auth login", or "" for a sign-in
+   * with no known command.
+   */
+  signIn?: string;
+  /** The last lines the command wrote to stderr, when it last ended. */
+  stderr?: string[];
 }
 
 /** Quiet mode as the pages are told it (docs/quiet.md). */

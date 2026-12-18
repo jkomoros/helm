@@ -1580,6 +1580,17 @@ button.plain.show-done.open .chevron {
   font-style: italic;
 }
 
+.remote-cpu-chip.signin .metric.off .value {
+  color: var(--waiting);
+  font-style: normal;
+  font-weight: 650;
+}
+
+.remote-cpu-chip.error .metric.off .value {
+  color: var(--error);
+  font-style: normal;
+}
+
 .cpu-head {
   display: flex;
   align-items: center;

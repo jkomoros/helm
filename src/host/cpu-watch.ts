@@ -17,6 +17,12 @@
  * comes back to the start once a sample arrives. Half an hour of samples
  * is kept in memory, nothing on disk: after a restart of helm the graph
  * starts empty.
+ *
+ * When a run ends with no data, the chip says why: its exit status and the
+ * last line it wrote to stderr, and "needs sign-in" when that stderr matches
+ * a known sign-in prompt (`SIGN_IN`). stderr is read for that alone, never
+ * for samples; a command that sends it to /dev/null leaves helm only the
+ * exit status, and the chip says so.
  */
 
 import type {
@@ -144,6 +150,57 @@ function round(value: number): number {
   return Math.round(value * 10) / 10;
 }
 
+/** How many of a run's last stderr lines are kept. */
+export const STDERR_LINES = 12;
+/** A kept stderr line is cut to this. */
+const STDERR_WIDTH = 300;
+
+/**
+ * stderr that means a sign-in has lapsed, and what to run for it ("" when
+ * there is no one command). The first match wins: the specific ones first.
+ */
+export const SIGN_IN: readonly { pattern: RegExp; fix: string }[] = [
+  {
+    pattern:
+      /gcloud auth login|reauthentication|do not currently have an active account|problem refreshing your current auth tokens/i,
+    fix: "gcloud auth login",
+  },
+  {
+    pattern: /aws sso login|sso session .* (has )?expired/i,
+    fix: "aws sso login",
+  },
+  { pattern: /\baz login\b|AADSTS\d+/i, fix: "az login" },
+  { pattern: /Permission denied \(publickey/i, fix: "ssh-add" },
+  {
+    pattern:
+      /\b(not|no longer) (logged|signed) in\b|please (log|sign) ?in\b|(credentials|token) (have|has) expired/i,
+    fix: "",
+  },
+];
+
+/** What a run's stderr says to run to sign in again, or null for none. */
+export function signInFix(lines: readonly string[]): string | null {
+  const text = lines.join("\n");
+  for (const { pattern, fix } of SIGN_IN) if (pattern.test(text)) return fix;
+  return null;
+}
+
+/**
+ * The stderr line that best says what went wrong: the last that reads as an
+ * error ("ERROR: ...", "ssh: ...: Permission denied"), else the last.
+ */
+export function stderrReason(lines: readonly string[]): string {
+  const kept = lines.map((l) => l.trim()).filter(Boolean);
+  return kept.findLast((l) =>
+    /^(error|fatal)\b|\berror:|denied|not found|refused|timed out/i.test(l)
+  ) ?? kept.at(-1) ?? "";
+}
+
+/** A command that throws its stderr away: helm can say less of why. */
+export function discardsStderr(command: string): boolean {
+  return /(^|\s)2>\s*\/dev\/null|&>\s*\/dev\/null/.test(command);
+}
+
 export interface Sample {
   at: number;
   values: Values;
@@ -156,6 +213,7 @@ export function remoteStatus(
   now: number,
   config: Pick<CpuWatchConfig, "hotPercent" | "hotMinutes">,
   error?: string,
+  stderr: string[] = [],
 ): RemoteCpuStatus {
   const kept = samples.filter((s) => s.at > now - WINDOW_MS);
   const metrics: RemoteMetric[] = [];
@@ -183,6 +241,10 @@ export function remoteStatus(
     lastAt: last?.at ?? null,
     hot: metrics.some((m) => m.hot),
     ...(error && !fresh ? { error } : {}),
+    ...(error && !fresh && stderr.length ? { stderr } : {}),
+    ...(error && !fresh && signInFix(stderr) !== null
+      ? { signIn: signInFix(stderr)! }
+      : {}),
   };
 }
 
@@ -229,28 +291,51 @@ export interface Stream {
   kill(): void;
   /** How it ended: "exited 255". */
   status: Promise<string>;
+  /** The last lines it wrote to stderr (`STDERR_LINES`), if it is read. */
+  stderr?(): string[];
 }
 
 export type Spawn = (command: string) => Stream;
 
-/** `/bin/sh -c command`, stdout piped, stderr dropped. */
+/**
+ * `/bin/sh -c command`, stdout piped as lines; of stderr, only the last
+ * `STDERR_LINES` lines are kept, to say why it ended.
+ */
 export function shellSpawn(command: string): Stream {
   const child = new Deno.Command("/bin/sh", {
     args: ["-c", command],
     stdin: "null",
     stdout: "piped",
-    stderr: "null",
+    stderr: "piped",
   }).spawn();
   const lines = child.stdout
     .pipeThrough(new TextDecoderStream())
     .pipeThrough(splitLines());
+  const errors: string[] = [];
+  const drained = (async () => {
+    try {
+      for await (
+        const line of child.stderr
+          .pipeThrough(new TextDecoderStream())
+          .pipeThrough(splitLines())
+      ) {
+        if (!line.trim()) continue;
+        errors.push(line.slice(0, STDERR_WIDTH));
+        if (errors.length > STDERR_LINES) errors.shift();
+      }
+    } catch { /* it broke off */ }
+  })();
   let exited = false;
-  const status = child.status.then((s) => {
+  const status = child.status.then(async (s) => {
     exited = true;
+    // What it wrote last may still be in the pipe; a grandchild holding
+    // stderr open is not waited for.
+    await Promise.race([drained, new Promise((r) => setTimeout(r, 300))]);
     return s.signal ? `stopped by ${s.signal}` : `exited ${s.code}`;
   });
   return {
     lines,
+    stderr: () => [...errors],
     kill() {
       // Only while the shell lives: after, its pid may be another's.
       if (exited) return;
@@ -337,6 +422,8 @@ function freshKey(status: RemoteCpuStatus[]): string {
 class Remote {
   samples: Sample[] = [];
   error = "starting";
+  /** The last run's stderr, when it ended. */
+  stderr: string[] = [];
   stream: Stream | null = null;
   startedAt = 0;
   /** The watchdog killed this run for saying nothing. */
@@ -381,6 +468,7 @@ export class CpuWatch {
         now,
         this.#options.config,
         remote.error,
+        remote.stderr,
       )
     );
   }
@@ -496,10 +584,26 @@ export class CpuWatch {
       if (remote.stream !== stream) return;
       remote.stream = null;
       if (this.#stopped) return;
-      remote.error = remote.silenced ? "silent" : how;
+      remote.stderr = stream.stderr?.() ?? [];
+      remote.error = this.#why(remote, how);
       this.#changed(true);
       this.#retry(remote);
     })();
+  }
+
+  /** "silent for 2 min", "exited 1: ERROR: ...". */
+  #why(remote: Remote, how: string): string {
+    if (remote.silenced) {
+      const silent = this.#options.silentMs ?? SILENT_MS;
+      return silent >= 60_000
+        ? `silent for ${Math.round(silent / 60_000)} min`
+        : `silent for ${Math.round(silent / 1000)} s`;
+    }
+    const line = stderrReason(remote.stderr);
+    if (line) return `${how}: ${line}`;
+    return discardsStderr(remote.spec.command)
+      ? `${how} (its stderr goes to /dev/null, so helm cannot say why)`
+      : how;
   }
 
   #retry(remote: Remote): void {

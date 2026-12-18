@@ -34,7 +34,18 @@ export interface BrowserToolsOptions {
   ): Promise<ToolOutcome>;
   /** What to call another session, in a refusal. */
   titleOf(sessionId: string): string;
+  /**
+   * Called as the agent drives the browser: it marks GUI work (keep awake
+   * holds the display on for it), and resolves with a note for the agent
+   * when the Mac's screen is locked, or null.
+   */
+  guiWork?(): Promise<string | null>;
 }
+
+/** What an agent is told when it does GUI work on a locked Mac. */
+export const LOCKED_NOTE =
+  "The Mac's screen is locked: GUI apps, screen capture and computer use " +
+  "won't work until the user unlocks it.";
 
 /** What the agent is told of the browser, with its tools. */
 export const BROWSER_INSTRUCTIONS =
@@ -63,6 +74,14 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
   ): Promise<ToolOutcome> {
     const reason = refusal();
     if (reason !== null) return refused(reason);
+    const note = await options.guiWork?.().catch(() => null) ?? null;
+    const outcome = await drive(act);
+    return note ? { ...outcome, text: `${outcome.text}\n\n${note}` } : outcome;
+  }
+
+  async function drive(
+    act: (page: Page) => Promise<ToolOutcome>,
+  ): Promise<ToolOutcome> {
     let page: Page;
     try {
       page = await browser.page(sessionId, sites());

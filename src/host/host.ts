@@ -196,7 +196,11 @@ import type {
   ToolOutcome,
 } from "./driver.ts";
 import { machineTools } from "./machine-tools.ts";
-import { BROWSER_INSTRUCTIONS, browserTools } from "./browser-tools.ts";
+import {
+  BROWSER_INSTRUCTIONS,
+  browserTools,
+  LOCKED_NOTE,
+} from "./browser-tools.ts";
 import type { Browser } from "../browser/browser.ts";
 import { siteAllows, SITES_MAX } from "../browser/sites.ts";
 import type { BrowserView } from "../browser/view.ts";
@@ -617,7 +621,7 @@ export interface HostOptions {
    * and reads the screen's lock. Left out, or with no `power`, never held.
    */
   keepAwake?: {
-    hold: () => AwakeHold;
+    hold: (display: boolean) => AwakeHold;
     locked: () => Promise<boolean | null>;
   };
   /**
@@ -6587,6 +6591,12 @@ export class AgentHost implements HostApi {
           request: (sites, why, signal) =>
             this.#holdBrowserRequest(session.id, sites, why, signal),
           titleOf: (id) => this.#store.session(id)?.title || "untitled",
+          guiWork: async () => {
+            const keepAwake = this.#keepAwake;
+            if (!keepAwake) return null;
+            keepAwake.guiWork();
+            return await keepAwake.readLocked() === true ? LOCKED_NOTE : null;
+          },
         })
         : []),
     ];

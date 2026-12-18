@@ -330,7 +330,12 @@ Two halves with a narrow boundary between them, in one process for now.
   changes. The user's switch is "Keep Mac awake" in the header's ⋯, kept across
   restarts; a line in the sidebar says when it holds, and `helm_status` tells
   agents. Wi-Fi is not a condition: macOS hides the network's name from tools
-  without Location permission.
+  without Location permission. GUI work is the exception to "the display still
+  sleeps": while it holds and an agent has driven helm's browser within the same
+  grace, the hold is `caffeinate -d -i`, so the display stays on (the line says
+  "· display on for browser work"), and drops back to `-i` when that ends. A
+  browser tool used on a locked screen tells the agent so, and `helm_status`
+  says whether the screen is locked.
 
 - Stopping what runs. The user can interrupt any working session with a message
   (its menu, the header's Interrupt…, ⇧↵ in ⌘K): its turn stops now and their

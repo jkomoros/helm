@@ -3630,12 +3630,14 @@ export class AgentHost implements HostApi {
       this.#overviewOf(head.id).isParked() ? head.id : null,
       reviewers,
       this.#burnOfHead(head),
-      (childId, messageId) => this.#proposalState(childId, messageId),
+      (childId, messageId) =>
+        this.#proposalState(sessionId, childId, messageId),
     );
   }
 
   /** Where a session a mark proposed got to, for the mark's card. */
   #proposalState(
+    proposerId: string,
     childId: string,
     messageId: string,
   ): OverviewProposal["state"] {
@@ -3647,7 +3649,12 @@ export class AgentHost implements HostApi {
       (event.native as BusReceived).messageId === messageId
     );
     if (!held) return "started";
-    return this.#store.session(childId)?.archived ? "gone" : "held";
+    // Only what the mark's Approve would start reads "will start": not one
+    // archived, nor one taken from under the proposer since.
+    return this.#bus?.stillHeld(proposerId, [{ sessionId: childId, messageId }])
+        .length
+      ? "held"
+      : "gone";
   }
 
   /**
@@ -8519,25 +8526,34 @@ export class AgentHost implements HostApi {
       // repository: the user saw them on the card they decided on, so an
       // approval starts them, and a push back declines them. Only those
       // listed: one proposed since waits on its own card.
-      const answered = this.#answerProposals(
-        session,
-        mark!.native as MarkEvent,
-        native.verdict === "approve",
-        command.issuedBy,
-      );
+      // They are answered after the decision is written, so none starts
+      // without a decision in the log to say why.
+      const listed = (mark!.native as MarkEvent).proposals ?? [];
+      const toStart = native.verdict === "approve" && this.#bus &&
+          !session.archived
+        ? this.#bus.stillHeld(sessionId, listed)
+        : [];
+      const answer = () =>
+        this.#answerProposals(
+          session,
+          mark!.native as MarkEvent,
+          native.verdict === "approve",
+          command.issuedBy,
+        );
       if (
         native.verdict !== "approve" || told || version === undefined ||
         label === null || session.role === "claims" || session.archived ||
         session.overage === "held"
       ) {
         const record = this.#append(sessionId, decidedEvent(native));
+        answer();
         return { seq: record.seq };
       }
       // The decision and helm's note of it are written together, so a
       // restart finds both or neither. A session left "working" with the
       // note unanswered is resumed with it after a restart, once, as any
       // of helm's own words are.
-      const text = approvalNote(label, version, native.note, answered);
+      const text = approvalNote(label, version, native.note, toStart);
       const origin: InputOrigin = { kind: "system", reason: APPROVED_REASON };
       const [record] = this.#appendAll([
         [sessionId, decidedEvent(native)],
@@ -8551,6 +8567,7 @@ export class AgentHost implements HostApi {
           }),
         ],
       ]);
+      answer();
       if (session.status !== "waiting") this.#setStatus(sessionId, "working");
       // Behind whatever the session's queue holds, as a prompt would be; it
       // joins a running turn, or starts one.

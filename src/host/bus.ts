@@ -4692,6 +4692,21 @@ export class Bus {
    * only while each is the same brief, from the same proposer, still held:
    * one proposed since is not touched. Returns the ones answered.
    */
+  /** Those of `listed` that still wait, as `answerProposals` would answer. */
+  stillHeld<T extends Pick<MarkProposal, "sessionId" | "messageId">>(
+    proposerId: string,
+    listed: T[],
+  ): T[] {
+    const still = new Set(
+      this.heldProposals(proposerId).map((each) =>
+        `${each.sessionId}\n${each.messageId}`
+      ),
+    );
+    return listed.filter((each) =>
+      still.has(`${each.sessionId}\n${each.messageId}`)
+    );
+  }
+
   answerProposals(
     proposerId: string,
     listed: MarkProposal[],
@@ -4701,15 +4716,7 @@ export class Bus {
     const { store } = this.#port;
     const sessions = store.listSessions();
     const answered: MarkProposal[] = [];
-    const still = new Set(
-      this.heldProposals(proposerId).map((each) =>
-        `${each.sessionId}\n${each.messageId}`
-      ),
-    );
-    for (const proposal of listed) {
-      if (!still.has(`${proposal.sessionId}\n${proposal.messageId}`)) {
-        continue;
-      }
+    for (const proposal of this.stillHeld(proposerId, listed)) {
       const child = store.session(proposal.sessionId)!;
       const received = store.busReceived(child.id, proposal.messageId);
       if (!received) continue;

@@ -1752,6 +1752,9 @@ export class AgentHost implements HostApi {
       },
       run: this.#git,
       check: this.#waitCheck,
+      ...(options.config.dataDir
+        ? { followDir: join(options.config.dataDir, "follow") }
+        : {}),
       env: () => childEnv(Deno.env.toObject()),
       helm: {
         granted: (sessionId) => this.#machinesOf(sessionId),

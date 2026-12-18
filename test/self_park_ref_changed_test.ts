@@ -1,6 +1,16 @@
-import { assert, assertEquals, assertStringIncludes } from "@std/assert";
+import {
+  assert,
+  assertEquals,
+  assertStringIncludes,
+  assertThrows,
+} from "@std/assert";
+import { selfParkConfig } from "../src/config.ts";
 import { waitLine } from "../src/client/attention.ts";
-import type { CheckOutcome, CheckRunner } from "../src/host/lifecycle.ts";
+import {
+  type CheckOutcome,
+  type CheckRunner,
+  runCheck,
+} from "../src/host/lifecycle.ts";
 import {
   DEFAULT_SELF_PARK_CONFIG,
   digestOf,
@@ -199,4 +209,161 @@ Deno.test("ref-changed: the baseline survives a restart", async () => {
   await look(r);
   assertEquals(given(r, id).length, 1);
   await r.host.stop();
+});
+
+/**
+ * A fake reader that follows: `show` prints the ticket; `follow` blocks
+ * until the test pushes a change (or fails it), as a server would.
+ */
+function followingReader() {
+  const state = {
+    shows: 0,
+    follows: [] as {
+      command: string[];
+      signal?: AbortSignal;
+      done: (outcome: CheckOutcome) => void;
+    }[],
+  };
+  const check: CheckRunner = (command, options) => {
+    if (command[1] === "show") {
+      state.shows++;
+      return Promise.resolve({
+        code: 0,
+        stdout: "tk-1: build is red\n",
+        stderr: "",
+        timedOut: false,
+      });
+    }
+    return new Promise((done) => {
+      state.follows.push({ command, signal: options.signal, done });
+      options.signal?.addEventListener(
+        "abort",
+        () => done({ code: null, stdout: "", stderr: "", timedOut: false }),
+      );
+    });
+  };
+  return { state, check };
+}
+
+const following: RefReader = {
+  ...tickets,
+  follow: ["tickets", "follow", "--seen", "{state}", "{ref}"],
+};
+
+async function followed() {
+  const reader = followingReader();
+  const followDir = await Deno.makeTempDir({ prefix: "helm-follow-test-" });
+  const r = await rig({
+    waitCheck: reader.check,
+    selfPark: { ...DEFAULT_SELF_PARK_CONFIG, refReaders: [following] },
+  });
+  const id = await r.start();
+  const call = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "ref-changed", ref: "tk-1" }],
+    summary: "alice replies on tk-1",
+  });
+  assertEquals(call.isError, false, call.text);
+  assertStringIncludes(call.text, "no polling");
+  r.finish(id, "Parked.");
+  await settle();
+  await r.host.waitWatch.tick();
+  return { r, id, reader: reader.state, followDir };
+}
+
+Deno.test("selfPark.refReaders: follow must name {ref}", () => {
+  const base = { name: "t", pattern: "x", command: ["t", "{ref}"] };
+  assertEquals(
+    selfParkConfig({ refReaders: [{ ...base, follow: ["t", "{ref}"] }] })
+      .refReaders[0].follow,
+    ["t", "{ref}"],
+  );
+  assertThrows(
+    () => selfParkConfig({ refReaders: [{ ...base, follow: ["t"] }] }),
+    Error,
+    "names {ref}",
+  );
+});
+
+Deno.test("ref-changed with a follow: woken when the server pushes a change, without polling", async () => {
+  const { r, id, reader, followDir } = await followed();
+  assertEquals(reader.follows.length, 1);
+  const [run] = reader.follows;
+  assertEquals(run.command.slice(0, 3), ["tickets", "follow", "--seen"]);
+  assert(run.command[3].endsWith("-0.seen"));
+  assertEquals(run.command[4], "tk-1");
+  // However long it waits, nothing polls, and the one follow stands.
+  const shows = reader.shows;
+  for (let i = 0; i < 4; i++) await look(r, 11 * 60_000);
+  assertEquals(reader.shows, shows);
+  assertEquals(reader.follows.length, 1);
+  assertEquals(record(r, id).wait!.next ?? null, null);
+
+  run.done({
+    code: 0,
+    stdout: "tk-1 alice commented: fixed in #12\n",
+    stderr: "",
+    timedOut: false,
+  });
+  await settle();
+  const woke = given(r, id);
+  assertEquals(woke.length, 1);
+  assertStringIncludes(woke[0].text, "alice commented: fixed in #12");
+  assertEquals(r.host.waitWatch.followingCount(), 0);
+  await r.host.stop();
+  await Deno.remove(followDir, { recursive: true });
+});
+
+Deno.test("ref-changed with a follow: a failing follow is said and run again; the user's word stops it", async () => {
+  const { r, id, reader } = await followed();
+  reader.follows[0].done({
+    code: 1,
+    stdout: "",
+    stderr: "error: not signed in\n",
+    timedOut: false,
+  });
+  await settle();
+  assertEquals(
+    record(r, id).wait!.problem,
+    "check failing: tickets: following tk-1 failed: error: not signed in",
+  );
+  // Not again at once: after a while.
+  await look(r, 60_000);
+  assertEquals(reader.follows.length, 1);
+  await look(r);
+  assertEquals(reader.follows.length, 2);
+  // A run that waited its time out is run again, quietly.
+  reader.follows[1].done({
+    code: null,
+    stdout: "",
+    stderr: "",
+    timedOut: true,
+  });
+  await settle();
+  await look(r, 15_000);
+  assertEquals(reader.follows.length, 3);
+  assertEquals(given(r, id).length, 0);
+
+  // The user speaks: the wait ends, and its follow is stopped.
+  const live = reader.follows[2];
+  r.host.waitWatch.userSpoke(id, "user");
+  assert(live.signal?.aborted);
+  await settle();
+  assertEquals(r.host.waitWatch.followingCount(), 0);
+  await r.host.stop();
+});
+
+Deno.test("runCheck: an aborted command is stopped", async () => {
+  const controller = new AbortController();
+  const started = Date.now();
+  const running = runCheck(["sleep", "30"], {
+    cwd: "/",
+    env: { PATH: Deno.env.get("PATH") ?? "/bin:/usr/bin" },
+    timeoutMs: 60_000,
+    signal: controller.signal,
+  });
+  setTimeout(() => controller.abort(), 50);
+  const outcome = await running;
+  assertEquals(outcome.code, null);
+  assertEquals(outcome.timedOut, false);
+  assert(Date.now() - started < 10_000);
 });

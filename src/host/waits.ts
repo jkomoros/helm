@@ -117,6 +117,13 @@ export interface RefReader {
   pattern: string;
   /** The program and its arguments. A first word `deno` is helm's own. */
   command: string[];
+  /**
+   * A command that waits until the ref changes, pushed by its server, and
+   * exits: 0 with what changed on stdout. `{ref}` is the ref; `{state}` a
+   * file of helm's, one per wait, that it may keep what it has seen in.
+   * Given, a `ref-changed` wait runs it instead of polling `command`.
+   */
+  follow?: string[];
   /** Where it runs; `~` is home. Left out, the session's directory. */
   cwd?: string;
 }
@@ -147,6 +154,8 @@ export const WATCH_MS = 10 * 60_000;
 export const COMMAND_TIMEOUT_MS = 60_000;
 /** How often a `ref-changed` wait's reader is run again. */
 export const REF_WATCH_MS = 5 * 60_000;
+/** How long one run of a reader's `follow` may wait before it is run anew. */
+export const FOLLOW_RUN_MS = 6 * 3600_000;
 /** How much of a changed ref's output its wake carries, from the end. */
 const REF_TAIL = 1500;
 const MAX_ACTION = 300;
@@ -227,8 +236,14 @@ export interface WaitPort {
   changed(sessionId: string): void;
   /** Runs gh and git. */
   run: Runner;
-  /** Runs a command a wait was approved with. */
+  /** Runs a command a wait was approved with, and readers' follows. */
   check: CheckRunner;
+  /**
+   * Where a reader's `follow` keeps what it has seen, one file per wait,
+   * so a change made while helm was down is told at the next run. Left
+   * out, a directory of its own under the system's temporary one.
+   */
+  followDir?: string;
   /** The environment a session's commands get. */
   env(): Record<string, string>;
   /**
@@ -379,6 +394,7 @@ export function conditionText(
 export function conditionHow(
   condition: WaitCondition,
   readers: string[] = [],
+  followed: string[] = [],
 ): string {
   switch (condition.kind) {
     case "time":
@@ -404,6 +420,11 @@ export function conditionHow(
     case "deployed":
       return `${condition.target}'s configured check, every 10 minutes`;
     case "ref-changed":
+      if (followed.includes(condition.reader)) {
+        return `the ${condition.reader} reader follows it, told by its ` +
+          "server of each change, no polling; a change wakes you, with what " +
+          "changed";
+      }
       return `helm runs the ${condition.reader} reader every ` +
         `${REF_WATCH_MS / 60_000} minutes; any change in what it prints ` +
         "wakes you, with its newest lines";
@@ -444,6 +465,11 @@ export class WaitWatch {
   #watchedAt = 0;
   /** When `ref-changed` readers last ran; 0 for never. */
   #refsWatchedAt = 0;
+  /** Readers' follows running now, by wait id and index. */
+  readonly #following = new Map<string, AbortController>();
+  /** When a follow that failed may be run again, by wait id and index. */
+  readonly #followRetry = new Map<string, number>();
+  #followTemp: string | null = null;
   /** Due usage-limit pauses held in their account's queue, as last gated. */
   #queued = new Map<string, { position: number; held: string | null }>();
   /** The newest look at each watched condition, by wait id and index. */
@@ -472,6 +498,22 @@ export class WaitWatch {
     return this.#readers().map((reader) => reader.name);
   }
 
+  /** The names of the readers that follow, rather than being polled. */
+  #followedNames(): string[] {
+    return this.#readers().flatMap((reader) =>
+      reader.follow ? [reader.name] : []
+    );
+  }
+
+  /** The reader that follows a ref-changed condition, if its reader can. */
+  #follower(condition: WaitCondition): RefReader | null {
+    if (condition.kind !== "ref-changed") return null;
+    const reader = this.#readers().find((each) =>
+      each.name === condition.reader
+    );
+    return reader?.follow ? reader : null;
+  }
+
   constructor(port: WaitPort) {
     this.#port = port;
   }
@@ -488,6 +530,8 @@ export class WaitWatch {
   stop(): void {
     clearInterval(this.#timer);
     this.#timer = undefined;
+    for (const controller of this.#following.values()) controller.abort();
+    this.#following.clear();
   }
 
   /** Rebuilds the cache from the logs. */
@@ -652,7 +696,11 @@ export class WaitWatch {
         return {
           kind: condition.kind,
           text: conditionText(condition, titleOf, this.#dreamTitle),
-          how: conditionHow(condition, this.#readerNames()),
+          how: conditionHow(
+            condition,
+            this.#readerNames(),
+            this.#followedNames(),
+          ),
           ...(last
             ? {
               last: { verdict: last.verdict, reason: last.reason, at: last.at },
@@ -662,7 +710,9 @@ export class WaitWatch {
       }),
       next: [
         ...times,
-        ...(wait.conditions.some((each) => each.kind === "ref-changed")
+        ...(wait.conditions.some((each) =>
+            each.kind === "ref-changed" && !this.#follower(each)
+          )
           ? [
             new Date(
               Math.max(this.#refsWatchedAt, Date.parse(wait.parkedAt)) +
@@ -670,7 +720,9 @@ export class WaitWatch {
             ).toISOString(),
           ]
           : []),
-        ...(wait.conditions.some((each) => isWatched(each))
+        ...(wait.conditions.some((each) =>
+            isWatched(each) && !this.#follower(each)
+          )
           ? [
             new Date(
               Math.max(this.#watchedAt, Date.parse(wait.parkedAt)) + WATCH_MS,
@@ -924,7 +976,7 @@ export class WaitWatch {
       "Any one of these wakes you, with a prompt that says which:",
       ...conditions.map((condition) =>
         `- ${conditionText(condition, titleOf, this.#dreamTitle)}: ${
-          conditionHow(condition, this.#readerNames())
+          conditionHow(condition, this.#readerNames(), this.#followedNames())
         }.`
       ),
       `If none has happened by ${shortTime(wait.deadline)}, the user is ` +
@@ -1204,6 +1256,7 @@ export class WaitWatch {
     );
     this.#open.delete(sessionId);
     this.#ended.set(sessionId, { seq: record.seq, end, wait: open.wait });
+    this.#unfollow(open.wait);
     this.#port.changed(sessionId);
     return true;
   }
@@ -1345,6 +1398,7 @@ export class WaitWatch {
         this.#ghCache = null;
       }
     }
+    if (!this.#port.quiet?.()) this.#follow(now);
     for (const [sessionId, open] of [...this.#open]) {
       for (const [index, each] of open.wait.conditions.entries()) {
         if (each.kind !== "text") continue;
@@ -1437,6 +1491,7 @@ export class WaitWatch {
     for (const [sessionId, { wait }] of this.#open) {
       for (const [index, condition] of wait.conditions.entries()) {
         if (!isWatched(condition) || (only && !only(condition))) continue;
+        if (this.#follower(condition)) continue;
         const key = watchKey(condition);
         const group = groups.get(key) ?? { condition, waiters: [] };
         group.waiters.push([sessionId, index]);
@@ -1870,6 +1925,116 @@ export class WaitWatch {
           "uploaded to it yet"
         : `no ${releaseWhat(condition)} yet`,
     );
+  }
+
+  /**
+   * Starts the follow of every open ref-changed wait whose reader follows,
+   * unless it runs already or failed lately. Its exit with output fires
+   * the wait; a run that waited its time out, or exited with nothing, is
+   * run again on the next tick; a failing one is said on the card and run
+   * again after `REF_WATCH_MS`.
+   */
+  #follow(now: number): void {
+    for (const [sessionId, { wait }] of this.#open) {
+      for (const [index, condition] of wait.conditions.entries()) {
+        const reader = this.#follower(condition);
+        if (!reader || condition.kind !== "ref-changed") continue;
+        const key = `${wait.id}:${index}`;
+        if (this.#following.has(key)) continue;
+        if ((this.#followRetry.get(key) ?? 0) > now) continue;
+        const controller = new AbortController();
+        this.#following.set(key, controller);
+        const state = this.#statePath(wait.id, index);
+        const command = reader.follow!.map((word, at) =>
+          at === 0 && word === "deno"
+            ? Deno.execPath()
+            : word.replaceAll("{ref}", condition.ref)
+              .replaceAll("{state}", state)
+        );
+        const cwd = reader.cwd ? homeOf(reader.cwd) : condition.cwd;
+        this.#port.check(command, {
+          cwd: existsSync(cwd) ? cwd : Deno.env.get("HOME") ?? "/",
+          env: this.#port.env(),
+          timeoutMs: FOLLOW_RUN_MS,
+          signal: controller.signal,
+        }).then((outcome) => {
+          if (this.#following.get(key) === controller) {
+            this.#following.delete(key);
+          }
+          if (controller.signal.aborted) return;
+          if (this.#open.get(sessionId)?.wait.id !== wait.id) return;
+          const at = new Date(this.#port.now()).toISOString();
+          if (outcome.code === 0 && outcome.stdout.trim()) {
+            this.#fire(
+              sessionId,
+              index,
+              `${condition.ref} changed. What ${reader.name} says ` +
+                `changed:\n${lastLines(outcome.stdout, REF_TAIL)}`,
+            );
+            return;
+          }
+          if (outcome.timedOut || outcome.code === 0) {
+            this.#looks.delete(key);
+            return;
+          }
+          const why = outcome.error ??
+            (tail(outcome.stderr ?? "") || tail(outcome.stdout) ||
+              `exited ${outcome.code ?? "on a signal"}`);
+          const look: Look = {
+            verdict: "error",
+            reason: oneLine(
+              `check failing: ${reader.name}: following ${condition.ref} ` +
+                `failed: ${why}`,
+            ).slice(0, 300),
+            at,
+          };
+          this.#looks.set(key, look);
+          this.#followRetry.set(key, this.#port.now() + REF_WATCH_MS);
+          if (this.#logged.get(key) !== look.reason) {
+            this.#logged.set(key, look.reason);
+            this.#record(sessionId, wait, index, look);
+          }
+          this.#port.changed(sessionId);
+        }).catch((error) =>
+          console.error("helm: following a ref failed", error)
+        );
+      }
+    }
+  }
+
+  /** Stops an ended wait's follows, and drops what they had seen. */
+  #unfollow(wait: WaitEvent): void {
+    for (const [index, condition] of wait.conditions.entries()) {
+      if (condition.kind !== "ref-changed") continue;
+      const key = `${wait.id}:${index}`;
+      this.#following.get(key)?.abort();
+      this.#following.delete(key);
+      this.#followRetry.delete(key);
+      if (!this.#follower(condition)) continue;
+      const state = this.#statePath(wait.id, index);
+      for (const path of [state, `${state}.lock`]) {
+        try {
+          Deno.removeSync(path);
+        } catch { /* never made */ }
+      }
+    }
+  }
+
+  /** The file a wait's follow keeps what it has seen in. */
+  #statePath(waitId: string, index: number): string {
+    let dir = this.#port.followDir;
+    if (!dir) {
+      this.#followTemp ??= Deno.makeTempDirSync({ prefix: "helm-follow-" });
+      dir = this.#followTemp;
+    } else {
+      Deno.mkdirSync(dir, { recursive: true });
+    }
+    return `${dir}/${waitId.replace(/[^\w.-]/g, "_")}-${index}.seen`;
+  }
+
+  /** Follows running now: for tests. */
+  followingCount(): number {
+    return this.#following.size;
   }
 
   /** The configured ref readers, for the agent's tool. */
@@ -2571,6 +2736,13 @@ export async function digestOf(text: string): Promise<string> {
   );
   return [...new Uint8Array(hash)]
     .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** A configured directory, `~` made home. */
+function homeOf(path: string): string {
+  return path === "~" || path.startsWith("~/")
+    ? `${Deno.env.get("HOME") ?? ""}${path.slice(1)}`
+    : path;
 }
 
 /** The end of a text, at most `length` characters, cut at a line. */

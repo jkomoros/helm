@@ -979,11 +979,11 @@ function refReaders(raw: unknown): RefReader[] {
     }
     const given = item as Record<string, unknown>;
     for (const key of Object.keys(given)) {
-      if (!["name", "pattern", "command", "cwd"].includes(key)) {
+      if (!["name", "pattern", "command", "follow", "cwd"].includes(key)) {
         throw new Error(`${at}: unknown key ${key}`);
       }
     }
-    const { name, pattern, command, cwd } = given;
+    const { name, pattern, command, follow, cwd } = given;
     if (typeof name !== "string" || !name.trim()) {
       throw new Error(`${at}.name must be a name`);
     }
@@ -1001,6 +1001,16 @@ function refReaders(raw: unknown): RefReader[] {
     ) {
       throw new Error(`${at}.command must be a list of words`);
     }
+    if (
+      follow !== undefined &&
+      (!Array.isArray(follow) || follow.length === 0 ||
+        follow.some((word) => typeof word !== "string") ||
+        !follow.some((word: string) => word.includes("{ref}")))
+    ) {
+      throw new Error(
+        `${at}.follow must be a list of words that names {ref}`,
+      );
+    }
     if (cwd !== undefined && (typeof cwd !== "string" || !cwd.trim())) {
       throw new Error(`${at}.cwd must be a directory`);
     }
@@ -1008,6 +1018,7 @@ function refReaders(raw: unknown): RefReader[] {
       name: name.trim(),
       pattern,
       command: command as string[],
+      ...(follow ? { follow: follow as string[] } : {}),
       ...(typeof cwd === "string" ? { cwd: cwd.trim() } : {}),
     };
   });

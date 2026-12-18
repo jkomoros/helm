@@ -82,20 +82,20 @@ A condition whose kind needs a shell command (`command`) is given only through
 
 ### Condition kinds
 
-| Kind          | Arguments                                         | Checked by                                        | When                |
-| ------------- | ------------------------------------------------- | ------------------------------------------------- | ------------------- |
-| `time`        | `at`: ISO time or `30m`, `2h`, `1d`               | helm's clock                                      | within 15 s         |
-| `session`     | `sessionId`, `on`: `turn-ends` \| `archived`      | helm's own status changes and archiving           | at once             |
-| `user`        | `action`, `after?: true`                          | the user: Needs you shows it; a reply wakes       | at once             |
-| `ci-green`    | `repo?`, `branch?` (default: the default branch)  | `gh run list`, as the red-CI watch reads it       | every 5 min         |
-| `pr`          | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                         | every 10 min        |
-| `landed`      | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`           | every 10 min        |
-| `command`     | `cmd`                                             | runs in the session's directory; exit 0 = met     | every 10 min        |
-| `deployed`    | `target`, `commit` (7–40 hex digits)              | the target's configured check; exit 0 = met       | every 10 min        |
-| `release`     | `repo?`, `tag?`, `asset?`, `after?`, or `target`  | `gh release list` (+ `view` for assets)           | every 10 min        |
-| `ref-changed` | `ref` (one a configured reader reads)             | the reader's output, against its park-time digest | every 5 min         |
-| `text`        | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence                  | every `every` hours |
-| `helm`        | `action`, and its target (below)                  | the state the user's commands change              | at once             |
+| Kind          | Arguments                                         | Checked by                                                   | When                      |
+| ------------- | ------------------------------------------------- | ------------------------------------------------------------ | ------------------------- |
+| `time`        | `at`: ISO time or `30m`, `2h`, `1d`               | helm's clock                                                 | within 15 s               |
+| `session`     | `sessionId`, `on`: `turn-ends` \| `archived`      | helm's own status changes and archiving                      | at once                   |
+| `user`        | `action`, `after?: true`                          | the user: Needs you shows it; a reply wakes                  | at once                   |
+| `ci-green`    | `repo?`, `branch?` (default: the default branch)  | `gh run list`, as the red-CI watch reads it                  | every 5 min               |
+| `pr`          | `repo?`, `number`, `state`: merged\|closed\|any   | `gh pr view --json state`                                    | every 10 min              |
+| `landed`      | `repo?`, `ref`                                    | `git fetch`, `merge-base --is-ancestor`                      | every 10 min              |
+| `command`     | `cmd`                                             | runs in the session's directory; exit 0 = met                | every 10 min              |
+| `deployed`    | `target`, `commit` (7–40 hex digits)              | the target's configured check; exit 0 = met                  | every 10 min              |
+| `release`     | `repo?`, `tag?`, `asset?`, `after?`, or `target`  | `gh release list` (+ `view` for assets)                      | every 10 min              |
+| `ref-changed` | `ref` (one a configured reader reads)             | its `follow`, pushed; else its output vs. a park-time digest | at once; else every 5 min |
+| `text`        | `criteria`, `refs?`, `every?` (1–24 h, default 6) | a judge model reads the evidence                             | every `every` hours       |
+| `helm`        | `action`, and its target (below)                  | the state the user's commands change                         | at once                   |
 
 A `user` condition is the user's to do now: Needs you lists the session at once.
 For a step they cannot do until something else happens ("once the app's release
@@ -269,10 +269,37 @@ the card, and helm keeps looking. The reader is the user's own config, so it
 runs without a permission prompt, as `deployTargets` do. `park_until`'s
 description lists the configured readers by name and pattern.
 
+Where the tracker can push changes, a reader gives a `follow` command as well,
+and helm does not poll at all:
+
+```json
+"selfPark": { "refReaders": [{
+  "name": "tickets", "pattern": "\\btk-\\d+\\b",
+  "command": ["tickets", "show", "{ref}", "--last", "3"],
+  "follow": ["tickets", "follow", "--seen", "{state}", "{ref}"],
+  "cwd": "~/Code/tracker-cli"
+}] }
+```
+
+`follow` blocks until its server tells it the ref changed, prints what changed
+and exits. helm keeps one running for each open wait (started on the self-park
+tick, so within 15 s of the park): an exit 0 with output wakes the session with
+it; an exit with nothing, or a run past 6 hours (`FOLLOW_RUN_MS`), is run again;
+any other exit says "check failing: <reader>: following <ref> failed: <last line
+of stderr>" on the card and is run again after 5 minutes. `{state}` is a file of
+helm's, one per wait (`<dataDir>/follow/<wait>-<n>.seen`), where the command
+keeps what it has seen, so a change made while helm was down, or between runs,
+is told at the next run; helm deletes it when the wait ends. When the wait ends
+for any reason (the user speaks, it is replaced, helm stops) its follow is
+stopped. `command` is still run once at park time, to check the ref can be read.
+A helm that crashes leaves its follows running until each sees a change or its
+next restart's follows take over: each is one process, and ends on its own.
+
 Any change wakes it, so a reader should print only what matters: the newest few
 comments (`--last 3`), not a "last seen" time or a view count that changes on
-every read. There is no author filter: an agent woken by its own post parks
-again.
+every read. There is no author filter in helm: a `follow` can leave out the
+user's own posts itself (an `--agent-name` flag, say), and an agent woken by its
+own post parks again.
 
 ## 5. The judge, for `text`
 

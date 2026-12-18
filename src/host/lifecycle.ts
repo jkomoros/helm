@@ -303,7 +303,13 @@ export interface CheckOutcome {
 /** Runs a check's command, no shell, no input, within a time limit. */
 export type CheckRunner = (
   command: string[],
-  options: { cwd: string; env: Record<string, string>; timeoutMs: number },
+  options: {
+    cwd: string;
+    env: Record<string, string>;
+    timeoutMs: number;
+    /** Aborted: the command is stopped, as a timeout stops it. */
+    signal?: AbortSignal;
+  },
 ) => Promise<CheckOutcome>;
 
 /** Reads at most `MAX_OUTPUT` bytes of a stream, and drains the rest. */
@@ -350,6 +356,14 @@ export const runCheck: CheckRunner = async (command, options) => {
     };
   }
   let timedOut = false;
+  const stopIt = () => {
+    try {
+      child.kill("SIGTERM");
+    } catch {
+      // Gone already.
+    }
+  };
+  options.signal?.addEventListener("abort", stopIt, { once: true });
   const output = readCapped(child.stdout);
   const errors = readCapped(child.stderr);
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -384,6 +398,7 @@ export const runCheck: CheckRunner = async (command, options) => {
     };
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener("abort", stopIt);
   }
 };
 

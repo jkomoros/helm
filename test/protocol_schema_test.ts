@@ -148,6 +148,7 @@ const SAMPLES: { [K in Command["kind"]]: Record<string, unknown> } = {
   "set-model": { sessionId: "s", model: "m" },
   "archive": { sessionId: "s", archived: true },
   "detach-session": { sessionId: "s" },
+  "redirect-burn": { sessionId: "s" },
   "refill-bus-budget": { sessionId: "s" },
   "answer-burn": { sessionId: "s", throttle: true },
   "vet-bus-message": { sessionId: "s", messageId: "m", allow: true },

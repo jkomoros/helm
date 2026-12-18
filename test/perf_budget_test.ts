@@ -1,9 +1,10 @@
-import { assert } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import process from "node:process";
 import { DatabaseSync } from "node:sqlite";
 import { AgentHost } from "../src/host/host.ts";
 import { type NewEvent, Store } from "../src/host/store.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
+import { rig, settle } from "./bus-rig.ts";
 
 /**
  * What one busy session costs the host per provider event, on a long log of
@@ -215,5 +216,139 @@ Deno.test("a sweep of every session reads no tool output", async () => {
   assert(
     ms < SWEEP_BUDGET_MS,
     `${ms.toFixed(0)} ms of CPU, over ${SWEEP_BUDGET_MS}`,
+  );
+});
+
+/**
+ * What a family costs: an orchestrator with several children, talking over
+ * the bus as a real one does (briefs down, reports up, a peer's message held
+ * for the user's yes), played turn by turn on long logs. The bus looks at
+ * every member of a family on each change of one of them (lineage, reports,
+ * vets, the burn watch), so a cost per member that grows with its log shows
+ * up here multiplied. Loose against a slow machine, tight against a walk.
+ */
+const FAMILY_BUDGET_MS_PER_EVENT = 10;
+const CHILDREN = 5;
+
+Deno.test("an orchestrator and its children talking over the bus cost little CPU per event", async () => {
+  const { host, driver, store, clock, execute, start, spawn, finish } =
+    await rig({
+      bus: { unattendedTurns: 100_000, messagesPerMinute: 1000 },
+    });
+  const lead = await start("lead the work");
+  const children: string[] = [];
+  for (let i = 0; i < CHILDREN; i++) {
+    children.push(await spawn(lead, { prompt: `part ${i}` }));
+  }
+  finish(lead, "briefed");
+  for (const child of children) finish(child, "started");
+  await settle();
+  // The first child only reads: its word to a sibling waits on the user.
+  await execute({ kind: "set-mode", sessionId: children[0], mode: "plan" });
+  // Long logs, mostly tool output, the orchestrator's longest.
+  for (
+    const [id, length] of [lead, ...children].map((id, i) =>
+      [id, i === 0 ? 3000 : 800] as const
+    )
+  ) {
+    store.appendEvents(
+      Array.from({ length }, (_, i) => [id, {
+        source: "provider",
+        kind: i % 3 === 0 ? "assistant" : "tool_result",
+        role: i % 3 === 0 ? "assistant" : "user",
+        text: i % 3 === 0 ? `step ${i}` : null,
+        toolName: null,
+        toolUseId: `toolu_h${i}`,
+        parentToolUseId: null,
+        native: { type: "user", bulk: BULK, i },
+      }]),
+    );
+  }
+  host.subscribe(() => {});
+  host.listSessions();
+  host.sessionOverview(lead);
+
+  let events = 0;
+  const work = async (id: string, turn: string) => {
+    for (
+      const event of [
+        claudeEvents.stateChanged("running"),
+        claudeEvents.assistant(`Working on ${turn}.`),
+        claudeEvents.toolUse("Bash", `toolu_${turn}`, { command: "ls" }),
+        claudeEvents.toolResult(`toolu_${turn}`, BULK),
+      ]
+    ) {
+      driver.emit(id, event);
+      events++;
+      await settle();
+    }
+  };
+  // A turn ends as the provider says so: its result, then idle.
+  const end = (id: string, text: string) => {
+    finish(id, text);
+    driver.emit(id, claudeEvents.stateChanged("idle"));
+    events += 3;
+  };
+  const rounds = 6;
+  const cpu = process.cpuUsage();
+  for (let round = 0; round < rounds; round++) {
+    clock.now += 5 * 60_000;
+    // The orchestrator works, then briefs each child.
+    await work(lead, `lead-${round}`);
+    for (const child of children) {
+      const sent = await driver.tool(lead, "send_message", {
+        to: child,
+        text: `round ${round}: next part`,
+      });
+      assert(!sent.isError, sent.text);
+    }
+    end(lead, `briefed round ${round}`);
+    await settle();
+    // Each child works its brief and reports; one word between siblings is
+    // held for the user, who lets it pass.
+    for (const [i, child] of children.entries()) {
+      await work(child, `c${i}-${round}`);
+      if (i === 0) {
+        const held = await driver.tool(child, "send_message", {
+          to: children[1],
+          text: `round ${round}: a note for you`,
+        });
+        assert(!held.isError, held.text);
+        const vet = store.lastEventOfKind(children[1], "helm.bus.vet");
+        if (vet) {
+          const yes = await execute({
+            kind: "vet-bus-message",
+            sessionId: children[1],
+            messageId: (vet.native as { messageId: string }).messageId,
+            allow: true,
+          });
+          assert(yes.status === "succeeded", JSON.stringify(yes));
+        }
+      }
+      end(child, `round ${round}: part ${i} done`);
+      await settle();
+    }
+    // The orchestrator takes the reports.
+    await work(lead, `lead-${round}-reports`);
+    end(lead, `round ${round} reviewed`);
+    await settle();
+  }
+  const used = process.cpuUsage(cpu);
+  const perEvent = (used.user + used.system) / 1000 / events;
+  console.log(
+    `family: ${events} events, ${perEvent.toFixed(2)} ms of CPU per event`,
+  );
+  // The traffic was real: briefs given, reports taken, a word vetted.
+  const reports = store.eventsOfKinds(lead, ["helm.bus.received"], 0).length;
+  const vetted = store.eventsOfKinds(children[1], ["helm.bus.vetted"], 0)
+    .length;
+  assert(reports >= rounds * CHILDREN, `${reports} reports`);
+  assertEquals(vetted, rounds);
+  await host.stop();
+  assert(
+    perEvent < FAMILY_BUDGET_MS_PER_EVENT,
+    `${
+      perEvent.toFixed(2)
+    } ms of CPU per event, over ${FAMILY_BUDGET_MS_PER_EVENT}`,
   );
 });

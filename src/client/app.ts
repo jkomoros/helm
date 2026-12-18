@@ -13,6 +13,7 @@ import type {
   FamilyLanding,
   HeldAct,
   HostDescription,
+  KeepAwakeStatus,
   LoadStatus,
   ModelDescription,
   OpenPanel,
@@ -636,6 +637,8 @@ export class HelmApp extends LitElement {
   #quiet: QuietStatus = NOT_QUIET;
   /** What helm and its sessions use of the CPU; null where unsampled. */
   #load: LoadStatus | null = null;
+  /** Keep awake; null on a helm that cannot hold the Mac awake. */
+  #keepAwake: KeepAwakeStatus | null = null;
   /** Remote machines' CPU, for their chips in the footer. */
   #remoteCpu: RemoteCpuStatus[] = [];
   /** The system notifications of a demo's end (src/client/quiet-alerts.ts). */
@@ -958,6 +961,16 @@ export class HelmApp extends LitElement {
                 else this.#quietSheet = true;
                 this.requestUpdate();
               },
+              ...(this.#keepAwake
+                ? {
+                  keepAwake: this.#keepAwake,
+                  toggleKeepAwake: () =>
+                    void this.#command({
+                      kind: "set-keep-awake",
+                      on: !this.#keepAwake?.on,
+                    }),
+                }
+                : {}),
               showShortcuts: () => this.#toggleHelp(true),
               copyLink: () => this.#copy(location.href, "the link"),
               openInBrowser: inAppWindow()
@@ -990,6 +1003,9 @@ export class HelmApp extends LitElement {
         return;
       case "load":
         this.#load = message.load;
+        break;
+      case "keep-awake":
+        this.#keepAwake = message.keepAwake;
         break;
       case "remote-cpu":
         this.#remoteCpu = message.remotes;
@@ -1035,6 +1051,7 @@ export class HelmApp extends LitElement {
         this.#quiet = message.description.quiet ?? NOT_QUIET;
         this.#quietAlerts.set(this.#quiet);
         this.#load = message.description.load ?? null;
+        this.#keepAwake = message.description.keepAwake ?? null;
         this.#remoteCpu = message.description.remoteCpu ?? [];
         this.#directoryAsked = "";
         this.#claims = message.claims;
@@ -4416,7 +4433,8 @@ export class HelmApp extends LitElement {
             : nothing}
         </div>
         <footer>
-          ${this.#remoteCpuView()} ${this.#loadView()} ${this.#limitsView()}
+          ${this.#remoteCpuView()} ${this.#loadView()} ${this
+            .#keepAwakeView()} ${this.#limitsView()}
           <button
             class="plain shortcuts-button"
             title="${tip("Keyboard shortcuts", "help")}"
@@ -6283,6 +6301,18 @@ export class HelmApp extends LitElement {
    * The machine's line over Usage, only while something is heavy: what helm
    * and the agents use, and, opened, the sessions by CPU.
    */
+  /** The line that says helm keeps the Mac awake, only while it does. */
+  #keepAwakeView(): TemplateResult | typeof nothing {
+    const keepAwake = this.#keepAwake;
+    if (!keepAwake?.holding) return nothing;
+    return html`
+      <div class="awake-line"
+        title="helm keeps this Mac from sleeping while agents work on good power. Turn it off from the ⋯ menu, Keep Mac awake.">
+        ${keepAwake.line}
+      </div>
+    `;
+  }
+
   #loadView(): TemplateResult | typeof nothing {
     const line = machineLine(this.#load);
     if (!line) return nothing;

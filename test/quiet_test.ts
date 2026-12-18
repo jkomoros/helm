@@ -124,13 +124,13 @@ Deno.test("parsePower reads pmset", () => {
     parsePower(
       "Now drawing from 'Battery Power'\n -InternalBattery-0 (id=1)\t23%; discharging",
     ),
-    { onBattery: true, percent: 23 },
+    { onBattery: true, percent: 23, charged: false },
   );
   assertEquals(
     parsePower(
       "Now drawing from 'AC Power'\n -InternalBattery-0\t100%; charged",
     ),
-    { onBattery: false, percent: 100 },
+    { onBattery: false, percent: 100, charged: true },
   );
   assertEquals(parsePower("Now drawing from 'AC Power'\n"), null);
 });

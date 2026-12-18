@@ -38,11 +38,9 @@ export const DEFAULT_QUIET_CONFIG: QuietConfig = {
   light: [],
 };
 
-/** What the power source says: null on a Mac without a battery. */
-export interface Power {
-  onBattery: boolean;
-  percent: number;
-}
+export type { Power } from "./power.ts";
+export { parsePower, readPower } from "./power.ts";
+import type { Power } from "./power.ts";
 
 const SCHEMA = `CREATE TABLE IF NOT EXISTS quiet (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -175,26 +173,6 @@ export class Quiet {
   #grace(): number {
     return this.#options.config.graceMinutes * 60_000;
   }
-}
-
-/** Reads macOS's power source; null where there is no battery. */
-export async function readPower(): Promise<Power | null> {
-  const output = await new Deno.Command("pmset", {
-    args: ["-g", "batt"],
-    stdout: "piped",
-    stderr: "null",
-  }).output();
-  if (!output.success) return null;
-  return parsePower(new TextDecoder().decode(output.stdout));
-}
-
-export function parsePower(text: string): Power | null {
-  const percent = text.match(/(\d+)%/);
-  if (!percent) return null;
-  return {
-    onBattery: /Now drawing from 'Battery Power'/.test(text),
-    percent: Number(percent[1]),
-  };
 }
 
 // Heavy and disruptive commands

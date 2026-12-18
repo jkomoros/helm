@@ -1490,6 +1490,12 @@ button.plain.show-done.open .chevron {
   font-size: 11.5px;
 }
 
+.awake-line {
+  margin-bottom: 6px;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
 .remote-cpu {
   display: flex;
   flex-wrap: wrap;

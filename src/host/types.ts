@@ -2427,6 +2427,22 @@ export interface QuietStatus {
   held?: { sessionId: string; what: string }[];
 }
 
+/** Keep awake as the pages are told it (src/host/keep-awake.ts). */
+export interface KeepAwakeStatus {
+  /** The user's switch. */
+  on: boolean;
+  /** helm holds the Mac awake now. */
+  holding: boolean;
+  /** Why, or why not, in one line: "Keeping awake: 3 agents working · …". */
+  line: string;
+}
+
+/** The user turns keep awake on or off. Belongs to no session. */
+export interface SetKeepAwakeCommand extends CommandBase {
+  kind: "set-keep-awake";
+  on: boolean;
+}
+
 /**
  * The user starts a demo's quiet, moves its end, or (`until` null) ends it
  * (docs/quiet.md). Belongs to no session.
@@ -2631,6 +2647,7 @@ export type Command =
   | SetGoalCommand
   | RedCiCommand
   | SetQuietCommand
+  | SetKeepAwakeCommand
   | ClaimsCommand;
 
 /**
@@ -2821,6 +2838,8 @@ export interface HostDescription {
   redCi: RedCiStatus;
   /** Quiet mode: a demo, a low battery, or neither. */
   quiet: QuietStatus;
+  /** Keep awake, on a helm that can hold the Mac awake. */
+  keepAwake?: KeepAwakeStatus;
   /** What helm and its sessions use of the CPU. */
   load?: LoadStatus;
   /** The remote machines' CPU (`cpuWatch` in config); left out, none. */
@@ -2908,6 +2927,7 @@ export type HostNotification =
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "red-ci"; redCi: RedCiStatus }
   | { type: "quiet"; quiet: QuietStatus }
+  | { type: "keep-awake"; keepAwake: KeepAwakeStatus }
   | { type: "load"; load: LoadStatus }
   | { type: "remote-cpu"; remotes: RemoteCpuStatus[] };
 

@@ -26,6 +26,10 @@ import { type LifecycleConfig, lifecycleConfig } from "./host/lifecycle.ts";
 import { DEFAULT_RED_CI_CONFIG, type RedCiConfig } from "./host/red-ci.ts";
 import { DEFAULT_QUIET_CONFIG, type QuietConfig } from "./host/quiet.ts";
 import {
+  DEFAULT_KEEP_AWAKE_CONFIG,
+  type KeepAwakeConfig,
+} from "./host/keep-awake.ts";
+import {
   type CpuWatchConfig,
   DEFAULT_CPU_WATCH_CONFIG,
 } from "./host/cpu-watch.ts";
@@ -241,6 +245,11 @@ export interface HelmConfig {
   redCi: RedCiConfig;
   /** Quiet mode, for demos and a low battery: see docs/quiet.md. */
   quiet: QuietConfig;
+  /**
+   * Keep awake (src/host/keep-awake.ts): `enabled` (true, the switch's
+   * default), `minPercent` (80), `minWatts` (60), `graceMinutes` (10).
+   */
+  keepAwake: KeepAwakeConfig;
   /** helm's own browser: see docs/browser.md. */
   browser: BrowserConfig;
   /**
@@ -577,6 +586,35 @@ export function quietConfig(raw: unknown): QuietConfig {
       throw new Error(`helm config: quiet.${key} must be a list of commands`);
     }
     config[key] = value.map((one: string) => one.trim());
+  }
+  return config;
+}
+
+export function keepAwakeConfig(raw: unknown): KeepAwakeConfig {
+  const config = { ...DEFAULT_KEEP_AWAKE_CONFIG };
+  if (raw === undefined) return config;
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("helm config: keepAwake must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  for (const key of Object.keys(given)) {
+    if (!(key in config)) {
+      throw new Error(`helm config: unknown keepAwake.${key}`);
+    }
+  }
+  if (given.enabled !== undefined) {
+    if (typeof given.enabled !== "boolean") {
+      throw new Error("helm config: keepAwake.enabled must be true or false");
+    }
+    config.enabled = given.enabled;
+  }
+  for (const key of ["minPercent", "minWatts", "graceMinutes"] as const) {
+    const value = given[key];
+    if (value === undefined) continue;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+      throw new Error(`helm config: keepAwake.${key} must be a whole number`);
+    }
+    config[key] = value;
   }
   return config;
 }
@@ -1205,6 +1243,7 @@ export function resolveConfig(
     lifecycle: lifecycleConfig(raw.lifecycle),
     redCi: redCiConfig(raw.redCi),
     quiet: quietConfig(raw.quiet),
+    keepAwake: keepAwakeConfig(raw.keepAwake),
     browser: browserConfig(raw.browser),
     lifecycleWatch: watchConfig(raw.lifecycleWatch),
     cpuWatch: cpuWatchConfig(raw.cpuWatch),

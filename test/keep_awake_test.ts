@@ -1,0 +1,291 @@
+import { assert, assertEquals, assertThrows } from "@std/assert";
+import { DatabaseSync } from "node:sqlite";
+import { keepAwakeConfig } from "../src/config.ts";
+import {
+  type AwakeHold,
+  decideKeepAwake,
+  DEFAULT_KEEP_AWAKE_CONFIG,
+  KeepAwake,
+  type KeepAwakeReading,
+} from "../src/host/keep-awake.ts";
+import {
+  parsePower,
+  parseScreenLocked,
+  parseWatts,
+  type Power,
+} from "../src/host/power.ts";
+import { headerMenu } from "../src/client/menu.ts";
+import { parseClientMessage } from "../src/web/protocol.ts";
+import { helmStatusText } from "../src/host/helm-status.ts";
+
+const config = DEFAULT_KEEP_AWAKE_CONFIG;
+const NOW = 1_000_000_000;
+const good: Power = {
+  onBattery: false,
+  percent: 92,
+  charged: false,
+  watts: 96,
+};
+
+function reading(over: Partial<KeepAwakeReading> = {}): KeepAwakeReading {
+  return {
+    working: 3,
+    lastWorkAt: NOW,
+    power: good,
+    locked: false,
+    now: NOW,
+    ...over,
+  };
+}
+
+Deno.test("decideKeepAwake holds while agents work on good power", () => {
+  assertEquals(decideKeepAwake(true, false, reading(), config), {
+    hold: true,
+    line: "Keeping awake: 3 agents working · on 96 W power · 92%",
+  });
+});
+
+Deno.test("decideKeepAwake: the user's switch, and no work, let go", () => {
+  assertEquals(decideKeepAwake(false, true, reading(), config), {
+    hold: false,
+    line: "Keep awake is off.",
+  });
+  assertEquals(
+    decideKeepAwake(
+      true,
+      true,
+      reading({ working: 0, lastWorkAt: null }),
+      config,
+    )
+      .line,
+    "Not keeping awake: no agent is working",
+  );
+});
+
+Deno.test("decideKeepAwake keeps holding for the grace after work", () => {
+  const after = (minutes: number) =>
+    decideKeepAwake(
+      true,
+      true,
+      reading({ working: 0, lastWorkAt: NOW - minutes * 60_000 }),
+      config,
+    );
+  assertEquals(after(4), {
+    hold: true,
+    line: "Keeping awake: agents finished 4 min ago · on 96 W power · 92%",
+  });
+  assertEquals(after(10).hold, false);
+});
+
+Deno.test("decideKeepAwake: battery, charge and charger", () => {
+  const line = (power: Power) =>
+    decideKeepAwake(true, false, reading({ power }), config).line;
+  assertEquals(
+    line({ onBattery: true, percent: 95 }),
+    "Not keeping awake: on battery (95%)",
+  );
+  assertEquals(
+    line({ ...good, percent: 62 }),
+    "Not keeping awake: charging, at 62% (holds from 80%)",
+  );
+  // A charge limit says "charged" below the threshold.
+  assert(
+    decideKeepAwake(
+      true,
+      false,
+      reading({ power: { ...good, percent: 78, charged: true } }),
+      config,
+    ).hold,
+  );
+  assertEquals(
+    line({ ...good, watts: 30 }),
+    "Not keeping awake: the charger gives 30 W (needs 60 W)",
+  );
+  // A charger whose watts macOS does not report does not block it.
+  assertEquals(
+    line({ ...good, watts: null }),
+    "Keeping awake: 3 agents working · on mains power · 92%",
+  );
+  // A Mac with no battery is on mains power.
+  assert(decideKeepAwake(true, false, reading({ power: null }), config).hold);
+  assertEquals(
+    decideKeepAwake(true, false, reading({ power: undefined }), config).hold,
+    false,
+  );
+});
+
+Deno.test("decideKeepAwake starts only unlocked, and a later lock keeps it", () => {
+  assertEquals(
+    decideKeepAwake(true, false, reading({ locked: true }), config).line,
+    "Not keeping awake: the screen is locked",
+  );
+  assert(decideKeepAwake(true, true, reading({ locked: true }), config).hold);
+  // A lock that cannot be read does not block it.
+  assert(decideKeepAwake(true, false, reading({ locked: null }), config).hold);
+});
+
+function fakeHold() {
+  const holds: { stopped: boolean; end: () => void }[] = [];
+  const hold = (): AwakeHold => {
+    let end!: () => void;
+    const exited = new Promise<void>((resolve) => end = resolve);
+    const one = { stopped: false, end };
+    holds.push(one);
+    return {
+      stop: () => {
+        one.stopped = true;
+        end();
+      },
+      exited,
+    };
+  };
+  return { holds, hold };
+}
+
+function rig(db = new DatabaseSync(":memory:")) {
+  const state = { working: 2, power: good as Power | null, locked: false };
+  let now = NOW;
+  const { holds, hold } = fakeHold();
+  const changes: boolean[] = [];
+  const keep = new KeepAwake({
+    db,
+    config,
+    now: () => now,
+    working: () => state.working,
+    power: () => Promise.resolve(state.power),
+    locked: () => Promise.resolve(state.locked),
+    hold,
+    changed: (status) => changes.push(status.holding),
+  });
+  return {
+    keep,
+    state,
+    holds,
+    changes,
+    db,
+    advance: (ms: number) => now += ms,
+  };
+}
+
+Deno.test("KeepAwake takes one hold and lets it go when power goes", async () => {
+  const { keep, state, holds } = rig();
+  await keep.tick();
+  assertEquals(holds.length, 1);
+  assert(keep.status().holding);
+  await keep.tick();
+  assertEquals(holds.length, 1, "one hold, not one a tick");
+  state.power = { onBattery: true, percent: 90 };
+  await keep.tick();
+  assert(holds[0].stopped);
+  assertEquals(keep.status().holding, false);
+});
+
+Deno.test("KeepAwake: the switch lets go and is kept", async () => {
+  const db = new DatabaseSync(":memory:");
+  const { keep, holds } = rig(db);
+  await keep.tick();
+  keep.set(false);
+  assert(holds[0].stopped);
+  assertEquals(keep.status(), {
+    on: false,
+    holding: false,
+    line: "Keep awake is off.",
+  });
+  // A restart reads the switch back.
+  assertEquals(rig(db).keep.status().on, false);
+});
+
+Deno.test("KeepAwake takes the hold again after it ends by itself", async () => {
+  const { keep, holds, state } = rig();
+  await keep.tick();
+  holds[0].end();
+  await Promise.resolve();
+  assertEquals(keep.status().holding, false);
+  // Killed from outside: the next tick, on an unlocked Mac, takes it again.
+  state.locked = false;
+  await keep.tick();
+  assertEquals(holds.length, 2);
+  keep.stop();
+  assert(holds[1].stopped);
+});
+
+Deno.test("KeepAwake holds for the grace after the last agent", async () => {
+  const { keep, state, holds, advance } = rig();
+  await keep.tick();
+  state.working = 0;
+  advance(5 * 60_000);
+  await keep.tick();
+  assertEquals(holds[0].stopped, false);
+  advance(6 * 60_000);
+  await keep.tick();
+  assert(holds[0].stopped);
+});
+
+Deno.test("power and lock readings parse macOS's output", () => {
+  assertEquals(parseWatts(" Wattage = 94W\n Current = 4700mA\n"), 94);
+  assertEquals(parseWatts("No adapter attached.\n"), null);
+  assertEquals(
+    parsePower(
+      "Now drawing from 'AC Power'\n -InternalBattery-0\t80%; charged",
+    ),
+    { onBattery: false, percent: 80, charged: true },
+  );
+  const root = (extra: string) =>
+    `+-o Root  <class IORegistryEntry>\n    "IOConsoleUsers" = ({"kCGSSessionOnConsoleKey"=Yes${extra},"kCGSSessionIDKey"=257})\n`;
+  assertEquals(parseScreenLocked(root("")), false);
+  assertEquals(
+    parseScreenLocked(root(',"CGSSessionScreenIsLocked"=Yes')),
+    true,
+  );
+  assertEquals(parseScreenLocked("nothing"), null);
+});
+
+Deno.test("keepAwakeConfig validates and defaults", () => {
+  assertEquals(keepAwakeConfig(undefined), DEFAULT_KEEP_AWAKE_CONFIG);
+  assertEquals(keepAwakeConfig({ minWatts: 90 }).minWatts, 90);
+  assertEquals(keepAwakeConfig({ enabled: false }).enabled, false);
+  assertThrows(() => keepAwakeConfig({ wifi: ["x"] }));
+  assertThrows(() => keepAwakeConfig({ minPercent: -1 }));
+});
+
+Deno.test("the ⋯ menu offers the switch, and the page's command parses", () => {
+  let toggled = 0;
+  const menu = headerMenu({
+    claimsWaiting: 0,
+    sounds: true,
+    openClaims: () => {},
+    toggleSounds: () => {},
+    copyLink: () => {},
+    showShortcuts: () => {},
+    keepAwake: { on: true, holding: true, line: "Keeping awake: x" },
+    toggleKeepAwake: () => toggled++,
+  });
+  const item = menu.find((one) =>
+    one.kind === "action" && one.label === "Keep Mac awake"
+  );
+  assert(item && item.kind === "action");
+  assertEquals(item.checked, true);
+  item.run();
+  assertEquals(toggled, 1);
+  const parsed = parseClientMessage(
+    JSON.stringify({
+      type: "command",
+      command: { id: "c1", kind: "set-keep-awake", on: false },
+    }),
+    "alice",
+  );
+  assertEquals((parsed as { command: { on: boolean } }).command.on, false);
+});
+
+Deno.test("helm_status says whether helm keeps the Mac awake", () => {
+  const text = helmStatusText({
+    running: "abc1234",
+    head: "abc1234",
+    update: null,
+    quiet: { demo: null, lowBattery: null },
+    keepAwake: { on: true, holding: true, line: "Keeping awake: 1 agent" },
+    checkout: null,
+    now: NOW,
+  });
+  assert(text.includes("Keep awake is on. Keeping awake: 1 agent"));
+});

@@ -27,6 +27,8 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.9.4
+      # A linked Mac runs commands in zsh (src/machines); Ubuntu lacks it.
+      - run: sudo apt-get install -y --no-install-recommends zsh
       # Some tests make commits in scratch repositories.
       - run: |
           git config --global user.name "helm CI"

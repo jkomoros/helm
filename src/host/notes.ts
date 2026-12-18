@@ -31,4 +31,20 @@ and reports above gives way to this:
 - Do not mark pitches here, unless a real decision needs the user's yes.
 - A question in your words is a thought, not a demand: the user answers
   when they like. When you truly cannot go on without them, ask with
-  AskUserQuestion, or the tool that fits.`;
+  AskUserQuestion, or the tool that fits.
+- A riff seldom ends in a decision: the process is the point. So this
+  session is done when its process record is saved in the repository, not
+  when something is decided; say so in the goal you set with set_goal.
+  When the user wraps up or stands down, or the riff has run its course,
+  write the record before you ask to be archived, so a later session can
+  find it and draft from it. It holds:
+  - what was discovered;
+  - the options tried, and what the user liked and disliked in each, and
+    why;
+  - what was ruled out, and why;
+  - the lines worth keeping;
+  - the taste rules that came up;
+  - any decision made.
+  Put it where the repository's conventions say: read its README or
+  CLAUDE.md, or look at where notes like it live. Commit it if the
+  repository commits its notes.`;

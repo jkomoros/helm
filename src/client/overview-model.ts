@@ -529,11 +529,11 @@ export function forHelm(
 }
 
 /**
- * The composer's text with a pointer at chip `number` put in at the cursor:
- * "re [N]: ", on a line of its own when the cursor is not at a line's start.
- * The chips and the passages helm sends are numbered alike, so the user's
- * words point at one unambiguously. Returns the text and where the cursor
- * goes: just after the pointer.
+ * The composer's text with the reference line for chip `number`, "[N] ",
+ * put in: on the cursor's line when that line is empty, else on a new line
+ * at the end. The chips and the passages helm sends are numbered alike, so
+ * the user's lines point at one unambiguously, and line up as a numbered
+ * list. Returns the text and where the cursor goes: just after the "[N] ".
  */
 export function withReference(
   value: string,
@@ -541,16 +541,47 @@ export function withReference(
   number: number,
 ): { value: string; cursor: number } {
   const at = Math.max(0, Math.min(cursor, value.length));
-  const before = value.slice(0, at);
-  const after = value.slice(at);
-  const lead = before === "" || before.endsWith("\n") ? "" : "\n";
-  const pointer = `${lead}re [${number}]: `;
-  // Words after the cursor start a line of their own, past the pointer.
-  const tail = after === "" || after.startsWith("\n") ? after : `\n${after}`;
+  const start = value.lastIndexOf("\n", at - 1) + 1;
+  const end = value.indexOf("\n", at);
+  const line = value.slice(start, end < 0 ? value.length : end);
+  const pointer = `[${number}] `;
+  if (line.trim() === "") {
+    const before = value.slice(0, start);
+    return {
+      value: before + pointer + value.slice(start + line.length),
+      cursor: before.length + pointer.length,
+    };
+  }
+  const body = value.replace(/\n\s*$/, "");
+  const lead = body === "" ? "" : "\n";
   return {
-    value: before + pointer + tail,
-    cursor: before.length + pointer.length,
+    value: body + lead + pointer,
+    cursor: body.length + lead.length + pointer.length,
   };
+}
+
+/**
+ * The composer's text once chip `removed` (1-based) of `count` is taken
+ * away, and the chips after it move up one. A line that starts with
+ * "[removed]" and has nothing after it goes; one with words after it keeps
+ * them, without the "[removed]", so it points at no chip. A line starting
+ * with "[j]", removed < j <= count, becomes "[j-1]". Nothing else changes.
+ */
+export function withoutReference(
+  value: string,
+  removed: number,
+  count: number,
+): string {
+  const lines: string[] = [];
+  for (const line of value.split("\n")) {
+    const match = /^\[(\d+)\]( ?)(.*)$/.exec(line);
+    const number = match ? Number(match[1]) : 0;
+    if (!match || number < removed || number > count) lines.push(line);
+    else if (number > removed) {
+      lines.push(`[${number - 1}]${match[2]}${match[3]}`);
+    } else if (match[3].trim() !== "") lines.push(match[3]);
+  }
+  return lines.join("\n");
 }
 
 /** The part of the drafts store comments are kept in. */

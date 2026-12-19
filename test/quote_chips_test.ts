@@ -5,6 +5,7 @@ import { Drafts } from "../src/client/drafts.ts";
 import {
   CommentDrafts,
   forHelm,
+  withoutReference,
   withReference,
 } from "../src/client/overview-model.ts";
 import { quotesFrame } from "../src/host/quotes.ts";
@@ -192,27 +193,41 @@ Deno.test("the passages helm sends are numbered as the chips, and say how the us
   ]);
   assertStringIncludes(frame, "Passage [1], your words:\n> first");
   assertStringIncludes(frame, "Passage [2], your words:\n> second");
-  assertStringIncludes(frame, '"re [2]" in their words means passage [2]');
+  assertStringIncludes(frame, 'starts "[2]" is about passage [2]');
 });
 
-Deno.test("a pointer at a chip goes in at the cursor, on a line of its own", () => {
+Deno.test("a chip's reference line goes on the cursor's empty line, else at the end", () => {
   // An empty composer.
-  assertEquals(withReference("", 0, 1), { value: "re [1]: ", cursor: 8 });
-  // After words: a new line first.
-  assertEquals(withReference("Yeah", 4, 2), {
-    value: "Yeah\nre [2]: ",
+  assertEquals(withReference("", 0, 1), { value: "[1] ", cursor: 4 });
+  // After words: a new line at the end, wherever the cursor is.
+  assertEquals(withReference("[1] Yeah", 2, 2), {
+    value: "[1] Yeah\n[2] ",
     cursor: 13,
   });
-  // At a line's start: no blank line.
-  assertEquals(withReference("Yeah\n", 5, 1), {
-    value: "Yeah\nre [1]: ",
-    cursor: 13,
-  });
-  // Mid-line: the rest of the line moves below the pointer.
-  assertEquals(withReference("ab", 1, 3), {
-    value: "a\nre [3]: \nb",
-    cursor: 10,
+  // Trailing blank lines are not kept below the reference.
+  assertEquals(withReference("Yeah\n\n", 0, 2).value, "Yeah\n[2] ");
+  // The cursor on an empty line: the reference goes there.
+  assertEquals(withReference("a\n\nb", 2, 3), {
+    value: "a\n[3] \nb",
+    cursor: 6,
   });
   // A cursor past the end is the end.
-  assertEquals(withReference("x", 99, 1).value, "x\nre [1]: ");
+  assertEquals(withReference("x", 99, 1).value, "x\n[1] ");
+});
+
+Deno.test("removing a chip drops its bare reference and renumbers the later ones", () => {
+  assertEquals(
+    withoutReference("[1] one\n[2] \n[3] three", 2, 3),
+    "[1] one\n[2] three",
+  );
+  // Words after the removed reference stay, pointing at nothing.
+  assertEquals(
+    withoutReference("[1] one\n[2] two", 1, 2),
+    "one\n[1] two",
+  );
+  // Only "[N]" at a line's start, and only numbers of chips, change.
+  assertEquals(
+    withoutReference("see [2]\n[9] note\n[2] x", 1, 2),
+    "see [2]\n[9] note\n[1] x",
+  );
 });

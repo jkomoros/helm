@@ -217,6 +217,30 @@ export function activityOf(
  * to its parent, whether its family is parked (in a root's log), and the tool
  * calls it has open.
  */
+/** A message the user typed, and the turn end that answered it, if one has. */
+export interface AskedMessage {
+  typed: number;
+  /** Its first line: what its answer is an answer to. */
+  text: string;
+  /** The user asked to be told when it is answered. */
+  flagged: boolean;
+  end: number;
+}
+
+/** A turn end whose final message answers the user, not acknowledged. */
+export interface PendingAnswer {
+  end: number;
+  /** The first lines of the messages it answers, oldest first. */
+  asked: string[];
+  flagged: boolean;
+}
+
+/**
+ * When answers began to accumulate until acknowledged (ISO). A message the
+ * user typed before it acknowledges the answers before it, as it did then.
+ */
+export const ANSWERS_ACCUMULATE_SINCE = "2026-12-19T00:00:00.000Z";
+
 export class OverviewFold {
   marks: Logged<MarkEvent>[] = [];
   decisions: Logged<DecidedEvent>[] = [];
@@ -234,17 +258,12 @@ export class OverviewFold {
   lastTurnEnd = 0;
   /** The newest prompt the user typed to it. */
   lastTyped = 0;
-  /** What that prompt said, its first line: what an answer is an answer to. */
-  typedText = "";
   /**
-   * The own turn end that answered `lastTyped`: the first after it; -1 when
-   * that turn ended in error or the prompt was a button's, 0 until one has.
+   * The user's messages whose answers they have not acknowledged, oldest
+   * first: each with the turn end that answered it (0 until one has). Two
+   * sent within one turn share its end, and so one answer.
    */
-  answerEnd = 0;
-  /** Whether the user asked to be told when `lastTyped` is answered. */
-  answerFlagged = false;
-  /** The newest turn end whose answer the user acknowledged. */
-  acked = 0;
+  asked: AskedMessage[] = [];
   report: Logged<BusSent> | null = null;
   /**
    * The children it started to review a label of its marks, in the order
@@ -333,14 +352,15 @@ export class OverviewFold {
             native.issuedBy !== "helm" &&
             !native.issuedBy.startsWith("session:");
         if (!human) return false;
-        // A new message of theirs acknowledges whatever answer came before.
         this.lastTyped = event.seq;
+        // Before answers accumulated, a new message of theirs acknowledged
+        // whatever answer came before it: logs from then keep that rule, so
+        // their old answers do not all come back.
+        if (event.ts < ANSWERS_ACCUMULATE_SINCE) this.asked = [];
         // Only free text asks for an answer to keep: a button's words (a
         // quick answer, Done, a push back) and a reject of an assumption
         // are decisions, whose replies are the latest reply alone.
-        const asks = native.quick !== true && native.rejects === undefined;
-        this.answerEnd = asks ? 0 : -1;
-        this.answerFlagged = asks && native.flagged === true;
+        if (native.quick === true || native.rejects !== undefined) return true;
         const said = typeof native.typed === "string" && native.typed.trim()
           ? native.typed
           : typeof native.said === "string" && native.said.trim()
@@ -348,15 +368,25 @@ export class OverviewFold {
           : typeof native.text === "string"
           ? native.text
           : "";
-        this.typedText = firstLine(said);
+        this.asked.push({
+          typed: event.seq,
+          text: firstLine(said),
+          flagged: native.flagged === true,
+          end: 0,
+        });
         return true;
       }
       case ANSWER_ACK_KIND: {
         const native = event.native as AnswerAck;
         if (typeof native?.answer !== "number") return false;
-        if (native.answer <= this.acked) return false;
-        this.acked = native.answer;
-        return true;
+        // One card's Got it names its answer alone; Got all, and every ack
+        // from before answers accumulated, all up to it.
+        const before = this.asked.length;
+        this.asked = this.asked.filter((each) =>
+          each.end <= 0 ||
+          (native.only ? each.end !== native.answer : each.end > native.answer)
+        );
+        return this.asked.length !== before;
       }
       case BUS_PARKED:
         this.parked = event.seq;
@@ -369,9 +399,13 @@ export class OverviewFold {
     if (TURN_END_KINDS.has(event.kind)) {
       this.points.push(event.seq);
       this.lastTurnEnd = event.seq;
-      // The first turn to end after the user's message answers it.
-      if (this.lastTyped > 0 && this.answerEnd === 0) {
-        this.answerEnd = event.kind === "result" ? event.seq : -1;
+      // The first turn to end after a message of the user's answers it; one
+      // that ended in error answers nothing.
+      if (this.asked.some((each) => each.end === 0)) {
+        const ok = event.kind === "result";
+        this.asked = this.asked.flatMap((each) =>
+          each.end !== 0 ? [each] : ok ? [{ ...each, end: event.seq }] : []
+        );
       }
       // A turn's end closes whatever it left open.
       this.#open.clear();
@@ -417,19 +451,34 @@ export class OverviewFold {
   }
 
   /**
-   * The turn end whose final message answers the user's newest message and
-   * that they have not acknowledged, or 0. None when that turn marked its
-   * final message (a pitch, plan or report): the mark's card already keeps
-   * it on the overview, and is decided or dismissed there.
+   * The answers the user has not acknowledged, oldest first: each turn end
+   * whose final message answered one or more of their messages. None for a
+   * turn that marked its final message (a pitch, plan or report): the
+   * mark's card already keeps it on the overview, and is decided or
+   * dismissed there.
    */
-  pendingAnswer(): number {
-    const end = this.answerEnd;
-    if (end <= 0 || this.acked >= end) return 0;
-    const marked = this.marks.some((mark) =>
-      mark.native.origin.kind === "agent" &&
-      mark.native.source?.turnEnd === end
+  pendingAnswers(): PendingAnswer[] {
+    const answers: PendingAnswer[] = [];
+    for (const each of this.asked) {
+      if (each.end <= 0) continue;
+      const last = answers.at(-1);
+      if (last?.end === each.end) {
+        last.asked.push(each.text);
+        last.flagged ||= each.flagged;
+        continue;
+      }
+      answers.push({
+        end: each.end,
+        asked: [each.text],
+        flagged: each.flagged,
+      });
+    }
+    return answers.filter((answer) =>
+      !this.marks.some((mark) =>
+        mark.native.origin.kind === "agent" &&
+        mark.native.source?.turnEnd === answer.end
+      )
     );
-    return marked ? 0 : end;
   }
 
   /** Whether the family it heads is parked, waiting for more turns. */

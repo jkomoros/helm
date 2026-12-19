@@ -1947,6 +1947,13 @@ export class HelmApp extends LitElement {
     );
   }
 
+  /** Got it on the oldest answer card of the open session, if one shows. */
+  #ackButton(): HTMLButtonElement | null {
+    return this.querySelector<HTMLButtonElement>(
+      ".pane.session .answer-card .answer-ack:not([disabled])",
+    );
+  }
+
   /** What each shortcut does; the type makes one for every shortcut. */
   #bindings: Record<ShortcutId, { run(): void; enabled(): boolean }> = {
     "claims-yes": {
@@ -2039,6 +2046,10 @@ export class HelmApp extends LitElement {
     "answer-no": {
       enabled: () => this.#barButton("x") !== null,
       run: () => this.#barButton("x")?.click(),
+    },
+    "ack-answer": {
+      enabled: () => this.#ackButton() !== null,
+      run: () => this.#ackButton()?.click(),
     },
     "go-overview": {
       enabled: () => this.#currentId !== null,
@@ -5011,10 +5022,12 @@ export class HelmApp extends LitElement {
     const held = this.#heldCount(session);
     const needs = this.#needs(session);
     const tone = this.#toneOf(session);
+    const ready = session.phase?.answer?.ready ?? 1;
+    const answerReady = answerPending(session) && tone !== "asks";
     const toneLabel = answerUnread(session) && tone === "unread"
       ? "New answer"
-      : answerPending(session) && tone !== "asks"
-      ? "answer ready"
+      : answerReady
+      ? ready > 1 ? `${ready} answers ready` : "answer ready"
       : tone === "asks"
       ? asksLabel(session) ?? TONE_LABEL[tone]
       : TONE_LABEL[tone];
@@ -5063,7 +5076,7 @@ export class HelmApp extends LitElement {
               <span class="session-meta">${needs
                 ? html`<span class="needs">${needsView(needs, false)}</span>`
                 : html`<span class="needs ${
-                  toneLabel === "answer ready" ? "quiet" : ""
+                  answerReady && toneLabel?.endsWith("ready") ? "quiet" : ""
                 }">${
                   toneLabel ??
                     STATUS_LABEL[session.status]
@@ -8071,10 +8084,15 @@ export class HelmApp extends LitElement {
           `keep:${keeper}`,
         ),
       dismiss: (mark) => this.#dismissMark(id, mark),
-      ackAnswer: (end) =>
+      ackAnswer: (end, all = false) =>
         this.#command(
-          { kind: "ack-answer", sessionId: id, answer: end },
-          `ack-answer:${end}`,
+          {
+            kind: "ack-answer",
+            sessionId: id,
+            answer: end,
+            ...(all ? { all: true } : {}),
+          },
+          all ? "ack-answer:all" : `ack-answer:${end}`,
         ),
       say: async (text, files) =>
         (await this.#command({

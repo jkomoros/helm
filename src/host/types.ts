@@ -1135,10 +1135,11 @@ export interface SessionPhase {
   /** When the lifecycle parts were looked up (ISO). */
   checkedAt?: string;
   /**
-   * An answer to the user's message they have not acknowledged; `flagged`
-   * when they asked to be told of it ("Tell me when answered").
+   * Answers to the user's messages they have not acknowledged: `end` the
+   * newest's; `flagged` when they asked to be told of one ("Tell me when
+   * answered"), and `ready` how many such, when more than one.
    */
-  answer?: { end: number; flagged?: boolean };
+  answer?: { end: number; flagged?: boolean; ready?: number };
 }
 
 /** Another Mac linked to this helm. See `docs/machines.md`. */
@@ -1301,11 +1302,11 @@ export interface SessionOverview {
   /** The session's newest final message, marked or not. */
   latest: OverviewReply | null;
   /**
-   * The answer to the user's newest message, until they acknowledge it
-   * (`answer-ack.ts`): kept above the latest reply whatever later turns
-   * say. Left out when there is none.
+   * The answers to the user's messages, oldest first, each until they
+   * acknowledge it (`answer-ack.ts`): kept above the latest reply whatever
+   * later turns say. Left out when there is none.
    */
-  answer?: OverviewAnswer;
+  answers?: OverviewAnswer[];
   /** Everything below it over the bus, parents before children. */
   members: OverviewMember[];
   /** What waits on the user here and below, apart from held acts. */
@@ -1473,7 +1474,10 @@ export interface OverviewAnswer {
   seq: number;
   text: string;
   at: string;
-  /** The first line of what the user had typed. */
+  /**
+   * The first line of what the user had typed; of each message, joined,
+   * when they sent more than one within the turn that answered.
+   */
   asked: string;
   /** The user asked to be told of it: it is listed in Needs you too. */
   flagged?: boolean;
@@ -2167,12 +2171,14 @@ export interface UnkeepCommand extends CommandBase {
 
 /**
  * The user acknowledges the answer the turn ending at `answer` gave their
- * message, which takes its card off the overview. Their view only.
+ * message, which takes its card off the overview. With `all`, every answer
+ * up to it too (Got all). Their view only.
  */
 export interface AckAnswerCommand extends CommandBase {
   kind: "ack-answer";
   sessionId: string;
   answer: number;
+  all?: boolean;
 }
 
 /**

@@ -14,6 +14,7 @@ import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type {
   FamilyLanding,
   HeldAct,
+  OverviewAnswer,
   OverviewAssumption,
   OverviewKeeper,
   OverviewMark,
@@ -130,8 +131,11 @@ export interface OverviewContext {
   unkeep: (keeper: number) => void;
   /** Takes a mark off the overview; the page offers Undo. */
   dismiss: (mark: OverviewMark) => void;
-  /** The user has the answer to their message: its card goes. */
-  ackAnswer: (end: number) => void;
+  /**
+   * The user has the answer to their message: its card goes; with `all`,
+   * every answer up to it too (Got all).
+   */
+  ackAnswer: (end: number, all?: boolean) => void;
   /** Sends the user's words to the session as their message; true once sent. */
   say: (text: string, files: Attachment[]) => Promise<boolean>;
   /** Puts a dismissed mark back on the overview. */
@@ -1085,13 +1089,42 @@ function replyCard(
 }
 
 /**
+ * The answers to what the user typed, oldest first, so they read in order:
+ * each kept until they say they have it, whatever later turns have said
+ * since. With two or more, Got all takes every one off at once.
+ */
+function answerCards(
+  answers: OverviewAnswer[],
+  context: OverviewContext,
+): TemplateResult {
+  const newest = answers.at(-1)!;
+  return html`
+    ${answers.length > 1
+      ? html`
+        <div class="answers-head">
+          <span class="muted">${answers.length} answers</span>
+          <button class="plain answers-ack-all"
+            title="Got all: take every answer off the overview"
+            ?disabled="${context.busy("ack-answer:all")}"
+            @click="${() => context.ackAnswer(newest.end, true)}"
+          >${icon("check")} Got all</button>
+        </div>
+      `
+      : nothing}
+    ${answers.map((answer, index) => answerCard(answer, context, index === 0))}
+  `;
+}
+
+/**
  * The answer to what the user typed, kept until they say they have it,
  * whatever later turns (wakes, watchers, other sessions) have said since.
- * Folds to its header; a long one is clamped as the latest reply is.
+ * Folds to its header; a long one is clamped as the latest reply is. Got it
+ * is the card's main act; the oldest card's carries the key.
  */
 function answerCard(
-  answer: NonNullable<SessionOverview["answer"]>,
+  answer: OverviewAnswer,
   context: OverviewContext,
+  oldest: boolean,
 ): TemplateResult {
   const key = `answer:${answer.end}`;
   const folded = context.open.has(`${key}:fold`);
@@ -1122,8 +1155,14 @@ function answerCard(
         </button>
         <span class="muted">${ago(answer.at)}</span>
         ${copyButton(answer.text, "card-copy")}
-        <button class="plain answer-ack" title="Got it: take it off the overview"
-          @click="${ack}">${icon("check")} Got it</button>
+        <button class="primary answer-ack"
+          title="${oldest
+            ? tip("Got it: take it off the overview", "ack-answer")
+            : "Got it: take it off the overview"}"
+          ?disabled="${context.busy(`ack-answer:${answer.end}`)}"
+          @click="${ack}">Got it${oldest
+            ? keycap("ack-answer")
+            : nothing}</button>
         <button class="plain mark-dismiss" aria-label="Dismiss the answer"
           title="Dismiss" @click="${ack}">${icon("x")}</button>
       </header>
@@ -1146,8 +1185,12 @@ function answerCard(
               attach: context.replyFiles(
                 `answer:${context.session.id}:${answer.end}`,
               ),
-              // Typing to it acknowledges the answer: the card goes.
-              run: (text, files) => context.say(text, files),
+              // Answering it is having read it: the card goes.
+              run: async (text, files) => {
+                const sent = await context.say(text, files);
+                if (sent) context.ackAnswer(answer.end);
+                return sent;
+              },
             }, context.busy(`reply:${context.session.id}`))
           }</div>`
           : nothing}
@@ -2169,7 +2212,7 @@ export function overviewView(given: OverviewContext): TemplateResult {
     work: () => workSection(overview, context),
     needs: () => needsSection(overview, context),
     said: () => saidBlock(said!, layout.waiting, context),
-    answer: () => answerCard(overview.answer!, context),
+    answer: () => answerCards(overview.answers!, context),
     reply: () => replyCard(reply!, context),
   };
   const bottom = new Set(["answer", "said", "reply"]);

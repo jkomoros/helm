@@ -648,7 +648,7 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     verdict: oneOf(["approve", "revise"]),
     note: optional(text(20_000)),
   },
-  "ack-answer": { sessionId: SESSION_ID, answer: int() },
+  "ack-answer": { sessionId: SESSION_ID, answer: int(), all: optional(bool) },
   "dismiss-mark": { sessionId: SESSION_ID, mark: int(), dismissed: bool },
   "settle-assumption": {
     sessionId: SESSION_ID,

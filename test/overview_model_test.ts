@@ -1,4 +1,5 @@
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
+import { HELD_WHY } from "../src/host/types.ts";
 import { attachedHref } from "../src/client/sent-files.ts";
 import {
   backgroundWait,
@@ -573,4 +574,12 @@ Deno.test("the status line says when a watched pull request's checks fail or pas
     ),
     ["Listening", "PR #123 checks failing", "and 1 more background task"],
   );
+});
+
+Deno.test("a held session's status line says it is held, and why", () => {
+  assertEquals(
+    statusLine(overview({ status: "idle" }), null, [], "draining"),
+    [HELD_WHY.draining.text],
+  );
+  assert(HELD_WHY.draining.text.startsWith("Held: helm restarts"));
 });

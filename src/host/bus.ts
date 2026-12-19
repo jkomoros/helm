@@ -108,6 +108,7 @@ import {
   type BusVet,
   type BusVetted,
   type EventRecord,
+  type HeldReason,
   HELM_ISSUER,
   type InputOrigin,
   type ModelDescription,
@@ -5955,6 +5956,39 @@ export class Bus {
       if (!aside(held)) return false;
     }
     return false;
+  }
+
+  /**
+   * Why helm holds the message that would start this session's next turn,
+   * so that its page says it is held rather than look stalled; null when
+   * nothing is owed, it is mid-turn or asking, or the hold is one the page
+   * shows by itself (a Needs you card for the user's yes, a turn the user
+   * drives).
+   */
+  heldReason(session: StoredSession): HeldReason | null {
+    if (
+      session.archived || session.status === "working" ||
+      session.status === "waiting"
+    ) return null;
+    const { store } = this.#port;
+    if (store.undeliveredBus(session.id).length === 0) return null;
+    const sessions = store.listSessions();
+    for (const event of this.#ledger.owed(session.id, [])) {
+      const message = event.native as BusReceived;
+      const held = this.#held(
+        session,
+        message,
+        sessions,
+        this.#ledger.acked(session.id, message.messageId),
+      );
+      if (held === null) return null;
+      if (aside(held)) continue;
+      return held === "draining" || held === "quiet" || held === "parked" ||
+          held === "overage" || held === "archived"
+        ? held
+        : null;
+    }
+    return null;
   }
 
   /** Gives every session what it is owed and nothing holds now. */

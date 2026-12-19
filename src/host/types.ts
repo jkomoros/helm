@@ -1073,6 +1073,11 @@ export interface SessionRecord extends StoredSession {
   /** The one held is the brief of a session an agent proposed: start it? */
   busVetProposed?: true;
   /**
+   * helm holds the message that would start its next turn (`HELD_WHY`), so
+   * the page says "Held" and why rather than look stalled; left out when not.
+   */
+  held?: HeldReason;
+  /**
    * A session of the user's own that another session started (by proposing
    * it as top-level) or that the user took over from one: the family strip
    * says where it came from. Left out for a child, and for one the user
@@ -3368,3 +3373,42 @@ export interface HostApi {
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }
+
+/**
+ * Why helm holds what would start a session's next turn (`Bus.heldReason`):
+ * an Update when idle draining, quiet mode, the family's turns spent or the
+ * burn watch, spending usage credits, or something above it archived.
+ */
+export type HeldReason =
+  | "draining"
+  | "quiet"
+  | "parked"
+  | "overage"
+  | "archived";
+
+/** A hold as the page says it: a short label, and a sentence on what clears it. */
+export const HELD_WHY: Record<HeldReason, { short: string; text: string }> = {
+  draining: {
+    short: "Held for update",
+    text: "Held: helm restarts onto an update once running turns finish, " +
+      "and starts no new work until then; this starts after the restart.",
+  },
+  quiet: {
+    short: "Held for quiet",
+    text: "Held: quiet mode holds new work; this starts when it ends.",
+  },
+  parked: {
+    short: "Held: turns spent",
+    text: "Held: this family has spent its turns without you, or helm's " +
+      "burn watch paused it; it starts once you look in and let it go.",
+  },
+  overage: {
+    short: "Held: usage credits",
+    text: "Held: stopped for spending usage credits; it starts when you " +
+      "answer.",
+  },
+  archived: {
+    short: "Held: above archived",
+    text: "Held: a session above it was archived, so its message waits.",
+  },
+};

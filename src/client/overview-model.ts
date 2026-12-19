@@ -799,7 +799,10 @@ export function overviewLayout(
   const answered = !!said && !!reply &&
     (reply.streaming || reply.seq > said.seq);
   const showSaid = !!said && (!answered || busy);
-  if (answers.length > 0) sections.push("answer");
+  // The open answers, and the way to past ones once there are any.
+  if (answers.length > 0 || (overview.answered ?? 0) > 0) {
+    sections.push("answer");
+  }
   if (showSaid && answered) sections.push("said");
   if (shown) sections.push("reply");
   if (showSaid && !answered) sections.push("said");

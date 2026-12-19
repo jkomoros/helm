@@ -49,6 +49,7 @@ import {
   unknownValue,
 } from "../schema.ts";
 import {
+  type AnswerPage,
   type AttachedFile,
   type CheckoutReport,
   type Command,
@@ -256,6 +257,8 @@ export type ServerMessage =
   | { type: "receipt"; receipt: Receipt }
   /** The answer to `details`. */
   | { type: "details"; details: SessionDetails }
+  /** The answer to `answers`. */
+  | { type: "answers"; page: AnswerPage }
   /**
    * The open session's overview: sent whole when it is opened or asked for,
    * then as `overview-diff`s whenever it or anything below it changes.
@@ -297,6 +300,8 @@ export type ClientMessage =
    * looked up again rather than reused.
    */
   | { type: "details"; sessionId: string; fresh?: boolean }
+  /** A page of a session's past answers, older than the turn end `before`. */
+  | { type: "answers"; sessionId: string; before?: number }
   /**
    * Where a session's family stands in git and on GitHub. With `fresh`,
    * looked up again rather than reused.
@@ -858,6 +863,7 @@ export const MESSAGE_SCHEMAS: { [T in MessageType]: Shape<MessageBody<T>> } = {
   "older": { sessionId: SESSION_ID, beforeSeq: int() },
   "overview": { sessionId: SESSION_ID },
   "details": { sessionId: SESSION_ID, fresh: flag },
+  "answers": { sessionId: SESSION_ID, before: optional(int()) },
   "landing": { sessionId: SESSION_ID, fresh: flag },
   "burn": {},
   "approve-update": {

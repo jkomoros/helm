@@ -353,6 +353,7 @@ import {
   OVERVIEW_KINDS,
   type OverviewFold,
   phaseFacts,
+  promptSaid,
   TOOL_KINDS,
 } from "./overview.ts";
 import { ownTurnEnd, turnSpoken } from "./turns.ts";
@@ -424,6 +425,7 @@ import {
   type AcceptSuggestionCommand,
   type AnswerHeldActCommand,
   type AnswerOverageCommand,
+  type AnswerPage,
   ARCHIVE_REQUEST_KIND,
   ARCHIVED_KIND,
   type ArchivedEvent,
@@ -3961,6 +3963,48 @@ export class AgentHost implements HostApi {
   }
 
   /**
+   * A page of the session's past answers, for the overview's pager: the
+   * newest `limit` older than the turn end `before`, each with the words
+   * the user typed and the answer's, read from the log now.
+   */
+  answerHistory(
+    sessionId: string,
+    before?: number,
+    limit = 20,
+  ): AnswerPage | undefined {
+    const session = this.#store.session(sessionId);
+    if (!session) return undefined;
+    const fold = this.#overviewOf(sessionId);
+    const all = fold.answered;
+    let upTo = all.length;
+    if (before !== undefined) {
+      upTo = all.findIndex((each) => each.end >= before);
+      if (upTo < 0) upTo = all.length;
+    }
+    const offset = Math.max(0, upTo - Math.max(1, Math.min(limit, 100)));
+    const open = new Set(fold.pendingAnswers().map((each) => each.end));
+    const entries = all.slice(offset, upTo).map(({ end, typed }) => {
+      const prompts = typed.flatMap((seq) => {
+        const event = this.#store.event(sessionId, seq);
+        return event ? [event] : [];
+      });
+      const spoken = turnSpoken(this.#store, sessionId, end);
+      const said = spoken && this.#store.event(sessionId, spoken.to);
+      return {
+        end,
+        asked: prompts.map((event) =>
+          isRecord(event.native) ? promptSaid(event.native).trim() : ""
+        ),
+        askedAt: prompts[0]?.ts ?? null,
+        text: spoken?.text ?? null,
+        at: said ? said.ts : null,
+        ...(open.has(end) ? { open: true } : {}),
+      };
+    });
+    return { sessionId, entries, offset, total: all.length };
+  }
+
+  /**
    * Every session below `sessionId` over the bus, at any depth. With
    * `live`, not an archived one, nor anything under it: the user put those
    * away, so an overview does not show them.
@@ -4045,7 +4089,12 @@ export class AgentHost implements HostApi {
         this.#proposalState(sessionId, childId, messageId),
     );
     const answers = this.#answersOf(session, root.fold);
-    return answers.length > 0 ? { ...overview, answers } : overview;
+    const answered = this.#question(session) ? 0 : root.fold.answered.length;
+    return {
+      ...overview,
+      ...(answers.length > 0 ? { answers } : {}),
+      ...(answered > 0 ? { answered } : {}),
+    };
   }
 
   /** Where a session a mark proposed got to, for the mark's card. */

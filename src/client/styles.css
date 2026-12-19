@@ -8662,3 +8662,25 @@ helm-browser-view {
 .answer-card .answer-ack.primary + .mark-dismiss {
   margin-left: 0;
 }
+
+/* The pager through past answers: quieter than an open answer's card. */
+.ov-card.answer-history {
+  border-style: solid;
+  border-color: var(--line);
+  margin-bottom: 10px;
+}
+
+.answer-history > header {
+  flex-wrap: nowrap;
+}
+
+.answer-history .answer-history-place {
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.answer-history .answer-history-asked {
+  margin-bottom: 8px;
+  padding-left: 8px;
+  border-left: 2px solid var(--line);
+}

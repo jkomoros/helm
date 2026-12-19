@@ -145,8 +145,10 @@ try {
   await sleep(1500);
   await visit(id);
   const asked = () =>
-    evaluate(`[...document.querySelectorAll(".answer-card .answer-asked")]
-      .map((e) => e.textContent.trim())`);
+    evaluate(
+      `[...document.querySelectorAll(".answer-card:not(.seen) .answer-asked")]
+      .map((e) => e.textContent.trim())`,
+    );
   const first = await asked();
   expect(
     JSON.stringify(first) === JSON.stringify([

@@ -225,6 +225,8 @@ export interface AskedMessage {
   /** The user asked to be told when it is answered. */
   flagged: boolean;
   end: number;
+  /** When the turn that answered it ended (ISO); "" until one has. */
+  at: string;
 }
 
 /** A turn end whose final message answers the user, not acknowledged. */
@@ -240,6 +242,14 @@ export interface PendingAnswer {
  * user typed before it acknowledges the answers before it, as it did then.
  */
 export const ANSWERS_ACCUMULATE_SINCE = "2026-12-19T00:00:00.000Z";
+
+/**
+ * An answer older than this folds into the past answers by itself, read or
+ * not: by then the user has moved on, and a stack of day-old cards to ack
+ * one by one was a treadmill. Derived, not an event: every answer from
+ * before this rule that was older than it simply stops being open.
+ */
+export const ANSWER_MAX_AGE_MS = 12 * 60 * 60 * 1000;
 
 /** What a prompt of the user's said: what they typed, before helm's additions. */
 export function promptSaid(native: Record<string, unknown>): string {
@@ -384,6 +394,7 @@ export class OverviewFold {
           text: firstLine(said),
           flagged: native.flagged === true,
           end: 0,
+          at: "",
         });
         return true;
       }
@@ -423,7 +434,11 @@ export class OverviewFold {
           });
         }
         this.asked = this.asked.flatMap((each) =>
-          each.end !== 0 ? [each] : ok ? [{ ...each, end: event.seq }] : []
+          each.end !== 0
+            ? [each]
+            : ok
+            ? [{ ...each, end: event.seq, at: event.ts }]
+            : []
         );
       }
       // A turn's end closes whatever it left open.
@@ -474,12 +489,14 @@ export class OverviewFold {
    * whose final message answered one or more of their messages. None for a
    * turn that marked its final message (a pitch, plan or report): the
    * mark's card already keeps it on the overview, and is decided or
-   * dismissed there.
+   * dismissed there. Nor one older than `ANSWER_MAX_AGE_MS` at `now`.
    */
-  pendingAnswers(): PendingAnswer[] {
+  pendingAnswers(now = Date.now()): PendingAnswer[] {
     const answers: PendingAnswer[] = [];
+    const oldest = now - ANSWER_MAX_AGE_MS;
     for (const each of this.asked) {
       if (each.end <= 0) continue;
+      if (Date.parse(each.at) < oldest) continue;
       const last = answers.at(-1);
       if (last?.end === each.end) {
         last.asked.push(each.text);

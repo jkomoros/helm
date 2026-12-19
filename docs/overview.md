@@ -159,8 +159,17 @@ From the top:
    (wakes, a watcher, other sessions' messages) or later messages of the user's
    say. Answers accumulate: each message answered has its own card, oldest
    first, and Got it takes off that card alone; with two or more, Got all takes
-   off every one. **Past answers (N)** over them, there once any message was
-   ever answered, even with every card acknowledged, opens a pager through every
+   off every one. Seen is acknowledged too (`src/client/seen.ts`): a card, or
+   the answer's message in Chat, on screen for about 3 seconds in a focused,
+   visible page (its top lines are enough) acknowledges itself through the same
+   command; its card stays, marked "seen", until the user leaves the session, so
+   it does not vanish while read. An answer older than 12 hours
+   (`ANSWER_MAX_AGE_MS`) is no longer open, read or not: derived from the
+   answer's time, not an event, so the backlog from before this rule cleared
+   itself. At most the newest 3 cards show; older open ones fold into "+N
+   earlier answers". Those rules came from acking a day's worth of read answers
+   one by one. **Past answers (N)** over them, there once any message was ever
+   answered, even with every card acknowledged, opens a pager through every
    answer back to the session's first, one at a time: what the user typed,
    whole, and the answer (‹ older, › newer). The host keeps only the seqs
    (`OverviewFold.answered`) and reads the words for a page of 20 when asked

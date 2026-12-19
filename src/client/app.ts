@@ -17,6 +17,7 @@ import type {
   LoadStatus,
   ModelDescription,
   OpenPanel,
+  OverviewAnswer,
   OverviewAssumption,
   OverviewMark,
   ProfileLimit,
@@ -195,6 +196,7 @@ import {
   offeredModel,
   serviceAndModel,
 } from "./session-model.ts";
+import { SeenWatcher } from "./seen.ts";
 import { choiceLabel, isTopTier } from "./top-tier.ts";
 import {
   modelSegments,
@@ -462,6 +464,13 @@ export class HelmApp extends LitElement {
   #viewChoice = new ViewChoice(tabStorage());
   /** The open session's overview, as helm last sent it. */
   #overviews = new Map<string, SessionOverview>();
+  /**
+   * Answers of the open session acknowledged by being seen (`seen.ts`),
+   * by `sessionId:end`: their cards stay, marked seen, until the user
+   * leaves the session.
+   */
+  #seenAnswers = new Map<string, OverviewAnswer>();
+  #seenWatcher = new SeenWatcher((key) => this.#answerSeen(key));
   /** The version of the newest overview this socket was sent and applied. */
   #overviewVersion: number | null = null;
   /** Where each family's work stands in git, as last asked. */
@@ -1446,6 +1455,7 @@ export class HelmApp extends LitElement {
     }
     if (id !== this.#currentId) {
       this.#currentId = id;
+      this.#seenAnswers.clear();
       this.#keptUnread = null;
       this.#transcript = null;
       this.#renaming = false;
@@ -6957,6 +6967,57 @@ export class HelmApp extends LitElement {
   }
 
   /**
+   * Watches the open session's open answers, as cards on its overview and
+   * as their messages in its Chat tab: one seen long enough acknowledges
+   * itself.
+   */
+  #watchAnswers(): void {
+    const targets = new Map<Element, string>();
+    const id = this.#currentId;
+    const answers = id ? this.#overviews.get(id)?.answers ?? [] : [];
+    // In Chat, an answer is the agent's last words up to its turn's end
+    // (its `seq` may be the turn end itself, which carries the words).
+    const said = [
+      ...this.querySelectorAll<HTMLElement>(
+        '.item.md[data-quote-who="agent"][data-quote-seq]',
+      ),
+    ];
+    for (const answer of answers) {
+      const key = `${id}:${answer.end}`;
+      if (this.#seenAnswers.has(key)) continue;
+      for (
+        const element of this.querySelectorAll(
+          `.answer-card[data-answer-end="${answer.end}"]`,
+        )
+      ) targets.set(element, key);
+      const words = said.findLast((element) =>
+        Number(element.dataset.quoteSeq) <= answer.end
+      );
+      if (words) targets.set(words, key);
+    }
+    this.#seenWatcher.watch(targets);
+  }
+
+  /** An answer was seen: acknowledged as Got it does, its card kept. */
+  #answerSeen(key: string): void {
+    const at = key.lastIndexOf(":");
+    const sessionId = key.slice(0, at);
+    const end = Number(key.slice(at + 1));
+    if (sessionId !== this.#currentId) return;
+    const answer = this.#overviews.get(sessionId)?.answers?.find((each) =>
+      each.end === end
+    );
+    if (!answer) return;
+    this.#seenAnswers.set(key, answer);
+    this.requestUpdate();
+    this.#command(
+      { kind: "ack-answer", sessionId, answer: end },
+      `ack-answer:${end}`,
+      "no-session",
+    );
+  }
+
+  /**
    * With intentions on, tells helm the user is looking at the open session,
    * at most once a minute: where "since you last looked" starts next time.
    */
@@ -8102,6 +8163,23 @@ export class HelmApp extends LitElement {
    * and what waits on the user. In the chat view, on a wide window, it stays
    * behind the transcript's drawer, so held acts are drawn there instead.
    */
+  /** Its overview, with the answers seen during this visit put back. */
+  #withSeen(id: string): SessionOverview | null {
+    const overview = this.#overviews.get(id);
+    if (!overview) return null;
+    const open = overview.answers ?? [];
+    const kept = [...this.#seenAnswers].flatMap(([key, answer]) =>
+      key.startsWith(`${id}:`) && !open.some((each) => each.end === answer.end)
+        ? [answer]
+        : []
+    );
+    if (kept.length === 0) return overview;
+    return {
+      ...overview,
+      answers: [...open, ...kept].sort((a, b) => a.end - b.end),
+    };
+  }
+
   #overviewOf(session: SessionRecord, view: SessionView): TemplateResult {
     const id = session.id;
     const spare = this.#spareMarks.get(id);
@@ -8124,7 +8202,16 @@ export class HelmApp extends LitElement {
           </p>
         `
         : nothing,
-      overview: this.#overviews.get(id) ?? null,
+      overview: this.#withSeen(id),
+      seen: new Set(
+        [...this.#seenAnswers.keys()].flatMap((key) =>
+          key.startsWith(`${id}:`) ? [Number(key.slice(id.length + 1))] : []
+        ),
+      ),
+      dropSeen: (end) => {
+        this.#seenAnswers.delete(`${id}:${end}`);
+        this.requestUpdate();
+      },
       sessions: this.#sessions,
       held: (each) =>
         view === "chat" && each === id ? [] : this.#held.get(each) ?? [],
@@ -8732,6 +8819,7 @@ export class HelmApp extends LitElement {
     this.#showTab();
     this.#paintComments();
     this.#markSeen();
+    this.#watchAnswers();
     this.#markVisit();
     for (
       const field of this.querySelectorAll<HTMLElement>("[data-draft]")

@@ -5,6 +5,9 @@
  * have it: ✓ or ✕ on the card, which acknowledges that answer alone, or Got
  * all, every answer up to the newest (a `helm.answer.ack` event, appended
  * here). Answers accumulate: a new message of theirs acknowledges none.
+ * The page also acks an answer the user has seen for a few seconds
+ * (`src/client/seen.ts`), and one older than `ANSWER_MAX_AGE_MS` is no
+ * longer open at all (`overview.ts`).
  *
  * Why: a session that also wakes on its own (a PR watcher, a bus message)
  * goes on to say other things, and the overview's latest reply then shows

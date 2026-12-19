@@ -49,7 +49,7 @@ Deno.test("an answer to the user's message outlasts later wake turns", async () 
 });
 
 Deno.test("acknowledging an answer takes it off, and survives a restart", async () => {
-  const store = new Store(":memory:");
+  const store = new Store(":memory:", () => new Date("2027-01-01T00:00:00Z"));
   const r = await rig({ store });
   const id = await r.start("why is it red?");
   r.finish(id, "A flaky test.");
@@ -430,5 +430,21 @@ Deno.test("with every answer acknowledged, the way to past answers stays", async
   assert(
     overviewLayout(overview, null, null, "idle").sections.includes("answer"),
   );
+  await r.host.stop();
+});
+
+Deno.test("an answer older than the age cap folds into past answers by itself", async () => {
+  const r = await rig();
+  const id = await r.start("is it red?");
+  r.finish(id, "No, green.");
+  await settle();
+  assertEquals(r.host.sessionOverview(id)!.answers?.length, 1);
+  // Half a day on, never acknowledged: no longer open, nor in Needs you.
+  r.clock.now += 12 * 60 * 60 * 1000 + 1;
+  assertEquals(r.host.sessionOverview(id)!.answers, undefined);
+  assertEquals(record(r, id).phase?.answer, undefined);
+  // Still in the past answers, not acknowledged but folded.
+  const page = r.host.answerHistory(id)!;
+  assertEquals(page.entries.map((each) => each.text), ["No, green."]);
   await r.host.stop();
 });

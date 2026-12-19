@@ -27,6 +27,7 @@ import type {
   SessionRecord,
   SubagentSummary,
 } from "../host/types.ts";
+import { HELD_WHY } from "../host/types.ts";
 import type { markStale } from "../host/mark-stale.ts";
 import { asksLabel, lifecycleNeedsYou } from "./attention.ts";
 import { ago, pullBadges } from "./details.ts";
@@ -2294,8 +2295,12 @@ function saidBlock(
   const long = said.text.split("\n").length > 3 || said.text.length > 280;
   return html`
     <div class="ov-said">
-      <span class="mark-label">${waiting
-        ? "you said · waiting for a reply"
+      <span class="mark-label" title="${waiting && context.session.held
+        ? HELD_WHY[context.session.held].text
+        : nothing}">${waiting
+        ? context.session.held
+          ? `you said · ${HELD_WHY[context.session.held].short.toLowerCase()}`
+          : "you said · waiting for a reply"
         : "you said"}</span>
       ${said.files ? sentFilesView(said.files) : nothing}
       ${said.text
@@ -2335,6 +2340,7 @@ export function overviewView(given: OverviewContext): TemplateResult {
     context.landing?.members.find((each) =>
       each.sessionId === context.session.id
     )?.pulls ?? [],
+    context.session.held,
   );
   // A question session is a conversation: its latest answer, whatever its
   // agent marked, and what is open with the user; no pitch, plan or report.

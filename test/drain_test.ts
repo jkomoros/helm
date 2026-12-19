@@ -5,6 +5,10 @@
  */
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { rig, settle, status } from "./bus-rig.ts";
+import type { AgentHost } from "../src/host/host.ts";
+
+const held = (host: AgentHost, id: string) =>
+  host.listSessions().find((s) => s.id === id)!.held;
 
 const prompted = (
   calls: { method: string; id?: string }[],
@@ -29,6 +33,8 @@ Deno.test("a bus message to an idle session is held while draining, and given wh
   await settle();
   assert(!prompted(driver.calls, child), "held while draining");
   assertEquals(status(host, child), "idle");
+  // Its row says it is held, and why, rather than a bare Idle.
+  assertEquals(held(host, child), "draining");
   // A message into a running turn starts no new work: it goes through.
   const up = await driver.tool(child, "send_message", {
     to: "parent",
@@ -40,6 +46,7 @@ Deno.test("a bus message to an idle session is held while draining, and given wh
   await settle();
   assert(prompted(driver.calls, child), "given once the drain ends");
   assertEquals(status(host, child), "working");
+  assertEquals(held(host, child), undefined);
   await host.stop();
 });
 
@@ -57,6 +64,7 @@ Deno.test("a new child's brief is held while draining, and given after a restart
     "the brief is held",
   );
   assertEquals(status(first.host, child), "idle");
+  assertEquals(held(first.host, child), "draining");
   await first.host.stop();
   // The next start is not draining: it gives what is owed.
   const second = await rig({ store: first.store });
@@ -68,5 +76,6 @@ Deno.test("a new child's brief is held while draining, and given after a restart
     ),
     "given after the restart",
   );
+  assertEquals(held(second.host, child), undefined);
   await second.host.stop();
 });

@@ -16,6 +16,7 @@ import type {
   SessionOverview,
   SessionStatus,
 } from "../host/types.ts";
+import { HELD_WHY, type HeldReason } from "../host/types.ts";
 import { markStale } from "../host/mark-stale.ts";
 import { DRAFT } from "../host/notes.ts";
 import {
@@ -162,12 +163,14 @@ export function statusLine(
   detail: string | null = null,
   /** The session's own pull requests, from the landing already fetched. */
   pulls: PullSummary[] = [],
+  /** helm holds its next turn: said in place of its state. */
+  held?: HeldReason,
 ): string[] {
   const { status } = overview;
   const waits = status.status === "listening"
     ? withChecks(backgroundWait(detail), pulls)
     : null;
-  const parts = waits ?? [STATE[status.status]];
+  const parts = held ? [HELD_WHY[held].text] : waits ?? [STATE[status.status]];
   if (status.activity) parts.push(status.activity);
   const [first, ...rest] = status.working;
   if (first) {

@@ -452,6 +452,7 @@ import {
   type FeedbackCommand,
   HEALED_KIND,
   type HeldAct,
+  type HeldReason,
   HELM_ISSUER,
   type HostApi,
   type HostDescription,
@@ -1773,6 +1774,7 @@ export class AgentHost implements HostApi {
       ...(options.power ? { power: options.power } : {}),
       changed: (_quiet, ended) => {
         if (ended) this.#quietEnded();
+        else this.#notifyHeld();
         this.#notify({ type: "quiet", quiet: this.#quietStatus() });
         // A demo begun: look for builds to hold now, not at the next sample.
         if (this.#quiet.demo()) void this.#load?.tick().catch(() => {});
@@ -3312,6 +3314,7 @@ export class AgentHost implements HostApi {
       ...this.#attentionOf(session),
       ...this.#waitOf(session),
       ...this.#busVets(session),
+      ...this.#heldOf(session),
       ...this.#startedFrom(session),
       ...this.#burnOf(session),
       ...this.#phaseOf(session),
@@ -3412,6 +3415,12 @@ export class AgentHost implements HostApi {
   }
 
   /** A burn flag on a family's root, for its row. */
+  /** Why helm holds its next turn, so its page says so (`HELD_WHY`). */
+  #heldOf(session: StoredSession): { held?: HeldReason } {
+    const held = this.#bus?.heldReason(session) ?? null;
+    return held ? { held } : {};
+  }
+
   #burnOf(session: StoredSession): { burn?: BurnFlag } {
     const flag = this.#bus && !session.archived
       ? this.#withRedirect(session, this.#bus.burnFlag(session))
@@ -4304,10 +4313,24 @@ export class AgentHost implements HostApi {
   setDraining(on: boolean): void {
     if (this.#draining === on) return;
     this.#draining = on;
+    this.#notifyHeld();
     if (on || this.#stopped) return;
     this.#bus?.flushAll();
     void this.#waits.tick();
     void this.#redCi.tick();
+  }
+
+  /**
+   * Sends again the rows of sessions owed a message, when what holds such
+   * a message changed (a drain, a demo), so their "Held" shows or clears.
+   */
+  #notifyHeld(): void {
+    if (!this.#bus) return;
+    for (const session of this.#store.listSessions()) {
+      if (session.archived) continue;
+      if (this.#store.undeliveredBus(session.id).length === 0) continue;
+      this.#notify({ type: "session", session: this.#report(session) });
+    }
   }
 
   /** Whether an Update when idle holds new work now. */
@@ -4421,6 +4444,7 @@ export class AgentHost implements HostApi {
   #quietEnded(): void {
     this.#quietRoots.clear();
     this.#hold?.release(() => false);
+    this.#notifyHeld();
     this.#bus?.flushAll();
     // Waits on `quiet-ended` fire, and wakes held for the demo are given.
     void this.#waits.tick();

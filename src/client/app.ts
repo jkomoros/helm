@@ -5,7 +5,7 @@
 
 import { foldedAsks } from "../host/folded-asks.ts";
 import { html, LitElement, nothing, type TemplateResult } from "lit";
-import { PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
+import { HELD_WHY, PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
 import { autosize, formFieldMax } from "./autosize.ts";
 import type {
   CheckoutReport,
@@ -4322,7 +4322,10 @@ export class HelmApp extends LitElement {
       const toneLabel = tone === "asks"
         ? asksLabel(session) ?? TONE_LABEL[tone]
         : TONE_LABEL[tone];
-      const statusLabel = STATUS_LABEL[session.status];
+      // helm holds its next turn (a drain, a demo): said, not a bare Idle.
+      const statusLabel = session.held
+        ? HELD_WHY[session.held].short
+        : STATUS_LABEL[session.status];
       const meta = [
         needs ? needsText(needs) : toneLabel ?? statusLabel,
         ...details,
@@ -4408,7 +4411,9 @@ export class HelmApp extends LitElement {
                 : (this.#toneOf(child) === "asks"
                   ? asksLabel(child)
                   : TONE_LABEL[this.#toneOf(child)]) ??
-                  STATUS_LABEL[child.status],
+                  (child.held
+                    ? HELD_WHY[child.held].short
+                    : STATUS_LABEL[child.status]),
               model: serviceAndModel(
                 child,
                 this.#description?.models[child.profile] ?? [],
@@ -4502,6 +4507,8 @@ export class HelmApp extends LitElement {
                       : tone} ${hushed ? "ring" : ""}"
                     title="${proxied
                       ? `Waiting on its own; ${under.working} working below`
+                      : session.held
+                      ? HELD_WHY[session.held].text
                       : toneLabel ??
                         (session.status === "listening"
                           ? waitingOnTitle(
@@ -4568,6 +4575,10 @@ export class HelmApp extends LitElement {
                       : session.wait && !session.wait.user &&
                           session.status === "idle"
                       ? waitLine(session.wait, Date.now(), under.working)
+                      : session.held
+                      ? html`<span class="held-status" title="${
+                        HELD_WHY[session.held].text
+                      }">${statusLabel}</span>`
                       : session.status === "listening"
                       ? html`<span title="${
                         waitingOnTitle(
@@ -7772,6 +7783,10 @@ export class HelmApp extends LitElement {
                   @click="${this.#showHeld}"
                 >${needsView(needs)}</button>
               `
+              : session.held
+              ? html`<span title="${HELD_WHY[session.held].text}">${
+                HELD_WHY[session.held].short
+              }</span>`
               : html`<span>${STATUS_LABEL[session.status]}</span>`}
             ${session.status === "working" || session.status === "waiting"
               ? html`
@@ -8423,6 +8438,8 @@ export class HelmApp extends LitElement {
                   ${needsView(needs)}
                 </button>
               `
+              : session.held
+              ? HELD_WHY[session.held].text
               : STATUS_LABEL[session.status]}
             ${held > 0
               ? html`<span class="held-count" title="Held acts">${held}</span>`

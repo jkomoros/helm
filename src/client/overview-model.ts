@@ -525,6 +525,31 @@ export function forHelm(
   }));
 }
 
+/**
+ * The composer's text with a pointer at chip `number` put in at the cursor:
+ * "re [N]: ", on a line of its own when the cursor is not at a line's start.
+ * The chips and the passages helm sends are numbered alike, so the user's
+ * words point at one unambiguously. Returns the text and where the cursor
+ * goes: just after the pointer.
+ */
+export function withReference(
+  value: string,
+  cursor: number,
+  number: number,
+): { value: string; cursor: number } {
+  const at = Math.max(0, Math.min(cursor, value.length));
+  const before = value.slice(0, at);
+  const after = value.slice(at);
+  const lead = before === "" || before.endsWith("\n") ? "" : "\n";
+  const pointer = `${lead}re [${number}]: `;
+  // Words after the cursor start a line of their own, past the pointer.
+  const tail = after === "" || after.startsWith("\n") ? after : `\n${after}`;
+  return {
+    value: before + pointer + tail,
+    cursor: before.length + pointer.length,
+  };
+}
+
 /** The part of the drafts store comments are kept in. */
 interface DraftStore {
   get(key: string): string | boolean | undefined;

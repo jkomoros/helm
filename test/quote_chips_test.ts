@@ -2,7 +2,12 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { ClaimsStore } from "../src/host/claims/store.ts";
 import { Store } from "../src/host/store.ts";
 import { Drafts } from "../src/client/drafts.ts";
-import { CommentDrafts, forHelm } from "../src/client/overview-model.ts";
+import {
+  CommentDrafts,
+  forHelm,
+  withReference,
+} from "../src/client/overview-model.ts";
+import { quotesFrame } from "../src/host/quotes.ts";
 import { claudeEvents } from "./fake-driver.ts";
 import { rig, settle } from "./bus-rig.ts";
 
@@ -80,10 +85,10 @@ Deno.test("quotes from the chat are framed by who said them, in order, and kept 
   await settle();
   const input = lastInput(r);
   const order = [
-    "Passage 1, the user's own earlier words, just now:\n> never on a weekend",
-    "Passage 2, your words, just now:\n> open the PR\n" +
+    "Passage [1], the user's own earlier words, just now:\n> never on a weekend",
+    "Passage [2], your words, just now:\n> open the PR\n" +
     "The user's comment on it:\nNot yet.",
-    "Passage 3, a sub-agent's words, just now:\n> three callers",
+    "Passage [3], a sub-agent's words, just now:\n> three callers",
     "What they wrote besides:\n\nWhich of these still holds?",
   ].map((part) => {
     assertStringIncludes(input, part);
@@ -176,6 +181,38 @@ Deno.test("a quote sent while the agent works joins the running turn", async () 
     r.driver.calls.filter((call) => call.method === "prompt").length,
     prompts + 1,
   );
-  assertStringIncludes(lastInput(r), "Passage 1, your words");
+  assertStringIncludes(lastInput(r), "Passage [1], your words");
   await r.host.stop();
+});
+
+Deno.test("the passages helm sends are numbered as the chips, and say how the user points at one", () => {
+  const frame = quotesFrame([
+    { quote: "first", text: "", by: "agent" },
+    { quote: "second", text: "", by: "agent" },
+  ]);
+  assertStringIncludes(frame, "Passage [1], your words:\n> first");
+  assertStringIncludes(frame, "Passage [2], your words:\n> second");
+  assertStringIncludes(frame, '"re [2]" in their words means passage [2]');
+});
+
+Deno.test("a pointer at a chip goes in at the cursor, on a line of its own", () => {
+  // An empty composer.
+  assertEquals(withReference("", 0, 1), { value: "re [1]: ", cursor: 8 });
+  // After words: a new line first.
+  assertEquals(withReference("Yeah", 4, 2), {
+    value: "Yeah\nre [2]: ",
+    cursor: 13,
+  });
+  // At a line's start: no blank line.
+  assertEquals(withReference("Yeah\n", 5, 1), {
+    value: "Yeah\nre [1]: ",
+    cursor: 13,
+  });
+  // Mid-line: the rest of the line moves below the pointer.
+  assertEquals(withReference("ab", 1, 3), {
+    value: "a\nre [3]: \nb",
+    cursor: 10,
+  });
+  // A cursor past the end is the end.
+  assertEquals(withReference("x", 99, 1).value, "x\nre [1]: ");
 });

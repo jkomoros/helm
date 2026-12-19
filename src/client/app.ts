@@ -142,6 +142,7 @@ import {
   type SessionView,
   ViewChoice,
   waitingOnTitle,
+  withReference,
 } from "./overview-model.ts";
 import {
   type AnswerPager,
@@ -3419,13 +3420,41 @@ export class HelmApp extends LitElement {
     const spot = this.#commenting;
     const box = this.querySelector<HTMLInputElement>(".comment-pop input");
     if (!spot || !box) return;
-    // Without words of the user's, it is a bare quote.
+    // Without words of the user's, it is a bare quote: the composer gets a
+    // pointer at it, for the user's words about it there.
+    const bare = !box.value.trim();
     const added = this.#comments.add(
       spot.sessionId,
       this.#chip(spot, box.value),
     );
     if (!added) return box.focus();
     this.#closeComment();
+    if (bare) {
+      this.#refer(spot.sessionId, this.#comments.list(spot.sessionId).length);
+    }
+  }
+
+  /**
+   * Puts "re [N]: " in the composer at its cursor, for chip `number`, and
+   * leaves the cursor after it: the user's words then point at that chip as
+   * helm numbers it to the agent.
+   */
+  #refer(sessionId: string, number: number): void {
+    this.updateComplete.then(() => {
+      const box = this.querySelector<HTMLTextAreaElement>(
+        `.composer textarea[data-draft="message:${CSS.escape(sessionId)}"]`,
+      );
+      if (!box) return;
+      const at = document.activeElement === box
+        ? box.selectionStart
+        : box.value.length;
+      const next = withReference(box.value, at, number);
+      box.value = next.value;
+      box.focus();
+      box.setSelectionRange(next.cursor, next.cursor);
+      // As typing would: the draft is kept, the box sized, the bell guessed.
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
   }
 
   #closeComment(): void {
@@ -3642,6 +3671,14 @@ export class HelmApp extends LitElement {
           }`;
           return html`
             <li class="quote-chip">
+              <button
+                type="button"
+                class="plain chip-number"
+                title="Write about this one: puts re [${index +
+                  1}] in your message"
+                aria-label="Write about passage ${index + 1}"
+                @click="${() => this.#refer(sessionId, index + 1)}"
+              >${index + 1}</button>
               <details>
                 <summary title="${whole}">
                   <span class="chip-who">${chipWho(chip.who)}</span>

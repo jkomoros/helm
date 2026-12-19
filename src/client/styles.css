@@ -7104,6 +7104,63 @@ nav[tabindex="-1"]:focus,
   color: var(--muted);
 }
 
+/* The idle sweep's one item (docs/idle-sweep.md). */
+.idle-sweep .sweep-head {
+  width: 100%;
+  text-align: left;
+}
+
+.idle-sweep .sweep-rows {
+  list-style: none;
+  margin: 2px 0 6px;
+  padding: 0 var(--rail-pad-x, 10px) 0 calc(var(--rail-pad-x, 10px) + 14px);
+  font-size: var(--rail-meta);
+}
+
+.idle-sweep .sweep-row {
+  padding: 4px 0;
+  border-top: 1px solid var(--line);
+}
+
+.idle-sweep .sweep-row a {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.idle-sweep .sweep-label {
+  margin-left: 6px;
+  color: var(--muted);
+}
+
+.idle-sweep .sweep-row.undone .sweep-label,
+.idle-sweep .sweep-row.kept .sweep-label {
+  font-style: italic;
+}
+
+.idle-sweep .sweep-line {
+  color: var(--muted);
+  margin: 2px 0;
+}
+
+.idle-sweep .sweep-row button.plain,
+.idle-sweep .sweep-foot button.plain {
+  padding: 1px 8px;
+  margin-right: 4px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: var(--rail-meta);
+}
+
+.idle-sweep .sweep-foot {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+}
+
 button.plain.parked-chip {
   padding: 1px 8px;
   border: 1px solid var(--line);

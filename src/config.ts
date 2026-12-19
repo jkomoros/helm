@@ -24,6 +24,10 @@ import {
 } from "./host/claims/engine.ts";
 import { type LifecycleConfig, lifecycleConfig } from "./host/lifecycle.ts";
 import { DEFAULT_RED_CI_CONFIG, type RedCiConfig } from "./host/red-ci.ts";
+import {
+  DEFAULT_IDLE_SWEEP_CONFIG,
+  type IdleSweepConfig,
+} from "./host/idle-sweep.ts";
 import { DEFAULT_QUIET_CONFIG, type QuietConfig } from "./host/quiet.ts";
 import {
   DEFAULT_KEEP_AWAKE_CONFIG,
@@ -243,6 +247,11 @@ export interface HelmConfig {
    * and `off`, the `owner/name`s it never watches.
    */
   redCi: RedCiConfig;
+  /**
+   * The idle sweep (docs/idle-sweep.md): `enabled` (true) and `afterHours`
+   * (24), how long a family sits idle before it is looked at.
+   */
+  idleSweep: IdleSweepConfig;
   /** Quiet mode, for demos and a low battery: see docs/quiet.md. */
   quiet: QuietConfig;
   /**
@@ -1083,6 +1092,37 @@ function coordinatorConfig(raw: unknown): CoordinatorConfig {
   return config;
 }
 
+/** The `idleSweep` part of the config. */
+export function idleSweepConfig(raw: unknown): IdleSweepConfig {
+  if (raw === undefined) return { ...DEFAULT_IDLE_SWEEP_CONFIG };
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("helm config: idleSweep must be an object");
+  }
+  const given = raw as Record<string, unknown>;
+  const config = { ...DEFAULT_IDLE_SWEEP_CONFIG };
+  for (const key of Object.keys(given)) {
+    if (!(key in config)) {
+      throw new Error(`helm config: unknown idleSweep.${key}`);
+    }
+  }
+  if (given.enabled !== undefined) {
+    if (typeof given.enabled !== "boolean") {
+      throw new Error("helm config: idleSweep.enabled must be true or false");
+    }
+    config.enabled = given.enabled;
+  }
+  if (given.afterHours !== undefined) {
+    const value = given.afterHours;
+    if (typeof value !== "number" || !(value >= 1) || value > 24 * 90) {
+      throw new Error(
+        "helm config: idleSweep.afterHours must be from 1 to 2160",
+      );
+    }
+    config.afterHours = value;
+  }
+  return config;
+}
+
 /**
  * The `claims` part of the config. Everything has a default, and `agents`
  * is off unless set true: helm spends no quota on claims until asked to.
@@ -1276,6 +1316,7 @@ export function resolveConfig(
     profileColors: profileColors(raw.profileColors),
     lifecycle: lifecycleConfig(raw.lifecycle),
     redCi: redCiConfig(raw.redCi),
+    idleSweep: idleSweepConfig(raw.idleSweep),
     quiet: quietConfig(raw.quiet),
     keepAwake: keepAwakeConfig(raw.keepAwake),
     browser: browserConfig(raw.browser),

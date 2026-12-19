@@ -1162,6 +1162,9 @@ export class Transcript {
       case "helm.reaped":
         note(event.text ?? "Its worktree was removed");
         return;
+      case "helm.idle-sweep":
+        note(event.text ?? "Idle sweep");
+        return;
       // Its own wait: parked until, a look worth keeping, woke or ended.
       case "helm.wait":
         note(event.text ?? "Parked");

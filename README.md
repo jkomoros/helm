@@ -409,6 +409,16 @@ Two halves with a narrow boundary between them, in one process for now.
   With the user's switch on, helm presses Spend it itself, at most 4 runs a day.
   `docs/spare-quota.md` has the design.
 
+- `idle-sweep.ts`: the idle sweep. About daily, and from the header's ⋯ (**Tidy
+  idle sessions**), helm looks at families idle and untouched for a day
+  (`idleSweep.afterHours`). Rules archive what asked to be archived, an answered
+  and read question, or merged and clean work; one tool-less Haiku call judges
+  the rest in a batch: archive, nudge once, ask or leave. helm archives only
+  what the archive gate passes and is clean, and shows one Needs-you item with
+  Undo, Archive anyway and Keep. Each decision is a `helm.idle-sweep` event, and
+  a session is not looked at again until its log moves. `docs/idle-sweep.md` has
+  the design.
+
 - `reap.ts`: when a session is archived, helm removes the linked worktree it
   worked in, and its branch, if that loses nothing: clean, nothing untracked,
   its commits on a remote or its pull request merged, and no other live session

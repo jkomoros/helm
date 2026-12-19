@@ -10,6 +10,7 @@ import type {
 } from "../src/host/lifecycle.ts";
 import { PullFinder, type Runner } from "../src/host/pulls.ts";
 import type { RedCiConfig } from "../src/host/red-ci.ts";
+import type { IdleSweepConfig } from "../src/host/idle-sweep.ts";
 import { Store } from "../src/host/store.ts";
 import type { CoordinatorConfig } from "../src/host/coordinator.ts";
 import type { ProviderId } from "../src/host/types.ts";
@@ -72,6 +73,8 @@ export interface Options {
   lifecycleWatch?: { max: number; tellAgent: boolean };
   /** The red CI watch. Left out, off. */
   redCi?: RedCiConfig;
+  /** The idle sweep. Left out, off. */
+  idleSweep?: IdleSweepConfig;
   /** Claude's profiles. Left out, `~/.claude` alone. */
   profiles?: string[];
   /** The user's other machines. Left out, none. */
@@ -115,6 +118,7 @@ export async function rig(options: Options = {}) {
         ? { lifecycleWatch: options.lifecycleWatch }
         : {}),
       ...(options.redCi ? { redCi: options.redCi } : {}),
+      ...(options.idleSweep ? { idleSweep: options.idleSweep } : {}),
       ...(options.repos ? { repos: options.repos } : {}),
       ...(options.worktreesRoot
         ? { worktreesRoot: options.worktreesRoot }

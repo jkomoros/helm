@@ -143,6 +143,7 @@ import {
   type SessionView,
   ViewChoice,
   waitingOnTitle,
+  withoutReference,
   withReference,
 } from "./overview-model.ts";
 import {
@@ -3372,6 +3373,10 @@ export class HelmApp extends LitElement {
     document.getSelection()?.removeAllRanges();
     // A sub-agent's panel covers the session's composer the chip is in.
     if (this.#subagent) this.#note("Added to your message to the session");
+    else {this.#refer(
+        spot.sessionId,
+        this.#comments.list(spot.sessionId).length,
+      );}
     this.requestUpdate();
   }
 
@@ -3430,30 +3435,24 @@ export class HelmApp extends LitElement {
     const spot = this.#commenting;
     const box = this.querySelector<HTMLInputElement>(".comment-pop input");
     if (!spot || !box) return;
-    // Without words of the user's, it is a bare quote: the composer gets a
-    // pointer at it, for the user's words about it there.
-    const bare = !box.value.trim();
     const added = this.#comments.add(
       spot.sessionId,
       this.#chip(spot, box.value),
     );
     if (!added) return box.focus();
     this.#closeComment();
-    if (bare) {
-      this.#refer(spot.sessionId, this.#comments.list(spot.sessionId).length);
-    }
+    // The composer gets the chip's reference line, for the user's words.
+    this.#refer(spot.sessionId, this.#comments.list(spot.sessionId).length);
   }
 
   /**
-   * Puts "re [N]: " in the composer at its cursor, for chip `number`, and
+   * Puts the reference line "[N] " in the composer, for chip `number`, and
    * leaves the cursor after it: the user's words then point at that chip as
    * helm numbers it to the agent.
    */
   #refer(sessionId: string, number: number): void {
     this.updateComplete.then(() => {
-      const box = this.querySelector<HTMLTextAreaElement>(
-        `.composer textarea[data-draft="message:${CSS.escape(sessionId)}"]`,
-      );
+      const box = this.#composerBox(sessionId);
       if (!box) return;
       const at = document.activeElement === box
         ? box.selectionStart
@@ -3465,6 +3464,30 @@ export class HelmApp extends LitElement {
       // As typing would: the draft is kept, the box sized, the bell guessed.
       box.dispatchEvent(new Event("input", { bubbles: true }));
     });
+  }
+
+  #composerBox(sessionId: string): HTMLTextAreaElement | null {
+    return this.querySelector<HTMLTextAreaElement>(
+      `.composer textarea[data-draft="message:${CSS.escape(sessionId)}"]`,
+    );
+  }
+
+  /**
+   * Takes chip `index` away, and its reference out of the composer: the
+   * later chips move up one, and so do the "[N]" lines that point at them.
+   */
+  #removeChip(sessionId: string, index: number): void {
+    const count = this.#comments.list(sessionId).length;
+    this.#comments.remove(sessionId, index);
+    const box = this.#composerBox(sessionId);
+    if (box) {
+      const next = withoutReference(box.value, index + 1, count);
+      if (next !== box.value) {
+        box.value = next;
+        box.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    }
+    this.requestUpdate();
   }
 
   #closeComment(): void {
@@ -3684,7 +3707,7 @@ export class HelmApp extends LitElement {
               <button
                 type="button"
                 class="plain chip-number"
-                title="Write about this one: puts re [${index +
+                title="Write about this one: puts [${index +
                   1}] in your message"
                 aria-label="Write about passage ${index + 1}"
                 @click="${() => this.#refer(sessionId, index + 1)}"
@@ -3703,10 +3726,7 @@ export class HelmApp extends LitElement {
                 class="plain"
                 aria-label="Remove this quote"
                 title="Remove"
-                @click="${() => {
-                  this.#comments.remove(sessionId, index);
-                  this.requestUpdate();
-                }}"
+                @click="${() => this.#removeChip(sessionId, index)}"
               >${icon("x")}</button>
             </li>
           `;

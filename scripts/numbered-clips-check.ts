@@ -1,9 +1,10 @@
 // deno-lint-ignore-file no-explicit-any -- DevTools replies are untyped JSON
 /**
  * Checks numbered clips: two passages of the agent's added to the message
- * show as chips 1 and 2; a bare Add to message from the comment box, and a
- * click on a chip's number, put "re [N]: " at the composer's cursor; the
- * agent is sent the passages numbered alike; the chat shows them numbered.
+ * show as numbered chips; every Add to message (popover or comment box)
+ * puts "[N] " on a line of its own in the composer, focused; removing a chip
+ * drops its bare line and renumbers the later ones; the agent is sent the
+ * passages numbered alike; the chat shows them numbered.
  * It runs a throwaway host with the fake driver (no agent, no quota) and
  * loads the page in a headless Chrome on a profile of its own.
  *
@@ -161,55 +162,73 @@ try {
   // No first-run tip over the chips.
   await evaluate(`document.querySelector(".nudge-close")?.click()`);
 
+  const state = () =>
+    evaluate(`({
+      value: ${composer}.value,
+      focused: document.activeElement === ${composer},
+      at: ${composer}.selectionStart,
+      chips: [...document.querySelectorAll(".quote-chip .chip-number")]
+        .map((b) => b.textContent.trim()),
+    })`);
+  const type = (words: string) =>
+    evaluate(`(() => {
+      const box = ${composer};
+      box.setRangeText(${
+      JSON.stringify(words)
+    }, box.selectionStart, box.selectionEnd, "end");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    })()`);
+
   expect(await select("ship the migration on Friday"), "selects passage 1");
   await sleep(300);
   await clickIn(".comment-pop", "Add to message");
-  await sleep(300);
+  await sleep(400);
+  const first = await state();
   expect(
-    (await evaluate(`${composer}.value`)) === "",
-    "plain Add to message leaves the composer alone",
+    first.value === "[1] " && first.focused && first.at === 4,
+    `plain Add to message puts [1] in, focused (${JSON.stringify(first)})`,
   );
+  await type("Ship it Friday.");
 
-  expect(await select("rollback script is untested"), "selects passage 2");
+  expect(await select("We could"), "selects passage 2");
   await sleep(300);
   await clickIn(".comment-pop", "Comment");
   await sleep(300);
   await clickIn(".comment-pop.box", "Add to message");
   await sleep(400);
-  const chips = await evaluate(
-    `[...document.querySelectorAll(".quote-chip .chip-number")]
-    .map((b) => b.textContent.trim())`,
-  );
-  expect(JSON.stringify(chips) === '["1","2"]', `chips numbered (${chips})`);
-  const afterComment = await evaluate(`({
-    value: ${composer}.value,
-    focused: document.activeElement === ${composer},
-    at: ${composer}.selectionStart,
-  })`);
+  const second = await state();
   expect(
-    afterComment.value === "re [2]: " && afterComment.focused &&
-      afterComment.at === 8,
-    `a bare comment puts re [2] in, focused (${JSON.stringify(afterComment)})`,
+    second.value === "[1] Ship it Friday.\n[2] " && second.focused,
+    `the comment box's Add to message puts [2] on a new line (${
+      JSON.stringify(second)
+    })`,
   );
 
-  await evaluate(`(() => {
-    const box = ${composer};
-    box.setRangeText("Write the rollback test first.", box.selectionStart, box.selectionEnd, "end");
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-  })()`);
-  await evaluate(`document.querySelector(".quote-chip .chip-number").click()`);
+  expect(await select("rollback script is untested"), "selects passage 3");
   await sleep(300);
-  await evaluate(`(() => {
-    const box = ${composer};
-    box.setRangeText("Fine, if the test passes.", box.selectionStart, box.selectionEnd, "end");
-    box.dispatchEvent(new Event("input", { bubbles: true }));
-  })()`);
+  await clickIn(".comment-pop", "Add to message");
+  await sleep(400);
+  await type("Write the rollback test first.");
   await sleep(200);
-  const typed = await evaluate(`${composer}.value`);
+  const third = await state();
   expect(
-    typed ===
-      "re [2]: Write the rollback test first.\nre [1]: Fine, if the test passes.",
-    `a chip's number puts re [1] in on a new line (${JSON.stringify(typed)})`,
+    third.value ===
+        "[1] Ship it Friday.\n[2] \n[3] Write the rollback test first." &&
+      JSON.stringify(third.chips) === '["1","2","3"]',
+    `three chips, three aligned lines (${JSON.stringify(third)})`,
+  );
+  await capture("three");
+
+  // Chip 2 goes: its bare line too, and [3] becomes [2].
+  await evaluate(`document.querySelectorAll(".quote-chip")[1]
+    .querySelector("button[aria-label='Remove this quote']").click()`);
+  await sleep(400);
+  const removed = await state();
+  expect(
+    removed.value ===
+        "[1] Ship it Friday.\n[2] Write the rollback test first." &&
+      JSON.stringify(removed.chips) === '["1","2"]',
+    `removing chip 2 renumbers the lines (${JSON.stringify(removed)})`,
   );
   await capture("composer");
 
@@ -223,7 +242,8 @@ try {
   expect(
     input.includes("Passage [1], your words") &&
       input.includes("Passage [2], your words") &&
-      input.includes("re [1]: Fine"),
+      input.includes("[2] Write the rollback test first.") &&
+      !input.includes("We could"),
     "the agent gets the passages numbered as the chips",
   );
   const shown = await evaluate(

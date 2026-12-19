@@ -1587,6 +1587,22 @@ export class Store {
     return row && eventFromRow(row);
   }
 
+  /**
+   * The text of a session's own messages that contain `needle`, newest
+   * first: what an HTML page it named is looked for in (`local-files.ts`).
+   */
+  messagesContaining(sessionId: string, needle: string, limit = 50): string[] {
+    return this.#all(
+      `SELECT text FROM events
+       WHERE session_id = ? AND kind = 'assistant' AND text IS NOT NULL
+         AND instr(text, ?) > 0
+       ORDER BY seq DESC LIMIT ?`,
+      sessionId,
+      needle,
+      limit,
+    ).map((row) => row.text as string);
+  }
+
   /** How many events of a kind a session has after `afterSeq`. */
   countEventsOfKind(sessionId: string, kind: string, afterSeq: number): number {
     return this.#get(

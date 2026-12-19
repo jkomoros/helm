@@ -809,7 +809,10 @@ old "Needs you" stand as if it were still owed.
 
 To show the user an image (a screenshot, a mockup), put it in your message
 as \`![caption](/absolute/path.png)\`: helm draws it there, from a file in
-your working directory or repository.
+your working directory or repository. To show a page (an animated preview,
+a report), name its absolute \`.html\` path in your message: the user can
+open it in a tab or beside you, sandboxed, with the files next to it. Under
+/tmp, give it a directory of its own (\`/tmp/demo/index.html\`).
 
 ## One place for each status and question
 

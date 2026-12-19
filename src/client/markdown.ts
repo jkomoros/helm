@@ -25,6 +25,12 @@ import {
   localImageHref,
   wholeImagePath,
 } from "../host/images.ts";
+import {
+  htmlPathsIn,
+  localFileHref,
+  wholeHtmlPath,
+} from "../host/html-files.ts";
+import { iconMarkup } from "./icons.ts";
 
 marked.setOptions({ gfm: true, breaks: true });
 // Bold around an italic that ends in punctuation, as in `**a *b `c`*, d.**`,
@@ -140,6 +146,100 @@ function addImages(root: Element, session: string, doc: Document) {
   }
 }
 
+/** The class of the controls beside an HTML path, and of its Panel button. */
+export const HTML_OPEN = "html-open";
+export const HTML_PANEL = "html-open-panel";
+/** The event a Panel button sends up, for the app to open its panel. */
+export const HTML_PANEL_EVENT = "helm-html-panel";
+
+/** What a Panel button asks the app to show. */
+export interface HtmlPanelRequest {
+  session: string;
+  path: string;
+  href: string;
+}
+
+// One listener for every Panel button, which, being in a string of HTML,
+// carries none of its own (as `copy.ts`).
+if (typeof document !== "undefined") {
+  document.addEventListener("click", (event) => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const button = target.closest<HTMLButtonElement>(`button.${HTML_PANEL}`);
+    if (!button) return;
+    const { session, path, href } = button.dataset;
+    if (!session || !path || !href) return;
+    event.preventDefault();
+    button.dispatchEvent(
+      new CustomEvent<HtmlPanelRequest>(HTML_PANEL_EVENT, {
+        bubbles: true,
+        detail: { session, path, href },
+      }),
+    );
+  });
+}
+
+/**
+ * Puts Open and Panel beside each absolute path to an HTML file a message
+ * names: in a link's address (which then opens the page too), a code span or
+ * running text. helm serves the page (`src/host/local-files.ts`), so it opens
+ * wherever helm's page does.
+ */
+function addHtmlLinks(root: Element, session: string, doc: Document) {
+  const controls = (path: string) => {
+    const href = localFileHref(session, path);
+    const box = doc.createElement("span");
+    box.className = HTML_OPEN;
+    const tab = doc.createElement("a");
+    tab.href = href;
+    tab.target = "_blank";
+    tab.rel = "noopener noreferrer";
+    tab.title = "Open in a new tab";
+    tab.setAttribute("aria-label", `Open ${path} in a new tab`);
+    tab.innerHTML = iconMarkup("external");
+    const panel = doc.createElement("button");
+    panel.type = "button";
+    panel.className = HTML_PANEL;
+    panel.title = "Open in a side panel";
+    panel.setAttribute("aria-label", `Open ${path} in a side panel`);
+    panel.dataset.session = session;
+    panel.dataset.path = path;
+    panel.dataset.href = href;
+    panel.innerHTML = iconMarkup("side-panel");
+    box.append(tab, panel);
+    return box;
+  };
+  // Found first, then changed: the walk must not see its own changes.
+  const links = [...root.querySelectorAll("a[href]")];
+  const codes = [...root.querySelectorAll("code")]
+    .filter((code) => !code.closest("pre, a"));
+  const texts: Text[] = [];
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.parentElement?.closest("code, pre, a")) texts.push(node as Text);
+  }
+  for (const link of links) {
+    const path = wholeHtmlPath(link.getAttribute("href") ?? "");
+    if (!path) continue;
+    link.setAttribute("href", localFileHref(session, path));
+    link.after(controls(path));
+  }
+  for (const code of codes) {
+    const path = wholeHtmlPath(code.textContent ?? "");
+    if (path) code.after(controls(path));
+  }
+  for (const text of texts) {
+    let rest: Text = text;
+    for (const path of htmlPathsIn(text.data)) {
+      const at = rest.data.indexOf(path);
+      if (at < 0) continue;
+      const after = rest.splitText(at + path.length);
+      rest.after(controls(path));
+      rest = after;
+    }
+  }
+}
+
 /** A document that loads nothing, to build in. */
 let inert: Document | undefined;
 
@@ -183,7 +283,10 @@ export function renderMarkdown(
     addCopyButtons(fragment);
     box.append(fragment);
     // In the inert document, so that no image loads until the page shows it.
-    if (session) addImages(box, session, inert);
+    if (session) {
+      addImages(box, session, inert);
+      addHtmlLinks(box, session, inert);
+    }
   }
   const html = box.innerHTML;
   if (remember) {

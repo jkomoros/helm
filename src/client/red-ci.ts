@@ -48,7 +48,12 @@ export function ownerText(card: RedCiCard): string {
       owner.pr ? ` (PR #${owner.pr.number})` : ""
     }, CI pending`;
   }
-  return `${who} is on it${owner.pr ? ` (PR #${owner.pr.number})` : ""}`;
+  const what = owner.pr
+    ? ` (PR #${owner.pr.number})`
+    : owner.claim
+    ? " (claimed)"
+    : "";
+  return `${who} is on it${what}`;
 }
 
 /** The cards that wait on the user: only those offered, not yet answered. */

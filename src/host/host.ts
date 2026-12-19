@@ -291,7 +291,12 @@ import type { UpdateStatus } from "../web/protocol.ts";
 import { LoadWatch } from "./load.ts";
 import { CpuWatch, type CpuWatchConfig, type Spawn } from "./cpu-watch.ts";
 import { QuietHold } from "./quiet-hold.ts";
-import { type RedCiConfig, RedCiError, RedCiWatch } from "./red-ci.ts";
+import {
+  CLAIM_CHECK_TIMEOUT_MS,
+  type RedCiConfig,
+  RedCiError,
+  RedCiWatch,
+} from "./red-ci.ts";
 import { archiveGate, gateWhy, MergeChecks } from "./archive-gate.ts";
 import {
   ciFailedNote,
@@ -1810,6 +1815,18 @@ export class AgentHost implements HostApi {
       },
       hasPull: (sessionId) => this.#linkedPulls(sessionId).length > 0,
       pullsOf: (sessionId) => this.#linkedPulls(sessionId),
+      // A first word `deno` is helm's own Deno, as for ref readers.
+      claimCheck: (command, cwd) =>
+        (options.waitCheck ?? runCheck)(
+          command.map((word, index) =>
+            index === 0 && word === "deno" ? Deno.execPath() : word
+          ),
+          {
+            cwd,
+            env: childEnv(Deno.env.toObject()),
+            timeoutMs: CLAIM_CHECK_TIMEOUT_MS,
+          },
+        ),
       changed: (redCi) => this.#notify({ type: "red-ci", redCi }),
       waited: () => this.#waits.ciWaited(),
       green: (repo) => this.#waits.ciGreen(repo),

@@ -2731,8 +2731,8 @@ export class HelmApp extends LitElement {
   /**
    * A red main someone is on: a quiet line naming them. One of the user's
    * sessions links to it, and offers nothing to press; nor does a fix that
-   * landed, while its CI runs. Someone else's PR
-   * links out, with Fix anyway and Off for this repo in a menu only.
+   * landed, while its CI runs. Someone else's PR, or their claim on the
+   * tracker, links out, with Fix anyway and Off for this repo in a menu only.
    */
   #redCiOwned(
     card: RedCiCard,
@@ -2745,6 +2745,11 @@ export class HelmApp extends LitElement {
       ? html`
         (<a href="${owner.pr.url}" target="_blank" rel="noopener"
               >PR #${owner.pr.number}</a>)
+      `
+      : owner.claim
+      ? html`
+        (<a href="${owner.claim}" target="_blank" rel="noopener"
+              >claimed</a>)
       `
       : nothing;
     const who = owner.session

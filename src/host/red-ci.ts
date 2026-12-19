@@ -14,6 +14,7 @@
 
 import type { DatabaseSync } from "node:sqlite";
 import { githubName } from "./lifecycle.ts";
+import type { CheckOutcome } from "./lifecycle.ts";
 import type { Runner, RunResult } from "./pulls.ts";
 import type {
   RedCiCard,
@@ -36,6 +37,22 @@ export interface RedCiConfig {
    * the repository's GitHub issues.
    */
   tracker?: string;
+  /**
+   * A command that asks the tracker whether someone has claimed a break, so
+   * the card can say who is on it before anyone presses Fix it. Its words
+   * may name `{repo}`, `{sha}`, `{workflows}` (comma-separated) and
+   * `{since}`. Exit 0 with a line `claimed <who> <url>`: claimed; exit 1:
+   * not; anything else is a problem, and the card goes on without it. The
+   * matching is the command's, not helm's. Left out, helm asks no tracker.
+   */
+  claimCheck?: ClaimCheck;
+}
+
+/** `redCi.claimCheck`: a program and its words, and where it runs. */
+export interface ClaimCheck {
+  command: string[];
+  /** `~` is home. Left out, the repository's primary checkout. */
+  cwd?: string;
 }
 
 export const DEFAULT_RED_CI_CONFIG: RedCiConfig = {
@@ -60,6 +77,55 @@ export const CLAIMED_MS = 2 * 60 * 60 * 1000;
  * taken to be on it.
  */
 export const OWNER_STALE_MS = 30 * 60 * 1000;
+
+/** The tracker is asked about a break at most this often. */
+export const CLAIM_CHECK_MS = 10 * 60 * 1000;
+/** And given this long to answer. */
+export const CLAIM_CHECK_TIMEOUT_MS = 30_000;
+
+/** A claim the tracker reported. */
+export interface TrackerClaim {
+  who: string;
+  url: string;
+}
+
+/** `claimCheck`'s words, with a break's placeholders filled in. */
+export function claimCommand(command: string[], repo: string, info: Info) {
+  const values: Record<string, string> = {
+    "{repo}": repo,
+    "{sha}": info.sha ?? "",
+    "{workflows}": info.workflows.map((w) => w.name).join(","),
+    "{since}": info.since ?? "",
+  };
+  return command.map((word) =>
+    word.replace(/\{(repo|sha|workflows|since)\}/g, (name) => values[name])
+  );
+}
+
+/**
+ * What `claimCheck` said: a claim, `null` for none, or a problem in words.
+ * Exit 0 needs a line `claimed <who> <url>` (`who` may be several words);
+ * exit 1 is no claim.
+ */
+export function readClaim(
+  outcome: CheckOutcome,
+): TrackerClaim | null | { problem: string } {
+  if (outcome.code === 1) return null;
+  if (outcome.code === 0) {
+    const line = /^\s*claimed\s+(\S.*?)\s+(https?:\/\/\S+)\s*$/im.exec(
+      outcome.stdout,
+    );
+    if (line) return { who: line[1].slice(0, 100), url: line[2].slice(0, 500) };
+    return { problem: "exit 0 without a line `claimed <who> <url>`" };
+  }
+  const said = (outcome.error ?? outcome.stderr ?? "").trim().split("\n")
+    .at(-1)?.slice(0, 200);
+  return {
+    problem: outcome.timedOut
+      ? "timed out"
+      : `exit ${outcome.code ?? "killed"}${said ? `: ${said}` : ""}`,
+  };
+}
 
 /** One run, as `gh run list --json` gives it. */
 export interface RunRow {
@@ -146,6 +212,8 @@ interface Candidate {
    * break waits on CI, not on anyone.
    */
   landed?: string;
+  /** A claim on the tracker, as `claimCheck` reported it: its link. */
+  claim?: string;
 }
 
 /** The owner kept in the table, with when it last moved. */
@@ -421,6 +489,11 @@ export interface Info {
   owner?: StoredOwner;
   /** Owners that went quiet, as `key@head`: not taken again. */
   stale?: string[];
+  /**
+   * What `claimCheck` last said of this break: `claim` while claimed, and
+   * when it was asked (ms). A problem leaves the claim as it was.
+   */
+  tracker?: { claim?: TrackerClaim; checked: number };
 }
 
 type State = "green" | "red" | "not-now" | "fixing" | "claimed" | "spent";
@@ -481,6 +554,11 @@ export interface RedCiOptions {
    * open PR is one of the user's sessions'. Left out, none is.
    */
   pullsOf?: (sessionId: string) => string[];
+  /**
+   * Runs `config.claimCheck`'s command (placeholders filled in), within
+   * `CLAIM_CHECK_TIMEOUT_MS`. Left out, the tracker is never asked.
+   */
+  claimCheck?: (command: string[], cwd: string) => Promise<CheckOutcome>;
   /** The cards changed. */
   changed: (status: RedCiStatus) => void;
   /**
@@ -514,6 +592,8 @@ export class RedCiWatch {
   /** The `owner/name`s the last tick found active. */
   #active = new Set<string>();
   #problem: string | null = null;
+  /** The last problem `claimCheck` had, said once. */
+  #claimProblem: string | null = null;
   #ticking: Promise<void> | null = null;
 
   constructor(options: RedCiOptions) {
@@ -768,6 +848,7 @@ export class RedCiWatch {
     );
     const merged = pullRows(mergedList);
     const now = this.#now();
+    info = await this.#askTracker(repo, root, info, now);
     const stale = new Set(info.stale ?? []);
     const staleKey = (c: Candidate) => `${c.key}@${c.pr?.head ?? ""}`;
     const sessions = this.#options.sessions().filter((s) =>
@@ -809,15 +890,71 @@ export class RedCiWatch {
         break;
       }
     } else if (
-      info.owner && !info.owner.landed &&
+      info.owner && !info.owner.landed && !info.owner.claim &&
       now - info.owner.moved <= OWNER_STALE_MS
     ) {
       owner = info.owner;
+    }
+    // A claim on the tracker ranks with someone else's fix PR: after the
+    // user's own sessions, and after a PR, which says more. It stands while
+    // the tracker says so; the command decides when a claim is too old.
+    const claim = info.tracker?.claim;
+    if (claim && (!owner || (!owner.landed && !owner.sessionId && !owner.pr))) {
+      owner = {
+        key: `claim:${claim.url}`,
+        login: claim.who,
+        claim: claim.url,
+        moved: info.owner?.key === `claim:${claim.url}`
+          ? info.owner.moved
+          : now,
+      };
     }
     const next: Info = { ...info, owner, stale: [...stale] };
     if (JSON.stringify(next) !== JSON.stringify(row.info)) {
       this.#write({ ...row, info: next });
     }
+  }
+
+  /**
+   * Asks `claimCheck` whether someone claimed the break: when it is first
+   * seen, then at most every `CLAIM_CHECK_MS`. A problem is logged once and
+   * leaves what it said last.
+   */
+  async #askTracker(
+    repo: string,
+    root: string,
+    info: Info,
+    now: number,
+  ): Promise<Info> {
+    const check = this.#options.config.claimCheck;
+    const exec = this.#options.claimCheck;
+    if (!check || !exec) return info;
+    if (info.tracker && now - info.tracker.checked < CLAIM_CHECK_MS) {
+      return info;
+    }
+    const command = claimCommand(check.command, repo, info);
+    const read = readClaim(
+      await exec(command, check.cwd ?? root).catch((error) => ({
+        code: null,
+        stdout: "",
+        timedOut: false,
+        error: String(error),
+      })),
+    );
+    if (read && "problem" in read) {
+      if (this.#claimProblem !== read.problem) {
+        console.error(
+          `helm: the red CI claim check for ${repo} failed: ${read.problem}`,
+        );
+      }
+      this.#claimProblem = read.problem;
+      return { ...info, tracker: { ...info.tracker, checked: now } };
+    }
+    this.#claimProblem = null;
+    return {
+      ...info,
+      tracker: { ...(read ? { claim: read } : {}), checked: now },
+    };
   }
 
   /** A fixer archived lets go of its break, which is not offered again. */
@@ -1105,6 +1242,7 @@ function ownerFor(
     ...(owner.login ? { login: owner.login } : {}),
     ...(owner.pr ? { pr: { number: owner.pr.number, url: owner.pr.url } } : {}),
     ...(owner.landed ? { landed: true } : {}),
+    ...(owner.claim ? { claim: owner.claim } : {}),
   };
 }
 

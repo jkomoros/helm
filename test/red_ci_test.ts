@@ -11,6 +11,7 @@ import {
   fixerBrief,
   fixesBreak,
   type PullRow,
+  readClaim,
   RedCiError,
   type RedCiOptions,
   RedCiWatch,
@@ -868,4 +869,130 @@ Deno.test("no one on it, or gh saying nothing at first, offers the card as befor
     redCardText(state.status.cards[0], new Date("2026-12-16T15:00:00Z")),
     "acme/app main is red · lint · since abc1234, ",
   );
+});
+
+/** A watcher whose `claimCheck` answers with `answer`, recording each call. */
+function claimWatcher() {
+  const calls: { command: string[]; cwd: string }[] = [];
+  const reply = { code: 0 as number | null, stdout: "", timedOut: false };
+  const w = watcher({
+    config: {
+      enabled: true,
+      pollMinutes: 5,
+      off: [],
+      claimCheck: {
+        command: ["check", "{repo}", "--sha={sha}", "{workflows}", "{since}"],
+      },
+    },
+    claimCheck: (command, cwd) => {
+      calls.push({ command, cwd });
+      return Promise.resolve({ ...reply });
+    },
+  });
+  return { ...w, calls, reply };
+}
+
+Deno.test("a claim on the tracker says who is on it before Fix it; re-asked every 10 minutes", async () => {
+  const { state, watch, calls, reply, advance } = claimWatcher();
+  state.runs = red();
+  reply.stdout = "claimed alice https://tracker.example/top/7\n";
+  await watch.tick();
+  assertEquals(calls.length, 1);
+  assertEquals(calls[0].command, [
+    "check",
+    "acme/app",
+    "--sha=abc1234def",
+    "lint",
+    "2026-12-16T14:02:00Z",
+  ]);
+  assertEquals(calls[0].cwd, "/r/app");
+  const card = state.status.cards[0];
+  assertEquals(card.state, "owned");
+  assertEquals(card.owner, {
+    login: "alice",
+    claim: "https://tracker.example/top/7",
+  });
+  assertStringIncludes(redCardText(card), "alice is on it (claimed)");
+  assertEquals(redWaiting(state.status), []);
+  // Not asked again within 10 minutes.
+  advance(5 * 60_000);
+  await watch.tick();
+  assertEquals(calls.length, 1);
+  assertEquals(state.status.cards[0].state, "owned");
+  // Then asked again: released, the card asks the user.
+  reply.code = 1;
+  reply.stdout = "";
+  advance(6 * 60_000);
+  await watch.tick();
+  assertEquals(calls.length, 2);
+  assertEquals(state.status.cards[0].state, "red");
+  assertEquals(redWaiting(state.status).length, 1);
+  // Fix anyway works on a claimed one too.
+  reply.code = 0;
+  reply.stdout = "claimed alice https://tracker.example/top/7";
+  advance(11 * 60_000);
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "owned");
+  await watch.fix("acme/app", "local", "fixer-1");
+  assertEquals(state.status.cards[0].state, "fixing");
+});
+
+Deno.test("a claim check that fails, or says nothing readable, leaves the card as it was", async () => {
+  const { state, watch, reply } = claimWatcher();
+  state.runs = red();
+  reply.code = 2;
+  await watch.tick();
+  assertEquals(state.status.cards[0].state, "red");
+  const { state: s2, watch: w2, reply: r2 } = claimWatcher();
+  s2.runs = red();
+  r2.stdout = "yes it is claimed";
+  await w2.tick();
+  assertEquals(s2.status.cards[0].state, "red");
+  const { state: s3, watch: w3, reply: r3 } = claimWatcher();
+  s3.runs = red();
+  r3.code = null;
+  r3.timedOut = true;
+  await w3.tick();
+  assertEquals(s3.status.cards[0].state, "red");
+});
+
+Deno.test("readClaim: who may be several words", () => {
+  assertEquals(
+    readClaim({
+      code: 0,
+      stdout: "searching…\nclaimed Bob Smith (agent) https://t.example/7\n",
+      timedOut: false,
+    }),
+    { who: "Bob Smith (agent)", url: "https://t.example/7" },
+  );
+  assertEquals(readClaim({ code: 1, stdout: "", timedOut: false }), null);
+});
+
+Deno.test("a fix PR outranks a tracker claim", async () => {
+  const { state, watch, reply } = claimWatcher();
+  state.runs = red();
+  reply.stdout = "claimed alice https://tracker.example/top/7";
+  state.prs = [pr(5, "Fix lint", { author: { login: "hixie" } })];
+  await watch.tick();
+  assertEquals(state.status.cards[0].owner?.login, "hixie");
+  assertEquals(state.status.cards[0].owner?.pr?.number, 5);
+});
+
+Deno.test("redCi.claimCheck in the config", () => {
+  assertEquals(
+    redCiConfig({ claimCheck: { command: ["x", "{repo}"], cwd: "/w" } })
+      .claimCheck,
+    { command: ["x", "{repo}"], cwd: "/w" },
+  );
+  for (
+    const bad of [{ command: [] }, { command: "x" }, { command: ["x"], y: 1 }]
+  ) {
+    let thrown = "";
+    try {
+      redCiConfig({ claimCheck: bad });
+    } catch (error) {
+      thrown = String(error);
+    }
+    assertStringIncludes(thrown, "redCi.claimCheck");
+  }
 });

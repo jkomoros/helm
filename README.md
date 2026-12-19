@@ -788,13 +788,17 @@ used account; the click is the user's approval, for that break only, of what it
 does outward: it checks the tracker and open PRs for someone already on it,
 claims or files a ticket there, fixes the cause (or reverts the breaking commit
 if the fix is not clear in about 30 minutes), and merges its own PR once green
-where the repo's rules allow. helm reads only `gh run list`, every 5 minutes per
-active repository; the fixer, not helm, reads and writes the tracker. The
-tracker is the repository's GitHub issues unless `redCi.tracker` says, in words
-for an agent, what it is and how to search, comment on and file there. A break
-is offered once; a main gone green before the fixer has a PR stops it. Turn it
-off per repository from the card (back on from the details rail of a session
-there), or in config:
+where the repo's rules allow. helm reads `gh run list`, every 5 minutes per
+active repository, and its open PRs to say who is on a break; the fixer, not
+helm, writes the tracker. If `redCi.claimCheck` names a command (its words may
+use `{repo}`, `{sha}`, `{workflows}`, `{since}`; exit 0 with
+`claimed <who> <url>`, exit 1 for none), helm asks it when a break is first seen
+and at most every 10 minutes after, and a claim makes the card a quiet "<who> is
+on it (claimed)". The is the repository's GitHub issues unless `redCi.tracker`
+says, in words for an agent, what it is and how to search, comment on and file
+there. A break is offered once; a main gone green before the fixer has a PR
+stops it. Turn it off per repository from the card (back on from the details
+rail of a session there), or in config:
 `"redCi": {"enabled": true, "pollMinutes": 5, "off": ["owner/name"]}`.
 `docs/red-ci.md` has the design and what is not built (`src/host/red-ci.ts`).
 

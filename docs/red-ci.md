@@ -30,7 +30,9 @@ one card, and one kind of session.
   non-archived session holds the repo's red-CI tag, helm starts no other.
 - **The fixer checks the tracker first.** If an open ticket already claims this
   failure, the fixer stops and reports it. If not, it claims an existing ticket
-  or files a new one, then fixes. helm itself never reads or writes the tracker.
+  or files a new one, then fixes. helm itself never writes the tracker; since
+  2026-12-19 it may read it through a configured command, before the card asks
+  (see "A claim on the tracker" below).
 - **The brief** asks for the smallest principled fix that turns main green. If
   that is not clear within about 30 minutes, it reverts the breaking commit.
 - **It gives up** when main goes green some other way, after two red attempts on
@@ -109,8 +111,9 @@ Two places are checked, in two steps.
      still red 2 hours later.
    - Otherwise, it claims.
 
-Why the fixer and not helm checks the tracker: matching a free-text ticket to a
-CI failure is a judgement, which a model does well and a regular expression does
+(Reversed in part on 2026-12-19: see "A claim on the tracker" below.) Why the
+fixer and not helm checks the tracker: matching a free-text ticket to a CI
+failure is a judgement, which a model does well and a regular expression does
 badly. It also keeps the tracker's client and the team identity out of helm's
 process. That check costs a few tool calls of a session the user already
 approved.
@@ -275,7 +278,8 @@ minutes. Not in v1.
 3. **Merge:** yes. The fixer merges its own PR once its checks pass, where the
    repo allows it; the repo's own rules still gate it.
 4. **The tracker:** the fixer reads and writes the tracker, not helm. That keeps
-   the team identity key out of helm.
+   the team identity key out of helm. (2026-12-19: helm may also read it,
+   through `redCi.claimCheck`, a command the user configures; see below.)
 
 ## As built (v1)
 
@@ -365,6 +369,49 @@ quiet. A session owner archived is no owner.
 **Not owners.** A session parked on the repo's `ci-green` is waiting for someone
 else to fix main, not fixing it, so it does not count. A running fixer is the
 lock, as before. A fixer started with Fix anyway takes the break as Fix it does.
+
+## A claim on the tracker (2026-12-19)
+
+**Why.** A teammate who claimed a red main on the team's tracker but had not
+opened a PR yet showed as "no one on it yet": the user learned of the claim only
+by pressing Fix it and letting the fixer find it. The user asked for claims to
+show on the card without that click. This reverses, in part, section 3's "helm
+never reads the tracker". What made that rule right still holds, so the reading
+is kept out of helm: the matching of a ticket to a break, the tracker's client
+and the team's identity all stay in a command the user configures. helm only
+runs it and reads one line.
+
+**The command.** `redCi.claimCheck` in `helm.config.json`:
+
+```json
+"claimCheck": {
+  "command": ["/usr/local/bin/red-ci-claim", "{repo}", "{sha}", "{workflows}", "{since}"],
+  "cwd": "~/Code/tracker"
+}
+```
+
+- Its words may name `{repo}` (`owner/name`), `{sha}` (the first red commit),
+  `{workflows}` (the red ones, comma-separated) and `{since}` (ISO time). A
+  first word `deno` is helm's own Deno, as for `selfPark.refReaders`. `cwd` left
+  out is the repository's primary checkout.
+- Exit 0 with a line `claimed <who> <url>`: claimed. Exit 1: not claimed.
+  Anything else (another code, a timeout of 30 seconds, exit 0 with no such
+  line) is a problem: logged once, and the card goes on as if the command had
+  not run, keeping what it said last. It fails open.
+- It runs while a break waits on the user (`red`): when the break is first seen,
+  then at most every 10 minutes (`CLAIM_CHECK_MS`). How old a claim may be is
+  the command's call; helm takes a claim while the command reports it.
+- Left out, helm asks no tracker, and nothing changes.
+
+**The card.** A claim ranks with someone else's fix PR: below the user's own
+sessions, and below a PR that says it fixes the break, which says more. The card
+reads "acme/app main is red · alice is on it (claimed)", a quiet line linking to
+the claim, with Fix anyway and Off for this repo in its menu. When the command
+stops reporting the claim, the card asks the user again.
+
+**The fixer still checks.** Its brief is unchanged: it searches the tracker
+itself first, belt and braces, since the command may miss a claim worded
+differently.
 
 ## Waiting for green (`wait_for_green`)
 

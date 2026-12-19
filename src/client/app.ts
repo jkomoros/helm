@@ -144,6 +144,8 @@ import {
   waitingOnTitle,
 } from "./overview-model.ts";
 import {
+  type AnswerPager,
+  type AnswerPagerState,
   commentPopover,
   type CommentSpot,
   overviewView,
@@ -448,6 +450,11 @@ export class HelmApp extends LitElement {
   );
   /** What the rail last heard about each session it was shown for. */
   #details = new Map<string, SessionDetails>();
+  /**
+   * The answer pager on each session's overview: the past answers loaded,
+   * by their place in the whole history, and the one shown (null: closed).
+   */
+  #answerPages = new Map<string, AnswerPagerState>();
   /** Sessions whose details have been asked for and not yet answered. */
   #detailsPending = new Set<string>();
   /** Which view each session is shown in: its overview, or its chat. */
@@ -1168,6 +1175,22 @@ export class HelmApp extends LitElement {
       case "burn":
         this.#spend = message.report;
         break;
+      case "answers": {
+        const { page } = message;
+        const state = this.#answerPages.get(page.sessionId);
+        if (!state) break;
+        // A new answer since moves every place: start over from this page.
+        if (state.total !== page.total) state.entries.clear();
+        state.total = page.total;
+        page.entries.forEach((entry, index) =>
+          state.entries.set(page.offset + index, entry)
+        );
+        state.loading = false;
+        if (state.at === null || state.at >= page.total) {
+          state.at = page.total - 1;
+        }
+        break;
+      }
       case "details":
         this.#details.set(message.details.sessionId, message.details);
         this.#detailsPending.delete(message.details.sessionId);
@@ -7990,6 +8013,53 @@ export class HelmApp extends LitElement {
     });
   }
 
+  /** The overview's answer pager for a session: what it shows, and moves. */
+  #answerPager(id: string): AnswerPager {
+    const state = this.#answerPages.get(id);
+    const at = state?.at ?? null;
+    const ask = (before?: number) => {
+      if (!this.#connected) return;
+      this.#connection.send({
+        type: "answers",
+        sessionId: id,
+        ...(before !== undefined ? { before } : {}),
+      });
+    };
+    return {
+      at,
+      total: state?.total ?? 0,
+      entry: at === null ? null : state?.entries.get(at) ?? null,
+      loading: state?.loading ?? false,
+      show: () => {
+        // Always the newest page: answers may have come since it closed.
+        this.#answerPages.set(id, {
+          entries: new Map(),
+          total: 0,
+          at: null,
+          loading: true,
+        });
+        ask();
+        this.requestUpdate();
+      },
+      close: () => {
+        this.#answerPages.delete(id);
+        this.requestUpdate();
+      },
+      go: (index) => {
+        if (!state || index < 0 || index >= state.total) return;
+        state.at = index;
+        if (!state.entries.has(index) && !state.loading) {
+          // Pages load newest first: the one before the oldest loaded.
+          const oldest = Math.min(...state.entries.keys());
+          const end = state.entries.get(oldest)?.end;
+          state.loading = true;
+          ask(end);
+        }
+        this.requestUpdate();
+      },
+    };
+  }
+
   /**
    * The overview: what the session is doing, its pitch, its family's work
    * and what waits on the user. In the chat view, on a wide window, it stays
@@ -8080,6 +8150,7 @@ export class HelmApp extends LitElement {
           `keep:${keeper}`,
         ),
       dismiss: (mark) => this.#dismissMark(id, mark),
+      pager: this.#answerPager(id),
       ackAnswer: (end, all = false) =>
         this.#command(
           {

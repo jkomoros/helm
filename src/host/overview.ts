@@ -241,6 +241,17 @@ export interface PendingAnswer {
  */
 export const ANSWERS_ACCUMULATE_SINCE = "2026-12-19T00:00:00.000Z";
 
+/** What a prompt of the user's said: what they typed, before helm's additions. */
+export function promptSaid(native: Record<string, unknown>): string {
+  return typeof native.typed === "string" && native.typed.trim()
+    ? native.typed
+    : typeof native.said === "string" && native.said.trim()
+    ? native.said
+    : typeof native.text === "string"
+    ? native.text
+    : "";
+}
+
 export class OverviewFold {
   marks: Logged<MarkEvent>[] = [];
   decisions: Logged<DecidedEvent>[] = [];
@@ -264,6 +275,12 @@ export class OverviewFold {
    * sent within one turn share its end, and so one answer.
    */
   asked: AskedMessage[] = [];
+  /**
+   * Every turn end that answered messages of the user's, acknowledged or
+   * not, oldest first, with those messages: the history the overview pages
+   * through. Seqs only; the words are read when asked for.
+   */
+  answered: { end: number; typed: number[] }[] = [];
   report: Logged<BusSent> | null = null;
   /**
    * The children it started to review a label of its marks, in the order
@@ -361,13 +378,7 @@ export class OverviewFold {
         // quick answer, Done, a push back) and a reject of an assumption
         // are decisions, whose replies are the latest reply alone.
         if (native.quick === true || native.rejects !== undefined) return true;
-        const said = typeof native.typed === "string" && native.typed.trim()
-          ? native.typed
-          : typeof native.said === "string" && native.said.trim()
-          ? native.said
-          : typeof native.text === "string"
-          ? native.text
-          : "";
+        const said = promptSaid(native);
         this.asked.push({
           typed: event.seq,
           text: firstLine(said),
@@ -403,6 +414,14 @@ export class OverviewFold {
       // that ended in error answers nothing.
       if (this.asked.some((each) => each.end === 0)) {
         const ok = event.kind === "result";
+        if (ok) {
+          this.answered.push({
+            end: event.seq,
+            typed: this.asked.filter((each) => each.end === 0).map((each) =>
+              each.typed
+            ),
+          });
+        }
         this.asked = this.asked.flatMap((each) =>
           each.end !== 0 ? [each] : ok ? [{ ...each, end: event.seq }] : []
         );

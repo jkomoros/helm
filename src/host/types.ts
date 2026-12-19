@@ -1307,6 +1307,11 @@ export interface SessionOverview {
    * later turns say. Left out when there is none.
    */
   answers?: OverviewAnswer[];
+  /**
+   * How many turns answered the user's messages, acknowledged or not: the
+   * history its answer pager pages through (`answerHistory`). Left out at 0.
+   */
+  answered?: number;
   /** Everything below it over the bus, parents before children. */
   members: OverviewMember[];
   /** What waits on the user here and below, apart from held acts. */
@@ -1483,6 +1488,32 @@ export interface OverviewAnswer {
   flagged?: boolean;
   /** It ends by asking the user something: its card has a box to answer. */
   asks?: boolean;
+}
+
+/** One page of a session's past answers, for the overview's pager. */
+export interface AnswerPage {
+  sessionId: string;
+  /** Oldest first. */
+  entries: AnswerHistoryEntry[];
+  /** Where the first entry stands in the whole history, from 0. */
+  offset: number;
+  /** How many answers the whole history holds. */
+  total: number;
+}
+
+/** A message, or messages, of the user's, and the answer that followed. */
+export interface AnswerHistoryEntry {
+  /** The turn end that answered: as `OverviewAnswer.end`. */
+  end: number;
+  /** What the user typed, each message whole, oldest first. */
+  asked: string[];
+  /** When they typed the first. */
+  askedAt: string | null;
+  /** The answer's words; null for a turn that said nothing. */
+  text: string | null;
+  at: string | null;
+  /** The user has not acknowledged it yet: it has a card above. */
+  open?: boolean;
 }
 
 export interface OverviewReply {
@@ -3277,6 +3308,16 @@ export interface HostApi {
    * notification naming the sessions whose overviews it touches.
    */
   sessionOverview(sessionId: string): SessionOverview | undefined;
+  /**
+   * A page of the session's past answers, the newest `limit` older than the
+   * turn end `before` (or the newest of all). Undefined for a session that
+   * does not exist.
+   */
+  answerHistory(
+    sessionId: string,
+    before?: number,
+    limit?: number,
+  ): AnswerPage | undefined;
   /**
    * Where the session and its family stand in git, looked up now. A recent
    * answer is reused unless `fresh`.

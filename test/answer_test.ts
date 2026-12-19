@@ -378,3 +378,57 @@ Deno.test("a message typed before answers accumulated acknowledges the answers b
   );
   await r.host.stop();
 });
+
+Deno.test("past answers page back to the first, acknowledged or not", async () => {
+  const r = await rig();
+  const id = await r.start("first?");
+  r.finish(id, "One.");
+  await settle();
+  // Two messages within one turn: one entry, both asked.
+  await r.execute({ kind: "prompt", sessionId: id, text: "second?" });
+  await r.execute({ kind: "prompt", sessionId: id, text: "and third?" });
+  await settle();
+  r.finish(id, "Two and three.");
+  r.finish(id, "A watcher woke.");
+  await settle();
+  const ends = r.host.sessionOverview(id)!.answers!.map((each) => each.end);
+  await r.execute({ kind: "ack-answer", sessionId: id, answer: ends[0] });
+  await settle();
+  assertEquals(r.host.sessionOverview(id)!.answered, 2);
+  const page = r.host.answerHistory(id)!;
+  assertEquals(page.total, 2);
+  assertEquals(page.offset, 0);
+  assertEquals(
+    page.entries.map((each) => [each.asked, each.text, each.open ?? false]),
+    [
+      [["first?"], "One.", false],
+      [["second?", "and third?"], "Two and three.", true],
+    ],
+  );
+  // Paging: the newest one, then the one before it.
+  const newest = r.host.answerHistory(id, undefined, 1)!;
+  assertEquals(newest.offset, 1);
+  assertEquals(newest.entries.map((each) => each.text), ["Two and three."]);
+  const older = r.host.answerHistory(id, newest.entries[0].end, 1)!;
+  assertEquals(older.offset, 0);
+  assertEquals(older.entries.map((each) => each.text), ["One."]);
+  assertEquals(r.host.answerHistory("no-such-session"), undefined);
+  await r.host.stop();
+});
+
+Deno.test("with every answer acknowledged, the way to past answers stays", async () => {
+  const r = await rig();
+  const id = await r.start("a question?");
+  r.finish(id, "The answer.");
+  await settle();
+  const end = r.host.sessionOverview(id)!.answers![0].end;
+  await r.execute({ kind: "ack-answer", sessionId: id, answer: end });
+  await settle();
+  const overview = r.host.sessionOverview(id)!;
+  assertEquals(overview.answers, undefined);
+  assertEquals(overview.answered, 1);
+  assert(
+    overviewLayout(overview, null, null, "idle").sections.includes("answer"),
+  );
+  await r.host.stop();
+});

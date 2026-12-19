@@ -396,6 +396,11 @@ export function createHandler(options: WebServerOptions) {
         send(connection, { type: "burn", report: host.burn() });
         return;
       }
+      case "answers": {
+        const page = host.answerHistory(message.sessionId, message.before);
+        if (page) send(connection, { type: "answers", page });
+        return;
+      }
       case "details": {
         const details = await host.sessionDetails(
           message.sessionId,

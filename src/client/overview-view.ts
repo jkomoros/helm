@@ -12,6 +12,7 @@ import { icon, type IconName } from "./icons.ts";
 import { keyed } from "lit/directives/keyed.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import type {
+  AnswerHistoryEntry,
   FamilyLanding,
   HeldAct,
   OverviewAnswer,
@@ -136,6 +137,8 @@ export interface OverviewContext {
    * every answer up to it too (Got all).
    */
   ackAnswer: (end: number, all?: boolean) => void;
+  /** The pager through every past answer, from the first. */
+  pager: AnswerPager;
   /** Sends the user's words to the session as their message; true once sent. */
   say: (text: string, files: Attachment[]) => Promise<boolean>;
   /** Puts a dismissed mark back on the overview. */
@@ -1088,6 +1091,92 @@ function replyCard(
   `;
 }
 
+/** What the page holds of a session's answer history. */
+export interface AnswerPagerState {
+  /** Past answers loaded, by their place in the whole history, from 0. */
+  entries: Map<number, AnswerHistoryEntry>;
+  total: number;
+  /** The place shown; null until the first page comes. */
+  at: number | null;
+  loading: boolean;
+}
+
+/** The overview's pager through past answers, open or not. */
+export interface AnswerPager {
+  /** The place shown; null when closed or not yet loaded. */
+  at: number | null;
+  total: number;
+  entry: AnswerHistoryEntry | null;
+  loading: boolean;
+  show: () => void;
+  close: () => void;
+  go: (index: number) => void;
+}
+
+/**
+ * Every past answer, one at a time, back to the session's first: what the
+ * user typed and what the agent answered, acknowledged or not. Opened from
+ * the answers' head even when none is open; ‹ is older, › newer.
+ */
+function answerPagerCard(context: OverviewContext): TemplateResult {
+  const pager = context.pager;
+  const at = pager.at;
+  const entry = pager.entry;
+  const key = `answer-past:${entry?.end ?? "none"}`;
+  const open = context.open.has(key);
+  const text = entry?.text ?? "";
+  const long = text.split("\n").length > LONG_REPLY_LINES ||
+    text.length > LONG_REPLY_CHARS;
+  return html`
+    <article class="ov-card answer-history">
+      <header>
+        <span class="mark-label">past answers</span>
+        <button class="plain" aria-label="Older answer" title="Older"
+          ?disabled="${at === null || at <= 0}"
+          @click="${() => at !== null && pager.go(at - 1)}">‹</button>
+        <span class="answer-history-place">${at === null
+          ? "…"
+          : `${at + 1} of ${pager.total}`}</span>
+        <button class="plain" aria-label="Newer answer" title="Newer"
+          ?disabled="${at === null || at >= pager.total - 1}"
+          @click="${() => at !== null && pager.go(at + 1)}">›</button>
+        ${entry?.open
+          ? html`<span class="muted">not acknowledged</span>`
+          : nothing}
+        ${entry?.at
+          ? html`<span class="muted">${ago(entry.at)}</span>`
+          : nothing}
+        <button class="plain mark-dismiss" aria-label="Close past answers"
+          title="Close" @click="${pager.close}">${icon("x")}</button>
+      </header>
+      ${!entry
+        ? html`<p class="muted">${
+          pager.loading ? "Loading…" : "No answers yet."
+        }</p>`
+        : html`
+          <div class="answer-history-asked">
+            <span class="muted">You asked</span>
+            ${entry.asked.map((asked) =>
+              html`<div class="ov-text">${
+                markdown(
+                  asked || "(no words)",
+                  context.session.id,
+                )
+              }</div>`
+            )}
+          </div>
+          <div class="ov-text ${long && !open ? "clamped" : ""}">${entry.text
+            ? markdown(entry.text, context.session.id)
+            : html`<span class="muted">It said nothing.</span>`}</div>
+          ${long
+            ? html`<button class="plain more" @click="${() =>
+              context.toggle(key)}">${open ? "Less" : "More"}</button>`
+            : nothing}
+        `}
+    </article>
+  `;
+}
+
 /**
  * The answers to what the user typed, oldest first, so they read in order:
  * each kept until they say they have it, whatever later turns have said
@@ -1095,22 +1184,35 @@ function replyCard(
  */
 function answerCards(
   answers: OverviewAnswer[],
+  answered: number,
   context: OverviewContext,
 ): TemplateResult {
-  const newest = answers.at(-1)!;
+  const newest = answers.at(-1);
+  const paging = context.pager.at !== null || context.pager.loading;
   return html`
-    ${answers.length > 1
-      ? html`
-        <div class="answers-head">
-          <span class="muted">${answers.length} answers</span>
-          <button class="plain answers-ack-all"
-            title="Got all: take every answer off the overview"
-            ?disabled="${context.busy("ack-answer:all")}"
-            @click="${() => context.ackAnswer(newest.end, true)}"
-          >${icon("check")} Got all</button>
-        </div>
-      `
+    ${answers.length > 1 || (answered > 0 && !paging)
+      ? html`<div class="answers-head">${
+        answers.length > 1
+          ? html`
+            <span class="muted">${answers.length} answers</span>
+            <button class="plain answers-ack-all"
+              title="Got all: take every answer off the overview"
+              ?disabled="${context.busy("ack-answer:all")}"
+              @click="${() => context.ackAnswer(newest!.end, true)}"
+            >${icon("check")} Got all</button>
+          `
+          : nothing
+      }${
+        answered > 0 && !paging
+          ? html`
+            <button class="plain answers-past"
+              title="Page through every answer, back to the first"
+              @click="${context.pager.show}">Past answers (${answered})</button>
+          `
+          : nothing
+      }</div>`
       : nothing}
+    ${paging ? answerPagerCard(context) : nothing}
     ${answers.map((answer, index) => answerCard(answer, context, index === 0))}
   `;
 }
@@ -2212,7 +2314,8 @@ export function overviewView(given: OverviewContext): TemplateResult {
     work: () => workSection(overview, context),
     needs: () => needsSection(overview, context),
     said: () => saidBlock(said!, layout.waiting, context),
-    answer: () => answerCards(overview.answers!, context),
+    answer: () =>
+      answerCards(overview.answers ?? [], overview.answered ?? 0, context),
     reply: () => replyCard(reply!, context),
   };
   const bottom = new Set(["answer", "said", "reply"]);

@@ -94,47 +94,73 @@ Deno.test("a local file's address round-trips, and refuses what is not plain", (
   assertEquals(webFileType("/a/key.pem"), undefined);
 });
 
-Deno.test("files are served from the session's roots only, links resolved", () => {
+Deno.test("in a root, only the tree of a page the session named, links resolved", async () => {
   const root = tempDir("helm-files-root-");
   const outside = tempDir("helm-files-outside-");
   write(join(root, "site", "index.html"));
   write(join(root, "site", "app.js"), "1");
+  write(join(root, "site", ".hidden", "x.js"), "1");
+  write(join(root, "site", "env.js.map"), "{}");
+  write(join(root, "config.js"), "window.CONFIG = 1");
   write(join(root, ".env"), "SECRET=1");
   write(join(outside, "secret.html"));
-  Deno.symlinkSync(join(outside, "secret.html"), join(root, "link.html"));
-  Deno.symlinkSync(join(root, ".env"), join(root, "env.js"));
-  const scope: LocalFileScope = { roots: [root], tmp: [], named: () => [] };
-  const read = (path: string) => readLocalFile(path, scope)?.type;
+  Deno.symlinkSync(
+    join(outside, "secret.html"),
+    join(root, "site", "link.html"),
+  );
+  Deno.symlinkSync(join(root, ".env"), join(root, "site", "env.js"));
+  const scope: LocalFileScope = {
+    roots: [root],
+    tmp: [],
+    pages: new Set([
+      join(root, "site", "index.html"),
+      join(outside, "secret.html"),
+    ]),
+  };
+  const read = async (path: string) => (await readLocalFile(path, scope))?.type;
 
   assertEquals(
-    read(join(root, "site", "index.html")),
+    await read(join(root, "site", "index.html")),
     "text/html; charset=utf-8",
   );
   assertEquals(
-    read(join(root, "site", "app.js")),
+    await read(join(root, "site", "app.js")),
     "text/javascript; charset=utf-8",
   );
-  assertEquals(read(join(root, ".env")), undefined);
-  assertEquals(read(join(outside, "secret.html")), undefined);
-  // Out of the root through a link, or to a file of another kind.
-  assertEquals(read(join(root, "link.html")), undefined);
-  assertEquals(read(join(root, "env.js")), undefined);
-  // Traversal, even where it would land back inside.
-  assertEquals(read(`${root}/site/../site/index.html`), undefined);
   assertEquals(
-    read(`${root}/../${outside.split("/").at(-1)}/secret.html`),
+    await read(join(root, "site", "env.js.map")),
+    "application/json",
+  );
+  // Beside the named page's directory, not in it: the rest of the repo.
+  assertEquals(await read(join(root, "config.js")), undefined);
+  assertEquals(await read(join(root, ".env")), undefined);
+  // A dot-segment, even inside the tree.
+  assertEquals(await read(join(root, "site", ".hidden", "x.js")), undefined);
+  // Named, but outside every root and not in a temporary directory.
+  assertEquals(await read(join(outside, "secret.html")), undefined);
+  // Out of the tree through a link, or to a file of another kind.
+  assertEquals(await read(join(root, "site", "link.html")), undefined);
+  assertEquals(await read(join(root, "site", "env.js")), undefined);
+  // Traversal, even where it would land back inside.
+  assertEquals(await read(`${root}/site/../site/index.html`), undefined);
+  assertEquals(await read("site/index.html"), undefined);
+  assertEquals(await read(join(root, "site")), undefined);
+  // Named by no message.
+  assertEquals(
+    await readLocalFile(join(root, "site", "index.html"), {
+      ...scope,
+      pages: new Set(),
+    }),
     undefined,
   );
-  assertEquals(read("site/index.html"), undefined);
-  assertEquals(read(join(root, "site")), undefined);
   // Too big.
   assertEquals(
-    readLocalFile(join(root, "site", "app.js"), scope, 0),
+    await readLocalFile(join(root, "site", "app.js"), scope, 0),
     undefined,
   );
 });
 
-Deno.test("under a temporary directory, only the tree of a page the session named", () => {
+Deno.test("under a temporary directory, only the tree of a named page, never all of it", async () => {
   const tmp = tempDir("helm-files-tmp-");
   write(join(tmp, "demo", "index.html"));
   write(join(tmp, "demo", "css", "s.css"), "p{}");
@@ -146,35 +172,32 @@ Deno.test("under a temporary directory, only the tree of a page the session name
     join(tmp, "elsewhere", "x.html"),
     join(tmp, "demo", "x.html"),
   );
+  // A directory that is a link to the temporary directory itself.
+  Deno.symlinkSync(tmp, join(tmp, "squat"));
   const said = [
     `Animated preview: \`${tmp}/demo/index.html\``,
     `Also ${tmp}/loose.html.`,
+    `And ${tmp}/squat/index.html`,
   ];
   const scope: LocalFileScope = {
     roots: [],
     tmp: [tmp],
-    named: (needle) =>
-      said.filter((text) => text.includes(needle)).flatMap(htmlPathsInSource),
+    pages: new Set(said.flatMap(htmlPathsInSource)),
   };
-  const read = (path: string) => readLocalFile(path, scope)?.type;
+  const read = async (path: string) => (await readLocalFile(path, scope))?.type;
 
-  assert(read(join(tmp, "demo", "index.html")));
-  assert(read(join(tmp, "demo", "css", "s.css")));
-  assert(read(join(tmp, "demo", "deep", "other.html")));
-  assert(read(join(tmp, "loose.html")));
+  assert(await read(join(tmp, "demo", "index.html")));
+  assert(await read(join(tmp, "demo", "css", "s.css")));
+  assert(await read(join(tmp, "demo", "deep", "other.html")));
+  assert(await read(join(tmp, "loose.html")));
   // Right in the temporary directory, a page named only opens itself.
-  assertEquals(read(join(tmp, "unnamed.html")), undefined);
-  assertEquals(read(join(tmp, "elsewhere", "x.html")), undefined);
+  assertEquals(await read(join(tmp, "unnamed.html")), undefined);
+  assertEquals(await read(join(tmp, "elsewhere", "x.html")), undefined);
   // A link out of the named tree, even to elsewhere in the tmp directory.
-  assertEquals(read(join(tmp, "demo", "x.html")), undefined);
-  // Named by no message at all.
-  assertEquals(
-    readLocalFile(join(tmp, "demo", "index.html"), {
-      ...scope,
-      named: () => [],
-    }),
-    undefined,
-  );
+  assertEquals(await read(join(tmp, "demo", "x.html")), undefined);
+  // A named directory that links back to the whole temporary directory.
+  assertEquals(await read(join(tmp, "squat", "unnamed.html")), undefined);
+  assertEquals(await read(join(tmp, "squat", "demo", "index.html")), undefined);
 });
 
 Deno.test("the route serves a session's page sandboxed, and nothing else", async () => {
@@ -211,6 +234,16 @@ Deno.test("the route serves a session's page sandboxed, and nothing else", async
     provider: "claude",
   });
   const me = receipt.sessionId!;
+  store.appendEvent(me, {
+    source: "provider",
+    kind: "assistant",
+    role: "assistant",
+    text: `See ${join(mine, "p", "index.html")}`,
+    toolName: null,
+    toolUseId: null,
+    parentToolUseId: null,
+    native: {},
+  });
 
   const server = serve({
     host,
@@ -243,7 +276,7 @@ Deno.test("the route serves a session's page sandboxed, and nothing else", async
     );
     assertEquals(
       LOCAL_FILE_CSP,
-      "sandbox allow-scripts; frame-ancestors 'self'",
+      "sandbox allow-scripts",
     );
     assertEquals(page.response.headers.get("referrer-policy"), "no-referrer");
 
@@ -332,7 +365,7 @@ Deno.test("a session's /tmp page opens once its own message names it", async () 
   try {
     write(join(dir, "index.html"));
     const page = join(dir, "index.html");
-    assertEquals(host.localFile("s1", page), undefined);
+    assertEquals(await host.localFile("s1", page), undefined);
     store.appendEvent("s1", {
       source: "provider",
       kind: "assistant",
@@ -343,7 +376,10 @@ Deno.test("a session's /tmp page opens once its own message names it", async () 
       parentToolUseId: null,
       native: {},
     });
-    assertEquals(host.localFile("s1", page)?.type, "text/html; charset=utf-8");
+    assertEquals(
+      (await host.localFile("s1", page))?.type,
+      "text/html; charset=utf-8",
+    );
   } finally {
     Deno.removeSync(dir, { recursive: true });
     await host.stop();

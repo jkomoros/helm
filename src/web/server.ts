@@ -753,14 +753,14 @@ export function createHandler(options: WebServerOptions) {
    * an origin of its own, so it can read nothing of helm's and call nothing
    * of helm's that a page on any other site could not.
    */
-  const localFile = (request: Request, url: URL): Response => {
-    if (request.method !== "GET" && request.method !== "HEAD") {
+  const localFile = async (request: Request, url: URL): Promise<Response> => {
+    if (request.method !== "GET") {
       return new Response("Method not allowed", { status: 405 });
     }
     const named = parseLocalFileHref(url.pathname);
-    const file = named && host.localFile(named.sessionId, named.path);
+    const file = named && await host.localFile(named.sessionId, named.path);
     if (!file) return new Response("Not found", { status: 404 });
-    return new Response(request.method === "HEAD" ? null : file.data, {
+    return new Response(file.data, {
       headers: {
         "content-type": file.type,
         // The file may change under the same path.
@@ -911,10 +911,18 @@ export function createHandler(options: WebServerOptions) {
  * What an agent's HTML page runs under, in a tab or in helm's panel: its
  * scripts run, in an opaque origin (no `allow-same-origin`), so it cannot
  * read helm's storage or local key nor read helm's answers; no popups, no
- * forms, no navigating the page around it. Only helm's own page may frame
- * it. It may load from the network, as a preview pulling a library would.
+ * forms, no navigating the page around it.
+ *
+ * It may load from the network, as a preview pulling a library from a CDN
+ * would: a trade-off taken on purpose. So a hostile page could tell a server
+ * it was opened, and its address; what it could carry off of the user's is
+ * bounded by what is served (`src/host/local-files.ts`). No
+ * `frame-ancestors`: WebKit may weigh it against the opaque origin and
+ * refuse helm's own panel, and a sandboxed page framed elsewhere gains
+ * nothing. Never add `Access-Control-Allow-Origin` to make a page's module
+ * scripts or `fetch` work: every site could then read what is served.
  */
-export const LOCAL_FILE_CSP = "sandbox allow-scripts; frame-ancestors 'self'";
+export const LOCAL_FILE_CSP = "sandbox allow-scripts";
 
 /** Serves on loopback only. helm must never listen on another interface. */
 export function serve(options: WebServerOptions) {

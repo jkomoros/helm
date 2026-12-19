@@ -379,7 +379,13 @@ final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
   func userContentController(
     _ controller: WKUserContentController, didReceive message: WKScriptMessage
   ) {
-    guard let body = message.body as? [String: Any] else { return }
+    // WebKit gives the bridge to every frame: a panel's, and an agent's HTML
+    // page beside a session (/local-files/), which may come from anywhere.
+    // Only helm's own page speaks through it.
+    guard message.frameInfo.isMainFrame,
+      message.frameInfo.request.url?.path.hasPrefix("/local-files/") != true,
+      let body = message.body as? [String: Any]
+    else { return }
     if body["type"] as? String == "quiet-alerts" {
       app.quiet.schedule(body["alerts"] as? [[String: Any]] ?? [])
       app.quiet.deliver(to: self)

@@ -3397,7 +3397,7 @@ export interface HostApi {
   localFile(
     sessionId: string,
     path: string,
-  ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined;
+  ): Promise<{ data: Uint8Array<ArrayBuffer>; type: string } | undefined>;
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }

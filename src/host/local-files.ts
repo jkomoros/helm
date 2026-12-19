@@ -2,18 +2,25 @@
  * A file helm serves for an HTML page an agent's message names
  * (`html-files.ts`): the page itself and what it loads beside it.
  *
- * The rule, with symlinks resolved and `..` refused before anything is read:
+ * The rule, one for everywhere: a file of a web type (`webFileType`) inside
+ * the directory of an HTML page the session's own messages named, where
+ * that directory is
  *
- * 1. A file of a web type (`webFileType`) inside a directory the session
- *    works in: the same roots as its images (`local-images.ts`).
- * 2. Under a temporary directory (/tmp, macOS's /private/tmp, $TMPDIR),
- *    where agents leave previews: a file inside the directory of an HTML
- *    file the session's own messages named, as long as that directory is not
- *    the temporary directory itself; there, only the named file. So a
- *    message naming `/tmp/demo/index.html` opens `/tmp/demo/` and below,
- *    and never the rest of /tmp.
+ * - inside a directory the session works in (the roots its images come
+ *   from), or
+ * - strictly inside a temporary directory (/tmp, macOS's /private/tmp,
+ *   $TMPDIR), where agents leave previews, and not a link itself. A page
+ *   right in the temporary directory opens alone, never the rest of it.
  *
- * Anything else is as if it were not there.
+ * So a message naming `/tmp/demo/index.html` opens `/tmp/demo/` and below,
+ * and one naming `<repo>/docs/report.html` opens `<repo>/docs/` and below:
+ * not the rest of the repository. No path segment may start with a dot (a
+ * `.git`, a `.env.js`). Symlinks are resolved, and must stay inside; `..` is
+ * refused before anything is read.
+ *
+ * Why so narrow: the page runs scripts and may load from the network, and a
+ * script it loads cross-origin (`<script src>`) runs in its page, so what is
+ * served is what a hostile page could carry off. Agents' text is untrusted.
  */
 
 import { tmpdir } from "node:os";
@@ -21,7 +28,7 @@ import { dirname, isAbsolute, normalize, relative } from "node:path";
 import { webFileType } from "./html-files.ts";
 
 /** The largest file served: a page and its assets are far smaller. */
-export const MAX_LOCAL_FILE = 50 * 1024 * 1024;
+export const MAX_LOCAL_FILE = 20 * 1024 * 1024;
 
 /** A path with links resolved, or undefined if it is not there. */
 function real(path: string): string | undefined {
@@ -38,6 +45,11 @@ function inside(path: string, root: string): boolean {
   return rel === "" || (!rel.startsWith("..") && !isAbsolute(rel));
 }
 
+/** `path` is under `root`, and not `root` itself. */
+function strictlyInside(path: string, root: string): boolean {
+  return path !== root && inside(path, root);
+}
+
 /** The temporary directories, as written (not resolved). */
 export function tmpRoots(): string[] {
   const roots = ["/tmp", "/private/tmp", tmpdir()]
@@ -51,51 +63,61 @@ export interface LocalFileScope {
   roots: string[];
   /** The temporary directories (`tmpRoots`). */
   tmp: string[];
-  /**
-   * The absolute HTML paths the session's own messages name, among those
-   * messages whose text contains `needle`.
-   */
-  named(needle: string): string[];
+  /** The absolute HTML paths the session's own messages name. */
+  pages: ReadonlySet<string>;
 }
 
-/** Whether the scope lets `path` (lexical) be served as `resolved`. */
+/** Whether `path` is a link. */
+function isLink(path: string): boolean {
+  try {
+    return Deno.lstatSync(path).isSymlink;
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Whether the scope lets `path` (lexical) be served as `resolved`: some
+ * named page's directory holds it, and that directory may be opened.
+ */
 function allowed(path: string, resolved: string, scope: LocalFileScope) {
   const roots = scope.roots.flatMap((root) => {
     const dir = isAbsolute(root) ? real(root) : undefined;
     return dir ? [dir] : [];
   });
-  if (roots.some((root) => inside(resolved, root))) return true;
-  for (const tmp of scope.tmp) {
-    if (path === tmp || !inside(path, tmp)) continue;
-    const tmpReal = real(tmp);
-    if (!tmpReal) continue;
-    // Right in the temporary directory: only a page named itself.
-    if (dirname(path) === tmp) {
-      if (scope.named(path).includes(path) && inside(resolved, tmpReal)) {
-        return true;
+  const tmps = scope.tmp.flatMap((tmp) => {
+    const dir = real(tmp);
+    return dir ? [{ tmp, real: dir }] : [];
+  });
+  for (const page of scope.pages) {
+    if (!isAbsolute(page) || normalize(page) !== page) continue;
+    const dir = dirname(page);
+    if (!inside(path, dir)) continue;
+    const dirReal = real(dir);
+    if (!dirReal || !inside(resolved, dirReal)) continue;
+    if (roots.some((root) => inside(dirReal, root))) return true;
+    for (const { tmp, real: tmpReal } of tmps) {
+      if (!inside(dir, tmp) && !inside(dirReal, tmpReal)) continue;
+      // Right in the temporary directory: the page alone.
+      if (dir === tmp || dirReal === tmpReal) {
+        if (path === page && dirname(resolved) === tmpReal) return true;
+        continue;
       }
-      continue;
-    }
-    // Deeper: the tree of a page named in a directory on the way up.
-    for (let dir = dirname(path); dir !== tmp; dir = dirname(dir)) {
-      const pages = scope.named(`${dir}/`);
-      if (!pages.some((page) => dirname(page) === dir)) continue;
-      const dirReal = real(dir);
-      if (dirReal && inside(dirReal, tmpReal) && inside(resolved, dirReal)) {
-        return true;
-      }
+      if (strictlyInside(dirReal, tmpReal) && !isLink(dir)) return true;
     }
   }
   return false;
 }
 
-export function readLocalFile(
+export async function readLocalFile(
   path: string,
   scope: LocalFileScope,
   maxBytes = MAX_LOCAL_FILE,
-): { data: Uint8Array<ArrayBuffer>; type: string } | undefined {
+): Promise<{ data: Uint8Array<ArrayBuffer>; type: string } | undefined> {
   if (!isAbsolute(path) || normalize(path) !== path) return undefined;
-  if (path.split("/").includes("..") || !webFileType(path)) return undefined;
+  const segments = path.split("/").slice(1);
+  if (segments.some((segment) => segment.startsWith("."))) return undefined;
+  if (!webFileType(path)) return undefined;
   const resolved = real(path);
   if (!resolved) return undefined;
   // A link named like a page must lead to a file of a web type.
@@ -103,9 +125,9 @@ export function readLocalFile(
   if (!type) return undefined;
   if (!allowed(path, resolved, scope)) return undefined;
   try {
-    const info = Deno.statSync(resolved);
+    const info = await Deno.stat(resolved);
     if (!info.isFile || info.size > maxBytes) return undefined;
-    const data = new Uint8Array(Deno.readFileSync(resolved));
+    const data = new Uint8Array(await Deno.readFile(resolved));
     // It may have grown between the two.
     if (data.byteLength > maxBytes) return undefined;
     return { data, type };

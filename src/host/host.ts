@@ -2799,12 +2799,15 @@ export class AgentHost implements HostApi {
     return readLocalImage(path, roots);
   }
 
+  /** Each session's named pages, kept until it says something new. */
+  #namedPages = new Map<string, { said: number; pages: Set<string> }>();
+
   localFile(
     sessionId: string,
     path: string,
-  ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined {
+  ): Promise<{ data: Uint8Array<ArrayBuffer>; type: string } | undefined> {
     const session = this.#store.session(sessionId);
-    if (!session) return undefined;
+    if (!session) return Promise.resolve(undefined);
     // The roots its images come from (`localImage`), less helm's attachments,
     // which hold no pages.
     const roots = [
@@ -2812,13 +2815,20 @@ export class AgentHost implements HostApi {
       session.repoRoot,
       ...this.#store.childrenOf(sessionId).map((child) => child.cwd),
     ];
-    return readLocalFile(path, {
-      roots,
-      tmp: tmpRoots(),
-      named: (needle) =>
-        this.#store.messagesContaining(sessionId, needle)
-          .flatMap(htmlPathsInSource),
-    });
+    // Read once per message, not per asset: a page loads many.
+    const said = this.#store.countEventsOfKind(sessionId, "assistant", 0);
+    let named = this.#namedPages.get(sessionId);
+    if (named?.said !== said) {
+      named = {
+        said,
+        pages: new Set(
+          this.#store.messagesContaining(sessionId, ".htm", 1000)
+            .flatMap(htmlPathsInSource),
+        ),
+      };
+      this.#namedPages.set(sessionId, named);
+    }
+    return readLocalFile(path, { roots, tmp: tmpRoots(), pages: named.pages });
   }
 
   directoryInfo(named: string): DirectoryInfo | undefined {

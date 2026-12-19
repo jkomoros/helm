@@ -904,7 +904,9 @@ export class RedCiWatch {
         key: `claim:${claim.url}`,
         login: claim.who,
         claim: claim.url,
-        moved: now,
+        moved: info.owner?.key === `claim:${claim.url}`
+          ? info.owner.moved
+          : now,
       };
     }
     const next: Info = { ...info, owner, stale: [...stale] };

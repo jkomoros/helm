@@ -41,10 +41,10 @@ import {
   decisionCard,
 } from "./decision-view.ts";
 import {
+  cleanHtml,
   inlineMarkdown,
   markdown,
   plainInline,
-  renderMarkdown,
 } from "./markdown.ts";
 import type { NewCommand } from "./connection.ts";
 import { sessionNeeds } from "./held-model.ts";
@@ -60,7 +60,6 @@ import {
   prefilledLink,
 } from "./session-model.ts";
 import { copyButton, writeClipboard } from "./copy.ts";
-import { cleanCopy } from "./clean-copy.ts";
 import { icon } from "./icons.ts";
 
 /**
@@ -854,7 +853,7 @@ function sendDecision(
     run: () =>
       // The markdown as written, for GitHub, chat or email; beside it the
       // same drawn as bare HTML, for an editor that pastes formatting.
-      writeClipboard(text(), draftHtml(text())).then(
+      writeClipboard(text(), cleanHtml(text())).then(
         () => ctx.note("Copied the message"),
         () => ctx.note("Could not copy: select the text and copy it"),
       ),
@@ -1148,11 +1147,4 @@ export function openPanelCardView(
     send: (card) => ctx.panelSend(panel, card),
     close: () => ctx.closePanel(panel),
   });
-}
-
-/** A draft to send drawn as bare HTML, for the clipboard's rich flavour. */
-function draftHtml(text: string): string {
-  const box = document.createElement("div");
-  box.innerHTML = renderMarkdown(text, false);
-  return cleanCopy(box).html;
 }

@@ -489,3 +489,72 @@ Deno.test("waiting_on_user for a drafted message leaves the draft card standing"
   assertEquals(awaits.send?.message, DRAFT);
   await r.host.stop();
 });
+
+Deno.test("park_until refuses a user step to send a message with no draft", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const call = await r.driver.tool(id, "park_until", {
+    conditions: [{
+      kind: "user",
+      action: "Send the drafted message to alice asking her to apply it",
+    }],
+    summary: "alice applies it",
+  });
+  assertEquals(call.isError, true);
+  assertStringIncludes(call.text, "Refused:");
+  assertStringIncludes(call.text, "ask_user_to_send");
+  r.finish(id, "Waiting.");
+  await settle();
+  assertEquals(record(r, id).awaits, undefined);
+  await r.host.stop();
+});
+
+Deno.test("a park on the user after a draft keeps the draft on its card", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "ask_user_to_send", {
+    to: "alice",
+    via: "chat",
+    message: DRAFT,
+  });
+  const call = await r.driver.tool(id, "park_until", {
+    conditions: [{
+      kind: "user",
+      action: "Send the drafted message to alice, and pass on her reply",
+    }],
+    summary: "alice's reply",
+  });
+  assertEquals(call.isError, false, call.text);
+  r.finish(id, "A message to alice waits for you.");
+  await settle();
+  const awaits = record(r, id).awaits;
+  assert(awaits?.kind === "action");
+  assertEquals(
+    awaits.action,
+    "Send the drafted message to alice, and pass on her reply",
+  );
+  assertEquals(awaits.send?.message, DRAFT);
+  assertEquals(awaits.send?.to, "alice");
+  await r.host.stop();
+});
+
+Deno.test("waiting_on_user for something else keeps an unsent draft on the card", async () => {
+  const r = await rig();
+  const id = await r.start();
+  await r.driver.tool(id, "ask_user_to_send", {
+    to: "alice",
+    via: "chat",
+    message: DRAFT,
+  });
+  const call = await r.driver.tool(id, "waiting_on_user", {
+    action: "Sign in to npm",
+  });
+  assertEquals(call.isError, false, call.text);
+  r.finish(id, "Waiting.");
+  await settle();
+  const awaits = record(r, id).awaits;
+  assert(awaits?.kind === "action");
+  assertEquals(awaits.action, "Sign in to npm");
+  assertEquals(awaits.send?.message, DRAFT);
+  await r.host.stop();
+});

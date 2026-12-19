@@ -3309,6 +3309,16 @@ details.bus[open] .bus-who {
   color: var(--text);
 }
 
+/* They grow to fit their text (autosize.ts), up to 70% of the window, so
+   there is nothing to drag; and none may be wider than the form. */
+.new-session textarea {
+  resize: none;
+  /* Caps an inline width left by an earlier drag too, until it is cleared. */
+  max-width: 100%;
+  min-width: 0;
+  max-height: 70vh;
+}
+
 .new-session .row {
   display: grid;
   /* minmax(0, …): a long option, such as a profile's account, must not

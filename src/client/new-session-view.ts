@@ -22,6 +22,7 @@ import type {
   TemplateSuggestion,
 } from "../host/types.ts";
 import type { Attachments } from "./attachments.ts";
+import { autosize, autosizeAll, formFieldMax } from "./autosize.ts";
 import type { DraftValue } from "./drafts.ts";
 import {
   attachButton,
@@ -325,6 +326,8 @@ export function newSessionView(ctx: NewSessionCtx): TemplateResult {
       class="system-prompt"
       ?open="${typeof instructions === "string" &&
         instructions !== ""}"
+      @toggle="${(event: Event) =>
+        autosizeAll(event.currentTarget as HTMLDetailsElement)}"
     >
       <summary>System prompt</summary>
       <label>
@@ -360,6 +363,12 @@ export function newSessionView(ctx: NewSessionCtx): TemplateResult {
             class="new-session"
             @submit="${ctx.start}"
             @change="${() => ctx.refresh()}"
+            @input="${(event: Event) => {
+              // The bigger fields grow as they are typed in.
+              if (event.target instanceof HTMLTextAreaElement) {
+                autosize(event.target, formFieldMax());
+              }
+            }}"
             @dragover="${dropTarget}"
             @drop="${(event: DragEvent) =>
               dropped(event, ctx.target(ctx.newFiles))}"

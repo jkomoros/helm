@@ -59,7 +59,11 @@ import { ClaimsPane } from "./claims-view.ts";
 import { SENT_TAG } from "../host/claims/policy.ts";
 import { sendOnChord } from "./keys.ts";
 import { keycap, MAC, tip } from "./keycaps.ts";
-import { plainInline } from "./markdown.ts";
+import {
+  HTML_PANEL_EVENT,
+  type HtmlPanelRequest,
+  plainInline,
+} from "./markdown.ts";
 import {
   afterPark,
   caughtUpNote,
@@ -477,6 +481,11 @@ export class HelmApp extends LitElement {
   #showingReserve = new Set<string>();
   /** Each profile's colour, kept until the profiles or the config change. */
   #slots: { key: string; slots: Map<string, number> } | null = null;
+  /**
+   * The HTML page an agent's message named that the side panel shows, in
+   * place of the details rail, while its session is open.
+   */
+  #htmlPanel: HtmlPanelRequest | null = null;
   /** Whether the details rail beside an open session is shown. */
   #detailsRail = new DetailsPreference(
     browserStorage(),
@@ -839,6 +848,10 @@ export class HelmApp extends LitElement {
       if (sessionId) {
         this.#command({ kind: "vet-bus-message", sessionId, messageId, allow });
       }
+    });
+    this.addEventListener(HTML_PANEL_EVENT, (event) => {
+      this.#htmlPanel = (event as CustomEvent<HtmlPanelRequest>).detail;
+      this.requestUpdate();
     });
     this.addEventListener("open-subagent", (event) => {
       const { id, title } = (event as CustomEvent).detail;
@@ -1901,6 +1914,10 @@ export class HelmApp extends LitElement {
       subagent: {
         open: () => this.#subagent !== null && this.#currentId !== null,
         close: () => this.#showSubagent(this.#currentId!, null),
+      },
+      "html-panel": {
+        open: () => this.#htmlPanelShown() !== null,
+        close: () => this.#htmlPanel = null,
       },
       "details-rail": {
         open: () =>
@@ -8650,6 +8667,60 @@ export class HelmApp extends LitElement {
     });
   }
 
+  /** The HTML panel's page, if one is open for the session on show. */
+  #htmlPanelShown(): HtmlPanelRequest | null {
+    const panel = this.#htmlPanel;
+    return panel && panel.session === this.#currentId ? panel : null;
+  }
+
+  /**
+   * An agent's HTML page beside its session, in a frame sandboxed to an
+   * opaque origin, as its own headers sandbox it too (`LOCAL_FILE_CSP`).
+   */
+  #htmlPanelView(panel: HtmlPanelRequest): TemplateResult {
+    const name = panel.path.split("/").at(-1)!;
+    return html`
+      <aside class="html-panel" aria-label="Page ${name}">
+        <header>
+          <h2 title="${panel.path}">${name}</h2>
+          <a
+            class="icon-button"
+            href="${panel.href}"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="Open in a new tab"
+            aria-label="Open in a new tab"
+          >${icon("external")}</a>
+          <button
+            class="icon-button"
+            title="Reload"
+            aria-label="Reload"
+            @click="${(event: Event) => {
+              const frame = (event.currentTarget as HTMLElement)
+                .closest(".html-panel")?.querySelector("iframe");
+              if (frame) frame.src = panel.href;
+            }}"
+          >${icon("refresh")}</button>
+          <button
+            class="icon-button"
+            title="Close (Esc)"
+            aria-label="Close"
+            @click="${() => {
+              this.#htmlPanel = null;
+              this.requestUpdate();
+            }}"
+          >${icon("x")}</button>
+        </header>
+        <iframe
+          src="${panel.href}"
+          sandbox="allow-scripts"
+          referrerpolicy="no-referrer"
+          title="${name}"
+        ></iframe>
+      </aside>
+    `;
+  }
+
   /** The rail beside the open session: what is not in its header. */
   #detailsView(session: SessionRecord): TemplateResult {
     const details = this.#details.get(session.id);
@@ -9201,7 +9272,9 @@ export class HelmApp extends LitElement {
       : this.#showNew
       ? "new"
       : "list";
-    const details = session !== undefined && this.#detailsRail.open;
+    const htmlPanel = this.#htmlPanelShown();
+    const details = session !== undefined && this.#detailsRail.open &&
+      !htmlPanel;
     const passUp = this.#passUp();
     if (passUp) {
       // The card takes focus, so Enter is Done and nothing behind is typed in.
@@ -9213,12 +9286,18 @@ export class HelmApp extends LitElement {
       });
     }
     return html`
-      <div class="app showing-${showing} ${details ? "with-details" : ""}"
+      <div class="app showing-${showing} ${details
+        ? "with-details"
+        : ""} ${htmlPanel ? "with-html-panel" : ""}"
         ?inert="${passUp}">
         ${this.#sidebar()}
         ${session
           ? html`${this.#sessionView(session)}${
-            details ? this.#detailsView(session) : nothing
+            htmlPanel
+              ? this.#htmlPanelView(htmlPanel)
+              : details
+              ? this.#detailsView(session)
+              : nothing
           }`
           : this.#showClaims
           ? this.#claimsPane.render()

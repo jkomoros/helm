@@ -36,6 +36,8 @@ import {
 } from "./attachments.ts";
 import { imageType } from "./images.ts";
 import { readLocalImage } from "./local-images.ts";
+import { readLocalFile, tmpRoots } from "./local-files.ts";
+import { htmlPathsInSource } from "./html-files.ts";
 import {
   Bus,
   BUS_BURN,
@@ -2795,6 +2797,28 @@ export class AgentHost implements HostApi {
     const { dataDir } = this.#config;
     if (dataDir) roots.push(join(dataDir, "attachments"));
     return readLocalImage(path, roots);
+  }
+
+  localFile(
+    sessionId: string,
+    path: string,
+  ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined {
+    const session = this.#store.session(sessionId);
+    if (!session) return undefined;
+    // The roots its images come from (`localImage`), less helm's attachments,
+    // which hold no pages.
+    const roots = [
+      session.cwd,
+      session.repoRoot,
+      ...this.#store.childrenOf(sessionId).map((child) => child.cwd),
+    ];
+    return readLocalFile(path, {
+      roots,
+      tmp: tmpRoots(),
+      named: (needle) =>
+        this.#store.messagesContaining(sessionId, needle)
+          .flatMap(htmlPathsInSource),
+    });
   }
 
   directoryInfo(named: string): DirectoryInfo | undefined {

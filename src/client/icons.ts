@@ -14,8 +14,24 @@
  */
 
 import { html, svg, type SVGTemplateResult, type TemplateResult } from "lit";
+import { unsafeSVG } from "lit/directives/unsafe-svg.js";
+
+/**
+ * Icons that also go into markdown helm renders to a string, out of Lit's
+ * reach (`iconMarkup`), as their raw paths.
+ */
+const RAW = {
+  // Out of the page: a box with an arrow leaving it, for a new tab.
+  external:
+    '<path d="M9.5 2.5h4v4M13.5 2.5 7.5 8.5"/><path d="M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3"/>',
+  // A window with a pane on its right, for helm's side panel.
+  "side-panel":
+    '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M9.5 3v10"/>',
+};
 
 const PATHS = {
+  external: svg`${unsafeSVG(RAW.external)}`,
+  "side-panel": svg`${unsafeSVG(RAW["side-panel"])}`,
   x: svg`
     <path d="M4 4l8 8M12 4l-8 8" />
   `,
@@ -169,4 +185,11 @@ export function icon(name: IconName): TemplateResult {
       stroke-linejoin="round"
     >${PATHS[name]}</svg>
   `;
+}
+
+/** An icon of `RAW`, as markup, for HTML helm writes into a string itself. */
+export function iconMarkup(name: keyof typeof RAW): string {
+  return `<svg class="icon icon-${name}" viewBox="0 0 16 16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">${
+    RAW[name]
+  }</svg>`;
 }

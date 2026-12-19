@@ -14,6 +14,7 @@ import { PANEL_CSP, panelPage } from "./panel-page.ts";
 import { type BrowserView, parseBrowserInput } from "../browser/view.ts";
 import { SERVICE_WORKER } from "./service-worker.ts";
 import { ATTACHED_IMAGES, LOCAL_IMAGES } from "../host/images.ts";
+import { LOCAL_FILES, parseLocalFileHref } from "../host/html-files.ts";
 import type { PageAssets } from "./assets.ts";
 import {
   authorize,
@@ -743,6 +744,35 @@ export function createHandler(options: WebServerOptions) {
     });
   };
 
+  /**
+   * An HTML page an agent's message names, or a file it loads beside it
+   * (`src/host/local-files.ts` says which), for a tab or the side panel.
+   * Unlike an image it is opened in a tab, by a link, or loaded by the page
+   * itself from an opaque origin, so where the request comes from is not
+   * asked. What makes it safe is the sandbox: the page runs its scripts in
+   * an origin of its own, so it can read nothing of helm's and call nothing
+   * of helm's that a page on any other site could not.
+   */
+  const localFile = (request: Request, url: URL): Response => {
+    if (request.method !== "GET" && request.method !== "HEAD") {
+      return new Response("Method not allowed", { status: 405 });
+    }
+    const named = parseLocalFileHref(url.pathname);
+    const file = named && host.localFile(named.sessionId, named.path);
+    if (!file) return new Response("Not found", { status: 404 });
+    return new Response(request.method === "HEAD" ? null : file.data, {
+      headers: {
+        "content-type": file.type,
+        // The file may change under the same path.
+        "cache-control": "private, no-cache",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": LOCAL_FILE_CSP,
+        // Its own requests elsewhere do not carry the session's id.
+        "referrer-policy": "no-referrer",
+      },
+    });
+  };
+
   const handler = (request: Request): Response | Promise<Response> => {
     const auth = authorize(request.headers, options.allowedLogins);
     if (!auth.ok) return new Response(auth.reason, { status: 403 });
@@ -852,6 +882,7 @@ export function createHandler(options: WebServerOptions) {
     if (url.pathname.startsWith("/panel/")) return panel(request, url);
     if (url.pathname.startsWith(ATTACHED_IMAGES)) return attached(request, url);
     if (url.pathname.startsWith(LOCAL_IMAGES)) return local(request, url);
+    if (url.pathname.startsWith(LOCAL_FILES)) return localFile(request, url);
     return new Response("Not found", { status: 404 });
   };
 
@@ -875,6 +906,15 @@ export function createHandler(options: WebServerOptions) {
     },
   };
 }
+
+/**
+ * What an agent's HTML page runs under, in a tab or in helm's panel: its
+ * scripts run, in an opaque origin (no `allow-same-origin`), so it cannot
+ * read helm's storage or local key nor read helm's answers; no popups, no
+ * forms, no navigating the page around it. Only helm's own page may frame
+ * it. It may load from the network, as a preview pulling a library would.
+ */
+export const LOCAL_FILE_CSP = "sandbox allow-scripts; frame-ancestors 'self'";
 
 /** Serves on loopback only. helm must never listen on another interface. */
 export function serve(options: WebServerOptions) {

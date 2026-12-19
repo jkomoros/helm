@@ -3390,6 +3390,14 @@ export interface HostApi {
     sessionId: string,
     path: string,
   ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined;
+  /**
+   * A file for an HTML page an agent's message names, or the page itself,
+   * by absolute path: by the rule in `local-files.ts`. Undefined otherwise.
+   */
+  localFile(
+    sessionId: string,
+    path: string,
+  ): { data: Uint8Array<ArrayBuffer>; type: string } | undefined;
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }

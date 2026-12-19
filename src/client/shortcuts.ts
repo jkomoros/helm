@@ -588,6 +588,7 @@ export const ESCAPE_ORDER = [
   "feedback",
   "text-box",
   "subagent",
+  "html-panel",
   "details-rail",
   "new-session",
 ] as const;

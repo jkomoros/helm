@@ -4181,6 +4181,98 @@ details.bus[open] .bus-who {
   opacity: 0.45;
 }
 
+/*
+ * An agent's HTML page beside its session, in the details rail's place, and
+ * over the transcript where there is no room.
+ */
+
+.app.with-html-panel {
+  grid-template-columns: 300px minmax(0, 1fr) minmax(360px, 45%);
+}
+
+.html-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  background: var(--panel);
+  border-left: 1px solid var(--line);
+}
+
+.html-panel header {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px 6px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.html-panel h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.html-panel iframe {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  /* The page's own background, white unless it says otherwise. */
+  background: #fff;
+}
+
+@media (max-width: 1099px) {
+  .app.with-html-panel {
+    grid-template-columns: 300px minmax(0, 1fr);
+  }
+
+  .html-panel {
+    position: fixed;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(720px, 100%);
+    z-index: 6;
+    box-shadow: -8px 0 24px rgb(0 0 0 / 18%);
+  }
+}
+
+/* Open and Panel, beside an HTML path in a message. */
+
+.html-open {
+  display: inline-flex;
+  gap: 1px;
+  margin-left: 0.3em;
+  vertical-align: middle;
+}
+
+.html-open a,
+.html-open button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.6em;
+  height: 1.6em;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--raised, transparent);
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.html-open a:hover,
+.html-open button:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
 /* No room beside the transcript: the rail lies over it. */
 @media (max-width: 1099px) {
   .app.with-details {

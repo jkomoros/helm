@@ -134,14 +134,6 @@ const visit = async (id: string) => {
   await evaluate(`location.hash = "#/s/${id}"`);
   await sleep(1000);
 };
-const cards = () =>
-  evaluate(`[...document.querySelectorAll(".ov-card")].map((c) => ({
-    cls: c.className,
-    label: c.querySelector(".mark-label")?.textContent.trim(),
-    buttons: [...c.querySelectorAll("button")].map((b) => b.textContent.trim()),
-    box: !!c.querySelector("textarea.decision-box"),
-  }))`);
-
 try {
   await call("Emulation.setDeviceMetricsOverride", {
     width: 1100,

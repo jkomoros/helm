@@ -164,11 +164,14 @@ Deno.test("settle: the gate, a dirty worktree, notes and a decision turn an arch
       { gate: "helm could not read its pull requests (gh down)" },
       { notDone: "has 1 uncommitted file(s)" },
       { kind: "notes" as const },
-      { needsYou: "decision" as const },
     ]
   ) {
     assertEquals(settle(judged, facts("x", over)).verdict, "ask");
   }
+  // One already in Needs you is not listed twice: left, with the reason.
+  const waiting = settle(judged, facts("x", { needsYou: "decision" }));
+  assertEquals(waiting.verdict, "leave");
+  assertStringIncludes(waiting.line, "Already in Needs you");
   assertEquals(settle(judged, facts("x")).verdict, "archive");
   assertStringIncludes(
     settle(judged, facts("x", { gate: "#3 is open" })).line,

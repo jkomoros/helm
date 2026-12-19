@@ -234,11 +234,12 @@ export function ruleOf(facts: SweepFacts): Decision | null {
  * to the user instead.
  */
 export function settle(decision: Decision, facts: SweepFacts): Decision {
-  const ask = (why: string): Decision => ({
-    verdict: "ask",
-    by: decision.by,
-    line: `${decision.line.replace(/\.$/, "")} (${why})`,
-  });
+  const ask = (why: string): Decision =>
+    settle({
+      verdict: "ask",
+      by: decision.by,
+      line: `${decision.line.replace(/\.$/, "")} (${why})`,
+    }, facts);
   if (decision.verdict === "archive") {
     if (facts.gate) return ask(`not archived: ${facts.gate}`);
     if (facts.notDone) return ask(`not archived: it ${facts.notDone}`);
@@ -248,6 +249,15 @@ export function settle(decision: Decision, facts: SweepFacts): Decision {
     if (decision.by === "judge" && facts.needsYou === "decision") {
       return ask("it waits on your decision");
     }
+  }
+  if (decision.verdict === "ask" && facts.needsYou) {
+    // Needs you lists it already, by its own words or decision: once is
+    // enough.
+    return {
+      ...decision,
+      verdict: "leave",
+      line: `Already in Needs you: ${decision.line}`,
+    };
   }
   if (decision.verdict === "nudge") {
     if (facts.nudged) return ask("nudged once already");

@@ -184,20 +184,7 @@ import {
   type TeamStart,
   wrapText,
 } from "./teams.ts";
-import {
-  FORECAST_WINDOW,
-  isShortWindow,
-  shortRate,
-  usageRate,
-} from "./forecast.ts";
-import {
-  type Spare,
-  SPARE_DEFAULTS,
-  SPARE_WINDOWS,
-  spareOf,
-  type SpareWindow,
-  spendableForPeers,
-} from "./spare.ts";
+import { type Spare, SPARE_DEFAULTS, spareOf } from "./spare.ts";
 import { acpUpdate } from "./acp.ts";
 import { AWAITING_KINDS, awaitingReplies } from "./awaiting-replies.ts";
 import { healCwd, healNote, healText, lostAction } from "./heal.ts";
@@ -277,10 +264,8 @@ import {
   turnErrorText,
 } from "./limit-stop.ts";
 import { turnSucceeded } from "./dialect.ts";
-import { claudeScopeLimit, SCOPE_WINDOW } from "./usage-scope.ts";
-import { codexWindows } from "./codex-driver.ts";
-import { blockedUntil, chooseProfile, shortRisk } from "../shared/usage.ts";
-import { DEFAULT_TOP_TIER, isTopTier } from "../shared/top-tier.ts";
+import { AccountPool } from "./account-pool.ts";
+import { blockedUntil, shortRisk } from "../shared/usage.ts";
 import {
   PullFinder,
   pullLinks,
@@ -491,7 +476,6 @@ import {
   type IdleSweepCommand,
   type InputOrigin,
   type LifecycleStage,
-  type LimitSample,
   type MemberLanding,
   type MessageSubagentCommand,
   type ModelDescription,
@@ -512,7 +496,6 @@ import {
   PARKED_KIND,
   type ParkedEvent,
   type ParkWhy,
-  type ProfileAccount,
   type ProfileLimit,
   PROMOTED_KIND,
   type PromotedEvent,
@@ -1380,12 +1363,8 @@ export class AgentHost implements HostApi {
    * until when that exact call runs once unasked.
    */
   #reapproved = new Map<string, { digest: string; until: number }>();
-  /** What each profile's provider last said it offers. */
-  #models = new Map<string, ModelDescription[]>();
-  /** The login each profile's provider last said it is signed in to. */
-  #accounts = new Map<string, ProfileAccount>();
-  /** The profiles last found signed out. */
-  #signedOut = new Set<string>();
+  /** The shared account, login, model, quota, and placement pool. */
+  #pool: AccountPool;
   /** Stops the periodic jobs `start()` scheduled (`schedule.ts`). */
   #stopTimers: (() => void)[] = [];
   #timers: Timers;
@@ -1562,6 +1541,29 @@ export class AgentHost implements HostApi {
     });
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#now = options.now ?? Date.now;
+    this.#pool = new AccountPool(
+      {
+        store: this.#store,
+        providers: () => [...this.#drivers.keys()],
+        hasDriver: (provider) => this.#drivers.has(provider),
+        driverFor: (provider) => this.#driverFor(provider),
+        now: () => this.#now(),
+        notify: (notification) => this.#notify(notification),
+        isStopped: () => this.#stopped,
+        spendsCredits: (profile) => this.#spendsCredits(profile),
+        targetedProfiles: () => {
+          const now = this.#now();
+          return new Set(
+            this.#teams.recent(50).flatMap((team) =>
+              team.target && !team.ended && team.target.by > now
+                ? [team.target.profile]
+                : []
+            ),
+          );
+        },
+      },
+      options.config,
+    );
     this.#timers = options.timers ?? realTimers;
     this.#resolveRepo = options.resolveRepo ?? resolveRepoWithGit;
     this.#guard = options.config.helmDir
@@ -1608,11 +1610,11 @@ export class AgentHost implements HostApi {
             const { provider, profile, model } = this.#requireSession(
               sessionId,
             );
-            if (!this.#models.has(profile)) {
+            if (!this.#pool.hasModels(profile)) {
               await this.#refreshModels(provider, profile);
             }
             return {
-              offered: this.#models.get(profile) ?? [],
+              offered: this.#pool.models(profile) ?? [],
               current: model ?? null,
             };
           },
@@ -2399,24 +2401,14 @@ export class AgentHost implements HostApi {
     for (const id of this.#cutOff.keys()) {
       if (!interrupted.has(id)) this.#cutOff.delete(id);
     }
-    for (const provider of this.#drivers.keys()) {
-      for (const profile of this.#profiles(provider)) {
-        this.#refreshModels(provider, profile);
-        this.#refreshUsage(provider, profile);
-      }
-    }
+    this.#pool.probeAll();
     // The human may sign in at a terminal without telling helm.
     this.#stopTimers.push(schedule(this.#timers, [{
       name: "login",
       every: LOGIN_RECHECK_MS,
       firstNow: false,
       when: () => true,
-      run: () => {
-        for (const profile of this.#signedOut) {
-          const provider = this.#providerOfProfile(profile);
-          if (provider) this.#checkProfile(provider, profile);
-        }
-      },
+      run: () => this.#pool.recheckSignedOut(),
     }]));
     this.#bus?.recover();
     this.#stopTimers.push(schedule(this.#timers, [
@@ -2770,9 +2762,9 @@ export class AgentHost implements HostApi {
       ...(machines.length > 0 ? { machines } : {}),
       ...(this.#browser ? { browser: true } : {}),
       providers: [...this.#drivers.keys()].map((id) => this.#describe(id)),
-      models: Object.fromEntries(this.#models),
-      accounts: Object.fromEntries(this.#accounts),
-      signedOut: [...this.#signedOut],
+      models: this.#pool.allModels(),
+      accounts: this.#pool.accounts(),
+      signedOut: this.#pool.signedOut(),
       defaultSandbox: this.#config.defaultSandbox,
       recentDirectories: this.#folders(),
       directoryAliases: folderAliases(this.#store.recentRepoRoots()),
@@ -3173,18 +3165,17 @@ export class AgentHost implements HostApi {
   }
 
   #pausedOf(provider: ProviderId): string[] {
-    const paused = this.#store.pausedProfiles();
-    return this.#profiles(provider).filter((profile) => paused.has(profile));
+    return this.#pool.pausedOf(provider);
   }
 
   /** Whether the user paused a profile: nothing new goes there unasked. */
   #isPaused(profile: string): boolean {
-    return this.#store.pausedProfiles().has(profile);
+    return this.#pool.isPaused(profile);
   }
 
   /** Neither reserve nor paused: one helm may pick without asking. */
   #everyday(profile: string): boolean {
-    return !this.#isReserve(profile) && !this.#isPaused(profile);
+    return this.#pool.everyday(profile);
   }
 
   /**
@@ -3207,107 +3198,28 @@ export class AgentHost implements HostApi {
         `${command.profile} is not a profile helm uses.`,
       );
     }
-    this.#store.setProfilePaused(
-      command.profile,
-      command.paused,
-      command.issuedBy,
-    );
-    this.#notify({
-      type: "paused",
-      profiles: [...this.#store.pausedProfiles()],
-    });
+    this.#pool.setPaused(command.profile, command.paused, command.issuedBy);
     return { profile: command.profile, paused: command.paused };
   }
 
   #profiles(provider: ProviderId): string[] {
-    return this.#logins(provider).profiles ?? [PROVIDERS[provider].configDir];
+    return this.#pool.profiles(provider);
   }
 
-  /**
-   * The profile a session runs on when none is named, and the one helm's own
-   * calls run on: never a reserve profile while there is another, nor a
-   * paused one while there is an active one.
-   */
   #defaultProfile(provider: ProviderId): string {
-    const profiles = this.#profiles(provider);
-    const named = this.#logins(provider).defaultProfile ?? profiles[0];
-    if (this.#everyday(named)) return named;
-    return profiles.find((profile) => this.#everyday(profile)) ??
-      (this.#isReserve(named)
-        ? profiles.find((profile) => !this.#isReserve(profile))
-        : undefined) ??
-      named;
+    return this.#pool.defaultProfile(provider);
   }
 
-  /**
-   * The profile a new session starts on when none is named: of the
-   * provider's everyday profiles signed in, the one least likely to run out
-   * before its week ends, by the limits it last reported and their pace
-   * (`chooseProfile`, the same rule the page's form follows). `model` is
-   * the one the session will run, when known; left out, its default.
-   */
   #startProfile(provider: ProviderId, model?: string | null): string {
-    // An account a team is pacing itself on gets other new work last, so
-    // the user's own work does not crowd the team out or read as it
-    // running ahead (docs/session-groups.md §4).
-    const now = this.#now();
-    const targeted = new Set(
-      this.#teams.recent(50).flatMap((team) =>
-        team.target && !team.ended && team.target.by > now
-          ? [team.target.profile]
-          : []
-      ),
-    );
-    const all = this.#profiles(provider);
-    const others = all.filter((profile) =>
-      !targeted.has(profile) && this.#everyday(profile) &&
-      !this.#signedOut.has(profile) && this.#blockedUntil(profile) === null
-    );
-    return chooseProfile(
-      targeted.size > 0 && others.length > 0 ? others : all,
-      this.limits(),
-      (profile) => !this.#everyday(profile),
-      {
-        preferred: this.#defaultProfile(provider),
-        now: this.#now(),
-        topTier: this.#runsTopTier(provider, model),
-        login: (profile) =>
-          this.#signedOut.has(profile)
-            ? "signed-out"
-            : this.#accounts.has(profile)
-            ? "signed-in"
-            : "unknown",
-      },
-    )?.profile ?? this.#defaultProfile(provider);
+    return this.#pool.startProfile(provider, model);
   }
 
-  /**
-   * Whether a new session of the provider on `model` (left out, the
-   * provider's default, as its profiles list it) runs a top-tier model, so
-   * that model's own weekly limit decides its account too.
-   */
-  #runsTopTier(provider: ProviderId, model?: string | null): boolean {
-    const models = this.#profiles(provider).flatMap((profile) =>
-      this.#models.get(profile) ?? []
-    );
-    const id = model || models.find((each) => each.default)?.id;
-    return isTopTier(
-      id,
-      models,
-      this.#config.topTierModels ?? DEFAULT_TOP_TIER,
-    );
-  }
-
-  /** When a profile's usage limit lifts, ms; null if it is not blocked. */
   #blockedUntil(profile: string): number | null {
-    return blockedUntil(
-      this.#store.limits().filter((limit) => limit.profile === profile),
-      this.#now(),
-    );
+    return this.#pool.blockedUntil(profile);
   }
 
   #isReserve(profile: string): boolean {
-    return this.#config.reserveProfiles?.includes(profile) ?? false;
+    return this.#pool.isReserve(profile);
   }
 
   /**
@@ -3324,24 +3236,6 @@ export class AgentHost implements HostApi {
       "reserve-profile",
       `${profile} is a reserve account, used only with your permission.`,
     );
-  }
-
-  /** What the config says of a provider's profiles. */
-  #logins(
-    provider: ProviderId,
-  ): { profiles?: string[]; defaultProfile?: string } {
-    switch (provider) {
-      case "claude":
-        return this.#config;
-      case "codex":
-        return {
-          profiles: this.#config.codexProfiles,
-          defaultProfile: this.#config.defaultCodexProfile,
-        };
-      case "antigravity":
-        // `agy` keeps one login.
-        return {};
-    }
   }
 
   #defaultMode(provider: ProviderId): string {
@@ -4043,84 +3937,7 @@ export class AgentHost implements HostApi {
    * spent of it before its reset (docs/spare-quota.md).
    */
   limits(): ProfileLimit[] {
-    const now = this.#now();
-    // Eight days back: all the history kept, for the worst rush seen.
-    const history = new Map<SpareWindow, LimitSample[]>(
-      SPARE_WINDOWS.map((window) => [
-        window,
-        this.#store.limitSamples(now - 8 * 24 * 3_600_000, window),
-      ]),
-    );
-    // Each short window's recent samples, for its pace now (the warning
-    // that an account is on pace to hit its 5-hour limit).
-    const stored = this.#store.limits();
-    const recent = new Map<string, LimitSample[]>(
-      [...new Set(stored.map((limit) => limit.window))]
-        .filter(isShortWindow)
-        .map((window) => [
-          window,
-          history.get(window as SpareWindow) ??
-            this.#store.limitSamples(now - 6 * 3_600_000, window),
-        ]),
-    );
-    const paced = stored.map((limit) =>
-      isShortWindow(limit.window)
-        ? {
-          ...limit,
-          rate: shortRate(
-            recent.get(limit.window)!.filter((sample) =>
-              sample.profile === limit.profile
-            ),
-            limit,
-            now,
-          ),
-        }
-        : limit.window !== FORECAST_WINDOW
-        ? limit
-        : {
-          ...limit,
-          rate: usageRate(
-            history.get(FORECAST_WINDOW)!.filter((sample) =>
-              sample.profile === limit.profile
-            ),
-            limit,
-            now,
-          ),
-        }
-    );
-    const spendable = new Map<string, Map<SpareWindow, number | null>>();
-    const providers = new Set(
-      paced.map((limit) => this.#providerOfProfile(limit.profile)),
-    );
-    for (const provider of providers) {
-      if (!provider) continue;
-      // The provider's everyday accounts, reckoned as one pool: a rush of
-      // the user's lands on whichever `chooseProfile` picks, the most headroom.
-      const peers = new Set(
-        this.#profiles(provider).filter((each) => this.#everyday(each)),
-      );
-      const pace = paced.reduce(
-        (sum, limit) =>
-          peers.has(limit.profile) && limit.window === FORECAST_WINDOW
-            ? sum + (limit.rate ?? 0)
-            : sum,
-        0,
-      );
-      const shares = spendableForPeers(
-        paced.filter((limit) => peers.has(limit.profile)),
-        (window) =>
-          history.get(window)!.filter((sample) => peers.has(sample.profile)),
-        now,
-        pace,
-      );
-      for (const [profile, windows] of shares) spendable.set(profile, windows);
-    }
-    return paced.map((limit) => {
-      const amount = spendable.get(limit.profile)?.get(
-        limit.window as SpareWindow,
-      );
-      return amount === undefined ? limit : { ...limit, spendable: amount };
-    });
+    return this.#pool.limits();
   }
 
   async sessionDetails(
@@ -5422,7 +5239,7 @@ export class AgentHost implements HostApi {
           );
         }
         await this.#checkProfile(provider, command.profile);
-        return { signedIn: !this.#signedOut.has(command.profile) };
+        return { signedIn: !this.#pool.isSignedOut(command.profile) };
       })();
     } else if (command.kind === "spend-spare") {
       // Starts a session of its own, the run's spender.
@@ -5910,7 +5727,7 @@ export class AgentHost implements HostApi {
     if (!provider) {
       throw new CommandError("unknown-profile", `${profile} is not helm's.`);
     }
-    if (!this.#everyday(profile) || this.#signedOut.has(profile)) {
+    if (!this.#everyday(profile) || this.#pool.isSignedOut(profile)) {
       throw new CommandError(
         "not-everyday",
         `${profile} is reserve, paused or signed out: no run goes there.`,
@@ -6166,7 +5983,7 @@ export class AgentHost implements HostApi {
     if (this.#stopped || this.#config.trial) return;
     const spares = [...new Set(limits.map((limit) => limit.profile))]
       .filter((profile) =>
-        this.#everyday(profile) && !this.#signedOut.has(profile)
+        this.#everyday(profile) && !this.#pool.isSignedOut(profile)
       )
       .flatMap((profile) => {
         // A provider helm cannot check takes only accepted, safe dreams:
@@ -6277,7 +6094,7 @@ export class AgentHost implements HostApi {
     if (!this.#providerOfProfile(profile)) return `${profile} is not helm's.`;
     if (this.#isReserve(profile)) return `${profile} is a reserve account.`;
     if (this.#isPaused(profile)) return `${profile} is paused.`;
-    if (this.#signedOut.has(profile)) return `${profile} is signed out.`;
+    if (this.#pool.isSignedOut(profile)) return `${profile} is signed out.`;
     if (this.#blockedUntil(profile) !== null) {
       return `${profile} is at its usage limit.`;
     }
@@ -6616,7 +6433,7 @@ export class AgentHost implements HostApi {
       const provider = this.#providerOfProfile(profile);
       if (
         !provider || !this.#everyday(profile) ||
-        this.#signedOut.has(profile) ||
+        this.#pool.isSignedOut(profile) ||
         active.some((run) => run.profile === profile)
       ) continue;
       const spare = offerSpare(
@@ -6738,7 +6555,7 @@ export class AgentHost implements HostApi {
     if (!provider) {
       throw new CommandError("unknown-profile", `${profile} is not helm's.`);
     }
-    if (!this.#everyday(profile) || this.#signedOut.has(profile)) {
+    if (!this.#everyday(profile) || this.#pool.isSignedOut(profile)) {
       throw new CommandError(
         "not-everyday",
         `${profile} is reserve, paused or signed out: nothing starts there.`,
@@ -7153,7 +6970,7 @@ export class AgentHost implements HostApi {
         sandbox: each.sandbox,
       })),
       models: Object.fromEntries(
-        [...this.#models].map(([profile, models]) => [
+        Object.entries(this.#pool.allModels()).map(([profile, models]) => [
           profile,
           models.map(({ id, label, description }) => ({
             id,
@@ -7743,10 +7560,10 @@ export class AgentHost implements HostApi {
     profile: string,
     id: string,
   ): Promise<ModelDescription> {
-    if (!this.#models.has(profile)) {
+    if (!this.#pool.hasModels(profile)) {
       await this.#refreshModels(provider, profile);
     }
-    const model = this.#models.get(profile)?.find((model) => model.id === id);
+    const model = this.#pool.models(profile)?.find((model) => model.id === id);
     if (!model) {
       throw new CommandError(
         "model-not-offered",
@@ -7764,71 +7581,24 @@ export class AgentHost implements HostApi {
     );
   }
 
-  /**
-   * The default profile is the provider's own default directory, which it
-   * finds without being told; naming it changes how it stores state.
-   */
   #configDir(provider: ProviderId, profile: string): string | undefined {
-    return profile === PROVIDERS[provider].configDir
-      ? undefined
-      : expandHome(profile);
+    return this.#pool.configDir(provider, profile);
   }
 
-  /**
-   * Asks a profile's provider which models it offers and which account it is
-   * signed in to: when helm starts, and again with each new provider process,
-   * which may be a newer binary or a new login.
-   */
-  async #refreshModels(provider: ProviderId, profile: string): Promise<void> {
-    try {
-      const { models, account, signedIn } = await this.#driverFor(provider)
-        .describeProfile(this.#configDir(provider, profile));
-      if (signedIn === false) this.#setSignedIn(profile, false);
-      else if (signedIn || account) this.#setSignedIn(profile, true);
-      if (
-        account &&
-        JSON.stringify(account) !==
-          JSON.stringify(this.#accounts.get(profile))
-      ) {
-        this.#accounts.set(profile, account);
-        this.#notify({ type: "account", profile, account });
-      }
-      if (
-        JSON.stringify(models) === JSON.stringify(this.#models.get(profile))
-      ) return;
-      this.#models.set(profile, models);
-      this.#notify({ type: "models", profile, models });
-    } catch (error) {
-      if (this.#stopped) return;
-      console.error(`helm: listing the models of ${profile} failed`, error);
-    }
+  #refreshModels(provider: ProviderId, profile: string): Promise<void> {
+    return this.#pool.refreshModels(provider, profile);
   }
 
-  /** Whether it is signed in, and its limits, asked of its provider now. */
-  async #checkProfile(provider: ProviderId, profile: string): Promise<void> {
-    await this.#refreshModels(provider, profile);
-    if (!this.#signedOut.has(profile)) {
-      await this.#refreshUsage(provider, profile);
-    }
+  #checkProfile(provider: ProviderId, profile: string): Promise<void> {
+    return this.#pool.checkProfile(provider, profile);
   }
 
-  /** The provider a profile belongs to; undefined for one helm does not use. */
   #providerOfProfile(profile: string): ProviderId | undefined {
-    return [...this.#drivers.keys()].find((provider) =>
-      this.#profiles(provider).includes(profile)
-    );
+    return this.#pool.providerOf(profile);
   }
 
-  /**
-   * Records whether a profile is signed in, as its provider just showed:
-   * by a check of it, by limits reported for it, or by refusing a session
-   * on it for its login.
-   */
   #setSignedIn(profile: string, signedIn: boolean): void {
-    if (signedIn !== this.#signedOut.has(profile)) return;
-    if (signedIn) this.#signedOut.delete(profile);
-    else this.#signedOut.add(profile);
-    this.#notify({ type: "login", profile, signedIn });
+    this.#pool.setSignedIn(profile, signedIn);
   }
 
   /**
@@ -9289,10 +9059,10 @@ export class AgentHost implements HostApi {
   ): Promise<
     { model?: string; costlier?: { model: string; over: string | null } }
   > {
-    if (!this.#models.has(parent.profile)) {
+    if (!this.#pool.hasModels(parent.profile)) {
       await this.#refreshModels(parent.provider, parent.profile);
     }
-    const offered = this.#models.get(parent.profile) ?? [];
+    const offered = this.#pool.models(parent.profile) ?? [];
     // A session's model is kept as the provider reports it, which is the
     // full id and not always the one it is chosen by.
     const own = offered.find((model) =>
@@ -9361,11 +9131,12 @@ export class AgentHost implements HostApi {
       );
     }
     if (
-      pin && (this.#signedOut.has(pin.profile) || this.#isPaused(pin.profile))
+      pin &&
+      (this.#pool.isSignedOut(pin.profile) || this.#isPaused(pin.profile))
     ) {
       throw new BusError(
         `this family is kept on ${pin.profile}, which is ${
-          this.#signedOut.has(pin.profile) ? "signed out" : "paused"
+          this.#pool.isSignedOut(pin.profile) ? "signed out" : "paused"
         }: nothing new starts there. Carry on without a sub-agent, or end ` +
           `your turn.`,
       );
@@ -9431,7 +9202,7 @@ export class AgentHost implements HostApi {
       if (error instanceof CommandError) {
         const offered = error.code === "model-not-offered"
           ? ` Offered: ${
-            (this.#models.get(profile) ?? []).map((model) => model.id)
+            (this.#pool.models(profile) ?? []).map((model) => model.id)
               .join(", ")
           }.`
           : "";
@@ -10090,7 +9861,7 @@ export class AgentHost implements HostApi {
     return {
       provider: session.provider,
       profile: session.profile,
-      account: this.#accounts.get(session.profile) ?? null,
+      account: this.#pool.account(session.profile) ?? null,
       mode: session.mode,
       model: session.model,
       providerSessionId:
@@ -10227,7 +9998,7 @@ export class AgentHost implements HostApi {
     } else {
       // The session's own model, unless the new login is known not to offer
       // it: then the provider chooses, and reports what it chose.
-      const offered = this.#models.get(profile);
+      const offered = this.#pool.models(profile);
       model = !offered || offered.some((each) =>
           each.id === session.model || each.resolved === session.model
         )
@@ -12355,84 +12126,19 @@ export class AgentHost implements HostApi {
     }
   }
 
-  /** Asks for the limits a provider's events do not report. */
-  async #refreshUsage(provider: ProviderId, profile: string): Promise<void> {
-    try {
-      const report = await this.#driverFor(provider)
-        .readUsage?.(this.#configDir(provider, profile));
-      if (!report || this.#stopped) return;
-      // Only a login has limits to report.
-      this.#setSignedIn(profile, true);
-      for (const limit of report.limits) {
-        this.#store.writeLimit({
-          profile,
-          window: limit.window.replaceAll("-", "_"),
-          status: limit.status ?? "unknown",
-          utilization: limit.usedPercent === null
-            ? null
-            : limit.usedPercent / 100,
-          resetsAt: limit.resetsAt === null
-            ? null
-            : Math.floor(Date.parse(limit.resetsAt) / 1000),
-        });
-      }
-      this.#notify({ type: "limits", limits: this.limits() });
-    } catch (error) {
-      if (this.#stopped) return;
-      console.error(`helm: reading the limits of ${profile} failed`, error);
-    }
+  #refreshUsage(provider: ProviderId, profile: string): Promise<void> {
+    return this.#pool.refreshUsage(provider, profile);
   }
 
   #recordLimits(session: StoredSession, event: Record<string, unknown>): void {
-    const info = event.rate_limit_info;
-    if (!isRecord(info)) return;
-    const write = (window: string, data: Record<string, unknown>) => {
-      this.#store.writeLimit({
-        profile: session.profile,
-        window,
-        status: typeof data.status === "string" ? data.status : "unknown",
-        utilization: typeof data.utilization === "number"
-          ? data.utilization
-          : null,
-        resetsAt: typeof data.resetsAt === "number" ? data.resetsAt : null,
-      });
-    };
-    this.#setSignedIn(session.profile, true);
-    if (typeof info.rateLimitType === "string") write(info.rateLimitType, info);
-    // Newer binaries also report every window at once.
-    if (isRecord(info.unifiedWindows)) {
-      for (const [window, data] of Object.entries(info.unifiedWindows)) {
-        if (isRecord(data)) write(window, data);
-      }
-    }
-    // The weekly limit on one model, which every event reports.
-    const scope = claudeScopeLimit(info);
-    if (scope) write(SCOPE_WINDOW, scope);
-    this.#notify({ type: "limits", limits: this.limits() });
+    this.#pool.recordClaudeLimits(session.profile, event);
   }
 
-  /**
-   * Codex reports a primary and a secondary window per limit, each by its
-   * length. They are named as Claude's are, so the page labels both alike.
-   * An update may be partial; a window it leaves out is not cleared.
-   */
   #recordCodexLimits(
     session: StoredSession,
     snapshot: Record<string, unknown>,
   ): void {
-    const windows = codexWindows(snapshot);
-    for (const each of windows) {
-      this.#store.writeLimit({
-        profile: session.profile,
-        window: each.window,
-        status: each.status,
-        utilization: each.usedPercent / 100,
-        resetsAt: each.resetsAt,
-      });
-    }
-    if (windows.length === 0) return;
-    this.#setSignedIn(session.profile, true);
-    this.#notify({ type: "limits", limits: this.limits() });
+    this.#pool.recordCodexLimits(session.profile, snapshot);
   }
 
   #onSessionClosed(sessionId: string, error?: string): void {
@@ -13015,23 +12721,8 @@ export class AgentHost implements HostApi {
     }
   }
 
-  /**
-   * The account the ranker runs on: an everyday Claude one, signed in, not
-   * blocked, not on pace to hit its 5-hour limit, not spending usage
-   * credits. Null when there is none: the default order stands.
-   */
   #rankerProfile(): string | null {
-    if (!this.#drivers.has("claude")) return null;
-    const now = this.#now();
-    const limits = this.limits();
-    const fits = (profile: string) => {
-      const own = limits.filter((limit) => limit.profile === profile);
-      return this.#everyday(profile) && !this.#signedOut.has(profile) &&
-        !this.#spendsCredits(profile) && blockedUntil(own, now) === null &&
-        !shortRisk(own, now);
-    };
-    return [this.#defaultProfile("claude"), ...this.#profiles("claude")]
-      .find(fits) ?? null;
+    return this.#pool.rankerProfile();
   }
 
   /** What the ranker is told of each queued session (resume-rank.ts). */

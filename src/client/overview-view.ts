@@ -137,6 +137,14 @@ export interface OverviewContext {
    * every answer up to it too (Got all).
    */
   ackAnswer: (end: number, all?: boolean) => void;
+  /**
+   * The answers the user saw on screen long enough to acknowledge them
+   * (`seen.ts`), by turn end: kept as cards, marked seen, until they leave
+   * the session, so a card does not vanish while it is being read.
+   */
+  seen?: ReadonlySet<number>;
+  /** Takes a seen answer's card off now. */
+  dropSeen?: (end: number) => void;
   /** The pager through every past answer, from the first. */
   pager: AnswerPager;
   /** Sends the user's words to the session as their message; true once sent. */
@@ -1187,14 +1195,24 @@ function answerCards(
   answered: number,
   context: OverviewContext,
 ): TemplateResult {
-  const newest = answers.at(-1);
+  const seen = context.seen ?? new Set<number>();
+  const open = answers.filter((each) => !seen.has(each.end));
+  const newest = open.at(-1);
   const paging = context.pager.at !== null || context.pager.loading;
+  // At most the newest few cards (seen ones count, so acknowledging one by
+  // looking does not pull an older one up); any more fold into one line.
+  const earlierOpen = context.open.has("answers:earlier");
+  const hidden = earlierOpen
+    ? new Set<number>()
+    : new Set(answers.slice(0, -MAX_ANSWER_CARDS).map((each) => each.end));
+  const shown = answers.filter((each) => !hidden.has(each.end));
+  const firstOpen = shown.find((each) => !seen.has(each.end));
   return html`
-    ${answers.length > 1 || (answered > 0 && !paging)
+    ${open.length > 1 || (answered > 0 && !paging)
       ? html`<div class="answers-head">${
-        answers.length > 1
+        open.length > 1
           ? html`
-            <span class="muted">${answers.length} answers</span>
+            <span class="muted">${open.length} answers</span>
             <button class="plain answers-ack-all"
               title="Got all: take every answer off the overview"
               ?disabled="${context.busy("ack-answer:all")}"
@@ -1213,9 +1231,25 @@ function answerCards(
       }</div>`
       : nothing}
     ${paging ? answerPagerCard(context) : nothing}
-    ${answers.map((answer, index) => answerCard(answer, context, index === 0))}
+    ${hidden.size > 0 || (earlierOpen && answers.length > MAX_ANSWER_CARDS)
+      ? html`
+        <button class="plain answers-earlier"
+          aria-expanded="${earlierOpen}"
+          @click="${() => context.toggle("answers:earlier")}">${earlierOpen
+            ? "Hide earlier answers"
+            : `+${hidden.size} earlier answer${
+              hidden.size === 1 ? "" : "s"
+            }`}</button>
+      `
+      : nothing}
+    ${shown.map((answer) =>
+      answerCard(answer, context, answer === firstOpen, seen.has(answer.end))
+    )}
   `;
 }
+
+/** Open answer cards shown at once; any older fold into "+N earlier". */
+const MAX_ANSWER_CARDS = 3;
 
 /**
  * The answer to what the user typed, kept until they say they have it,
@@ -1227,20 +1261,24 @@ function answerCard(
   answer: OverviewAnswer,
   context: OverviewContext,
   oldest: boolean,
+  seen = false,
 ): TemplateResult {
   const key = `answer:${answer.end}`;
   const folded = context.open.has(`${key}:fold`);
   const open = context.open.has(key);
   const long = answer.text.split("\n").length > LONG_REPLY_LINES ||
     answer.text.length > LONG_REPLY_CHARS;
-  const ack = () => context.ackAnswer(answer.end);
+  const ack = () =>
+    seen ? context.dropSeen?.(answer.end) : context.ackAnswer(answer.end);
   // Its last words asking stand as an "Asks you" card already, with a box
   // of their own: this one is for an answer later turns have passed.
   const asksCard = context.session.asks && !context.session.awaits;
   return html`
-    <article class="ov-card latest answer answer-card ${folded
-      ? "folded"
-      : ""} ${answer.flagged ? "" : "quiet"}">
+    <article
+      class="ov-card latest answer answer-card ${folded
+        ? "folded"
+        : ""} ${answer.flagged ? "" : "quiet"} ${seen ? "seen" : ""}"
+      data-answer-end="${answer.end}">
       <header>
         <button
           class="plain answer-fold"
@@ -1257,14 +1295,21 @@ function answerCard(
         </button>
         <span class="muted">${ago(answer.at)}</span>
         ${copyButton(answer.text, "card-copy")}
-        <button class="primary answer-ack"
-          title="${oldest
-            ? tip("Got it: take it off the overview", "ack-answer")
-            : "Got it: take it off the overview"}"
-          ?disabled="${context.busy(`ack-answer:${answer.end}`)}"
-          @click="${ack}">Got it${oldest
-            ? keycap("ack-answer")
-            : nothing}</button>
+        ${seen
+          ? html`
+            <span class="muted answer-seen"
+              title="You have seen it: it goes when you leave">seen</span>
+          `
+          : html`
+            <button class="primary answer-ack"
+              title="${oldest
+                ? tip("Got it: take it off the overview", "ack-answer")
+                : "Got it: take it off the overview"}"
+              ?disabled="${context.busy(`ack-answer:${answer.end}`)}"
+              @click="${ack}">Got it${oldest
+                ? keycap("ack-answer")
+                : nothing}</button>
+          `}
         <button class="plain mark-dismiss" aria-label="Dismiss the answer"
           title="Dismiss" @click="${ack}">${icon("x")}</button>
       </header>

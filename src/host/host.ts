@@ -3982,7 +3982,9 @@ export class AgentHost implements HostApi {
       if (upTo < 0) upTo = all.length;
     }
     const offset = Math.max(0, upTo - Math.max(1, Math.min(limit, 100)));
-    const open = new Set(fold.pendingAnswers(this.#now()).map((each) => each.end));
+    const open = new Set(
+      fold.pendingAnswers(this.#now()).map((each) => each.end),
+    );
     const entries = all.slice(offset, upTo).map(({ end, typed }) => {
       const prompts = typed.flatMap((seq) => {
         const event = this.#store.event(sessionId, seq);

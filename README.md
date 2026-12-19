@@ -90,16 +90,20 @@ page's own origin, and from the local user must carry the local key.
 Optional: helm can have windows of its own, with a Dock or home-screen icon, so
 the system's window management treats it as any other app.
 
-- **Mac:** `scripts/mac-app.sh install` builds `apps/macos` (one Swift file,
-  needs Xcode's command line tools) into `~/Applications/helm.app`. It only
-  shows the helm already running, finding it as `deno task open` does. While
-  helm is restarting (no answer, or `tailscale serve`'s 502) it shows "helm is
+- **Mac:** `scripts/mac-app.sh install` builds `apps/macos` (Swift; needs
+  Xcode's command line tools) into `~/Applications/helm.app`. It only shows the
+  helm already running, finding it as `deno task open` does. While helm is
+  restarting (no answer, or `tailscale serve`'s 502) it shows "helm is
   restarting…" and reloads what was open once helm answers. File › Copy Link and
   Open in Browser give the address of what is open. A link to one of helm's own
   pages opens in the same window, even one meant for a new tab (File › New
   Window alone makes another); a link anywhere else, and an attached image,
   opens in the default browser. Its Dock icon carries a pill in helm's amber
-  with how many things wait on you, the count the tab's title shows. Safari's
+  with how many things wait on you, the count the tab's title shows. When macOS
+  asks it to quit for a restart, logout or shutdown (or on ⌘Q) while agents are
+  working, it holds the quit and asks "N agents are working in helm. Restart
+  anyway?", naming a few; it asks helm's `/working` on loopback with the local
+  key, and lets the quit go if helm does not answer within two seconds. Safari's
   File › Add to Dock does nearly as well without building anything.
 - **iPhone and iPad:** open helm's tailnet address in Safari, then Share › Add
   to Home Screen. It opens full screen, with no browser around it.

@@ -7,8 +7,8 @@
  * Mac's own included, so the page needs no key there.
  *
  * Otherwise it opens the loopback address with the local key in the
- * fragment. The page keeps the key and removes it from the address; a
- * fragment is never sent to a server. Needed once per browser.
+ * fragment (or always, with `--local`). The page keeps the key and removes
+ * it from the address; a fragment is never sent to a server. Needed once per browser.
  */
 
 import { join } from "node:path";
@@ -17,7 +17,11 @@ import { findTailnetUrl } from "../src/tailnet.ts";
 import { loadLocalKey } from "../src/web/auth.ts";
 
 const config = loadConfig(join(import.meta.dirname!, ".."));
-let url = await findTailnetUrl(config.port);
+// `--local`: the loopback address, never the tailnet one. The Mac app asks
+// helm on it before it quits (apps/macos/quit-guard.swift).
+let url = Deno.args.includes("--local")
+  ? null
+  : await findTailnetUrl(config.port);
 if (!url) {
   Deno.mkdirSync(config.dataDir, { recursive: true });
   const key = loadLocalKey(config.dataDir);

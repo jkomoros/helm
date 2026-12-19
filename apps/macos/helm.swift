@@ -18,11 +18,14 @@ let denoPath = info["HelmDeno"] as? String ?? "deno"
 
 struct Failure: Error { let message: String }
 
-/** Asks `deno task open --print` where helm is. */
-func findAddress() -> Result<URL, Failure> {
+/**
+ * Asks `deno task open --print` where helm is; with `--local`, its loopback
+ * address and local key, which the quit guard (quit-guard.swift) asks on.
+ */
+func findAddress(local: Bool = false) -> Result<URL, Failure> {
   let process = Process()
   process.executableURL = URL(fileURLWithPath: denoPath)
-  process.arguments = ["task", "-q", "open", "--print"]
+  process.arguments = ["task", "-q", "open", "--print"] + (local ? ["--local"] : [])
   process.currentDirectoryURL = URL(fileURLWithPath: projectDir)
   let out = Pipe()
   let err = Pipe()
@@ -619,6 +622,10 @@ final class WeakHandler: NSObject, WKScriptMessageHandler {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
   var address: URL?
+  /** helm's loopback address and key, for the quit guard. Nil: never ask. */
+  var local: (base: URL, key: String)?
+  /** A quit is held on the question, so another waits behind none. */
+  var holding = false
   var windows: [HelmWindow] = []
   let badge = Badge()
   let quiet = QuietNotifications()
@@ -639,7 +646,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           for window in self.windows { window.show(why.message) }
         }
       }
+      if case .success(let url) = findAddress(local: true), let found = localServer(url) {
+        DispatchQueue.main.async { self.local = found }
+      }
     }
+  }
+
+  /**
+   * Holds a quit while agents are working (quit-guard.swift): a restart,
+   * logout or shutdown, or ⌘Q. Asks helm for at most two seconds; when it
+   * cannot say, or nothing is working, the quit goes on.
+   */
+  func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    guard let local else { return .terminateNow }
+    if holding { return .terminateCancel }
+    holding = true
+    let reason = QuitReason(event: NSAppleEventManager.shared().currentAppleEvent)
+    askWorking(base: local.base, key: local.key) { working in
+      DispatchQueue.main.async {
+        guard let working, let words = quitAlert(working, reason) else {
+          self.holding = false
+          return NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = words.message
+        alert.informativeText = words.detail
+        alert.addButton(withTitle: words.button)
+        alert.addButton(withTitle: "Cancel").keyEquivalent = "\u{1b}"
+        let go = alert.runModal() == .alertFirstButtonReturn
+        self.holding = false
+        NSApp.reply(toApplicationShouldTerminate: go)
+      }
+    }
+    return .terminateLater
   }
 
   func applicationWillTerminate(_ notification: Notification) {
@@ -785,8 +826,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   }
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-app.setActivationPolicy(.regular)
-app.run()
+// With quit-guard.swift beside it, this file is not the program's main file,
+// so the program starts here.
+@main
+enum Main {
+  static func main() {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.regular)
+    // The application holds its delegate weakly.
+    withExtendedLifetime(delegate) { app.run() }
+  }
+}

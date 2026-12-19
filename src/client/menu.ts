@@ -796,6 +796,9 @@ export interface HeaderMenuContext {
   quiet?: boolean;
   /** Opens the sheet a demo's quiet starts from, or ends it. */
   toggleQuiet?: () => void;
+  /** A quick pass is on (quick-pass.ts). */
+  quickPass?: boolean;
+  toggleQuickPass?: () => void;
   /** Keep awake, on a helm that can hold the Mac awake. */
   keepAwake?: KeepAwakeStatus;
   /** Turns keep awake on or off. */
@@ -887,6 +890,17 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
           ? "Let helm and its agents carry on as usual"
           : "No chimes, updates, tests or builds until a time you pick",
         run: context.toggleQuiet,
+      }]
+      : []),
+    ...(context.toggleQuickPass
+      ? [{
+        kind: "action" as const,
+        label: context.quickPass ? "End quick pass…" : "Quick pass…",
+        title: context.quickPass
+          ? "End the pass early"
+          : "A few timed minutes on Needs you, one answer each, nothing new",
+        run: context.toggleQuickPass,
+        shortcut: "quick-pass" as const,
       }]
       : []),
     ...(context.keepAwake && context.toggleKeepAwake

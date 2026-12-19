@@ -171,6 +171,29 @@ import {
   type TellMeModel,
 } from "./tell-me.ts";
 import { NOT_QUIET, quietHeld, quietSheet } from "./quiet-view.ts";
+import {
+  ANSWERING_KINDS,
+  keepGoing,
+  locked,
+  noteAnswered,
+  noteSeen,
+  QUICK_PASS_KEY,
+  type QuickPass,
+  readPass,
+  refuses,
+  silenced,
+  startPass,
+  tallyLine,
+  timeUp,
+  visibleNeeds,
+  writePass,
+} from "./quick-pass.ts";
+import {
+  answeredLine,
+  quickPassSheet,
+  type QuickPassStrip,
+  timesUpCard,
+} from "./quick-pass-view.ts";
 import "./quiet-banner.ts";
 import { type QuietAction, QuietAlerts } from "./quiet-alerts.ts";
 import {
@@ -671,7 +694,9 @@ export class HelmApp extends LitElement {
   #grace = new NeedsGrace((ids) => {
     for (const id of ids) {
       const session = this.#sessions.get(id);
-      if (session && !quiet(session)) this.#sounds.needs(id);
+      if (session && !quiet(session) && !silenced(this.#pass, id)) {
+        this.#sounds.needs(id);
+      }
     }
     this.requestUpdate();
   });
@@ -689,6 +714,12 @@ export class HelmApp extends LitElement {
   #quietAlerts = new QuietAlerts();
   /** The sheet a demo's quiet starts from is open. */
   #quietSheet = false;
+  /** The quick pass on this device, if one is on (quick-pass.ts). */
+  #pass: QuickPass | null = readPass(stored(QUICK_PASS_KEY));
+  /** The dialog a quick pass starts from is open. */
+  #passSheet = false;
+  /** Time's up, and Keep going asks "Sure?". */
+  #passConfirming = false;
   /** A newer page was put off for the demo: load it when it ends. */
   #reloadOwed = false;
   /** The first key of a shortcut sequence (`g`), while it waits. */
@@ -800,6 +831,12 @@ export class HelmApp extends LitElement {
     this.addEventListener("keydown", sendOnChord);
     // Every other key: the shortcuts, and Esc.
     addEventListener("keydown", (event) => this.#onKey(event));
+    // A quick pass started or ended in another tab of this browser.
+    addEventListener("storage", (event) => {
+      if (event.key !== QUICK_PASS_KEY) return;
+      this.#pass = readPass(event.newValue);
+      this.requestUpdate();
+    });
     // The Mac app's File menu: ⌘N there opens the quick router.
     addEventListener("helm-route", () => this.#openQuickRoute());
     // A device a keyboard has driven shows keycaps even on a touch screen.
@@ -999,6 +1036,8 @@ export class HelmApp extends LitElement {
               openRunning: () => this.#openRunning(),
               running: this.#runningCount(),
               openSpend: () => this.#openSpend(),
+              quickPass: this.#pass !== null,
+              toggleQuickPass: () => this.#toggleQuickPass(),
               quiet: this.#quiet.demo !== null,
               toggleQuiet: () => {
                 if (this.#quiet.demo) this.#setQuiet(null);
@@ -1157,7 +1196,9 @@ export class HelmApp extends LitElement {
         // Live, unlike the statuses `hello` hands over: these may chime.
         // A parked one does not: what is new enough unparks it first. Nor
         // one waiting on something of its own.
-        if (!quiet(message.session)) {
+        if (
+          !quiet(message.session) && !silenced(this.#pass, message.session.id)
+        ) {
           this.#sounds.observe(
             message.session.id,
             before,
@@ -1401,7 +1442,9 @@ export class HelmApp extends LitElement {
     const folds = foldedAsks(this.#sessions.values());
     const held = this.#quiet.demo ? 0 : waitingCount(
       [...this.#sessions.values()].filter((session) =>
-        this.#grace.settled(session.id)
+        this.#grace.settled(session.id) &&
+        // Held back or done for a quick pass: not counted.
+        !silenced(this.#pass, session.id) && !locked(this.#pass, session.id)
       ).map((session) =>
         // Asked once, below: counted there (folded-asks.ts).
         folds.has(session.id) && this.#sessions.has(folds.get(session.id)!)
@@ -1659,6 +1702,8 @@ export class HelmApp extends LitElement {
   #onKey(event: KeyboardEvent): void {
     // A menu, a bubble, a held card or a field handled it already.
     if (event.defaultPrevented) return;
+    // Time's up: the page behind the card takes no keys.
+    if (this.#passUp()) return;
     // ⌘K opens the switcher from anywhere, even a text box.
     if (!event.repeat && isSwitchKey(event, MAC)) {
       event.preventDefault();
@@ -1873,7 +1918,9 @@ export class HelmApp extends LitElement {
 
   /** Sessions that need the user, as the sidebar lists them. */
   #needingIds(): string[] {
-    return this.#rowIds(".sidebar .needs-you a.session-row:not(.child)");
+    return this.#rowIds(
+      ".sidebar .needs-you a.session-row:not(.child):not(.passed)",
+    );
   }
 
   /**
@@ -2043,7 +2090,8 @@ export class HelmApp extends LitElement {
     "go-needs": {
       enabled: () => true,
       run: () => {
-        const selector = ".sidebar .needs-you a.session-row:not(.child)";
+        const selector =
+          ".sidebar .needs-you a.session-row:not(.child):not(.passed)";
         if (!this.#focusRow(selector, null)) {
           this.#note("Nothing needs you.");
         }
@@ -2293,6 +2341,10 @@ export class HelmApp extends LitElement {
     feedback: {
       enabled: () => true,
       run: () => this.#openFeedback(),
+    },
+    "quick-pass": {
+      enabled: () => true,
+      run: () => this.#toggleQuickPass(),
     },
     sounds: {
       enabled: () => true,
@@ -3008,7 +3060,20 @@ export class HelmApp extends LitElement {
     command: NewCommand,
     busyKey?: string,
     quietCode?: string | Set<string>,
+    /** The second half of one answer (a push back's decision): not refused. */
+    followUp = false,
   ): Promise<Receipt> {
+    // One answer each, in a quick pass: a session answered once waits.
+    if (!followUp && refuses(this.#pass, command)) {
+      this.#note("Answered this pass. Back to it when the pass ends.");
+      return {
+        commandId: "",
+        sessionId: null,
+        status: "failed",
+        error: { code: "quick-pass", message: "Answered this pass" },
+        updatedAt: new Date().toISOString(),
+      };
+    }
     if (busyKey) {
       this.#busy.add(busyKey);
       this.requestUpdate();
@@ -3022,6 +3087,11 @@ export class HelmApp extends LitElement {
     if (receipt.status !== "succeeded" && !quiet) {
       this.#fail(receipt.error?.message ?? "helm could not do that.");
     }
+    if (
+      receipt.status === "succeeded" && this.#pass &&
+      ANSWERING_KINDS.has(command.kind) && "sessionId" in command &&
+      typeof command.sessionId === "string"
+    ) this.#setPass(noteAnswered(this.#pass, command.sessionId));
     this.requestUpdate();
     return receipt;
   }
@@ -4314,6 +4384,14 @@ export class HelmApp extends LitElement {
         ]);
       } else roots.push(session);
     }
+    // A quick pass's freeze: only what Needs you listed at its start.
+    const frozen = visibleNeeds(this.#pass, needsYou);
+    const heldBack = frozen.heldBack;
+    needsYou.splice(0, needsYou.length, ...frozen.shown);
+    if (this.#pass) {
+      const seen = noteSeen(this.#pass, needsYou.map((each) => each.id));
+      if (seen !== this.#pass) this.#storePass(seen);
+    }
     // Spare-quota offers with something to start: one quiet line each.
     const offers = (this.#description?.spareOffers ?? []).filter((offer) =>
       offer.picks.length > 0
@@ -4785,7 +4863,8 @@ export class HelmApp extends LitElement {
               : nothing}
           </div>
         </header>
-        ${this.#quietBanner()} ${this.#checkoutBanner()} ${this.#updateBanner()}
+        ${this.#passStrip()} ${this.#quietBanner()} ${this
+          .#checkoutBanner()} ${this.#updateBanner()}
         ${this.#redCiCards()}
         <div class="groups">
           ${orchestrators.length > 0
@@ -4795,7 +4874,8 @@ export class HelmApp extends LitElement {
                 Number(a.role === "claims") - Number(b.role === "claims")
               ).map((session) => row(session))}</section>`
             : nothing}
-          ${needsYou.length > 0 || parkedCount > 0 || offers.length > 0
+          ${needsYou.length > 0 || parkedCount > 0 || offers.length > 0 ||
+              heldBack > 0
             ? html`
               <section class="needs-you">
                 <h2>Needs you</h2>
@@ -4811,6 +4891,13 @@ export class HelmApp extends LitElement {
                       @click="${() =>
                         this.#focusRow(".sidebar a.session-row.parked", null)}"
                     >${parkedCount} parked</button>
+                  `
+                  : nothing}
+                ${heldBack > 0
+                  ? html`
+                    <p class="quick-pass-held" title="Held back by the quick pass">
+                      ${heldBack} new, after this pass
+                    </p>
                   `
                   : nothing}
               </section>
@@ -5153,11 +5240,12 @@ export class HelmApp extends LitElement {
     const key = `session:${session.id}`;
     const menu = (at: Point | DOMRect, opener: HTMLElement) =>
       this.#openSessionMenu(session, at, opener);
+    const passed = locked(this.#pass, session.id);
     return html`
       <div class="session-entry needs-entry">
         <div class="rail-line ${this.#menuFor === key ? "menu-open" : ""}">
           <a
-            class="session-row needs-item ${mark}"
+            class="session-row needs-item ${mark} ${passed ? "passed" : ""}"
             aria-current="${mark === "current" ? "page" : "false"}"
             href="#/s/${session.id}"
             title="${parent ? `In ${path.join(" › ")}` : nothing}"
@@ -5175,7 +5263,9 @@ export class HelmApp extends LitElement {
             <span class="session-title">
               ${this.#spareMark(session.id)}${kindMark(session.kind) ??
                 nothing}${session.title}
-              <span class="session-meta">${needs
+              <span class="session-meta">${passed
+                ? html`<span class="needs quiet">Answered this pass</span>`
+                : needs
                 ? html`<span class="needs">${needsView(needs, false)}</span>`
                 : html`<span class="needs ${
                   answerReady && toneLabel?.endsWith("ready") ? "quiet" : ""
@@ -7236,13 +7326,18 @@ export class HelmApp extends LitElement {
       quick: true,
     }, busy);
     if (receipt.status !== "succeeded") return false;
-    await this.#command({
-      kind: "decide",
-      sessionId,
-      mark: mark.seq,
-      verdict: "revise",
-      ...(text ? { note: text } : {}),
-    }, busy);
+    await this.#command(
+      {
+        kind: "decide",
+        sessionId,
+        mark: mark.seq,
+        verdict: "revise",
+        ...(text ? { note: text } : {}),
+      },
+      busy,
+      undefined,
+      true,
+    );
     return true;
   }
 
@@ -7726,6 +7821,8 @@ export class HelmApp extends LitElement {
     const attachments = this.#chatAttachments(session.id);
     const command = (command: NewCommand) => () => this.#command(command);
     const view = this.#viewChoice.of(session.id);
+    // Answered once in this quick pass: its cards and composer wait.
+    const passLocked = locked(this.#pass, session.id);
     const rename = (event: Event) => {
       // Taking the field off the page blurs it too, after Escape gave up.
       if (!this.#renaming) return;
@@ -8002,7 +8099,8 @@ export class HelmApp extends LitElement {
             </svg>
           </button>
         </div>
-        ${this.#quietBanner()} ${this.#checkoutBanner()} ${this.#updateBanner()}
+        ${this.#passStrip()} ${this.#quietBanner()} ${this
+          .#checkoutBanner()} ${this.#updateBanner()}
         ${session.statusDetail
           ? html`
             <div class="banner ${session.status === "error" ? "error" : ""}">
@@ -8021,17 +8119,22 @@ export class HelmApp extends LitElement {
         ${session.overage === "held"
           ? overageCard(this.#decisionsCtx(), session)
           : nothing}
+        ${passLocked ? answeredLine() : nothing}
         ${view === "chat"
-          ? decisionCards(this.#decisionsCtx(), session, view)
+          ? this.#passLock(
+            passLocked,
+            decisionCards(this.#decisionsCtx(), session, view),
+          )
           : nothing}
         ${(held.length > 0 || panels.length > 0) && view === "chat"
-          ? html`<div class="held-list">${
-            held.map((act) => heldCardView(this.#decisionsCtx(), act))
-          }${
-            panels.map((panel) =>
-              openPanelCardView(this.#decisionsCtx(), panel)
-            )
-          }</div>`
+          ? html`
+            <div class="held-list ${passLocked ? "pass-locked" : ""}"
+              ?inert="${passLocked}">${held.map((act) =>
+                heldCardView(this.#decisionsCtx(), act)
+              )}${panels.map((panel) =>
+                openPanelCardView(this.#decisionsCtx(), panel)
+              )}</div>
+          `
           : nothing}
         ${session.role === "claims"
           ? html`
@@ -8057,7 +8160,8 @@ export class HelmApp extends LitElement {
           `
           : html`
             <div
-              class="composer"
+              class="composer ${passLocked ? "pass-locked" : ""}"
+              ?inert="${passLocked}"
               @dragover="${dropTarget}"
               @drop="${(event: DragEvent) =>
                 dropped(event, this.#target(attachments))}"
@@ -8281,7 +8385,10 @@ export class HelmApp extends LitElement {
         this.#pushBackWith(id, mark, text, files),
       replyFiles: (key) => this.#replyFiles(key),
       decisions: view === "overview"
-        ? decisionCards(this.#decisionsCtx(), session, view)
+        ? this.#passLock(
+          locked(this.#pass, session.id),
+          decisionCards(this.#decisionsCtx(), session, view),
+        )
         : nothing,
       family: this.#familyStrip(session),
       since: !session.parentId && this.#overviews.get(id)
@@ -8958,8 +9065,19 @@ export class HelmApp extends LitElement {
       ? "new"
       : "list";
     const details = session !== undefined && this.#detailsRail.open;
+    const passUp = this.#passUp();
+    if (passUp) {
+      // The card takes focus, so Enter is Done and nothing behind is typed in.
+      this.updateComplete.then(() => {
+        const card = this.querySelector<HTMLElement>(".quick-pass-card");
+        if (card && !card.contains(document.activeElement)) {
+          card.querySelector<HTMLButtonElement>("button.primary")?.focus();
+        }
+      });
+    }
     return html`
-      <div class="app showing-${showing} ${details ? "with-details" : ""}">
+      <div class="app showing-${showing} ${details ? "with-details" : ""}"
+        ?inert="${passUp}">
         ${this.#sidebar()}
         ${session
           ? html`${this.#sessionView(session)}${
@@ -9101,8 +9219,123 @@ export class HelmApp extends LitElement {
           ...this.#sessions.values(),
         ]}" .markOf="${this.#spareMarkOf}"></helm-switcher>
         <helm-quick-route .sessions="${this.#sessions}"></helm-quick-route>
+        ${this.#passSheet
+          ? quickPassSheet(this.#needingNow().length, {
+            close: () => {
+              this.#passSheet = false;
+              this.requestUpdate();
+            },
+            start: (options) => {
+              this.#passSheet = false;
+              this.#passConfirming = false;
+              this.#setPass(
+                startPass(options, this.#needingNow(), Date.now()),
+              );
+            },
+          })
+          : nothing}
       </div>
+      ${passUp && this.#pass
+        ? timesUpCard(this.#pass, this.#passHeldBack(), {
+          confirming: this.#passConfirming,
+          done: () => this.#endPass("Quick pass done"),
+          ask: () => {
+            this.#passConfirming = true;
+            this.requestUpdate();
+          },
+          cancel: () => {
+            this.#passConfirming = false;
+            this.requestUpdate();
+          },
+          keepGoing: () => {
+            this.#passConfirming = false;
+            if (this.#pass) this.#setPass(keepGoing(this.#pass, Date.now()));
+          },
+        })
+        : nothing}
     `;
+  }
+
+  // Quick pass (quick-pass.ts, docs/quick-pass.md)
+
+  /** Whether a quick pass is on and its time is up. */
+  #passUp(): boolean {
+    return this.#pass !== null && timeUp(this.#pass, Date.now());
+  }
+
+  /** Keeps the pass in this browser, without drawing the page again. */
+  #storePass(pass: QuickPass | null): void {
+    this.#pass = pass;
+    const value = writePass(pass);
+    try {
+      if (value === null) localStorage.removeItem(QUICK_PASS_KEY);
+      else localStorage.setItem(QUICK_PASS_KEY, value);
+    } catch {
+      // Storage refused: the pass lasts as long as the page.
+    }
+  }
+
+  #setPass(pass: QuickPass | null): void {
+    this.#storePass(pass);
+    this.requestUpdate();
+  }
+
+  /** Ends the pass, saying what the user got through. */
+  #endPass(said: string): void {
+    const pass = this.#pass;
+    this.#passConfirming = false;
+    this.#setPass(null);
+    if (pass) this.#note(`${said}: ${tallyLine(pass)}.`);
+  }
+
+  /** The ⋯ menu's and ⇧Q's: the dialog, or End, which asks first. */
+  #toggleQuickPass(): void {
+    if (this.#pass) {
+      const strip = this.querySelector<QuickPassStrip>(
+        "helm-quick-pass-strip:not([hidden])",
+      );
+      if (strip) strip.askEnd();
+      else this.#endPass("Quick pass ended");
+      return;
+    }
+    this.#passSheet = true;
+    this.requestUpdate();
+  }
+
+  /** The sessions Needs you lists now: what a pass's freeze keeps. */
+  #needingNow(): string[] {
+    return [...this.#sessions.values()].filter((session) =>
+      !session.archived &&
+      ((waitsOnYou(session, this.#heldCount(session)) &&
+        this.#grace.settled(session.id)) || answerPending(session))
+    ).map((session) => session.id);
+  }
+
+  /** How many wait on the user that the pass holds back. */
+  #passHeldBack(): number {
+    return visibleNeeds(
+      this.#pass,
+      this.#needingNow().map((id) => ({ id })),
+    ).heldBack;
+  }
+
+  /** The countdown under the header, while a pass is on. */
+  #passStrip(): TemplateResult {
+    return html`<helm-quick-pass-strip .state="${{
+      pass: this.#pass,
+      end: () => this.#endPass("Quick pass ended"),
+      expired: () => this.requestUpdate(),
+    }}"></helm-quick-pass-strip>`;
+  }
+
+  /** Cards a pass has locked: greyed, and taking no input. */
+  #passLock(
+    on: boolean,
+    cards: TemplateResult | typeof nothing,
+  ): TemplateResult | typeof nothing {
+    return on && cards !== nothing
+      ? html`<div class="pass-locked-wrap" inert>${cards}</div>`
+      : cards;
   }
 }
 

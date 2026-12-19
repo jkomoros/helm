@@ -414,7 +414,8 @@ pre code {
   right: 5px;
   z-index: 1;
   background: var(--code);
-  opacity: 0;
+  /* Faint at rest, so a block shows it can be copied before any hover. */
+  opacity: 0.4;
 }
 
 .code-block > .copy-code:hover {
@@ -424,6 +425,30 @@ pre code {
 .code-block:hover > .copy-code,
 .code-block > .copy-code:focus-visible {
   opacity: 1;
+}
+
+/* Once copied, the word beside the check, for about a second. */
+.copy-code.done::before,
+.copy-msg.done::before {
+  content: "Copied";
+  position: absolute;
+  right: calc(100% + 4px);
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 1px 6px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text);
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.copy-msg.done:not(.msg-corner) {
+  position: relative;
 }
 
 /* A message's icon, in its top corner, over the words only while shown. */

@@ -3,7 +3,10 @@
  * Checks the card of a draft to send (`ask_user_to_send`): the draft shows
  * drawn from its markdown, Edit shows the markdown to change and Done draws
  * it again, Copy puts the markdown and HTML beside it on the clipboard, and
- * Open fills in a new GitHub issue's title and body. It runs a throwaway
+ * Open fills in a new GitHub issue's title and body. A code block's own copy
+ * icon shows faintly before any hover, copies just the block, says "Copied",
+ * and still copies where the clipboard API is missing; an agent message's
+ * copy icon in Chat gives its markdown with bare HTML beside it. It runs a throwaway
  * host with the fake driver (no agent, no quota) and loads the page in a
  * headless Chrome on a profile of its own.
  *
@@ -239,6 +242,68 @@ try {
     `Copy gives bare HTML too (${copied?.html?.slice(0, 80)})`,
   );
 
+  // A code block's own icon: shown before any hover, copies only the block.
+  const block = await evaluate(`(() => {
+    const b = ${card}.querySelector(".send-draft-view .code-block > .copy-code");
+    return b ? { opacity: Number(getComputedStyle(b).opacity) } : null;
+  })()`);
+  expect(
+    (block?.opacity ?? 0) > 0.2,
+    `a code block's copy icon shows at rest (${JSON.stringify(block)})`,
+  );
+  await evaluate(`(() => {
+    window.__plain = null;
+    navigator.clipboard.writeText = async (t) => { window.__plain = t; };
+    ${card}.querySelector(".send-draft-view .code-block > .copy-code").click();
+  })()`);
+  await sleep(150);
+  const blockCopy = await evaluate(`(() => {
+    const b = ${card}.querySelector(".send-draft-view .code-block > .copy-code");
+    return {
+      text: window.__plain,
+      label: getComputedStyle(b, "::before").content,
+    };
+  })()`);
+  expect(
+    blockCopy.text ===
+      'await note.save("hello");\nawait note.save("hello world"); // lost',
+    `the block's icon copies exactly the block (${
+      JSON.stringify(blockCopy.text)
+    })`,
+  );
+  expect(blockCopy.label === '"Copied"', "and says Copied");
+  await call("Page.bringToFront");
+  await capture("copied");
+  await sleep(1400);
+  const after = await evaluate(`getComputedStyle(${card}.querySelector(
+    ".send-draft-view .code-block > .copy-code"), "::before").content`);
+  expect(after === "none", "Copied goes after about a second");
+
+  // No clipboard API, as over plain http from another machine: the old way.
+  const fallback = await evaluate(`(async () => {
+    const saved = Object.getOwnPropertyDescriptor(Navigator.prototype, "clipboard");
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    let selected = null;
+    const exec = document.execCommand.bind(document);
+    document.execCommand = (cmd) => {
+      if (cmd === "copy") { selected = document.activeElement?.value ?? null; return true; }
+      return exec(cmd);
+    };
+    const b = ${card}.querySelector(".send-draft-view .code-block > .copy-code");
+    b.click();
+    await new Promise((r) => setTimeout(r, 100));
+    document.execCommand = exec;
+    delete navigator.clipboard;
+    return { selected, done: b.classList.contains("done") };
+  })()`);
+  expect(
+    fallback.selected?.startsWith('await note.save("hello");') &&
+      fallback.done,
+    `without the clipboard API it copies by a selected textarea (${
+      JSON.stringify(fallback)
+    })`,
+  );
+
   await click("Open");
   await sleep(300);
   const opened = new URL(await evaluate(`window.__opened`));
@@ -254,6 +319,26 @@ try {
   expect(
     opened.searchParams.get("body")?.startsWith("### Repro") ?? false,
     "and the body",
+  );
+
+  // An agent message in Chat: its icon gives markdown and bare HTML.
+  await evaluate(`[...document.querySelectorAll("button")]
+    .find((b) => b.textContent.trim() === "Chat")?.click()`);
+  await sleep(800);
+  const msg = await evaluate(`(async () => {
+    window.__copied = null;
+    const b = [...document.querySelectorAll(".item .copy-msg.msg-corner")].at(-1);
+    if (!b) return null;
+    b.click();
+    await new Promise((r) => setTimeout(r, 200));
+    return window.__copied;
+  })()`);
+  expect(
+    !!msg?.text?.includes("Drafted the issue") &&
+      !!msg?.html?.includes("<p>") && !msg.html.includes("class="),
+    `an agent message copies as markdown with bare HTML (${
+      JSON.stringify(msg)
+    })`,
   );
 } finally {
   ws.close();

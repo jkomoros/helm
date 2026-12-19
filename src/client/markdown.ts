@@ -18,7 +18,8 @@ import DOMPurify from "dompurify";
 import { html, type TemplateResult } from "lit";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
 import { marked } from "marked";
-import { addCopyButtons } from "./copy.ts";
+import { addCopyButtons, setMessageHtml } from "./copy.ts";
+import { cleanCopy } from "./clean-copy.ts";
 import { emStrong } from "./em-strong.ts";
 import {
   imagePathsIn,
@@ -297,6 +298,14 @@ export function renderMarkdown(
   }
   return html;
 }
+
+/** Markdown drawn as bare HTML, without helm's chrome or colours. */
+export function cleanHtml(text: string): string {
+  const box = document.createElement("div");
+  box.innerHTML = renderMarkdown(text, false);
+  return cleanCopy(box).html;
+}
+setMessageHtml(cleanHtml);
 
 /** Markdown as a Lit part, in a `.md` box; `session` as `renderMarkdown`. */
 export function markdown(

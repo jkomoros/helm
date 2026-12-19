@@ -162,8 +162,18 @@ function flash(button: HTMLElement, done: boolean): void {
       button.classList.remove("done", "failed");
       button.setAttribute("aria-label", LABEL);
       button.title = LABEL;
-    }, 1400),
+    }, 1200),
   );
+}
+
+/**
+ * Draws a message's markdown as bare HTML, for the rich flavour a message's
+ * button puts beside its markdown. Set by markdown.ts, which copy.ts cannot
+ * import without a cycle.
+ */
+let messageHtml: ((text: string) => string) | undefined;
+export function setMessageHtml(draw: (text: string) => string): void {
+  messageHtml = draw;
 }
 
 /** What a button copies: its block's text, or the text it was given. */
@@ -187,7 +197,17 @@ if (typeof document !== "undefined") {
     // Inside a <summary> or a link, a click would also toggle or follow it.
     event.preventDefault();
     event.stopPropagation();
-    writeClipboard(text).then(
+    // A message goes as its markdown, with the same drawn as bare HTML
+    // beside it for an editor that pastes formatting (see clean-copy.ts).
+    let rich: string | undefined;
+    if (button.classList.contains(COPY_MESSAGE) && messageHtml) {
+      try {
+        rich = messageHtml(text);
+      } catch {
+        // The plain flavour alone still copies.
+      }
+    }
+    writeClipboard(text, rich).then(
       () => flash(button, true),
       () => flash(button, false),
     );

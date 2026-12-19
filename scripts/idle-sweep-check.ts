@@ -8,7 +8,7 @@
  *
  *   deno run -A scripts/idle-sweep-check.ts [screenshot-prefix]
  *
- * Writes <prefix>-closed.png, -open.png and -undone.png. Chrome is $CHROME,
+ * Writes <prefix>-closed.png, -open.png, -rest.png and -undone.png. Chrome is $CHROME,
  * else the Mac's Google Chrome. Exits 1 on a failure.
  */
 
@@ -136,6 +136,9 @@ const seen = `(() => {
   const item = document.querySelector(".idle-sweep");
   return {
     head: item?.querySelector(".sweep-head")?.textContent.replace(/\\s+/g, " ").trim() ?? null,
+    asks: [...(item?.querySelectorAll(".sweep-ask") ?? [])].map((row) =>
+      row.textContent.replace(/\\s+/g, " ").trim()),
+    fold: item?.querySelector(".sweep-fold")?.textContent.replace(/\\s+/g, " ").trim() ?? null,
     rows: [...(item?.querySelectorAll(".sweep-row") ?? [])].map((row) =>
       row.textContent.replace(/\\s+/g, " ").trim()),
     title: document.title,
@@ -225,29 +228,49 @@ try {
   await sleep(800);
   let now = await evaluate(seen);
   expect(
-    now.head === "Tidied 2 idle sessions · 1 needs you",
+    now.head === "1 needs you · tidied 2",
     `one item in Needs you (${JSON.stringify(now)})`,
   );
   await shoot("closed");
   // The menu's run opens the item; a click would open it otherwise.
-  if (now.rows.length === 0) {
+  if (now.asks.length === 0) {
     await evaluate(`document.querySelector(".idle-sweep .sweep-head").click()`);
   }
   await sleep(300);
   now = await evaluate(seen);
   expect(
-    now.rows.length === 3 &&
+    now.asks.length === 1 && now.asks[0].includes("Pick a tone") &&
+      now.asks[0].includes("Archive anyway") && now.asks[0].includes("Keep"),
+    `the ask comes first, with Archive anyway and Keep (${
+      JSON.stringify(now)
+    })`,
+  );
+  expect(
+    now.fold === "Tidied 2 · show" && now.rows.length === 0,
+    `the rest folds under one line (${JSON.stringify(now)})`,
+  );
+  const order = await evaluate(`(() => {
+    const item = document.querySelector(".idle-sweep");
+    const ask = item.querySelector(".sweep-ask");
+    const fold = item.querySelector(".sweep-fold");
+    return !!(ask.compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING);
+  })()`);
+  expect(order, "the asks sit above the fold");
+  await shoot("open");
+  await evaluate(
+    `document.querySelector(".idle-sweep .sweep-fold button").click()`,
+  );
+  await sleep(300);
+  now = await evaluate(seen);
+  expect(
+    now.rows.length === 2 &&
       now.rows.some((row: string) =>
         row.includes("Rename the config keys") && row.includes("Undo")
       ) &&
-      now.rows.some((row: string) =>
-        row.includes("Pick a tone") && row.includes("Archive anyway") &&
-        row.includes("Keep")
-      ) &&
       now.rows.some((row: string) => row.includes("Nudged")),
-    `its rows: archived with Undo, an ask, a nudge (${JSON.stringify(now)})`,
+    `shown, the rest: archived with Undo, a nudge (${JSON.stringify(now)})`,
   );
-  await shoot("open");
+  await shoot("rest");
   await evaluate(
     `[...document.querySelectorAll(".idle-sweep .sweep-row button")]
     .find((b) => b.textContent.trim() === "Undo").click()`,

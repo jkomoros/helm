@@ -124,7 +124,9 @@ import { newlyRed, offFor, redCardText, redWaiting } from "../shared/red-ci.ts";
 import {
   rowLabel,
   sweepHeadline,
+  sweepRestLabel,
   sweepResult,
+  sweepSections,
   sweepWaiting,
 } from "./idle-sweep.ts";
 import {
@@ -619,6 +621,8 @@ export class HelmApp extends LitElement {
   };
   /** The idle sweep's item is open to its rows. */
   #sweepOpen = false;
+  /** The idle sweep's rows that do not need the user are shown. */
+  #sweepRestOpen = false;
   /** Whether the sidebar's "Waiting on others" is unfolded. */
   #awaitingOpen = false;
   /** The directory the new-session form last asked about, and the answer. */
@@ -5329,6 +5333,9 @@ export class HelmApp extends LitElement {
         `idle-sweep:${target ?? action}`,
       );
     const busy = (key: string) => this.#busy.has(`idle-sweep:${key}`);
+    const { asks, rest } = sweepSections(status);
+    // With nothing to answer, the rest is the whole item: show it.
+    const restOpen = this.#sweepRestOpen || asks.length === 0;
     return html`
       <div class="session-entry needs-entry idle-sweep">
         <div class="rail-line">
@@ -5348,41 +5355,68 @@ export class HelmApp extends LitElement {
         ${this.#sweepOpen
           ? html`
             <ul class="sweep-rows">
-              ${status.rows.map((row) =>
+              ${asks.map((row) =>
                 html`
-                  <li class="sweep-row ${row.state}">
-                    <a href="#/s/${row.sessionId}">${row.title}</a>
-                    <span class="sweep-label">${rowLabel(row)}</span>
-                    <div class="sweep-line">${row.line}</div>
-                    ${row.state !== "open"
-                      ? nothing
-                      : row.action === "archived"
-                      ? html`
-                        <button
-                          class="plain"
-                          ?disabled="${busy(row.sessionId)}"
-                          title="Bring it back; the sweep leaves it until it moves"
-                          @click="${() => answer("undo", row.sessionId)}"
-                        >Undo</button>
-                      `
-                      : row.action === "ask"
-                      ? html`
-                        <button
-                          class="plain"
-                          ?disabled="${busy(row.sessionId)}"
-                          @click="${() => answer("archive", row.sessionId)}"
-                        >Archive anyway</button>
-                        <button
-                          class="plain"
-                          ?disabled="${busy(row.sessionId)}"
-                          title="Leave it; the sweep does not ask again until it moves"
-                          @click="${() => answer("keep", row.sessionId)}"
-                        >Keep</button>
-                      `
-                      : nothing}
+                  <li class="sweep-ask">
+                    <a class="sweep-title" href="#/s/${row.sessionId}"
+                      title="Open ${row.title}"
+                    >${row.title}</a>
+                    <div class="sweep-reason">${row.line}</div>
+                    <div class="sweep-actions">
+                      <button
+                        class="plain"
+                        ?disabled="${busy(row.sessionId)}"
+                        @click="${() => answer("archive", row.sessionId)}"
+                      >Archive anyway</button>
+                      <button
+                        class="plain"
+                        ?disabled="${busy(row.sessionId)}"
+                        title="Leave it; the sweep does not ask again until it moves"
+                        @click="${() => answer("keep", row.sessionId)}"
+                      >Keep</button>
+                    </div>
                   </li>
                 `
               )}
+              ${rest.length === 0 ? nothing : html`
+                <li class="sweep-fold">
+                  <button
+                    class="plain"
+                    aria-expanded="${restOpen}"
+                    @click="${() => {
+                      this.#sweepRestOpen = !this.#sweepRestOpen;
+                      this.requestUpdate();
+                    }}"
+                  >${sweepRestLabel(rest)} · ${restOpen
+                    ? "hide"
+                    : "show"}</button>
+                </li>
+                ${restOpen
+                  ? rest.map((row) =>
+                    html`
+                      <li class="sweep-row ${row.state}">
+                        <a href="#/s/${row.sessionId}" title="${row.title}"
+                        >${row.title}</a>
+                        <span class="sweep-line" title="${rowLabel(row)}: ${row
+                          .line}"
+                        >${row.action === "archived" && row.state === "open"
+                          ? row.line
+                          : `${rowLabel(row)} · ${row.line}`}</span>
+                        ${row.state === "open" && row.action === "archived"
+                          ? html`
+                            <button
+                              class="plain"
+                              ?disabled="${busy(row.sessionId)}"
+                              title="Bring it back; the sweep leaves it until it moves"
+                              @click="${() => answer("undo", row.sessionId)}"
+                            >Undo</button>
+                          `
+                          : nothing}
+                      </li>
+                    `
+                  )
+                  : nothing}
+              `}
               <li class="sweep-foot">
                 ${status.deferred > 0
                   ? html`<span>${status.deferred} more next sweep</span>`

@@ -8814,7 +8814,21 @@ export class HelmApp extends LitElement {
           `
           : nothing}
         ${this.#error
-          ? html`<div class="toast" role="alert">${this.#error}</div>`
+          ? html`
+            <div class="toast" role="alert">
+              ${this.#error}
+              <button
+                class="plain nudge-close"
+                aria-label="Dismiss"
+                title="Dismiss"
+                @click="${() => {
+                  clearTimeout(this.#errorTimer);
+                  this.#error = null;
+                  this.requestUpdate();
+                }}"
+              >${icon("x")}</button>
+            </div>
+          `
           : nothing}
         ${this.#nudging && !this.#notice && !this.#error && !this.#sentTo &&
             this.#sending.size === 0

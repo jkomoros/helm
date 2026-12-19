@@ -39,6 +39,19 @@ export function parkedUntilLabel(
   return end.toLocaleDateString(locale, { month: "short", day: "numeric" });
 }
 
+/**
+ * A moment in epoch ms, read as `parkedUntilLabel` reads a park's end: the
+ * time alone only when it is today, so a reset on Sunday morning is not read
+ * as tomorrow's.
+ */
+export function clockWithDay(
+  ms: number,
+  now: number = Date.now(),
+  locale?: string,
+): string {
+  return parkedUntilLabel(new Date(ms).toISOString(), new Date(now), locale);
+}
+
 /** What of a row a park changes. */
 interface Parkable {
   parked: boolean;

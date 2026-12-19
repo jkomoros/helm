@@ -77,6 +77,7 @@ import { Connection, type NewCommand } from "./connection.ts";
 import { patchOverview } from "../web/overview-diff.ts";
 import { type ContextMenu, LongPress } from "./context-menu.ts";
 import {
+  clockWithDay,
   PARK_FOR,
   parkedAhead,
   parkedUntilLabel,
@@ -4973,10 +4974,7 @@ export class HelmApp extends LitElement {
    * the user answers it there, or it lapses.
    */
   #offerItem(offer: SpareOffer): TemplateResult {
-    const until = new Date(offer.resetsAt).toLocaleTimeString([], {
-      hour: "numeric",
-      minute: "2-digit",
-    });
+    const until = clockWithDay(offer.resetsAt);
     return html`
       <div class="session-entry needs-entry">
         <div class="rail-line">

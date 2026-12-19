@@ -11,6 +11,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { type Dream, isAccepted } from "./dreams.ts";
 import type { Spare, SpareWindow } from "./spare.ts";
+import { clockWithDay } from "../client/park-time.ts";
 
 export interface SpareRun {
   id: string;
@@ -315,12 +316,9 @@ export function spareStep(
   return null;
 }
 
-/** A clock time, as the brief gives it. */
+/** A time as the brief gives it, with its day unless it is today. */
 function clock(ms: number): string {
-  return new Date(ms).toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-  });
+  return clockWithDay(ms, Date.now(), "en-US");
 }
 
 /** The words helm puts into the family's turns at the cutoff. */

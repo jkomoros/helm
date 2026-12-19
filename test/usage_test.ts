@@ -363,7 +363,7 @@ const week = (
     ...(rate === undefined ? {} : { rate }),
   });
 
-Deno.test("new work goes where quota would otherwise go unused", () => {
+Deno.test("new work goes where it is least likely to run out before its week ends", () => {
   const cases: {
     name: string;
     limits: ProfileLimit[];
@@ -376,13 +376,13 @@ Deno.test("new work goes where quota would otherwise go unused", () => {
       name: "same use: the one resetting tomorrow, not in five days",
       limits: [week("a", 0.21, 5), week("b", 0.21, 28 / 24)],
       want: "b",
-      reason: "resets-soonest",
+      reason: "most-headroom",
     },
     {
       name: "same use and pace: still the one resetting sooner",
       limits: [week("a", 0.21, 5, 0.002), week("b", 0.21, 1, 0.002)],
       want: "b",
-      reason: "resets-soonest",
+      reason: "most-headroom",
     },
     {
       name: "near its limit on the 5-hour window: skipped",
@@ -392,7 +392,7 @@ Deno.test("new work goes where quota would otherwise go unused", () => {
         on("b", "five_hour", 0.9),
       ],
       want: "a",
-      reason: "most-to-spare",
+      reason: "most-headroom",
     },
     {
       name: "refusing: skipped however soon it resets",
@@ -408,12 +408,13 @@ Deno.test("new work goes where quota would otherwise go unused", () => {
       // b would run out in ~16h at its pace, a day before its reset.
       limits: [week("a", 0.3, 4, 0.002), week("b", 0.6, 2, 0.025)],
       want: "a",
-      reason: "most-to-spare",
+      reason: "most-headroom",
     },
     {
       name: "all projected dry: the one that falls least short",
+      // a ends at ~222%, b at ~180%.
       limits: [week("a", 0.3, 4, 0.02), week("b", 0.6, 2, 0.025)],
-      want: "a",
+      want: "b",
     },
     {
       name: "no resets known: the less used, as before",
@@ -422,12 +423,36 @@ Deno.test("new work goes where quota would otherwise go unused", () => {
         on("b", "seven_day", 0.2, { resetsAt: null }),
       ],
       want: "b",
-      reason: "most-to-spare",
+      reason: "most-headroom",
     },
     {
       name: "no figures for one: after one known to have room to last",
       limits: [week("a", 0.5, 3)],
       want: "a",
+    },
+    {
+      name: "low use, far reset, beats high use, imminent reset",
+      // a: 10% used, 6 days left at 0.3%/h → ends at ~53%.
+      // b: 70% used, resets in 3h at 1%/h → ends at ~73%.
+      limits: [week("a", 0.1, 6, 0.003), week("b", 0.7, 3 / 24, 0.01)],
+      want: "a",
+      reason: "most-headroom",
+    },
+    {
+      name: "high use about to reset beats middling use far from it",
+      // a: 40% used, 5 days left at 0.4%/h → ends at ~88%.
+      // b: 70% used, resets in 3h → ends at ~73%.
+      limits: [week("a", 0.4, 5, 0.004), week("b", 0.7, 3 / 24, 0.01)],
+      want: "b",
+      reason: "most-headroom",
+    },
+    {
+      name: "a fast burner loses to a slower, more used one",
+      // a: 10% used, burning 1%/h for 3 days → out before its reset.
+      // b: 35% used at 0.2%/h → ends at ~49%.
+      limits: [week("a", 0.1, 3, 0.01), week("b", 0.35, 3, 0.002)],
+      want: "b",
+      reason: "most-headroom",
     },
     {
       name: "a dead tie: the configured default",
@@ -462,7 +487,9 @@ Deno.test("the pick says why, with the numbers", () => {
   );
   assertEquals(
     pick?.detail,
-    "21% of the week used, resets in 28h; at its pace ~75% would go unused",
+    `b: on pace to end its week at 25% (resets ${
+      resetGlance(NOW / 1000 + 28 * 3600, NOW)
+    })`,
   );
   // Knowing nothing, it goes by the default and says nothing more.
   assertEquals(chooseProfile(["a", "b"], [], none, { now: NOW }), {
@@ -649,15 +676,11 @@ Deno.test("the login command names the profile unless it is the default", () => 
 });
 
 Deno.test("the form says when helm picked the profile, until one is chosen", () => {
-  assertEquals(
-    pickedProfileLabel(false, 3, "resets-soonest"),
-    "Resets soonest",
-  );
-  assertEquals(pickedProfileLabel(false, 3, "most-to-spare"), "Most to spare");
+  assertEquals(pickedProfileLabel(false, 3, "most-headroom"), "Most headroom");
   assertEquals(pickedProfileLabel(false, 3, "default"), "Default");
   assertEquals(pickedProfileLabel(false, 3, null), "Default");
-  assertEquals(pickedProfileLabel(true, 3, "most-to-spare"), null);
-  assertEquals(pickedProfileLabel(false, 1, "most-to-spare"), null);
+  assertEquals(pickedProfileLabel(true, 3, "most-headroom"), null);
+  assertEquals(pickedProfileLabel(false, 1, "most-headroom"), null);
 });
 
 Deno.test("the bar always fills with the week; Fable near full is a flag", () => {
@@ -791,4 +814,27 @@ Deno.test("the top-tier model's weekly limit holds only work on that model", () 
   );
   assertEquals(profileLoad(near.slice(0, 2), NOW), 0.2);
   assertEquals(profileLoad(near.slice(0, 2), NOW, true), 0.95);
+});
+
+Deno.test("top-tier work projects that model's own week too", () => {
+  // a's all-models week is light, but its top-tier week burns fast enough to
+  // run out before it resets; b's both last.
+  const limits = [
+    week("a", 0.1, 3, 0.001),
+    on("a", SCOPE_WINDOW, 0.3, { resetsAt: NOW / 1000 + 3 * DAY, rate: 0.01 }),
+    week("b", 0.4, 3, 0.002),
+    on("b", SCOPE_WINDOW, 0.3, { resetsAt: NOW / 1000 + 3 * DAY, rate: 0.004 }),
+  ];
+  assertEquals(pickOf(["a", "b"], limits, none, { now: NOW }), "a");
+  const pick = chooseProfile(["a", "b"], limits, none, {
+    now: NOW,
+    topTier: true,
+  });
+  assertEquals(pick?.profile, "b");
+  assertEquals(
+    pick?.detail,
+    `b: on pace to end its Fable week at 59% (resets ${
+      resetGlance(NOW / 1000 + 3 * DAY, NOW)
+    })`,
+  );
 });

@@ -3126,8 +3126,8 @@ export class AgentHost implements HostApi {
 
   /**
    * The profile a new session starts on when none is named: of the
-   * provider's everyday profiles signed in, the one whose quota is most at
-   * risk of going unused, by the limits it last reported and their pace
+   * provider's everyday profiles signed in, the one least likely to run out
+   * before its week ends, by the limits it last reported and their pace
    * (`chooseProfile`, the same rule the page's form follows). `model` is
    * the one the session will run, when known; left out, its default.
    */
@@ -3735,7 +3735,7 @@ export class AgentHost implements HostApi {
     for (const provider of providers) {
       if (!provider) continue;
       // The provider's everyday accounts, reckoned as one pool: a rush of
-      // the user's lands on whichever `chooseProfile` picks, the least used.
+      // the user's lands on whichever `chooseProfile` picks, the most headroom.
       const peers = new Set(
         this.#profiles(provider).filter((each) => this.#everyday(each)),
       );

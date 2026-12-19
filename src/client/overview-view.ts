@@ -39,7 +39,7 @@ import {
   plainInline,
   renderMarkdown,
 } from "./markdown.ts";
-import { busGist, type PendingMark } from "./model.ts";
+import { busGist, type PendingMark } from "../shared/model.ts";
 import {
   draftChanged,
   draftQuestions,

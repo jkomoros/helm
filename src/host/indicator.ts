@@ -21,10 +21,10 @@
  * Fields a program does not know it ignores, so the picture can grow.
  */
 
-import { lifecycleNeedsYou, quiet, waitingCount } from "../client/attention.ts";
-import { redWaiting } from "../client/red-ci.ts";
+import { lifecycleNeedsYou, quiet, waitingCount } from "../shared/attention.ts";
+import { redWaiting } from "../shared/red-ci.ts";
 import { foldedAsks } from "./folded-asks.ts";
-import type { UpdateStatus } from "../web/protocol.ts";
+import type { UpdateStatus } from "../shared/update.ts";
 import type {
   HeldAct,
   KeepAwakeStatus,

@@ -5,7 +5,7 @@
 
 import { html, type TemplateResult } from "lit";
 import { ATTACHED_IMAGES, imageType } from "../host/images.ts";
-import type { SentFile } from "./model.ts";
+import type { SentFile } from "../shared/model.ts";
 
 /** Where the page asks helm for an attached image, if the file is one. */
 export function attachedHref(file: SentFile): string | undefined {

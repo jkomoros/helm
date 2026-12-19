@@ -3,7 +3,7 @@ import {
   matchTemplates,
   rankTemplates,
   words,
-} from "../src/client/template-match.ts";
+} from "../src/shared/template-match.ts";
 import type { SessionTemplate } from "../src/host/types.ts";
 
 function template(

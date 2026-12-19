@@ -51,7 +51,7 @@ import { sessionNeeds } from "./held-model.ts";
 import { heldCard } from "./held-view.ts";
 import { openPanelCard } from "./panel-view.ts";
 import { heldStart, newestReply, type SessionView } from "./overview-model.ts";
-import type { Transcript } from "./model.ts";
+import type { Transcript } from "../shared/model.ts";
 import {
   archiveAsk,
   archiveHeld,

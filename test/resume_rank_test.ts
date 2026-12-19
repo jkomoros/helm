@@ -5,7 +5,7 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { RESUME_MARGIN_MS } from "../src/host/limit-stop.ts";
 import { parseRanking } from "../src/host/resume-rank.ts";
 import { Store } from "../src/host/store.ts";
-import { resumeQueue } from "../src/client/usage.ts";
+import { resumeQueue } from "../src/shared/usage.ts";
 import { claudeEvents } from "./fake-driver.ts";
 import { rig, settle } from "./bus-rig.ts";
 

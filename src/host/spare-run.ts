@@ -11,7 +11,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import { type Dream, isAccepted } from "./dreams.ts";
 import type { Spare, SpareWindow } from "./spare.ts";
-import { clockWithDay } from "../client/park-time.ts";
+import { clockWithDay } from "../shared/park-time.ts";
 
 export interface SpareRun {
   id: string;

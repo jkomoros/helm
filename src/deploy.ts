@@ -26,7 +26,7 @@ import type {
   Receipt,
   SessionRecord,
 } from "./host/types.ts";
-import type { UpdateFailure, UpdateStatus } from "./web/protocol.ts";
+import type { UpdateFailure, UpdateStatus } from "./shared/update.ts";
 
 /** The label `scripts/launchd.sh` installs helm under. */
 const LAUNCHD_LABEL = "dev.helm.server";

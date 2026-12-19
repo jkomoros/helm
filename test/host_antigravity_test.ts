@@ -1,6 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
 import { heldView } from "../src/client/held-model.ts";
-import { MAIN_SCOPE, Transcript } from "../src/client/model.ts";
+import { MAIN_SCOPE, Transcript } from "../src/shared/model.ts";
 import { acpAct } from "../src/host/acp.ts";
 import { dialectOf } from "../src/host/dialect.ts";
 import { AgentHost } from "../src/host/host.ts";

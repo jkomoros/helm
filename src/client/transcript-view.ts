@@ -58,7 +58,7 @@ import {
   type Item,
   toolSummary,
   type Transcript,
-} from "./model.ts";
+} from "../shared/model.ts";
 import { sentFilesView } from "./sent-files.ts";
 import { quoteRange } from "./overview-view.ts";
 

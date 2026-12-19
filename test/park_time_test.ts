@@ -5,7 +5,7 @@ import {
   parkedAhead,
   parkedUntilLabel,
   parkRolledBack,
-} from "../src/client/park-time.ts";
+} from "../src/shared/park-time.ts";
 
 Deno.test("the lengths offered, shortest first", () => {
   assertEquals(PARK_FOR.map((each) => each.minutes), [

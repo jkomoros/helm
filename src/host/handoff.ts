@@ -22,7 +22,7 @@ import {
   MAIN_SCOPE,
   toolSummary,
   Transcript,
-} from "../client/model.ts";
+} from "../shared/model.ts";
 import { PROVIDERS } from "./providers.ts";
 import type { EventRecord, SessionPlace } from "./types.ts";
 

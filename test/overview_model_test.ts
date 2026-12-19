@@ -18,7 +18,7 @@ import {
   ViewChoice,
   waitingOnTitle,
 } from "../src/client/overview-model.ts";
-import { pendingMarkOf, Transcript } from "../src/client/model.ts";
+import { pendingMarkOf, Transcript } from "../src/shared/model.ts";
 import type {
   EventRecord,
   OverviewMark,

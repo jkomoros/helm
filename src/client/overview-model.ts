@@ -24,7 +24,7 @@ import {
   type PendingMark,
   type SentFile,
   type Transcript,
-} from "./model.ts";
+} from "../shared/model.ts";
 import { plainInline } from "./inline-markdown.ts";
 
 export type SessionView = "overview" | "chat";

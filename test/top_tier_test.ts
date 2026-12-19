@@ -1,6 +1,6 @@
 import { assertEquals } from "@std/assert";
 import { resolveConfig } from "../src/config.ts";
-import { choiceLabel, isTopTier } from "../src/client/top-tier.ts";
+import { choiceLabel, isTopTier } from "../src/shared/top-tier.ts";
 import type { ModelDescription } from "../src/host/types.ts";
 
 const listed = (

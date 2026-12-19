@@ -9,7 +9,7 @@ import type {
   SessionRecord,
 } from "../host/types.ts";
 import { PROVIDERS } from "../host/providers.ts";
-import type { UpdateFailure, UpdateStatus } from "../web/protocol.ts";
+import type { UpdateFailure, UpdateStatus } from "./update.ts";
 
 export interface BannerText {
   /** What the banner says, in a few words. */

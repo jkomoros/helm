@@ -11,7 +11,7 @@ import {
   durationGlance,
   forecastLine,
   whenGlance,
-} from "../src/client/usage.ts";
+} from "../src/shared/usage.ts";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-12-16T12:00:00Z");

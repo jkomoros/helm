@@ -1,5 +1,5 @@
 import { assertEquals } from "@std/assert";
-import { rankSessions, sameRepo } from "../src/client/session-match.ts";
+import { rankSessions, sameRepo } from "../src/shared/session-match.ts";
 import type { SessionRecord } from "../src/host/types.ts";
 
 const NOW = Date.parse("2026-03-10T12:00:00Z");

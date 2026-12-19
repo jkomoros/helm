@@ -34,8 +34,8 @@ import {
 } from "./attach-view.ts";
 import { keycap, tip } from "./keycaps.ts";
 import { ago } from "./details.ts";
-import { rankTemplates } from "./template-match.ts";
-import { rankSessions } from "./session-match.ts";
+import { rankTemplates } from "../shared/template-match.ts";
+import { rankSessions } from "../shared/session-match.ts";
 import { type AdvancedChip, advancedChips } from "./advanced-summary.ts";
 import type { LastDirectory } from "./last-directory.ts";
 import { worktreeTicked } from "./worktree-choice.ts";
@@ -44,8 +44,8 @@ import {
   type ProfilePick,
   resetFull,
   resetGlance,
-} from "./usage.ts";
-import { choiceLabel } from "./top-tier.ts";
+} from "../shared/usage.ts";
+import { choiceLabel } from "../shared/top-tier.ts";
 import { providerClass } from "./identity-colors.ts";
 import { RESERVE_TOGGLE } from "./reserve.ts";
 import type { Routed } from "./quick-route.ts";

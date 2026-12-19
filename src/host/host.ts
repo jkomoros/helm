@@ -278,8 +278,8 @@ import {
 import { turnSucceeded } from "./dialect.ts";
 import { claudeScopeLimit, SCOPE_WINDOW } from "./usage-scope.ts";
 import { codexWindows } from "./codex-driver.ts";
-import { blockedUntil, chooseProfile, shortRisk } from "../client/usage.ts";
-import { DEFAULT_TOP_TIER, isTopTier } from "../client/top-tier.ts";
+import { blockedUntil, chooseProfile, shortRisk } from "../shared/usage.ts";
+import { DEFAULT_TOP_TIER, isTopTier } from "../shared/top-tier.ts";
 import {
   PullFinder,
   pullLinks,
@@ -289,7 +289,7 @@ import {
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
 import { helmStatusText } from "./helm-status.ts";
-import type { UpdateStatus } from "../web/protocol.ts";
+import type { UpdateStatus } from "../shared/update.ts";
 import { LoadWatch } from "./load.ts";
 import { CpuWatch, type CpuWatchConfig, type Spawn } from "./cpu-watch.ts";
 import { QuietHold } from "./quiet-hold.ts";
@@ -432,7 +432,7 @@ import {
   type RouteCandidate,
   routePrompt,
 } from "./route.ts";
-import { routeCandidates } from "../client/session-match.ts";
+import { routeCandidates } from "../shared/session-match.ts";
 
 /**
  * A ranker waits this long after a queue's newest stop, for the burst of

@@ -5,7 +5,7 @@
  */
 
 import type { SessionRecord } from "../host/types.ts";
-import { routeCandidates } from "./session-match.ts";
+import { routeCandidates } from "../shared/session-match.ts";
 import { type ChordPress, rankSessions } from "./switch-rank.ts";
 
 /** The most sessions matched locally while typing. */

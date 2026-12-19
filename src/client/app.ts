@@ -89,7 +89,7 @@ import {
   parkedAhead,
   parkedUntilLabel,
   parkRolledBack,
-} from "./park-time.ts";
+} from "../shared/park-time.ts";
 import {
   ago,
   DetailsPreference,
@@ -104,7 +104,7 @@ import {
   sessionTemplate,
   templateDrafts,
 } from "./templates.ts";
-import { rankSessions } from "./session-match.ts";
+import { rankSessions } from "../shared/session-match.ts";
 import {
   openingDirectory,
   readLastDirectory,
@@ -119,8 +119,8 @@ import {
   failureText,
   midTurnCount,
   updateText,
-} from "./banner-text.ts";
-import { newlyRed, offFor, redCardText, redWaiting } from "./red-ci.ts";
+} from "../shared/banner-text.ts";
+import { newlyRed, offFor, redCardText, redWaiting } from "../shared/red-ci.ts";
 import {
   rowLabel,
   sweepHeadline,
@@ -165,7 +165,7 @@ import {
   overviewView,
   quoteRange,
 } from "./overview-view.ts";
-import { MAIN_SCOPE, Transcript } from "./model.ts";
+import { MAIN_SCOPE, Transcript } from "../shared/model.ts";
 import { DreamsPane } from "./dreams-view.ts";
 import { offerLine, type SpareOffer } from "../host/spare-offer.ts";
 import { allowRulesPage } from "./allow-rules-view.ts";
@@ -220,7 +220,7 @@ import {
   tightest,
   UsagePreference,
   WINDOW_LABEL,
-} from "./usage.ts";
+} from "../shared/usage.ts";
 import {
   answerPending,
   answerUnread,
@@ -232,7 +232,7 @@ import {
   serviceAndModel,
 } from "./session-model.ts";
 import { SeenWatcher } from "./seen.ts";
-import { choiceLabel, isTopTier } from "./top-tier.ts";
+import { choiceLabel, isTopTier } from "../shared/top-tier.ts";
 import {
   modelSegments,
   modelTier,

@@ -2,8 +2,8 @@
 /**
  * Checks that answers accumulate on the overview: each message answered has
  * its own card, oldest first, Got it a primary button with its key (`a`,
- * the oldest card), Got all over two or more, and the flagged one in Needs
- * you. It runs a throwaway host with the fake driver (no agent, no quota)
+ * the oldest card), Got all over two or more, the flagged one in Needs
+ * you, and the pager through past answers once all are acknowledged. It runs a throwaway host with the fake driver (no agent, no quota)
  * and loads the page in a headless Chrome on a profile of its own.
  *
  *   deno run -A scripts/answers-check.ts [screenshot-prefix]
@@ -214,6 +214,39 @@ try {
   await sleep(800);
   expect((await asked()).length === 0, "Got all takes off the rest");
   await capture("none");
+  // Every answer acknowledged: the past ones are still a tap away.
+  const past = await evaluate(
+    `document.querySelector(".answers-past")?.textContent.trim()`,
+  );
+  expect(past === "Past answers (3)", `Past answers shows (${past})`);
+  await evaluate(`document.querySelector(".answers-past").click()`);
+  await sleep(800);
+  const shown = () =>
+    evaluate(`(() => {
+      const c = document.querySelector(".answer-history");
+      return {
+        place: c?.querySelector(".answer-history-place")?.textContent.trim(),
+        asked: c?.querySelector(".answer-history-asked .ov-text")?.textContent.trim(),
+      };
+    })()`);
+  const newest = await shown();
+  expect(
+    newest.place === "3 of 3" && newest.asked === "who reviewed it?",
+    `the pager opens on the newest (${JSON.stringify(newest)})`,
+  );
+  await capture("past-newest");
+  for (let i = 0; i < 2; i++) {
+    await evaluate(
+      `document.querySelector('.answer-history [aria-label="Older answer"]').click()`,
+    );
+    await sleep(500);
+  }
+  const oldest = await shown();
+  expect(
+    oldest.place === "1 of 3" && oldest.asked === "why is main red?",
+    `‹ pages back to the first (${JSON.stringify(oldest)})`,
+  );
+  await capture("past-first");
 } finally {
   ws.close();
   browser.kill();

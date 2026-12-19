@@ -466,6 +466,25 @@ export function asksToSend(action: string): boolean {
     /^(e-?mail|dm|message|text)\s/i.test(action);
 }
 
+/** The actions of the user conditions among park_until's raw conditions. */
+function userActions(raw: unknown): string[] {
+  if (typeof raw === "string") {
+    try {
+      raw = JSON.parse(raw);
+    } catch {
+      return [];
+    }
+  }
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((each) =>
+    each && typeof each === "object" &&
+      (each as { kind?: unknown }).kind === "user" &&
+      typeof (each as { action?: unknown }).action === "string"
+      ? [(each as { action: string }).action]
+      : []
+  );
+}
+
 /** Why a session with a draft still to send is not archived yet. */
 function unsentWhy(draft: SendDraft): string {
   return `a message you drafted to ${draft.to} on ${draft.via} waits for ` +
@@ -4163,6 +4182,26 @@ export class Bus {
     } = {},
   ): Promise<string> {
     const caller = this.#caller(callerId);
+    if (!options.send && !options.approve) {
+      // A new wait on the user replaces the card of the last one, so a
+      // draft still to send would vanish from Needs you: carry it onto
+      // the new card. A user step that asks to send a message with no draft
+      // is refused, as waiting_on_user refuses it.
+      const actions = userActions(args.conditions);
+      if (actions.length) {
+        const draft = this.#unsentDraft(caller.id);
+        if (draft) options = { ...options, send: draft };
+        else if (actions.some(asksToSend)) {
+          throw new BusError(
+            "a user step there asks the user to send a message, and its " +
+              "card would not show them what to send. Call " +
+              "ask_user_to_send with to, via and the whole draft as message " +
+              "first: its card shows the draft to copy, edit and mark Sent, " +
+              "and a park on the user after it keeps that draft on the card.",
+          );
+        }
+      }
+    }
     try {
       return await this.#port.park(caller, args, options);
     } catch (error) {

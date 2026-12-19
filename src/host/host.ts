@@ -440,6 +440,11 @@ import { routeCandidates } from "../client/session-match.ts";
  */
 const RANK_SETTLE_MS = 2 * 60_000;
 import { shownDir } from "./real-dir.ts";
+import {
+  Indicator,
+  type IndicatorConfig,
+  type IndicatorSpawn,
+} from "./indicator.ts";
 import { MAX_RELATED, relatedNote } from "./related-note.ts";
 import { realTimers, schedule, type Timers } from "./schedule.ts";
 import {
@@ -657,6 +662,8 @@ export interface HostConfig {
   redCi?: RedCiConfig;
   /** The idle sweep (`idle-sweep.ts`). Left out, off. */
   idleSweep?: IdleSweepConfig;
+  /** The indicator program (`indicator.ts`). Left out or null, none. */
+  indicator?: IndicatorConfig | null;
   /** Quiet mode (docs/quiet.md). Left out, its defaults. */
   quiet?: QuietConfig;
   /** Keep awake (`keep-awake.ts`). Left out, its defaults. */
@@ -743,6 +750,8 @@ export interface HostOptions {
    * agents' `helm_status`. Left out, no update is reported.
    */
   updateStatus?: () => UpdateStatus | null;
+  /** Starts the indicator program, in place of a process (tests). */
+  indicatorSpawn?: IndicatorSpawn;
   /** The commit helm's checkout is at, for `helm_status`. */
   checkoutHead?: () => string | null;
   /** Runs the commands waits were approved with. Left out, for real. */
@@ -1459,6 +1468,9 @@ export class AgentHost implements HostApi {
   /** Quiet mode: a demo, a low battery (docs/quiet.md). */
   #quiet: Quiet;
   #keepAwake: KeepAwake | null = null;
+  #indicator: Indicator | null = null;
+  #indicatorConfig: IndicatorConfig | null;
+  #indicatorSpawn: IndicatorSpawn | undefined;
   #load: LoadWatch | null = null;
   /**
    * An Update when idle is pending (docs/deploy-dir.md, "Draining"): no turn
@@ -1672,6 +1684,10 @@ export class AgentHost implements HostApi {
     this.#liveCommit = options.liveCommit ?? (() => null);
     this.#liveOffer = options.liveOffer ?? (() => null);
     this.#updateStatus = options.updateStatus ?? (() => null);
+    this.#indicatorConfig = options.config.trial
+      ? null
+      : options.config.indicator ?? null;
+    this.#indicatorSpawn = options.indicatorSpawn;
     this.#checkoutHead = options.checkoutHead ?? (() => null);
     // The coordinator acts through the bus's burn watch: without the bus
     // it has nothing to act with.
@@ -2289,6 +2305,7 @@ export class AgentHost implements HostApi {
     this.#idleSweep.start();
     this.#quiet.start();
     this.#keepAwake?.start();
+    this.#startIndicator();
     // What a past run held mid-demo goes on; the next sample holds again
     // what the demo still holds.
     this.#hold?.resumeLeftover();
@@ -2710,6 +2727,9 @@ export class AgentHost implements HostApi {
   async stop(): Promise<void> {
     this.#stopped = true;
     for (const stop of this.#stopTimers.splice(0)) stop();
+    // Awaited so `stopping` reaches the program before helm exits; with no
+    // indicator, no await, so stopping's order is as it was.
+    if (this.#indicator) await this.#indicator.stop();
     this.#bus?.stop();
     this.#claims.stop();
     this.#redCi.stop();
@@ -5122,7 +5142,37 @@ export class AgentHost implements HostApi {
     };
   }
 
+  /** The indicator program, when the config names one (`indicator.ts`). */
+  #startIndicator(): void {
+    const config = this.#indicatorConfig;
+    if (!config || this.#indicator) return;
+    this.#indicator = new Indicator({
+      config,
+      input: () => ({
+        // Archived ones count for nothing here, and each costs lookups.
+        sessions: this.#store.listSessions().filter((s) => !s.archived)
+          .map((s) => this.#report(s)),
+        held: this.pendingHeldActs(),
+        update: this.#updateStatus(),
+        draining: this.#draining,
+        quiet: this.#quiet.status(),
+        redCi: this.#redCi.status(),
+        // The stored figures, without the pace history `limits()` reads.
+        limits: this.#store.limits(),
+        spareRuns: this.#spareRuns.recent(20),
+        keepAwake: this.#keepAwake?.status() ?? null,
+        now: Date.now(),
+      }),
+      ...(this.#indicatorSpawn ? { spawn: this.#indicatorSpawn } : {}),
+      log: (line) => console.error(line),
+    });
+    this.#indicator.start();
+  }
+
   #notify(notification: HostNotification): void {
+    // A streamed event changes nothing the indicator shows that a session
+    // notification does not also say; skipping them keeps it off the hot path.
+    if (notification.type !== "event") this.#indicator?.poke();
     if (notification.type === "session") {
       this.#phaseSent.set(
         notification.session.id,

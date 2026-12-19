@@ -29,6 +29,7 @@ import {
   type IdleSweepConfig,
 } from "./host/idle-sweep.ts";
 import { DEFAULT_QUIET_CONFIG, type QuietConfig } from "./host/quiet.ts";
+import type { IndicatorConfig } from "./host/indicator.ts";
 import {
   DEFAULT_KEEP_AWAKE_CONFIG,
   type KeepAwakeConfig,
@@ -300,6 +301,19 @@ export interface HelmConfig {
    * chip shows the last line, and "needs sign-in" for a lapsed login.
    */
   cpuWatch: CpuWatchConfig;
+  /**
+   * A program helm tells its state to as it changes, to show it outside the
+   * page: an LED strip, a lamp, a status bar (`src/host/indicator.ts`).
+   *
+   * ```json
+   * "indicator": { "command": ["deno", "run", "-A", "~/indicators/strip.ts"] }
+   * ```
+   *
+   * `command` runs with no shell; a leading `~/` in any word is expanded.
+   * helm writes newline-delimited JSON to its stdin and starts it again with
+   * a backoff when it ends. Null (left out): no indicator.
+   */
+  indicator: IndicatorConfig | null;
 }
 
 /** One repository's settings: see `HelmConfig.repos`. */
@@ -684,6 +698,33 @@ export function redCiConfig(raw: unknown): RedCiConfig {
     };
   }
   return config;
+}
+
+export function indicatorConfig(raw: unknown): IndicatorConfig | null {
+  if (raw === undefined || raw === null) return null;
+  const where = "helm config: indicator";
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new Error(`${where} must be an object`);
+  }
+  const { command, cwd, ...rest } = raw as Record<string, unknown>;
+  for (const key of Object.keys(rest)) {
+    throw new Error(`${where}: unknown key ${key}`);
+  }
+  if (
+    !Array.isArray(command) || command.length === 0 ||
+    command.some((word) => typeof word !== "string" || !word)
+  ) {
+    throw new Error(`${where}.command must be a list of words`);
+  }
+  if (cwd !== undefined && (typeof cwd !== "string" || !cwd.trim())) {
+    throw new Error(`${where}.cwd must be a directory`);
+  }
+  return {
+    command: (command as string[]).map((word) =>
+      word.startsWith("~/") ? expandHome(word) : word
+    ),
+    ...(typeof cwd === "string" ? { cwd: expandHome(cwd.trim()) } : {}),
+  };
 }
 
 export function cpuWatchConfig(raw: unknown): CpuWatchConfig {
@@ -1322,6 +1363,7 @@ export function resolveConfig(
     browser: browserConfig(raw.browser),
     lifecycleWatch: watchConfig(raw.lifecycleWatch),
     cpuWatch: cpuWatchConfig(raw.cpuWatch),
+    indicator: indicatorConfig(raw.indicator),
   };
 }
 

@@ -3391,11 +3391,13 @@ export const HELD_WHY: Record<HeldReason, { short: string; text: string }> = {
   draining: {
     short: "Held for update",
     text: "Held: helm restarts onto an update once running turns finish, " +
-      "and starts no new work until then; this starts after the restart.",
+      "and starts no new work until then; this starts after the restart, " +
+      "or now if you send it a message.",
   },
   quiet: {
     short: "Held for quiet",
-    text: "Held: quiet mode holds new work; this starts when it ends.",
+    text: "Held: quiet mode holds new work; this starts when it ends, " +
+      "or now if you send it a message.",
   },
   parked: {
     short: "Held: turns spent",

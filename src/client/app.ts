@@ -7783,6 +7783,10 @@ export class HelmApp extends LitElement {
                   @click="${this.#showHeld}"
                 >${needsView(needs)}</button>
               `
+              : session.held
+              ? html`<span title="${HELD_WHY[session.held].text}">${
+                HELD_WHY[session.held].short
+              }</span>`
               : html`<span>${STATUS_LABEL[session.status]}</span>`}
             ${session.status === "working" || session.status === "waiting"
               ? html`
@@ -8434,6 +8438,8 @@ export class HelmApp extends LitElement {
                   ${needsView(needs)}
                 </button>
               `
+              : session.held
+              ? HELD_WHY[session.held].text
               : STATUS_LABEL[session.status]}
             ${held > 0
               ? html`<span class="held-count" title="Held acts">${held}</span>`

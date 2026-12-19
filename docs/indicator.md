@@ -29,9 +29,9 @@ afresh is sent the whole picture at once. When helm shuts down, it sends
 Two kinds of line:
 
 - **`state`**: the whole picture (`IndicatorState` in `src/host/indicator.ts`).
-  Sent on start, on every change (taken 250 ms after anything changes, and every
-  5 s), and again every 30 s when nothing has changed. That way a program can
-  tell a quiet helm from a dead one: 60 s with no line means helm is gone.
+  Sent on start, on every change (taken a second after anything changes, and
+  every 5 s), and again every 30 s when nothing has changed. That way a program
+  can tell a quiet helm from a dead one: 60 s with no line means helm is gone.
 - **`event`**: a moment worth a flourish. Most are derived by comparing one
   picture with the next. `landed`, `shipped` and `ci-failed` come from a
   session's lifecycle notice, carrying its `stage` and `text`.
@@ -50,18 +50,18 @@ Two kinds of line:
 {"type":"event","name":"landed","at":"…","sessionId":"…","text":"Change landed: #12","stage":"landed"}
 ```
 
-| Field                                         | What it is                                                                                                                               |
-| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `sessions`                                    | sessions not archived, by status; `parked` counts those parked by the user or waiting on something of their own, apart from their status |
-| `needsYou.count`                              | what waits on the user, counted as the page's tab counts it (`waitingCount` in `src/client/attention.ts`)                                |
-| `needsYou.asks / held / decisions / ciFailed` | the same, by kind: questions, acts held for approval, pitches and plans, CI failures                                                     |
-| `needsYou.oldestAt / newestAt`                | when the oldest and newest of them began to wait                                                                                         |
-| `update`                                      | `none`, `offered`, `accepted`, `draining`, `restarting`                                                                                  |
-| `redMain`                                     | red mains from the red CI watch: how many, how many someone claimed or is fixing, since when the oldest unclaimed one has been red       |
-| `quota`, `quotaMax`                           | each account window's share used, 0 to 1, and the highest                                                                                |
-| `burn`                                        | sessions flagged for burning quota fast                                                                                                  |
-| `spareRuns`                                   | spare-quota runs going                                                                                                                   |
-| `keepAwake`                                   | the user's switch, whether helm holds the Mac awake, whether the screen is locked                                                        |
+| Field                                         | What it is                                                                                                                                                                                                                             |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sessions`                                    | sessions not archived, by status; `parked` counts those parked by the user or waiting on something of their own, apart from their status                                                                                               |
+| `needsYou.count`                              | what waits on the user, counted as the page's tab counts it: `waitingCount`, folded asks counted once, unclaimed red mains. Not zeroed in a demo, and without the page's grace or quick-pass filters: a program hushes on `quiet.demo` |
+| `needsYou.asks / held / decisions / ciFailed` | the same, by kind: questions, acts held for approval, pitches and plans, CI failures                                                                                                                                                   |
+| `needsYou.oldestAt / newestAt`                | when the oldest and newest of them began to wait                                                                                                                                                                                       |
+| `update`                                      | `none`, `offered`, `accepted`, `draining`, `restarting`                                                                                                                                                                                |
+| `redMain`                                     | red mains from the red CI watch: how many, how many someone claimed or is fixing, since when the oldest unclaimed one has been red                                                                                                     |
+| `quota`, `quotaMax`                           | each account window's share used, 0 to 1, and the highest                                                                                                                                                                              |
+| `burn`                                        | sessions flagged for burning quota fast                                                                                                                                                                                                |
+| `spareRuns`                                   | spare-quota runs going                                                                                                                                                                                                                 |
+| `keepAwake`                                   | the user's switch, whether helm holds the Mac awake, whether the screen is locked                                                                                                                                                      |
 
 Events: `needs-you`, `landed` (a change merged), `shipped` (a later stage:
 deployed, active, or one of the user's), `ci-failed`, `red-main`,

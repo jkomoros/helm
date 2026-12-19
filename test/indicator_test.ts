@@ -35,7 +35,6 @@ function input(over: Partial<IndicatorInput> = {}): IndicatorInput {
     held: [],
     update: null,
     draining: false,
-    restarting: false,
     quiet: { demo: null, lowBattery: null } as IndicatorInput["quiet"],
     redCi: null,
     limits: [],
@@ -127,7 +126,7 @@ Deno.test("the picture counts sessions by status, parked apart, and what waits o
   assertEquals(state.update, "offered");
 });
 
-Deno.test("the update stage: draining and restarting win over the offer", () => {
+Deno.test("the update stage: restarting, then draining, win over the offer", () => {
   assertEquals(indicatorState(input()).update, "none");
   assertEquals(
     indicatorState(input({ update: { ...offered, approved: true } })).update,
@@ -142,7 +141,8 @@ Deno.test("the update stage: draining and restarting win over the offer", () => 
     "draining",
   );
   assertEquals(
-    indicatorState(input({ update: offered, restarting: true })).update,
+    indicatorState(input({ update: { ...offered, restarting: true } }))
+      .update,
     "restarting",
   );
 });
@@ -329,4 +329,78 @@ Deno.test("the host tells the indicator its sessions, and that it is stopping", 
   await host.stop();
   assertEquals(child.lines.at(-1)?.name, "stopping");
   assert(child.killed);
+});
+
+Deno.test("a landing alone, which changes no count, is still told, once", async () => {
+  const child = new FakeChild();
+  const notice = {
+    seq: 9,
+    text: "Change landed: #3",
+    stage: "landed",
+    failed: false,
+  };
+  let current = input({ sessions: [session({ id: "a" })] });
+  const indicator = new Indicator({
+    config: { command: ["strip"] },
+    input: () => current,
+    spawn: () => child,
+    debounceMs: 1,
+    tickMs: 60_000,
+    heartbeatMs: 60_000,
+  });
+  indicator.start();
+  current = input({ sessions: [session({ id: "a", lifecycle: notice })] });
+  indicator.poke();
+  await tick(10);
+  indicator.poke();
+  await tick(10);
+  assertEquals(
+    child.lines.filter((l) => l.type === "event").map((l) => l.name),
+    ["landed"],
+  );
+  await indicator.stop();
+});
+
+Deno.test("a program that stops reading is not sent more than a few pictures", async () => {
+  const stuck: IndicatorChild & { lines: string[] } = {
+    lines: [],
+    write(line) {
+      this.lines.push(line);
+      return new Promise(() => {}); // never drains
+    },
+    exited: new Promise(() => {}),
+    kill() {},
+  };
+  let n = 0;
+  const indicator = new Indicator({
+    config: { command: ["strip"] },
+    input: () => input({ now: NOW + ++n }), // a new `at`, same picture
+    spawn: () => stuck,
+    debounceMs: 1,
+    tickMs: 60_000,
+    heartbeatMs: 0,
+  });
+  indicator.start();
+  for (let i = 0; i < 20; i++) {
+    indicator.poke();
+    await tick(3);
+  }
+  assert(stuck.lines.length <= 4, `${stuck.lines.length} lines queued`);
+  await indicator.stop();
+});
+
+Deno.test("the real spawn closes the program's stdin when it exits by itself", async () => {
+  const child = (await import("../src/host/indicator.ts")).processSpawnForTest({
+    command: ["sh", "-c", "exit 3"],
+  });
+  assertEquals(await child.exited, 3);
+  await tick(20);
+  // Writing after it ended fails rather than queueing on an open pipe.
+  let failed = false;
+  try {
+    await child.write("{}");
+  } catch {
+    failed = true;
+  }
+  assert(failed);
 });

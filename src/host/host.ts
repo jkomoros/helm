@@ -5149,14 +5149,16 @@ export class AgentHost implements HostApi {
     this.#indicator = new Indicator({
       config,
       input: () => ({
-        sessions: this.listSessions(),
+        // Archived ones count for nothing here, and each costs lookups.
+        sessions: this.#store.listSessions().filter((s) => !s.archived)
+          .map((s) => this.#report(s)),
         held: this.pendingHeldActs(),
         update: this.#updateStatus(),
         draining: this.#draining,
-        restarting: false,
         quiet: this.#quiet.status(),
         redCi: this.#redCi.status(),
-        limits: this.limits(),
+        // The stored figures, without the pace history `limits()` reads.
+        limits: this.#store.limits(),
         spareRuns: this.#spareRuns.recent(20),
         keepAwake: this.#keepAwake?.status() ?? null,
         now: Date.now(),
@@ -5168,7 +5170,9 @@ export class AgentHost implements HostApi {
   }
 
   #notify(notification: HostNotification): void {
-    this.#indicator?.poke();
+    // A streamed event changes nothing the indicator shows that a session
+    // notification does not also say; skipping them keeps it off the hot path.
+    if (notification.type !== "event") this.#indicator?.poke();
     if (notification.type === "session") {
       this.#phaseSent.set(
         notification.session.id,

@@ -22,6 +22,8 @@
  */
 
 import { lifecycleNeedsYou, quiet, waitingCount } from "../client/attention.ts";
+import { redWaiting } from "../client/red-ci.ts";
+import { foldedAsks } from "./folded-asks.ts";
 import type { UpdateStatus } from "../web/protocol.ts";
 import type {
   HeldAct,
@@ -69,7 +71,8 @@ export interface IndicatorState {
   /**
    * helm's own update: `offered` (passed its checks, not accepted),
    * `accepted` (happens once the orchestrator's sub-agents land),
-   * `draining` (waiting for sessions mid-turn), `restarting`.
+   * `draining` (waiting for sessions mid-turn), `restarting` (going down
+   * onto it now; the `stopping` event follows).
    */
   update: "none" | "offered" | "accepted" | "draining" | "restarting";
   /** The drain has gone on long enough for the page to offer Now. */
@@ -129,7 +132,6 @@ export interface IndicatorInput {
   held: HeldAct[];
   update: UpdateStatus | null;
   draining: boolean;
-  restarting: boolean;
   quiet: QuietStatus;
   redCi: RedCiStatus | null;
   limits: ProfileLimit[];
@@ -156,9 +158,19 @@ export function indicatorState(input: IndicatorInput): IndicatorState {
   for (const act of input.held) {
     heldBy.set(act.sessionId, (heldBy.get(act.sessionId) ?? 0) + 1);
   }
-  const counted = live.filter((s) => !quiet(s));
+  // As the page's tab counts: an ask folded into a descendant's pitch is
+  // counted there, once (folded-asks.ts), and an unclaimed red main counts.
+  // The page's own filters (the grace after a turn, a quick pass) and its
+  // demo zero are left to the program: `quiet.demo` says when to hush.
+  const folds = foldedAsks(live);
+  const byId = new Set(live.map((s) => s.id));
+  const unfolded = live.map((s) =>
+    folds.has(s.id) && byId.has(folds.get(s.id)!) ? { ...s, asks: false } : s
+  );
+  const counted = unfolded.filter((s) => !quiet(s));
+  const redOpen = input.redCi ? redWaiting(input.redCi).length : 0;
   const needsYou = {
-    count: waitingCount(live, (id) => heldBy.get(id) ?? 0),
+    count: waitingCount(unfolded, (id) => heldBy.get(id) ?? 0) + redOpen,
     asks:
       counted.filter((s) =>
         s.asks && s.awaits?.kind !== "pitch" && s.awaits?.kind !== "plan"
@@ -233,9 +245,9 @@ function waitSpan(
 }
 
 function updateStage(input: IndicatorInput): IndicatorState["update"] {
-  if (input.restarting) return "restarting";
-  if (input.draining) return "draining";
   const u = input.update;
+  if (u?.restarting) return "restarting";
+  if (input.draining) return "draining";
   if (!u || u.problem !== null) return "none";
   return u.approved ? "accepted" : "offered";
 }
@@ -324,7 +336,7 @@ const BACKOFF_MS = 1_000;
 const MAX_BACKOFF_MS = 60_000;
 /** A run that lasted this long resets the backoff. */
 const HEALTHY_MS = 30_000;
-const DEBOUNCE_MS = 250;
+const DEBOUNCE_MS = 1_000;
 /** How often the picture is taken even when nothing notified. */
 const TICK_MS = 5_000;
 /**
@@ -332,6 +344,10 @@ const TICK_MS = 5_000;
  * quiet helm from a dead one.
  */
 const HEARTBEAT_MS = 30_000;
+
+/** The real spawn, for a test that runs a process. */
+export const processSpawnForTest = (config: IndicatorConfig) =>
+  processSpawn(config);
 
 function processSpawn(config: IndicatorConfig): IndicatorChild {
   const [cmd, ...args] = config.command;
@@ -344,9 +360,13 @@ function processSpawn(config: IndicatorConfig): IndicatorChild {
   }).spawn();
   const writer = child.stdin.getWriter();
   const encoder = new TextEncoder();
+  // Its stdin is closed when it exits, whoever ended it: a pipe left open
+  // across restarts would leak a file descriptor each time.
+  const exited = child.status.then((s) => s.code);
+  exited.finally(() => writer.abort().catch(() => {}));
   return {
     write: (line) => writer.write(encoder.encode(line + "\n")),
-    exited: child.status.then((s) => s.code),
+    exited,
     kill: () => {
       try {
         writer.close().catch(() => {});
@@ -378,6 +398,7 @@ export class Indicator {
   #child: IndicatorChild | null = null;
   #last: IndicatorState | null = null;
   #sentAt = 0;
+  #inFlight = 0;
   #notices = new Map<string, number>();
   #debounce: ReturnType<typeof setTimeout> | null = null;
   #tick: ReturnType<typeof setInterval> | null = null;
@@ -441,14 +462,8 @@ export class Indicator {
     }
     const next = indicatorState(input);
     const prev = this.#last;
-    if (prev && sameState(prev, next)) {
-      const heartbeat = this.#o.heartbeatMs ?? HEARTBEAT_MS;
-      if (this.#child && Date.now() - this.#sentAt >= heartbeat) {
-        this.#sentAt = Date.now();
-        void this.#send(this.#child, prev);
-      }
-      return;
-    }
+    // A notice that shipped changes no count, so events are worked out
+    // before the picture is compared: a landing alone is still told.
     const events = prev
       ? indicatorEvents(
         prev,
@@ -457,6 +472,15 @@ export class Indicator {
         input.now,
       )
       : [];
+    if (prev && events.length === 0 && sameState(prev, next)) {
+      const heartbeat = this.#o.heartbeatMs ?? HEARTBEAT_MS;
+      if (this.#child && Date.now() - this.#sentAt >= heartbeat) {
+        this.#sentAt = Date.now();
+        void this.#send(this.#child, { ...prev, at: next.at });
+      }
+      this.#notices = noticeSeqs(input.sessions);
+      return;
+    }
     this.#notices = noticeSeqs(input.sessions);
     this.#last = next;
     const child = this.#child;
@@ -468,10 +492,18 @@ export class Indicator {
   }
 
   async #send(child: IndicatorChild, line: object): Promise<void> {
+    // A program that stopped reading must not make helm hold every line
+    // for it: past a few unwritten, pictures are dropped (the next one says
+    // it all again) and only events and the stop still queue, also capped.
+    const isState = (line as { type?: string }).type === "state";
+    if (this.#inFlight >= (isState ? 4 : 32)) return;
+    this.#inFlight++;
     try {
       await child.write(JSON.stringify(line));
     } catch {
       // It ended; #run's exit handler restarts it.
+    } finally {
+      this.#inFlight--;
     }
   }
 
@@ -486,6 +518,7 @@ export class Indicator {
       return;
     }
     this.#child = child;
+    this.#inFlight = 0;
     const started = Date.now();
     // A program started afresh is told the whole picture at once.
     if (this.#last) void this.#send(child, this.#last);

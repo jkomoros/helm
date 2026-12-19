@@ -368,6 +368,13 @@ Two halves with a narrow boundary between them, in one process for now.
   config (`cpuWatch.remotes`) that keeps running and prints a line like
   `cpu=34 mem=1.2 io=8.5`; helm restarts it with a backoff (`cpu-watch.ts`,
   docs/remote-watch.md).
+- An indicator. helm tells a program of the user's its state as it changes, so
+  something outside the page can show it: an LED strip, a lamp, a status bar.
+  `indicator.command` in config names the program; helm writes newline-delimited
+  JSON to its stdin (the whole picture on every change and every 30 seconds, and
+  events such as something new needing the user, a PR landing, main going red)
+  and restarts it with a backoff (`indicator.ts`, docs/indicator.md). helm knows
+  no device: `scripts/sidepulse/` is a program for a SidePulse LED strip.
 
 - `waits.ts`: self-park. An agent blocked on something that will happen later
   calls `park_until` with what would let it continue (a time, another session's

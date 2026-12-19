@@ -416,11 +416,17 @@ export class Indicator {
     const child = this.#child;
     this.#child = null;
     if (!child) return;
-    await this.#send(child, {
-      type: "event",
-      name: "stopping",
-      at: new Date().toISOString(),
-    });
+    // A program that stopped reading must not hold helm's shutdown up.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      this.#send(child, {
+        type: "event",
+        name: "stopping",
+        at: new Date().toISOString(),
+      }),
+      new Promise((resolve) => timer = setTimeout(resolve, 1_000)),
+    ]);
+    clearTimeout(timer);
     child.kill();
   }
 

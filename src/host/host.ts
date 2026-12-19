@@ -2727,7 +2727,9 @@ export class AgentHost implements HostApi {
   async stop(): Promise<void> {
     this.#stopped = true;
     for (const stop of this.#stopTimers.splice(0)) stop();
-    await this.#indicator?.stop();
+    // Awaited so `stopping` reaches the program before helm exits; with no
+    // indicator, no await, so stopping's order is as it was.
+    if (this.#indicator) await this.#indicator.stop();
     this.#bus?.stop();
     this.#claims.stop();
     this.#redCi.stop();

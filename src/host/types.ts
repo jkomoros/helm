@@ -2715,6 +2715,8 @@ export interface RedCiOwner {
   pr?: { number: number; url: string };
   /** That PR merged into main: the break waits on its CI, not on anyone. */
   landed?: boolean;
+  /** Its claim on the team's tracker, by link (`redCi.claimCheck`). */
+  claim?: string;
 }
 
 /**

@@ -627,7 +627,7 @@ export function redCiConfig(raw: unknown): RedCiConfig {
   }
   const given = raw as Record<string, unknown>;
   for (const key of Object.keys(given)) {
-    if (!(key in config) && key !== "tracker") {
+    if (!(key in config) && key !== "tracker" && key !== "claimCheck") {
       throw new Error(`helm config: unknown redCi.${key}`);
     }
   }
@@ -650,6 +650,29 @@ export function redCiConfig(raw: unknown): RedCiConfig {
       throw new Error("helm config: redCi.tracker must be words");
     }
     config.tracker = given.tracker.trim();
+  }
+  if (given.claimCheck !== undefined) {
+    const where = "helm config: redCi.claimCheck";
+    const check = given.claimCheck;
+    if (typeof check !== "object" || check === null || Array.isArray(check)) {
+      throw new Error(`${where} must be an object`);
+    }
+    const { command, cwd, ...rest } = check as Record<string, unknown>;
+    const extra = Object.keys(rest)[0];
+    if (extra) throw new Error(`${where}: unknown key ${extra}`);
+    if (
+      !Array.isArray(command) || command.length === 0 ||
+      command.some((word) => typeof word !== "string")
+    ) {
+      throw new Error(`${where}.command must be a list of words`);
+    }
+    if (cwd !== undefined && (typeof cwd !== "string" || !cwd.trim())) {
+      throw new Error(`${where}.cwd must be a directory`);
+    }
+    config.claimCheck = {
+      command: command as string[],
+      ...(typeof cwd === "string" ? { cwd: expandHome(cwd.trim()) } : {}),
+    };
   }
   return config;
 }

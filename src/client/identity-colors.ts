@@ -10,8 +10,8 @@
  */
 
 import type { ModelDescription } from "../host/types.ts";
-import { DEFAULT_TOP_TIER, isTopTier } from "./top-tier.ts";
-import { shortProfile } from "./usage.ts";
+import { DEFAULT_TOP_TIER, isTopTier } from "../shared/top-tier.ts";
+import { shortProfile } from "../shared/usage.ts";
 
 /** How many colours profiles are drawn from: `--profile-0` to `--profile-7`. */
 export const PROFILE_PALETTE_SIZE = 8;

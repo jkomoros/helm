@@ -1,6 +1,6 @@
 import { assertEquals } from "@std/assert";
 import type { ProfileLimit } from "../src/host/types.ts";
-import { TOP_TIER_MARK } from "../src/client/top-tier.ts";
+import { TOP_TIER_MARK } from "../src/shared/top-tier.ts";
 import { claudeScopeLimit, SCOPE_WINDOW } from "../src/host/usage-scope.ts";
 import {
   chooseProfile,
@@ -26,7 +26,7 @@ import {
   UsagePreference,
   usageState,
   usageSummary,
-} from "../src/client/usage.ts";
+} from "../src/shared/usage.ts";
 
 function limit(
   window: string,

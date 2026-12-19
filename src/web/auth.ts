@@ -60,15 +60,7 @@ export function socketKey(headers: Headers): string | null {
   return carrier ? carrier.slice(KEY_PROTOCOL_PREFIX.length) : null;
 }
 
-/** Compares without stopping at the first difference. */
-export function keyMatches(presented: string | null, key: string): boolean {
-  if (presented === null || presented.length !== key.length) return false;
-  let difference = 0;
-  for (let index = 0; index < key.length; index++) {
-    difference |= presented.charCodeAt(index) ^ key.charCodeAt(index);
-  }
-  return difference === 0;
-}
+export { keyMatches } from "../shared/keys.ts";
 
 /** Headers a reverse proxy adds; a direct local request has none of them. */
 const PROXY_HEADERS = [

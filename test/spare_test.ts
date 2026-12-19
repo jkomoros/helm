@@ -7,7 +7,7 @@ import {
   spendableForPeers,
 } from "../src/host/spare.ts";
 import type { ProfileLimit } from "../src/host/types.ts";
-import { spareLine } from "../src/client/usage.ts";
+import { spareLine } from "../src/shared/usage.ts";
 
 const HOUR = 3_600_000;
 const NOW = Date.parse("2026-12-16T12:00:00Z");

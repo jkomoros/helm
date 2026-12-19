@@ -7,7 +7,7 @@ import { readAttachedImage } from "../src/host/attachments.ts";
 import { imageType } from "../src/host/images.ts";
 import type { EventRecord, ProviderId } from "../src/host/types.ts";
 import { storeKey } from "../src/client/attachments.ts";
-import { MAIN_SCOPE, Transcript } from "../src/client/model.ts";
+import { MAIN_SCOPE, Transcript } from "../src/shared/model.ts";
 import { PageAssets } from "../src/web/assets.ts";
 import { serve } from "../src/web/server.ts";
 import { FakeDriver } from "./fake-driver.ts";

@@ -5,7 +5,7 @@
  */
 
 import { join } from "node:path";
-import { keyMatches } from "../web/auth.ts";
+import { keyMatches } from "../shared/keys.ts";
 
 const FILE = "machines.json";
 

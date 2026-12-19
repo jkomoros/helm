@@ -13,12 +13,12 @@ import type {
   SessionRecord,
 } from "../host/types.ts";
 import { offeredModel } from "./session-model.ts";
-import { choiceLabel, isTopTier } from "./top-tier.ts";
+import { choiceLabel, isTopTier } from "../shared/top-tier.ts";
 import { modelTier, tierClass } from "./identity-colors.ts";
 import { everyNode, type RailNode } from "./subagents.ts";
 import { reserveHeading, splitReserve } from "./reserve.ts";
 import type { AnyShortcutId } from "./shortcuts.ts";
-import { PARK_FOR } from "./park-time.ts";
+import { PARK_FOR } from "../shared/park-time.ts";
 
 export type MenuItem =
   | {

@@ -7,7 +7,7 @@ import {
   shortRisk,
   shortRiskGlance,
   shortRiskLine,
-} from "../src/client/usage.ts";
+} from "../src/shared/usage.ts";
 import type { ProfileLimit } from "../src/host/types.ts";
 import { rig } from "./bus-rig.ts";
 

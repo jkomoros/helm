@@ -8,7 +8,7 @@
 
 import { html, nothing, type TemplateResult } from "lit";
 import { icon } from "./icons.ts";
-import { clockWithDay } from "./park-time.ts";
+import { clockWithDay } from "../shared/park-time.ts";
 import { inlineMarkdown, markdown } from "./markdown.ts";
 import {
   type Dream,

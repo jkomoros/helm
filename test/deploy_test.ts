@@ -12,7 +12,7 @@ import { headCommit } from "../src/version.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 import { tempRepo } from "./git-repo.ts";
 import type { UpdateStatus } from "../src/web/protocol.ts";
-import { failingTests } from "../src/client/banner-text.ts";
+import { failingTests } from "../src/shared/banner-text.ts";
 
 // helm's own checkout, where only the orchestrator works, and somewhere else
 // for other sessions.

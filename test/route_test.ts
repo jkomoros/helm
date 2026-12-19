@@ -2,7 +2,7 @@
 // proposes a new one, and only answers; the user sends (route.ts).
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { parseRoute } from "../src/host/route.ts";
-import { routeCandidates } from "../src/client/session-match.ts";
+import { routeCandidates } from "../src/shared/session-match.ts";
 import type { SessionRecord } from "../src/host/types.ts";
 import { claudeEvents } from "./fake-driver.ts";
 import { rig, settle } from "./bus-rig.ts";

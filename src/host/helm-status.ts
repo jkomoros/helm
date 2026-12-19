@@ -9,8 +9,8 @@
  * never disagree.
  */
 
-import { updateText } from "../client/banner-text.ts";
-import type { UpdateStatus } from "../web/protocol.ts";
+import { updateText } from "../shared/banner-text.ts";
+import type { UpdateStatus } from "../shared/update.ts";
 import type { CheckoutReport, KeepAwakeStatus, QuietStatus } from "./types.ts";
 
 export interface HelmStatusInput {

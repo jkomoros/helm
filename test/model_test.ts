@@ -9,7 +9,7 @@ import {
   MAIN_SCOPE,
   toolSummary,
   Transcript,
-} from "../src/client/model.ts";
+} from "../src/shared/model.ts";
 import { claudeEvents, codexEvents } from "./fake-driver.ts";
 
 /** Numbers provider events the way the host's log does. */

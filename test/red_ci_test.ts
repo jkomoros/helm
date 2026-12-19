@@ -22,7 +22,7 @@ import { runCommand, type Runner } from "../src/host/pulls.ts";
 import { Store } from "../src/host/store.ts";
 import type { Command, RedCiStatus, StoredSession } from "../src/host/types.ts";
 import { redCiConfig } from "../src/config.ts";
-import { newlyRed, redCardText, redWaiting } from "../src/client/red-ci.ts";
+import { newlyRed, redCardText, redWaiting } from "../src/shared/red-ci.ts";
 import { FakeDriver } from "./fake-driver.ts";
 import { git, tempRepo } from "./git-repo.ts";
 

@@ -1,18 +1,14 @@
 /**
- * CLAUDE.md: "The web half reaches sessions through HostApi only. Nothing
- * under src/web or src/client imports the store or a driver." This holds it.
+ * Layering tests:
  *
- * From every module under src/web and src/client it follows relative imports,
- * transitively and type-only ones too (a type import still ties the page to
- * that module's shape and to what it imports), and fails on reaching:
+ * 1. CLAUDE.md: "The web half reaches sessions through HostApi only. Nothing
+ *    under src/web or src/client imports the store or a driver." `src/shared`
+ *    is bound by the same rule so neither half pulls host internals through it.
+ * 2. The reverse direction holds too: nothing under `src/host` or `src/shared`
+ *    imports `src/web` or `src/client`. Pure helpers used by both halves live
+ *    in `src/shared/`.
  *
- * - src/host/store.ts, the event log and session records;
- * - src/host/driver.ts and any src/host/*-driver.ts, the provider boundary;
- * - src/host/host.ts, the AgentHost that owns both. The web half holds the
- *   host only as HostApi, which lives in src/host/types.ts.
- *
- * A type the page needs that lives beside host-side code belongs in a module
- * both may import (as src/host/spend-types.ts holds the spend report's).
+ * Both checks follow relative imports transitively, type-only ones included.
  */
 
 import { assertEquals } from "@std/assert";
@@ -20,9 +16,14 @@ import { dirname, join, relative, resolve } from "node:path";
 
 const root = resolve(dirname(new URL(import.meta.url).pathname), "..");
 
-/** The modules the web half must not reach, relative to the root. */
+/** The modules the web half and shared layer must not reach. */
 export function forbidden(path: string): boolean {
   return /^src\/host\/(store|driver|host|[\w-]+-driver)\.ts$/.test(path);
+}
+
+/** The modules the host and shared layers must not reach. */
+export function forbiddenFromHost(path: string): boolean {
+  return /^src\/(web|client)\//.test(path);
 }
 
 // `import … from "./x"`, `export … from "./x"`, `import "./x"` and
@@ -93,13 +94,27 @@ function walk(dir: string): string[] {
   return out;
 }
 
-Deno.test("the web half imports neither the store nor a driver", () => {
-  const found = violations(root, ["src/web", "src/client"]);
+Deno.test("the web half and shared layer import neither the store nor a driver", () => {
+  const found = violations(root, ["src/web", "src/client", "src/shared"]);
   assertEquals(
     found.map((chain) => chain.join(" -> ")),
     [],
-    "src/web and src/client reach the host through HostApi only (CLAUDE.md)." +
-      " Move the type they need to a module both may import.",
+    "src/web, src/client and src/shared reach the host through HostApi only " +
+      "(CLAUDE.md). Move the type they need to a module both may import.",
+  );
+});
+
+Deno.test("the host and shared layers import neither src/web nor src/client", () => {
+  const found = violations(
+    root,
+    ["src/host", "src/shared"],
+    forbiddenFromHost,
+  );
+  assertEquals(
+    found.map((chain) => chain.join(" -> ")),
+    [],
+    "src/host and src/shared must not depend on src/web or src/client. " +
+      "Move shared pure logic or types into src/shared/.",
   );
 });
 
@@ -177,6 +192,35 @@ Deno.test("a planted violation fails, with its import chain named", () => {
     assertEquals(found.map((chain) => chain.join(" -> ")), [
       "src/client/view.ts -> src/host/report.ts -> src/host/meter.ts -> src/host/store.ts",
       "src/web/server.ts -> src/host/codex-driver.ts",
+    ]);
+  } finally {
+    Deno.removeSync(base, { recursive: true });
+  }
+});
+
+Deno.test("a planted host-to-client or shared-to-web import fails", () => {
+  const base = Deno.makeTempDirSync({ prefix: "helm-layering-rev-" });
+  try {
+    const files: Record<string, string> = {
+      "src/host/clean.ts": 'import { x } from "../shared/ok.ts";',
+      "src/shared/ok.ts": "export const x = 1;",
+      "src/host/leak.ts": 'import { y } from "../client/ui.ts";',
+      "src/client/ui.ts": "export const y = 2;",
+      "src/shared/bad.ts": 'import type { Z } from "../web/protocol.ts";',
+      "src/web/protocol.ts": "export interface Z {}",
+    };
+    for (const [path, text] of Object.entries(files)) {
+      Deno.mkdirSync(dirname(join(base, path)), { recursive: true });
+      Deno.writeTextFileSync(join(base, path), text);
+    }
+    const found = violations(
+      base,
+      ["src/host", "src/shared"],
+      forbiddenFromHost,
+    );
+    assertEquals(found.map((chain) => chain.join(" -> ")), [
+      "src/host/leak.ts -> src/client/ui.ts",
+      "src/shared/bad.ts -> src/web/protocol.ts",
     ]);
   } finally {
     Deno.removeSync(base, { recursive: true });

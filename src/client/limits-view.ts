@@ -56,9 +56,9 @@ import {
   type UsageLevelShown,
   usageSummary,
   WINDOW_LABEL,
-} from "./usage.ts";
+} from "../shared/usage.ts";
 import { contextGauge, contextRemaining } from "./session-model.ts";
-import { TOP_TIER_MARK } from "./top-tier.ts";
+import { TOP_TIER_MARK } from "../shared/top-tier.ts";
 import { providerClass } from "./identity-colors.ts";
 import { reserveToggleLabel, splitReserve } from "./reserve.ts";
 import { runStops } from "./spare-mark.ts";

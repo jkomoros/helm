@@ -15,7 +15,7 @@ import {
   blockedUntil,
   chooseProfile,
   providerBlockedUntil,
-} from "../src/client/usage.ts";
+} from "../src/shared/usage.ts";
 import { waitLine, waitsOnYou } from "../src/client/attention.ts";
 import { acpEvents, claudeEvents, codexEvents } from "./fake-driver.ts";
 import { cwd, rig, settle } from "./bus-rig.ts";

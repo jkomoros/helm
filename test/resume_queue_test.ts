@@ -11,7 +11,7 @@ import {
 } from "../src/host/resume-queue.ts";
 import { limitResumeConfig } from "../src/config.ts";
 import { waitLine } from "../src/client/attention.ts";
-import { resumeQueue } from "../src/client/usage.ts";
+import { resumeQueue } from "../src/shared/usage.ts";
 import { rig, settle } from "./bus-rig.ts";
 
 type Rig = Awaited<ReturnType<typeof rig>>;

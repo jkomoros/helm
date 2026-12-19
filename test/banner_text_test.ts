@@ -5,7 +5,7 @@ import {
   failureFixer,
   failureText,
   updateText,
-} from "../src/client/banner-text.ts";
+} from "../src/shared/banner-text.ts";
 import type { SessionRecord } from "../src/host/types.ts";
 import type { UpdateFailure, UpdateStatus } from "../src/web/protocol.ts";
 

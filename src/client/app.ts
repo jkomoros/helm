@@ -6,6 +6,7 @@
 import { foldedAsks } from "../host/folded-asks.ts";
 import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
+import { autosize, formFieldMax } from "./autosize.ts";
 import type {
   CheckoutReport,
   DirectoryInfo,
@@ -3998,12 +3999,7 @@ export class HelmApp extends LitElement {
   }
 
   #autosize(box: HTMLTextAreaElement): void {
-    box.style.height = "auto";
-    // The height is the border box's, and scrollHeight leaves the borders
-    // out: without them the text overflows by a pixel or two, and a browser
-    // that always shows scroll bars shows one for a single line.
-    const borders = box.offsetHeight - box.clientHeight;
-    box.style.height = `${Math.min(box.scrollHeight + borders, 240)}px`;
+    autosize(box, 240);
   }
 
   /**
@@ -8635,6 +8631,8 @@ export class HelmApp extends LitElement {
       if (!this.#drafts.fill(field as unknown as DraftField)) continue;
       if (field.matches(".composer textarea")) {
         this.#autosize(field as HTMLTextAreaElement);
+      } else if (field.matches(".new-session textarea")) {
+        autosize(field as HTMLTextAreaElement, formFieldMax());
       }
       // The choice is no longer offered: back to the one preset.
       if (field instanceof HTMLSelectElement && field.selectedIndex < 0) {

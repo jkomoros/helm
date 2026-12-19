@@ -612,6 +612,11 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     sessionId: SESSION_ID,
     state: oneOf(["read", "unread", "done"]),
   },
+  "awaiting-reply": {
+    sessionId: SESSION_ID,
+    seq: int({ min: 1 }),
+    why: oneOf(["replied", "dismissed"]),
+  },
   "visit": { sessionId: SESSION_ID },
   "wait": {
     sessionId: SESSION_ID,

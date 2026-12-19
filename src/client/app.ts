@@ -127,6 +127,12 @@ import {
   sweepResult,
   sweepWaiting,
 } from "./idle-sweep.ts";
+import {
+  type AwaitingRow,
+  awaitingRows,
+  awaitingView,
+  replyText,
+} from "./awaiting.ts";
 import "./info-bubble.ts";
 import {
   headerMenu,
@@ -613,6 +619,8 @@ export class HelmApp extends LitElement {
   };
   /** The idle sweep's item is open to its rows. */
   #sweepOpen = false;
+  /** Whether the sidebar's "Waiting on others" is unfolded. */
+  #awaitingOpen = false;
   /** The directory the new-session form last asked about, and the answer. */
   #directoryAsked = "";
   #directory: DirectoryInfo | null = null;
@@ -2448,6 +2456,25 @@ export class HelmApp extends LitElement {
       const session = this.#sessions.get(sessionId);
       if (!session) return false;
       return await this.#sendTo(session, text, this.#quickFiles);
+    },
+    passReply: async (sessionId, seq, text) => {
+      const session = this.#sessions.get(sessionId);
+      const row = session?.awaitingReplies?.find((each) => each.seq === seq);
+      if (!session || !row) return false;
+      const sent = await this.#sendTo(
+        session,
+        replyText(row, text),
+        this.#quickFiles,
+      );
+      if (sent) {
+        await this.#command({
+          kind: "awaiting-reply",
+          sessionId,
+          seq,
+          why: "replied",
+        }, `awaiting:${sessionId}:${seq}`);
+      }
+      return sent;
     },
     startNew: async (text, proposed, related, go) => {
       // The words and files move to the form, where they are started.
@@ -4954,6 +4981,7 @@ export class HelmApp extends LitElement {
               </section>
             `
             : nothing}
+          ${this.#awaitingGroup()}
           ${answers.length > 0
             ? html`
               <section class="needs-you answers">
@@ -5241,6 +5269,52 @@ export class HelmApp extends LitElement {
    * each with Archive anyway and Keep. Only those asks make it wait on the
    * user; Clear puts it away.
    */
+  /**
+   * "Waiting on others": messages the user sent for an agent, whose reply
+   * is not passed back yet (awaiting.ts). Folded; no count, no chime.
+   */
+  #awaitingGroup(): TemplateResult | typeof nothing {
+    const busy = (row: AwaitingRow) => `awaiting:${row.session.id}:${row.seq}`;
+    return awaitingView(awaitingRows(this.#sessions.values()), {
+      open: this.#awaitingOpen,
+      toggle: () => {
+        this.#awaitingOpen = !this.#awaitingOpen;
+        this.requestUpdate();
+      },
+      busy: (row) => this.#busy.has(busy(row)),
+      pass: (row, reply) => this.#passReply(row, reply, busy(row)),
+      dismiss: (row) =>
+        void this.#command({
+          kind: "awaiting-reply",
+          sessionId: row.session.id,
+          seq: row.seq,
+          why: "dismissed",
+        }, busy(row)),
+    });
+  }
+
+  /**
+   * Passes on the reply to a message the user sent for a session, as the
+   * draft card's box does, and takes it off "Waiting on others".
+   */
+  async #passReply(
+    row: AwaitingRow,
+    reply: string,
+    busy: string,
+  ): Promise<boolean> {
+    const sent = await this.#tell(row.session, replyText(row, reply), busy);
+    if (sent) {
+      await this.#command({
+        kind: "awaiting-reply",
+        sessionId: row.session.id,
+        seq: row.seq,
+        why: "replied",
+      }, busy);
+      this.#note(`Passed ${row.to}'s reply to ${row.session.title}`);
+    }
+    return sent;
+  }
+
   #sweepItem(): TemplateResult | typeof nothing {
     const status = this.#idleSweep;
     const headline = sweepHeadline(status);

@@ -9151,3 +9151,76 @@ helm-quick-pass-strip[hidden] {
     display: block;
   }
 }
+
+/* "Waiting on others": messages sent for an agent, the reply not back yet. */
+.awaiting {
+  padding-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.awaiting .awaiting-head {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 4px var(--rail-pad-x, 10px);
+  font-size: var(--rail-meta);
+  color: var(--muted);
+}
+
+.awaiting .awaiting-caret {
+  display: inline-block;
+  width: 10px;
+}
+
+.awaiting .awaiting-rows {
+  list-style: none;
+  margin: 0 0 4px;
+  padding: 0 var(--rail-pad-x, 10px) 0 calc(var(--rail-pad-x, 10px) + 10px);
+  font-size: var(--rail-meta);
+}
+
+.awaiting .awaiting-row {
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+
+.awaiting .awaiting-session {
+  display: block;
+  color: var(--text);
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.awaiting .awaiting-line {
+  color: var(--muted);
+  margin: 2px 0 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.awaiting .awaiting-box {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  resize: vertical;
+  font: inherit;
+}
+
+.awaiting .awaiting-actions {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.awaiting .awaiting-actions button {
+  padding: 1px 8px;
+  font-size: var(--rail-meta);
+}
+
+.awaiting .awaiting-actions button.plain {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+}

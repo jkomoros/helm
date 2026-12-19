@@ -156,6 +156,7 @@ const SAMPLES: { [K in Command["kind"]]: Record<string, unknown> } = {
   "move": { sessionId: "s" },
   "set-group": { sessionId: "s", group: null },
   "set-read": { sessionId: "s", state: "done" },
+  "awaiting-reply": { sessionId: "s", seq: 4, why: "dismissed" },
   "visit": { sessionId: "s" },
   "set-parked": { sessionId: "s", parked: true, minutes: 5 },
   "set-private": { sessionId: "s", private: true },

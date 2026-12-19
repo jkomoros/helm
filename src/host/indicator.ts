@@ -62,6 +62,9 @@ export interface IndicatorState {
     held: number;
     decisions: number;
     ciFailed: number;
+    /** When the oldest and newest of them began to wait (ISO), or null. */
+    oldestAt: string | null;
+    newestAt: string | null;
   };
   /**
    * helm's own update: `offered` (passed its checks, not accepted),
@@ -69,9 +72,19 @@ export interface IndicatorState {
    * `draining` (waiting for sessions mid-turn), `restarting`.
    */
   update: "none" | "offered" | "accepted" | "draining" | "restarting";
+  /** The drain has gone on long enough for the page to offer Now. */
+  updateStalled: boolean;
   quiet: { demo: boolean; lowBattery: number | null };
   /** Repositories whose main is red, and how many of them someone claimed. */
-  redMain: { count: number; claimed: number; repos: string[] };
+  redMain: {
+    count: number;
+    claimed: number;
+    /** Of `claimed`, those a session of the user's is fixing. */
+    fixing: number;
+    /** When the oldest red no one is on went red (ISO), or null. */
+    unclaimedSince: string | null;
+    repos: string[];
+  };
   /** Each account window's share used, 0 to 1, as providers report it. */
   quota: { profile: string; window: string; used: number }[];
   /** The highest share used of any window, 0 to 1. */
@@ -80,17 +93,23 @@ export interface IndicatorState {
   burn: number;
   /** Spare-quota runs going now. */
   spareRuns: number;
-  keepAwake: { on: boolean; holding: boolean } | null;
+  keepAwake: { on: boolean; holding: boolean; locked: boolean | null } | null;
 }
 
 export type IndicatorEventName =
   | "needs-you"
+  /** A change merged (lifecycle stage `landed`). */
   | "landed"
+  /** A change went further: deployed, active, or a stage of the user's. */
+  | "shipped"
   | "ci-failed"
   | "red-main"
+  | "red-main-claimed"
   | "main-green"
   | "update-offered"
   | "burn"
+  | "session-error"
+  | "spare-start"
   | "stopping";
 
 export interface IndicatorEvent {
@@ -101,6 +120,8 @@ export interface IndicatorEvent {
   sessionId?: string;
   /** A line about it, when helm has one: "Change landed: #12". */
   text?: string;
+  /** For a lifecycle event, its stage: "CI", "landed", "deployed"... */
+  stage?: string;
 }
 
 export interface IndicatorInput {
@@ -148,6 +169,7 @@ export function indicatorState(input: IndicatorInput): IndicatorState {
         s.asks && (s.awaits?.kind === "pitch" || s.awaits?.kind === "plan")
       ).length,
     ciFailed: counted.filter((s) => lifecycleNeedsYou(s.lifecycle)).length,
+    ...waitSpan(counted, input.held),
   };
   const quota = input.limits
     .filter((l) => typeof l.utilization === "number")
@@ -157,6 +179,8 @@ export function indicatorState(input: IndicatorInput): IndicatorState {
       used: Math.round(l.utilization! * 1000) / 1000,
     }));
   const cards = input.redCi?.cards ?? [];
+  const unclaimed = cards.filter((c) => c.state === "red").map((c) => c.since)
+    .sort();
   return {
     type: "state",
     v: 1,
@@ -164,6 +188,7 @@ export function indicatorState(input: IndicatorInput): IndicatorState {
     sessions,
     needsYou,
     update: updateStage(input),
+    updateStalled: input.update?.stalled === true,
     quiet: {
       demo: input.quiet.demo !== null && input.quiet.demo !== undefined,
       lowBattery: input.quiet.lowBattery ?? null,
@@ -171,6 +196,8 @@ export function indicatorState(input: IndicatorInput): IndicatorState {
     redMain: {
       count: cards.length,
       claimed: cards.filter((c) => c.state !== "red").length,
+      fixing: cards.filter((c) => c.state === "fixing").length,
+      unclaimedSince: unclaimed[0] ?? null,
       repos: cards.map((c) => c.repo).sort(),
     },
     quota,
@@ -178,9 +205,31 @@ export function indicatorState(input: IndicatorInput): IndicatorState {
     burn: live.filter((s) => s.burn !== undefined).length,
     spareRuns: input.spareRuns.filter((r) => r.endedAt === null).length,
     keepAwake: input.keepAwake
-      ? { on: input.keepAwake.on, holding: input.keepAwake.holding }
+      ? {
+        on: input.keepAwake.on,
+        holding: input.keepAwake.holding,
+        locked: input.keepAwake.locked ?? null,
+      }
       : null,
   };
+}
+
+/**
+ * When what waits on the user began to: a session's last change for its
+ * question or failed CI (its turn ended there), a held act's creation.
+ */
+function waitSpan(
+  counted: SessionRecord[],
+  held: HeldAct[],
+): { oldestAt: string | null; newestAt: string | null } {
+  const ids = new Set(counted.map((s) => s.id));
+  const times = [
+    ...counted.filter((s) =>
+      s.asks || (s.busVets ?? 0) > 0 || lifecycleNeedsYou(s.lifecycle)
+    ).map((s) => s.updatedAt),
+    ...held.filter((a) => ids.has(a.sessionId)).map((a) => a.createdAt),
+  ].filter(Boolean).sort();
+  return { oldestAt: times[0] ?? null, newestAt: times.at(-1) ?? null };
 }
 
 function updateStage(input: IndicatorInput): IndicatorState["update"] {
@@ -218,10 +267,15 @@ export function indicatorEvents(
     if (seen !== undefined && seen >= notice.seq) continue;
     out.push({
       type: "event",
-      name: notice.failed ? "ci-failed" : "landed",
+      name: notice.failed
+        ? "ci-failed"
+        : notice.stage === "landed"
+        ? "landed"
+        : "shipped",
       at,
       sessionId: s.id,
       text: notice.text,
+      stage: notice.stage,
     });
   }
   if (next.redMain.count > prev.redMain.count) {
@@ -229,10 +283,21 @@ export function indicatorEvents(
   } else if (prev.redMain.count > 0 && next.redMain.count === 0) {
     out.push({ type: "event", name: "main-green", at });
   }
+  if (
+    next.redMain.count > 0 && next.redMain.claimed > prev.redMain.claimed
+  ) {
+    out.push({ type: "event", name: "red-main-claimed", at });
+  }
   if (next.update === "offered" && prev.update === "none") {
     out.push({ type: "event", name: "update-offered", at });
   }
   if (next.burn > prev.burn) out.push({ type: "event", name: "burn", at });
+  if (next.sessions.error > prev.sessions.error) {
+    out.push({ type: "event", name: "session-error", at });
+  }
+  if (next.spareRuns > prev.spareRuns) {
+    out.push({ type: "event", name: "spare-start", at });
+  }
   return out;
 }
 
@@ -262,6 +327,11 @@ const HEALTHY_MS = 30_000;
 const DEBOUNCE_MS = 250;
 /** How often the picture is taken even when nothing notified. */
 const TICK_MS = 5_000;
+/**
+ * An unchanged picture is sent again this often, so a program can tell a
+ * quiet helm from a dead one.
+ */
+const HEARTBEAT_MS = 30_000;
 
 function processSpawn(config: IndicatorConfig): IndicatorChild {
   const [cmd, ...args] = config.command;
@@ -294,6 +364,7 @@ export interface IndicatorOptions {
   log?: (line: string) => void;
   debounceMs?: number;
   tickMs?: number;
+  heartbeatMs?: number;
   backoffMs?: number;
 }
 
@@ -306,6 +377,7 @@ export class Indicator {
   #spawn: IndicatorSpawn;
   #child: IndicatorChild | null = null;
   #last: IndicatorState | null = null;
+  #sentAt = 0;
   #notices = new Map<string, number>();
   #debounce: ReturnType<typeof setTimeout> | null = null;
   #tick: ReturnType<typeof setInterval> | null = null;
@@ -363,7 +435,14 @@ export class Indicator {
     }
     const next = indicatorState(input);
     const prev = this.#last;
-    if (prev && sameState(prev, next)) return;
+    if (prev && sameState(prev, next)) {
+      const heartbeat = this.#o.heartbeatMs ?? HEARTBEAT_MS;
+      if (this.#child && Date.now() - this.#sentAt >= heartbeat) {
+        this.#sentAt = Date.now();
+        void this.#send(this.#child, prev);
+      }
+      return;
+    }
     const events = prev
       ? indicatorEvents(
         prev,
@@ -378,6 +457,7 @@ export class Indicator {
     if (!child) return;
     // Events first, then the picture after them, so a flourish can end on it.
     for (const e of events) void this.#send(child, e);
+    this.#sentAt = Date.now();
     void this.#send(child, next);
   }
 

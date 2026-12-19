@@ -60,7 +60,12 @@ Deno.test("the picture counts sessions by status, parked apart, and what waits o
     sessions: [
       session({ id: "a", status: "working" }),
       session({ id: "b", status: "working" }),
-      session({ id: "c", status: "idle", asks: true }),
+      session({
+        id: "c",
+        status: "idle",
+        asks: true,
+        updatedAt: "2026-01-05T11:00:00.000Z",
+      }),
       session({
         id: "d",
         status: "idle",
@@ -71,7 +76,13 @@ Deno.test("the picture counts sessions by status, parked apart, and what waits o
       session({ id: "f", status: "working", archived: true }),
       session({ id: "g", status: "working", role: "claims" }),
     ],
-    held: [{ id: "h1", sessionId: "a" } as IndicatorInput["held"][number]],
+    held: [
+      {
+        id: "h1",
+        sessionId: "a",
+        createdAt: "2026-01-05T11:30:00.000Z",
+      } as IndicatorInput["held"][number],
+    ],
     limits: [
       {
         profile: "~/.claude",
@@ -106,6 +117,8 @@ Deno.test("the picture counts sessions by status, parked apart, and what waits o
     held: 1,
     decisions: 1,
     ciFailed: 0,
+    oldestAt: "2026-01-05T11:00:00.000Z",
+    newestAt: "2026-01-05T11:30:00.000Z",
   });
   assertEquals(state.quota, [
     { profile: "~/.claude", window: "five_hour", used: 0.42 },
@@ -165,7 +178,22 @@ Deno.test("events come from comparing pictures, and a notice is told once", () =
     "update-offered",
   ]);
   assertEquals(events[1].text, "Change landed: #12");
-  // The same notice, already seen, is not told again; main going green is.
+  // A later stage of the same change ships; a notice already seen is not
+  // told again; main going green is.
+  const deployed = [
+    session({
+      id: "a",
+      status: "idle",
+      asks: true,
+      lifecycle: { ...notice, seq: 8, stage: "deployed" },
+    }),
+  ];
+  const shipped = indicatorEvents(after, after, {
+    before: noticeSeqs(sessions),
+    sessions: deployed,
+  }, NOW);
+  assertEquals(names(shipped), ["shipped"]);
+  assertEquals(shipped[0].stage, "deployed");
   const green = indicatorState(input({ sessions, update: offered }));
   assertEquals(
     names(indicatorEvents(after, green, {
@@ -209,6 +237,7 @@ Deno.test("the pipe sends the picture on start and on change only, restarts a pr
     },
     debounceMs: 1,
     tickMs: 60_000,
+    heartbeatMs: 0,
     backoffMs: 5,
   });
   indicator.start();
@@ -216,13 +245,17 @@ Deno.test("the pipe sends the picture on start and on change only, restarts a pr
 
   indicator.poke();
   await tick(10);
-  assertEquals(children[0].lines.length, 1, "no change, nothing sent");
+  assertEquals(
+    children[0].lines.map((l) => l.type),
+    ["state", "state"],
+    "no change: only the heartbeat, the same picture again",
+  );
 
   current = input({ sessions: [session({ status: "idle", asks: true })] });
   indicator.poke();
   await tick(10);
   assertEquals(
-    children[0].lines.slice(1).map((l) => l.name ?? l.type),
+    children[0].lines.slice(2).map((l) => l.name ?? l.type),
     ["needs-you", "state"],
   );
 

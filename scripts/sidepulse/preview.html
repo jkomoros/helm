@@ -1,0 +1,83 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>helm on SidePulse</title>
+<style>
+  :root { --bg0: #07080c; --bg1: #12141c; --ink: #e8eaf2; --mute: #8a90a6; }
+  html, body { margin: 0; background: radial-gradient(ellipse at 50% 30%, var(--bg1), var(--bg0) 70%); color: var(--ink);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; min-height: 100vh; }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 24px; }
+  h1 { font-weight: 600; font-size: 17px; letter-spacing: .02em; margin: 0 0 2px; }
+  .sub { color: var(--mute); margin-bottom: 26px; }
+  .edge { position: relative; height: 92px; border-radius: 18px; padding: 0 40px;
+    background: linear-gradient(180deg, #2a2d35, #1a1c22 55%, #121318); box-shadow: inset 0 1px 0 #3a3e48, 0 20px 40px #0008;
+    display: flex; align-items: center; justify-content: center; }
+  .slot { display: flex; gap: 16px; padding: 12px 22px; border-radius: 6px; background: #050506; box-shadow: inset 0 2px 6px #000; }
+  .led { width: 30px; height: 10px; border-radius: 3px; background: #111; transition: none; }
+  .labels { display: flex; justify-content: center; gap: 16px; margin-top: 8px; color: var(--mute); font-size: 11px; }
+  .labels span { width: 30px; text-align: center; }
+  .now { margin: 26px 0 6px; font-size: 20px; font-weight: 600; min-height: 28px; }
+  .why { color: var(--mute); min-height: 22px; }
+  .bar { height: 2px; background: #ffffff14; margin: 14px 0 22px; border-radius: 2px; overflow: hidden; }
+  .bar i { display: block; height: 100%; width: 0; background: #ffffff55; }
+  ol { columns: 2; padding-left: 20px; color: var(--mute); margin: 0; }
+  li { cursor: pointer; padding: 2px 0; break-inside: avoid; }
+  li.on { color: var(--ink); }
+  pre { background: #0008; padding: 10px 12px; border-radius: 8px; color: #b8c0d8; font-size: 11px; white-space: pre-wrap; word-break: break-all; }
+</style>
+<main>
+  <h1>helm on SidePulse</h1>
+  <div class="sub">Eight LEDs in the SD slot, rendered by SidePulse's own firmware engine (sdled.wasm). Click a scene, or let it play.</div>
+  <div class="edge"><div class="slot" id="slot"></div></div>
+  <div class="labels"><span>you</span><span></span><span></span><span>tide</span><span></span><span></span><span></span><span>status</span></div>
+  <div class="now" id="now"></div>
+  <div class="why" id="why"></div>
+  <div class="bar"><i id="bar"></i></div>
+  <ol id="list"></ol>
+  <pre id="prog"></pre>
+</main>
+<script>
+const TOUR = __TOUR__;
+const B64 = "__WASM__";
+const bytes = Uint8Array.from(atob(B64), (c) => c.charCodeAt(0));
+const x = new WebAssembly.Instance(new WebAssembly.Module(bytes), {}).exports;
+const inPtr = x.sdled_input_ptr(), outPtr = x.sdled_output_ptr();
+const t0 = performance.now();
+const now = () => Math.floor(performance.now() - t0);
+x.sdled_reset(8, now());
+function load(text) {
+  const b = new TextEncoder().encode(text);
+  const buf = new Uint8Array(x.memory.buffer, inPtr, 512); buf.fill(0); buf.set(b.slice(0, 512));
+  x.sdled_parse(8, b.length, now());
+}
+const slot = document.getElementById("slot");
+const leds = Array.from({ length: 8 }, () => slot.appendChild(Object.assign(document.createElement("div"), { className: "led" })));
+const list = document.getElementById("list");
+TOUR.forEach((s, i) => { if (s.title.endsWith(", then")) return;
+  const li = list.appendChild(document.createElement("li")); li.textContent = s.title; li.onclick = () => go(i); li.dataset.i = i; });
+let idx = 0, started = 0;
+function go(i) {
+  idx = i; started = now(); const s = TOUR[i]; load(s.program);
+  document.getElementById("now").textContent = s.title.replace(/, then$/, "");
+  document.getElementById("why").textContent = s.why;
+  document.getElementById("prog").textContent = s.program;
+  const head = s.title.endsWith(", then") ? i - 1 : i;
+  for (const li of list.children) li.classList.toggle("on", Number(li.dataset.i) === head);
+}
+function frame() {
+  const t = now(); x.sdled_step(8, t);
+  const px = new Uint8Array(x.memory.buffer, outPtr, 24);
+  leds.forEach((el, i) => {
+    const r = px[i*3], g = px[i*3+1], b = px[i*3+2], m = Math.max(r, g, b) / 255;
+    // Lift dim values a little: real LEDs read brighter than sRGB pixels.
+    const k = m > 0 ? Math.pow(m, 0.6) / m : 0;
+    const c = `rgb(${Math.min(255, r*k)},${Math.min(255, g*k)},${Math.min(255, b*k)})`;
+    el.style.background = m > 0.01 ? c : "#111";
+    el.style.boxShadow = m > 0.01 ? `0 0 ${6+18*m}px ${2+6*m}px ${c.replace("rgb", "rgba").replace(")", `,${0.25+0.5*m})`)}` : "none";
+  });
+  const s = TOUR[idx], f = Math.min(1, (t - started) / s.ms);
+  document.getElementById("bar").style.width = (f * 100) + "%";
+  if (f >= 1) go((idx + 1) % TOUR.length);
+  requestAnimationFrame(frame);
+}
+go(0); requestAnimationFrame(frame);
+</script>

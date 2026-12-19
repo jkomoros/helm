@@ -13,6 +13,7 @@ import type {
   FamilyLanding,
   HeldAct,
   HostDescription,
+  IdleSweepStatus,
   KeepAwakeStatus,
   LoadStatus,
   ModelDescription,
@@ -116,6 +117,12 @@ import {
   updateText,
 } from "./banner-text.ts";
 import { newlyRed, offFor, redCardText, redWaiting } from "./red-ci.ts";
+import {
+  rowLabel,
+  sweepHeadline,
+  sweepResult,
+  sweepWaiting,
+} from "./idle-sweep.ts";
 import "./info-bubble.ts";
 import {
   headerMenu,
@@ -587,6 +594,16 @@ export class HelmApp extends LitElement {
   #checkout: CheckoutReport | null = null;
   /** Red default branches, and repositories the watch is off for. */
   #redCi: RedCiStatus = { cards: [], off: [] };
+  /** The idle sweep's item (docs/idle-sweep.md). */
+  #idleSweep: IdleSweepStatus = {
+    enabled: false,
+    running: false,
+    lastRun: null,
+    rows: [],
+    deferred: 0,
+  };
+  /** The idle sweep's item is open to its rows. */
+  #sweepOpen = false;
   /** The directory the new-session form last asked about, and the answer. */
   #directoryAsked = "";
   #directory: DirectoryInfo | null = null;
@@ -1038,6 +1055,12 @@ export class HelmApp extends LitElement {
               openSpend: () => this.#openSpend(),
               quickPass: this.#pass !== null,
               toggleQuickPass: () => this.#toggleQuickPass(),
+              ...(this.#idleSweep.enabled
+                ? {
+                  tidy: () => this.#tidy(),
+                  tidying: this.#idleSweep.running,
+                }
+                : {}),
               quiet: this.#quiet.demo !== null,
               toggleQuiet: () => {
                 if (this.#quiet.demo) this.#setQuiet(null);
@@ -1131,6 +1154,9 @@ export class HelmApp extends LitElement {
         this.#update = message.update;
         this.#checkout = message.description.checkout ?? null;
         this.#redCi = message.description.redCi ?? { cards: [], off: [] };
+        if (message.description.idleSweep) {
+          this.#idleSweep = message.description.idleSweep;
+        }
         this.#quiet = message.description.quiet ?? NOT_QUIET;
         this.#quietAlerts.set(this.#quiet);
         this.#load = message.description.load ?? null;
@@ -1168,6 +1194,12 @@ export class HelmApp extends LitElement {
           this.#sounds.needs(`red-ci:${repo}`);
         }
         this.#redCi = message.redCi;
+        break;
+      case "idle-sweep":
+        if (sweepWaiting(message.idleSweep) && !sweepWaiting(this.#idleSweep)) {
+          this.#sounds.needs("idle-sweep");
+        }
+        this.#idleSweep = message.idleSweep;
         break;
       case "folder-chosen":
         this.#choosingFolder = false;
@@ -1452,7 +1484,8 @@ export class HelmApp extends LitElement {
           : session
       ),
       (id) => this.#held.get(id)?.length ?? 0,
-    ) + redWaiting(this.#redCi).length;
+    ) + redWaiting(this.#redCi).length +
+      (sweepWaiting(this.#idleSweep) ? 1 : 0);
     const session = this.#currentId
       ? this.#sessions.get(this.#currentId)
       : undefined;
@@ -4875,10 +4908,11 @@ export class HelmApp extends LitElement {
               ).map((session) => row(session))}</section>`
             : nothing}
           ${needsYou.length > 0 || parkedCount > 0 || offers.length > 0 ||
-              heldBack > 0
+              heldBack > 0 || this.#idleSweep.rows.length > 0
             ? html`
               <section class="needs-you">
                 <h2>Needs you</h2>
+                ${this.#sweepItem()}
                 ${offers.map((offer) => this.#offerItem(offer))}
                 ${needsYou.map((session) =>
                   this.#needsItem(session, alsoAsked.get(session.id) ?? [])
@@ -5173,6 +5207,109 @@ export class HelmApp extends LitElement {
    * one quiet line that opens the offer on the Dreams page. It stays until
    * the user answers it there, or it lapses.
    */
+  /** Runs the idle sweep now, from the menu, and says what came of it. */
+  #tidy(): void {
+    void this.#command({ kind: "idle-sweep", action: "run" }, "idle-sweep")
+      .then((receipt) => {
+        if (receipt.status !== "succeeded") return;
+        this.#note(sweepResult(this.#idleSweep));
+        if (this.#idleSweep.rows.length > 0) this.#sweepOpen = true;
+        this.requestUpdate();
+      });
+  }
+
+  /**
+   * The idle sweep's one item in Needs you (docs/idle-sweep.md): what it
+   * archived and nudged, each with Undo, and the sessions it asks about,
+   * each with Archive anyway and Keep. Only those asks make it wait on the
+   * user; Clear puts it away.
+   */
+  #sweepItem(): TemplateResult | typeof nothing {
+    const status = this.#idleSweep;
+    const headline = sweepHeadline(status);
+    if (!headline) return nothing;
+    const waiting = sweepWaiting(status);
+    const answer = (
+      action: "undo" | "archive" | "keep" | "clear",
+      target?: string,
+    ) =>
+      void this.#command(
+        { kind: "idle-sweep", action, ...(target ? { target } : {}) },
+        `idle-sweep:${target ?? action}`,
+      );
+    const busy = (key: string) => this.#busy.has(`idle-sweep:${key}`);
+    return html`
+      <div class="session-entry needs-entry idle-sweep">
+        <div class="rail-line">
+          <button
+            class="plain session-row needs-item sweep-head"
+            aria-expanded="${this.#sweepOpen}"
+            title="What helm's idle sweep did with sessions idle for a day or more"
+            @click="${() => {
+              this.#sweepOpen = !this.#sweepOpen;
+              this.requestUpdate();
+            }}"
+          >
+            <span class="dot ${waiting ? "asks" : "spare"}"></span>
+            <span class="session-title">${headline}</span>
+          </button>
+        </div>
+        ${this.#sweepOpen
+          ? html`
+            <ul class="sweep-rows">
+              ${status.rows.map((row) =>
+                html`
+                  <li class="sweep-row ${row.state}">
+                    <a href="#/s/${row.sessionId}">${row.title}</a>
+                    <span class="sweep-label">${rowLabel(row)}</span>
+                    <div class="sweep-line">${row.line}</div>
+                    ${row.state !== "open"
+                      ? nothing
+                      : row.action === "archived"
+                      ? html`
+                        <button
+                          class="plain"
+                          ?disabled="${busy(row.sessionId)}"
+                          title="Bring it back; the sweep leaves it until it moves"
+                          @click="${() => answer("undo", row.sessionId)}"
+                        >Undo</button>
+                      `
+                      : row.action === "ask"
+                      ? html`
+                        <button
+                          class="plain"
+                          ?disabled="${busy(row.sessionId)}"
+                          @click="${() => answer("archive", row.sessionId)}"
+                        >Archive anyway</button>
+                        <button
+                          class="plain"
+                          ?disabled="${busy(row.sessionId)}"
+                          title="Leave it; the sweep does not ask again until it moves"
+                          @click="${() => answer("keep", row.sessionId)}"
+                        >Keep</button>
+                      `
+                      : nothing}
+                  </li>
+                `
+              )}
+              <li class="sweep-foot">
+                ${status.deferred > 0
+                  ? html`<span>${status.deferred} more next sweep</span>`
+                  : nothing}
+                <button
+                  class="plain"
+                  ?disabled="${busy("clear")}"
+                  title="Put this away. Asks not answered are left until they move."
+                  @click="${() => answer("clear")}"
+                >Clear</button>
+              </li>
+            </ul>
+          `
+          : nothing}
+      </div>
+    `;
+  }
+
   #offerItem(offer: SpareOffer): TemplateResult {
     const until = clockWithDay(offer.resetsAt);
     return html`

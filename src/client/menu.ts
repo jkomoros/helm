@@ -809,6 +809,10 @@ export interface HeaderMenuContext {
   running?: number;
   /** Opens Quota spend (24h): what spent each provider's quota (docs/spend.md). */
   openSpend?: () => void;
+  /** Runs the idle sweep now (docs/idle-sweep.md), where it is on. */
+  tidy?: () => void;
+  /** A sweep is running. */
+  tidying?: boolean;
 }
 
 /**
@@ -833,6 +837,17 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
         label: "Quota spend (24h)",
         title: "Which sessions spent each provider's quota in the last day",
         run: context.openSpend,
+      }]
+      : []),
+    ...(context.tidy
+      ? [{
+        kind: "action" as const,
+        label: context.tidying
+          ? "Tidying idle sessions…"
+          : "Tidy idle sessions",
+        title: "Look at sessions idle for a day or more now: archive what is " +
+          "done, nudge what can finish, and ask you about the rest",
+        run: context.tidy,
       }]
       : []),
     {

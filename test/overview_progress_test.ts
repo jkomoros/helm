@@ -214,7 +214,7 @@ Deno.test("comments frame the agent's quotes as its own, and keep them out of ty
   assertStringIncludes(input, "[helm: the user points you at 2 passages");
   assertStringIncludes(
     input,
-    "Passage 1, words from this session:\n> Write the fold\n",
+    "Passage [1], words from this session:\n> Write the fold\n",
   );
   assertStringIncludes(input, "Use the existing fold.");
   assertStringIncludes(input, "And keep it short.");

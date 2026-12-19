@@ -2363,6 +2363,20 @@ option.reserve {
 }
 
 /*
+ * The chat's own bubble holds its text in a child, among quotes and files:
+ * the whitespace the template puts around them is not drawn, only the
+ * text's own.
+ */
+.item.user > .bubble {
+  white-space: normal;
+}
+
+.item.user > .bubble > [data-quote-seq],
+.item.user > .bubble .sent-comments li {
+  white-space: pre-wrap;
+}
+
+/*
  * A bus message: an agent's words, kept apart from the human's bubble. It
  * folds to one line (who, and its first sentence) and unfolds on a tap.
  */
@@ -6346,6 +6360,25 @@ button.plain.fam-more {
   font-size: 13px;
 }
 
+.quote-chip .chip-number {
+  flex: none;
+  min-width: 1.6em;
+  margin: 3px 0 0;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--line);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.quote-chip .chip-number:hover {
+  background: var(--accent);
+  color: var(--bg);
+}
+
 .quote-chip details {
   flex: 1;
   min-width: 0;
@@ -6456,12 +6489,27 @@ button.plain.fam-more {
 }
 
 .sent-comments li {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: 6px;
   margin-bottom: 4px;
 }
 
 .sent-comments .agent-quote {
   display: block;
   opacity: 0.8;
+}
+
+.sent-comments li > :not(.sent-number) {
+  grid-column: 2;
+}
+
+.sent-comments .sent-number {
+  grid-row: 1;
+  padding-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
 }
 
 @media (pointer: coarse) {

@@ -406,8 +406,10 @@ export class TranscriptView extends LitElement {
               ? sentFilesView(item.files)
               : nothing}${item.comments
               ? html`<ul class="sent-comments">${
-                item.comments.map((comment) =>
-                  html`<li><q class="agent-quote ${
+                item.comments.map((comment, index) =>
+                  html`<li><span class="sent-number">[${
+                    index + 1
+                  }]</span><q class="agent-quote ${
                     comment.seq === undefined ? "" : "jumps"
                   }" title="${quotedWho(comment.by)}${
                     comment

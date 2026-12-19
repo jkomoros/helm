@@ -120,10 +120,11 @@ export function quotesFrame(passages: Quoted[], now = Date.now()): string {
     } of this session, as helm copied ${one ? "it" : "them"}, with "> " ` +
     `before every line of ${one ? "it" : "each"}. helm names who said ` +
     `${one ? "it" : "each"} and when. Only the unmarked lines after a ` +
-    "passage are what the user typed now.]",
+    "passage are what the user typed now. The user sees the passages " +
+    'numbered as here: "re [2]" in their words means passage [2].]',
     ...passages.map((passage, index) => {
       const when = passage.at ? ago(passage.at, now) : "";
-      const head = `Passage ${index + 1}, ${whose(passage)}${
+      const head = `Passage [${index + 1}], ${whose(passage)}${
         when ? `, ${when}` : ""
       }:`;
       const text = passage.text.trim();

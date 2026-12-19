@@ -16,6 +16,7 @@ import { SERVICE_WORKER } from "./service-worker.ts";
 import { ATTACHED_IMAGES, LOCAL_IMAGES } from "../host/images.ts";
 import { LOCAL_FILES, parseLocalFileHref } from "../host/html-files.ts";
 import type { PageAssets } from "./assets.ts";
+import { workingReport } from "./working.ts";
 import {
   authorize,
   KEY_HEADER,
@@ -842,6 +843,19 @@ export function createHandler(options: WebServerOptions) {
           keyOk: !needsKey ||
             keyMatches(request.headers.get(KEY_HEADER), localKey),
         }, { headers: headers("application/json", hostHeader) });
+      case "/working":
+        // The Mac app asks before it quits (apps/macos). It names sessions,
+        // so the local user presents the key, as a page's socket does.
+        if (
+          needsKey && !keyMatches(request.headers.get(KEY_HEADER), localKey)
+        ) {
+          return new Response("The local key is missing or wrong", {
+            status: 403,
+          });
+        }
+        return Response.json(workingReport(host.listSessions()), {
+          headers: headers("application/json", hostHeader),
+        });
       case "/ws":
         if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
           return new Response("Expected a WebSocket", { status: 426 });

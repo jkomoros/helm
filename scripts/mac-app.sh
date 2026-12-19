@@ -19,7 +19,8 @@ app="$here/dist/helm.app"
 
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-swiftc -O -o "$app/Contents/MacOS/helm" "$here/apps/macos/helm.swift"
+swiftc -O -parse-as-library -o "$app/Contents/MacOS/helm" \
+  "$here/apps/macos/helm.swift" "$here/apps/macos/quit-guard.swift"
 
 # The icon, drawn from the page's own at every size the Dock asks for.
 work=$(mktemp -d)

@@ -360,6 +360,21 @@ Deno.test("with a local key, this machine's socket must present it", async () =>
     (await (await fetch(`http://${base}/whoami`, { headers })).json()).keyOk;
   assertEquals(await who({}), false);
   assertEquals(await who({ "x-helm-key": key }), true);
+  // What the Mac app asks before it quits: keyed like the socket.
+  const working = (headers: Record<string, string>) =>
+    fetch(`http://${base}/working`, { headers });
+  const refused = await working({});
+  assertEquals(refused.status, 403);
+  await refused.body?.cancel();
+  assertEquals(await (await working({ "x-helm-key": key })).json(), {
+    count: 0,
+    titles: [],
+  });
+  const tailnet = await working({
+    "tailscale-user-login": "alice@example.com",
+    "x-forwarded-host": base,
+  });
+  assertEquals((await tailnet.json()).count, 0);
   await server.stop();
   await host.stop();
   store.close();

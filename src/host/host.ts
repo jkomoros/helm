@@ -297,6 +297,20 @@ import {
   RedCiError,
   RedCiWatch,
 } from "./red-ci.ts";
+import {
+  DEFAULT_IDLE_SWEEP_CONFIG,
+  IDLE_SWEEP_KIND,
+  IDLE_SWEEP_MODEL,
+  IDLE_SWEEP_REASON,
+  IDLE_SWEEP_TIMEOUT_MS,
+  IdleSweep,
+  type IdleSweepConfig,
+  SWEEP_ISSUER,
+  type SweepEvent,
+  type SweepFacts,
+  type SweepView,
+  wasNudged,
+} from "./idle-sweep.ts";
 import { archiveGate, gateWhy, MergeChecks } from "./archive-gate.ts";
 import {
   ciFailedNote,
@@ -462,6 +476,7 @@ import {
   type HostApi,
   type HostDescription,
   type HostNotification,
+  type IdleSweepCommand,
   type InputOrigin,
   type LifecycleStage,
   type LimitSample,
@@ -638,6 +653,8 @@ export interface HostConfig {
   lifecycle?: LifecycleConfig;
   /** The red CI watch (`red-ci.ts`). Left out, off. */
   redCi?: RedCiConfig;
+  /** The idle sweep (`idle-sweep.ts`). Left out, off. */
+  idleSweep?: IdleSweepConfig;
   /** Quiet mode (docs/quiet.md). Left out, its defaults. */
   quiet?: QuietConfig;
   /** Keep awake (`keep-awake.ts`). Left out, its defaults. */
@@ -1233,6 +1250,9 @@ function trialConfig(config: HostConfig): HostConfig {
     ...(config.coordinator
       ? { coordinator: { ...config.coordinator, enabled: false } }
       : {}),
+    ...(config.idleSweep
+      ? { idleSweep: { ...config.idleSweep, enabled: false } }
+      : {}),
   };
 }
 
@@ -1430,6 +1450,10 @@ export class AgentHost implements HostApi {
   /** Each targeted team's pace, as last reckoned. */
   #paces = new Map<string, Pace>();
   #redCi: RedCiWatch;
+  /** The idle sweep: what to do with sessions long idle (idle-sweep.ts). */
+  #idleSweep: IdleSweep;
+  /** What a linked worktree holds uncommitted. */
+  #worktreeChanges: typeof worktreeChanges;
   /** Quiet mode: a demo, a low battery (docs/quiet.md). */
   #quiet: Quiet;
   #keepAwake: KeepAwake | null = null;
@@ -1923,6 +1947,11 @@ export class AgentHost implements HostApi {
         }
         : {}),
     });
+    this.#worktreeChanges = options.worktreeChanges ?? worktreeChanges;
+    this.#idleSweep = this.#makeIdleSweep(
+      options.config.idleSweep ??
+        { ...DEFAULT_IDLE_SWEEP_CONFIG, enabled: false },
+    );
   }
 
   /** Starts the wait watch, and makes waits of `wait_for_green`'s old table. */
@@ -2255,6 +2284,7 @@ export class AgentHost implements HostApi {
     }
     this.#claims.start();
     this.#redCi.start();
+    this.#idleSweep.start();
     this.#quiet.start();
     this.#keepAwake?.start();
     // What a past run held mid-demo goes on; the next sample holds again
@@ -2681,6 +2711,7 @@ export class AgentHost implements HostApi {
     this.#bus?.stop();
     this.#claims.stop();
     this.#redCi.stop();
+    this.#idleSweep.stop();
     this.#quiet.stop();
     this.#keepAwake?.stop();
     this.#load?.stop();
@@ -2731,6 +2762,7 @@ export class AgentHost implements HostApi {
       spareOfferNever: this.#offerHolds.nevers(),
       suggestions: this.#suggestions(),
       redCi: this.#redCi.status(),
+      idleSweep: this.#idleSweep.status(),
       quiet: this.#quietStatus(),
       ...(this.#keepAwake ? { keepAwake: this.#keepAwake.status() } : {}),
       ...(this.#load ? { load: this.#load.status() } : {}),
@@ -3488,6 +3520,171 @@ export class AgentHost implements HostApi {
       await this.#give(this.#store.session(sessionId)!, text, origin);
     }).catch((error) =>
       console.error("helm: redirecting a session failed", sessionId, error)
+    );
+  }
+
+  /**
+   * The idle sweep (docs/idle-sweep.md): helm's side of it. What each
+   * session looks like to it, what gathering finds, the judge on the
+   * ranker's account, and the archive, unarchive and nudge it applies.
+   */
+  #makeIdleSweep(config: IdleSweepConfig): IdleSweep {
+    const seen = (iso: string | undefined | null) => {
+      const ms = iso ? Date.parse(iso) : NaN;
+      return Number.isFinite(ms) ? ms : null;
+    };
+    return new IdleSweep({
+      db: this.#store.database,
+      config,
+      now: this.#now,
+      held: () =>
+        this.#quiet.demo() || this.#quiet.lowBattery() || this.#draining,
+      views: () => {
+        const now = this.#now();
+        return this.#store.listSessions().filter((session) =>
+          !session.archived && session.role !== "claims"
+        ).map((session): SweepView => {
+          const attention = this.#attentionOf(session);
+          const awaits = attention.awaits?.kind;
+          const last = this.#store.event(session.id, session.lastSeq);
+          const parkedUntil = seen(session.parkedUntil);
+          return {
+            id: session.id,
+            parentId: session.parentId,
+            title: session.title,
+            provider: session.provider,
+            kind: this.#kindOf(session),
+            role: session.role,
+            archived: session.archived,
+            status: session.status,
+            lastActivity: Math.max(
+              seen(session.updatedAt) ?? 0,
+              seen(last?.ts) ?? 0,
+            ),
+            lastHuman: seen(this.#store.lastHumanPrompt(session.id)?.ts),
+            waiting: this.#waits.openOf(session.id) !== null,
+            held: session.heldCount > 0 || session.overage === "held",
+            timed: (session.parked && parkedUntil !== null &&
+              parkedUntil > now) ||
+              (!!session.deadline && !session.deadline.firedAt),
+            needsYou: !attention.asks
+              ? null
+              : awaits === "action" || awaits === "pitch" || awaits === "plan"
+              ? "decision"
+              : "question",
+            unread: attention.unread,
+            archiveAsked: session.archiveRequest?.reason ?? null,
+            lastSeq: session.lastSeq,
+            sweptSeq:
+              this.#store.lastEventOfKind(session.id, IDLE_SWEEP_KIND)?.seq ??
+                null,
+          };
+        });
+      },
+      facts: async (view, now): Promise<SweepFacts> => {
+        const session = this.#requireSession(view.id);
+        let pulls: SweepFacts["pulls"] = [];
+        let gate: string | null = null;
+        if (view.kind === "code") {
+          const details = await this.sessionDetails(view.id, true);
+          if (details) {
+            pulls = details.pulls.map((pull) => ({
+              number: pull.number,
+              state: pull.state,
+            }));
+            const found = await archiveGate(
+              details,
+              this.#mergeChecks,
+              session.cwd,
+              now,
+            );
+            // Nobody watches the sweep: what cannot be read refuses.
+            gate = found.unfinished.length > 0
+              ? gateWhy(found)
+              : found.unknown
+              ? `helm could not read its pull requests (${found.unknown})`
+              : null;
+          }
+        }
+        const notDone = this.#bus
+          ? this.#bus.whyNotDone(view.id)
+          : ((changes) =>
+            changes
+              ? `has ${changes.files.length} uncommitted file(s) in its ` +
+                `worktree ${changes.root}`
+              : null)(this.#worktreeChanges(session.cwd));
+        const liveBelow = (this.#bus?.descendants(view.id) ?? [])
+          .filter((one) => !one.archived).map((one) => one.id);
+        const own = this.limits().filter((limit) =>
+          limit.profile === session.profile
+        );
+        return {
+          ...view,
+          idleMs: now - view.lastActivity,
+          goal: this.#overviewOf(view.id).goal.text(),
+          lastWords: this.#lastAgentText(view.id),
+          pulls,
+          gate,
+          notDone,
+          liveBelow,
+          nudged: this.#store.eventsOfKinds(view.id, [IDLE_SWEEP_KIND], 0)
+            .some((event) => wasNudged(event.native)),
+          canNudge: !this.#spendsCredits(session.profile) &&
+            blockedUntil(own, now) === null && !shortRisk(own, now),
+        };
+      },
+      judge: async (system, prompt) => {
+        const profile = this.#rankerProfile();
+        if (!profile) return null;
+        const call = this.#callAgent({
+          kind: "idle-sweep",
+          model: IDLE_SWEEP_MODEL,
+          system,
+          prompt,
+          title: "Idle sweep",
+          timeoutMs: IDLE_SWEEP_TIMEOUT_MS,
+          profile,
+        });
+        return (await call.result).text;
+      },
+      log: (sessionId, event: SweepEvent) => {
+        const what = event.by === "user"
+          ? event.line
+          : `Idle sweep: ${event.action} — ${event.line}`;
+        this.#append(
+          sessionId,
+          helmEvent(IDLE_SWEEP_KIND, "system", what, { ...event }),
+        );
+      },
+      archive: (sessionId, issuedBy) =>
+        this.#archive(sessionId, true, issuedBy),
+      unarchive: (sessionId, issuedBy) =>
+        this.#archive(sessionId, false, issuedBy),
+      nudge: (sessionId, text) => this.#nudgeIdle(sessionId, text),
+      session: (sessionId) => {
+        const session = this.#store.session(sessionId);
+        return session
+          ? {
+            archived: session.archived,
+            lastHuman: seen(this.#store.lastHumanPrompt(sessionId)?.ts),
+          }
+          : null;
+      },
+      changed: (idleSweep) => this.#notify({ type: "idle-sweep", idleSweep }),
+    });
+  }
+
+  /** The idle sweep's one message to an idle session: a turn of its own. */
+  #nudgeIdle(sessionId: string, text: string): void {
+    this.#enqueue(sessionId, async () => {
+      const session = this.#store.session(sessionId);
+      if (!session || session.archived || session.status !== "idle") return;
+      const origin: InputOrigin = { kind: "system", reason: IDLE_SWEEP_REASON };
+      this.#recordPrompt(session, text, HELM_ISSUER, origin);
+      this.#setStatus(sessionId, "working");
+      await this.#give(this.#store.session(sessionId)!, text, origin);
+    }).catch((error) =>
+      console.error("helm: the idle sweep's nudge failed", sessionId, error)
     );
   }
 
@@ -4926,7 +5123,7 @@ export class AgentHost implements HostApi {
         command.kind === "start-team" || command.kind === "team" ||
         command.kind === "spare-offer" ||
         command.kind === "set-quiet" || command.kind === "route" ||
-        command.kind === "set-keep-awake"
+        command.kind === "set-keep-awake" || command.kind === "idle-sweep"
       ? null
       : command.kind === "start" || command.kind === "red-ci" ||
           command.kind === "spend-spare"
@@ -4980,6 +5177,9 @@ export class AgentHost implements HostApi {
     if (command.kind === "red-ci") {
       // Belongs to a repository, not a session; a fix starts one of its own.
       outcome = this.#answerRedCi(command, sessionId);
+    } else if (command.kind === "idle-sweep") {
+      // Belongs to no session: the sweep's item, or one of its rows.
+      outcome = this.#answerIdleSweep(command);
     } else if (command.kind === "rescue-checkout") {
       // Belongs to no session, and changes nothing any session holds.
       outcome = (async () => {
@@ -6804,6 +7004,7 @@ export class AgentHost implements HostApi {
       | ClaimsCommand
       | RescueCheckoutCommand
       | RedCiCommand
+      | IdleSweepCommand
       | CheckProfileCommand
       | SetProfilePausedCommand
       | SetRepoWorktreeCommand
@@ -7234,6 +7435,8 @@ export class AgentHost implements HostApi {
           archived
             ? issuedBy.startsWith("session:")
               ? "Archived by the session that started it"
+              : issuedBy === SWEEP_ISSUER
+              ? "Archived by helm's idle sweep"
               : "Archived"
             : "Unarchived",
           {
@@ -8382,7 +8585,7 @@ export class AgentHost implements HostApi {
       kind: "system",
       reason: call.kind === "templates" || call.kind === "coordinator" ||
           call.kind === "wait-judge" || call.kind === "resume-rank" ||
-          call.kind === "route"
+          call.kind === "route" || call.kind === "idle-sweep"
         ? call.kind
         : "claims",
     });
@@ -8445,6 +8648,43 @@ export class AgentHost implements HostApi {
         ? event.result.trim().slice(0, 200)
         : String(event.subtype);
       call.reject(new Error(`The agent did not answer: ${said}`));
+    }
+  }
+
+  /** The user's word on the idle sweep (docs/idle-sweep.md). */
+  async #answerIdleSweep(
+    command: IdleSweepCommand,
+  ): Promise<Record<string, unknown>> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError("idle-sweep-human", "Only the user answers it.");
+    }
+    try {
+      switch (command.action) {
+        case "run":
+          if (this.#draining) {
+            throw new Error("helm is waiting to restart; sweep after.");
+          }
+          await this.#idleSweep.run();
+          return {};
+        case "clear":
+          this.#idleSweep.clear(command.issuedBy);
+          return {};
+        default:
+          if (!command.target) throw new Error("Which session?");
+          this.#idleSweep.answer(
+            command.action,
+            command.target,
+            command.issuedBy,
+          );
+          return {};
+      }
+    } catch (error) {
+      if (error instanceof CommandError) throw error;
+      throw new CommandError(
+        "idle-sweep",
+        error instanceof Error ? error.message : String(error),
+      );
     }
   }
 

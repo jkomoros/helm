@@ -58,6 +58,7 @@ import {
   type FamilyLanding,
   type HeldAct,
   type HostDescription,
+  type IdleSweepStatus,
   type KeepAwakeStatus,
   type LoadStatus,
   type MachineDescription,
@@ -214,6 +215,8 @@ export type ServerMessage =
   | { type: "checkout"; checkout: CheckoutReport | null }
   /** The red CI watch's cards changed. */
   | { type: "red-ci"; redCi: RedCiStatus }
+  /** The idle sweep's item changed, or a sweep started or ended. */
+  | { type: "idle-sweep"; idleSweep: IdleSweepStatus }
   /** Quiet mode changed. */
   | { type: "quiet"; quiet: QuietStatus }
   /** Keep awake changed: switched, or began or stopped holding. */
@@ -585,6 +588,10 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
   "red-ci": {
     repo: text(200),
     action: oneOf(["fix", "not-now", "off", "on"]),
+  },
+  "idle-sweep": {
+    action: oneOf(["run", "undo", "archive", "keep", "clear"]),
+    target: optional(SESSION_ID),
   },
   "prompt": {
     sessionId: SESSION_ID,

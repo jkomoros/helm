@@ -140,6 +140,7 @@ const SAMPLES: { [K in Command["kind"]]: Record<string, unknown> } = {
   "set-quiet": { until: null },
   "set-keep-awake": { on: false },
   "red-ci": { repo: "acme/app", action: "fix" },
+  "idle-sweep": { action: "undo", target: "s1" },
   "prompt": { sessionId: "s", text: "hi" },
   "feedback": { text: "hi" },
   "interrupt": { sessionId: "s" },

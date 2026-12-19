@@ -5195,6 +5195,15 @@ export class Bus {
       : [];
   }
 
+  /**
+   * Why a session is not done and clean, as `archive_child` checks it before
+   * archiving: null when it is. The idle sweep asks the same.
+   */
+  whyNotDone(sessionId: string): string | null {
+    const session = this.#port.store.session(sessionId);
+    return session ? this.#notDone(session) : "is not known to helm";
+  }
+
   /** Every session started, at any remove, by the one given. */
   descendants(sessionId: string): StoredSession[] {
     const sessions = this.#port.store.listSessions();

@@ -12,6 +12,8 @@ import type { Team, TeamStart } from "./teams.ts";
 import type { SpareOffer } from "./spare-offer.ts";
 import type { BurnReport } from "./spend-types.ts";
 import type { HeldProposal } from "./proposal.ts";
+import type { IdleSweepStatus } from "./idle-sweep.ts";
+export type { IdleSweepRow, IdleSweepStatus } from "./idle-sweep.ts";
 import type { SpareRun } from "./spare-run.ts";
 import type {
   ClaimAction,
@@ -2569,6 +2571,18 @@ export interface RedCiCommand extends CommandBase {
   action: "fix" | "not-now" | "off" | "on";
 }
 
+/**
+ * The user's word on the idle sweep (docs/idle-sweep.md): `run` sweeps now;
+ * `undo` brings back a session it archived, `archive` and `keep` answer a
+ * session it asks about, by `target`; `clear` puts its item away.
+ */
+export interface IdleSweepCommand extends CommandBase {
+  kind: "idle-sweep";
+  action: "run" | "undo" | "archive" | "keep" | "clear";
+  /** The session a row is about. */
+  target?: string;
+}
+
 /** What one session's processes use, from the load watch (`load.ts`). */
 export interface SessionLoad {
   sessionId: string;
@@ -2965,6 +2979,7 @@ export type Command =
   | SettleAssumptionCommand
   | SetGoalCommand
   | RedCiCommand
+  | IdleSweepCommand
   | SetQuietCommand
   | SetKeepAwakeCommand
   | ClaimsCommand;
@@ -3161,6 +3176,8 @@ export interface HostDescription {
   suggestions: TemplateSuggestions;
   /** Red default branches, and repositories the watch is off for. */
   redCi: RedCiStatus;
+  /** The idle sweep's item in Needs you, and when it last ran. */
+  idleSweep: IdleSweepStatus;
   /** Quiet mode: a demo, a low battery, or neither. */
   quiet: QuietStatus;
   /** Keep awake, on a helm that can hold the Mac awake. */
@@ -3255,6 +3272,7 @@ export type HostNotification =
   | { type: "spare-offers"; offers: SpareOffer[]; never: string[] }
   | { type: "template-suggestions"; suggestions: TemplateSuggestions }
   | { type: "red-ci"; redCi: RedCiStatus }
+  | { type: "idle-sweep"; idleSweep: IdleSweepStatus }
   | { type: "quiet"; quiet: QuietStatus }
   | { type: "keep-awake"; keepAwake: KeepAwakeStatus }
   | { type: "load"; load: LoadStatus }

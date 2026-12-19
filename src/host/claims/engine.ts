@@ -216,7 +216,8 @@ export interface AgentCall {
     | "coordinator"
     | "wait-judge"
     | "resume-rank"
-    | "route";
+    | "route"
+    | "idle-sweep";
   model: string;
   /** The whole system prompt. The agent gets no tools and no settings. */
   system: string;

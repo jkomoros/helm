@@ -31,6 +31,10 @@
     "pollMinutes": 5,
     "off": ["you/some-repo"]
   },
+  "idleSweep": {
+    "enabled": true,
+    "afterHours": 24
+  },
   "coordinator": {
     "enabled": true,
     "hotBurn": 5000000,

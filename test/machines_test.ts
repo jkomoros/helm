@@ -33,6 +33,16 @@ async function until(check: () => boolean, what: string): Promise<void> {
   throw new Error(`never happened: ${what}`);
 }
 
+/** Whether no process `pid` is left to signal. */
+function gone(pid: number): boolean {
+  try {
+    Deno.kill(pid, "SIGCONT");
+    return false;
+  } catch {
+    return true;
+  }
+}
+
 /** helm on loopback with one machine, `laptop`, linked to it for real. */
 async function rig({ graceMs = 60_000, silenceMs, localKey }: {
   graceMs?: number;
@@ -512,7 +522,9 @@ Deno.test(
         const child = Number(Deno.readTextFileSync(pid));
         await stop();
         assert((await ran).text.startsWith("Stopped by the user."));
-        assertThrows(() => Deno.kill(child, "SIGCONT"));
+        // The group was signalled; under load the child may take a moment
+        // to end and be reaped.
+        await until(() => gone(child), "the child is gone");
         Deno.removeSync(pid);
       }
     } finally {
@@ -656,14 +668,10 @@ Deno.test("a machine taken back while away stops its command on return, helm res
         }
         if (restart) await helm.restartHome();
         await helm.back();
-        await until(() => {
-          try {
-            Deno.kill(read(), "SIGCONT");
-            return false;
-          } catch {
-            return true;
-          }
-        }, `it stops: ${how}, restart ${restart}`);
+        await until(
+          () => gone(read()),
+          `it stops: ${how}, restart ${restart}`,
+        );
       } finally {
         await helm.stop();
       }
@@ -725,14 +733,7 @@ Deno.test("a command does not outlive the program that runs it", async () => {
   await until(() => read() > 0, "it starts");
   child.kill("SIGKILL");
   await child.status;
-  await until(() => {
-    try {
-      Deno.kill(read(), "SIGCONT");
-      return false;
-    } catch {
-      return true;
-    }
-  }, "the command goes with it");
+  await until(() => gone(read()), "the command goes with it");
   Deno.removeSync(dir, { recursive: true });
 });
 

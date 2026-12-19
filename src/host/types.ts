@@ -1365,6 +1365,37 @@ export interface SessionOverview {
    * The words the user kept, oldest first (`keepers.ts`). Left out, none.
    */
   keepers?: OverviewKeeper[];
+  /**
+   * How far the turn it is running has got, while it works. Left out when
+   * it rests or the turn has shown nothing yet.
+   */
+  turn?: OverviewTurn;
+}
+
+/** One item of a session's own plan, as its provider's todo list has it. */
+export interface PlanItem {
+  text: string;
+  state: "done" | "doing" | "todo";
+}
+
+/**
+ * How far the turn a session is running has got (`turn-progress.ts`), for
+ * the overview's Progress section: shown while it works.
+ */
+export interface OverviewTurn {
+  /** When the turn began (ISO): its first event after the turn before. */
+  startedAt: string | null;
+  /** Its provider's todo list as last set this turn; null for none. */
+  plan: PlanItem[] | null;
+  /** The newest few steps, newest first, a line each. */
+  steps: { seq: number; at: string; text: string; failed?: boolean }[];
+  /** Steps this turn not among those shown. */
+  more: number;
+  /** Commits it made this turn, files it changed, PRs opened and merged. */
+  commits: number;
+  files: number;
+  opened: number[];
+  merged: number[];
 }
 
 /** Words the user kept from a notes session, for its Keepers list. */

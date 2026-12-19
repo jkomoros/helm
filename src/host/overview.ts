@@ -19,6 +19,13 @@ import { GOAL_KINDS, GoalFold } from "./goal.ts";
 import { KEEPER_KIND, type KeeperEvent } from "./keepers.ts";
 import { markStale } from "./mark-stale.ts";
 import {
+  closedWith,
+  openedFailed,
+  PLAN_KINDS,
+  providerInput,
+  TurnProgress,
+} from "./turn-progress.ts";
+import {
   DECIDED_KIND,
   type DecidedEvent,
   MARK_DISMISSED_KIND,
@@ -72,7 +79,13 @@ export const OVERVIEW_KINDS = [
   ...GOAL_KINDS,
 ];
 /** The kinds it reads only since the newest turn end: open tool calls. */
-export const TOOL_KINDS = ["assistant", "tool_use", "tool_result", "user"];
+export const TOOL_KINDS = [
+  "assistant",
+  "tool_use",
+  "tool_result",
+  "user",
+  ...PLAN_KINDS,
+];
 
 const KINDS = new Set([...OVERVIEW_KINDS, ...TOOL_KINDS]);
 
@@ -118,27 +131,11 @@ function opened(event: EventRecord): [string, OpenTool][] {
     return [[event.toolUseId, {
       seq: event.seq,
       name: event.toolName ?? "tool",
-      input: {},
+      input: providerInput(event),
       text: event.text,
     }]];
   }
   return [];
-}
-
-/** The tool calls a provider event closes. */
-function closed(event: EventRecord): string[] {
-  const native = isRecord(event.native) ? event.native : {};
-  const message = isRecord(native.message) ? native.message : {};
-  if (native.type === "user" && Array.isArray(message.content)) {
-    return message.content.filter(isRecord)
-      .filter((block) =>
-        block.type === "tool_result" && typeof block.tool_use_id === "string"
-      )
-      .map((block) => block.tool_use_id as string);
-  }
-  return event.kind === "tool_result" && event.toolUseId
-    ? [event.toolUseId]
-    : [];
 }
 
 function clipLine(text: string, max = 80): string {
@@ -163,14 +160,14 @@ export function activityOf(
     return "";
   };
   const file = (key = "file_path") => {
-    const path = pick(key, "notebook_path", "path");
+    const path = pick(key, "notebook_path", "path", "Path");
     return path ? basename(path) : "";
   };
   const short = name.replace(/^mcp__[^_]+(?:_[^_]+)*?__/, "");
   switch (name) {
     case "Bash":
     case "Shell": {
-      const command = pick("command") || text || "";
+      const command = pick("command", "CommandLine") || text || "";
       return command ? `running ${clipLine(command, 60)}` : "running a command";
     }
     case "Edit":
@@ -197,6 +194,7 @@ export function activityOf(
     case "AskUserQuestion":
       return "asking you";
     case "TodoWrite":
+    case "update_steps":
       return "updating its plan";
     case "mcp__helm__spawn_session":
       return "starting a sub-agent";
@@ -305,6 +303,8 @@ export class OverviewFold {
   goal = new GoalFold();
   /** The words the user kept and has not taken off, by their keep's seq. */
   keepers = new Map<number, OverviewKeeper>();
+  /** How far the turn it is running has got: started over at each end. */
+  turn = new TurnProgress();
   #open = new Map<string, OpenTool>();
 
   /** Takes one event in; true if anything an overview shows changed. */
@@ -369,6 +369,8 @@ export class OverviewFold {
         return true;
       }
       case "helm.prompt": {
+        // Any prompt after a turn's end starts the next one.
+        if (event.seq > this.lastTurnEnd) this.turn.saw(event);
         // Only what the user typed: helm's and other sessions' prompts are
         // not the user moving on. (As the bus's `humanTyped`, kept a leaf.)
         const native = event.native;
@@ -443,12 +445,22 @@ export class OverviewFold {
       }
       // A turn's end closes whatever it left open.
       this.#open.clear();
+      this.turn.reset();
       return true;
     }
-    let changed = false;
-    for (const id of closed(event)) changed = this.#open.delete(id) || changed;
+    if (event.seq <= this.lastTurnEnd) return false;
+    this.turn.saw(event);
+    let changed = this.turn.planned(event);
+    for (const [id, outcome] of closedWith(event)) {
+      const tool = this.#open.get(id);
+      if (!tool) continue;
+      this.#open.delete(id);
+      this.turn.finished(event, tool, outcome);
+      changed = true;
+    }
     for (const [id, tool] of opened(event)) {
       this.#open.set(id, tool);
+      this.turn.opened(tool, openedFailed(event));
       changed = true;
     }
     return changed;
@@ -862,6 +874,7 @@ export function composeOverview(
     }
   }
 
+  const turn = root.fold.turn.view();
   // The ones the user dismissed are kept apart, for "N earlier" alone.
   const allMarks = root.fold.view(reviewOf(reviewers), true, proposalState);
   return {
@@ -882,6 +895,7 @@ export function composeOverview(
     ...(root.fold.keepers.size > 0
       ? { keepers: [...root.fold.keepers.values()] }
       : {}),
+    ...(busy(self.status) && turn ? { turn } : {}),
   };
 }
 

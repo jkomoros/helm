@@ -66,7 +66,7 @@ Deno.test("stages run PR, CI, landed in order, from pulls and landing", () => {
     "CI:pending",
     "landed:pending",
   ]);
-  assertEquals(open.stages[2].detail, "2 commits not landed");
+  assertEquals(open.stages[2].detail, "2 commits");
   assertEquals([open.landed, open.commit], [false, null]);
   const failing = changeStages(
     member({ pulls: [pull({ checks: "failing", failed: 1 })] }),

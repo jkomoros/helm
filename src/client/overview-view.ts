@@ -22,6 +22,8 @@ import type {
   OverviewMember,
   OverviewProgress,
   OverviewProposal,
+  OverviewTurn,
+  PlanItem,
   PullSummary,
   SessionOverview,
   SessionRecord,
@@ -59,6 +61,7 @@ import {
   staleNote,
   statusLine,
   turnsAgo,
+  turnStats,
   waitingOnTitle,
   type WritingMark,
 } from "./overview-model.ts";
@@ -170,6 +173,8 @@ export interface OverviewContext {
   /** The user writes the session's goal; resolves true once it is kept. */
   setGoal: (text: string) => Promise<boolean>;
   refreshLanding: () => void;
+  /** Opens the session's transcript, at its end. */
+  openChat?: () => void;
   refill: (sessionId: string) => void;
   /** The user is done with a session's change notice, without opening it. */
   dismissLifecycle: (sessionId: string) => void;
@@ -1058,9 +1063,40 @@ const LONG_REPLY_CHARS = 700;
 function replyCard(
   reply: NonNullable<ReturnType<typeof latestReply>>,
   context: OverviewContext,
+  /**
+   * It is the turn before's last word and a new turn runs: folded to its
+   * header, which says so, until opened.
+   */
+  previous = false,
 ): TemplateResult {
   const key = `reply:${reply.seq}`;
   const open = context.open.has(key);
+  if (previous) {
+    const shut = !context.open.has(`${key}:previous`);
+    const latest = context.overview?.latest;
+    const at = latest?.seq === reply.seq ? latest.at : null;
+    return html`
+      <article class="ov-card latest previous ${shut ? "shut" : ""}">
+        <header>
+          <button class="plain fold" aria-expanded="${!shut}" @click="${() =>
+            context.toggle(`${key}:previous`)}">
+            <span class="mark-label unmarked">latest reply</span>
+            <span class="muted">from the previous turn${at
+              ? html`
+                · ${ago(at)}
+              `
+              : nothing}</span>
+            <span class="chev">${shut ? "▸" : "▾"}</span>
+          </button>
+        </header>
+        ${shut ? nothing : html`
+          <div class="ov-text" data-comment-on="reply"
+            data-reply="${reply
+              .seq}">${markdown(reply.text, context.session.id)}</div>
+        `}
+      </article>
+    `;
+  }
   // A question session's answer is the work: shown whole.
   const answer = context.session.kind === "question";
   const long = !answer &&
@@ -2284,6 +2320,82 @@ function showDraft(event: Event): void {
   });
 }
 
+const PLAN_MARK: Record<PlanItem["state"], TemplateResult> = {
+  done: icon("check"),
+  doing: html`<span class="doing-dot"></span>`,
+  todo: icon("circle"),
+};
+
+/**
+ * How far the running turn has got, for a session at work: its own plan as
+ * its provider's todo list has it, the last few steps a line each, newest
+ * first, and the turn's counts. "More in Chat" opens the transcript, whose
+ * end is where these steps are.
+ */
+function progressSection(
+  turn: OverviewTurn,
+  context: OverviewContext,
+): TemplateResult {
+  const stats = turnStats(turn);
+  const plan = turn.plan;
+  const done = plan?.filter((item) => item.state === "done").length ?? 0;
+  return html`
+    <section class="ov-progress" aria-label="Progress">
+      <header>
+        <h2>Progress</h2>
+        <span class="muted">${stats.join(" · ")}</span>
+      </header>
+      ${plan
+        ? html`
+          <div class="turn-plan">
+            <span class="muted plan-count">Plan · ${done}/${plan
+              .length} done</span>
+            <ol>
+              ${plan.map((item) =>
+                html`
+                  <li class="${item.state}"
+                    title="${item.state === "todo"
+                      ? "to do"
+                      : item.state}"><span class="plan-mark">${PLAN_MARK[
+                        item.state
+                      ]}</span><span>${item.text}</span></li>
+                `
+              )}
+            </ol>
+          </div>
+        `
+        : nothing}
+      ${turn.steps.length > 0
+        ? html`
+          <ol class="turn-steps">
+            ${turn.steps.map((step) =>
+              html`
+                <li class="${step.failed ? "failed" : ""}">
+                  <span class="step-text">${step.text}${step.failed
+                    ? html`
+                      <span class="step-failed">failed</span>
+                    `
+                    : nothing}</span>
+                  <span class="muted step-at">${ago(step.at)}</span>
+                </li>
+              `
+            )}
+          </ol>
+        `
+        : nothing}
+      ${turn.more > 0 && context.openChat
+        ? html`
+          <button class="plain more"
+            @click="${context.openChat}">${turn
+              .more} earlier step${turn.more === 1
+              ? ""
+              : "s"} · open Chat</button>
+        `
+        : nothing}
+    </section>
+  `;
+}
+
 /** The user's own newest message, drawn as theirs, clamped until opened. */
 function saidBlock(
   said: NonNullable<OverviewContext["said"]>,
@@ -2367,7 +2479,8 @@ export function overviewView(given: OverviewContext): TemplateResult {
     said: () => saidBlock(said!, layout.waiting, context),
     answer: () =>
       answerCards(overview.answers ?? [], overview.answered ?? 0, context),
-    reply: () => replyCard(reply!, context),
+    reply: () => replyCard(reply!, context, layout.previous),
+    progress: () => progressSection(overview.turn!, context),
   };
   const bottom = new Set(["answer", "said", "reply"]);
   return html`

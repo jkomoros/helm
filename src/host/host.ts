@@ -199,6 +199,7 @@ import {
   spendableForPeers,
 } from "./spare.ts";
 import { acpUpdate } from "./acp.ts";
+import { AWAITING_KINDS, awaitingReplies } from "./awaiting-replies.ts";
 import { healCwd, healNote, healText, lostAction } from "./heal.ts";
 import {
   addWorktree,
@@ -458,6 +459,10 @@ import {
   type ArchiveRequest,
   type ArchiveRequestEvent,
   type AttachedFile,
+  AWAITING_REPLY_END_KIND,
+  type AwaitingReply,
+  type AwaitingReplyCommand,
+  type AwaitingReplyEnd,
   BROWSER_ACT,
   type BurnFlag,
   type BusReceived,
@@ -1320,6 +1325,11 @@ export class AgentHost implements HostApi {
   #choosingFolder: Promise<string | null> | null = null;
   #store: Store;
   #drivers = new Map<ProviderId, AgentDriver>();
+  /** Each session's "Waiting on others", as of its newest event. */
+  #awaitingMemo = new Map<
+    string,
+    { lastSeq: number; items: AwaitingReply[] }
+  >();
   #config: HostConfig;
   #machines: Machines | null;
   #browser: Browser | null;
@@ -3415,6 +3425,7 @@ export class AgentHost implements HostApi {
       context: unfolded ? null : this.#contextOf(session).summary(),
       group: shownDir(session.groupRoot ?? session.repoRoot),
       ...this.#attentionOf(session),
+      ...this.#awaitingOf(session),
       ...this.#waitOf(session),
       ...this.#busVets(session),
       ...this.#heldOf(session),
@@ -3757,6 +3768,78 @@ export class AgentHost implements HostApi {
     }).catch((error) =>
       console.error("helm: carrying on a session failed", sessionId, error)
     );
+  }
+
+  /** Its messages the user sent, still waiting on a reply (memoized). */
+  #awaitingOf(session: StoredSession): { awaitingReplies?: AwaitingReply[] } {
+    if (session.archived || session.role === "claims") {
+      this.#awaitingMemo.delete(session.id);
+      return {};
+    }
+    let memo = this.#awaitingMemo.get(session.id);
+    // Read again only when an event that can change it came since: most
+    // new events (a streamed reply, a tool call) cannot.
+    const stale = !memo || (memo.lastSeq !== session.lastSeq &&
+      this.#store.eventsOfKinds(
+          session.id,
+          AWAITING_KINDS,
+          memo.lastSeq,
+          Number.MAX_SAFE_INTEGER,
+          1,
+        ).length > 0);
+    if (stale) {
+      // Most sessions never drafted a message: one read by kind says so.
+      const first = this.#store.eventsOfKinds(
+        session.id,
+        [WAITING_ON_USER_KIND],
+        0,
+        Number.MAX_SAFE_INTEGER,
+        Number.MAX_SAFE_INTEGER,
+      ).find((event) => (event.native as WaitingOnUserEvent)?.send);
+      const items = first
+        ? awaitingReplies(
+          this.#store.eventsOfKinds(
+            session.id,
+            AWAITING_KINDS,
+            first.seq - 1,
+            Number.MAX_SAFE_INTEGER,
+            Number.MAX_SAFE_INTEGER,
+          ),
+        )
+        : [];
+      memo = { lastSeq: session.lastSeq, items };
+    } else memo = { ...memo!, lastSeq: session.lastSeq };
+    this.#awaitingMemo.set(session.id, memo);
+    return memo.items.length > 0 ? { awaitingReplies: memo.items } : {};
+  }
+
+  /**
+   * The user passed on the reply to a message they sent for a session, or
+   * said none is needed: it leaves "Waiting on others".
+   */
+  #awaitingReply(
+    command: AwaitingReplyCommand,
+    sessionId: string,
+  ): Record<string, unknown> {
+    const session = this.#requireSession(sessionId);
+    this.#append(
+      sessionId,
+      helmEvent(
+        AWAITING_REPLY_END_KIND,
+        "system",
+        command.why === "replied"
+          ? "The reply to a message you sent was passed on"
+          : "No reply needed to a message you sent",
+        {
+          seq: command.seq,
+          why: command.why,
+          issuedBy: command.issuedBy,
+        } satisfies AwaitingReplyEnd,
+      ),
+    );
+    const now = this.#store.session(sessionId) ?? session;
+    this.#notify({ type: "session", session: this.#report(now) });
+    return {};
   }
 
   /** A session's own open wait, for its row and overview. */
@@ -5405,6 +5488,7 @@ export class AgentHost implements HostApi {
         command.kind === "panel-close" ||
         // The sidebar's own bookkeeping, which a turn need not finish first.
         command.kind === "clear-subagents" || command.kind === "set-read" ||
+        command.kind === "awaiting-reply" ||
         command.kind === "visit" ||
         command.kind === "set-parked" || command.kind === "set-private" ||
         // Its wake goes into the session's queue itself.
@@ -7366,6 +7450,8 @@ export class AgentHost implements HostApi {
         return Promise.resolve(this.#setGroup(command, sessionId));
       case "set-read":
         return Promise.resolve(this.#setRead(command, sessionId));
+      case "awaiting-reply":
+        return Promise.resolve(this.#awaitingReply(command, sessionId));
       case "visit": {
         this.#requireSession(sessionId);
         this.#store.recordVisit(sessionId, new Date().toISOString());

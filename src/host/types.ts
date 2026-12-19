@@ -411,6 +411,35 @@ export interface SendDraft {
 }
 
 /**
+ * The kind of the event that takes a message the user sent on an agent's
+ * behalf off "Waiting on others": they passed its reply back, or said none
+ * is needed (`awaiting-reply` command; src/host/awaiting-replies.ts).
+ */
+export const AWAITING_REPLY_END_KIND = "helm.awaiting-reply-end";
+
+/** The `native` of a `helm.awaiting-reply-end` event. */
+export interface AwaitingReplyEnd {
+  /** The seq of the draft's `helm.waiting-on-user` event. */
+  seq: number;
+  why: "replied" | "dismissed";
+  issuedBy?: string;
+}
+
+/**
+ * A message an agent drafted (`ask_user_to_send`) that the user marked Sent,
+ * whose reply nobody has passed back yet: a row of "Waiting on others".
+ */
+export interface AwaitingReply {
+  /** The seq of the draft's `helm.waiting-on-user` event: its id. */
+  seq: number;
+  to: string;
+  via: string;
+  message: string;
+  /** ISO: when the user marked it Sent. */
+  sentAt: string;
+}
+
+/**
  * What a session's turn ended waiting on the human for, besides a question:
  * something to do outside helm (`waiting_on_user`), a pitch or plan it
  * marked for their decision, or a wait of its own that reached its deadline
@@ -1033,6 +1062,11 @@ export interface RedirectView {
  * derives from its log.
  */
 export interface SessionRecord extends StoredSession {
+  /**
+   * Messages its agent drafted that the user sent, still waiting on the
+   * reply: the sidebar's "Waiting on others" (src/host/awaiting-replies.ts).
+   */
+  awaitingReplies?: AwaitingReply[];
   /**
    * What the provider is running for it now, in a turn or left running after
    * one: background commands and sub-agents. A session with any is still at
@@ -2134,6 +2168,18 @@ export interface VisitCommand extends CommandBase {
   sessionId: string;
 }
 
+/**
+ * The user passed on the reply to a message they sent for a session, or
+ * said none is needed: it leaves "Waiting on others".
+ */
+export interface AwaitingReplyCommand extends CommandBase {
+  kind: "awaiting-reply";
+  sessionId: string;
+  /** The draft's `helm.waiting-on-user` seq (`AwaitingReply.seq`). */
+  seq: number;
+  why: "replied" | "dismissed";
+}
+
 export interface SetReadCommand extends CommandBase {
   kind: "set-read";
   sessionId: string;
@@ -2954,6 +3000,7 @@ export type Command =
   | MoveCommand
   | SetGroupCommand
   | SetReadCommand
+  | AwaitingReplyCommand
   | VisitCommand
   | SetParkedCommand
   | SetPrivateCommand

@@ -390,10 +390,17 @@ Two halves with a narrow boundary between them, in one process for now.
   **More**), **Copy** (the whole text), **Open** (a link the agent gave to the
   app or thread) and **Sent**, and a box that passes the reply back as the
   user's own message. helm never sends it, and holds the session's request to be
-  archived until the draft is marked Sent. `request_approval` is one too, for an
-  act the agent stopped short of because it needs the user's go (merge, deploy,
-  send): Needs you shows an **Approve** card for it, even for a child, and
-  Approve gives the agent the user's words "Approved: <act>", which widen no
+  archived until the draft is marked Sent. Once Sent, it waits on the reply
+  under **Waiting on others**, a folded group below Needs you that counts toward
+  nothing and makes no sound (`src/host/awaiting-replies.ts`, read from the log,
+  so older drafts list too): who it went to, the session, when, its first line,
+  a box to pass the reply on, and **No reply needed**. ⌘J offers a reply to the
+  session waiting on the person its words name. It leaves when the reply is
+  passed, a wait of the session's naming the person fires, a newer message to
+  them is sent, or the session is archived. `request_approval` is one too, for
+  an act the agent stopped short of because it needs the user's go (merge,
+  deploy, send): Needs you shows an **Approve** card for it, even for a child,
+  and Approve gives the agent the user's words "Approved: <act>", which widen no
   permission. A turn that ends saying it "needs your go" in prose alone gets the
   same card, guessed from its words (`awaitingGo` in `attention.ts`). One that
   hands the user a step to do by hand ("copy this brief to your agents", "run

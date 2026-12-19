@@ -15,6 +15,7 @@
 import { html, LitElement, nothing } from "lit";
 import type { SessionRecord } from "../host/types.ts";
 import { moveSelection } from "./switch-rank.ts";
+import { awaitingMatches, awaitingRows } from "./awaiting.ts";
 import {
   LOCAL_PAUSE_MS,
   localMatches,
@@ -23,8 +24,15 @@ import {
   type Routed,
 } from "./quick-route-model.ts";
 
-/** A row of the list: one of the router's answers, or "ask the router". */
-type Row = RouteChoice | { kind: "ask" };
+/**
+ * A row of the list: one of the router's answers, "ask the router", or the
+ * reply to a message the user sent for a session, to the person the words
+ * name (awaiting.ts).
+ */
+type Row =
+  | RouteChoice
+  | { kind: "ask" }
+  | { kind: "reply"; sessionId: string; seq: number };
 
 export { isRouteKey, type Routed } from "./quick-route-model.ts";
 import type { Attachments } from "./attachments.ts";
@@ -51,6 +59,11 @@ export interface QuickRouteHost {
   route(text: string, fileNames: string[]): Promise<Routed | null>;
   /** Sends the text and files to a session as the user's message. */
   send(sessionId: string, text: string): Promise<boolean>;
+  /**
+   * Sends the text as the reply to a message the user sent for a session,
+   * and takes it off "Waiting on others".
+   */
+  passReply(sessionId: string, seq: number, text: string): Promise<boolean>;
   /**
    * Moves the text and files to the new-session form: started at once
    * (`go`), or left there to change.
@@ -186,9 +199,20 @@ export class QuickRoute extends LitElement {
   /** The rows ↑ ↓ move through: the router's answer, or the local matches. */
   #rows(): Row[] {
     if (this.#routed) return routeChoices(this.#routed);
+    // A reply from someone a session waits on goes to it first: typing
+    // "alice" finds the message sent to Alice.
+    const replies = awaitingMatches(
+      this.#query,
+      awaitingRows(this.#sessions.values()),
+    ).map((row): Row => ({
+      kind: "reply",
+      sessionId: row.session.id,
+      seq: row.seq,
+    }));
     const matches = localMatches(this.#query, this.#sessions.values());
-    if (matches.length === 0) return [];
+    if (matches.length === 0 && replies.length === 0) return [];
     return [
+      ...replies,
       { kind: "ask" },
       ...matches.map((session): Row => ({
         kind: "send",
@@ -203,6 +227,15 @@ export class QuickRoute extends LitElement {
     if (!host || this.#busy) return;
     if (choice.kind === "ask") return void this.#ask();
     const text = this.#text.trim();
+    if (choice.kind === "reply") {
+      this.#busy = true;
+      this.requestUpdate();
+      const sent = await host.passReply(choice.sessionId, choice.seq, text);
+      this.#busy = false;
+      if (sent) this.#done();
+      else this.requestUpdate();
+      return;
+    }
     if (choice.kind === "send") {
       this.#busy = true;
       this.requestUpdate();
@@ -279,6 +312,21 @@ export class QuickRoute extends LitElement {
           html`Ask the router which session should hear it`,
           "Ask",
         );
+      case "reply": {
+        const session = this.#sessions.get(choice.sessionId);
+        const sent = session?.awaitingReplies?.find((each) =>
+          each.seq === choice.seq
+        );
+        if (!session || !sent) return nothing;
+        return row(
+          html`
+            ${sent.to}'s reply to <strong>${session.title}</strong>
+            <span class="quick-route-reason">— it waits on the message you
+              sent ${sent.to} on ${sent.via}</span>
+          `,
+          "Pass on",
+        );
+      }
       case "send": {
         const session = this.#sessions.get(choice.sessionId);
         if (!session) return nothing;

@@ -1167,7 +1167,7 @@ export function humanTyped(event: EventRecord): boolean {
  * of its own (a note on an approval, feedback with its page), only the part
  * the user typed.
  */
-function typedWords(native: Record<string, unknown>): string {
+export function typedWords(native: Record<string, unknown>): string {
   const { typed, text } = native;
   return typeof typed === "string" ? typed : String(text ?? "");
 }

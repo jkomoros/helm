@@ -1,6 +1,6 @@
 import { assertEquals } from "@std/assert";
 import type { EventRecord, SessionRecord } from "../src/host/types.ts";
-import { awaitingReplies } from "../src/host/awaiting-replies.ts";
+import { awaitingReplies, nameWord } from "../src/host/awaiting-replies.ts";
 import {
   awaitingMatches,
   awaitingRows,
@@ -60,12 +60,8 @@ Deno.test("an unsent draft is not waiting on others", async () => {
 Deno.test("passing the reply on takes it off the list", async () => {
   const { r, id } = await sentDraft();
   const seq = record(r, id).awaitingReplies![0].seq;
-  await r.execute({
-    kind: "prompt",
-    sessionId: id,
-    text: "William replied on chat:\n\nyes",
-  });
-  // A message alone leaves it: the user may tell the session anything.
+  // A message that names no one leaves it: the user may tell it anything.
+  await r.execute({ kind: "prompt", sessionId: id, text: "also, fix CI" });
   assertEquals(record(r, id).awaitingReplies?.length, 1);
   await r.execute({
     kind: "awaiting-reply",
@@ -73,6 +69,13 @@ Deno.test("passing the reply on takes it off the list", async () => {
     seq,
     why: "replied",
   });
+  assertEquals(record(r, id).awaitingReplies, undefined);
+  await r.host.stop();
+});
+
+Deno.test("a reply typed in the composer that names the person ends it", async () => {
+  const { r, id } = await sentDraft("William Wilk");
+  await r.execute({ kind: "prompt", sessionId: id, text: "william says yes" });
   assertEquals(record(r, id).awaitingReplies, undefined);
   await r.host.stop();
 });
@@ -182,6 +185,13 @@ Deno.test("a wait that names the person, fired, ends it; others do not", () => {
       .length,
     1,
   );
+  // Only the first word of the name: "Wilk" alone, or a word like "the",
+  // does not count.
+  assertEquals(
+    awaitingReplies([...sent, wait("w5", "Wilk's PR"), end("w5", "fired")])
+      .length,
+    1,
+  );
   assertEquals(
     awaitingReplies([
       ...sent,
@@ -237,4 +247,10 @@ Deno.test("rows: newest sent first, archived left out; matched by name", () => {
 Deno.test("firstLine: the first words, without marks", () => {
   assertEquals(firstLine("\n\n**Title:** Fix it\nmore"), "Title: Fix it");
   assertEquals(firstLine("- a list item"), "a list item");
+});
+
+Deno.test("nameWord: the first word that names someone", () => {
+  assertEquals(nameWord("the platform team"), "platform");
+  assertEquals(nameWord("William (Slack)"), "william");
+  assertEquals(nameWord("Al"), null);
 });

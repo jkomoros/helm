@@ -20,16 +20,21 @@
  *   said none is needed;
  * - a newer one to the same person is sent from the same session;
  * - a wait the session parked after it, whose summary names the person
- *   ("apply by alice"), fires: the reply came another way.
+ *   ("apply by alice"), fires: the reply came another way;
+ * - the user types the session a message that names the person ("alice
+ *   says yes"): the reply, passed on in its own composer.
+ *
+ * Mark as done or Stop waiting on the draft's card end its wait as Sent
+ * does, so they list it too; No reply needed takes it off.
  * An archived session lists none (the caller leaves it out).
  */
 
+import { fromHuman, humanTyped, typedWords } from "./bus.ts";
 import {
   AWAITING_REPLY_END_KIND,
   type AwaitingReply,
   type AwaitingReplyEnd,
   type EventRecord,
-  HELM_ISSUER,
   type SendDraft,
   WAIT_END_KIND,
   WAIT_KIND,
@@ -39,32 +44,36 @@ import {
   type WaitingOnUserEvent,
 } from "./types.ts";
 
+/** A prompt to the session, the user's or anyone's. */
+const PROMPT_KIND = "helm.prompt";
+
 /** The kinds of event the list is read from. */
 export const AWAITING_KINDS = [
   WAITING_ON_USER_KIND,
   WAIT_KIND,
   WAIT_END_KIND,
   AWAITING_REPLY_END_KIND,
+  PROMPT_KIND,
 ];
 
-/** Ended by the user's own press, not by helm or an agent. */
-function byUser(issuedBy: string | undefined): boolean {
-  return !!issuedBy && issuedBy !== HELM_ISSUER &&
-    !issuedBy.startsWith("session:");
+/** Words that name no one: "the platform team" is named by "platform". */
+const NOT_NAMES = new Set(["the", "and", "team", "folks", "via", "from"]);
+
+/**
+ * The word a summary or message names the person by: the first of their
+ * name's ("William Wilk" by "william"), so "Slack" in "William (Slack)"
+ * does not count.
+ */
+export function nameWord(to: string): string | null {
+  return to.toLowerCase().split(/[^\p{L}\p{N}]+/u).find((word) =>
+    word.length >= 3 && !NOT_NAMES.has(word)
+  ) ?? null;
 }
 
-/** The words of a name a wait's summary may mention: "Alice B." → alice. */
-function nameWords(to: string): string[] {
-  return to.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((word) =>
-    word.length >= 3
-  );
-}
-
-function mentions(summary: string, to: string): boolean {
-  const words = new Set(
-    summary.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean),
-  );
-  return nameWords(to).some((word) => words.has(word));
+function mentions(text: string, to: string): boolean {
+  const name = nameWord(to);
+  return !!name &&
+    text.toLowerCase().split(/[^\p{L}\p{N}]+/u).includes(name);
 }
 
 /** The list, from a session's events of `AWAITING_KINDS`, oldest first. */
@@ -95,7 +104,7 @@ export function awaitingReplies(events: EventRecord[]): AwaitingReply[] {
       case WAIT_END_KIND: {
         const end = native as unknown as WaitEndEvent;
         if (pending && pending.waitId === end.id) {
-          if (end.why === "cleared" && byUser(end.issuedBy)) {
+          if (end.why === "cleared" && fromHuman(end.issuedBy)) {
             const to = pending.send.to.toLowerCase();
             for (const each of [...sent]) {
               if (each.to.toLowerCase() === to) drop(each.seq);
@@ -114,6 +123,14 @@ export function awaitingReplies(events: EventRecord[]): AwaitingReply[] {
           for (const each of [...sent]) {
             if (each.follow === end.id) drop(each.seq);
           }
+        }
+        break;
+      }
+      case PROMPT_KIND: {
+        if (!humanTyped(event)) break;
+        const typed = typedWords(native);
+        for (const each of [...sent]) {
+          if (mentions(typed, each.to)) drop(each.seq);
         }
         break;
       }

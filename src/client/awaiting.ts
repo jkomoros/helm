@@ -43,7 +43,8 @@ export function firstLine(message: string): string {
 /**
  * The rows whose recipient a word of `text` names: "alice says yes" finds
  * the message sent to Alice. Words of three letters or more, from the start
- * of the name's words ("wilk" finds "William"), so a stray "a" finds none.
+ * of any of the name's words ("will" finds "William", "wilk" finds
+ * "William Wilk"), so a stray "a" finds none.
  */
 export function awaitingMatches(
   text: string,

@@ -3770,30 +3770,46 @@ export class AgentHost implements HostApi {
     );
   }
 
-  /** A session's own open wait, for its row and overview. */
   /** Its messages the user sent, still waiting on a reply (memoized). */
   #awaitingOf(session: StoredSession): { awaitingReplies?: AwaitingReply[] } {
-    if (session.archived || session.role === "claims") return {};
+    if (session.archived || session.role === "claims") {
+      this.#awaitingMemo.delete(session.id);
+      return {};
+    }
     let memo = this.#awaitingMemo.get(session.id);
-    if (memo?.lastSeq !== session.lastSeq) {
+    // Read again only when an event that can change it came since: most
+    // new events (a streamed reply, a tool call) cannot.
+    const stale = !memo || (memo.lastSeq !== session.lastSeq &&
+      this.#store.eventsOfKinds(
+          session.id,
+          AWAITING_KINDS,
+          memo.lastSeq,
+          Number.MAX_SAFE_INTEGER,
+          1,
+        ).length > 0);
+    if (stale) {
       // Most sessions never drafted a message: one read by kind says so.
-      const drafts = this.#store.eventsOfKinds(
+      const first = this.#store.eventsOfKinds(
         session.id,
         [WAITING_ON_USER_KIND],
         0,
-      ).filter((event) => (event.native as WaitingOnUserEvent)?.send);
-      const items = drafts.length === 0 ? [] : awaitingReplies(
-        this.#store.eventsOfKinds(
-          session.id,
-          AWAITING_KINDS,
-          drafts[0].seq - 1,
-          Number.MAX_SAFE_INTEGER,
-          5000,
-        ),
-      );
+        Number.MAX_SAFE_INTEGER,
+        Number.MAX_SAFE_INTEGER,
+      ).find((event) => (event.native as WaitingOnUserEvent)?.send);
+      const items = first
+        ? awaitingReplies(
+          this.#store.eventsOfKinds(
+            session.id,
+            AWAITING_KINDS,
+            first.seq - 1,
+            Number.MAX_SAFE_INTEGER,
+            Number.MAX_SAFE_INTEGER,
+          ),
+        )
+        : [];
       memo = { lastSeq: session.lastSeq, items };
-      this.#awaitingMemo.set(session.id, memo);
-    }
+    } else memo = { ...memo!, lastSeq: session.lastSeq };
+    this.#awaitingMemo.set(session.id, memo);
     return memo.items.length > 0 ? { awaitingReplies: memo.items } : {};
   }
 
@@ -3826,6 +3842,7 @@ export class AgentHost implements HostApi {
     return {};
   }
 
+  /** A session's own open wait, for its row and overview. */
   #waitOf(session: StoredSession): { wait?: WaitView } {
     // Made after the bus, which reports sessions while it starts.
     if (session.archived || !this.#waits) return {};

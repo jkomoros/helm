@@ -1,0 +1,299 @@
+import { assert, assertEquals } from "@std/assert";
+import {
+  Indicator,
+  type IndicatorChild,
+  indicatorEvents,
+  type IndicatorInput,
+  indicatorState,
+  noticeSeqs,
+} from "../src/host/indicator.ts";
+import { indicatorConfig } from "../src/config.ts";
+import { AgentHost } from "../src/host/host.ts";
+import { Store } from "../src/host/store.ts";
+import type { Command, SessionRecord } from "../src/host/types.ts";
+import type { UpdateStatus } from "../src/web/protocol.ts";
+import { FakeDriver } from "./fake-driver.ts";
+import { tempRepo } from "./git-repo.ts";
+
+const NOW = Date.parse("2026-01-05T12:00:00Z");
+
+function session(over: Partial<SessionRecord>): SessionRecord {
+  return {
+    id: "s1",
+    archived: false,
+    status: "idle",
+    parked: false,
+    role: null,
+    asks: false,
+    ...over,
+  } as SessionRecord;
+}
+
+function input(over: Partial<IndicatorInput> = {}): IndicatorInput {
+  return {
+    sessions: [],
+    held: [],
+    update: null,
+    draining: false,
+    restarting: false,
+    quiet: { demo: null, lowBattery: null } as IndicatorInput["quiet"],
+    redCi: null,
+    limits: [],
+    spareRuns: [],
+    keepAwake: null,
+    now: NOW,
+    ...over,
+  };
+}
+
+const offered = {
+  commit: "abc",
+  problem: null,
+  changes: [],
+  approved: false,
+  waitingFor: [],
+  canRestart: true,
+} as unknown as UpdateStatus;
+
+Deno.test("the picture counts sessions by status, parked apart, and what waits on the user", () => {
+  const state = indicatorState(input({
+    sessions: [
+      session({ id: "a", status: "working" }),
+      session({ id: "b", status: "working" }),
+      session({ id: "c", status: "idle", asks: true }),
+      session({
+        id: "d",
+        status: "idle",
+        asks: true,
+        awaits: { kind: "pitch" } as SessionRecord["awaits"],
+      }),
+      session({ id: "e", status: "idle", parked: true, asks: true }),
+      session({ id: "f", status: "working", archived: true }),
+      session({ id: "g", status: "working", role: "claims" }),
+    ],
+    held: [{ id: "h1", sessionId: "a" } as IndicatorInput["held"][number]],
+    limits: [
+      {
+        profile: "~/.claude",
+        window: "five_hour",
+        status: "allowed",
+        utilization: 0.42,
+        resetsAt: null,
+        updatedAt: "",
+      },
+      {
+        profile: "~/.codex",
+        window: "seven_day",
+        status: "allowed",
+        utilization: null,
+        resetsAt: null,
+        updatedAt: "",
+      },
+    ],
+    update: offered,
+  }));
+  assertEquals(state.sessions, {
+    working: 2,
+    listening: 0,
+    idle: 2,
+    waiting: 0,
+    error: 0,
+    parked: 1,
+  });
+  assertEquals(state.needsYou, {
+    count: 3,
+    asks: 1,
+    held: 1,
+    decisions: 1,
+    ciFailed: 0,
+  });
+  assertEquals(state.quota, [
+    { profile: "~/.claude", window: "five_hour", used: 0.42 },
+  ]);
+  assertEquals(state.quotaMax, 0.42);
+  assertEquals(state.update, "offered");
+});
+
+Deno.test("the update stage: draining and restarting win over the offer", () => {
+  assertEquals(indicatorState(input()).update, "none");
+  assertEquals(
+    indicatorState(input({ update: { ...offered, approved: true } })).update,
+    "accepted",
+  );
+  assertEquals(
+    indicatorState(input({ update: { ...offered, problem: "lint" } })).update,
+    "none",
+  );
+  assertEquals(
+    indicatorState(input({ update: offered, draining: true })).update,
+    "draining",
+  );
+  assertEquals(
+    indicatorState(input({ update: offered, restarting: true })).update,
+    "restarting",
+  );
+});
+
+Deno.test("events come from comparing pictures, and a notice is told once", () => {
+  const before = indicatorState(input());
+  const notice = {
+    seq: 7,
+    text: "Change landed: #12",
+    stage: "landed",
+    failed: false,
+  };
+  const sessions = [
+    session({ id: "a", status: "idle", asks: true, lifecycle: notice }),
+  ];
+  const after = indicatorState(input({
+    sessions,
+    update: offered,
+    redCi: {
+      cards: [{ repo: "acme/app", state: "red" }],
+      off: [],
+    } as unknown as IndicatorInput["redCi"],
+  }));
+  const names = (events: { name: string }[]) => events.map((e) => e.name);
+  const events = indicatorEvents(before, after, {
+    before: new Map(),
+    sessions,
+  }, NOW);
+  assertEquals(names(events), [
+    "needs-you",
+    "landed",
+    "red-main",
+    "update-offered",
+  ]);
+  assertEquals(events[1].text, "Change landed: #12");
+  // The same notice, already seen, is not told again; main going green is.
+  const green = indicatorState(input({ sessions, update: offered }));
+  assertEquals(
+    names(indicatorEvents(after, green, {
+      before: noticeSeqs(sessions),
+      sessions,
+    }, NOW)),
+    ["main-green"],
+  );
+});
+
+class FakeChild implements IndicatorChild {
+  lines: Record<string, unknown>[] = [];
+  killed = false;
+  #exit!: (code: number) => void;
+  exited = new Promise<number>((resolve) => this.#exit = resolve);
+  write(line: string): Promise<void> {
+    this.lines.push(JSON.parse(line));
+    return Promise.resolve();
+  }
+  kill(): void {
+    this.killed = true;
+    this.#exit(0);
+  }
+  die(): void {
+    this.#exit(1);
+  }
+}
+
+const tick = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+Deno.test("the pipe sends the picture on start and on change only, restarts a program that ends, and says it is stopping", async () => {
+  const children: FakeChild[] = [];
+  let current = input();
+  const indicator = new Indicator({
+    config: { command: ["strip"] },
+    input: () => current,
+    spawn: () => {
+      const child = new FakeChild();
+      children.push(child);
+      return child;
+    },
+    debounceMs: 1,
+    tickMs: 60_000,
+    backoffMs: 5,
+  });
+  indicator.start();
+  assertEquals(children[0].lines.map((l) => l.type), ["state"]);
+
+  indicator.poke();
+  await tick(10);
+  assertEquals(children[0].lines.length, 1, "no change, nothing sent");
+
+  current = input({ sessions: [session({ status: "idle", asks: true })] });
+  indicator.poke();
+  await tick(10);
+  assertEquals(
+    children[0].lines.slice(1).map((l) => l.name ?? l.type),
+    ["needs-you", "state"],
+  );
+
+  children[0].die();
+  await tick(30);
+  assertEquals(children.length, 2, "started again");
+  const fresh = children[1].lines[0] as { type: string; needsYou: unknown };
+  assertEquals(fresh.type, "state");
+  assertEquals((fresh.needsYou as { count: number }).count, 1);
+
+  await indicator.stop();
+  assertEquals(children[1].lines.at(-1)?.name, "stopping");
+  assert(children[1].killed);
+});
+
+Deno.test("indicator config: a list of words, ~ expanded, unknown keys refused", () => {
+  assertEquals(indicatorConfig(undefined), null);
+  const home = Deno.env.get("HOME");
+  assertEquals(indicatorConfig({ command: ["deno", "~/strip.ts"] }), {
+    command: ["deno", `${home}/strip.ts`],
+  });
+  for (const bad of [{ command: "strip" }, { command: [] }, { cmd: ["x"] }]) {
+    let threw = false;
+    try {
+      indicatorConfig(bad);
+    } catch {
+      threw = true;
+    }
+    assert(threw, JSON.stringify(bad));
+  }
+});
+
+Deno.test("the host tells the indicator its sessions, and that it is stopping", async () => {
+  const app = tempRepo("app");
+  const store = new Store(":memory:", () => new Date(NOW));
+  const child = new FakeChild();
+  let next = 0;
+  const host = new AgentHost({
+    store,
+    drivers: [new FakeDriver()],
+    config: {
+      profiles: ["~/.claude"],
+      defaultProfile: "~/.claude",
+      defaultMode: "auto",
+      defaultSandbox: false,
+      idleReleaseMinutes: 0,
+      nameSessions: false,
+      worktreesRoot: app.worktreesRoot,
+      indicator: { command: ["strip"] },
+    },
+    indicatorSpawn: () => child,
+    newId: () => `id-${++next}`,
+  });
+  await host.start();
+  const started = await host.execute({
+    id: "c1",
+    issuedBy: "local",
+    kind: "start",
+    cwd: app.dir,
+    prompt: "hello",
+    trustDirectory: true,
+  } as Command);
+  assertEquals(started.status, "succeeded", JSON.stringify(started));
+  const total = () => {
+    const states = child.lines.filter((l) => l.type === "state");
+    const s = states.at(-1)?.sessions as Record<string, number> | undefined;
+    return s ? Object.values(s).reduce((a, b) => a + b, 0) : 0;
+  };
+  for (let i = 0; i < 100 && total() === 0; i++) await tick(20);
+  assertEquals(total(), 1);
+  await host.stop();
+  assertEquals(child.lines.at(-1)?.name, "stopping");
+  assert(child.killed);
+});

@@ -5476,9 +5476,8 @@ export class Bus {
 
   /** Whether a family is parked: spent, or throttled for burning fast. */
   #isParked(root: StoredSession): boolean {
-    const { store } = this.#port;
-    return (store.lastEventOfKind(root.id, BUS_PARKED)?.seq ?? 0) >
-      (store.lastEventOfKind(root.id, BUS_REFILLED)?.seq ?? 0);
+    const { parked, refilled } = this.#port.store.busBurnState(root.id);
+    return (parked?.seq ?? 0) > (refilled?.seq ?? 0);
   }
 
   /** Refuses a spawn in a family the user or the burn watch throttled. */
@@ -5498,11 +5497,12 @@ export class Bus {
    */
   burnFlag(root: StoredSession): BurnFlag | null {
     if (root.parentId !== null) return null;
-    const { store } = this.#port;
-    const seq = (kind: string) =>
-      store.lastEventOfKind(root.id, kind)?.seq ?? 0;
-    const parked = store.lastEventOfKind(root.id, BUS_PARKED);
-    if (parked && parked.seq > seq(BUS_REFILLED)) {
+    const { parked, refilled, burn, burnOk } = this.#port.store.busBurnState(
+      root.id,
+    );
+    const refilledSeq = refilled?.seq ?? 0;
+    const parkedSeq = parked?.seq ?? 0;
+    if (parked && parkedSeq > refilledSeq) {
       const native = parked.native as BusParked;
       if (native?.reason !== "burn") return null;
       return {
@@ -5511,10 +5511,9 @@ export class Bus {
         auto: native.auto === true,
       };
     }
-    const burn = store.lastEventOfKind(root.id, BUS_BURN);
     if (
       !burn ||
-      burn.seq < Math.max(seq(BUS_BURN_OK), seq(BUS_PARKED), seq(BUS_REFILLED))
+      burn.seq < Math.max(burnOk?.seq ?? 0, parkedSeq, refilledSeq)
     ) {
       return null;
     }
@@ -6398,8 +6397,7 @@ export class Bus {
   #refill(root: StoredSession, issuedBy: string, how: string): void {
     const { store } = this.#port;
     const budget = this.#budget(root, store.listSessions());
-    const parked = (store.lastEventOfKind(root.id, BUS_PARKED)?.seq ?? 0) >
-      (store.lastEventOfKind(root.id, BUS_REFILLED)?.seq ?? 0);
+    const parked = this.#isParked(root);
     // Nothing spent and nothing parked: nothing to say.
     if (budget.left >= this.#config.unattendedTurns && !parked) return;
     this.#port.append([[

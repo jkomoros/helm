@@ -104,14 +104,15 @@ export function claimCommand(command: string[], repo: string, info: Info) {
 
 /**
  * What `claimCheck` said: a claim, `null` for none, or a problem in words.
- * Exit 0 needs a line `claimed <who> <url>`; exit 1 is no claim.
+ * Exit 0 needs a line `claimed <who> <url>` (`who` may be several words);
+ * exit 1 is no claim.
  */
 export function readClaim(
   outcome: CheckOutcome,
 ): TrackerClaim | null | { problem: string } {
   if (outcome.code === 1) return null;
   if (outcome.code === 0) {
-    const line = /^\s*claimed\s+(\S+)\s+(https?:\/\/\S+)/im.exec(
+    const line = /^\s*claimed\s+(\S.*?)\s+(https?:\/\/\S+)\s*$/im.exec(
       outcome.stdout,
     );
     if (line) return { who: line[1].slice(0, 100), url: line[2].slice(0, 500) };

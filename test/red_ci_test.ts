@@ -11,6 +11,7 @@ import {
   fixerBrief,
   fixesBreak,
   type PullRow,
+  readClaim,
   RedCiError,
   type RedCiOptions,
   RedCiWatch,
@@ -953,6 +954,18 @@ Deno.test("a claim check that fails, or says nothing readable, leaves the card a
   r3.timedOut = true;
   await w3.tick();
   assertEquals(s3.status.cards[0].state, "red");
+});
+
+Deno.test("readClaim: who may be several words", () => {
+  assertEquals(
+    readClaim({
+      code: 0,
+      stdout: "searching…\nclaimed Bob Smith (agent) https://t.example/7\n",
+      timedOut: false,
+    }),
+    { who: "Bob Smith (agent)", url: "https://t.example/7" },
+  );
+  assertEquals(readClaim({ code: 1, stdout: "", timedOut: false }), null);
 });
 
 Deno.test("a fix PR outranks a tracker claim", async () => {

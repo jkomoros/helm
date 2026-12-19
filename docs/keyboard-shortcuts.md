@@ -114,6 +114,7 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 | **`/`**   | Filter sessions                                             | New: a filter field at the top of the sidebar (phase 5) |
 | `f`       | Feedback                                                    | About the open session, if one is open                  |
 | `⇧M`      | Sounds on/off                                               | "Mute"                                                  |
+| `⇧Q`      | Quick pass: start one, or end it (asks first)               | docs/quick-pass.md                                      |
 | `⇧T`      | Theme: system → light → dark                                | New: a theme setting; until then not bound              |
 | `!`       | Press the update banner's primary button (Update, then Now) | Only while the banner offers it                         |
 

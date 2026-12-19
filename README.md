@@ -321,6 +321,11 @@ Two halves with a narrow boundary between them, in one process for now.
   updates and backups wait and agents are told to defer heavy commands.
   `docs/quiet.md` has the design.
 
+- `src/client/quick-pass.ts`: quick pass, the page's alone. The user gives Needs
+  you a few timed minutes (⋯ or `⇧Q`): one answer per session, and nothing new
+  shows until the pass ends; when time is up the page says so until they choose
+  Done or a confirmed Keep going. `docs/quick-pass.md` has the design.
+
 - `keep-awake.ts`: keep awake. While an agent is working (or was in the last
   `keepAwake.graceMinutes`), the Mac is on a charger of at least
   `keepAwake.minWatts` and its battery is charged or at `keepAwake.minPercent`,

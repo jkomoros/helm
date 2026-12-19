@@ -392,6 +392,13 @@ export const SHORTCUTS = [
     scope: "page",
   },
   {
+    id: "quick-pass",
+    keys: ["Q"],
+    label: "Quick pass: a few timed minutes on Needs you",
+    group: "App",
+    scope: "page",
+  },
+  {
     id: "close",
     keys: ["Escape"],
     label: "Close the topmost thing",

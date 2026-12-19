@@ -20,6 +20,17 @@ import {
   CODEX_ITEM_KIND,
   CODEX_USAGE_KIND,
 } from "./context.ts";
+import {
+  ATTENTION_FOLD,
+  type AttentionFold,
+  BURN_FOLD,
+  type BurnFoldState,
+  BUS_VETS_FOLD,
+  type FoldLog,
+  Folds,
+  STORE_FOLDS,
+  UNDELIVERED_BUS_FOLD,
+} from "./folds.ts";
 import { DELTA_KIND, DELTA_SUPERSEDING_KINDS } from "./normalize.ts";
 import { spokenText } from "./dialect.ts";
 import type { WatchEntry } from "./lifecycle-watch.ts";
@@ -593,10 +604,18 @@ export class Store {
   #db: DatabaseSync;
   #now: () => Date;
   #statements = new Map<string, StatementSync>();
+  #folds: Folds<FoldLog>;
 
-  constructor(path: string, now: () => Date = () => new Date()) {
+  constructor(
+    path: string,
+    now: () => Date = () => new Date(),
+    options?: { checkFolds?: boolean },
+  ) {
     this.#db = new DatabaseSync(path);
     this.#now = now;
+    this.#folds = new Folds(this.#foldLog(), STORE_FOLDS, {
+      check: options?.checkFolds,
+    });
     this.#db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
     this.#db.exec(SCHEMA);
     this.#migrate();
@@ -906,6 +925,7 @@ export class Store {
       session.deadline ? JSON.stringify(session.deadline) : null,
       session.teamId ?? null,
     );
+    this.#folds.drop(session.id);
     return this.session(session.id)!;
   }
 
@@ -1137,6 +1157,10 @@ export class Store {
    * thing its own agent said, and the newest input it was given.
    */
   attention(id: string): AttentionState | undefined {
+    return this.#folds.of(ATTENTION_FOLD, id);
+  }
+
+  #attentionFromLog(id: string): AttentionState | undefined {
     const row = this.#get(
       "SELECT seen_seq, done_seq FROM sessions WHERE id = ?",
       id,
@@ -1280,6 +1304,10 @@ export class Store {
         id,
       );
     }
+    this.#folds.peek<AttentionState | undefined, AttentionFold>(
+      ATTENTION_FOLD,
+      id,
+    )?.setSeen(seen);
   }
 
   /** What the driver needs to resume a session that `StoredSession` omits. */
@@ -1481,7 +1509,9 @@ export class Store {
    * a gap or a repeat.
    */
   appendEvent(sessionId: string, event: NewEvent): EventRecord {
-    return this.#transaction(() => this.#appendEvent(sessionId, event));
+    const record = this.#transaction(() => this.#appendEvent(sessionId, event));
+    this.#folds.apply(record);
+    return record;
   }
 
   /**
@@ -1489,9 +1519,11 @@ export class Store {
    * message are one fact.
    */
   appendEvents(entries: [sessionId: string, event: NewEvent][]): EventRecord[] {
-    return this.#transaction(() =>
+    const records = this.#transaction(() =>
       entries.map(([sessionId, event]) => this.#appendEvent(sessionId, event))
     );
+    for (const record of records) this.#folds.apply(record);
+    return records;
   }
 
   #appendEvent(sessionId: string, event: NewEvent): EventRecord {
@@ -1684,6 +1716,14 @@ export class Store {
    * pass on (`helm.bus.vetted` with `allow` false). Oldest first.
    */
   undeliveredBus(sessionId: string): EventRecord[] {
+    return this.#folds.of(UNDELIVERED_BUS_FOLD, sessionId);
+  }
+
+  #undeliveredBusFromLog(sessionId: string): {
+    received: EventRecord[];
+    delivered: Set<string | null>;
+    declined: Set<string | null>;
+  } {
     // Three reads by kind, joined here: a correlated NOT EXISTS over
     // json_extract was quadratic in the session's bus traffic, and this runs
     // on every status change (docs/perf.md).
@@ -1694,28 +1734,31 @@ export class Store {
          WHERE session_id = ? AND kind = 'helm.bus.vetted'
            AND NOT json_extract(native, '$.allow')`,
         sessionId,
-      ).map((row) => row.id),
+      ).map((row) => (row.id as string | null) ?? null),
     );
-    return this.#all(
+    const received = this.#all(
       `SELECT * FROM ${EVENTS} WHERE session_id = ? AND kind = 'helm.bus.received'
          AND json_extract(native, '$.delivery') IN ('prompt', 'logged')
        ORDER BY seq`,
       sessionId,
     ).map(eventFromRow).filter((event) => {
-      const id = (event.native as { messageId?: unknown })?.messageId;
+      const id = (event.native as { messageId?: unknown })?.messageId as
+        | string
+        | null;
       return !delivered.has(id) && !declined.has(id);
     });
+    return { received, delivered, declined };
   }
 
   /** The `native.messageId`s of a session's events of these kinds. */
-  #messageIds(sessionId: string, kinds: string[]): Set<unknown> {
+  #messageIds(sessionId: string, kinds: string[]): Set<string | null> {
     return new Set(
       this.#all(
         `SELECT message_id AS id FROM events
          WHERE session_id = ? AND kind IN (${kinds.map(() => "?").join(", ")})`,
         sessionId,
         ...kinds,
-      ).map((row) => row.id),
+      ).map((row) => (row.id as string | null) ?? null),
     );
   }
 
@@ -1762,15 +1805,46 @@ export class Store {
 
   /** How many messages helm holds for the user's yes, still unanswered. */
   busVetsOpen(sessionId: string): number {
+    return this.#folds.of(BUS_VETS_FOLD, sessionId);
+  }
+
+  #busVetsFromLog(sessionId: string): {
+    vets: (string | null)[];
+    answered: Set<string | null>;
+  } {
     const answered = this.#messageIds(sessionId, [
       "helm.bus.vetted",
       "helm.bus.delivered",
     ]);
-    return this.#all(
+    const vets = this.#all(
       `SELECT message_id AS id FROM events
        WHERE session_id = ? AND kind = 'helm.bus.vet'`,
       sessionId,
-    ).filter((row) => !answered.has(row.id)).length;
+    ).map((row) => (row.id as string | null) ?? null);
+    return { vets, answered };
+  }
+
+  /** The newest burn-watch and parking events of a family root. */
+  busBurnState(sessionId: string): BurnFoldState {
+    return this.#folds.of(BURN_FOLD, sessionId);
+  }
+
+  #burnFromLog(sessionId: string): BurnFoldState {
+    return {
+      parked: this.lastEventOfKind(sessionId, "helm.bus.parked"),
+      refilled: this.lastEventOfKind(sessionId, "helm.bus.refilled"),
+      burn: this.lastEventOfKind(sessionId, "helm.bus.burn"),
+      burnOk: this.lastEventOfKind(sessionId, "helm.bus.burn-ok"),
+    };
+  }
+
+  #foldLog(): FoldLog {
+    return {
+      attentionFromLog: (id) => this.#attentionFromLog(id),
+      busVetsFromLog: (id) => this.#busVetsFromLog(id),
+      undeliveredBusFromLog: (id) => this.#undeliveredBusFromLog(id),
+      burnFromLog: (id) => this.#burnFromLog(id),
+    };
   }
 
   /** Whether a session was ever sent a message, not a report, by another. */

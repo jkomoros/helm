@@ -60,30 +60,26 @@ export function usageRate(
  */
 export const ROOMY = 0.8;
 
-const WEEK_HOURS = 7 * 24;
-
 /**
  * How an account ranks as a place to start new work: lower `tier` first,
- * then higher `score`. 0 known room that lasts, 1 nothing known, 2 runs dry
- * first, 3 tight.
+ * then higher `score`, its projected headroom at its week's reset. 0 known
+ * room that lasts, 1 nothing known, 2 runs dry first, 3 tight.
  */
 export interface Placement {
   tier: 0 | 1 | 2 | 3;
   score: number;
-  /** With a week running and room: hours to its reset (at least 1). */
-  hours?: number;
-  /** With a week running and room: expected leftover at its reset. */
-  leftover?: number;
+  /** With room: the share of its week projected left at its reset. */
+  headroom?: number;
 }
 
 /**
  * Where an account with known room stands (`chooseProfile`'s rule, less its
  * 5-hour check): `load`, its tightest window, at `ROOMY` or over is tight;
- * otherwise its week decides. The expected leftover at the week's reset is
- * its room less what its own pace (`rate`) uses before then; spread over
- * the hours left, that is how fast the quota must be spent not to lose it.
- * With no week running, the room over a whole week, so accounts without
- * resets rank by how used they are.
+ * otherwise it scores its projected headroom at its week's reset: its room
+ * less what its own pace (`rate`) uses before then. One rule, so low use
+ * (more room) and a near reset (less time left to burn) both count, and the
+ * account least likely to run out before its week ends wins. With no week
+ * running, its room as it stands.
  */
 export function placement(
   load: number,
@@ -91,15 +87,17 @@ export function placement(
   now: number,
 ): Placement {
   if (load >= ROOMY) return { tier: 3, score: -load };
-  if (!week) return { tier: 0, score: (1 - load) / WEEK_HOURS };
-  const hours = Math.max((week.resetsAt - now) / HOUR, 1);
-  const leftover = 1 - week.used - week.rate * hours;
-  return {
-    tier: leftover < 0 ? 2 : 0,
-    score: leftover / hours,
-    hours,
-    leftover,
-  };
+  const headroom = week ? projectedHeadroom(week, now) : 1 - load;
+  return { tier: headroom < 0 ? 2 : 0, score: headroom, headroom };
+}
+
+/** The share of a week left at its reset, at its pace: `1 − used − rate × hours`. */
+export function projectedHeadroom(
+  week: { used: number; resetsAt: number; rate: number },
+  now: number,
+): number {
+  const hours = Math.max((week.resetsAt - now) / HOUR, 0);
+  return 1 - week.used - week.rate * hours;
 }
 
 /** Sorts placements best first; equal ones keep their order. */
@@ -128,7 +126,7 @@ export interface Gap {
  * The first stretch, within a week, when no account has room, if the
  * accounts' summed pace keeps up wherever it lands: each step's demand is
  * drawn from the account helm would place new work on (`placement`, as
- * `chooseProfile` ranks them: the quota soonest to go unused first),
+ * `chooseProfile` ranks them: the most projected headroom first),
  * spilling to the next in that order. An account resets to 0 at its reset and weekly after;
  * one with no week running starts one when first drawn on.
  */

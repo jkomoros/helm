@@ -325,12 +325,11 @@ export interface ProfileChoice {
 }
 
 /**
- * Why a profile was chosen, for the form to say: `resets-soonest` when its
- * week ends first of those with room to last it, so its quota is the one
- * that would go unused; `most-to-spare` when it is chosen for the room it
- * has; `default` when helm knew nothing and went by the configured default.
+ * Why a profile was chosen, for the form to say: `most-headroom` when it is
+ * the one projected to end its week with the most room left; `default` when
+ * helm knew nothing and went by the configured default.
  */
-export type PickReason = "resets-soonest" | "most-to-spare" | "default";
+export type PickReason = "most-headroom" | "default";
 
 export interface ProfilePick {
   profile: string;
@@ -342,16 +341,32 @@ export interface ProfilePick {
 /** How one profile stands as a place to start new work. */
 interface Standing extends Placement {
   profile: string;
-  /** Ms, the week's reset when known and still to come. */
-  resetsAt: number | null;
   detail: string | null;
+}
+
+/** A weekly window as it stands now, projected to its reset; null if unknown. */
+function weekOf(
+  limits: readonly ProfileLimit[],
+  window: string,
+  now: number,
+): { used: number; resetsAt: number; rate: number } | null {
+  const raw = limits.find((limit) => limit.window === window);
+  const live = raw && current(raw, now);
+  const used = live ? usedOf(live) : null;
+  if (!live || used === null || live.resetsAt === null) return null;
+  return {
+    used,
+    resetsAt: live.resetsAt * 1000,
+    rate: live.rate ?? usageRate([], live, now) ?? 0,
+  };
 }
 
 /**
  * Where a profile stands (`placement`): its tightest window (`profileLoad`)
- * decides if it is tight; on pace to hit a 5-hour limit, it runs dry first;
- * otherwise its week (its pace `rate`, else the week's average so far)
- * decides how much of its quota would go unused.
+ * decides if it is tight; otherwise its projected headroom at its week's
+ * reset, at its pace (`rate`, else the week's average so far), the tighter
+ * of the all-models week and, for top-tier work, that model's own week. On
+ * pace to hit a 5-hour limit, it runs dry first.
  */
 function standing(
   profile: string,
@@ -363,87 +378,77 @@ function standing(
   const own = limits.filter((limit) => limit.profile === profile);
   const known = profileLoad(own, now, topTier);
   const load = known ?? (state === "signed-in" ? 0 : null);
-  if (load === null) {
-    return { profile, tier: 1, score: 0, resetsAt: null, detail: null };
+  const name = shortProfile(profile);
+  if (load === null) return { profile, tier: 1, score: 0, detail: null };
+  if (load >= ROOMY) {
+    return {
+      profile,
+      ...placement(load, null, now),
+      detail: `${name}: ${Math.round(load * 100)}% used of its tightest limit`,
+    };
   }
-  // On pace to hit a short limit soon: after every account with room, and
-  // (its score being its load) after one only running short of its week.
-  const risk = load < ROOMY && shortRisk(own, now);
+  const weeks = [
+    { label: "week", week: weekOf(own, PRIMARY_WINDOW, now) },
+    ...(topTier
+      ? [{ label: "Fable week", week: weekOf(own, SCOPE_WINDOW, now) }]
+      : []),
+  ].flatMap(({ label, week }) =>
+    week ? [{ label, week, rank: placement(load, week, now) }] : []
+  ).sort((a, b) => a.rank.score - b.rank.score);
+  const binding = weeks[0];
+  const rank = binding?.rank ?? placement(load, null, now);
+  const risk = shortRisk(own, now);
   if (risk) {
     return {
       profile,
+      ...rank,
       tier: 2,
-      score: -load,
-      resetsAt: null,
-      detail: shortRiskTitle(risk, now).replace(/\. helm .*$/, ""),
+      detail: `${name}: ` +
+        shortRiskTitle(risk, now).replace(/\. helm .*$/, ""),
     };
   }
-  const raw = own.find((limit) => limit.window === PRIMARY_WINDOW);
-  const thisWeek = raw && current(raw, now);
-  const weekUsed = thisWeek ? usedOf(thisWeek) : null;
-  const week = thisWeek && weekUsed !== null && thisWeek.resetsAt !== null
-    ? {
-      used: weekUsed,
-      resetsAt: thisWeek.resetsAt * 1000,
-      rate: thisWeek.rate ?? usageRate([], thisWeek, now) ?? 0,
-    }
-    : null;
-  const rank = placement(load, week, now);
-  if (rank.tier === 3) {
+  if (!binding) {
     return {
       profile,
       ...rank,
-      resetsAt: null,
-      detail: `${Math.round(load * 100)}% used of its tightest limit`,
-    };
-  }
-  if (!week || rank.hours === undefined || rank.leftover === undefined) {
-    return {
-      profile,
-      ...rank,
-      resetsAt: null,
       detail: known === null
-        ? "signed in, no use yet"
-        : `${Math.round(load * 100)}% used`,
+        ? `${name}: signed in, no use yet`
+        : `${name}: ${Math.round(load * 100)}% used`,
     };
   }
-  const { hours, leftover } = rank;
-  const until = hours < 48
-    ? `${Math.round(hours)}h`
-    : `${Math.round(hours / 24)} days`;
-  const head = `${Math.round(week.used * 100)}% of the week used, resets in ` +
-    until;
+  const end = Math.round((1 - rank.score) * 100);
+  const reset = resetGlance(binding.week.resetsAt / 1000, now);
   return {
     profile,
     ...rank,
-    resetsAt: week.resetsAt,
-    detail: leftover < 0
-      ? `${head}; at its pace it runs out first`
-      : `${head}; at its pace ~${Math.round(leftover * 100)}% would go unused`,
+    detail: `${name}: on pace to end its ${binding.label} at ${end}%` +
+      (reset ? ` (resets ${reset})` : ""),
   };
 }
 
 /**
  * The profile new work starts on when none is chosen, and why: of
- * `profiles`, not the reserve ones and not one signed out, the one whose
- * quota is most at risk of going unused. In order:
+ * `profiles`, not the reserve ones and not one signed out, the one least
+ * likely to run out of quota before its week ends. One score: its projected
+ * use at its week's reset, `used + rate × hours left`, at its own pace
+ * (else the week's average so far); the most headroom left wins. Low use
+ * and a near reset both raise it, so there is no other ordering to weigh.
+ * In order:
  *
- * 1. Known room under `ROOMY` on every window, and not projected to run out
- *    of its week before it resets: the largest expected leftover at the
- *    reset per hour left (`standing`). Two at the same use go to the one
- *    resetting sooner; one about to reset beats a fresher one resetting late.
+ * 1. Known room under `ROOMY` on every window, and projected headroom at
+ *    the reset: the most headroom.
  * 2. One helm knows nothing of, neither figures nor login: it may be fresh,
  *    or used elsewhere, or signed out. One signed in with no figures has
  *    very likely not been used, and counts as 0% with no week running.
  * 3. Known room, but at its own pace out before its reset (its week, or a
- *    5-hour window on pace to hit its limit, `shortRisk`): the one that
- *    falls least short.
- * 4. At `ROOMY` or over on some window, or refusing: the least used.
+ *    5-hour window on pace to hit its limit, `shortRisk`): the most
+ *    headroom, that is the least short.
+ * 4. At `ROOMY` or over on some window: the least used.
  *
  * One blocked by its usage limit (`blockedUntil`) is not chosen at all:
  * new work there would only be refused until the limit lifts. The top-tier
  * model's own weekly limit counts only when the work will run that model
- * (`topTier`).
+ * (`topTier`), and then its week is projected too, the tighter one binding.
  *
  * Ties go to `preferred` (the configured default), then to the one listed
  * first, so with nothing known at all the configured default stands. Null
@@ -465,41 +470,32 @@ export function chooseProfile(
   const order = preferred !== undefined && profiles.includes(preferred)
     ? [preferred, ...profiles.filter((profile) => profile !== preferred)]
     : profiles;
-  const open: Standing[] = [];
+  let best: Standing | null = null;
   for (const profile of order) {
     if (isReserve(profile)) continue;
     const state = login(profile);
     if (state === "signed-out") continue;
     const own = limits.filter((limit) => limit.profile === profile);
     if (blockedUntil(own, now, topTier) !== null) continue;
-    open.push(standing(profile, limits, state, now, topTier));
-  }
-  let best: Standing | null = null;
-  for (const each of open) {
+    const each = standing(profile, limits, state, now, topTier);
     if (!best || byPlacement(each, best) < 0) best = each;
   }
   if (!best) return null;
   if (best.tier === 1) {
     return { profile: best.profile, reason: "default", detail: null };
   }
-  const soonest = best.tier === 0 && best.resetsAt !== null &&
-    open.some((each) => each !== best && each.tier === 0) &&
-    open.every((each) =>
-      each.tier !== 0 || each.resetsAt === null ||
-      each.resetsAt >= best!.resetsAt!
-    );
   return {
     profile: best.profile,
-    reason: soonest ? "resets-soonest" : "most-to-spare",
+    reason: "most-headroom",
     detail: best.detail,
   };
 }
 
 /**
  * What the new-session form's Profile select says before the account it
- * shows, so it is plain at a glance that helm picked it and why: "Resets
- * soonest", "Most to spare", or "Default" when it went by the configured
- * default. Nothing once the user chose one by hand, or with only one.
+ * shows, so it is plain at a glance that helm picked it and why: "Most
+ * headroom", or "Default" when it went by the configured default. Nothing
+ * once the user chose one by hand, or with only one.
  */
 export function pickedProfileLabel(
   chosenByHand: boolean,
@@ -507,14 +503,7 @@ export function pickedProfileLabel(
   reason: PickReason | null,
 ): string | null {
   if (chosenByHand || profiles < 2) return null;
-  switch (reason) {
-    case "resets-soonest":
-      return "Resets soonest";
-    case "most-to-spare":
-      return "Most to spare";
-    default:
-      return "Default";
-  }
+  return reason === "most-headroom" ? "Most headroom" : "Default";
 }
 
 export type UsageLevel = "ok" | "warn" | "full";

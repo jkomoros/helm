@@ -1397,7 +1397,8 @@ export class AgentHost implements HostApi {
   /** The newest final message of each session, by the turn end it ends. */
   #latest = new Map<string, { ended: number; reply: OverviewReply | null }>();
   /** The words of each session's pending answer, by its turn end. */
-  #answers = new Map<string, { end: number; answer: OverviewAnswer | null }>();
+  /** Each session's open answers' words, by turn end: read once each. */
+  #answers = new Map<string, Map<number, OverviewAnswer | null>>();
   /** Families' landing, looked up on demand and reused for a while. */
   #landing = new Map<string, { at: number; landing: FamilyLanding }>();
   #stopped = false;
@@ -3338,10 +3339,15 @@ export class AgentHost implements HostApi {
    */
   #answerPhase(session: StoredSession): SessionPhase["answer"] | null {
     if (this.#question(session)) return null;
-    const end = this.#overviewOf(session.id).pendingAnswer();
-    if (!end) return null;
-    const fold = this.#overviewOf(session.id);
-    return fold.answerFlagged ? { end, flagged: true } : { end };
+    const answers = this.#overviewOf(session.id).pendingAnswers();
+    const newest = answers.at(-1);
+    if (!newest) return null;
+    const ready = answers.filter((each) => each.flagged).length;
+    return {
+      end: newest.end,
+      ...(ready > 0 ? { flagged: true } : {}),
+      ...(ready > 1 ? { ready } : {}),
+    };
   }
 
   #phaseFacts(session: StoredSession): { phase?: SessionPhase } {
@@ -3917,33 +3923,41 @@ export class AgentHost implements HostApi {
   }
 
   /**
-   * The answer to the user's newest message, while they have not
-   * acknowledged it: the final message of the turn that followed it. A
-   * question session shows its answer its own way, so has none here.
+   * The answers to the user's messages they have not acknowledged, oldest
+   * first: each the final message of the turn that followed. A question
+   * session shows its answer its own way, so has none here.
    */
-  #answerOf(
+  #answersOf(
     session: StoredSession,
     fold: OverviewFold,
-  ): OverviewAnswer | null {
-    const end = fold.pendingAnswer();
-    if (!end || this.#question(session)) return null;
-    const cached = this.#answers.get(session.id);
-    if (cached?.end === end) return cached.answer;
-    const spoken = turnSpoken(this.#store, session.id, end);
-    const event = spoken && this.#store.event(session.id, spoken.to);
-    const answer = spoken && event
-      ? {
-        end,
-        seq: spoken.to,
-        text: spoken.text,
-        at: event.ts,
-        asked: fold.typedText,
-        ...(fold.answerFlagged ? { flagged: true } : {}),
-        ...(asksUser(spoken.text) ? { asks: true } : {}),
+  ): OverviewAnswer[] {
+    if (this.#question(session)) return [];
+    const was = this.#answers.get(session.id);
+    const now = new Map<number, OverviewAnswer | null>();
+    for (const pending of fold.pendingAnswers()) {
+      const { end } = pending;
+      let answer = was?.get(end);
+      if (answer === undefined) {
+        const spoken = turnSpoken(this.#store, session.id, end);
+        const event = spoken && this.#store.event(session.id, spoken.to);
+        answer = spoken && event
+          ? {
+            end,
+            seq: spoken.to,
+            text: spoken.text,
+            at: event.ts,
+            asked: pending.asked.filter(Boolean).join(" · "),
+            ...(pending.flagged ? { flagged: true } : {}),
+            ...(asksUser(spoken.text) ? { asks: true } : {}),
+          }
+          : null;
       }
-      : null;
-    this.#answers.set(session.id, { end, answer });
-    return answer;
+      now.set(end, answer);
+    }
+    this.#answers.set(session.id, now);
+    return [...now.values()].filter((each): each is OverviewAnswer =>
+      each !== null
+    );
   }
 
   /**
@@ -4030,8 +4044,8 @@ export class AgentHost implements HostApi {
       (childId, messageId) =>
         this.#proposalState(sessionId, childId, messageId),
     );
-    const answer = this.#answerOf(session, root.fold);
-    return answer ? { ...overview, answer } : overview;
+    const answers = this.#answersOf(session, root.fold);
+    return answers.length > 0 ? { ...overview, answers } : overview;
   }
 
   /** Where a session a mark proposed got to, for the mark's card. */
@@ -10032,7 +10046,11 @@ export class AgentHost implements HostApi {
   ): Record<string, unknown> {
     this.#requireSession(sessionId);
     try {
-      const native = ackOf(command.answer, command.issuedBy);
+      const native = ackOf(
+        command.answer,
+        command.issuedBy,
+        command.all === true,
+      );
       const record = this.#append(sessionId, answerAckEvent(native));
       return { seq: record.seq };
     } catch (error) {

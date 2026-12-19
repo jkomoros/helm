@@ -752,8 +752,8 @@ export type OverviewSection =
  * above the composer, the conversation's newest: the user's message (only
  * until it is answered) and the agent's latest reply (only when no mark
  * shows it), the message before the reply to it. Above them both, the
- * answer to the user's message while they have not acknowledged it; the
- * latest reply, when it is those same words, is not drawn twice.
+ * answers to the user's messages they have not acknowledged, oldest first;
+ * the latest reply, when it is one of those, is not drawn twice.
  */
 export function overviewLayout(
   overview: SessionOverview,
@@ -770,8 +770,11 @@ export function overviewLayout(
   waiting: boolean;
 } {
   let shown = latestReply(overview, reply);
-  const answer = overview.answer;
-  if (answer && shown && !shown.streaming && shown.seq === answer.seq) {
+  const answers = overview.answers ?? [];
+  if (
+    shown && !shown.streaming &&
+    answers.some((answer) => answer.seq === shown!.seq)
+  ) {
     shown = null;
   }
   const writing = writingMark(overview, pending, reply);
@@ -796,7 +799,7 @@ export function overviewLayout(
   const answered = !!said && !!reply &&
     (reply.streaming || reply.seq > said.seq);
   const showSaid = !!said && (!answered || busy);
-  if (answer) sections.push("answer");
+  if (answers.length > 0) sections.push("answer");
   if (showSaid && answered) sections.push("said");
   if (shown) sections.push("reply");
   if (showSaid && !answered) sections.push("said");

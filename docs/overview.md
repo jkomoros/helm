@@ -154,40 +154,45 @@ From the top:
    turn ends that followed a message the user typed, its final message is that
    message's answer, drawn as a card headed "Answer to:" and the first line of
    what they typed. It stays, above the latest reply, until the user says they
-   have it (✓ Got it or ✕, a `helm.answer.ack` event, `src/host/answer-ack.ts`)
-   or types to the session again, whatever later turns (wakes, a watcher, other
-   sessions' messages) say: those only move the latest reply. Only free text
-   asks: words a button sent (a quick answer, Done, Keep here, a push back, sent
-   with `quick` on the prompt) and a reject of an assumption are decisions,
-   whose reply is the latest reply alone; they still acknowledge the answer
-   before them. A turn that marked its final message (pitch, plan, report) has
-   no answer card, as the mark's card keeps it (a message that came in after the
-   turn's last tool call does not take the mark from it: Claude answers that in
-   a turn of its own); a question session shows its answer its own way. While
-   the latest reply is the answer's own words, only the answer card is drawn. An
-   answer that ends by asking (`asks`) has a box to answer it in place, unless
-   its question stands as an "Asks you" card already; what is sent there is the
-   user's message, which acknowledges it. The header folds the card. Only an
-   answer the user asked to be told of (sent with the composer's bell, "Tell me
-   when answered", or ⌘⇧↵: `flagged` on the prompt, `phase.answer.flagged`)
-   gives the session's row a quiet "answer" chip, a 🔔 on the card, and a quiet
-   "answer ready" line in Needs you, until the user acknowledges it: opening the
-   session does not clear it. Any other answer is on the overview alone, its
-   card drawn quieter: most messages are nudges, and a line in Needs you for
-   each buried the real items. (A question session's unread answer is listed
-   under Answers instead.) Then the user's newest message, only until it is
-   answered (while the turn that answers it runs, it shows before the reply;
-   while it waits, after it). The latest reply: the newest thing the agent said,
-   streaming or whole, unless a mark's card already shows it, so the same text
-   is never on the screen twice. A long one is clamped to about eight lines with
-   "More": the chat has it whole. While it streams, the whole of it grows to
-   that height and then shows its newest lines, drawn as markdown that only
-   grows (`streamableMarkdown` in `src/client/stream-markdown.ts`: an open code
-   fence is closed, a table waits for its separator row, and an unclosed bold,
-   code span or link on the line still arriving is held back), so nothing
-   flashes half-parsed. The page repaints the overview from the open transcript
-   at most every 80 ms while events arrive, not only when some other message
-   happens to come.
+   have it (Got it, the card's primary button, key `a` on the oldest card, or ✕:
+   a `helm.answer.ack` event, `src/host/answer-ack.ts`), whatever later turns
+   (wakes, a watcher, other sessions' messages) or later messages of the user's
+   say. Answers accumulate: each message answered has its own card, oldest
+   first, and Got it takes off that card alone; with two or more, Got all takes
+   off every one. Two messages sent within one turn share its final message, one
+   card naming both. (Logs from before answers accumulated,
+   `ANSWERS_ACCUMULATE_SINCE`, keep the old rule: a new message acknowledged the
+   answers before it.) Only free text asks: words a button sent (a quick answer,
+   Done, Keep here, a push back, sent with `quick` on the prompt) and a reject
+   of an assumption are decisions, whose reply is the latest reply alone. A turn
+   that marked its final message (pitch, plan, report) has no answer card, as
+   the mark's card keeps it (a message that came in after the turn's last tool
+   call does not take the mark from it: Claude answers that in a turn of its
+   own); a question session shows its answer its own way. While the latest reply
+   is the answer's own words, only the answer card is drawn. An answer that ends
+   by asking (`asks`) has a box to answer it in place, unless its question
+   stands as an "Asks you" card already; what is sent there is the user's
+   message, which acknowledges it. The header folds the card. Only an answer the
+   user asked to be told of (sent with the composer's bell, "Tell me when
+   answered", or ⌘⇧↵: `flagged` on the prompt, `phase.answer.flagged`) gives the
+   session's row a quiet "answer" chip, a 🔔 on the card, and a quiet "answer
+   ready" line in Needs you ("2 answers ready", `phase.answer.ready`, for more),
+   until the user acknowledges it: opening the session does not clear it. Any
+   other answer is on the overview alone, its card drawn quieter: most messages
+   are nudges, and a line in Needs you for each buried the real items. (A
+   question session's unread answer is listed under Answers instead.) Then the
+   user's newest message, only until it is answered (while the turn that answers
+   it runs, it shows before the reply; while it waits, after it). The latest
+   reply: the newest thing the agent said, streaming or whole, unless a mark's
+   card already shows it, so the same text is never on the screen twice. A long
+   one is clamped to about eight lines with "More": the chat has it whole. While
+   it streams, the whole of it grows to that height and then shows its newest
+   lines, drawn as markdown that only grows (`streamableMarkdown` in
+   `src/client/stream-markdown.ts`: an open code fence is closed, a table waits
+   for its separator row, and an unclosed bold, code span or link on the line
+   still arriving is held back), so nothing flashes half-parsed. The page
+   repaints the overview from the open transcript at most every 80 ms while
+   events arrive, not only when some other message happens to come.
 
    **A card being written.** An agent calls `mark_message` before it writes the
    message it marks, and the open transcript holds the `helm.mark.requested`

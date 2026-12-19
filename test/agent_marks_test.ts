@@ -221,7 +221,7 @@ Deno.test("a message that came after the turn's last tool call waits: the turn's
   );
   const overview = r.host.sessionOverview(id)!;
   assertEquals(overview.marks[0]?.label, "pitch");
-  assert(!overview.answer, "no answer card beside the pitch");
+  assert(!overview.answers, "no answer card beside the pitch");
   await r.host.stop();
 });
 

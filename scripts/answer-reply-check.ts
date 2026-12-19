@@ -26,6 +26,8 @@ const codeDir = join(import.meta.dirname!, "..");
 const keyDir = await Deno.makeTempDir({ prefix: "helm-answer-" });
 
 const r = await rig();
+// Past ANSWERS_ACCUMULATE_SINCE: answers accumulate.
+r.clock.now = Date.parse("2027-01-01T00:00:00Z");
 // A pitch, with a child's report queued after the turn's last tool call.
 const pitched = await r.start("how should this flow have worked?");
 await r.driver.tool(pitched, "mark_message", { label: "pitch" });

@@ -186,8 +186,9 @@ export function answerUnread(
 /**
  * Whether any other session holds an answer the user asked to be told of
  * (`phase.answer.flagged`, "Tell me when answered") and has not acknowledged:
- * one quiet "answer ready" line in Needs you until they do (✓ or ✕ on its
- * card, or a new message). An unflagged answer stays on the overview alone.
+ * one quiet "answer ready" line in Needs you ("2 answers ready" for more)
+ * until they do, Got it on each card or Got all. An unflagged answer stays
+ * on the overview alone.
  */
 export function answerPending(
   session: Pick<SessionRecord, "kind" | "archived" | "status" | "phase">,

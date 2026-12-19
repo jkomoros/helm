@@ -80,10 +80,12 @@ export function phaseChip(
   // quiet line in Needs you, until they do. An unflagged one is on the
   // overview alone, with no chip.
   if (phase.answer?.flagged && !busy) {
+    const ready = phase.answer.ready ?? 1;
     return {
-      text: "answer",
-      title:
-        "An answer to your message, on its overview until you mark it read",
+      text: ready > 1 ? `${ready} answers` : "answer",
+      title: ready > 1
+        ? `${ready} answers to your messages, on its overview until you mark them read`
+        : "An answer to your message, on its overview until you mark it read",
       tone: "quiet",
     };
   }

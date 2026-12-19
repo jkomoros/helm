@@ -163,6 +163,7 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 | `m`      | Session menu, opened on "Move to account ▸"                                             | A move takes two more keys in the menu                                                                                        |
 | `h`      | Focus the first held card (permission or question)                                      | Same as the "Needs" button                                                                                                    |
 | `p`      | Focus the latest pitch or plan in Overview                                              | —                                                                                                                             |
+| `a`      | Got it on the oldest answer card in Overview                                            | That card alone; ✕ and Got all are by click                                                                                   |
 
 `Esc` never stops a turn. Someone who uses Claude Code in a terminal will expect
 it to; here Esc only ever leaves or closes, so it is always safe to press. Stop

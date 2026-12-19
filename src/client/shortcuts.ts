@@ -303,6 +303,14 @@ export const SHORTCUTS = [
     group: "This session",
     scope: "session",
   },
+  // The overview's answer cards: Got it on the oldest, the one read first.
+  {
+    id: "ack-answer",
+    keys: ["a"],
+    label: "Got it: acknowledge the oldest answer on the overview",
+    group: "This session",
+    scope: "session",
+  },
   // Claims, on Next: the card shown is the one they act on.
   {
     id: "claims-yes",

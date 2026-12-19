@@ -1,9 +1,16 @@
 import { assert, assertEquals } from "@std/assert";
 import { Store } from "../src/host/store.ts";
-import { rig, settle } from "./bus-rig.ts";
+import { rig as baseRig, settle } from "./bus-rig.ts";
 import { phaseChip } from "../src/client/phase.ts";
 import { answerPending, answerUnread } from "../src/client/session-model.ts";
 import { overviewLayout } from "../src/client/overview-model.ts";
+
+/** A rig whose clock is past `ANSWERS_ACCUMULATE_SINCE`: answers accumulate. */
+const rig = async (options: Parameters<typeof baseRig>[0] = {}) => {
+  const r = await baseRig(options);
+  r.clock.now = Date.parse("2027-01-01T00:00:00Z");
+  return r;
+};
 
 const record = (r: Awaited<ReturnType<typeof rig>>, id: string) =>
   r.host.listSessions().find((each) => each.id === id)!;
@@ -20,10 +27,13 @@ Deno.test("an answer to the user's message outlasts later wake turns", async () 
   const overview = r.host.sessionOverview(id)!;
   assertEquals(overview.latest?.text, "Still waiting on CI.");
   assertEquals(
-    overview.answer?.text,
+    overview.answers?.at(-1)?.text,
     "It was a regression. Your re-pairing didn't cause it.",
   );
-  assertEquals(overview.answer?.asked, "did my re-pairing cause this?");
+  assertEquals(
+    overview.answers?.at(-1)?.asked,
+    "did my re-pairing cause this?",
+  );
   // Not flagged: it is on the overview alone, with no chip and no line in
   // Needs you.
   const row = record(r, id);
@@ -45,7 +55,7 @@ Deno.test("acknowledging an answer takes it off, and survives a restart", async 
   r.finish(id, "A flaky test.");
   r.finish(id, "Woke on CI.");
   await settle();
-  const answer = r.host.sessionOverview(id)!.answer!;
+  const answer = r.host.sessionOverview(id)!.answers!.at(-1)!;
   // Only the user acknowledges.
   const refused = await r.execute({
     kind: "ack-answer",
@@ -61,35 +71,106 @@ Deno.test("acknowledging an answer takes it off, and survives a restart", async 
   });
   assertEquals(acked.status, "succeeded", JSON.stringify(acked));
   await settle();
-  assertEquals(r.host.sessionOverview(id)!.answer, undefined);
+  assertEquals(r.host.sessionOverview(id)!.answers, undefined);
   assertEquals(record(r, id).phase?.answer, undefined);
   assert(!answerPending(record(r, id)));
   await r.host.stop();
   const again = await rig({ store });
-  assertEquals(again.host.sessionOverview(id)!.answer, undefined);
+  assertEquals(again.host.sessionOverview(id)!.answers, undefined);
   await again.host.stop();
 });
 
-Deno.test("a new message of the user's acknowledges the answer before it", async () => {
+Deno.test("answers accumulate: a new message acknowledges none, each card its own", async () => {
   const r = await rig();
   const id = await r.start("first question?");
   r.finish(id, "First answer.");
   await settle();
-  assertEquals(r.host.sessionOverview(id)!.answer?.text, "First answer.");
   const sent = await r.execute({
     kind: "prompt",
     sessionId: id,
     text: "second question?",
+    flagged: true,
   });
   assertEquals(sent.status, "succeeded", JSON.stringify(sent));
   await settle();
-  // Until it is answered, there is no answer card at all.
-  assertEquals(r.host.sessionOverview(id)!.answer, undefined);
+  // Until the second is answered, the first stands alone.
+  assertEquals(
+    r.host.sessionOverview(id)!.answers?.map((each) => each.text),
+    ["First answer."],
+  );
   r.finish(id, "Second answer.");
+  await r.execute({ kind: "prompt", sessionId: id, text: "third?" });
+  r.finish(id, "Third answer.");
+  r.finish(id, "A watcher woke.");
   await settle();
-  const overview = r.host.sessionOverview(id)!;
-  assertEquals(overview.answer?.text, "Second answer.");
-  assertEquals(overview.answer?.asked, "second question?");
+  const answers = r.host.sessionOverview(id)!.answers!;
+  // Oldest first, each naming its own question.
+  assertEquals(answers.map((each) => [each.asked, each.text]), [
+    ["first question?", "First answer."],
+    ["second question?", "Second answer."],
+    ["third?", "Third answer."],
+  ]);
+  assertEquals(answers.map((each) => each.flagged), [
+    undefined,
+    true,
+    undefined,
+  ]);
+  assertEquals(record(r, id).phase?.answer?.end, answers[2].end);
+  // Got it on the middle card takes that one off alone.
+  await r.execute({
+    kind: "ack-answer",
+    sessionId: id,
+    answer: answers[1].end,
+  });
+  await settle();
+  assertEquals(
+    r.host.sessionOverview(id)!.answers?.map((each) => each.text),
+    ["First answer.", "Third answer."],
+  );
+  // Got all takes every one up to the newest.
+  await r.execute({
+    kind: "ack-answer",
+    sessionId: id,
+    answer: answers[2].end,
+    all: true,
+  });
+  await settle();
+  assertEquals(r.host.sessionOverview(id)!.answers, undefined);
+  assertEquals(record(r, id).phase?.answer, undefined);
+  await r.host.stop();
+});
+
+Deno.test("two messages within one turn share its answer, one card naming both", async () => {
+  const r = await rig();
+  const id = await r.start("is it red?");
+  await r.execute({ kind: "prompt", sessionId: id, text: "and why?" });
+  await settle();
+  r.finish(id, "Yes: a flaky test.");
+  await settle();
+  const answers = r.host.sessionOverview(id)!.answers!;
+  assertEquals(answers.length, 1);
+  assertEquals(answers[0].asked, "is it red? · and why?");
+  await r.host.stop();
+});
+
+Deno.test("Needs you counts the flagged answers ready", async () => {
+  const r = await rig();
+  const id = await r.start("warm up");
+  r.finish(id, "Ready.");
+  await settle();
+  for (const text of ["one?", "two?"]) {
+    await r.execute({ kind: "prompt", sessionId: id, text, flagged: true });
+    await settle();
+    r.finish(id, `Answer to ${text}`);
+    await settle();
+  }
+  const row = record(r, id);
+  assertEquals(row.phase?.answer?.ready, 2);
+  assert(answerPending(row));
+  assertEquals(
+    phaseChip(row.phase, { status: "idle", needsShown: false })?.text,
+    "2 answers",
+  );
   await r.host.stop();
 });
 
@@ -102,7 +183,7 @@ Deno.test("a turn that marked its final message has no answer card", async () =>
   await settle();
   const overview = r.host.sessionOverview(id)!;
   assertEquals(overview.marks[0]?.label, "report");
-  assertEquals(overview.answer, undefined);
+  assertEquals(overview.answers, undefined);
   assertEquals(record(r, id).phase?.answer, undefined);
   await r.host.stop();
 });
@@ -120,7 +201,10 @@ Deno.test("opening the session does not clear the answer: only acknowledging doe
   assertEquals(seen.status, "succeeded", JSON.stringify(seen));
   await settle();
   assert(record(r, id).phase?.answer);
-  assertEquals(r.host.sessionOverview(id)!.answer?.text, "The answer.");
+  assertEquals(
+    r.host.sessionOverview(id)!.answers?.at(-1)?.text,
+    "The answer.",
+  );
   await r.host.stop();
 });
 
@@ -140,17 +224,19 @@ Deno.test("a button's words are no question: their reply gets no answer card", a
   await settle();
   r.finish(id, "Going ahead.");
   await settle();
-  // It acknowledged the answer before it, and starts none of its own.
-  assertEquals(r.host.sessionOverview(id)!.answer, undefined);
-  assert(!answerPending(record(r, id)));
+  // It starts no answer of its own; the one before it stands.
+  assertEquals(
+    r.host.sessionOverview(id)!.answers?.map((each) => each.text),
+    ["First answer."],
+  );
   // Free text after it is a question again.
   await r.execute({ kind: "prompt", sessionId: id, text: "why that way?" });
   await settle();
   r.finish(id, "Because it is simpler.");
   await settle();
   assertEquals(
-    r.host.sessionOverview(id)!.answer?.text,
-    "Because it is simpler.",
+    r.host.sessionOverview(id)!.answers?.map((each) => each.text),
+    ["First answer.", "Because it is simpler."],
   );
   await r.host.stop();
 });
@@ -197,8 +283,8 @@ Deno.test("a flagged message's answer is in Needs you and on the overview, until
   r.finish(id, "A watcher woke.");
   await settle();
   const overview = r.host.sessionOverview(id)!;
-  assertEquals(overview.answer?.text, "Yes, at noon.");
-  assertEquals(overview.answer?.flagged, true);
+  assertEquals(overview.answers?.at(-1)?.text, "Yes, at noon.");
+  assertEquals(overview.answers?.at(-1)?.flagged, true);
   const row = record(r, id);
   assertEquals(row.phase?.answer?.flagged, true);
   assert(answerPending(row));
@@ -214,15 +300,19 @@ Deno.test("a flagged message's answer is in Needs you and on the overview, until
   await r.execute({
     kind: "ack-answer",
     sessionId: id,
-    answer: overview.answer!.end,
+    answer: overview.answers!.at(-1)!.end,
   });
   await settle();
   assert(!answerPending(record(r, id)));
-  assertEquals(r.host.sessionOverview(id)!.answer, undefined);
+  // The warm-up's unflagged answer stays on the overview alone.
+  assertEquals(
+    r.host.sessionOverview(id)!.answers?.map((each) => each.text),
+    ["Ready."],
+  );
   await r.host.stop();
 });
 
-Deno.test("only the newest message's flag counts: an unflagged one after it clears it", async () => {
+Deno.test("each answer keeps its own flag: an unflagged one after it does not clear it", async () => {
   const r = await rig();
   const id = await r.start("warm up");
   r.finish(id, "Ready.");
@@ -241,9 +331,21 @@ Deno.test("only the newest message's flag counts: an unflagged one after it clea
   await settle();
   r.finish(id, "On it.");
   await settle();
+  assert(answerPending(record(r, id)));
+  assertEquals(record(r, id).phase?.answer?.ready, undefined);
+  const answers = r.host.sessionOverview(id)!.answers!;
+  assertEquals(answers.map((each) => [each.text, each.flagged]), [
+    ["Ready.", undefined],
+    ["Because.", true],
+    ["On it.", undefined],
+  ]);
+  await r.execute({
+    kind: "ack-answer",
+    sessionId: id,
+    answer: answers[1].end,
+  });
+  await settle();
   assert(!answerPending(record(r, id)));
-  assertEquals(r.host.sessionOverview(id)!.answer?.text, "On it.");
-  assertEquals(r.host.sessionOverview(id)!.answer?.flagged, undefined);
   await r.host.stop();
 });
 
@@ -253,10 +355,26 @@ Deno.test("an answer that ends on a question says so, for its reply box", async 
   r.finish(id, "It went out at noon.\n\nShall I tell the team?");
   r.finish(id, "A watcher woke.");
   await settle();
-  assertEquals(r.host.sessionOverview(id)!.answer?.asks, true);
+  assertEquals(r.host.sessionOverview(id)!.answers?.at(-1)?.asks, true);
   await r.execute({ kind: "prompt", sessionId: id, text: "what changed?" });
   r.finish(id, "Only the docs.");
   await settle();
-  assertEquals(r.host.sessionOverview(id)!.answer?.asks, undefined);
+  assertEquals(r.host.sessionOverview(id)!.answers?.at(-1)?.asks, undefined);
+  await r.host.stop();
+});
+
+Deno.test("a message typed before answers accumulated acknowledges the answers before it", async () => {
+  const r = await baseRig();
+  const id = await r.start("first question?");
+  r.finish(id, "First answer.");
+  await settle();
+  await r.execute({ kind: "prompt", sessionId: id, text: "second?" });
+  await settle();
+  r.finish(id, "Second answer.");
+  await settle();
+  assertEquals(
+    r.host.sessionOverview(id)!.answers?.map((each) => each.text),
+    ["Second answer."],
+  );
   await r.host.stop();
 });

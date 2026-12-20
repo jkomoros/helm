@@ -80,13 +80,13 @@ Deno.test("a tag is the server's short word, and a page of a panel has its own",
 
 Deno.test("the page says which text it is as it loads, and when the user is busy in it", () => {
   const tag = pageTag("<p>v1</p>");
-  const page = panelPage("<p>v1</p>", undefined, tag);
+  const page = panelPage("<p>v1</p>", undefined, undefined, tag);
   assert(page.includes(`post({ helm: "ready", tag: "${tag}" })`));
   // No tag, or one that is not a plain word, is none: nothing of it is
   // written into the script.
   for (const none of [undefined, 'x";alert(1);"', "</script>"]) {
     assert(
-      panelPage("<p>v1</p>", undefined, none).includes(
+      panelPage("<p>v1</p>", undefined, undefined, none).includes(
         'post({ helm: "ready", tag: null })',
       ),
     );

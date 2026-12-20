@@ -89,5 +89,7 @@ above. The secret does not change, so the program holding it needs nothing new.
 
 A token with `sessions:write` can still prompt, interrupt, archive and move
 between accounts any session in its workspace, wherever that session works,
-including one you started elsewhere yourself. Keep a workspace to the sessions
-its token should reach.
+including one you started elsewhere yourself. One with `needs:resolve` can
+answer what those sessions ask of you, a permission request among them. Keep a
+workspace to the sessions its token should reach, and give `needs:resolve` only
+to a program that should answer for you.

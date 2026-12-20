@@ -9,6 +9,7 @@ import type { BrowserView } from "../browser/view.ts";
 import type { InstanceIdentity } from "../shared/instance.ts";
 import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
+import type { PanelMediaFile } from "./panel-media.ts";
 import type { Team, TeamStart } from "./teams.ts";
 import type { SpareOffer } from "./spare-offer.ts";
 import type { BurnReport } from "./spend-types.ts";
@@ -3734,6 +3735,16 @@ export interface HostApi {
     sessionId: string,
     path: string,
   ): Promise<{ data: Uint8Array<ArrayBuffer>; type: string } | undefined>;
+  /**
+   * A media file a panel's page shows by path, opened: only for a panel on
+   * show, from where its session works or its repository, and only media by
+   * its own bytes (`panel-media.ts`). The caller closes it. Undefined
+   * otherwise, whatever the reason.
+   */
+  panelMedia(
+    panelId: string,
+    path: string,
+  ): Promise<PanelMediaFile | undefined>;
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }

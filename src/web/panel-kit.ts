@@ -1,7 +1,7 @@
 /**
  * Ready-made parts for a panel's page, so an agent can build a common panel
  * in a few lines instead of writing it all: a ranked list, option cards, a
- * checklist, and a send button that gathers them. Each keeps its own state
+ * checklist, a media player, and a send button that gathers them. Each keeps its own state
  * across a reload, through the bridge's hook (`panel-page.ts`). See
  * `docs/agent-panels.md`, Step 4.
  *
@@ -38,11 +38,31 @@ const SCRIPT = String.raw`
     typeof raw === "string"
       ? { id: raw, label: raw }
       : { id: String(raw.id ?? raw.label), label: String(raw.label ?? raw.id),
-        description: raw.description, preview: raw.preview };
+        description: raw.description, preview: raw.preview,
+        media: raw.media };
   const el = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
     if (text !== undefined) node.textContent = text;
+    return node;
+  };
+
+  // A player for a media file of the session's, by its path (helm.media):
+  // a video unless the name, or kind, says a sound or an image.
+  const AUDIO = /\.(mp3|m4a|wav|ogg|oga|opus|flac|aac|weba)$/i;
+  const IMAGE = /\.(png|jpe?g|gif|webp|avif)$/i;
+  const player = (path, kind) => {
+    const tag = kind === "image" || (!kind && IMAGE.test(path))
+      ? "img"
+      : kind === "audio" || (!kind && AUDIO.test(path)) ? "audio" : "video";
+    const node = el(tag, "hk-media");
+    if (tag !== "img") {
+      node.controls = true;
+      node.preload = "metadata";
+      // Else an iPhone plays it full screen, over helm's page.
+      node.setAttribute("playsinline", "");
+    }
+    node.src = helm.media(path);
     return node;
   };
 
@@ -158,7 +178,7 @@ const SCRIPT = String.raw`
     restore(value) {
       const ids = Array.isArray(value) ? value : value == null ? [] : [value];
       this.picked = new Set(ids.map(String));
-      this.draw();
+      this.mark();
     }
     toggle(id) {
       if (this.multiple) {
@@ -166,16 +186,22 @@ const SCRIPT = String.raw`
       } else {
         this.picked = new Set([id]);
       }
-      this.draw();
+      this.mark();
       this.changed();
     }
+    mark() {
+      for (const [id, card] of this.cards) {
+        card.setAttribute("aria-pressed", String(this.picked.has(id)));
+      }
+    }
+    // Drawn once: a player redrawn at each pick would stop playing.
     draw() {
       this.replaceChildren();
+      this.cards = new Map();
       const grid = el("div", "hk-choices");
       for (const each of this.options) {
         const card = el("button", "hk-card");
         card.type = "button";
-        card.setAttribute("aria-pressed", String(this.picked.has(each.id)));
         if (each.preview) {
           // The agent's own markup, in the agent's own sandboxed page.
           const preview = el("div", "hk-preview");
@@ -187,9 +213,16 @@ const SCRIPT = String.raw`
           card.append(el("span", "hk-description", each.description));
         }
         card.onclick = () => this.toggle(each.id);
-        grid.append(card);
+        this.cards.set(each.id, card);
+        if (each.media) {
+          // Above the card, not in it: its controls are its own.
+          const option = el("div", "hk-option");
+          option.append(player(String(each.media)), card);
+          grid.append(option);
+        } else grid.append(card);
       }
       this.append(grid);
+      this.mark();
     }
   }
 
@@ -241,6 +274,46 @@ const SCRIPT = String.raw`
   }
 
   /**
+   * <helm-media name="cut" src="renders/cut.mp4">: a player for a video, a
+   * sound or an image of the session's. Its value is {t}, the seconds played
+   * to, so a note sent beside it is a comment at a timecode.
+   */
+  class Media extends Part {
+    setup() {
+      this.player = player(
+        this.getAttribute("src") || "",
+        this.getAttribute("kind"),
+      );
+      this.timed = this.player.localName !== "img";
+      if (this.timed) {
+        for (const type of ["pause", "seeked"]) {
+          this.player.addEventListener(type, () => this.changed());
+        }
+      }
+      this.append(this.player);
+    }
+    get value() {
+      return this.timed
+        ? { t: Math.round(this.player.currentTime * 1000) / 1000 }
+        : null;
+    }
+    set value(value) {
+      this.restore(value);
+    }
+    restore(value) {
+      const t = value && typeof value === "object" ? Number(value.t) : NaN;
+      if (!this.timed || !(t >= 0)) return;
+      const seek = () => {
+        if (Math.abs(this.player.currentTime - t) > 0.01) {
+          this.player.currentTime = t;
+        }
+      };
+      if (this.player.readyState >= 1) seek();
+      else this.player.addEventListener("loadedmetadata", seek, { once: true });
+    }
+  }
+
+  /**
    * <helm-send label="Use these">: sends one object of every named part's
    * value and every named input's, by name, with helm.send.
    */
@@ -278,13 +351,21 @@ const SCRIPT = String.raw`
   customElements.define("helm-rank", Rank);
   customElements.define("helm-choices", Choices);
   customElements.define("helm-checklist", Checklist);
+  customElements.define("helm-media", Media);
   customElements.define("helm-send", Send);
   Object.defineProperty(window, "helmCollect", { value: collect });
 })();
 `;
 
 const STYLE = `
-helm-rank, helm-choices, helm-checklist, helm-send { display: block; margin: 6px 0; }
+helm-rank, helm-choices, helm-checklist, helm-media, helm-send { display: block;
+  margin: 6px 0; }
+.hk-media { display: block; width: 100%; max-height: 70vh; border-radius: 6px; }
+video.hk-media { background: #000; }
+img.hk-media { width: auto; max-width: 100%; }
+.hk-option { display: flex; flex-direction: column; gap: 4px; }
+.hk-choices:has(.hk-option) {
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 .hk-rank { list-style: none; margin: 0; padding: 0; counter-reset: hk; }
 .hk-rank-row { display: flex; align-items: center; gap: 8px; margin: 4px 0;
   padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px;

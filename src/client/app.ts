@@ -2652,6 +2652,10 @@ export class HelmApp extends LitElement {
       }, "*");
       this.#panelSeq.delete(id);
       this.#pushPanelData();
+    } else if (message.helm === "reload") {
+      // Its media's address is about to end (`src/web/panel-media.ts`): the
+      // same page again, which brings a new one. What it saved comes back.
+      frame.src = frame.getAttribute("src")!;
     } else if (
       message.helm === "save" && typeof message.state === "string" &&
       message.state.length <= PANEL_DATA_MAX

@@ -10,12 +10,30 @@ import { PANEL_KIT } from "./panel-kit.ts";
  * The panel's own policy. `sandbox` gives the document an opaque origin even
  * when its address is opened on its own, so it can reach neither the page's
  * storage nor its socket. With no `connect-src`, nothing goes out: no fetch,
- * no socket, no beacon. Images and fonts only from data the agent inlined.
+ * no socket, no beacon. Images and fonts only from data the agent inlined,
+ * and images and media also from `mediaSources`: this panel's own media
+ * route (`panelMediaSources` in `panel-media.ts`), which a page can show and
+ * cannot read.
  */
-export const PANEL_CSP = "sandbox allow-scripts; default-src 'none'; " +
-  "script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-  "img-src data: blob:; font-src data:; media-src data: blob:; " +
-  "form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
+export function panelCsp(mediaSources = ""): string {
+  const media = mediaSources ? ` ${mediaSources}` : "";
+  return "sandbox allow-scripts; default-src 'none'; " +
+    "script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+    `img-src data: blob:${media}; font-src data:; ` +
+    `media-src data: blob:${media}; ` +
+    "form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
+}
+
+/** The policy of a panel that can load no media by path. */
+export const PANEL_CSP = panelCsp();
+
+/** What the bridge needs to give a page its media (`panel-media.ts`). */
+export interface PanelPageMedia {
+  /** Where to ask, capability included, less the `?path=`. */
+  base: string;
+  /** After this long the page asks to be reloaded, for a new capability. */
+  refreshMs: number;
+}
 
 /**
  * helm's part of the page: `helm.send()`, the theme, and the panel's height,
@@ -25,6 +43,26 @@ export const PANEL_CSP = "sandbox allow-scripts; default-src 'none'; " +
 const BRIDGE = `<script>
 (() => {
   const post = (message) => parent.postMessage(message, "*");
+  // Where this page's media is asked for, and for how long (panel-media.ts).
+  const media = /*HELM_MEDIA*/null;
+  let mediaUsed = false;
+  if (media) {
+    // The address holds for a day. A page that used it and is still open
+    // near the end asks helm's page to load it again, which brings a new
+    // one; not while something plays. The clock is asked, since a timer
+    // does not run while a phone sleeps.
+    let due = Date.now() + media.refreshMs;
+    const refresh = () => {
+      if (!mediaUsed || Date.now() < due) return;
+      const playing = [...document.querySelectorAll("video, audio")]
+        .some((each) => !each.paused && !each.ended);
+      if (playing) return;
+      due = Infinity;
+      post({ helm: "reload" });
+    };
+    setInterval(refresh, 60000);
+    document.addEventListener("visibilitychange", refresh);
+  }
   // What the agent pushed with update_panel, newest kept, and who listens.
   let data;
   const listeners = [];
@@ -68,6 +106,11 @@ const BRIDGE = `<script>
         if (!restoredYet) savedEarly = true;
         state = value;
         persist();
+      },
+      media(path) {
+        if (typeof path !== "string") throw new TypeError("helm.media needs a path");
+        mediaUsed = true;
+        return media ? media.base + "?path=" + encodeURIComponent(path) : "";
       },
       on(type, listener) {
         if (typeof listener !== "function") return;
@@ -162,15 +205,20 @@ body { margin: 0; padding: 8px; font: 14px/1.45 system-ui, sans-serif;
 `;
 
 /** The agent's html with the bridge first, without forcing quirks mode. */
-export function panelPage(html: string): string {
+export function panelPage(html: string, media?: PanelPageMedia): string {
+  // JSON in a script: no "<" may end the script early.
+  const bridge = BRIDGE.replace(
+    "/*HELM_MEDIA*/null",
+    () => media ? JSON.stringify(media).replaceAll("<", "\\u003c") : "null",
+  );
   for (
     const pattern of [/<head\b[^>]*>/i, /<html\b[^>]*>/i, /<!doctype[^>]*>/i]
   ) {
     const match = pattern.exec(html);
     if (match) {
       const end = match.index + match[0].length;
-      return html.slice(0, end) + BRIDGE + PANEL_KIT + html.slice(end);
+      return html.slice(0, end) + bridge + PANEL_KIT + html.slice(end);
     }
   }
-  return `<!doctype html>${BRIDGE}${PANEL_KIT}${html}`;
+  return `<!doctype html>${bridge}${PANEL_KIT}${html}`;
 }

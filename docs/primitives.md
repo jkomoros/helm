@@ -115,9 +115,15 @@ Each of these was considered and left out. The condition that reopens it:
   a record above sessions.
 - **Schedules.** When a project has no human trigger and a session parking
   itself again (`park_until` on a time) proves too costly.
-- **Comments anchored to a text range or a timecode, video in pages, jobs that
-  outlive the agent's process, a project home page.** Each when a second use
-  appears.
+- **Comments anchored to a text range, jobs that outlive the agent's process, a
+  project home page.** Each when a second use appears.
+
+Done since: **video in pages**, when a production needed takes compared and a
+cut reviewed. A panel's page shows media files of its session's by path
+(`helm.media()`, `<helm-media>`), served in ranges under a capability minted for
+that panel (`docs/agent-panels.md`, step 6). It covers **comments at a
+timecode** with no primitive of their own: a player beside a note, sent
+together.
 
 **The rule the design kept.** helm does not learn a project's nouns. A project's
 own records live as files in its repository. No plugins, no record store, no

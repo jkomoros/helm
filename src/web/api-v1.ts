@@ -53,6 +53,7 @@ import {
   socketToken,
 } from "./auth.ts";
 import { PROVIDERS } from "../host/providers.ts";
+import { DECLINED_CONFIG_TEXT } from "../shared/config-change.ts";
 import {
   DEFAULT_MODE_CEILING,
   insideDirs,
@@ -873,6 +874,38 @@ export function createApiV1Handler(options: ApiV1Options) {
           ok: false,
           code: "bad-action",
           message: 'Model suggestions accept action "switch" or "keep".',
+        };
+      }
+      case "config": {
+        if (action === "apply" || action === "apply-now") {
+          return {
+            ok: true,
+            command: {
+              id,
+              issuedBy,
+              kind: "apply-config",
+              sessionId: need.sessionId,
+              ...(action === "apply-now" ? { now: true } : {}),
+            },
+          };
+        }
+        if (action === "decline") {
+          return {
+            ok: true,
+            command: {
+              id,
+              issuedBy,
+              kind: "prompt",
+              sessionId: need.sessionId,
+              text: text?.trim() || DECLINED_CONFIG_TEXT,
+            },
+          };
+        }
+        return {
+          ok: false,
+          code: "bad-action",
+          message:
+            'Config changes accept action "apply", "apply-now" or "decline".',
         };
       }
       case "approval": {

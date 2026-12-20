@@ -177,6 +177,15 @@ const host = new AgentHost({
     locked: readScreenLocked,
   },
   load: { ps: runPs, pid: Deno.pid },
+  // Agents propose changes to the config; the user's Apply writes them,
+  // backed up into the data directory, never beside the config.
+  configChange: {
+    file: configPath(projectDir),
+    backupDir: join(config.dataDir, "config-backups"),
+    baseDir: projectDir,
+    restart: (now) =>
+      live.deployer?.restartForConfig(now) ?? "helm is still starting",
+  },
 });
 await host.start();
 // What is out of place in this checkout is looked for now and then, and

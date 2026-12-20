@@ -27,6 +27,12 @@ import {
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { branchName, validBranchName } from "../branch-name.ts";
 import { expandHome } from "../config.ts";
+import {
+  applyChange,
+  type ConfigFiles,
+  previewChange,
+  readEdits,
+} from "./config-change.ts";
 import { chooseFolder, FOLDER_DIALOG, folderSuggestions } from "./folders.ts";
 import {
   attachedNote,
@@ -421,6 +427,7 @@ import {
   type AnswerHeldActCommand,
   type AnswerOverageCommand,
   type AnswerPage,
+  type ApplyConfigCommand,
   ARCHIVE_REQUEST_KIND,
   ARCHIVED_KIND,
   type ArchivedEvent,
@@ -762,6 +769,13 @@ export interface HostOptions {
   lookUpstream?: () => void;
   /** Runs the commands waits were approved with. Left out, for real. */
   waitCheck?: CheckRunner;
+  /**
+   * helm.config.json, for `propose_config_change`: where it is, where its
+   * backups go, and the restart that loads a change the user applied
+   * (`Deployer.restartForConfig`), which returns why it could not, or
+   * null. Left out, agents cannot propose a change.
+   */
+  configChange?: ConfigFiles & { restart: (now: boolean) => string | null };
 }
 
 const TEXT_PREVIEW = 400;
@@ -1449,6 +1463,7 @@ export class AgentHost implements HostApi {
   #liveCommit: () => string | null;
   #liveOffer: () => HelmOffer | null;
   #updateStatus: () => UpdateStatus | null;
+  #configChange: HostOptions["configChange"];
   #checkoutHead: () => string | null;
   #upstream: () => UpstreamStatus | null;
   #lookUpstream: () => void;
@@ -1671,6 +1686,12 @@ export class AgentHost implements HostApi {
             this.#bus?.unarchived(sessionId);
           },
           providers: () => [...this.#drivers.keys()],
+          ...(options.configChange
+            ? {
+              previewConfigChange: (edits: unknown) =>
+                previewChange(options.configChange!, readEdits(edits)),
+            }
+            : {}),
           models: async (sessionId) => {
             const { provider, profile, model } = this.#requireSession(
               sessionId,
@@ -1763,6 +1784,7 @@ export class AgentHost implements HostApi {
     this.#liveCommit = options.liveCommit ?? (() => null);
     this.#liveOffer = options.liveOffer ?? (() => null);
     this.#updateStatus = options.updateStatus ?? (() => null);
+    this.#configChange = options.configChange;
     this.#indicatorConfig = options.config.trial
       ? null
       : options.config.indicator ?? null;
@@ -4887,6 +4909,74 @@ export class AgentHost implements HostApi {
     }
   }
 
+  /**
+   * The user's Apply on a change to helm.config.json the session proposed:
+   * written (backed up into the data directory first), the session told
+   * as the user's words, and helm restarted to load it, when idle or now.
+   */
+  async #applyConfig(
+    sessionId: string,
+    command: ApplyConfigCommand,
+  ): Promise<Record<string, unknown>> {
+    const session = this.#requireSession(sessionId);
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-the-user",
+        "Only the user applies a change to helm's config.",
+      );
+    }
+    const files = this.#configChange;
+    if (!files) {
+      throw new CommandError(
+        "no-config",
+        "helm cannot change its config here.",
+      );
+    }
+    const awaits = this.#attentionOf(session).awaits;
+    const ask = awaits?.kind === "action" ? awaits.approve?.config : undefined;
+    if (!ask) {
+      throw new CommandError(
+        "no-config-change",
+        "This session is not waiting on a change to helm's config.",
+      );
+    }
+    let applied: ReturnType<typeof applyChange>;
+    try {
+      applied = applyChange(files, ask.edits);
+    } catch (error) {
+      throw new CommandError(
+        "config-change",
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+    const now = command.now === true;
+    const keys = ask.diff.map((row) => row.path).join(", ");
+    // Told first, so that its turn is the one a restart when idle waits for,
+    // and a restart now resumes it after.
+    await this.execute({
+      id: this.#newId(),
+      kind: "prompt",
+      issuedBy: command.issuedBy,
+      sessionId,
+      text: `Applied: I changed helm.config.json (${keys}). helm restarts ` +
+        `to load it${now ? " now" : " once no session is mid-turn"}. ` +
+        "Don't edit the file or hand me a script for it.",
+    });
+    const refused = files.restart(now);
+    if (refused !== null) {
+      this.note(
+        sessionId,
+        `helm.config.json changed, but helm could not restart by itself ` +
+          `(${refused}): it loads at the next restart.`,
+      );
+    }
+    return {
+      backup: applied.backup,
+      restart: refused === null ? (now ? "now" : "when-idle") : "by-hand",
+      ...(refused !== null ? { why: refused } : {}),
+    };
+  }
+
   /** Whether an Update when idle holds new work now. */
   draining(): boolean {
     return this.#draining;
@@ -5725,7 +5815,9 @@ export class AgentHost implements HostApi {
         command.kind === "ack-answer" ||
         command.kind === "keep" || command.kind === "unkeep" ||
         // It queues behind the target's turn itself, not this one's.
-        command.kind === "handoff";
+        command.kind === "handoff" ||
+        // Its words to the agent queue as a prompt of their own.
+        command.kind === "apply-config";
       // The feedback that starts the orchestrator creates its session before
       // anything else can run, so a second one finds it; and it heads the
       // session's queue, so the second waits until the agent has the first.
@@ -6375,6 +6467,8 @@ export class AgentHost implements HostApi {
           },
         );
       }
+      case "apply-config":
+        return this.#applyConfig(sessionId, command);
       case "detach-session": {
         this.#requireSession(sessionId);
         // The user's own act, as taking over a sub-agent is.

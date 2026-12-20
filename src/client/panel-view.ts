@@ -55,6 +55,16 @@ export interface OpenPanelContext {
    * that replaces the one kept, empty for the entry page.
    */
   go(stack: string[]): void;
+  /** How many times helm's page loaded this panel's frame again. */
+  reloads: number;
+  /**
+   * The file of the page shown has changed, and helm left the page as it
+   * is, since the user is in the middle of something in it
+   * (`panel-refresh.ts`).
+   */
+  updated: boolean;
+  /** Loads the page shown again. */
+  reload(): void;
 }
 
 /** The draft key of the words the human writes beside an open panel. */
@@ -174,6 +184,19 @@ export function openPanelCard(
           </div>
         `
         : nothing}
+      ${context.updated
+        ? html`
+          <div class="held-hint panel-updated" role="status">
+            <span><strong>Updated.</strong> This page's file has changed.
+              Reload shows the new one; what you typed in the page may not
+              be kept.</span>
+            <button
+              class="plain small panel-reload"
+              @click="${() => context.reload()}"
+            >Reload</button>
+          </div>
+        `
+        : nothing}
       ${stack.length > 0
         ? html`
           <div class="panel-nav">
@@ -195,7 +218,7 @@ export function openPanelCard(
         ? html`
           <iframe
             class="panel-frame"
-            src="${panelFrameSrc(panel, page)}"
+            src="${panelFrameSrc(panel, page, context.reloads)}"
             sandbox="allow-scripts"
             data-panel="${panel.id}"
             data-page="${stateKey || nothing}"

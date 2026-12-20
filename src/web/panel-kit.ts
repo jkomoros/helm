@@ -112,6 +112,7 @@ const SCRIPT = String.raw`
       const [moved] = this.items.splice(from, 1);
       this.items.splice(to, 0, moved);
       this.draw();
+      kit.touched();
       this.changed();
       this.querySelectorAll(".hk-rank-row")[to]?.querySelector("button")?.focus();
     }
@@ -188,6 +189,7 @@ const SCRIPT = String.raw`
         this.picked = new Set([id]);
       }
       this.mark();
+      kit.touched();
       this.changed();
     }
     mark() {
@@ -260,6 +262,7 @@ const SCRIPT = String.raw`
         box.onchange = () => {
           if (box.checked) this.checked.add(each.id);
           else this.checked.delete(each.id);
+          kit.touched();
           this.changed();
         };
         const text = el("span", "hk-text");

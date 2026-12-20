@@ -4,7 +4,18 @@
  * Containing the agent's HTML.
  */
 
+import { createHash } from "node:crypto";
 import { PANEL_KIT } from "./panel-kit.ts";
+
+/**
+ * A short word for a page's text: the same for the same text, another for
+ * any other. helm's own page compares the tag of what a frame loaded with
+ * the tag of what would be served now, to tell that a live panel's file
+ * changed (`src/client/panel-refresh.ts`). It says nothing else of the text.
+ */
+export function pageTag(html: string): string {
+  return createHash("sha256").update(html).digest("base64url").slice(0, 16);
+}
 
 /**
  * The panel's own policy. `sandbox` gives the document an opaque origin even
@@ -90,6 +101,8 @@ const BRIDGE = `<script>
   // Where this page's media is asked for, and for how long (panel-media.ts).
   const media = /*HELM_MEDIA*/null;
   let mediaUsed = false;
+  const playing = () => [...document.querySelectorAll("video, audio")]
+    .some((each) => !each.paused && !each.ended);
   if (media) {
     // The address holds for a day. A page that used it and is still open
     // near the end asks helm's page to load it again, which brings a new
@@ -98,9 +111,7 @@ const BRIDGE = `<script>
     let due = Date.now() + media.refreshMs;
     const refresh = () => {
       if (!mediaUsed || Date.now() < due) return;
-      const playing = [...document.querySelectorAll("video, audio")]
-        .some((each) => !each.paused && !each.ended);
-      if (playing) return;
+      if (playing()) return;
       due = Infinity;
       post({ helm: "reload" });
     };
@@ -124,6 +135,37 @@ const BRIDGE = `<script>
   const kitEarly = new Set();
   const persist = () =>
     post({ helm: "save", state: JSON.stringify({ u: state ?? null, k: kitState }) });
+  // Whether the user is busy in this page, so helm does not load it again
+  // under them when its file changes (panel-refresh.ts): the page said so
+  // (helm.busy), they changed a field or a part, a field has the keyboard,
+  // or something plays. helm is told when it changes.
+  let claimed = false;
+  let edited = false;
+  let saidBusy = false;
+  const typing = () => {
+    const at = document.activeElement;
+    return at instanceof Element && (at.isContentEditable ||
+      at.matches("textarea, select, input:not([type=button]):not([type=submit])" +
+        ":not([type=reset]):not([type=checkbox]):not([type=radio])" +
+        ":not([type=range]):not([type=color]):not([type=file])"));
+  };
+  const tellBusy = () => {
+    const busy = claimed || edited || typing() || playing();
+    if (busy === saidBusy) return;
+    saidBusy = busy;
+    post({ helm: "busy", busy });
+  };
+  for (const type of ["input", "change"]) {
+    addEventListener(type, (event) => {
+      if (event.isTrusted) edited = true;
+      tellBusy();
+    }, true);
+  }
+  // Focus has moved, and a player's paused has changed, a moment after.
+  for (
+    const type of ["focusin", "focusout", "play", "playing", "pause", "ended",
+      "emptied"]
+  ) addEventListener(type, () => setTimeout(tellBusy, 0), true);
   Object.defineProperty(window, "__helmKit", {
     configurable: true,
     value: {
@@ -134,6 +176,11 @@ const BRIDGE = `<script>
       },
       onRestore(listener) {
         kitRestored.push(listener);
+      },
+      // The user changed a part by hand.
+      touched() {
+        edited = true;
+        tellBusy();
       },
     },
   });
@@ -176,6 +223,13 @@ const BRIDGE = `<script>
       go(to) {
         if (typeof to !== "string") throw new TypeError("helm.go needs a path");
         post({ helm: "go", to });
+      },
+      // The page's own word that the user is in the middle of something
+      // here, so helm leaves it be when its file changes, and offers its
+      // own Reload instead; helm.busy(false) takes it back.
+      busy(on) {
+        claimed = on !== false;
+        tellBusy();
       },
       media(path) {
         if (typeof path !== "string") throw new TypeError("helm.media needs a path");
@@ -290,7 +344,7 @@ const BRIDGE = `<script>
   });
   addEventListener("load", size);
   new ResizeObserver(size).observe(document.documentElement);
-  post({ helm: "ready" });
+  post({ helm: "ready", tag: /*HELM_TAG*/null });
 })();
 </script>
 <style>
@@ -303,12 +357,14 @@ body { margin: 0; padding: 8px; font: 14px/1.45 system-ui, sans-serif;
 /**
  * The agent's html with the bridge first, without forcing quirks mode. The
  * import map (`vendor.ts`) goes before it, so it is in force before any
- * module of the page's resolves.
+ * module of the page's resolves. The page tells helm's own page its `tag`
+ * (`pageTag` of the html) as it loads.
  */
 export function panelPage(
   html: string,
   media?: PanelPageMedia,
   importMap?: string,
+  tag?: string,
 ): string {
   // JSON in a script: no "<" may end the script early.
   const map = importMap
@@ -319,6 +375,9 @@ export function panelPage(
   const bridge = map + BRIDGE.replace(
     "/*HELM_MEDIA*/null",
     () => media ? JSON.stringify(media).replaceAll("<", "\\u003c") : "null",
+  ).replace(
+    "/*HELM_TAG*/null",
+    () => tag !== undefined && /^[\w-]+$/.test(tag) ? `"${tag}"` : "null",
   );
   for (
     const pattern of [/<head\b[^>]*>/i, /<html\b[^>]*>/i, /<!doctype[^>]*>/i]

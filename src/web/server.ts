@@ -10,7 +10,12 @@ import {
   type SessionOverview,
 } from "../host/types.ts";
 import { diffOverview } from "./overview-diff.ts";
-import { panelCsp, panelPage, parsePanelPath } from "./panel-page.ts";
+import {
+  pageTag,
+  panelCsp,
+  panelPage,
+  parsePanelPath,
+} from "./panel-page.ts";
 import {
   MEDIA_REFRESH_MS,
   mediaCapHolds,
@@ -484,6 +489,20 @@ export function createHandler(options: WebServerOptions) {
         if (landing) send(connection, { type: "landing", landing });
         return;
       }
+      case "panel-check": {
+        // What a live panel's page would be served now, as a tag: its
+        // files are read again, as when the page is served, so data that
+        // changed is pushed and a failed read is said (`panelPage`).
+        const { panelId, page } = message;
+        const html = await host.panelPage(panelId, page);
+        send(connection, {
+          type: "panel-tag",
+          panelId,
+          ...(page !== undefined ? { page } : {}),
+          ...(html !== undefined ? { tag: pageTag(html) } : {}),
+        });
+        return;
+      }
       case "older": {
         const page = host.eventsBefore(
           message.sessionId,
@@ -842,7 +861,7 @@ export function createHandler(options: WebServerOptions) {
       }
       : undefined;
     const map = importMap(assets.files.vendor);
-    return new Response(panelPage(html, media, map), {
+    return new Response(panelPage(html, media, map, pageTag(html)), {
       headers: {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",

@@ -3706,6 +3706,21 @@ details.bus[open] .bus-who {
   padding-left: 8px;
   overflow-wrap: anywhere;
 }
+/* The page's file changed and helm left the page be: its own Reload. */
+.panel-updated {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-left: 3px solid var(--accent);
+  padding-left: 8px;
+}
+.panel-updated .panel-reload {
+  flex: none;
+  margin-left: auto;
+}
+.panel-question.compact:not(.panel-fullscreen) .panel-updated {
+  display: none;
+}
 .panel-sends {
   margin: 4px 0;
   padding-left: 18px;

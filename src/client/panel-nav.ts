@@ -101,12 +101,20 @@ export function currentPage(
  * The address of a panel's frame. A live panel's page is asked for by its
  * path, so that its own query and fragment are the address's, for its
  * script to read (`location.search`); any other panel has one page.
+ * `reloads` counts the times helm's page loaded the frame again, and makes
+ * the address new each time: the same address set again is no load at all
+ * when it ends in a fragment. The server reads neither it nor the revision.
  */
-export function panelFrameSrc(panel: OpenPanel, page?: string): string {
+export function panelFrameSrc(
+  panel: OpenPanel,
+  page?: string,
+  reloads = 0,
+): string {
   const id = encodeURIComponent(panel.id);
-  if (page === undefined) return `/panel/${id}?r=${panel.revision}`;
+  const turn = reloads > 0 ? `${panel.revision}.${reloads}` : panel.revision;
+  if (page === undefined) return `/panel/${id}?r=${turn}`;
   const [, path, query = "", hash = ""] = PARTS.exec(page)!;
-  return `/panel/${id}/${panel.revision}/${
+  return `/panel/${id}/${turn}/${
     path.split("/").map(encodeURIComponent).join("/")
   }${query}${hash}`;
 }

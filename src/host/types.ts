@@ -430,6 +430,11 @@ export interface WaitingOnUserEvent {
    * `dream-accepted`): its card shows the item with Accept and Drop.
    */
   dream?: string;
+  /**
+   * The id of the open panel it waits on the user to answer (a park on
+   * `panel-sent`): a question whose body is a page.
+   */
+  panel?: string;
 }
 
 /**
@@ -545,6 +550,8 @@ export type Awaits =
     approve?: ApprovalAsk;
     /** A dream to accept or drop, by id (`WaitingOnUserEvent.dream`). */
     dream?: string;
+    /** An open panel to answer, by id (`WaitingOnUserEvent.panel`). */
+    panel?: string;
   }
   | { kind: "pitch" | "plan"; mark: number }
   | { kind: "deadline"; summary: string; days: number };
@@ -655,6 +662,7 @@ export type WaitCondition =
       | "update-accepted"
       | "update-applied"
       | "quiet-ended"
+      | "panel-sent"
       | "cli-updated";
     subject?: string;
     was?: string;

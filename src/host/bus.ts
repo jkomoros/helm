@@ -945,7 +945,9 @@ your report. Ask your parent only what you cannot decide yourself.
 When a turn of yours ends waiting on the user's answer or decision, the
 user must see that it waits on them, not that it merely has a message.
 Ask it as a question: with AskUserQuestion, or for something richer a
-panel or a marked pitch or plan. Never bury it in a report. If you write
+panel or a marked pitch or plan. show_panel waits within your turn, for an
+answer expected now; where it may take days, open_panel, then park_until
+on its "panel-sent", and end your turn. Never bury it in a report. If you write
 it in prose, make the question the very last paragraph of the message,
 ending in a question mark, and nothing after it: helm reads only that
 paragraph to list you under Needs you.
@@ -2028,7 +2030,10 @@ export class Bus {
               'version that includes it), "update-applied" (the same, for ' +
               "an update the user already accepted: not listed in Needs " +
               'you; helm_status says which), "quiet-ended" (the user\'s demo ' +
-              "is over; met at once if none is on)}. repo left out is this session's " +
+              'is over; met at once if none is on), "panel-sent" ("panel": ' +
+              "the id of a panel you opened with open_panel, as a question " +
+              "that may take days: their answer from it reaches you as a " +
+              "message and closes it)}. repo left out is this session's " +
               "own. A shell command needs park_until_command.",
           },
           summary: {

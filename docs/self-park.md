@@ -127,6 +127,7 @@ ask them to come back and say "done":
 | `update-accepted` | `commit?` (7–40 hex) | helm runs a version with `commit` (left out: a new version)       |
 | `update-applied`  | `commit?` (7–40 hex) | as `update-accepted`, once the user has accepted: not on the user |
 | `quiet-ended`     |                      | quiet mode's demo is over (docs/quiet.md); not a wait on the user |
+| `panel-sent`      | `panel`              | the user answers the open panel (docs/agent-panels.md, step 5)    |
 
 Each is read from state only the user's own commands change
 (`src/host/helm-actions.ts`), so no agent can meet one. It is looked at after
@@ -135,7 +136,11 @@ accepted Update is one). A wait with one is a wait on the user: Needs you shows
 the action ("Allow it studio (its ⋯ menu, Machines it may use)"), and Done still
 ends it. `waiting_on_user` is unchanged; `park_until` with a `helm` condition is
 the one call that does both. A wait on `dream-accepted` carries the dream's id
-to the card, which shows the item with Accept and Drop in place.
+to the card, which shows the item with Accept and Drop in place. A wait on
+`panel-sent` is a question whose body is a page: the user's send from the panel
+is their message, which ends the wait as any message of theirs does, and the one
+thing read from state is a panel the agent closed itself, which fires the wait
+saying so.
 
 `repo` is `owner/name`; left out, it is the session's own repository's origin.
 `deployed` waits for a deployment to run a version that includes a commit (see

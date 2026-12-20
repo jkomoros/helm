@@ -27,6 +27,8 @@ import {
   SOCKET_PROTOCOL,
   socketKey,
 } from "./auth.ts";
+import { createApiV1Handler } from "./api-v1.ts";
+import type { TokenStore } from "./tokens.ts";
 import { JOIN_HEADER, joinAddress, joinScript } from "../machines/join.ts";
 import { MACHINE_HEADER, MACHINE_KEY_HEADER } from "../machines/protocol.ts";
 import {
@@ -79,6 +81,10 @@ export interface WebServerOptions {
    * one, any local process may.
    */
   localKey?: string;
+  /** Scoped API token store for `/api/v1` clients. */
+  tokens?: TokenStore;
+  /** Extra loopback browser origins allowed to call `/api/v1` with a token. */
+  allowedOrigins?: readonly string[];
   /**
    * The page and its version. They can change while the server runs, and
    * every open page is told so it can reload.
@@ -164,6 +170,13 @@ function shell(version: string): string {
 export function createHandler(options: WebServerOptions) {
   const { host, updates, assets } = options;
   const connections = new Set<Connection>();
+  const apiV1 = createApiV1Handler({
+    host,
+    version: () => assets.version,
+    localKey: options.localKey,
+    tokens: options.tokens,
+    allowedOrigins: options.allowedOrigins,
+  });
 
   const send = (connection: Connection, message: ServerMessage) => {
     const { socket } = connection;
@@ -798,6 +811,9 @@ export function createHandler(options: WebServerOptions) {
         needsKey,
       );
     }
+    if (url.pathname.startsWith("/api/v1/")) {
+      return apiV1.handle(request, url, auth.user);
+    }
     if (request.method !== "GET") {
       return new Response("Method not allowed", { status: 405 });
     }
@@ -908,6 +924,7 @@ export function createHandler(options: WebServerOptions) {
     handler,
     /** Closes every socket and stops listening to the host. */
     close() {
+      apiV1.close();
       unsubscribe();
       clearTimeout(overviewTimer);
       for (const { timer } of rows.values()) clearTimeout(timer);

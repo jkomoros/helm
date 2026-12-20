@@ -61,6 +61,12 @@ export interface HelmConfig {
    */
   allowedLogins: string[];
   /**
+   * Additional loopback browser origins (e.g. `http://127.0.0.1:5173`) that
+   * may call `/api/v1` directly with a scoped workspace token. Must be exact
+   * loopback origins — wildcards and remote hosts are refused.
+   */
+  allowedOrigins: string[];
+  /**
    * Claude configuration directories a session may run under. Each is a
    * separate login. Found on disk (`~/.claude`, `~/.claude-*`) when omitted,
    * and listed `-primary`, `-second`, `-third`… first, then the rest by name
@@ -1231,6 +1237,36 @@ export function handoffReserves(path: string = HANDOFF_CONFIG): string[] {
     .map(([name]) => `~/.${name}`);
 }
 
+function allowedOriginsConfig(raw: unknown): string[] {
+  const list = stringList(raw, "allowedOrigins") ?? [];
+  const out: string[] = [];
+  for (const item of list) {
+    const trimmed = item.trim();
+    let url: URL;
+    try {
+      url = new URL(trimmed);
+    } catch {
+      throw new Error(
+        `helm config: allowedOrigins entry "${item}" is not a valid origin`,
+      );
+    }
+    const host = url.hostname.toLowerCase();
+    const loopback = host === "127.0.0.1" || host === "localhost" ||
+      host === "[::1]" || host === "::1";
+    if (
+      (url.protocol !== "http:" && url.protocol !== "https:") ||
+      url.origin !== trimmed || !loopback
+    ) {
+      throw new Error(
+        `helm config: allowedOrigins entry "${item}" must be a loopback origin ` +
+          "(e.g. http://127.0.0.1:5173)",
+      );
+    }
+    if (!out.includes(trimmed)) out.push(trimmed);
+  }
+  return out;
+}
+
 /** Applies defaults to a parsed config file. `baseDir` anchors `dataDir`. */
 export function resolveConfig(
   raw: Record<string, unknown>,
@@ -1301,6 +1337,7 @@ export function resolveConfig(
     dataDir: isAbsolute(dataDir) ? dataDir : resolve(baseDir, dataDir),
     allowedLogins: (stringList(raw.allowedLogins, "allowedLogins") ?? [])
       .map((login) => login.trim().toLowerCase()).filter(Boolean),
+    allowedOrigins: allowedOriginsConfig(raw.allowedOrigins),
     profiles,
     defaultProfile,
     ignoreProfiles: ignore,

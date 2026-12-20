@@ -39,6 +39,7 @@ import { Enrolment } from "./src/machines/enrolment.ts";
 import { Machines } from "./src/machines/machines.ts";
 import { headCommit, resolveVersion } from "./src/version.ts";
 import { loadLocalKey } from "./src/web/auth.ts";
+import { TokenStore } from "./src/web/tokens.ts";
 import {
   buildPage,
   PageAssets,
@@ -226,7 +227,9 @@ const server = serve({
   updates: deployer,
   port: config.port,
   allowedLogins: config.allowedLogins,
+  allowedOrigins: config.allowedOrigins,
   localKey: loadLocalKey(config.dataDir),
+  tokens: new TokenStore(config.dataDir),
   assets,
 });
 // `deno task dev`: the process restarts on a change to its own code, and

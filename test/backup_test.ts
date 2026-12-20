@@ -48,6 +48,10 @@ function rig() {
   git(dataDir, "init", "--quiet", "-b", "main");
   quiet(dataDir);
   Deno.writeTextFileSync(join(dataDir, "local-key"), "secret");
+  Deno.writeTextFileSync(
+    join(dataDir, "tokens.json"),
+    '{"version":1,"tokens":[]}',
+  );
   Deno.writeTextFileSync(join(dataDir, "keeper-v1.key"), "secret");
   Deno.writeTextFileSync(join(dataDir, "keeper-v1.port"), "1234");
   Deno.writeTextFileSync(join(dataDir, "tools.port"), "1234");

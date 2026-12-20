@@ -6,7 +6,12 @@
  */
 
 import { showDockBadge } from "./app-window.ts";
-import { type InstanceIdentity, tintedIcon } from "../shared/instance.ts";
+import { inkOn } from "./touch-icon.ts";
+import {
+  badgeIdentity,
+  type InstanceIdentity,
+  tintedIcon,
+} from "../shared/instance.ts";
 
 const TITLE_LENGTH = 40;
 
@@ -44,23 +49,8 @@ export function dockLabel(held: number): string {
   return held > 99 ? "99+" : String(held);
 }
 
-/**
- * What the Dock icon carries of this helm: its mark, else its name's first
- * letter, and its colour. Empty when it has neither name, mark nor colour.
- */
-export function dockIdentity(
-  instance: InstanceIdentity,
-): { mark?: string; accent?: string } {
-  const first = instance.name
-    ? [...new Intl.Segmenter().segment(instance.name)][0]?.segment
-      .toUpperCase()
-    : undefined;
-  const mark = instance.mark ?? first;
-  return {
-    ...(mark ? { mark } : {}),
-    ...(instance.color ? { accent: instance.color } : {}),
-  };
-}
+/** What the Dock icon carries of this helm (src/shared/instance.ts). */
+export const dockIdentity = badgeIdentity;
 
 /** The page's own amber for what waits on the human (`--waiting`). */
 function waitingColor(): string {
@@ -77,6 +67,21 @@ export function heldIcon(svg: string): string {
 
 export { tintedIcon };
 
+/**
+ * The icon with this helm's mark on a disc of its colour in the lower left,
+ * as on its Dock and Home Screen icons (touch-icon.ts).
+ */
+export function markedIcon(svg: string, mark: string, accent?: string): string {
+  const back = accent ?? "#26262b";
+  const text = mark.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+  const disc = `<circle cx="9" cy="23" r="8.4" fill="${back}" ` +
+    'stroke="#fff" stroke-width="1.1"/>' +
+    `<text x="9" y="23.6" font-size="10" font-weight="bold" ` +
+    'font-family="system-ui, sans-serif" text-anchor="middle" ' +
+    `dominant-baseline="central" fill="${inkOn(back)}">${text}</text>`;
+  return svg.replace(/<\/svg>\s*$/, `${disc}</svg>`);
+}
+
 /** Keeps the page's title and icon in step with what it is given. */
 export class Tab {
   #plain: string | null = null;
@@ -84,6 +89,7 @@ export class Tab {
   #fetching = false;
   #wantDot = false;
   #color: string | undefined;
+  #mark: string | undefined;
   #dock: string | null = null;
 
   show(view: TabView, held: number, instance: InstanceIdentity = {}): void {
@@ -91,6 +97,7 @@ export class Tab {
     if (document.title !== title) document.title = title;
     this.#wantDot = held > 0;
     this.#color = instance.color;
+    this.#mark = badgeIdentity(instance).mark;
     this.#icon();
     // Sent again only when it changes; the colour follows light and dark.
     const label = dockLabel(held);
@@ -108,13 +115,14 @@ export class Tab {
     if (!link) return;
     this.#plain ??= link.getAttribute("href");
     let href = this.#plain!;
-    if (this.#wantDot || this.#color) {
+    if (this.#wantDot || this.#color || this.#mark) {
       if (this.#source === null) {
         if (!this.#fetching) void this.#load(this.#plain!);
         return;
       }
       let svg = this.#source;
       if (this.#color) svg = tintedIcon(svg, this.#color);
+      if (this.#mark) svg = markedIcon(svg, this.#mark, this.#color);
       if (this.#wantDot) svg = heldIcon(svg);
       href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
     }

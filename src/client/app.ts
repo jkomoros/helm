@@ -113,6 +113,7 @@ import {
 } from "./last-directory.ts";
 import { rememberedWorktree } from "./worktree-choice.ts";
 import { Tab } from "./tab.ts";
+import { TouchIcon } from "./touch-icon.ts";
 import {
   type BannerText,
   checkoutText,
@@ -713,6 +714,7 @@ export class HelmApp extends LitElement {
   #reloading = false;
   #lastInput = 0;
   #tab = new Tab();
+  #touchIcon = new TouchIcon((message) => this.#connection.send(message));
   /** What the open context menu is for, so its row can show it. */
   #menuFor: string | null = null;
   #longPress = new LongPress((at, target) =>
@@ -1156,6 +1158,7 @@ export class HelmApp extends LitElement {
         break;
       case "instance":
         this.#instance = message.instance;
+        void this.#touchIcon.show(this.#instance);
         break;
       case "remote-cpu":
         this.#remoteCpu = message.remotes;
@@ -1207,6 +1210,7 @@ export class HelmApp extends LitElement {
         this.#load = message.description.load ?? null;
         this.#keepAwake = message.description.keepAwake ?? null;
         this.#instance = message.description.instance ?? {};
+        void this.#touchIcon.show(this.#instance, true);
         this.#remoteCpu = message.description.remoteCpu ?? [];
         this.#directoryAsked = "";
         this.#claims = message.claims;

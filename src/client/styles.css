@@ -731,6 +731,11 @@ pre code {
   max-width: 10em;
 }
 
+.instance-sheet .instance-note {
+  color: var(--muted);
+  font-size: 0.85em;
+}
+
 .instance-sheet .instance-error:empty {
   display: none;
 }

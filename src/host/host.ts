@@ -37,6 +37,7 @@ import {
 import { imageType } from "./images.ts";
 import { readLocalImage } from "./local-images.ts";
 import { readLocalFile, tmpRoots } from "./local-files.ts";
+import { openPanelMedia, type PanelMediaFile } from "./panel-media.ts";
 import { htmlPathsInSource } from "./html-files.ts";
 import {
   Bus,
@@ -2966,6 +2967,27 @@ export class AgentHost implements HostApi {
       this.#namedPages.set(sessionId, named);
     }
     return readLocalFile(path, { roots, tmp: tmpRoots(), pages: named.pages });
+  }
+
+  panelMedia(
+    panelId: string,
+    path: string,
+  ): Promise<PanelMediaFile | undefined> {
+    // Only a panel on show, and only where its own session works: read from
+    // the store, so it holds for a session whose process was released.
+    const held = this.#store.heldAct(panelId);
+    const sessionId = held
+      ? (held.status === "pending" && held.toolName === PANEL_ACT
+        ? held.sessionId
+        : undefined)
+      : this.#store.openPanel(panelId)?.sessionId;
+    const session = sessionId && this.#store.session(sessionId);
+    if (!session) return Promise.resolve(undefined);
+    return openPanelMedia(
+      path,
+      session.cwd,
+      [session.cwd, session.repoRoot].filter((root): root is string => !!root),
+    );
   }
 
   directoryInfo(named: string): DirectoryInfo | undefined {

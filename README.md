@@ -1621,11 +1621,14 @@ starts none another helm already has.
   agent's HTML runs in a frame from `/panel/<id>`, under its own policy: an
   opaque origin (CSP `sandbox` without `allow-same-origin`), nothing it may load
   or send out, and served only to helm's own page while the act waits or the
-  panel is open. The main page's policy allows frames from itself and nothing
-  else. What the panel sends is shown to the human before it goes, and the agent
-  is told the panel's script reported it; only the text in helm's own box is
-  passed on as the user's words. helm does not yet vouch for what a panel
-  reports.
+  panel is open. The one thing it loads is media of its own session's
+  directories, by path, from `/panel-media/<id>/<capability>`: only files that
+  are media by their own bytes, which the page can show and not read, under a
+  capability minted for that panel for a day. The main page's policy allows
+  frames from itself and nothing else. What the panel sends is shown to the
+  human before it goes, and the agent is told the panel's script reported it;
+  only the text in helm's own box is passed on as the user's words. helm does
+  not yet vouch for what a panel reports.
 - Codex's approval requests are held acts the same way: running a command,
   applying a file change (the card shows the change itself, from the item Codex
   announced), extra permissions, and an MCP server's request to the user. "Allow

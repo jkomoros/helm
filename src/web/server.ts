@@ -10,7 +10,18 @@ import {
   type SessionOverview,
 } from "../host/types.ts";
 import { diffOverview } from "./overview-diff.ts";
-import { PANEL_CSP, panelPage } from "./panel-page.ts";
+import { panelCsp, panelPage } from "./panel-page.ts";
+import {
+  MEDIA_REFRESH_MS,
+  mediaCapHolds,
+  mediaKey,
+  mediaResponse,
+  mintMediaCap,
+  PANEL_MEDIA,
+  panelMediaBase,
+  panelMediaSources,
+  parsePanelMediaPath,
+} from "./panel-media.ts";
 import { type BrowserView, parseBrowserInput } from "../browser/view.ts";
 import { SERVICE_WORKER } from "./service-worker.ts";
 import { ATTACHED_IMAGES, LOCAL_IMAGES } from "../host/images.ts";
@@ -96,6 +107,8 @@ export interface WebServerOptions {
    * every open page is told so it can reload.
    */
   assets: PageAssets;
+  /** The time, for a panel's media capability. For tests. */
+  now?: () => number;
   /** This Mac's own addresses (`machineAddresses`). For tests. */
   machineAddresses?: () => string[];
 }
@@ -774,15 +787,46 @@ export function createHandler(options: WebServerOptions) {
     if (html === undefined) {
       return new Response("This panel is no longer on show", { status: 404 });
     }
-    return new Response(panelPage(html), {
+    // Each serving of the page carries a new right to read its session's
+    // media (`panel-media.ts`), so a reloaded page never holds a dead one.
+    const sources = panelMediaSources(id, request.headers);
+    const media = sources
+      ? {
+        base: panelMediaBase(id, mintMediaCap(panelMediaKey, id, now())),
+        refreshMs: MEDIA_REFRESH_MS,
+      }
+      : undefined;
+    return new Response(panelPage(html, media), {
       headers: {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
-        "content-security-policy": PANEL_CSP,
+        "content-security-policy": panelCsp(sources),
       },
     });
+  };
+
+  const panelMediaKey = mediaKey(options.localKey);
+  const now = options.now ?? Date.now;
+
+  /**
+   * A media file a panel's page shows by path. The page's origin is opaque,
+   * so where the request comes from tells nothing; the capability in its
+   * address does (`panel-media.ts`). Every refusal is the same answer: a
+   * wrong or ended capability, a panel no longer on show, a file that is
+   * missing, outside the session's directories, or not media.
+   */
+  const panelMedia = async (request: Request, url: URL): Promise<Response> => {
+    const gone = () => new Response("Not found", { status: 404 });
+    const named = parsePanelMediaPath(url.pathname);
+    const path = url.searchParams.get("path");
+    if (!named || !path) return gone();
+    if (!mediaCapHolds(panelMediaKey, named.panelId, named.cap, now())) {
+      return gone();
+    }
+    const media = await host.panelMedia(named.panelId, path);
+    return media ? mediaResponse(media, request.headers.get("range")) : gone();
   };
 
   /**
@@ -1003,6 +1047,7 @@ export function createHandler(options: WebServerOptions) {
       }
     }
     if (url.pathname.startsWith("/panel/")) return panel(request, url);
+    if (url.pathname.startsWith(PANEL_MEDIA)) return panelMedia(request, url);
     if (url.pathname.startsWith(ATTACHED_IMAGES)) return attached(request, url);
     if (url.pathname.startsWith(LOCAL_IMAGES)) return local(request, url);
     if (url.pathname.startsWith(LOCAL_FILES)) return localFile(request, url);

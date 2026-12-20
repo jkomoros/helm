@@ -1,9 +1,9 @@
 # Agent panels
 
-Status: steps 1 to 5 built (see [Step 1, as built](#step-1-as-built),
+Status: steps 1 to 6 built (see [Step 1, as built](#step-1-as-built),
 [Step 2, as built](#step-2-as-built), [Step 3, as built](#step-3-as-built),
-[Step 4, as built](#step-4-as-built) and [Step 5, as built](#step-5-as-built));
-the rest is design.
+[Step 4, as built](#step-4-as-built), [Step 5, as built](#step-5-as-built) and
+[Step 6, as built](#step-6-as-built)); the rest is design.
 
 ## Step 1, as built
 
@@ -157,6 +157,116 @@ that were already durable: an open panel (a row in `panels`, step 2) and a wait
 - **A panel the agent closes itself** while parked on it fires the wait, saying
   the panel was closed with nothing sent.
 
+## Step 6, as built
+
+Video, sound and images in a page, loaded by path. A page is 256 KB at most and
+could show only what the agent inlined, so it could not ask "which of these four
+takes?" or "what is wrong with this cut?". Now a page shows media files that sit
+where its session works, of any size, without holding them.
+
+**What a page author writes.**
+
+```html
+<helm-choices
+  name="take"
+  options='[{"label":"Take A","media":"renders/take_a.mp4"},
+            {"label":"Take B","media":"renders/take_b.mp4"}]'
+></helm-choices>
+<helm-send label="Use this take"></helm-send>
+```
+
+```html
+<helm-media name="cut" src="renders/cut_3.mp4"></helm-media>
+<input name="note" placeholder="What is wrong here?">
+<helm-send label="Send comment"></helm-send>
+```
+
+The second sends `{"cut": {"t": 73.4}, "note": "too dark"}`: a comment at a
+timecode, through the same confirmed send as everything else, with no primitive
+of its own.
+
+- `helm.media(path)` returns the address to put in a `src`, for a `<video>`, an
+  `<audio>` or an `<img>` the page draws itself. A relative path is taken from
+  the session's working directory.
+- `<helm-media name src kind?>` draws the player (`kind` is `video`, `audio` or
+  `image`; left out, the name's ending says). Its value is `{t}`, the seconds
+  played to, read as it stands when a send is gathered and kept across a reload,
+  so a reloaded player is where it was. For an image it is `null`.
+- An option of `<helm-choices>` takes `media`: a path, played above the card.
+  Picking does not stop what plays.
+
+**What is served** (`src/host/panel-media.ts`). A file whose path, with links
+resolved, is inside the working directory or the repository of the panel's own
+session, and whose own first bytes say it is media on the list: PNG, JPEG, GIF,
+WebP, AVIF; MP4, QuickTime, WebM, Ogg; MP3, M4A, AAC, WAV, FLAC. The name
+decides nothing alone, so an HTML file or an SVG named `take.mp4` is not served;
+SVG is never served, since it can carry script. There is no limit on size. It is
+streamed, whole or the range asked for (`Range`, answered `206`), which is what
+lets a player seek and a phone play a long file; with the type the bytes gave
+and `X-Content-Type-Options: nosniff`.
+
+**Who may ask** (`src/web/panel-media.ts`). The route is
+`/panel-media/<panel>/<capability>?path=…`, and like every route it is behind
+`authorize()`: a tailnet device's request carries its Tailscale login, a local
+one names a loopback host. That is all `authorize()` goes by; helm has no
+cookie, so there are no credentials for a sandboxed frame to lose, in Chrome or
+Safari, on a desktop or a phone, on loopback or over Tailscale. What a sandboxed
+frame does lose is its origin: its request for a video says only that it comes
+from another site (`Sec-Fetch-Site: cross-site`), exactly as one from any web
+page open on an allowed device would, or from any process on this Mac, so the
+rule that guards a panel's page and a transcript's images (only helm's own page
+may ask) cannot guard this. The address itself carries the right instead:
+
+- helm mints a **capability** each time it serves a panel's page, which it does
+  only to its own page. It is a MAC over the panel's id and the time it ends, a
+  day later, under a key made from this install's local key. Nothing is stored,
+  so one minted before a restart holds after it.
+- It reads media of **that panel's session** only, and only while the panel is
+  on show: once it is answered or closed the same address reads nothing.
+- A page still open near the end of the day asks helm's page to load it again
+  (`{helm: "reload"}`, not while something plays), which mints a new one; what
+  the page saved comes back as after any reload. So a panel left open for days
+  (step 5) does not come to hold a dead address.
+- It widens nothing else. No other route takes it, and it is no login: a request
+  that `authorize()` refuses is refused before the capability is read.
+
+Whoever holds the address can read that session's media for a day, so it is kept
+where the page's own script already is: in the page, which is served `no-store`
+with `Referrer-Policy: no-referrer`, to a frame that can send nothing out.
+
+**What the page still cannot do.** The panel's policy gains one source, on
+`img-src` and `media-src`: `http(s)://<the host asked>/panel-media/<panel>/`.
+Not `'self'`, which would let in every helm route. Everything else is as it was:
+no `connect-src`, so no fetch, socket or beacon.
+
+- _Read the bytes._ The answer carries no `Access-Control-Allow-Origin`, so the
+  page can show the file and not read it: a canvas it is drawn on is tainted,
+  and `fetch` is blocked twice over. What its script does learn is what any page
+  learns of media it shows: that it loaded, its duration and dimensions. The
+  agent can read all of that file already.
+- _Send something out._ The only place a request can go is this one route, so
+  the only one who sees it is helm, which does nothing with a path but look for
+  the file. Nothing is written, and nothing is passed on.
+- _Probe outside its directories._ Every refusal is the same `404`, with the
+  same body: a wrong or ended capability, a panel no longer on show, a missing
+  file, one outside, one that is not media. A path that is not inside the
+  session's directories as written is refused before the disk is touched, so not
+  even the time taken tells whether it exists. A link inside the directories
+  that leads out is resolved and refused; only the agent could have put it
+  there, and it could ask the disk itself.
+
+**Checked.** `test/panel_media_test.ts`: the types, the scope, ranges, the
+capability (with, without, wrong, another panel's, ended), the policy, a
+restart, and a closed panel. `scripts/panel-media-check.ts` does it in a
+headless Chrome: a video over a page's size plays and seeks in the sandboxed
+frame, cannot be read by the page's script, and plays again after the reload the
+page asks for.
+
+**Not built.** Full screen of the video itself (the frame has no
+`allowfullscreen`: helm's own Full screen shows the whole panel); a poster or
+thumbnail made by helm; media outside the session's directories, such as a
+child's.
+
 ## Why
 
 An agent that needs the human's direction can only ask `AskUserQuestion`: up to
@@ -281,7 +391,8 @@ because a transcript may carry text from anywhere, and so may a panel.
   `allow-same-origin`, `allow-top-navigation`, `allow-popups` or `allow-forms`.
 - The page's own CSP gains `frame-src 'self'` and nothing else.
 - Outside data reaches a panel only through the agent. If the panel needs an
-  image, the agent inlines it as a data URL.
+  image, the agent inlines it as a data URL; a media file of the session's own
+  loads by path, from the one route step 6 adds to `img-src` and `media-src`.
 
 What this does not stop: a panel that looks like helm's own chrome and asks for
 something. helm's header and footer sit outside the frame, and the frame has a

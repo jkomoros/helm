@@ -62,6 +62,10 @@ const KIT = " Ready-made parts save you writing the common ones, and keep " +
   "items='[...]' checked='[...]'> to tick items; and <helm-send " +
   'label="Use these">, which sends one object of every named part\'s and ' +
   "input's value, by name. Items are strings or {id, label, description}. " +
+  '<helm-media name="cut" src="renders/cut.mp4"> plays a video, sound or ' +
+  "image by path; its value is {t: seconds}, so a note sent beside it is a " +
+  'comment at a timecode. An option of helm-choices takes "media": a path, ' +
+  "to pick between takes. " +
   "Each part has `value` and fires `change`. A panel can be just these, " +
   "with a line of text.";
 
@@ -69,8 +73,11 @@ const DESCRIPTION = "Shows the user a page you write, and waits for what " +
   "they send back from it. Use it when a choice is richer than a few " +
   "options: ranking items, comparing layouts or mockups by sight, picking " +
   "lines of a diff, setting values. `html` is a whole page with its own " +
-  "inline <style> and <script>; it can load nothing from the network, so " +
-  "inline any image as a data: URL. Your script sends with " +
+  "inline <style> and <script>; it can load nothing from the network. " +
+  "Inline a small image as a data: URL; a video, sound or image file in " +
+  "your working directory or repository, of any size, loads by path: set " +
+  '`src` to `helm.media("renders/take_a.mp4")` (no SVG). Your script ' +
+  "sends with " +
   "`helm.send(value)`, where value is anything JSON can carry " +
   `(${PANEL_DATA_MAX / 1024} KB at most); the user then confirms it in ` +
   "helm. The page may be reloaded at any time (when the user's page " +
@@ -91,7 +98,8 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "it, it reaches you as a message, in your turn if you are working, else " +
   "starting one. Returns at once with the panel's id. The page is the same " +
   "as for show_panel: inline <style> and <script>, nothing from the " +
-  "network, `helm.send(value)` to send (the user confirms each send in " +
+  "network, `helm.media(path)` for a media file's `src`, " +
+  "`helm.send(value)` to send (the user confirms each send in " +
   'helm), `helm.save()` and `helm.on("state")` to survive a reload, ' +
   "and helm's colours as CSS variables. Your script can also " +
   'receive what you push with update_panel: `helm.on("data", (value) => ' +

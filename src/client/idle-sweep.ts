@@ -18,8 +18,30 @@ export function sweepWaiting(status: IdleSweepStatus): boolean {
 }
 
 /**
- * "Tidied 4 idle sessions · 2 need you", "3 idle sessions need you", or
- * null when there is no item.
+ * The item's rows split for the page: the open asks first, as the item's
+ * main content, and the rest (archived, nudged, answered) folded below.
+ */
+export function sweepSections(
+  status: IdleSweepStatus,
+): { asks: IdleSweepRow[]; rest: IdleSweepRow[] } {
+  const asks = sweepAsks(status);
+  return { asks, rest: status.rows.filter((row) => !asks.includes(row)) };
+}
+
+/**
+ * The fold's label for the rows that do not need the user: "Archived 12"
+ * when the sweep only archived, else "Tidied 12".
+ */
+export function sweepRestLabel(rest: IdleSweepRow[]): string {
+  const word = rest.every((row) => row.action === "archived")
+    ? "Archived"
+    : "Tidied";
+  return `${word} ${rest.length}`;
+}
+
+/**
+ * What needs the user leads: "2 need you · tidied 4", "3 idle sessions need
+ * you", "Tidied 4 idle sessions", or null when there is no item.
  */
 export function sweepHeadline(status: IdleSweepStatus): string | null {
   if (status.rows.length === 0) return null;
@@ -33,9 +55,9 @@ export function sweepHeadline(status: IdleSweepStatus): string | null {
       ? `${plural(asks, "idle session")} need${asks === 1 ? "s" : ""} you`
       : `Idle sessions: ${plural(status.rows.length, "answer")} given`;
   }
-  return `Tidied ${plural(tidied, "idle session")}${
-    asks > 0 ? ` · ${need(asks)}` : ""
-  }`;
+  return asks > 0
+    ? `${need(asks)} · tidied ${tidied}`
+    : `Tidied ${plural(tidied, "idle session")}`;
 }
 
 /** A row's label, by what helm did and what came of it. */

@@ -19,7 +19,9 @@ import {
 } from "../src/host/idle-sweep.ts";
 import {
   sweepHeadline,
+  sweepRestLabel,
   sweepResult,
+  sweepSections,
   sweepWaiting,
 } from "../src/client/idle-sweep.ts";
 import type { Runner } from "../src/host/pulls.ts";
@@ -223,7 +225,7 @@ Deno.test("the item's words: only asks wait on the user", () => {
       row("c", "ask"),
     ],
   };
-  assertEquals(sweepHeadline(status), "Tidied 2 idle sessions · 1 needs you");
+  assertEquals(sweepHeadline(status), "1 needs you · tidied 2");
   assertEquals(sweepWaiting(status), true);
   assertStringIncludes(sweepResult(status), "2 more wait for the next sweep");
   const done = { ...status, rows: status.rows.slice(0, 2) };
@@ -233,6 +235,29 @@ Deno.test("the item's words: only asks wait on the user", () => {
     "1 idle session needs you",
   );
   assertEquals(sweepHeadline({ ...status, rows: [] }), null);
+  assertEquals(sweepHeadline(done), "Tidied 2 idle sessions");
+});
+
+Deno.test("the item puts its asks first and folds the rest", () => {
+  const status: IdleSweepStatus = {
+    enabled: true,
+    running: false,
+    lastRun: NOW,
+    deferred: 0,
+    rows: [
+      row("a", "archived"),
+      row("b", "archived"),
+      row("c", "ask"),
+      { ...row("d", "ask"), state: "kept" as const },
+      row("e", "ask"),
+    ],
+  };
+  const { asks, rest } = sweepSections(status);
+  assertEquals(asks.map((r) => r.sessionId), ["c", "e"]);
+  assertEquals(rest.map((r) => r.sessionId), ["a", "b", "d"]);
+  assertEquals(sweepRestLabel(rest), "Tidied 3");
+  assertEquals(sweepRestLabel(rest.slice(0, 2)), "Archived 2");
+  assertEquals(sweepHeadline(status), "2 need you · tidied 2");
 });
 
 function row(id: string, action: "archived" | "nudged" | "ask") {

@@ -48,12 +48,14 @@ each. Code is `src/host/idle-sweep.ts`; helm's side of it is `#makeIdleSweep` in
    archives a sweep. A nudge goes only to a top-level session (a child's would
    wake its parent), once per session ever, on an account that can take the
    turn. Anything else helm would have done becomes an ask.
-5. **One item in Needs you.** "Tidied 4 idle sessions · 2 need you": what it
-   archived (each with **Undo**) and nudged, and the sessions that need the user
-   (each with its line, a link, **Archive anyway** and **Keep**). Only the asks
-   make it wait on the user (the tab's count, the chime); **Clear** puts it
-   away, leaving any unanswered ask until that session moves. Each sweep's rows
-   replace the last one's, and an ask still open stays.
+5. **One item in Needs you.** "2 need you · tidied 4": what needs the user
+   leads. Opened, the asks come first, each marked in the attention colour with
+   its line, a link, **Archive anyway** and **Keep**; what it archived (each
+   with **Undo**) and nudged folds below under one quiet "Archived 4 · show",
+   one muted line each. Only the asks make it wait on the user (the tab's count,
+   the chime); **Clear** puts it away, leaving any unanswered ask until that
+   session moves. Each sweep's rows replace the last one's, and an ask still
+   open stays.
 
 Every decision, the sweep's and the user's on it, is a `helm.idle-sweep` event
 in the session's log, shown as a quiet note. An archive is the ordinary one, so

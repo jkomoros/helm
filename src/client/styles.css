@@ -7234,32 +7234,101 @@ nav[tabindex="-1"]:focus,
   font-size: var(--rail-meta);
 }
 
+/* An ask: the item's main content, marked as waiting on the user. */
+.idle-sweep .sweep-ask {
+  margin: 4px 0;
+  padding: 4px 0 6px 8px;
+  border-left: 3px solid var(--waiting);
+}
+
+.idle-sweep .sweep-ask .sweep-title {
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--line);
+  text-underline-offset: 2px;
+}
+
+.idle-sweep .sweep-ask .sweep-title:hover {
+  text-decoration-color: currentColor;
+}
+
+.idle-sweep .sweep-reason {
+  color: var(--text);
+  margin: 2px 0 4px;
+}
+
+.idle-sweep .sweep-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.idle-sweep .sweep-actions button.plain {
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: var(--text);
+  background: var(--raised);
+  font-size: var(--rail-meta);
+}
+
+.idle-sweep .sweep-actions button.plain:hover:not(:disabled) {
+  border-color: var(--waiting);
+}
+
+/* The rest, folded under one quiet line. */
+.idle-sweep .sweep-fold button.plain {
+  padding: 2px 0;
+  color: var(--muted);
+  font-size: var(--rail-meta);
+}
+
+.idle-sweep .sweep-fold button.plain:hover {
+  color: var(--text);
+}
+
+/* Each of the rest: one compact muted line. */
 .idle-sweep .sweep-row {
-  padding: 4px 0;
-  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 1px 0;
+  color: var(--muted);
+  min-width: 0;
 }
 
 .idle-sweep .sweep-row a {
+  color: var(--muted);
+  flex: 0 1 auto;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.idle-sweep .sweep-row .sweep-line {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  opacity: 0.8;
+}
+
+.idle-sweep .sweep-row button.plain {
+  flex: none;
+  padding: 0 6px;
+  margin: 0;
+  border: none;
+  color: var(--muted);
+  font-size: var(--rail-meta);
+}
+
+.idle-sweep .sweep-row button.plain:hover:not(:disabled) {
   color: var(--text);
-  font-weight: 500;
+  text-decoration: underline;
 }
 
-.idle-sweep .sweep-label {
-  margin-left: 6px;
-  color: var(--muted);
-}
-
-.idle-sweep .sweep-row.undone .sweep-label,
-.idle-sweep .sweep-row.kept .sweep-label {
-  font-style: italic;
-}
-
-.idle-sweep .sweep-line {
-  color: var(--muted);
-  margin: 2px 0;
-}
-
-.idle-sweep .sweep-row button.plain,
 .idle-sweep .sweep-foot button.plain {
   padding: 1px 8px;
   margin-right: 4px;

@@ -117,8 +117,10 @@ body {
  * --app-height). clip, not hidden, so nothing can scroll it, not even a
  * scrollIntoView.
  */
+/* A column: the Reconnecting strip, when there is one, then the app. */
 helm-app {
-  display: block;
+  display: flex;
+  flex-direction: column;
   position: fixed;
   left: 0;
   right: 0;
@@ -136,7 +138,8 @@ helm-app {
    * its own after it, sized to its content, and never takes height from it.
    */
   grid-template-rows: minmax(0, 1fr);
-  height: 100%;
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 /* The menu's element holds only a fixed-position menu: no place in the grid. */
@@ -3864,30 +3867,28 @@ details.bus[open] .bus-who {
   line-height: 1;
 }
 
-/* The socket is down: one small line at the top, not a toast per tap. */
+/*
+ * The socket is down: one thin strip above the app, in flow (helm-app is a
+ * column), so it pushes the app down rather than covering a title.
+ */
 .reconnecting {
-  position: fixed;
-  top: calc(8px + env(safe-area-inset-top));
-  left: 50%;
-  transform: translateX(-50%);
+  flex: none;
   display: flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  max-width: calc(100vw - 24px);
-  box-sizing: border-box;
-  padding: 4px 12px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
+  min-width: 0;
+  padding: 3px 12px;
+  border-bottom: 1px solid var(--line);
   background: var(--raised);
   color: var(--muted);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
   font-size: 12.5px;
+  line-height: 1.4;
   white-space: nowrap;
-  z-index: 11;
-  pointer-events: none;
 }
 
 .reconnecting > span:not(.spinner) {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }

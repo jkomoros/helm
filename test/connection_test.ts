@@ -257,3 +257,42 @@ Deno.test("coming back online reconnects at once, not at the next retry", async 
     world.restore();
   }
 });
+
+Deno.test("a press that is a message waits for the socket, the latest of its type", async () => {
+  const { world, connection } = await started();
+  try {
+    connection.sendSoon({
+      type: "approve-update",
+      commit: "abc",
+      approved: true,
+    });
+    connection.sendSoon({
+      type: "approve-update",
+      commit: "abc",
+      approved: false,
+    });
+    assertEquals(connection.queued, 1);
+    world.advance(1000);
+    last().open();
+    assertEquals(last().sent, [{
+      type: "approve-update",
+      commit: "abc",
+      approved: false,
+    }]);
+  } finally {
+    world.restore();
+  }
+});
+
+Deno.test("a press that waited too long is not sent", async () => {
+  const { world, connection } = await started();
+  try {
+    connection.sendSoon({ type: "fix-update", commit: "abc" });
+    world.advance(UNSENT_MS + 1);
+    assertEquals(connection.queued, 0);
+    last().open();
+    assertEquals(last().sent, []);
+  } finally {
+    world.restore();
+  }
+});

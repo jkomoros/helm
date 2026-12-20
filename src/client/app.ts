@@ -2994,7 +2994,8 @@ export class HelmApp extends LitElement {
       quiet: this.#quiet,
       held: quietHeld(this.#quiet, this.#sessions.values()),
       actions: {
-        disabled: !this.#connected,
+        // Its presses are commands, which wait out a dropped socket.
+        disabled: false,
         end: () => this.#setQuiet(null),
         extend: (minutes: number) => {
           QuietAlerts.ask();
@@ -3024,8 +3025,9 @@ export class HelmApp extends LitElement {
     const update = this.#update;
     // The checkout's own banner says why, with what to do about it.
     if (!update || (update.dirty && this.#checkout)) return nothing;
+    // A press while the socket is down waits for it (connection.ts).
     const approve = (approved: boolean, now = false, whenIdle = false) => () =>
-      this.#connection.send({
+      this.#connection.sendSoon({
         type: "approve-update",
         commit: update.commit,
         approved,
@@ -3048,8 +3050,6 @@ export class HelmApp extends LitElement {
       update.approved &&
       (update.restarting || update.now ||
         (update.whenIdle ? busy === 0 : waiting.length === 0));
-    // A press while the socket is down would go nowhere.
-    const off = !this.#connected;
     return html`
       <div class="update" role="status">
         ${going
@@ -3062,13 +3062,13 @@ export class HelmApp extends LitElement {
           : !update.approved
           ? busy > 0
             ? html`
-              <button class="primary" ?disabled="${off}"
+              <button class="primary"
                 @click="${approve(true, false, true)}">Update when idle</button>
-              <button ?disabled="${off}" @click="${approve(true)}">
+              <button @click="${approve(true)}">
                 Update now
               </button>
             `
-            : html`<button class="primary" ?disabled="${off}" @click="${
+            : html`<button class="primary" @click="${
               approve(
                 true,
               )
@@ -3078,7 +3078,7 @@ export class HelmApp extends LitElement {
           : update.now
           ? update.checking
             ? html`
-              <button class="plain" ?disabled="${off}"
+              <button class="plain"
                 @click="${approve(
                   false,
                 )}">Not yet</button>
@@ -3086,11 +3086,11 @@ export class HelmApp extends LitElement {
             : nothing
           : (update.whenIdle ? busy > 0 : waiting.length > 0)
           ? html`
-            <button class="plain" ?disabled="${off}"
+            <button class="plain"
               @click="${approve(
                 false,
               )}">Not yet</button>
-            <button ?disabled="${off}" @click="${approve(true, true)}">
+            <button @click="${approve(true, true)}">
               Now
             </button>
           `
@@ -3146,11 +3146,11 @@ export class HelmApp extends LitElement {
           : html`
             <button
               class="primary"
-              ?disabled="${!this.#connected || pressed}"
+              ?disabled="${pressed}"
               title="Hand what the checks printed to the orchestrator, or with none to a new session in a worktree, to fix and land"
               @click="${() => {
                 this.#fixPressed = failure.commit;
-                this.#connection.send({
+                this.#connection.sendSoon({
                   type: "fix-update",
                   commit: failure.commit,
                 });
@@ -3175,8 +3175,8 @@ export class HelmApp extends LitElement {
   }
 
   /**
-   * The one quiet sign that the socket is down: a small line at the top,
-   * with how many taps wait to go out. Not a toast per tap: what was tapped
+   * The one quiet sign that the socket is down: a thin strip above the app,
+   * in flow so it covers nothing, with how many taps wait to go out. Not a toast per tap: what was tapped
    * waits and is sent on reconnect (connection.ts).
    */
   #reconnecting(): TemplateResult | typeof nothing {
@@ -9463,6 +9463,7 @@ export class HelmApp extends LitElement {
       });
     }
     return html`
+      ${this.#reconnecting()}
       <div class="app showing-${showing} ${details
         ? "with-details"
         : ""} ${htmlPanel ? "with-html-panel" : ""}"
@@ -9578,7 +9579,6 @@ export class HelmApp extends LitElement {
             </div>
           `
           : nothing}
-        ${this.#reconnecting()}
         ${this.#error
           ? html`
             <div class="toast" role="alert">

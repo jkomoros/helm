@@ -36,17 +36,21 @@ debt section.
   on GitHub, squash-merged: never by a commit, merge or push to main. main moves
   in the checkout only from origin, by a fast-forward. From the worktree
   (`<helm>` is the checkout):
-  1. Commit, `git fetch origin && git rebase origin/main`, and run the checks.
-  2. `git push --force-with-lease -u origin <branch>`.
-  3. `gh pr create --base main` with a title and a body: what the user asked
-     for, what changed and why, how it was checked, and screenshots described or
-     attached.
-  4. `gh pr merge --squash` (no `--delete-branch`: gh would try to switch the
+  1. Claim the work as you start, so a helm on another machine does not do it
+     too: `git commit --allow-empty -m "WIP: <feature>"`, push the branch (as in
+     step 3), and `gh pr create --draft --base main`, titled with the feature,
+     its body quoting the request and naming which helm works on it (its name or
+     mark, else the host name). This is the PR that lands: open no other.
+  2. Commit, `git fetch origin && git rebase origin/main`, and run the checks.
+  3. `git push --force-with-lease -u origin <branch>`.
+  4. Edit the PR's body: what the user asked for, what changed and why, how it
+     was checked, and screenshots described or attached. Then `gh pr ready`.
+  5. `gh pr merge --squash` (no `--delete-branch`: gh would try to switch the
      worktree to main; GitHub deletes the merged branch itself). If main moved
      and the merge is refused, rebase, re-run the checks, force-push, retry.
-  5. `git -C <helm> fetch origin && git -C <helm> merge --ff-only origin/main`
+  6. `git -C <helm> fetch origin && git -C <helm> merge --ff-only origin/main`
      (or `git -C <helm> pull --ff-only origin main`).
-  6. Leave the worktree: when the user archives the session, helm removes it and
+  7. Leave the worktree: when the user archives the session, helm removes it and
      its branch if it is clean and its commits are pushed or their pull request
      merged (`src/host/reap.ts`). If the session is spoken to again, helm makes
      the worktree again (README, "A directory that is gone").

@@ -38,6 +38,7 @@ import {
   type Receipt,
   type SessionFilter,
   type SessionRecord,
+  TOKEN_ISSUER_PREFIX,
   WORKSPACE_PATTERN,
   workspaceOf,
 } from "../host/types.ts";
@@ -77,7 +78,13 @@ interface Principal {
   kind: "admin" | "token";
   workspace: string;
   scopes: ApiV1Scope[];
+  /**
+   * A token's is `token:<id>`: an outside program, which the host never
+   * takes for the user. The user's own page issues as their login or `local`.
+   */
   issuedBy: string;
+  /** The token's name, for the host to show beside what it sent. */
+  issuerName?: string;
   /**
    * Where a token may put a session and how wide it may make one. Scope
    * says which commands a token may send; this says where and how far, and
@@ -388,7 +395,8 @@ export function createApiV1Handler(options: ApiV1Options) {
           kind: "token",
           workspace: summary.workspace,
           scopes: [...summary.scopes],
-          issuedBy: `token:${summary.id}`,
+          issuedBy: `${TOKEN_ISSUER_PREFIX}${summary.id}`,
+          issuerName: summary.name,
           confine: {
             dirs: summary.dirs ?? null,
             modeCeiling: summary.modeCeiling ?? DEFAULT_MODE_CEILING,
@@ -608,6 +616,15 @@ export function createApiV1Handler(options: ApiV1Options) {
     );
   }
 
+  /** Runs a command, a token's with its name beside its issuer. */
+  function execute(principal: Principal, command: Command): Promise<Receipt> {
+    return host.execute(
+      principal.issuerName === undefined
+        ? command
+        : { ...command, issuerName: principal.issuerName },
+    );
+  }
+
   function commandIdOf(
     request: Request,
     body: Record<string, unknown>,
@@ -633,6 +650,8 @@ export function createApiV1Handler(options: ApiV1Options) {
     ) {
       return 409;
     }
+    // A gate that asks for the user: a token is an outside program.
+    if (code === "not-the-user" || code === "not-human") return 403;
     return 400;
   }
 
@@ -1406,7 +1425,7 @@ export function createApiV1Handler(options: ApiV1Options) {
           check.crossOrigin,
         );
       }
-      const receipt = await host.execute(built.command);
+      const receipt = await execute(principal, built.command);
       const body: ApiV1ResolveNeedResponse = {
         v: API_V1_VERSION,
         needId,
@@ -1594,7 +1613,7 @@ export function createApiV1Handler(options: ApiV1Options) {
           check.crossOrigin,
         );
       }
-      const receipt = await host.execute({
+      const receipt = await execute(principal, {
         id: commandIdOf(request, parsed.body),
         issuedBy: principal.issuedBy,
         kind: "start",
@@ -1798,7 +1817,7 @@ export function createApiV1Handler(options: ApiV1Options) {
               check.crossOrigin,
             );
           }
-          const receipt = await host.execute({
+          const receipt = await execute(principal, {
             id,
             issuedBy,
             kind: "prompt",
@@ -1817,7 +1836,7 @@ export function createApiV1Handler(options: ApiV1Options) {
           const text = typeof parsed.body.text === "string"
             ? parsed.body.text
             : undefined;
-          const receipt = await host.execute({
+          const receipt = await execute(principal, {
             id,
             issuedBy,
             kind: "interrupt",
@@ -1840,7 +1859,7 @@ export function createApiV1Handler(options: ApiV1Options) {
               parsed.body.family === "only"
             ? parsed.body.family
             : undefined;
-          const receipt = await host.execute({
+          const receipt = await execute(principal, {
             id,
             issuedBy,
             kind: "archive",
@@ -1886,7 +1905,7 @@ export function createApiV1Handler(options: ApiV1Options) {
               check.crossOrigin,
             );
           }
-          const receipt = await host.execute({
+          const receipt = await execute(principal, {
             id,
             issuedBy,
             kind: "set-mode",
@@ -1912,7 +1931,7 @@ export function createApiV1Handler(options: ApiV1Options) {
               check.crossOrigin,
             );
           }
-          const receipt = await host.execute({
+          const receipt = await execute(principal, {
             id,
             issuedBy,
             kind: "set-model",
@@ -1981,7 +2000,7 @@ export function createApiV1Handler(options: ApiV1Options) {
               );
             }
           }
-          const receipt = await host.execute({
+          const receipt = await execute(principal, {
             id,
             issuedBy,
             kind: "move",

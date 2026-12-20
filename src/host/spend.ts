@@ -38,6 +38,7 @@ export const STARTERS: readonly Starter[] = [
   "restart",
   "wake",
   "dream",
+  "api",
   "helm",
 ];
 
@@ -67,6 +68,9 @@ export function starterOf(kind: string, native: unknown): Starter | null {
     case "helm.prompt": {
       if (!isRecord(native)) return "helm";
       if (fromHuman(native.issuedBy, native.origin)) return "you";
+      if (isRecord(native.origin) && native.origin.kind === "external") {
+        return "api";
+      }
       const reason = isRecord(native.origin) ? native.origin.reason : null;
       if (reason === "wake") return "wake";
       if (reason === "resume") return "restart";

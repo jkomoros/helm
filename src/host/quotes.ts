@@ -15,6 +15,8 @@ export type Speaker =
   | "peer"
   | "tool"
   | "helm"
+  /** A program outside helm, through `/api/v1` with a scoped token. */
+  | "external"
   | "unknown";
 
 /** A passage, as helm frames it and records it on the prompt. */
@@ -49,6 +51,7 @@ export function speakerOf(event: EventRecord): { by: Speaker; peer?: string } {
     if (origin.kind === "bus") {
       return { by: "peer", peer: String(origin.from ?? "") };
     }
+    if (origin.kind === "external") return { by: "external" };
     return { by: "helm" };
   }
   if (event.kind === TO_SUBAGENT_KIND) {
@@ -98,6 +101,8 @@ function whose(passage: Quoted): string {
       return "a tool's output";
     case "helm":
       return "helm's words";
+    case "external":
+      return "words an outside program sent through helm's API";
     default:
       return "words from this session";
   }

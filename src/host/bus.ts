@@ -120,6 +120,7 @@ import {
   type SendDraft,
   type SessionStatus,
   type StoredSession,
+  tokenOfIssuer,
   workspaceOf,
 } from "./types.ts";
 
@@ -1150,12 +1151,15 @@ function clip(text: string, limit: number, more: string): string {
  * Whether input is the user's own typing. The one test of it: what a
  * prompt's origin is recorded as, what may be relayed as the user's words,
  * and what counts as the user attending all come from here. An agent's
- * input and helm's own never pass, whoever they name as issuer.
+ * input, helm's own, and an outside program's through a scoped token never
+ * pass, whoever they name as issuer. An origin the log already holds is
+ * read as it was written.
  */
 export function fromHuman(issuedBy: unknown, origin?: unknown): boolean {
   if (isRecord(origin)) return origin.kind === "human";
   return typeof issuedBy === "string" && issuedBy !== "" &&
-    issuedBy !== HELM_ISSUER && !issuedBy.startsWith("session:");
+    issuedBy !== HELM_ISSUER && !issuedBy.startsWith("session:") &&
+    tokenOfIssuer(issuedBy) === null;
 }
 
 /** Whether a logged prompt is one the user typed. */

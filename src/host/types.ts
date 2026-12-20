@@ -144,7 +144,9 @@ export type SessionRole = "orchestrator" | "claims";
  * user's own words from another session, copied by helm out of its log at
  * a session's request, with whatever that session wrote beside them. `bus`:
  * written by another session, never the human's word. `system`: written by
- * helm itself. An input event from before this field has none, and was the
+ * helm itself. `external`: sent by a program outside helm through `/api/v1`
+ * with a scoped token, which is named: never the human's word, whoever runs
+ * the program. An input event from before this field has none, and was the
  * human's.
  *
  * The host sets this, never the agent that sends. Like an integrity label
@@ -155,7 +157,7 @@ export type SessionRole = "orchestrator" | "claims";
  * Claims read this: only an input whose origin is `human` is queued as a
  * possible steer. A `relay` is the same words again, already read where
  * they were typed (`of`), so it is never a second steer nor a repetition.
- * `bus` and `system` are never evidence of anything.
+ * `bus`, `system` and `external` are never evidence of anything.
  */
 export type InputOrigin =
   | { kind: "human"; issuedBy: string }
@@ -170,10 +172,32 @@ export type InputOrigin =
     via?: string[];
   }
   | { kind: "bus"; from: string; messageId: string }
-  | { kind: "system"; reason: string };
+  | { kind: "system"; reason: string }
+  | {
+    kind: "external";
+    /** The id of the token the program presented. */
+    token: string;
+    /** The token's name, as the user gave it when minting: a label only. */
+    name?: string;
+  };
 
 /** The `issuedBy` of a command helm issues itself. */
 export const HELM_ISSUER = "helm";
+
+/**
+ * What opens the `issuedBy` of a command a scoped token sent through
+ * `/api/v1`, before the token's id. Such an issuer is an outside program,
+ * never the user: the user's own page issues as their login, or `local`.
+ */
+export const TOKEN_ISSUER_PREFIX = "token:";
+
+/** The id of the token an issuer names; null when it is not a token's. */
+export function tokenOfIssuer(issuedBy: unknown): string | null {
+  return typeof issuedBy === "string" &&
+      issuedBy.startsWith(TOKEN_ISSUER_PREFIX)
+    ? issuedBy.slice(TOKEN_ISSUER_PREFIX.length)
+    : null;
+}
 
 export interface RepoInfo {
   /** The primary checkout the directory belongs to, or the directory. */
@@ -1963,8 +1987,18 @@ export interface HeldAct {
 interface CommandBase {
   /** Chosen by the sender; a repeated id returns the first receipt. */
   id: string;
-  /** Who asked: a Tailscale login, or `local` for a loopback request. */
+  /**
+   * Who asked: a Tailscale login, or `local` for a loopback request; a
+   * session (`session:<id>`); helm; or `token:<id>` for a scoped token's
+   * request through `/api/v1`, which is an outside program and never the
+   * user.
+   */
   issuedBy: string;
+  /**
+   * The name of the token that issued it, set by `/api/v1` beside a token's
+   * `issuedBy`. Shown where its input is; trusted for nothing.
+   */
+  issuerName?: string;
 }
 
 export interface StartCommand extends CommandBase {

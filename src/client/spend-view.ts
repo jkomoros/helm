@@ -24,6 +24,7 @@ export const STARTER_LABEL: Record<Starter, string> = {
   restart: "restarts",
   wake: "wake-ups",
   dream: "dreams",
+  api: "API",
   helm: "helm",
 };
 const STARTERS = Object.keys(STARTER_LABEL) as Starter[];

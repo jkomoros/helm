@@ -216,7 +216,7 @@ export type ServerMessage =
 
 /** A command as the page sends it: the server fills in who issued it. */
 export type ClientCommand = Command extends infer C
-  ? C extends Command ? Omit<C, "issuedBy"> : never
+  ? C extends Command ? Omit<C, "issuedBy" | "issuerName"> : never
   : never;
 
 export type ClientMessage =
@@ -433,7 +433,9 @@ const provider = optional(oneOf(PROVIDER_IDS));
 type CommandKind = Command["kind"];
 /** A command's own fields: what the page sends besides `id` and `kind`. */
 type CommandBody<K extends CommandKind> = Extract<Command, { kind: K }> extends
-  infer C ? C extends unknown ? Omit<C, "id" | "issuedBy" | "kind"> : never
+  infer C
+  ? C extends unknown ? Omit<C, "id" | "issuedBy" | "issuerName" | "kind">
+  : never
   : never;
 /**
  * A command checked field by field (a `Shape`), or, where fields depend on

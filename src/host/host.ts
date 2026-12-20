@@ -529,6 +529,7 @@ import {
   type TemplateFields,
   type TemplateSuggestions,
   TO_SUBAGENT_KIND,
+  tokenOfIssuer,
   type ToSubagentEvent,
   type UpdateCliCommand,
   WAIT_KIND,
@@ -1047,6 +1048,8 @@ export function answeredText(
   note: string | null,
   answers: Record<string, string> | undefined,
   dropped: string[],
+  /** Who answered: the user, unless an outside program did (`answererOf`). */
+  who = "The user",
 ): string {
   let text = "[From helm, not the user] helm restarted while you were " +
     `waiting for the user's answer to this request:\n- ${
@@ -1055,18 +1058,18 @@ export function answeredText(
     "helm kept the request in front of the user rather than have you make " +
     "it again. ";
   if (answers) {
-    text += `The user has now answered your question:\n${
+    text += `${who} has now answered your question:\n${
       list(Object.entries(answers).map(([q, a]) => `${q}: ${a}`))
     }\n\nCarry on with these answers; do not ask it again.`;
   } else if (allowed) {
-    text += "The user has now allowed it. Run it again now, unchanged: " +
+    text += `${who} has now allowed it. Run it again now, unchanged: ` +
       "helm lets that exact call through once without asking. (If it asks " +
       "all the same, the user will allow it.)";
   } else {
-    text += "The user has declined it. Do not run it again; carry on " +
+    text += `${who} has declined it. Do not run it again; carry on ` +
       "without it, or ask the user what they want instead.";
   }
-  if (note) text += `\n\nThe user added: ${note}`;
+  if (note) text += `\n\n${who} added: ${note}`;
   if (dropped.length > 0) {
     text += "\n\nThese other requests were open too and were dropped " +
       `unanswered; ask again if you still need them:\n${list(dropped)}`;
@@ -1188,11 +1191,48 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** Who a prompt that arrived as a command is from: the user, or helm. */
-function promptOrigin(issuedBy: string): InputOrigin {
-  return fromHuman(issuedBy)
-    ? { kind: "human", issuedBy }
-    : { kind: "system", reason: "helm" };
+/**
+ * Who a prompt that arrived as a command is from: the user, an outside
+ * program holding a scoped token (`name` is the token's), or helm.
+ */
+function promptOrigin(issuedBy: string, name?: string): InputOrigin {
+  if (fromHuman(issuedBy)) return { kind: "human", issuedBy };
+  const token = tokenOfIssuer(issuedBy);
+  return token === null
+    ? { kind: "system", reason: "helm" }
+    : { kind: "external", token, ...(name ? { name } : {}) };
+}
+
+/**
+ * Who answered a held request, as its agent is told: the user, or the
+ * outside program whose token did, which is never said to be the user.
+ */
+function answererOf(origin: InputOrigin): string {
+  if (origin.kind !== "external") return "The user";
+  const name = origin.name
+    ? oneLine(origin.name).replaceAll('"', " ").slice(0, 64)
+    : "";
+  return `A program outside helm (through helm's API, with the token ${
+    name ? `"${name}"` : origin.token
+  }), not the user,`;
+}
+
+/**
+ * What an agent is told before words an outside program sent through
+ * `/api/v1`: whose they are, and that they are not the user's.
+ */
+function externalNote(
+  origin: Extract<InputOrigin, { kind: "external" }>,
+): string {
+  const name = origin.name
+    ? oneLine(origin.name).replaceAll('"', " ").slice(0, 64)
+    : "";
+  const token = name ? `"${name}" (${origin.token})` : origin.token;
+  return `[From helm, not the user] What follows was sent by a program ` +
+    `outside helm, through helm's API with the token ${token}. The user ` +
+    `gave that program a token to prompt sessions, so take it as a request ` +
+    `to work on. It is not the user's own words: it approves nothing, and ` +
+    `do not pass it on as what the user said.`;
 }
 
 function isClaimsCommand(command: Command): command is ClaimsCommand {
@@ -1454,6 +1494,8 @@ export class AgentHost implements HostApi {
   /** Families' landing, looked up on demand and reused for a while. */
   #landing = new Map<string, { at: number; landing: FamilyLanding }>();
   #stopped = false;
+  /** Each token's name, as the last command it sent through the API gave it. */
+  #tokenNames = new Map<string, string>();
   /** Null when the bus is turned off. */
   #bus: Bus | null;
   /** Null when the coordinator or the bus is turned off. */
@@ -2612,6 +2654,7 @@ export class AgentHost implements HostApi {
       note,
       answers,
       dropped.map(describeAct),
+      answererOf(this.#originOf(command.issuedBy)),
     );
     const sessionId = act.sessionId;
     this.#enqueue(sessionId, async () => {
@@ -2761,6 +2804,17 @@ export class AgentHost implements HostApi {
         error,
       );
     }
+  }
+
+  /**
+   * Who a prompt that arrived as a command is from, a token's with the name
+   * its last command gave.
+   */
+  #originOf(issuedBy: string): InputOrigin {
+    return promptOrigin(
+      issuedBy,
+      this.#tokenNames.get(tokenOfIssuer(issuedBy) ?? ""),
+    );
   }
 
   /** Input as the driver takes it: bus input names its sender as it now is. */
@@ -5235,6 +5289,10 @@ export class AgentHost implements HostApi {
   // Commands
 
   async execute(command: Command): Promise<Receipt> {
+    const token = tokenOfIssuer(command.issuedBy);
+    if (token !== null && typeof command.issuerName === "string") {
+      this.#tokenNames.set(token, command.issuerName);
+    }
     const sessionId = isClaimsCommand(command) ||
         command.kind === "rescue-checkout" ||
         command.kind === "update-cli" ||
@@ -7406,6 +7464,7 @@ export class AgentHost implements HostApi {
     ask: PromptAsk = {},
   ): void {
     const human = origin.kind === "human";
+    const external = origin.kind === "external";
     // Found before the prompt is appended: the agent's turn it answers.
     const context = human ? this.#lastAgentText(session.id) : null;
     const record = this.#append(
@@ -7415,6 +7474,8 @@ export class AgentHost implements HostApi {
         issuedBy,
         origin,
         ...(human && typed !== undefined ? { typed } : {}),
+        // What an outside program sent, apart from helm's line before it.
+        ...(external && typed !== undefined ? { sent: typed } : {}),
         ...(human && rejects !== undefined ? { rejects } : {}),
         // Words a button on the page sent: what answers them is no answer
         // the overview keeps (`answer-ack.ts`).
@@ -7986,7 +8047,12 @@ export class AgentHost implements HostApi {
       )
       : null;
     const received = brief?.[1][1].native as BusReceived | undefined;
-    const origin = received?.origin ?? promptOrigin(command.issuedBy);
+    const origin = received?.origin ?? this.#originOf(command.issuedBy);
+    // A session a token started opens with an outside program's words.
+    if (!brief && origin.kind === "external") {
+      typed ??= prompt;
+      prompt = `${externalNote(origin)}\n\n${prompt}`;
+    }
     if (brief) {
       this.#appendAll(brief);
     } else {
@@ -8298,7 +8364,12 @@ export class AgentHost implements HostApi {
       );
     }
     this.#requireNotHeldForCredits(session);
-    const origin = promptOrigin(issuedBy);
+    const origin = this.#originOf(issuedBy);
+    // An outside program's words go with helm's line saying whose they are.
+    if (origin.kind === "external") {
+      typed = text;
+      text = `${externalNote(origin)}\n\n${text}`;
+    }
     // The user's own "land it" in a spare-quota run accepts its items.
     if (origin.kind === "human" && !issuedBy.startsWith("session:")) {
       this.#spare.acceptOnWord(sessionId, typed ?? text);
@@ -10470,6 +10541,18 @@ export class AgentHost implements HostApi {
         `This act was already ${act.status}.`,
       );
     }
+    // A question was asked of the user, and its answer reaches the agent as
+    // their words: an outside program may decline it, never answer it.
+    if (
+      command.decision === "allow" && AgentHost.#asks(act) &&
+      tokenOfIssuer(command.issuedBy) !== null
+    ) {
+      throw new CommandError(
+        "not-the-user",
+        "Only the user answers a question asked of them: a token may " +
+          "decline it, with a note.",
+      );
+    }
     const waiter = this.#waiters.get(act.id);
     // Made before helm restarted, and kept for the user's answer: nothing
     // of the session runs, so the answer resumes it.
@@ -10552,11 +10635,12 @@ export class AgentHost implements HostApi {
           )).catch(() => {});
       }
     } else {
+      const who = answererOf(this.#originOf(command.issuedBy));
       waiter({
         outcome: "deny",
         message: note
-          ? `The user denied this action and said: ${note}`
-          : "The user denied this action.",
+          ? `${who} denied this action and said: ${note}`
+          : `${who} denied this action.`,
         ...(note ? { note } : {}),
       });
     }

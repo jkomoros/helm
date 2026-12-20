@@ -220,6 +220,11 @@ export type ClientCommand = Command extends infer C
   : never;
 
 export type ClientMessage =
+  /**
+   * This helm's Home Screen icon as the page drew it, a PNG in base64, for
+   * the identity `key` names (src/client/touch-icon.ts).
+   */
+  | { type: "touch-icon"; key: string; png: string }
   /** Follow a session. With `afterSeq`, send only what follows it. */
   | { type: "open"; sessionId: string; afterSeq?: number }
   | { type: "close" }
@@ -319,6 +324,8 @@ const NOTE_TARGETS: ContextNote["target"]["kind"][] = [
 ];
 
 const SESSION_ID = text(100);
+/** A 180-pixel PNG is tens of kilobytes; this is room and a cap. */
+const TOUCH_ICON_BASE64_MAX = 180_000;
 
 /** `inward` or `outward`, or left out. */
 const reach = optional(oneOf(["inward", "outward"]));
@@ -835,6 +842,7 @@ export const MESSAGE_SCHEMAS: { [T in MessageType]: Shape<MessageBody<T>> } = {
   "choose-folder": { near: optional(text(4096)) },
   "ping": {},
   "front": {},
+  "touch-icon": { key: text(40), png: text(TOUCH_ICON_BASE64_MAX) },
 };
 
 /**

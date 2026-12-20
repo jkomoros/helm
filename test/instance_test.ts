@@ -1,9 +1,20 @@
 import { assert, assertEquals, assertThrows } from "@std/assert";
 import { DatabaseSync } from "node:sqlite";
-import { hasIdentity, instanceIdentity } from "../src/shared/instance.ts";
+import {
+  hasIdentity,
+  instanceIdentity,
+  touchIconHref,
+  touchIconKey,
+} from "../src/shared/instance.ts";
+import { inkOn } from "../src/client/touch-icon.ts";
 import { Instance } from "../src/host/instance.ts";
 import { resolveConfig } from "../src/config.ts";
-import { dockIdentity, tabTitle, tintedIcon } from "../src/client/tab.ts";
+import {
+  dockIdentity,
+  markedIcon,
+  tabTitle,
+  tintedIcon,
+} from "../src/client/tab.ts";
 import { favicon, manifest, shell } from "../src/web/server.ts";
 import { brandLabel, readInstanceForm } from "../src/client/instance-view.ts";
 import { headerMenu } from "../src/client/menu.ts";
@@ -232,4 +243,36 @@ Deno.test("the Dock icon carries the mark, else the name's first letter", () => 
     accent: "#fff",
   });
   assertEquals(dockIdentity({ color: "#fff" }), { accent: "#fff" });
+});
+
+Deno.test("the Home Screen icon is keyed by the badge alone", () => {
+  assertEquals(touchIconKey({}), undefined);
+  assertEquals(touchIconHref(undefined), "/apple-touch-icon.png");
+  const key = touchIconKey({ mark: "🚀" })!;
+  assert(/^[0-9a-z]+$/.test(key));
+  assertEquals(touchIconKey({ mark: "🚀", name: "work" }), key);
+  assert(touchIconKey({ mark: "🚀", color: "#fff" }) !== key);
+  assertEquals(touchIconKey({ name: "work" }), touchIconKey({ mark: "W" }));
+  assertEquals(touchIconHref(key), `/apple-touch-icon.png?k=${key}`);
+  assertEquals(manifest({}).icons[0].src, "/apple-touch-icon.png");
+  assertEquals(manifest({ mark: "🚀" }).icons[0].src, touchIconHref(key));
+  assert(
+    shell("v1").includes('apple-touch-icon" href="/apple-touch-icon.png"'),
+  );
+  assert(
+    shell("v1", { mark: "🚀" }).includes(
+      `apple-touch-icon" href="/apple-touch-icon.png?k=${key}"`,
+    ),
+  );
+});
+
+Deno.test("the tab's icon carries the mark on its colour", () => {
+  const svg = "<svg></svg>";
+  const marked = markedIcon(svg, "<&>", "#ffffff");
+  assert(marked.includes('fill="#ffffff"'));
+  assert(marked.includes("&#60;&#38;&#62;</text></svg>"));
+  assert(marked.includes('fill="#3d1a08"')); // dark ink on white
+  assert(markedIcon(svg, "🚀").includes('fill="#26262b"'));
+  assertEquals(inkOn("#000"), "#ffffff");
+  assertEquals(inkOn("#ffe0c2"), "#3d1a08");
 });

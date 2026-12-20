@@ -29,7 +29,12 @@ import {
 } from "./auth.ts";
 import { createApiV1Handler } from "./api-v1.ts";
 import type { TokenStore } from "./tokens.ts";
-import { type InstanceIdentity, tintedIcon } from "../shared/instance.ts";
+import {
+  type InstanceIdentity,
+  tintedIcon,
+  touchIconHref,
+  touchIconKey,
+} from "../shared/instance.ts";
 import { JOIN_HEADER, joinAddress, joinScript } from "../machines/join.ts";
 import { MACHINE_HEADER, MACHINE_KEY_HEADER } from "../machines/protocol.ts";
 import {
@@ -144,15 +149,44 @@ const MANIFEST = {
   ],
 };
 
-/** The manifest, under this helm's name when it has one (src/shared/instance.ts). */
+/**
+ * The manifest, under this helm's name when it has one, and with its own
+ * Home Screen icon when it has a badge (src/shared/instance.ts).
+ */
 export function manifest(instance: InstanceIdentity): typeof MANIFEST {
-  return instance.name
-    ? {
-      ...MANIFEST,
-      name: `${instance.name} · helm`,
-      short_name: instance.name,
-    }
-    : MANIFEST;
+  const key = touchIconKey(instance);
+  const icons = key === undefined ? MANIFEST.icons : [
+    { ...MANIFEST.icons[0], src: touchIconHref(key) },
+    ...MANIFEST.icons.slice(1),
+  ];
+  return {
+    ...MANIFEST,
+    icons,
+    ...(instance.name
+      ? { name: `${instance.name} · helm`, short_name: instance.name }
+      : {}),
+  };
+}
+
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/**
+ * A Home Screen icon a page drew, as bytes, if it is a PNG of a sensible
+ * size: the page is trusted (it is helm's, behind `authorize()`), but what
+ * it sends is checked all the same before helm serves it.
+ */
+export function touchIconPng(
+  base64: string,
+): Uint8Array<ArrayBuffer> | null {
+  let bytes: Uint8Array<ArrayBuffer>;
+  try {
+    bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  } catch {
+    return null;
+  }
+  if (bytes.length > 128_000) return null;
+  if (!PNG_SIGNATURE.every((byte, at) => bytes[at] === byte)) return null;
+  return bytes;
 }
 
 /** The icon, its orange in this helm's colour when it has one. */
@@ -181,7 +215,7 @@ export function shell(
 <meta name="helm-version" content="${version.replace(/[^\w.:+-]/g, "")}">
 <title>${title}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="apple-touch-icon" href="${touchIconHref(touchIconKey(instance))}">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -197,6 +231,10 @@ export function shell(
 export function createHandler(options: WebServerOptions) {
   const { host, updates, assets } = options;
   const connections = new Set<Connection>();
+  // The Home Screen icon a page last drew for this helm's badge, and the
+  // identity it was drawn for (src/client/touch-icon.ts). In memory: after a
+  // restart the first page to connect draws it again.
+  let drawnIcon: { key: string; png: Uint8Array<ArrayBuffer> } | null = null;
   const apiV1 = createApiV1Handler({
     host,
     version: () => assets.version,
@@ -503,6 +541,14 @@ export function createHandler(options: WebServerOptions) {
           path: await host.chooseFolder(message.near),
         });
         return;
+      case "touch-icon": {
+        // Only for the identity helm has now: a page behind on a change
+        // does not put back the old look.
+        if (message.key !== touchIconKey(host.instance())) return;
+        const png = touchIconPng(message.png);
+        if (png) drawnIcon = { key: message.key, png };
+        return;
+      }
       case "claims":
         send(connection, {
           type: "claims-snapshot",
@@ -865,14 +911,26 @@ export function createHandler(options: WebServerOptions) {
         });
       case "/favicon.svg":
         if (files.favicon === undefined) break;
-        return new Response(favicon(files.favicon, host.instance()), {
-          headers: headers("image/svg+xml", hostHeader),
-        });
-      case "/apple-touch-icon.png":
-        if (files.touchIcon === undefined) break;
-        return new Response(files.touchIcon, {
+        // `?plain`: helm's own, for the page to tint as it draws.
+        return new Response(
+          url.searchParams.has("plain")
+            ? files.favicon
+            : favicon(files.favicon, host.instance()),
+          { headers: headers("image/svg+xml", hostHeader) },
+        );
+      case "/apple-touch-icon.png": {
+        // This helm's own while a page's drawing matches its identity; else,
+        // and with `?plain`, helm's.
+        const drawn = !url.searchParams.has("plain") &&
+            drawnIcon?.key === touchIconKey(host.instance())
+          ? drawnIcon?.png
+          : undefined;
+        const png = drawn ?? files.touchIcon;
+        if (png === undefined) break;
+        return new Response(png, {
           headers: headers("image/png", hostHeader),
         });
+      }
       case "/manifest.webmanifest":
         return new Response(JSON.stringify(manifest(host.instance())), {
           headers: headers("application/manifest+json", hostHeader),

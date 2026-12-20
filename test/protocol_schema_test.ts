@@ -245,6 +245,7 @@ Deno.test("every other message type has a schema", () => {
     "choose-folder": {},
     "ping": {},
     "front": {},
+    "touch-icon": { key: "k", png: "iVBORw0KGgo=" },
   };
   for (const [type, body] of Object.entries(samples)) {
     const parsed = parseClientMessage(JSON.stringify({ type, ...body }), "a");

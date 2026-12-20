@@ -96,6 +96,8 @@ export function instanceSheet(
         <p>To tell it from your other helms: shown at the top of the sidebar,
           in the tab's title and in its icon. Leave all empty for the
           config's, or none.</p>
+        <p class="instance-note">Home Screen icons added before a change keep
+          their old look; remove and re-add to update.</p>
         <label class="instance-field">Name
           <input name="name" maxlength="${INSTANCE_NAME_MAX}"
             placeholder="work" autocomplete="off"

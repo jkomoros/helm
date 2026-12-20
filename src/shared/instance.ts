@@ -94,3 +94,47 @@ export function hasIdentity(identity: InstanceIdentity | undefined): boolean {
 export function tintedIcon(svg: string, color: string): string {
   return svg.replaceAll("#e0703a", color);
 }
+
+/**
+ * What an icon carries of this helm, on the Mac's Dock and a Home Screen:
+ * its mark, else its name's first letter, and its colour. Empty when it has
+ * neither name, mark nor colour.
+ */
+export function badgeIdentity(
+  instance: InstanceIdentity,
+): { mark?: string; accent?: string } {
+  const first = instance.name
+    ? [...new Intl.Segmenter().segment(instance.name)][0]?.segment
+      .toUpperCase()
+    : undefined;
+  const mark = instance.mark ?? first;
+  return {
+    ...(mark ? { mark } : {}),
+    ...(instance.color ? { accent: instance.color } : {}),
+  };
+}
+
+/**
+ * Names the Home Screen icon drawn for this helm's badge, short enough for a
+ * URL: the page draws it (src/client/touch-icon.ts) and the server serves it
+ * only while the key still matches. Undefined with no badge to draw, when the
+ * icon is helm's own.
+ */
+export function touchIconKey(instance: InstanceIdentity): string | undefined {
+  const badge = badgeIdentity(instance);
+  if (!badge.mark && !badge.accent) return undefined;
+  // FNV-1a, 32 bits: a cache key, not a secret.
+  let hash = 0x811c9dc5;
+  for (const char of JSON.stringify([badge.mark ?? "", badge.accent ?? ""])) {
+    hash ^= char.codePointAt(0)!;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(36);
+}
+
+/** The address of this helm's Home Screen icon, for its `touchIconKey`. */
+export function touchIconHref(key: string | undefined): string {
+  return key === undefined
+    ? "/apple-touch-icon.png"
+    : `/apple-touch-icon.png?k=${encodeURIComponent(key)}`;
+}

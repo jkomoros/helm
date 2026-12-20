@@ -4,6 +4,7 @@ import { Store } from "../src/host/store.ts";
 import type { ServerMessage } from "../src/web/protocol.ts";
 import { PageAssets } from "../src/web/assets.ts";
 import { serve, VERSION_HEADER } from "../src/web/server.ts";
+import { touchIconKey } from "../src/shared/instance.ts";
 import { patchOverview } from "../src/web/overview-diff.ts";
 import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 
@@ -533,4 +534,59 @@ Deno.test("an open page is sent its overview whole, then only what changed", asy
   assertEquals(again.overview, overview);
   await page.close();
   await stop();
+});
+
+Deno.test("the Home Screen icon is the one a page drew, while it matches", async () => {
+  const r = await rig();
+  const page = await connect(r.base, {
+    "tailscale-user-login": "alice@example.com",
+  });
+  await page.next("hello");
+  const icon = async (path = "/apple-touch-icon.png") => {
+    const response = await fetch(`http://${r.base}${path}`, {
+      headers: { "tailscale-user-login": "alice@example.com" },
+    });
+    return [...new Uint8Array(await response.arrayBuffer())];
+  };
+  const plain = [0x89, 0x50, 0x4e, 0x47];
+  const drawn = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+  const base64 = btoa(String.fromCharCode(...drawn));
+  // With nothing set, helm's own, whatever a page sends.
+  page.send({ type: "touch-icon", key: "x", png: base64 });
+  page.send({ type: "ping" });
+  await page.next("pong");
+  assertEquals(await icon(), plain);
+  const set = (mark: string | null) =>
+    r.host.execute({
+      id: crypto.randomUUID(),
+      issuedBy: "alice@example.com",
+      kind: "set-instance",
+      name: null,
+      mark,
+      color: null,
+    } as never);
+  assertEquals((await set("🚀")).status, "succeeded");
+  const key = touchIconKey({ mark: "🚀" })!;
+  const shell = await (await fetch(`http://${r.base}/`, {
+    headers: { "tailscale-user-login": "alice@example.com" },
+  })).text();
+  assert(shell.includes(`href="/apple-touch-icon.png?k=${key}"`));
+  // Not a PNG, or for another identity: refused.
+  page.send({ type: "touch-icon", key, png: btoa("<svg/>") });
+  page.send({ type: "touch-icon", key: "stale", png: base64 });
+  page.send({ type: "ping" });
+  await page.next("pong");
+  assertEquals(await icon(), plain);
+  page.send({ type: "touch-icon", key, png: base64 });
+  page.send({ type: "ping" });
+  await page.next("pong");
+  assertEquals(await icon(`/apple-touch-icon.png?k=${key}`), drawn);
+  assertEquals(await icon("/apple-touch-icon.png?plain"), plain);
+  // A change of mark leaves the old drawing behind until a page draws anew.
+  await set("🌙");
+  assertEquals(await icon(), plain);
+  await set(null);
+  assertEquals(await icon(), plain);
+  await page.close();
+  await r.stop();
 });

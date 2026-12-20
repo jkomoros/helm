@@ -66,7 +66,6 @@ import {
   MAX_RENAME_REASON,
   renamedEvent,
 } from "./rename.ts";
-import type { RepoInfo } from "./host.ts";
 import {
   agentKindRefusal,
   isSessionKind,
@@ -117,6 +116,7 @@ import {
   type PromotedEvent,
   type ProviderId,
   type RelayedWords,
+  type RepoInfo,
   type SendDraft,
   type SessionStatus,
   type StoredSession,

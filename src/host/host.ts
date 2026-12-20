@@ -142,49 +142,8 @@ import {
   type DreamStatus,
   isAccepted,
 } from "./dreams.ts";
-import {
-  autoPick,
-  childrenFor,
-  landRefusal,
-  pastRunsText,
-  runnable,
-  runnableOn,
-  saysLand,
-  spareBrief,
-  type SpareRun,
-  SpareRuns,
-  type SpareStep,
-  spareStep,
-  withItem,
-  wrapUpText,
-} from "./spare-run.ts";
-import {
-  accountName,
-  memberBrief,
-  OFFER_MAX_ITEMS,
-  OfferHolds,
-  offerKey,
-  offerOf,
-  offerSpare,
-  SIZE_TIME_MS,
-  snoozeUntil,
-  type SpareOffer,
-} from "./spare-offer.ts";
-import {
-  deadlineStep,
-  MAX_TEAM,
-  type Pace,
-  paceOf,
-  paceText,
-  paceToTell,
-  pump,
-  type QuotaTarget,
-  type Team,
-  Teams,
-  type TeamStart,
-  wrapText,
-} from "./teams.ts";
-import { type Spare, SPARE_DEFAULTS, spareOf } from "./spare.ts";
+import { CommandError } from "./errors.ts";
+import { SparePolicy } from "../policies/spare.ts";
 import { acpUpdate } from "./acp.ts";
 import { AWAITING_KINDS, awaitingReplies } from "./awaiting-replies.ts";
 import { healCwd, healNote, healText, lostAction } from "./heal.ts";
@@ -511,6 +470,7 @@ import {
   type Receipt,
   type RedCiCommand,
   type RemoveAllowRuleCommand,
+  type RepoInfo,
   type RescueCheckoutCommand,
   type RouteCommand,
   type SaveDreamCommand,
@@ -672,12 +632,7 @@ export interface HostConfig {
 /** The longest one look of the lifecycle watch is waited on. */
 const WATCH_LOOK_MS = 3 * 60_000;
 
-export interface RepoInfo {
-  /** The primary checkout the directory belongs to, or the directory. */
-  repoRoot: string;
-  /** The repository's shared `.git` directory, when it is outside `cwd`. */
-  externalGitDir: string | null;
-}
+export type { RepoInfo };
 
 export interface HostOptions {
   store: Store;
@@ -833,12 +788,6 @@ const REPLIES: ReadonlySet<Command["kind"]> = new Set([
   "panel-send",
   "message-subagent",
 ]);
-
-class CommandError extends Error {
-  constructor(readonly code: string, message: string) {
-    super(message);
-  }
-}
 
 function preview(text: string): string {
   return text.length > TEXT_PREVIEW ? `${text.slice(0, TEXT_PREVIEW)}…` : text;
@@ -1443,18 +1392,8 @@ export class AgentHost implements HostApi {
   #claims: ClaimsEngine;
   /** The backlog spare quota is spent on (docs/spare-quota.md). */
   #dreams: DreamBook;
-  /** Spare-quota runs, going and past. */
-  #spareRuns: SpareRuns;
-  /** Teams of sessions started in one tap (docs/session-groups.md). */
-  #teams: Teams;
-  /** The user's Not now and Don't offer on spare-quota offers. */
-  #offerHolds: OfferHolds;
-  /** Offers shown, by key, with their window's reset: they hold longer. */
-  #offersShown = new Map<string, number>();
-  /** The offers last sent to the page, as JSON. */
-  #offersSent = "";
-  /** Each targeted team's pace, as last reckoned. */
-  #paces = new Map<string, Pace>();
+  /** Spare-quota runs, offers, teams, pins, deadlines and pacing policy. */
+  #spare: SparePolicy;
   #redCi: RedCiWatch;
   /** The idle sweep: what to do with sessions long idle (idle-sweep.ts). */
   #idleSweep: IdleSweep;
@@ -1517,13 +1456,6 @@ export class AgentHost implements HostApi {
       () => this.#newId(),
       () => new Date(this.#now()),
     );
-    this.#spareRuns = new SpareRuns(options.store.database);
-    this.#teams = new Teams(options.store.database);
-    this.#offerHolds = new OfferHolds(options.store.database);
-    this.#teamStarted = (team, start, sessionId) =>
-      this.#offerItemStarted(team, start, sessionId);
-    this.#teamDeadline = (root) => this.#offerItemHeld(root);
-    this.#teamHeld = (team) => this.#paces.get(team.id) === "ahead";
     for (const driver of options.drivers) {
       this.#drivers.set(driver.source.id as ProviderId, driver);
     }
@@ -1557,16 +1489,7 @@ export class AgentHost implements HostApi {
         notify: (notification) => this.#notify(notification),
         isStopped: () => this.#stopped,
         spendsCredits: (profile) => this.#spendsCredits(profile),
-        targetedProfiles: () => {
-          const now = this.#now();
-          return new Set(
-            this.#teams.recent(50).flatMap((team) =>
-              team.target && !team.ended && team.target.by > now
-                ? [team.target.profile]
-                : []
-            ),
-          );
-        },
+        targetedProfiles: () => this.#spare?.targetedProfiles() ?? new Set(),
       },
       options.config,
     );
@@ -1663,7 +1586,8 @@ export class AgentHost implements HostApi {
             this.#notifyDreams();
             return dream;
           },
-          updateDream: (sessionId, raw) => this.#runUpdateDream(sessionId, raw),
+          updateDream: (sessionId, raw) =>
+            this.#spare.runUpdateDream(sessionId, raw),
           overview: (sessionId) => this.#overviewOf(sessionId),
           retitle: (sessionId, title) =>
             this.#updateSession(sessionId, { title }, false),
@@ -1844,6 +1768,53 @@ export class AgentHost implements HostApi {
         // A demo begun: look for builds to hold now, not at the next sample.
         if (this.#quiet.demo()) void this.#load?.tick().catch(() => {});
       },
+    });
+    this.#spare = new SparePolicy({
+      store: this.#store,
+      pool: this.#pool,
+      dreams: this.#dreams,
+      quiet: this.#quiet,
+      now: () => this.#now(),
+      newId: () => this.#newId(),
+      isStopped: () => this.#stopped,
+      isDraining: () => this.#draining,
+      isTrial: () => Boolean(this.#config.trial),
+      helmDir: () => this.#config.helmDir ?? Deno.cwd(),
+      notify: (notification) => this.#notify(notification),
+      notifyDreams: () => this.#notifyDreams(),
+      resolveRepo: (dir) => this.#resolveRepo(dir),
+      commandsChecked: (provider) =>
+        this.#drivers.get(provider as ProviderId)?.source.capabilities
+          .commandCheck === true,
+      plansOnly: (provider) =>
+        this.#drivers.get(provider)?.source.capabilities.sandbox !== true,
+      requireSession: (sessionId) => this.#requireSession(sessionId),
+      rootOf: (sessionId) => this.#rootOf(sessionId),
+      familyOf: (rootId) => {
+        const root = this.#store.session(rootId);
+        return [
+          ...(root ? [root] : []),
+          ...(this.#bus?.descendants(rootId) ?? []),
+        ];
+      },
+      asksOf: (session) => this.#report(session).asks,
+      updateSession: (sessionId, changes, touch) =>
+        this.#updateSession(sessionId, changes, touch),
+      startSession: (command, sessionId) =>
+        this.#startSession(command, sessionId),
+      give: (session, text, origin) => this.#give(session, text, origin),
+      interrupt: async (sessionId, issuedBy, origin) => {
+        await this.#interrupt(sessionId, issuedBy, origin);
+      },
+      stopFamily: (rootId) => this.#stopFamily(rootId),
+      throttle: (rootId, detail, auto) =>
+        this.#bus?.throttle(rootId, detail, auto),
+      archive: (sessionId, archived, issuedBy) =>
+        this.#archive(sessionId, archived, issuedBy),
+      enqueue: (sessionId, fn) => this.#enqueue(sessionId, fn),
+      isHumanIssuer: (issuedBy) =>
+        promptOrigin(issuedBy).kind === "human" &&
+        !issuedBy.startsWith("session:"),
     });
     this.#redCi = new RedCiWatch({
       db: options.store.database,
@@ -2439,29 +2410,7 @@ export class AgentHost implements HostApi {
           (this.#config.lifecycleWatch ?? DEFAULT_WATCH_CONFIG).max > 0,
         run: () => this.lookAtWatched(),
       },
-      {
-        name: "spare",
-        every: 60_000,
-        firstNow: false,
-        when: () => true,
-        run: () => {
-          try {
-            this.checkSpareRuns();
-          } catch (error) {
-            console.error("helm: the spare-quota check failed", error);
-          }
-          try {
-            this.checkTeams();
-          } catch (error) {
-            console.error("helm: the teams check failed", error);
-          }
-          try {
-            this.#refreshOffers();
-          } catch (error) {
-            console.error("helm: the spare-quota offer failed", error);
-          }
-        },
-      },
+      ...this.#spare.periodic(),
     ]));
   }
 
@@ -2785,11 +2734,11 @@ export class AgentHost implements HostApi {
       dreams: this.#dreams.list(),
       allowRules: this.#store.allowRules(),
       homeDir: homedir(),
-      spareRuns: this.#spareRuns.recent(10),
-      spareAuto: this.#spareRuns.auto(),
-      teams: this.#liveTeams(),
-      spareOffers: this.#spareOffers(),
-      spareOfferNever: this.#offerHolds.nevers(),
+      spareRuns: this.#spare.recentRuns(10),
+      spareAuto: this.#spare.auto(),
+      teams: this.#spare.liveTeams(),
+      spareOffers: this.#spare.offers(),
+      spareOfferNever: this.#spare.offerNevers(),
       suggestions: this.#suggestions(),
       redCi: this.#redCi.status(),
       idleSweep: this.#idleSweep.status(),
@@ -4598,11 +4547,8 @@ export class AgentHost implements HostApi {
     // A spare-quota run lands only what the user accepted; the rest stops
     // at an open PR for the user to say.
     if (/\bgh\s+pr\s+merge\b/.test(command)) {
-      const run = this.#spareRunEver(sessionId);
-      if (run) {
-        const deny = landRefusal(this.#runItemsOf(run, sessionId));
-        if (deny) return { deny };
-      }
+      const deny = this.#spare.landRefusalFor(sessionId);
+      if (deny) return { deny };
     }
     const deny = this.#quietDeferral(sessionId, command);
     if (deny) return { deny };
@@ -5104,7 +5050,7 @@ export class AgentHost implements HostApi {
         redCi: this.#redCi.status(),
         // The stored figures, without the pace history `limits()` reads.
         limits: this.#store.limits(),
-        spareRuns: this.#spareRuns.recent(20),
+        spareRuns: this.#spare.recentRuns(20),
         keepAwake: this.#keepAwake?.status() ?? null,
         now: Date.now(),
       }),
@@ -5288,21 +5234,22 @@ export class AgentHost implements HostApi {
       })();
     } else if (command.kind === "spend-spare") {
       // Starts a session of its own, the run's spender.
-      outcome = this.#spendSpare(command, sessionId!);
+      outcome = this.#spare.spendSpare(command, sessionId!);
     } else if (command.kind === "start-team") {
       // Belongs to no session: it starts the team's own.
-      outcome = this.#startTeam(command);
+      outcome = this.#spare.startTeam(command);
     } else if (command.kind === "spare-offer") {
       // Belongs to no session: Start these starts the team's own.
-      outcome = this.#answerOffer(command);
+      outcome = this.#spare.answerOffer(command);
     } else if (command.kind === "team") {
       outcome = (async () =>
-        await Promise.resolve(this.#teamAction(command)))();
+        await Promise.resolve(this.#spare.teamAction(command)))();
     } else if (command.kind === "set-pin") {
-      outcome = (async () => await Promise.resolve(this.#setPin(command)))();
+      outcome = (async () =>
+        await Promise.resolve(this.#spare.setPin(command)))();
     } else if (command.kind === "set-deadline") {
       outcome = (async () =>
-        await Promise.resolve(this.#setDeadline(command)))();
+        await Promise.resolve(this.#spare.setDeadline(command)))();
     } else if (command.kind === "set-spare-auto") {
       // Belongs to no session: the user's switch.
       outcome = (async () => {
@@ -5315,8 +5262,7 @@ export class AgentHost implements HostApi {
             "Only the user turns spare-quota runs on or off.",
           );
         }
-        this.#spareRuns.setAuto(command.on, command.issuedBy, this.#now());
-        this.#notifySpareRuns();
+        this.#spare.setAuto(command.on, command.issuedBy);
         return await Promise.resolve({ on: command.on });
       })();
     } else if (command.kind === "route") {
@@ -5706,32 +5652,6 @@ export class AgentHost implements HostApi {
     }
   }
 
-  /**
-   * The user, typing in a spare-quota run's session, told it to land its
-   * work: that is their Accept of the items it works on, as a tap in
-   * Dreams is, so its `gh pr merge` goes through. Only the whole message
-   * counts (`saysLand`), and only words the user typed there.
-   */
-  #acceptOnWord(sessionId: string, text: string): void {
-    if (!saysLand(text)) return;
-    const run = this.#spareRunEver(sessionId);
-    if (!run) return;
-    const held = this.#runItemsOf(run, sessionId).filter((dream) =>
-      !isAccepted(dream) &&
-      ["proposed", "open", "running", "ready"].includes(dream.status)
-    );
-    if (held.length === 0) return;
-    for (const dream of held) {
-      this.#dreams.save(
-        dream.id,
-        {},
-        this.#config.helmDir ?? Deno.cwd(),
-        dream.status === "proposed" ? "open" : dream.status,
-      );
-    }
-    this.#notifyDreams();
-  }
-
   /** An agent's proposal for the dreams, which waits for the user's tap. */
   #proposeDream(sessionId: string, raw: Record<string, unknown>): Dream {
     const session = this.#store.session(sessionId);
@@ -5744,1180 +5664,14 @@ export class AgentHost implements HostApi {
     return dream;
   }
 
-  // Spare-quota runs (docs/spare-quota.md, §5)
-
-  /**
-   * The user's "Spend it": a spender session on the account, pinned there
-   * with its family, briefed with the budget, the deadline and the ranked
-   * dreams. Refused for a reserve, paused or signed-out account, during
-   * quiet, with a run already going there, or with nothing spare.
-   */
-  async #spendSpare(
-    command: SpendSpareCommand,
-    sessionId: string,
-    auto = false,
-  ): Promise<Record<string, unknown>> {
-    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
-    if (
-      !auto && (promptOrigin(command.issuedBy).kind !== "human" ||
-        command.issuedBy.startsWith("session:"))
-    ) {
-      throw new CommandError(
-        "not-the-user",
-        "Only the user starts a spare-quota run.",
-      );
-    }
-    const { profile } = command;
-    const provider = this.#providerOfProfile(profile);
-    if (!provider) {
-      throw new CommandError("unknown-profile", `${profile} is not helm's.`);
-    }
-    if (!this.#everyday(profile) || this.#pool.isSignedOut(profile)) {
-      throw new CommandError(
-        "not-everyday",
-        `${profile} is reserve, paused or signed out: no run goes there.`,
-      );
-    }
-    if (this.#quiet.demo() || this.#quiet.lowBattery()) {
-      throw new CommandError(
-        "quiet",
-        "Quiet mode holds: no run starts during a demo or on low battery.",
-      );
-    }
-    if (this.#spareRuns.active().some((run) => run.profile === profile)) {
-      throw new CommandError(
-        "run-going",
-        `A spare-quota run is already going on ${profile}.`,
-      );
-    }
-    const limits = this.limits().filter((limit) => limit.profile === profile);
-    const spare = spareOf(limits, this.#now());
-    if (!spare) {
-      throw new CommandError(
-        "nothing-spare",
-        `${profile} has nothing spare to spend before its reset.`,
-      );
-    }
-    const checked = this.#commandsChecked(provider);
-    const dreams = this.#dreams.list().filter((dream) =>
-      runnableOn(dream, checked)
-    );
-    if (dreams.length === 0) {
-      throw new CommandError(
-        "no-dreams",
-        checked
-          ? "No dreams to spend it on: add some first."
-          : `helm cannot check a ${
-            PROVIDERS[provider].label
-          } session's commands, so its runs take only dreams you accepted ` +
-            "as safe, and there are none.",
-      );
-    }
-    const stamp = new Date(this.#now()).toISOString().slice(0, 16)
-      .replace(/[-:T]/g, "");
-    const run: SpareRun = {
-      id: this.#newId(),
-      rootId: sessionId,
-      profile,
-      provider,
-      window: spare.window,
-      budget: spare.spendable,
-      startUtilization:
-        limits.find((limit) => limit.window === spare.window)?.utilization ??
-          null,
-      cutoff: spare.cutoff,
-      resetsAt: spare.resetsAt,
-      startedAt: this.#now(),
-      startedBy: auto ? "auto" : command.issuedBy,
-      wrappedAt: null,
-      endedAt: null,
-      endReason: null,
-      endUtilization: null,
-    };
-    // Recorded first, so the spender's own children are pinned from the start.
-    this.#spareRuns.put(run);
-    try {
-      const plansOnly = this.#drivers.get(provider)?.source.capabilities
-        .sandbox !== true;
-      const until = new Date(spare.resetsAt).toLocaleTimeString("en-US", {
-        hour: "numeric",
-        minute: "2-digit",
-      });
-      const started = await this.#startSession(
-        {
-          id: `spare-${command.id}`,
-          issuedBy: command.issuedBy,
-          kind: "start",
-          cwd: dreams[0].repo,
-          provider,
-          profile,
-          title: `Spare quota: ${PROVIDERS[provider].label} until ${until}`,
-          // The family stays on this account until the reset (a pin).
-          pin: { until: spare.resetsAt },
-          // The account in the name: two runs may start in one minute.
-          worktree: `spare/${stamp}-${
-            profile.replace(/^~\//, "").replace(/[^A-Za-z0-9]+/g, "-")
-              .replace(/^-+|-+$/g, "")
-          }`,
-          prompt: spareBrief(
-            spare,
-            PROVIDERS[provider].label,
-            dreams,
-            plansOnly,
-            pastRunsText(
-              this.#spareRuns.recent(30).filter((each) =>
-                each.provider === provider
-              ),
-              (each) => PROVIDERS[each.provider as ProviderId].label,
-            ),
-            checked,
-          ),
-        },
-        sessionId,
-      );
-      this.#notifySpareRuns();
-      return { ...started, run: run.id };
-    } catch (error) {
-      this.#spareRuns.put({
-        ...run,
-        endedAt: this.#now(),
-        endReason: "stopped",
-      });
-      this.#notifySpareRuns();
-      throw error;
-    }
-  }
-
-  /**
-   * The dreams a run's session works on: those recorded as its own, or
-   * else its nearest ancestor's in the run.
-   */
-  #runItemsOf(run: SpareRun, sessionId: string): Dream[] {
-    let id: string | null = sessionId;
-    const seen = new Set<string>();
-    while (id !== null && !seen.has(id)) {
-      seen.add(id);
-      const ids = (run.items ?? []).filter((item) => item.sessionId === id)
-        .map((item) => item.id);
-      if (ids.length > 0) {
-        return ids.flatMap((each) => this.#dreams.get(each) ?? []);
-      }
-      if (id === run.rootId) break;
-      id = this.#store.session(id)?.parentId ?? null;
-    }
-    return [];
-  }
-
-  /**
-   * Whether helm sees a provider's commands before they run, and so can
-   * refuse a spare run's merge (`runnableOn`).
-   */
-  #commandsChecked(provider: string): boolean {
-    return this.#drivers.get(provider as ProviderId)?.source.capabilities
-      .commandCheck === true;
-  }
-
-  /** The active spare-quota run a session's family belongs to, if any. */
-  #spareRunOf(sessionId: string): SpareRun | undefined {
-    const rootId = this.#rootOf(sessionId);
-    const teamId = this.#store.session(rootId)?.teamId;
-    return (teamId ? this.#spareRuns.forTeam(teamId) : undefined) ??
-      this.#spareRuns.forRoot(rootId);
-  }
-
-  /**
-   * The run a session's family is of, ended or not: an offer's
-   * keep-going member still lands only what the user accepted.
-   */
-  #spareRunEver(sessionId: string): SpareRun | undefined {
-    const teamId = this.#store.session(this.#rootOf(sessionId))?.teamId;
-    return this.#spareRunOf(sessionId) ??
-      (teamId ? this.#spareRuns.forTeam(teamId, true) : undefined);
-  }
-
-  /**
-   * Moves each active run on: the wrap-up at its cutoff; the end at its
-   * reset, when nothing is spendable, or when its family stopped working.
-   * Ending interrupts the family and throttles it, so nothing spends the
-   * next window. Runs once a minute.
-   */
+  /** Runs one spare-quota pass (also called by tests). */
   checkSpareRuns(): void {
-    const active = this.#spareRuns.active();
-    const auto = this.#spareRuns.auto();
-    if (active.length === 0 && !auto) return;
-    const now = this.#now();
-    const limits = this.limits();
-    if (auto) this.#maybeSpendByItself(limits, now);
-    for (const run of active) {
-      if (run.teamId) {
-        this.#stepTeamRun(run, now, limits);
-        this.#notifySpareRuns();
-        continue;
-      }
-      const limit = limits.find((each) =>
-        each.profile === run.profile && each.window === run.window
-      );
-      const root = this.#store.session(run.rootId);
-      const family = [
-        ...(root ? [root] : []),
-        ...(this.#bus?.descendants(run.rootId) ?? []),
-      ];
-      const busy = (status: string) =>
-        status === "working" || status === "waiting" ||
-        status === "listening" || status === "starting";
-      const working = family.some((session) => busy(session.status));
-      // A window renewed early has a new reset: that is the run's end.
-      const renewed = typeof limit?.resetsAt === "number" &&
-        limit.resetsAt * 1000 > run.resetsAt + 60_000;
-      const step: SpareStep = renewed
-        ? { kind: "end", reason: "reset" }
-        : spareStep(run, now, limit?.spendable ?? null, working);
-      if (!step) continue;
-      if (step.kind === "wrap") {
-        this.#spareRuns.put({ ...run, wrappedAt: now });
-        for (const session of family) {
-          if (!busy(session.status)) continue;
-          this.#give(session, wrapUpText(run), {
-            kind: "system",
-            reason: "spare-quota",
-          }).catch((error) =>
-            console.error("helm: telling a run to wrap up failed", error)
-          );
-        }
-      } else {
-        this.#spareRuns.put({
-          ...run,
-          endedAt: now,
-          endReason: step.reason,
-          endUtilization: limit?.utilization ?? null,
-        });
-        if (step.reason !== "finished" && working) {
-          // Nothing more starts or wakes, and what runs is stopped.
-          this.#bus?.throttle(
-            run.rootId,
-            step.reason === "reset"
-              ? "the spare-quota run reached its account's reset"
-              : "the spare-quota run used what was spare",
-            true,
-          );
-          this.#stopFamily(run.rootId);
-          if (root && busy(root.status)) {
-            this.#enqueue(
-              root.id,
-              () =>
-                this.#interrupt(root.id, HELM_ISSUER, {
-                  kind: "system",
-                  reason: "spare-quota",
-                }),
-            ).catch((error) =>
-              console.error("helm: stopping a spare-quota run failed", error)
-            );
-          }
-        }
-      }
-      this.#notifySpareRuns();
-    }
+    this.#spare.checkSpareRuns();
   }
 
-  /**
-   * With the user's switch on, starts a run on an account with spare quota,
-   * as "Spend it" would: never during quiet, past the day's cap, within an
-   * hour of the last run there, or without an open dream.
-   */
-  #maybeSpendByItself(limits: ProfileLimit[], now: number): void {
-    if (this.#stopped || this.#config.trial) return;
-    const spares = [...new Set(limits.map((limit) => limit.profile))]
-      .filter((profile) =>
-        this.#everyday(profile) && !this.#pool.isSignedOut(profile)
-      )
-      .flatMap((profile) => {
-        // A provider helm cannot check takes only accepted, safe dreams:
-        // without any, nothing starts there (`runnableOn`).
-        const provider = this.#providerOfProfile(profile);
-        if (
-          !provider ||
-          !this.#dreams.list().some((dream) =>
-            runnableOn(dream, this.#commandsChecked(provider))
-          )
-        ) return [];
-        const spare = spareOf(
-          limits.filter((limit) => limit.profile === profile),
-          now,
-        );
-        return spare ? [spare] : [];
-      })
-      .sort((a, b) => a.resetsAt - b.resetsAt);
-    const pick = autoPick(
-      spares,
-      this.#spareRuns.recent(100),
-      now,
-      this.#quiet.demo() || this.#quiet.lowBattery() || this.#draining,
-      this.#dreams.list().filter(runnable).length,
-    );
-    if (!pick) return;
-    const id = this.#newId();
-    this.#spendSpare(
-      {
-        id: `spare-auto-${id}`,
-        issuedBy: HELM_ISSUER,
-        kind: "spend-spare",
-        profile: pick.profile,
-      },
-      id,
-      true,
-    ).catch((error) =>
-      console.error("helm: starting a spare-quota run failed", error)
-    );
-  }
-
-  // Pins, deadlines and teams (docs/session-groups.md)
-
-  /** Whether a session is at work, as a family's stop and wrap-up count it. */
-  #busy(status: string): boolean {
-    return status === "working" || status === "waiting" ||
-      status === "listening" || status === "starting";
-  }
-
-  /** A root and every session under it. */
-  #familyOf(rootId: string): StoredSession[] {
-    const root = this.#store.session(rootId);
-    return [
-      ...(root ? [root] : []),
-      ...(this.#bus?.descendants(rootId) ?? []),
-    ];
-  }
-
-  /**
-   * Stops a family and holds it: nothing more starts or wakes until the
-   * user types to it (the bus throttle).
-   */
-  #holdFamily(rootId: string, detail: string): void {
-    const family = this.#familyOf(rootId);
-    if (!family.some((session) => this.#busy(session.status))) {
-      this.#bus?.throttle(rootId, detail, true);
-      return;
-    }
-    this.#bus?.throttle(rootId, detail, true);
-    this.#stopFamily(rootId);
-    const root = family[0];
-    if (root && root.id === rootId && this.#busy(root.status)) {
-      this.#enqueue(
-        root.id,
-        () =>
-          this.#interrupt(root.id, HELM_ISSUER, {
-            kind: "system",
-            reason: "deadline",
-          }),
-      ).catch((error) => console.error("helm: holding a family failed", error));
-    }
-  }
-
-  /** Teams the sidebar lists: not ended, with a member or a start left. */
-  #liveTeams(): Team[] {
-    const members = new Set(
-      this.#store.listSessions().filter((session) => !session.archived)
-        .flatMap((session) => session.teamId ? [session.teamId] : []),
-    );
-    return this.#teams.recent(50).filter((team) =>
-      !team.ended && (team.queue.length > 0 || members.has(team.id))
-    );
-  }
-
-  #notifyTeams(): void {
-    this.#notify({ type: "teams", teams: this.#liveTeams() });
-  }
-
-  /** A team's member roots, not archived. */
-  #membersOf(teamId: string): StoredSession[] {
-    return this.#store.listSessions().filter((session) =>
-      session.teamId === teamId && !session.archived
-    );
-  }
-
-  /** Why a start on this account cannot be made now, or null. */
-  #accountRefusal(profile: string): string | null {
-    if (!this.#providerOfProfile(profile)) return `${profile} is not helm's.`;
-    if (this.#isReserve(profile)) return `${profile} is a reserve account.`;
-    if (this.#isPaused(profile)) return `${profile} is paused.`;
-    if (this.#pool.isSignedOut(profile)) return `${profile} is signed out.`;
-    if (this.#blockedUntil(profile) !== null) {
-      return `${profile} is at its usage limit.`;
-    }
-    return null;
-  }
-
-  /**
-   * Moves pins, deadlines and teams on: a pin is cleared at its time; a
-   * deadline wraps its family up, then holds it, once each; a team's
-   * queue starts what room allows. Runs once a minute; idempotent.
-   */
+  /** Runs one teams & deadlines pass (also called by tests). */
   checkTeams(): void {
-    if (this.#stopped) return;
-    const now = this.#now();
-    let changed = false;
-    for (const root of this.#store.listSessions()) {
-      if (root.archived || root.parentId !== null) continue;
-      if (root.pin && root.pin.until !== null && root.pin.until <= now) {
-        this.#updateSession(root.id, { pin: null }, false);
-        changed = true;
-      }
-      const deadline = root.deadline;
-      if (!deadline) continue;
-      const step = deadlineStep(deadline, now);
-      if (step === "wrap") {
-        this.#updateSession(root.id, {
-          deadline: { ...deadline, wrappedAt: now },
-        }, false);
-        const text = wrapText(
-          new Date(deadline.at).toLocaleTimeString("en-US", {
-            hour: "numeric",
-            minute: "2-digit",
-          }),
-        );
-        for (const session of this.#familyOf(root.id)) {
-          if (!this.#busy(session.status)) continue;
-          this.#give(session, text, { kind: "system", reason: "deadline" })
-            .catch((error) =>
-              console.error("helm: telling a family to wrap up failed", error)
-            );
-        }
-        changed = true;
-      } else if (step === "hold") {
-        this.#updateSession(root.id, {
-          deadline: { ...deadline, firedAt: now },
-        }, false);
-        this.#holdFamily(root.id, "its deadline came");
-        this.#teamDeadline?.(root);
-        changed = true;
-      }
-    }
-    this.#paceTeams(now);
-    for (const team of this.#teams.recent(50)) {
-      if (team.queue.length === 0) continue;
-      if (this.#pumpTeam(this.#teams.get(team.id) ?? team, now)) {
-        changed = true;
-      }
-    }
-    if (changed) this.#notifyTeams();
-  }
-
-  /** A layer's word when a team member's deadline holds it. */
-  #teamDeadline: ((root: StoredSession) => void) | null = null;
-  /** A layer's word when a team's queued start became a session. */
-  #teamStarted:
-    | ((team: Team, start: TeamStart, sessionId: string) => void)
-    | null = null;
-  /** Whether a layer holds a team's queue now (a quota target ahead). */
-  #teamHeld: ((team: Team) => boolean) | null = null;
-
-  /**
-   * Starts what a team's queue has room for, and drops what is too near its
-   * deadline; true if anything changed. Never while the team is held, quiet
-   * holds, helm drains, or the account cannot take it.
-   */
-  #pumpTeam(team: Team, now: number): boolean {
-    const working =
-      this.#membersOf(team.id).filter((member) =>
-        this.#familyOf(member.id).some((session) => this.#busy(session.status))
-      ).length;
-    const hold = this.#quiet.demo() || this.#quiet.lowBattery() ||
-      this.#draining || (this.#teamHeld?.(team) ?? false);
-    const { start, drop } = pump(team, working, now, hold);
-    const ready = start.filter((each) => !this.#accountRefusal(each.profile));
-    if (ready.length === 0 && drop.length === 0) return false;
-    const taken = new Set<TeamStart>([...ready, ...drop]);
-    this.#teams.put({
-      ...team,
-      queue: team.queue.filter((each) => !taken.has(each)),
-      missed: [
-        ...team.missed,
-        ...drop.map((each) => ({
-          start: each,
-          why: "Too near its deadline to start.",
-          at: now,
-        })),
-      ],
-    });
-    for (const each of ready) {
-      void this.#startTeamMember(team.id, each);
-    }
-    return true;
-  }
-
-  /** One of a team's starts, made: a root of the team, pinned as asked. */
-  async #startTeamMember(
-    teamId: string,
-    start: TeamStart,
-  ): Promise<string | null> {
-    const team = this.#teams.get(teamId);
-    if (!team) return null;
-    const sessionId = this.#newId();
-    try {
-      await this.#startSession(
-        {
-          id: `team-${teamId}-${sessionId}`,
-          issuedBy: team.createdBy,
-          kind: "start",
-          cwd: start.cwd,
-          prompt: start.prompt,
-          title: start.title,
-          provider: start.provider as ProviderId,
-          profile: start.profile,
-          ...(start.worktree !== undefined ? { worktree: start.worktree } : {}),
-          pin: { until: start.pinUntil },
-          deadline: start.deadline,
-          teamId,
-        },
-        sessionId,
-      );
-      this.#teamStarted?.(team, start, sessionId);
-      this.#notifyTeams();
-      return sessionId;
-    } catch (error) {
-      const now = this.#teams.get(teamId) ?? team;
-      this.#teams.put({
-        ...now,
-        missed: [...now.missed, {
-          start,
-          why: error instanceof Error ? error.message : String(error),
-          at: this.#now(),
-        }],
-      });
-      this.#notifyTeams();
-      return null;
-    }
-  }
-
-  /**
-   * The user's batch start: a team, its starts checked, up to `concurrent`
-   * made now and the rest queued. Only the user; never on a reserve,
-   * paused or signed-out account.
-   */
-  async #startTeam(
-    command: StartTeamCommand,
-    preset: { teamId?: string; target?: QuotaTarget } = {},
-  ): Promise<Record<string, unknown>> {
-    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
-    if (!fromHuman(command.issuedBy)) {
-      throw new CommandError("not-the-user", "Only the user starts a team.");
-    }
-    const starts = command.starts ?? [];
-    if (starts.length === 0 || starts.length > MAX_TEAM) {
-      throw new CommandError(
-        "bad-team",
-        `A team starts 1 to ${MAX_TEAM} sessions.`,
-      );
-    }
-    for (const each of starts) {
-      if (this.#providerOfProfile(each.profile) !== each.provider) {
-        throw new CommandError(
-          "bad-team",
-          `${each.profile} is not a ${each.provider} account helm uses.`,
-        );
-      }
-      const refusal = this.#accountRefusal(each.profile);
-      if (refusal) throw new CommandError("account-unusable", refusal);
-    }
-    const team: Team = {
-      ...(preset.target ? { target: preset.target } : {}),
-      id: preset.teamId ?? this.#newId(),
-      title: oneLine(command.title ?? "") || "Team",
-      createdAt: this.#now(),
-      createdBy: command.issuedBy,
-      concurrent: Math.max(1, Math.min(6, Math.round(command.concurrent))),
-      queue: [],
-      missed: [],
-    };
-    const now = [...starts.slice(0, team.concurrent)];
-    this.#teams.put({ ...team, queue: starts.slice(team.concurrent) });
-    const started: string[] = [];
-    for (const each of now) {
-      const id = await this.#startTeamMember(team.id, each);
-      if (id) started.push(id);
-    }
-    this.#notifyTeams();
-    const after = this.#teams.get(team.id)!;
-    return {
-      teamId: team.id,
-      started,
-      queued: after.queue.length,
-      missed: after.missed.map((miss) => ({
-        title: miss.start.title,
-        why: miss.why,
-      })),
-    };
-  }
-
-  /** The user's word on a team, from its row. */
-  #teamAction(command: TeamCommand): Record<string, unknown> {
-    if (!fromHuman(command.issuedBy)) {
-      throw new CommandError("not-the-user", "Only the user acts on a team.");
-    }
-    const team = this.#teams.get(command.teamId);
-    if (!team) throw new CommandError("unknown-team", "No such team.");
-    const members = this.#membersOf(team.id);
-    if (command.action === "stop") {
-      this.#teams.put({ ...team, held: true });
-      for (const member of members) {
-        if (!this.#familyOf(member.id).some((s) => this.#busy(s.status))) {
-          continue;
-        }
-        this.#stopFamily(member.id);
-        if (this.#busy(member.status)) {
-          this.#enqueue(
-            member.id,
-            () =>
-              this.#interrupt(member.id, command.issuedBy, {
-                kind: "human",
-                issuedBy: command.issuedBy,
-              }),
-          ).catch((error) =>
-            console.error("helm: stopping a team member failed", error)
-          );
-        }
-      }
-    } else if (command.action === "resume") {
-      this.#teams.put({ ...team, held: false });
-      this.#pumpTeam({ ...team, held: false }, this.#now());
-    } else if (command.action === "archive-finished") {
-      for (const member of members) {
-        const family = this.#familyOf(member.id);
-        if (
-          family.some((s) => this.#busy(s.status)) || member.heldCount > 0 ||
-          this.#report(member).asks
-        ) continue;
-        this.#archive(member.id, true, command.issuedBy);
-      }
-    } else {
-      this.#teams.put({ ...team, ended: true, queue: [] });
-      for (const member of members) {
-        this.#updateSession(member.id, { teamId: null }, false);
-      }
-    }
-    this.#notifyTeams();
-    return { teamId: team.id };
-  }
-
-  /** The user's pin on a root, or its removal. */
-  #setPin(command: SetPinCommand): Record<string, unknown> {
-    if (!fromHuman(command.issuedBy)) {
-      throw new CommandError("not-the-user", "Only the user pins a session.");
-    }
-    const session = this.#requireSession(command.sessionId);
-    if (session.parentId !== null) {
-      throw new CommandError(
-        "not-a-root",
-        "A pin is kept on the session the family started from: pin that one.",
-      );
-    }
-    this.#updateSession(session.id, {
-      pin: command.pinned
-        ? { profile: session.profile, until: command.until ?? null }
-        : null,
-    }, false);
-    this.#notifyTeams();
-    return { pinned: command.pinned };
-  }
-
-  /** The user's deadline on a root: "bonus only" at a time, or none. */
-  #setDeadline(command: SetDeadlineCommand): Record<string, unknown> {
-    if (!fromHuman(command.issuedBy)) {
-      throw new CommandError(
-        "not-the-user",
-        "Only the user sets a session's deadline.",
-      );
-    }
-    const session = this.#requireSession(command.sessionId);
-    if (session.parentId !== null) {
-      throw new CommandError(
-        "not-a-root",
-        "A deadline is kept on the session the family started from.",
-      );
-    }
-    this.#updateSession(session.id, {
-      deadline: command.at === null ? null : { at: command.at },
-    }, false);
-    this.#notifyTeams();
-    return { at: command.at };
-  }
-
-  // The spare-quota offer (docs/spare-quota.md §3½)
-
-  /**
-   * The offers to show now: one per everyday account with spare early
-   * enough to use, unless the user's switch runs it by itself, quiet holds,
-   * a run goes there, or the user said not now or never. Each with its
-   * picks; one with none says why, and is not put in Needs you.
-   */
-  #spareOffers(): SpareOffer[] {
-    if (
-      this.#stopped || this.#spareRuns.auto() || this.#quiet.demo() ||
-      this.#quiet.lowBattery()
-    ) return [];
-    const now = this.#now();
-    const limits = this.limits();
-    const active = this.#spareRuns.active();
-    const runs = this.#spareRuns.recent(100);
-    const dreams = this.#dreams.list();
-    const known = new Map<string, boolean>();
-    const repoKnown = (dir: string, provider: ProviderId) => {
-      const key = `${provider}|${dir}`;
-      if (!known.has(key)) {
-        let ok = false;
-        try {
-          ok = this.#store.repoKnown(this.#resolveRepo(dir).repoRoot, provider);
-        } catch {
-          ok = false;
-        }
-        known.set(key, ok);
-      }
-      return known.get(key)!;
-    };
-    const offers: SpareOffer[] = [];
-    for (const profile of new Set(limits.map((limit) => limit.profile))) {
-      const provider = this.#providerOfProfile(profile);
-      if (
-        !provider || !this.#everyday(profile) ||
-        this.#pool.isSignedOut(profile) ||
-        active.some((run) => run.profile === profile)
-      ) continue;
-      const spare = offerSpare(
-        limits.filter((limit) => limit.profile === profile),
-        now,
-        (each) => this.#offersShown.has(offerKey(each)),
-      );
-      if (!spare || this.#offerHolds.held(offerKey(spare), profile, now)) {
-        continue;
-      }
-      const checked = this.#commandsChecked(provider);
-      const candidates = dreams.filter((dream) =>
-        runnableOn(dream, checked) && repoKnown(dream.repo, provider)
-      );
-      const label = PROVIDERS[provider].label;
-      offers.push(offerOf(
-        spare,
-        provider,
-        candidates,
-        runs,
-        now,
-        checked
-          ? `No dream in the backlog is in a repository ${label} has ` +
-            "worked in."
-          : `helm cannot check a ${label} session's commands, so only ` +
-            "dreams you accepted as safe go there, and none is in a " +
-            `repository ${label} has worked in.`,
-      ));
-    }
-    return offers;
-  }
-
-  /**
-   * Works the offers out again and tells the page if they changed. An offer
-   * shown and gone unanswered counts as Not now for that window.
-   */
-  #refreshOffers(): void {
-    const offers = this.#spareOffers();
-    const now = this.#now();
-    const live = new Set(
-      offers.filter((offer) => offer.picks.length > 0).map((offer) =>
-        offerKey(offer)
-      ),
-    );
-    for (const [key, resetsAt] of this.#offersShown) {
-      if (live.has(key)) continue;
-      this.#offersShown.delete(key);
-      if (resetsAt > now) {
-        this.#offerHolds.snooze(key, snoozeUntil({ resetsAt }, now), now);
-      }
-    }
-    for (const offer of offers) {
-      if (offer.picks.length > 0) {
-        this.#offersShown.set(offerKey(offer), offer.resetsAt);
-      }
-    }
-    const text = JSON.stringify(offers);
-    if (text === this.#offersSent) return;
-    this.#offersSent = text;
-    this.#notify({
-      type: "spare-offers",
-      offers,
-      never: this.#offerHolds.nevers(),
-    });
-  }
-
-  /** The user's word on an offer: Start these, Not now, never, or again. */
-  async #answerOffer(
-    command: SpareOfferCommand,
-  ): Promise<Record<string, unknown>> {
-    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
-    if (!fromHuman(command.issuedBy)) {
-      throw new CommandError(
-        "not-the-user",
-        "Only the user answers a spare-quota offer.",
-      );
-    }
-    const now = this.#now();
-    const { profile } = command;
-    try {
-      if (command.action === "never" || command.action === "allow") {
-        this.#offerHolds.never(profile, command.action === "never", now);
-        return { profile };
-      }
-      const window = command.window ?? "seven_day";
-      const limits = this.limits().filter((limit) =>
-        limit.profile === profile && limit.window === window
-      );
-      const spare = spareOf(limits, now);
-      const key = offerKey({ profile, window });
-      if (command.action === "snooze") {
-        this.#offerHolds.snooze(
-          key,
-          snoozeUntil({ resetsAt: spare?.resetsAt ?? now }, now),
-          now,
-        );
-        this.#offersShown.delete(key);
-        return { profile };
-      }
-      return await this.#startOffer(command, spare, now);
-    } finally {
-      this.#refreshOffers();
-    }
-  }
-
-  /**
-   * Start these: a team of one session per ticked dream, pinned to the
-   * account until the cutoff, bonus-only ones held then, with the quota
-   * target; and the run that records it. Everything checked again at the
-   * tap.
-   */
-  async #startOffer(
-    command: SpareOfferCommand,
-    spare: Spare | null,
-    now: number,
-  ): Promise<Record<string, unknown>> {
-    const { profile } = command;
-    const provider = this.#providerOfProfile(profile);
-    if (!provider) {
-      throw new CommandError("unknown-profile", `${profile} is not helm's.`);
-    }
-    if (!this.#everyday(profile) || this.#pool.isSignedOut(profile)) {
-      throw new CommandError(
-        "not-everyday",
-        `${profile} is reserve, paused or signed out: nothing starts there.`,
-      );
-    }
-    if (this.#quiet.demo() || this.#quiet.lowBattery()) {
-      throw new CommandError(
-        "quiet",
-        "Quiet mode holds: nothing starts during a demo or on low battery.",
-      );
-    }
-    if (this.#spareRuns.active().some((run) => run.profile === profile)) {
-      throw new CommandError(
-        "run-going",
-        `Already started: a spare-quota run is going on ${profile}.`,
-      );
-    }
-    if (!spare) {
-      throw new CommandError(
-        "nothing-spare",
-        `${profile} has nothing spare to spend before its reset.`,
-      );
-    }
-    const checked = this.#commandsChecked(provider);
-    const ticked = (command.items ?? []).slice(0, OFFER_MAX_ITEMS);
-    const left = spare.cutoff - now;
-    const picks = ticked.flatMap((item) => {
-      const dream = this.#dreams.get(item.id);
-      if (!dream || !runnableOn(dream, checked)) return [];
-      const size = dream.status === "ready" ? "S" : dream.size;
-      if (SIZE_TIME_MS[size] > left) return [];
-      return [{ dream, keepGoing: item.keepGoing === true }];
-    });
-    if (picks.length === 0) {
-      throw new CommandError(
-        "nothing-ticked",
-        "None of the ticked dreams can start now: each must still be open " +
-          "and fit the time before the cutoff.",
-      );
-    }
-    const teamId = this.#newId();
-    const limit = this.limits().find((each) =>
-      each.profile === profile && each.window === spare.window
-    );
-    const startUsed = limit?.utilization ?? 0;
-    const clock = (ms: number) =>
-      new Date(ms).toLocaleTimeString("en-US", {
-        hour: "numeric",
-        minute: "2-digit",
-      });
-    const run: SpareRun = {
-      id: this.#newId(),
-      rootId: teamId,
-      teamId,
-      picked: picks.map(({ dream }) => dream.id),
-      profile,
-      provider,
-      window: spare.window,
-      budget: spare.spendable,
-      startUtilization: limit?.utilization ?? null,
-      cutoff: spare.cutoff,
-      resetsAt: spare.resetsAt,
-      startedAt: now,
-      startedBy: command.issuedBy,
-      wrappedAt: null,
-      endedAt: null,
-      endReason: null,
-      endUtilization: null,
-    };
-    // Recorded first: each session's item is its own from its start.
-    this.#spareRuns.put(run);
-    this.#offersShown.delete(offerKey(spare));
-    const stamp = new Date(now).toISOString().slice(0, 16).replace(
-      /[-:T]/g,
-      "",
-    );
-    const label = PROVIDERS[provider].label;
-    try {
-      const result = await this.#startTeam(
-        {
-          id: `offer-${command.id}`,
-          issuedBy: command.issuedBy,
-          kind: "start-team",
-          title: `Spare: ${accountName(profile)} until ${
-            clock(spare.resetsAt)
-          }`,
-          concurrent: childrenFor(spare.spendable),
-          starts: picks.map(({ dream, keepGoing }) => ({
-            cwd: dream.repo,
-            prompt: memberBrief(dream, spare, keepGoing, label, clock),
-            title: dream.title,
-            worktree: `spare/${stamp}-${branchName(dream.title, "dream")}`
-              .slice(0, 80),
-            provider,
-            profile,
-            pinUntil: spare.cutoff,
-            deadline: keepGoing ? null : spare.cutoff,
-            tag: dream.id,
-          })),
-        },
-        {
-          teamId,
-          target: {
-            profile,
-            window: spare.window,
-            goal: Math.min(0.95, 1 - SPARE_DEFAULTS.floor),
-            by: spare.cutoff,
-            startUsed,
-            startedAt: now,
-          },
-        },
-      );
-      this.#notifySpareRuns();
-      return { ...result, run: run.id };
-    } catch (error) {
-      this.#spareRuns.put({ ...run, endedAt: now, endReason: "stopped" });
-      this.#notifySpareRuns();
-      throw error;
-    }
-  }
-
-  /** A run's word when a team's queued start became a session: its item. */
-  #offerItemStarted(team: Team, start: TeamStart, sessionId: string): void {
-    const run = this.#spareRuns.forTeam(team.id);
-    if (!run || !start.tag) return;
-    const dream = this.#dreams.get(start.tag);
-    if (!dream) return;
-    // One left at a PR stays "ready": it only lands.
-    const now = dream.status === "ready"
-      ? dream
-      : this.#dreams.runUpdate(dream.id, { status: "running" });
-    this.#spareRuns.put(withItem(run, {
-      id: now.id,
-      title: now.title,
-      size: now.size,
-      kind: now.kind,
-      status: now.status,
-      sessionId,
-    }));
-    this.#notifyDreams();
-  }
-
-  /**
-   * A bonus member held at its deadline: its dream, if still running, goes
-   * back to the list with a note.
-   */
-  #offerItemHeld(root: StoredSession): void {
-    if (!root.teamId) return;
-    const run = this.#spareRuns.forTeam(root.teamId, true);
-    const item = run?.items?.find((each) => each.sessionId === root.id);
-    const dream = item ? this.#dreams.get(item.id) : undefined;
-    if (!run || !dream || dream.status !== "running") return;
-    const after = this.#dreams.runUpdate(dream.id, {
-      status: "open",
-      note: dream.note ??
-        "Stopped at a spare-quota run's deadline; its branch has where " +
-          "it got to.",
-    });
-    this.#spareRuns.put(withItem(run, { ...item!, status: after.status }));
-    this.#notifyDreams();
-  }
-
-  /**
-   * Moves an offer's run on: its members' deadlines and pins do the
-   * wrap-up and the hold at the cutoff; this ends the run at the reset,
-   * when nothing is spendable (bonus members held now, keep-going ones
-   * unpinned, the queue held), or when nothing works and nothing waits.
-   */
-  #stepTeamRun(run: SpareRun, now: number, limits: ProfileLimit[]): void {
-    const team = this.#teams.get(run.teamId!);
-    const limit = limits.find((each) =>
-      each.profile === run.profile && each.window === run.window
-    ) as (ProfileLimit & { spendable?: number | null }) | undefined;
-    const members = team
-      ? this.#store.listSessions().filter((session) =>
-        session.teamId === team.id
-      )
-      : [];
-    const working =
-      members.some((member) =>
-        this.#familyOf(member.id).some((session) => this.#busy(session.status))
-      ) || ((team?.queue.length ?? 0) > 0 && !team?.held);
-    const renewed = typeof limit?.resetsAt === "number" &&
-      limit.resetsAt * 1000 > run.resetsAt + 60_000;
-    const step: SpareStep = renewed
-      ? { kind: "end", reason: "reset" }
-      : spareStep(run, now, limit?.spendable ?? null, working);
-    if (!step) return;
-    if (step.kind === "wrap") {
-      // The members' own deadlines tell them.
-      this.#spareRuns.put({ ...run, wrappedAt: now });
-      return;
-    }
-    this.#spareRuns.put({
-      ...run,
-      endedAt: now,
-      endReason: step.reason,
-      endUtilization: limit?.utilization ?? null,
-    });
-    if (team) this.#teams.put({ ...team, held: true, queue: [] });
-    if (step.reason !== "finished") {
-      for (const member of members) {
-        if (member.archived) continue;
-        if (member.deadline && member.deadline.firedAt === undefined) {
-          this.#updateSession(member.id, {
-            deadline: { ...member.deadline, firedAt: now },
-          }, false);
-          this.#holdFamily(
-            member.id,
-            step.reason === "reset"
-              ? "the spare-quota run reached its account's reset"
-              : "the spare-quota run used what was spare",
-          );
-          this.#offerItemHeld(member);
-        } else if (member.pin) {
-          this.#updateSession(member.id, { pin: null }, false);
-        }
-      }
-    }
-    this.#notifyTeams();
-  }
-
-  /**
-   * Each targeted team's pace now, told to its members when it changes
-   * (at most every half hour); a team ahead starts nothing from its queue.
-   */
-  #paceTeams(now: number): void {
-    this.#paces.clear();
-    const limits = this.limits();
-    for (const team of this.#teams.recent(50)) {
-      const target = team.target;
-      if (!target || team.ended || now >= target.by) continue;
-      const used = limits.find((each) =>
-        each.profile === target.profile && each.window === target.window
-      )?.utilization;
-      if (typeof used !== "number") continue;
-      const pace = paceOf(target, used, now);
-      this.#paces.set(team.id, pace);
-      if (!paceToTell(target, pace, now)) continue;
-      this.#teams.put({
-        ...team,
-        target: { ...target, told: pace, toldAt: now },
-      });
-      const text = paceText(
-        target,
-        pace,
-        used,
-        now,
-        accountName(target.profile),
-        new Date(target.by).toLocaleTimeString("en-US", {
-          hour: "numeric",
-          minute: "2-digit",
-        }),
-      );
-      for (const member of this.#membersOf(team.id)) {
-        // A keep-going member released from the account hears no more.
-        if (!member.pin) continue;
-        for (const session of this.#familyOf(member.id)) {
-          if (session.status !== "working") continue;
-          this.#give(session, text, { kind: "system", reason: "pace" })
-            .catch((error) =>
-              console.error("helm: telling a team its pace failed", error)
-            );
-        }
-      }
-    }
-  }
-
-  /** A run's word on an item it took (the bus tool `update_dream`). */
-  #runUpdateDream(sessionId: string, raw: Record<string, unknown>): Dream {
-    if (!this.#spareRunOf(sessionId)) {
-      throw new DreamError(
-        "not-a-run",
-        "Only a spare-quota run updates dreams; propose one with " +
-          "propose_dream instead.",
-      );
-    }
-    const id = typeof raw.id === "string" ? raw.id : "";
-    // Who works on it: named, else as before, else the caller. Only a
-    // session of this run's family.
-    const run = this.#spareRunOf(sessionId)!;
-    const named = typeof raw.session === "string" && raw.session !== ""
-      ? raw.session
-      : undefined;
-    if (named !== undefined && this.#spareRunOf(named)?.id !== run.id) {
-      throw new DreamError(
-        "not-in-run",
-        `${named} is not a session of this spare-quota run.`,
-      );
-    }
-    if (run.picked && !run.picked.includes(id)) {
-      throw new DreamError(
-        "not-picked",
-        "The user ticked other dreams for this run: work only on those.",
-      );
-    }
-    const dream = this.#dreams.runUpdate(id, raw);
-    // Kept on the run, so later runs can size their picks from it.
-    const before = run.items?.find((item) => item.id === dream.id);
-    this.#spareRuns.put(withItem(run, {
-      id: dream.id,
-      title: dream.title,
-      size: dream.size,
-      kind: dream.kind,
-      status: dream.status,
-      sessionId: named ?? before?.sessionId ?? sessionId,
-    }));
-    this.#notifyDreams();
-    return dream;
-  }
-
-  #notifySpareRuns(): void {
-    this.#notify({
-      type: "spare-runs",
-      runs: this.#spareRuns.recent(10),
-      auto: this.#spareRuns.auto(),
-    });
+    this.#spare.checkTeams();
   }
 
   #notifyAllowRules(): void {
@@ -6984,7 +5738,7 @@ export class AgentHost implements HostApi {
   #notifyDreams(): void {
     this.#notify({ type: "dreams", dreams: this.#dreams.list() });
     // What an offer suggests follows the list.
-    if (this.#offerHolds) this.#refreshOffers();
+    if (this.#spare) this.#spare.refreshOffers();
   }
 
   #notifyTemplates(): void {
@@ -8961,7 +7715,7 @@ export class AgentHost implements HostApi {
         deadline: typeof command.deadline === "number"
           ? { at: command.deadline }
           : null,
-        teamId: command.teamId && this.#teams.get(command.teamId)
+        teamId: command.teamId && this.#spare.hasTeam(command.teamId)
           ? command.teamId
           : null,
       }),
@@ -9316,7 +8070,7 @@ export class AgentHost implements HostApi {
     const origin = promptOrigin(issuedBy);
     // The user's own "land it" in a spare-quota run accepts its items.
     if (origin.kind === "human" && !issuedBy.startsWith("session:")) {
-      this.#acceptOnWord(sessionId, typed ?? text);
+      this.#spare.acceptOnWord(sessionId, typed ?? text);
     }
     // The user's word ends the session's own wait, and the agent is told.
     const waited = origin.kind === "human"

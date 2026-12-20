@@ -198,7 +198,7 @@ export class DreamsPane {
       <li class="dream ${dream.status}">
         <div class="dream-line">
           <button
-            class="dream-title"
+            class="bare dream-title"
             aria-expanded="${open}"
             @click="${() => {
               if (open) this.#open.delete(dream.id);
@@ -310,7 +310,7 @@ export class DreamsPane {
           ${ticked
             ? html`
               <button
-                class="plain offer-keep"
+                class="link small offer-keep"
                 title="${keep
                   ? "Keeps going after " + clock(offer.cutoff) +
                     " as an ordinary session. Tap for bonus only."
@@ -356,7 +356,7 @@ export class DreamsPane {
             `
             : html`
               <button
-                class="plain offer-more"
+                class="link flush offer-more"
                 @click="${() => {
                   ticks.more = true;
                   this.#options.update();
@@ -490,7 +490,7 @@ export class DreamsPane {
             <li class="dream">
               <div class="dream-line">
                 <button
-                  class="dream-title"
+                  class="bare dream-title"
                   @click="${() => context.open(run.rootId)}"
                 >
                   ${context.name(run.profile)}, ${new Date(run.startedAt)

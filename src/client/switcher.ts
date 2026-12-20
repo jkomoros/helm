@@ -271,7 +271,7 @@ export class Switcher extends LitElement {
                     ? html`
                       <button
                         type="button"
-                        class="switcher-interrupt"
+                        class="small switcher-interrupt"
                         title="Stop its turn now, then give it your message (⇧↵)"
                         @click="${(event: Event) => {
                           event.stopPropagation();

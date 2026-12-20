@@ -170,18 +170,18 @@ export class QuickPassStrip extends LitElement {
         ${this.#confirming
           ? html`
             <span class="quick-pass-confirm">End the pass?
-              <button class="plain" @click="${() => {
+              <button class="plain small" @click="${() => {
                 this.#confirming = false;
                 this.#state.end();
               }}">Yes</button>
-              <button class="plain" @click="${() => {
+              <button class="plain small" @click="${() => {
                 this.#confirming = false;
                 this.requestUpdate();
               }}">No</button>
             </span>
           `
           : html`
-            <button class="plain quick-pass-end" title="End the pass early"
+            <button class="plain small quick-pass-end" title="End the pass early"
               @click="${() => {
                 this.#confirming = true;
                 this.requestUpdate();

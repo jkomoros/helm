@@ -793,19 +793,19 @@ export class ClaimsPane {
         </span>
         ${link.state === "proposed"
           ? html`
-            <button data-key="y" ?disabled="${busy}" @click="${settle(
+            <button class="small" data-key="y" ?disabled="${busy}" @click="${settle(
               "confirmed",
             )}">
               Confirm ${this.#cap("claims-yes")}
             </button>
-            <button class="plain" data-key="x" ?disabled="${busy}"
+            <button class="plain small" data-key="x" ?disabled="${busy}"
               @click="${settle(
                 "rejected",
               )}">No ${this.#cap("claims-no")}</button>
           `
           : link.state === "confirmed"
           ? html`
-            <button class="plain" ?disabled="${busy}"
+            <button class="plain small" ?disabled="${busy}"
               @click="${settle(
                 "rejected",
               )}">Remove</button>

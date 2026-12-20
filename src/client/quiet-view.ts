@@ -206,13 +206,18 @@ export function quietBanner(
   if (demo) {
     const { over, left, stage } = quietPhase(demo, now);
     const waiting = heldLine(held);
+    // Louder as the end nears: bordered once it is soon, larger once near.
+    const size = stage === "near" || stage === "imminent" ? "large" : "";
+    const extend = stage === "calm" ? "plain" : size;
     const buttons = html`
       <div class="quiet-buttons">
-        <button class="plain" ?disabled="${actions.disabled}"
+        <button class="${extend}" ?disabled="${actions.disabled}"
           @click="${() => actions.extend(15)}">+15m</button>
-        <button class="plain" ?disabled="${actions.disabled}"
+        <button class="${extend}" ?disabled="${actions.disabled}"
           @click="${() => actions.extend(60)}">+1h</button>
-        <button class="${over || stage !== "calm" ? "primary" : "plain"}"
+        <button class="${over || stage !== "calm"
+          ? "primary"
+          : "plain"} ${size}"
           ?disabled="${actions.disabled}"
           @click="${actions.end}">${stage === "calm"
             ? "End"

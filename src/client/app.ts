@@ -5480,12 +5480,12 @@ export class HelmApp extends LitElement {
                     <div class="sweep-reason">${row.line}</div>
                     <div class="sweep-actions">
                       <button
-                        class="plain"
+                        class="pill"
                         ?disabled="${busy(row.sessionId)}"
                         @click="${() => answer("archive", row.sessionId)}"
                       >Archive anyway</button>
                       <button
-                        class="plain"
+                        class="pill"
                         ?disabled="${busy(row.sessionId)}"
                         title="Leave it; the sweep does not ask again until it moves"
                         @click="${() => answer("keep", row.sessionId)}"
@@ -5497,7 +5497,7 @@ export class HelmApp extends LitElement {
               ${rest.length === 0 ? nothing : html`
                 <li class="sweep-fold">
                   <button
-                    class="plain"
+                    class="plain small flush"
                     aria-expanded="${restOpen}"
                     @click="${() => {
                       this.#sweepRestOpen = !this.#sweepRestOpen;
@@ -5521,7 +5521,7 @@ export class HelmApp extends LitElement {
                         ${row.state === "open" && row.action === "archived"
                           ? html`
                             <button
-                              class="plain"
+                              class="plain small"
                               ?disabled="${busy(row.sessionId)}"
                               title="Bring it back; the sweep leaves it until it moves"
                               @click="${() => answer("undo", row.sessionId)}"
@@ -5538,7 +5538,7 @@ export class HelmApp extends LitElement {
                   ? html`<span>${status.deferred} more next sweep</span>`
                   : nothing}
                 <button
-                  class="plain"
+                  class="pill"
                   ?disabled="${busy("clear")}"
                   title="Put this away. Asks not answered are left until they move."
                   @click="${() => answer("clear")}"
@@ -5894,7 +5894,9 @@ export class HelmApp extends LitElement {
                 ? "menu-open"
                 : ""}">
                 <button
-                  class="subagent-row ${mark} ${node.cleared ? "cleared" : ""}"
+                  class="bare subagent-row ${mark} ${node.cleared
+                    ? "cleared"
+                    : ""}"
                   aria-current="${mark === "current" ? "page" : "false"}"
                   title="${agent.promotedTo
                     ? `${agent.description} (now a session of its own)`
@@ -6394,7 +6396,7 @@ export class HelmApp extends LitElement {
     return html`
       ·
       <button
-        class="link-button"
+        class="link flush link-button"
         title="${action.label === "Undo" ? tip("Undo", "undo") : ""}"
         @click="${action.run}"
       >${action.label}</button>
@@ -8278,7 +8280,7 @@ export class HelmApp extends LitElement {
             ${needs
               ? html`
                 <button
-                  class="plain needs"
+                  class="plain flush needs"
                   title="Show what it is asking"
                   @click="${this.#showHeld}"
                 >${needsView(needs)}</button>
@@ -8291,7 +8293,7 @@ export class HelmApp extends LitElement {
             ${session.status === "working" || session.status === "waiting"
               ? html`
                 <button
-                  class="plain parked-chip"
+                  class="pill parked-chip"
                   title="Stop its turn now, then give it your message"
                   @click="${() => this.#openInterrupt(session.id)}"
                 >Interrupt…</button>
@@ -8300,7 +8302,7 @@ export class HelmApp extends LitElement {
             ${session.parked
               ? html`
                 <button
-                  class="plain parked-chip"
+                  class="pill parked-chip"
                   title="Parked: out of Needs you and the next key${session
                       .parkedUntil
                     ? ` until ${parkedUntilLabel(session.parkedUntil)}`
@@ -8315,7 +8317,7 @@ export class HelmApp extends LitElement {
             ${session.private
               ? html`
                 <button
-                  class="plain parked-chip"
+                  class="pill parked-chip"
                   title="Private: no other session can find it, read it or message it, except to answer a message it sent. Let them find it again."
                   @click="${() =>
                     this.#command({
@@ -8525,7 +8527,7 @@ export class HelmApp extends LitElement {
               ${active
                 ? html`
                   <button
-                    class="stop"
+                    class="danger stop"
                     title="${tip("Stop this run", "stop")}"
                     @click="${command({
                       kind: "interrupt",
@@ -8565,7 +8567,7 @@ export class HelmApp extends LitElement {
               ${active
                 ? html`
                   <button
-                    class="stop"
+                    class="danger stop"
                     title="${tip("Interrupt the turn", "stop")}"
                     @click="${command({
                       kind: "interrupt",
@@ -8999,7 +9001,7 @@ export class HelmApp extends LitElement {
             <span class="dot ${session.status}"></span>
             ${needs
               ? html`
-                <button class="plain needs" @click="${this.#showHeld}">
+                <button class="plain flush needs" @click="${this.#showHeld}">
                   ${needsView(needs)}
                 </button>
               `
@@ -9182,7 +9184,7 @@ export class HelmApp extends LitElement {
           return html`
             <li>
               <button
-                class="subagent-row ${rowMark(
+                class="bare subagent-row ${rowMark(
                   { sessionId, subagentId: agent.id },
                   place,
                   all,
@@ -9324,7 +9326,7 @@ export class HelmApp extends LitElement {
         ${running
           ? html`
             <button
-              class="stop"
+              class="danger stop"
               title="Stop this sub-agent; the session goes on"
               @click="${() =>
                 this.#command({

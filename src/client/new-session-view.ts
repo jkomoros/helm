@@ -416,7 +416,7 @@ export function newSessionView(ctx: NewSessionCtx): TemplateResult {
             ${routeCard(ctx)}
             <div class="start-row">
               <button
-                class="primary"
+                class="primary large"
                 title="${tip("Start", "send")}"
                 ?disabled="${ctx.busy.has("start")}"
               >
@@ -426,7 +426,7 @@ export function newSessionView(ctx: NewSessionCtx): TemplateResult {
               </button>
               <button
                 type="button"
-                class="route-button"
+                class="large route-button"
                 title="Something happened (a message, a screenshot, a link)? Find the session that should hear it, or one to start"
                 ?disabled="${ctx.busy.has("route")}"
                 @click="${() => void ctx.routeNews()}"
@@ -1023,7 +1023,7 @@ function missingFolder(ctx: NewSessionCtx, cwd: string): TemplateResult {
               html`
                 <button
                   type="button"
-                  class="plain"
+                  class="link small flush"
                   @click="${() => ctx.useFolder(dir)}"
                 >${dir}</button>
               `
@@ -1122,7 +1122,7 @@ function worktreeDefaultButton(
   return html`
     <button
       type="button"
-      class="plain worktree-default"
+      class="plain small worktree-default"
       title="${on
         ? `New sessions in ${repoRoot} start in a new worktree, unless you untick it`
         : `New sessions in ${repoRoot} start in it, with no worktree, unless you tick it`}"

@@ -521,7 +521,7 @@ function settledCard(
       ? "stale"
       : ""}">
       <button
-        class="plain settled-line"
+        class="plain flush settled-line"
         aria-expanded="${open}"
         @click="${() => context.toggle(key)}"
       >${settledLine(mark, stale)}${dismissed ? " · dismissed" : ""} ${open
@@ -1036,7 +1036,7 @@ function markCards(
     count > 0
       ? html`
         <button
-          class="plain ov-earlier"
+          class="plain small flush ov-earlier"
           aria-expanded="${showing}"
           @click="${() => context.toggle(key)}"
         >${count} earlier ${showing ? "▾" : "▸"}</button>
@@ -1270,7 +1270,7 @@ function answerCards(
     ${paging ? answerPagerCard(context) : nothing}
     ${hidden.size > 0 || (earlierOpen && answers.length > MAX_ANSWER_CARDS)
       ? html`
-        <button class="plain answers-earlier"
+        <button class="plain small answers-earlier"
           aria-expanded="${earlierOpen}"
           @click="${() => context.toggle("answers:earlier")}">${earlierOpen
             ? "Hide earlier answers"
@@ -1321,7 +1321,7 @@ function answerCard(
       data-answer-end="${answer.end}">
       <header>
         <button
-          class="plain answer-fold"
+          class="plain flush answer-fold"
           aria-expanded="${!folded}"
           title="${folded ? "Show the answer" : "Fold the answer"}"
           @click="${() => context.toggle(`${key}:fold`)}"
@@ -1341,7 +1341,7 @@ function answerCard(
               title="You have seen it: it goes when you leave">seen</span>
           `
           : html`
-            <button class="primary answer-ack"
+            <button class="primary small answer-ack"
               title="${oldest
                 ? tip("Got it: take it off the overview", "ack-answer")
                 : "Got it: take it off the overview"}"
@@ -1464,7 +1464,7 @@ function assumptionRow(
             "lock",
           )} locked · the agent holds
             to it</span>
-          <button class="plain assumption-claim"
+          <button class="plain small assumption-claim"
             @click="${() =>
               context.claim(assumption)}">Make it a claim…</button>
         `
@@ -1559,7 +1559,7 @@ function assumptionsSection(
   ) =>
     list.length === 0 ? nothing : html`
       <button
-        class="plain assumption-fold"
+        class="plain small assumption-fold"
         aria-expanded="${context.open.has(key)}"
         @click="${() => context.toggle(key)}"
       >${label} (${list.length}) ${context.open.has(key) ? "▾" : "▸"}</button>
@@ -2124,7 +2124,7 @@ function goalSection(
   if (!goal) {
     return html`
       <div class="ov-goal empty">
-        <button class="plain goal-empty" title="Write this session's goal"
+        <button class="plain small flush goal-empty" title="Write this session's goal"
           @click="${() => context.toggle(editKey)}">No goal yet</button>
       </div>
     `;
@@ -2388,7 +2388,7 @@ function progressSection(
         : nothing}
       ${turn.more > 0 && context.openChat
         ? html`
-          <button class="plain more"
+          <button class="plain small more"
             @click="${context.openChat}">${turn
               .more} earlier step${turn.more === 1
               ? ""

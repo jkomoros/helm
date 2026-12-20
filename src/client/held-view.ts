@@ -390,7 +390,8 @@ function collapsible(
   const open = context.expanded.has(key);
   return html`
     <div class="clamp ${open ? "open" : ""}">${content}</div>
-    <button class="plain clamp-toggle" @click="${() => context.toggle(key)}">
+    <button class="link small clamp-toggle" @click="${() =>
+      context.toggle(key)}">
       ${open ? "Show less" : `Show all ${lines} lines`}
     </button>
   `;
@@ -498,7 +499,7 @@ function questionsView(
               const state = questionState(entered[index]);
               return html`
                 <button
-                  class="plain question-tab ${state} ${index === step
+                  class="pill question-tab ${state} ${index === step
                     ? "current"
                     : ""}"
                   role="tab"

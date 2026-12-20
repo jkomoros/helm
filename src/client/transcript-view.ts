@@ -722,7 +722,7 @@ export class TranscriptView extends LitElement {
           ${subagent
             ? html`
               <button
-                class="item chip"
+                class="pill item chip"
                 @click="${() =>
                   this.dispatchEvent(
                     new CustomEvent("open-subagent", {
@@ -778,7 +778,7 @@ export class TranscriptView extends LitElement {
     return html`
       ${more && this.scope === "" || items.length > shown.length
         ? html`
-          <button class="earlier" @click="${this.#earlier}">
+          <button class="small earlier" @click="${this.#earlier}">
             Show earlier
           </button>
         `

@@ -4,7 +4,13 @@
 
 import { join } from "node:path";
 import { scheduleBackups } from "./src/backup/schedule.ts";
-import { codexPlaces, loadConfig, usualPlaces } from "./src/config.ts";
+import {
+  codexPlaces,
+  configPath,
+  loadConfig,
+  usualPlaces,
+} from "./src/config.ts";
+import { configFingerprint, watchConfig } from "./src/config-watch.ts";
 import { AcpDriver } from "./src/host/acp-driver.ts";
 import { ToolSocket } from "./src/host/tool-socket.ts";
 import { Keeper } from "./src/keeper/client.ts";
@@ -58,6 +64,9 @@ const codeDir = import.meta.dirname!;
 const projectDir = checkoutOf(codeDir);
 const CHECKOUT_INTERVAL_MS = 15_000;
 const config = loadConfig(projectDir);
+// What it was as this process read it, to notice a change helm would apply
+// only by restarting.
+const configStarted = configFingerprint(configPath(projectDir));
 // Read before anything slow, so a commit that lands during startup is noticed.
 const running = runningCommit(codeDir);
 const version = resolveVersion(running);
@@ -220,6 +229,8 @@ const deployer: Deployer = new Deployer({
     setCurrent(projectDir, commit);
     void stop();
   },
+  // launchd starts `current` again, which is what runs now.
+  relaunch: () => void stop(),
   // An update to the page alone is served from this process, unrestarted.
   page: {
     only: async (from, to) =>
@@ -245,6 +256,13 @@ const unwatch = trial ? () => {} : watchHead(projectDir, () => {
   host.inspectCheckout();
   deployer.consider();
 });
+// A change to the config is offered as a restart, never reloaded in place.
+const unwatchConfig = trial ? () => {} : watchConfig(
+  configPath(projectDir),
+  configStarted,
+  () => loadConfig(projectDir),
+  (state) => deployer.configChanged(state.changed, state.error),
+);
 // A fast-forward moves the checkout, which `watchHead` hears; what it found
 // out about origin goes to the checkout's banner.
 upstream?.subscribe(() => host.inspectCheckout());
@@ -304,6 +322,7 @@ async function stop() {
   if (stopping) return;
   stopping = true;
   unwatch();
+  unwatchConfig();
   stopUpstream();
   unwatchPage();
   clearInterval(checkoutTimer);

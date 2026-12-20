@@ -821,6 +821,11 @@ export interface HeaderMenuContext {
   tidy?: () => void;
   /** A sweep is running. */
   tidying?: boolean;
+  /**
+   * Restart helm: the update banner then offers a restart onto the code
+   * that runs now, when idle or now.
+   */
+  restartHelm?: () => void;
 }
 
 /**
@@ -982,6 +987,15 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
         label: "Open in browser",
         title: "Open what is open here in the system's browser",
         run: context.openInBrowser,
+      }]
+      : []),
+    ...(context.restartHelm
+      ? [separator, {
+        kind: "action" as const,
+        label: "Restart helm…",
+        title: "Restart helm's server on the code it runs now, to apply a " +
+          "changed config: when no session is mid-turn, or now",
+        run: context.restartHelm,
       }]
       : []),
   ];

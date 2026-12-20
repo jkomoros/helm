@@ -68,6 +68,7 @@ async function rig(
     pageDiffers: true,
     swaps: 0,
     changesFrom: [] as string[],
+    relaunches: 0,
   };
   const deployer = new Deployer({
     host,
@@ -97,6 +98,9 @@ async function rig(
     restart: (commit) => {
       state.restarts++;
       state.restartedOnto = commit;
+    },
+    relaunch: () => {
+      state.relaunches++;
     },
     page: options.page === false ? undefined : {
       only: (_from, to) => Promise.resolve(state.pageOnly.has(to)),
@@ -969,4 +973,90 @@ Deno.test("a failed test run keeps the FAILURES summary past a long Check list",
     `${checked}\nerror: Test failed\n`,
   );
   assertEquals(failingTests(problem), ["two"]);
+});
+
+Deno.test("Restart helm offers a restart onto the running code, when idle or now", async () => {
+  const { deployer, state, endTurn, notes, stop } = await rig({
+    automatic: false,
+  });
+  // The orchestrator is mid-turn.
+  assertEquals(deployer.status(), null);
+  assertEquals(deployer.offerRestart(), null);
+  const offered = deployer.status()!;
+  assertEquals(offered.restart, "asked");
+  assertEquals(offered.commit, OLD);
+  assertEquals(offered.approved, false);
+  assertEquals(offered.midTurn, { claude: 1 });
+  // When idle: it waits, and holds new work meanwhile.
+  assertEquals(deployer.approve(OLD, true, false, true), null);
+  await settle();
+  assertEquals(state.relaunches, 0);
+  assertEquals(deployer.status()!.whenIdle, true);
+  assertEquals(deployer.status()!.draining!.length, 1);
+  await endTurn();
+  assertEquals(state.relaunches, 1);
+  assertEquals(state.restarts, 0);
+  assertEquals(deployer.status()!.restarting, true);
+  assert(notes().some((note) => note.includes("Restarting, as asked")));
+  await stop();
+});
+
+Deno.test("Restart now does not wait, and Not now drops the offer", async () => {
+  const { deployer, state, stop } = await rig({ automatic: false });
+  deployer.offerRestart();
+  assertEquals(deployer.approve(OLD, false), null);
+  assertEquals(deployer.status(), null);
+  deployer.offerRestart();
+  // An answer naming another commit is not this offer's.
+  assert(deployer.approve(NEW, true, true) !== null);
+  assertEquals(deployer.approve(OLD, true, true), null);
+  assertEquals(state.relaunches, 1);
+  assertEquals(
+    deployer.approve(OLD, true, true),
+    "helm is already restarting.",
+  );
+  await stop();
+});
+
+Deno.test("Restart helm is refused where nothing would start helm again", async () => {
+  const { deployer, stop } = await rig({ supervised: false });
+  assert(deployer.offerRestart() !== null);
+  assertEquals(deployer.status(), null);
+  await stop();
+});
+
+Deno.test("A changed config is offered as a restart, refused while it would not load, and gives way to an update", async () => {
+  const { deployer, state, endTurn, stop } = await rig({ automatic: false });
+  await endTurn();
+  deployer.configChanged(true, null);
+  assertEquals(deployer.status()!.restart, "config");
+  // Not now, until it changes again.
+  deployer.approve(OLD, false);
+  assertEquals(deployer.status(), null);
+  deployer.configChanged(true, "Unexpected token");
+  assertEquals(deployer.status()!.configError, "Unexpected token");
+  assert(deployer.approve(OLD, true)!.includes("would not load"));
+  assertEquals(state.relaunches, 0);
+  // Put back as it started: nothing to apply.
+  deployer.configChanged(false, null);
+  assertEquals(deployer.status(), null);
+  // An update reads the config afresh too, so it is what is shown.
+  deployer.configChanged(true, null);
+  state.head = NEW;
+  deployer.consider();
+  await settle();
+  assertEquals(deployer.status()!.commit, NEW);
+  assertEquals(deployer.status()!.restart, undefined);
+  await stop();
+});
+
+Deno.test("restartForConfig restarts once idle without waiting for the watch", async () => {
+  const { deployer, state, endTurn, stop } = await rig({ automatic: false });
+  assertEquals(deployer.restartForConfig(false), null);
+  assertEquals(deployer.status()!.restart, "config");
+  assertEquals(deployer.status()!.whenIdle, true);
+  assertEquals(state.relaunches, 0);
+  await endTurn();
+  assertEquals(state.relaunches, 1);
+  await stop();
 });

@@ -72,6 +72,11 @@ export interface Updates {
    * word. Resolves with why it could not, or null.
    */
   fix(commit: string, issuedBy: string): Promise<string | null>;
+  /**
+   * The user's Restart helm, from the page: the banner then offers a restart
+   * onto the code that runs now. Returns why it could not, or null.
+   */
+  offerRestart(): string | null;
   subscribe(listener: () => void): () => void;
 }
 
@@ -533,6 +538,15 @@ export function createHandler(options: WebServerOptions) {
             message.whenIdle,
           )
           : "helm cannot update itself here.";
+        if (refused !== null) {
+          send(connection, { type: "error", message: refused });
+        }
+        return;
+      }
+      case "restart-helm": {
+        const refused = updates
+          ? updates.offerRestart()
+          : "helm cannot restart itself here.";
         if (refused !== null) {
           send(connection, { type: "error", message: refused });
         }

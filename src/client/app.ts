@@ -1178,6 +1178,10 @@ export class HelmApp extends LitElement {
               openInBrowser: inAppWindow()
                 ? () => openInBrowser(location.href)
                 : undefined,
+              // The banner then asks when; a press while the socket is down
+              // waits for it.
+              restartHelm: () =>
+                this.#connection.sendSoon({ type: "restart-helm" }),
             }),
             button.getBoundingClientRect(),
             key,
@@ -3231,6 +3235,14 @@ export class HelmApp extends LitElement {
       });
     const busy = midTurnCount(update.midTurn);
     const failure = update.failure;
+    // A restart onto the code that runs now (Restart helm, or a changed
+    // config) is answered as an update is, in its own words.
+    const verb = update.restart ? "Restart" : "Update";
+    const notNow = html`<button class="plain" @click="${
+      approve(
+        false,
+      )
+    }">Not now</button>`;
     // Failed, with nothing that passed on offer: the failure is the banner.
     if (failure && update.problem !== null) {
       return this.#failureBanner(failure, null, updateText(update).label);
@@ -3253,23 +3265,32 @@ export class HelmApp extends LitElement {
         <span>${text.label}</span>
         ${this.#bannerInfo(text)}
         ${update.problem !== null || !update.canRestart || update.restarting
-          ? nothing
+          ? update.restart && !update.restarting ? notNow : nothing
+          : update.configError
+          ? notNow
           : !update.approved
           ? busy > 0
             ? html`
               <button class="primary"
-                @click="${approve(true, false, true)}">Update when idle</button>
-              <button @click="${approve(true)}">
-                Update now
+                @click="${approve(
+                  true,
+                  false,
+                  true,
+                )}">${verb} when idle</button>
+              <button @click="${approve(true, Boolean(update.restart))}">
+                ${verb} now
               </button>
+              ${update.restart ? notNow : nothing}
             `
             : html`<button class="primary" @click="${
               approve(
                 true,
+                Boolean(update.restart),
               )
             }">
-            Update
-          </button>`
+            ${verb}
+          </button>
+          ${update.restart ? notNow : nothing}`
           : update.now
           ? update.checking
             ? html`

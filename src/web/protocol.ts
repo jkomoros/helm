@@ -268,6 +268,11 @@ export type ClientMessage =
    * to a new session in a worktree of helm's checkout, to fix.
    */
   | { type: "fix-update"; commit: string }
+  /**
+   * The user's Restart helm: the update banner offers a restart onto the
+   * code helm runs now, answered as an update is (`approve-update`).
+   */
+  | { type: "restart-helm" }
   /** Asks for the claims; with `claimId`, for that claim's whole record too. */
   | { type: "claims"; claimId?: string }
   /** Asks what the new-session form should know about a directory. */
@@ -847,6 +852,7 @@ export const MESSAGE_SCHEMAS: { [T in MessageType]: Shape<MessageBody<T>> } = {
     whenIdle: flag,
   },
   "fix-update": { commit: text(100) },
+  "restart-helm": {},
   "claims": { claimId: optional(text(200)) },
   "directory": { cwd: text(4096) },
   "choose-folder": { near: optional(text(4096)) },

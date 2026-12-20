@@ -37,6 +37,7 @@ import {
 import { imageType } from "./images.ts";
 import { readLocalImage } from "./local-images.ts";
 import { readLocalFile, tmpRoots } from "./local-files.ts";
+import { readPanelFile } from "./panel-file.ts";
 import { openPanelMedia, type PanelMediaFile } from "./panel-media.ts";
 import { htmlPathsInSource } from "./html-files.ts";
 import {
@@ -888,6 +889,13 @@ export function linkedWorktrees(repoRoot: string): string[] {
   } catch {
     return [];
   }
+}
+
+/** Where a panel's media and files may be: its session's own directories. */
+function panelRoots(session: { cwd: string; repoRoot?: string }): string[] {
+  return [session.cwd, session.repoRoot].filter((root): root is string =>
+    !!root
+  );
 }
 
 /** Finds the checkout a directory belongs to by asking git. */
@@ -2985,11 +2993,7 @@ export class AgentHost implements HostApi {
       : this.#store.openPanel(panelId)?.sessionId;
     const session = sessionId && this.#store.session(sessionId);
     if (!session) return Promise.resolve(undefined);
-    return openPanelMedia(
-      path,
-      session.cwd,
-      [session.cwd, session.repoRoot].filter((root): root is string => !!root),
-    );
+    return openPanelMedia(path, session.cwd, panelRoots(session));
   }
 
   directoryInfo(named: string): DirectoryInfo | undefined {
@@ -7130,6 +7134,11 @@ export class AgentHost implements HostApi {
           this.#updatePanel(session.id, panelId, change),
         close: (panelId, reason) =>
           this.#closePanel(session.id, panelId, "agent", reason),
+        read: (path, maxBytes) => {
+          // Where it works now: a session can be moved.
+          const now = this.#store.session(session.id) ?? session;
+          return readPanelFile(path, now.cwd, panelRoots(now), maxBytes);
+        },
       }),
       ...(machines
         ? machineTools({

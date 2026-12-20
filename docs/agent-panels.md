@@ -390,6 +390,37 @@ no record above sessions, and helm does not know what the page is about.
 - **Checked** by `test/project_home_test.ts`, `test/home_test.ts` and, in a
   browser at a desktop's and a phone's width, `scripts/home-check.ts`.
 
+## Step 9, as built
+
+A page or its data given as a file. A tool in the session's repository often
+writes the page (a project home, a decision page) and its data to files, and the
+agent then had to pass both inline: every byte emitted again as output, slowly,
+and open to corruption. Now each of the two takes a path in its place.
+
+- **What the agent calls.** `show_panel {title, html_path}`,
+  `open_panel {title, html_path, home?}`,
+  `update_panel {panel, html_path?, data_path?}`. `html_path` stands in place of
+  `html`, and `data_path` in place of `data`: one of each pair, never both. The
+  two pairs are independent, so a page from a file goes with inline data. The
+  tools' descriptions name the path form first.
+- **Read once, then as if inline.** helm reads the file when the tool is called
+  (`readPanelFile` in `src/host/panel-file.ts`), and what it read is the panel's
+  content from then on: stored with the panel, under the same limits (256 KB for
+  a page, 64 KB for data, which must parse as JSON), in the same sandbox, kept
+  the same way. helm does not watch the file or read it again: to show a newer
+  file, the agent calls `update_panel`.
+- **Where the file may be.** The path is whole, or taken from the directory the
+  session works in. With links resolved it must be inside that directory or the
+  session's repository (its `repoRoot`, so a session in a linked worktree reads
+  from the primary checkout too): the roots and the check of a panel's media
+  (step 6), in one function both use (`placeInRoots` in
+  `src/host/panel-media.ts`). It must be a regular file of UTF-8 text.
+- **A refusal says which rule failed:** outside the session's directories as
+  written, a link that leads out, no such file, not a regular file, too large,
+  not UTF-8, not JSON, or both forms given. A path outside is refused before the
+  disk is asked, so the answer is the same whether or not the file is there.
+  Nothing of a refused call is done.
+
 ## Why
 
 An agent that needs the human's direction can only ask `AskUserQuestion`: up to

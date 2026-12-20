@@ -10,12 +10,7 @@ import {
   type SessionOverview,
 } from "../host/types.ts";
 import { diffOverview } from "./overview-diff.ts";
-import {
-  pageTag,
-  panelCsp,
-  panelPage,
-  parsePanelPath,
-} from "./panel-page.ts";
+import { pageTag, panelCsp, panelPage, parsePanelPath } from "./panel-page.ts";
 import {
   MEDIA_REFRESH_MS,
   mediaCapHolds,

@@ -3484,6 +3484,9 @@ details.bus[open] .bus-who {
 .held.panel-fullscreen {
   position: fixed;
   inset: 0;
+  /* Above an iPhone's keyboard, which covers the page (main.ts). */
+  top: var(--app-top, 0px);
+  height: var(--app-height, auto);
   z-index: 50;
   margin: 0;
   border-radius: 0;
@@ -3491,6 +3494,11 @@ details.bus[open] .bus-who {
   flex-direction: column;
   overflow-y: auto;
   background: var(--raised);
+  /* Clear of a phone's notch and home bar, whichever way it is held. */
+  padding-top: max(10px, env(safe-area-inset-top));
+  padding-right: max(12px, env(safe-area-inset-right));
+  padding-bottom: max(10px, env(safe-area-inset-bottom));
+  padding-left: max(12px, env(safe-area-inset-left));
 }
 
 .held.panel-fullscreen .panel-frame {
@@ -3568,8 +3576,6 @@ details.bus[open] .bus-who {
   top: var(--app-top, 0px);
   bottom: 0;
   height: var(--app-height, auto);
-  padding: max(10px, env(safe-area-inset-top)) 12px
-    max(10px, env(safe-area-inset-bottom));
   overflow-y: auto;
   overscroll-behavior: contain;
 }

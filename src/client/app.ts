@@ -412,6 +412,8 @@ function reserveAgreed(profile: string | undefined): boolean {
 const TYPING_PAUSE_MS = 1500;
 /** And at most this long for commands already sent to be answered. */
 const ANSWER_WAIT_MS = 10_000;
+/** How long the socket is down before the Reconnecting line shows. */
+const OFFLINE_SHOW_MS = 1500;
 
 /** What the page was showing, kept across a reload beside the drafts. */
 interface SavedView {
@@ -461,6 +463,12 @@ const coarsePointer = matchMedia("(pointer: coarse)").matches;
 export class HelmApp extends LitElement {
   #connection: Connection;
   #connected = false;
+  /**
+   * When the socket went down, while it is down. The Reconnecting line waits
+   * `OFFLINE_SHOW_MS` before it shows, so a blink of the network shows
+   * nothing.
+   */
+  #offlineSince: number | null = null;
   #loaded = false;
   #user = "";
   #description: HostDescription | null = null;
@@ -792,6 +800,11 @@ export class HelmApp extends LitElement {
       (message) => this.#onMessage(message),
       (connected) => {
         this.#connected = connected;
+        if (connected) this.#offlineSince = null;
+        else if (this.#offlineSince === null) {
+          this.#offlineSince = Date.now();
+          setTimeout(() => this.requestUpdate(), OFFLINE_SHOW_MS);
+        }
         // An answer the old socket owed will not come.
         if (!connected) {
           this.#detailsPending.clear();
@@ -3161,6 +3174,26 @@ export class HelmApp extends LitElement {
     this.requestUpdate();
   }
 
+  /**
+   * The one quiet sign that the socket is down: a small line at the top,
+   * with how many taps wait to go out. Not a toast per tap: what was tapped
+   * waits and is sent on reconnect (connection.ts).
+   */
+  #reconnecting(): TemplateResult | typeof nothing {
+    const since = this.#offlineSince;
+    if (since === null || this.#connection.locked) return nothing;
+    if (Date.now() - since < OFFLINE_SHOW_MS) return nothing;
+    const queued = this.#connection.queued;
+    return html`
+      <div class="reconnecting" role="status" aria-live="polite">
+        <span class="spinner" aria-hidden="true"></span>
+        <span>Reconnecting…${queued > 0
+          ? ` · ${queued} waiting to send`
+          : ""}</span>
+      </div>
+    `;
+  }
+
   async #command(
     command: NewCommand,
     busyKey?: string,
@@ -4855,7 +4888,7 @@ export class HelmApp extends LitElement {
           <span
             class="link ${this.#connected ? "up" : "down"}"
             title="${this.#connected ? "Connected" : "Reconnecting"}"
-          >${this.#connected ? "" : "reconnecting…"}</span>
+          ></span>
           <button
             class="icon-button"
             title="${tip("Find a session", "switch")}"
@@ -9545,10 +9578,11 @@ export class HelmApp extends LitElement {
             </div>
           `
           : nothing}
+        ${this.#reconnecting()}
         ${this.#error
           ? html`
             <div class="toast" role="alert">
-              ${this.#error}
+              <span class="toast-text">${this.#error}</span>
               <button
                 class="plain nudge-close"
                 aria-label="Dismiss"

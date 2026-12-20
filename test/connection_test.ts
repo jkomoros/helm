@@ -1,0 +1,259 @@
+/**
+ * The page's connection on a flaky network: commands made while the socket
+ * is down wait and go out once it is back, and a socket that went silent is
+ * found out by a ping and replaced.
+ */
+
+import { assertEquals } from "@std/assert";
+import type { Receipt } from "../src/host/types.ts";
+import {
+  ANSWER_MS,
+  Connection,
+  PROBE_MS,
+  UNSENT_MS,
+} from "../src/client/connection.ts";
+import type { ServerMessage } from "../src/web/protocol.ts";
+
+class FakeSocket {
+  static CONNECTING = 0;
+  static OPEN = 1;
+  static CLOSING = 2;
+  static CLOSED = 3;
+  static all: FakeSocket[] = [];
+  readyState = FakeSocket.CONNECTING;
+  sent: Record<string, unknown>[] = [];
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: string }) => void) | null = null;
+  onclose: (() => void) | null = null;
+  constructor() {
+    FakeSocket.all.push(this);
+  }
+  send(data: string) {
+    this.sent.push(JSON.parse(data));
+  }
+  close() {
+    this.readyState = FakeSocket.CLOSED;
+  }
+  open() {
+    this.readyState = FakeSocket.OPEN;
+    this.onopen?.();
+  }
+  hear(message: ServerMessage) {
+    this.onmessage?.({ data: JSON.stringify(message) });
+  }
+  lose() {
+    this.readyState = FakeSocket.CLOSED;
+    this.onclose?.();
+  }
+  get commands() {
+    return this.sent.filter((m) => m.type === "command");
+  }
+}
+
+/** A clock the test moves by hand, standing in for the page's timers. */
+function fakeWorld() {
+  let now = 1_000_000;
+  let next = 1;
+  const timers = new Map<number, { at: number; run: () => void }>();
+  const saved = {
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    now: Date.now,
+    fetch: globalThis.fetch,
+    WebSocket: globalThis.WebSocket,
+    addEventListener: globalThis.addEventListener,
+  };
+  const listeners = new EventTarget();
+  const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const g = globalThis as Record<string, unknown>;
+  g.setTimeout = (run: () => void, ms = 0) => {
+    timers.set(next, { at: now + ms, run });
+    return next++;
+  };
+  g.clearTimeout = (id?: number) => {
+    if (id !== undefined) timers.delete(id);
+  };
+  Date.now = () => now;
+  g.fetch = () => Promise.resolve(new Response('{"keyOk":true}'));
+  g.WebSocket = FakeSocket;
+  g.addEventListener = (type: string, fn: EventListener) =>
+    listeners.addEventListener(type, fn);
+  Object.defineProperty(globalThis, "location", {
+    value: { hash: "", protocol: "http:", host: "h", pathname: "/" },
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, "document", {
+    value: doc,
+    configurable: true,
+  });
+  FakeSocket.all = [];
+  return {
+    advance(ms: number) {
+      const until = now + ms;
+      for (;;) {
+        const due = [...timers.entries()].filter(([, t]) => t.at <= until)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (!due) break;
+        timers.delete(due[0]);
+        now = due[1].at;
+        due[1].run();
+      }
+      now = until;
+    },
+    fire(type: string) {
+      listeners.dispatchEvent(new Event(type));
+    },
+    restore() {
+      g.setTimeout = saved.setTimeout;
+      g.clearTimeout = saved.clearTimeout;
+      Date.now = saved.now;
+      g.fetch = saved.fetch;
+      g.WebSocket = saved.WebSocket;
+      g.addEventListener = saved.addEventListener;
+      delete g.location;
+      delete g.document;
+    },
+  };
+}
+
+const flush = () => new Promise((resolve) => queueMicrotask(() => resolve(0)));
+async function started() {
+  const world = fakeWorld();
+  const statuses: boolean[] = [];
+  const heard: ServerMessage[] = [];
+  const connection = new Connection(
+    (m) => heard.push(m),
+    (up) => statuses.push(up),
+  );
+  for (let i = 0; i < 5; i++) await flush();
+  return { world, connection, statuses, heard };
+}
+const last = () => FakeSocket.all[FakeSocket.all.length - 1];
+const receipt = (commandId: string): ServerMessage => ({
+  type: "receipt",
+  receipt: {
+    commandId,
+    sessionId: null,
+    status: "succeeded",
+    updatedAt: "",
+  },
+});
+
+Deno.test("a command made while offline waits and goes out on reconnect", async () => {
+  const { world, connection } = await started();
+  try {
+    let answer: Receipt | null = null;
+    connection.command({ kind: "interrupt", sessionId: "s" }, "c1")
+      .then((r) => answer = r);
+    assertEquals(connection.queued, 1);
+    world.advance(10_000);
+    assertEquals(answer, null);
+    last().open();
+    assertEquals(last().commands.length, 1);
+    assertEquals(connection.queued, 0);
+    last().hear(receipt("c1"));
+    await flush();
+    assertEquals(answer!.status, "succeeded");
+  } finally {
+    world.restore();
+  }
+});
+
+Deno.test("a command that cannot be sent in time fails once, saying so", async () => {
+  const { world, connection } = await started();
+  try {
+    let answer: Receipt | null = null;
+    connection.command({ kind: "interrupt", sessionId: "s" }, "c1")
+      .then((r) => answer = r);
+    // The socket keeps failing to open; the clock still runs out.
+    for (let t = 0; t < UNSENT_MS; t += 1000) {
+      if (last().readyState === FakeSocket.CONNECTING) last().lose();
+      world.advance(1000);
+    }
+    world.advance(1000);
+    await flush();
+    assertEquals(answer!.status, "failed");
+    assertEquals(answer!.error?.code, "disconnected");
+    assertEquals(connection.waiting, false);
+  } finally {
+    world.restore();
+  }
+});
+
+Deno.test("a command is sent again under its id after the socket drops", async () => {
+  const { world, connection } = await started();
+  try {
+    last().open();
+    connection.command({ kind: "interrupt", sessionId: "s" }, "c1");
+    const first = last();
+    first.lose();
+    world.advance(0);
+    const second = last();
+    assertEquals(second === first, false);
+    second.open();
+    assertEquals(
+      second.commands.map((m) => (m.command as { id: string }).id),
+      ["c1"],
+    );
+  } finally {
+    world.restore();
+  }
+});
+
+Deno.test("an unanswered command pings, and a silent socket is replaced", async () => {
+  const { world, connection, statuses } = await started();
+  try {
+    last().open();
+    connection.command({ kind: "interrupt", sessionId: "s" }, "c1");
+    const zombie = last();
+    world.advance(ANSWER_MS);
+    assertEquals(zombie.sent.at(-1), { type: "ping" });
+    world.advance(PROBE_MS);
+    assertEquals(statuses.at(-1), false);
+    world.advance(0);
+    const fresh = last();
+    assertEquals(fresh === zombie, false);
+    fresh.open();
+    assertEquals(fresh.commands.length, 1);
+  } finally {
+    world.restore();
+  }
+});
+
+Deno.test("a pong, or an older helm's refusal of a ping, keeps the socket", async () => {
+  for (
+    const answer of [
+      { type: "pong" },
+      { type: "error", message: "unknown message type" },
+    ] as ServerMessage[]
+  ) {
+    const { world, heard } = await started();
+    try {
+      last().open();
+      const socket = last();
+      world.fire("focus");
+      assertEquals(socket.sent.at(-1), { type: "ping" });
+      socket.hear(answer);
+      world.advance(PROBE_MS * 2);
+      assertEquals(last(), socket);
+      assertEquals(heard, []);
+    } finally {
+      world.restore();
+    }
+  }
+});
+
+Deno.test("coming back online reconnects at once, not at the next retry", async () => {
+  const { world } = await started();
+  try {
+    last().lose();
+    world.advance(0);
+    last().lose();
+    world.advance(0);
+    const count = FakeSocket.all.length;
+    world.fire("online");
+    assertEquals(FakeSocket.all.length, count + 1);
+  } finally {
+    world.restore();
+  }
+});

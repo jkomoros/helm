@@ -20,7 +20,6 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
 /** A command before the connection gives it an id. */
 export type NewCommand = DistributiveOmit<ClientCommand, "id">;
 
-const RETRY_MS = [250, 500, 1000, 2000, 5000];
 const KEY_STORE = "helm.local-key";
 
 /**
@@ -51,6 +50,38 @@ export function socketProtocols(): string[] {
   return [SOCKET_PROTOCOL, ...(key ? [`${KEY_PROTOCOL_PREFIX}${key}`] : [])];
 }
 
+/** Retries after a dropped socket: quick at first, never long. */
+const RETRY_MS = [250, 500, 1000, 2000, 3000];
+/** A socket still opening after this long is given up and tried again. */
+export const OPEN_MS = 8_000;
+/** A command that could not be sent for this long fails, and says so. */
+export const UNSENT_MS = 30_000;
+/** A command sent and unanswered this long makes the page check the socket. */
+export const ANSWER_MS = 5_000;
+/** A socket that hears nothing this long after a ping is taken as dead. */
+export const PROBE_MS = 4_000;
+
+interface Pending {
+  command: ClientCommand;
+  settle: (receipt: Receipt) => void;
+  /** Written to a socket at least once. */
+  sent: boolean;
+  /** Counting down to failing: it waits for a socket to go out on. */
+  armed?: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Why this is more than a socket that reconnects: on a phone with a flaky
+ * connection the socket is down often, and iOS keeps a socket open after a
+ * change of network though nothing will ever cross it. So a command made
+ * while the socket is down waits here and is sent once it is back (under
+ * its own id, which helm answers once however often it is sent), failing
+ * only if it could not be sent in `UNSENT_MS`. A socket is checked with a
+ * ping whenever the page comes back to the front or the network changes,
+ * and whenever a command goes unanswered for `ANSWER_MS`; one that stays
+ * silent is dropped and opened again at once.
+ */
 export class Connection {
   connected = false;
   /** helm wants a local key this page does not hold. */
@@ -58,15 +89,18 @@ export class Connection {
   #key = localKey();
   #socket: WebSocket | null = null;
   #attempt = 0;
+  #retry: ReturnType<typeof setTimeout> | undefined;
+  #opening: ReturnType<typeof setTimeout> | undefined;
+  /** When the socket last heard anything from helm. */
+  #heard = 0;
+  /** The ping in flight: when it went, and the timer that gives up on it. */
+  #probe: { at: number; timer: ReturnType<typeof setTimeout> } | null = null;
   /**
-   * Commands sent and not yet answered. They outlive the socket: after a
-   * reconnect each is sent again under the same id, which helm answers with
-   * what became of the first sending instead of running it twice.
+   * Commands not yet answered. They outlive the socket: after a reconnect
+   * each is sent again under the same id, which helm answers with what
+   * became of the first sending instead of running it twice.
    */
-  #pending = new Map<
-    string,
-    { command: ClientCommand; settle: (receipt: Receipt) => void }
-  >();
+  #pending = new Map<string, Pending>();
   #onMessage: (message: ServerMessage) => void;
   #onStatus: (connected: boolean) => void;
 
@@ -81,12 +115,15 @@ export class Connection {
     addEventListener("hashchange", () => {
       if (location.hash.startsWith("#key=") && localKey()) location.reload();
     });
-    // A phone that slept has a dead socket it has not noticed yet.
+    // A phone that slept, or changed network, may hold a dead socket it has
+    // not noticed: check at once rather than wait for the next retry.
+    const wake = () => this.wake();
     document.addEventListener("visibilitychange", () => {
-      if (document.visibilityState === "visible" && !this.connected) {
-        this.#connect();
-      }
+      if (document.visibilityState === "visible") wake();
     });
+    addEventListener("pageshow", wake);
+    addEventListener("focus", wake);
+    addEventListener("online", wake);
   }
 
   /** Finds out whether helm will take this page before trying a socket. */
@@ -107,46 +144,165 @@ export class Connection {
     this.#connect();
   }
 
+  /**
+   * The page came back, or the network changed: reconnect now if the socket
+   * is down, else make sure the one it holds is alive.
+   */
+  wake(): void {
+    if (this.locked) return;
+    if (this.#socket?.readyState === WebSocket.OPEN) this.#check();
+    else {
+      this.#attempt = 0;
+      this.#connect();
+    }
+  }
+
   #connect(): void {
     if (this.locked) return;
     if (
       this.#socket && this.#socket.readyState <= WebSocket.OPEN
     ) return;
+    clearTimeout(this.#retry);
     const scheme = location.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(`${scheme}//${location.host}/ws`, [
       SOCKET_PROTOCOL,
       ...(this.#key ? [`${KEY_PROTOCOL_PREFIX}${this.#key}`] : []),
     ]);
     this.#socket = socket;
+    clearTimeout(this.#opening);
+    this.#opening = setTimeout(() => {
+      if (socket.readyState === WebSocket.CONNECTING) this.#drop(socket);
+    }, OPEN_MS);
     socket.onopen = () => {
+      if (this.#socket !== socket) return;
+      clearTimeout(this.#opening);
       this.#attempt = 0;
+      this.#heard = Date.now();
       this.connected = true;
-      for (const { command } of this.#pending.values()) {
-        socket.send(JSON.stringify({ type: "command", command }));
-      }
+      for (const [id, pending] of this.#pending) this.#write(id, pending);
       this.#onStatus(true);
     };
     socket.onmessage = (event) => {
+      if (this.#socket !== socket) return;
+      this.#heard = Date.now();
       const message = JSON.parse(event.data) as ServerMessage;
+      if (this.#probe) {
+        clearTimeout(this.#probe.timer);
+        this.#probe = null;
+        // The answer to a ping, or from a helm older than pings, its
+        // refusal of one: either way the socket is alive.
+        if (
+          message.type === "error" && message.message === "unknown message type"
+        ) return;
+      }
+      if (message.type === "pong") return;
       if (message.type === "receipt") {
-        this.#pending.get(message.receipt.commandId)?.settle(message.receipt);
-        this.#pending.delete(message.receipt.commandId);
+        const pending = this.#pending.get(message.receipt.commandId);
+        if (pending) {
+          clearTimeout(pending.timer);
+          this.#pending.delete(message.receipt.commandId);
+          pending.settle(message.receipt);
+        }
       }
       this.#onMessage(message);
     };
     socket.onclose = () => {
       if (this.#socket !== socket) return;
-      this.#socket = null;
-      this.connected = false;
-      this.#onStatus(false);
-      const wait = RETRY_MS[Math.min(this.#attempt++, RETRY_MS.length - 1)];
-      setTimeout(() => this.#connect(), wait);
+      this.#drop(socket);
     };
+  }
+
+  /**
+   * Gives up on a socket, closed or silent, and tries again: at once when
+   * it had been open (the network blinked), else after a short wait.
+   */
+  #drop(socket: WebSocket): void {
+    if (this.#socket !== socket) return;
+    const wasOpen = this.connected;
+    this.#socket = null;
+    clearTimeout(this.#opening);
+    if (this.#probe) clearTimeout(this.#probe.timer);
+    this.#probe = null;
+    socket.onopen = socket.onmessage = socket.onclose = null;
+    try {
+      socket.close();
+    } catch {
+      // Closing a socket that never opened can throw; it is dropped anyway.
+    }
+    this.connected = false;
+    // A command that was sent waits for the next socket: give it the same
+    // time to get there as one made while the socket was down.
+    for (const [id, pending] of this.#pending) this.#arm(id, pending);
+    this.#onStatus(false);
+    const wait = wasOpen
+      ? 0
+      : RETRY_MS[Math.min(this.#attempt++, RETRY_MS.length - 1)];
+    clearTimeout(this.#retry);
+    this.#retry = setTimeout(() => this.#connect(), wait);
+  }
+
+  /** Pings the open socket, and drops it if nothing comes back. */
+  #check(): void {
+    const socket = this.#socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN || this.#probe) return;
+    const at = Date.now();
+    this.#probe = {
+      at,
+      timer: setTimeout(() => {
+        this.#probe = null;
+        if (this.#heard < at) this.#drop(socket);
+      }, PROBE_MS),
+    };
+    socket.send(JSON.stringify({ type: "ping" } satisfies ClientMessage));
+  }
+
+  /** Sends a waiting command on the open socket. */
+  #write(id: string, pending: Pending): void {
+    clearTimeout(pending.timer);
+    pending.sent = true;
+    pending.armed = false;
+    this.#socket!.send(
+      JSON.stringify({ type: "command", command: pending.command }),
+    );
+    // Unanswered for a while: perhaps the socket is dead and does not know.
+    pending.timer = setTimeout(() => {
+      if (this.#pending.get(id) === pending) this.#check();
+    }, ANSWER_MS);
+  }
+
+  /** Fails a command that still has no socket to go out on in time. */
+  #arm(id: string, pending: Pending): void {
+    if (pending.armed) return;
+    clearTimeout(pending.timer);
+    pending.armed = true;
+    pending.timer = setTimeout(() => {
+      if (this.#pending.get(id) !== pending || this.connected) return;
+      this.#pending.delete(id);
+      pending.settle({
+        commandId: id,
+        sessionId: null,
+        status: "failed",
+        error: {
+          code: "disconnected",
+          message: pending.sent
+            ? "Lost the connection to helm before it answered. " +
+              "It may have gone through: check before trying again."
+            : "Could not reach helm, so that was not sent. Try again " +
+              "once it reconnects.",
+        },
+        updatedAt: new Date().toISOString(),
+      });
+    }, UNSENT_MS);
   }
 
   /** Whether a command sent from this page is still unanswered. */
   get waiting(): boolean {
     return this.#pending.size > 0;
+  }
+
+  /** How many commands wait for the socket to come back. */
+  get queued(): number {
+    return this.connected ? 0 : this.#pending.size;
   }
 
   send(message: ClientMessage): void {
@@ -156,27 +312,25 @@ export class Connection {
   }
 
   /**
-   * Sends a command and resolves with what became of it. A command sent
-   * again under its first id, as from a page reloaded before the answer
-   * came, is answered with what became of the first sending.
+   * Sends a command and resolves with what became of it. While the socket
+   * is down it waits to be sent, and fails only after `UNSENT_MS`. A command
+   * sent again under its first id, as from a page reloaded before the
+   * answer came, is answered with what became of the first sending.
    */
   command(
     command: NewCommand,
     id: string = crypto.randomUUID(),
   ): Promise<Receipt> {
-    if (this.#socket?.readyState !== WebSocket.OPEN) {
-      return Promise.resolve({
-        commandId: id,
-        sessionId: null,
-        status: "failed",
-        error: { code: "disconnected", message: "Not connected to helm." },
-        updatedAt: new Date().toISOString(),
-      });
-    }
     const sent = { ...command, id } as ClientCommand;
     return new Promise((resolve) => {
-      this.#pending.set(id, { command: sent, settle: resolve });
-      this.send({ type: "command", command: sent });
+      const pending: Pending = { command: sent, settle: resolve, sent: false };
+      this.#pending.set(id, pending);
+      if (this.#socket?.readyState === WebSocket.OPEN) {
+        this.#write(id, pending);
+      } else {
+        this.#arm(id, pending);
+        this.wake();
+      }
     });
   }
 }

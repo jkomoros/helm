@@ -5608,6 +5608,11 @@ ol.dream-list > .dream::before {
   background: color-mix(in srgb, var(--waiting) 12%, var(--raised));
 }
 
+/* A provider's CLI too old: what to do, where helm cannot do it. */
+.cli-alert .cli-hint {
+  color: var(--muted);
+}
+
 /* An ⓘ with more words: see info-bubble.ts. */
 helm-info {
   flex: none;

@@ -132,6 +132,7 @@ const SAMPLES: { [K in Command["kind"]]: Record<string, unknown> } = {
   "rank-dreams": { order: ["a", "b"] },
   "delete-template": { templateId: "t" },
   "rescue-checkout": {},
+  "update-cli": { provider: "claude" },
   "check-profile": { profile: "p1" },
   "set-profile-paused": { profile: "p1", paused: true },
   "set-repo-worktree": { repoRoot: "/r", worktree: false },

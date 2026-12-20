@@ -9,6 +9,7 @@ import { HELD_WHY, PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
 import { autosize, composerMax, formFieldMax } from "./autosize.ts";
 import type {
   CheckoutReport,
+  CliAlert,
   DirectoryInfo,
   FamilyLanding,
   HeldAct,
@@ -115,6 +116,7 @@ import { Tab } from "./tab.ts";
 import {
   type BannerText,
   checkoutText,
+  cliText,
   failureFixer,
   failureText,
   midTurnCount,
@@ -632,6 +634,8 @@ export class HelmApp extends LitElement {
   #fixPressed: string | null = null;
   /** What is out of place in helm's own checkout, if anything. */
   #checkout: CheckoutReport | null = null;
+  /** Providers whose CLI sessions wait on being updated. */
+  #cli: CliAlert[] = [];
   /** Red default branches, and repositories the watch is off for. */
   #redCi: RedCiStatus = { cards: [], off: [] };
   /** The idle sweep's item (docs/idle-sweep.md). */
@@ -1193,6 +1197,7 @@ export class HelmApp extends LitElement {
         this.#watchResets();
         this.#update = message.update;
         this.#checkout = message.description.checkout ?? null;
+        this.#cli = message.description.cli ?? [];
         this.#redCi = message.description.redCi ?? { cards: [], off: [] };
         if (message.description.idleSweep) {
           this.#idleSweep = message.description.idleSweep;
@@ -1225,6 +1230,10 @@ export class HelmApp extends LitElement {
       case "update":
         this.#update = message.update;
         this.#fixPressed = null;
+        break;
+      case "cli":
+        this.#cli = message.cli;
+        this.requestUpdate();
         break;
       case "checkout":
         this.#checkout = message.checkout;
@@ -2774,6 +2783,55 @@ export class HelmApp extends LitElement {
         >${this.#busy.has("rescue-checkout") ? "Moving…" : "Move"}</button>
       </div>
     `;
+  }
+
+  /**
+   * A provider's CLI too old for some session's turn (docs/cli-update.md):
+   * one banner for all the sessions paused on it, with Update where helm
+   * knows the vendor's own update command.
+   */
+  #cliBanners(): TemplateResult | typeof nothing {
+    if (this.#cli.length === 0) return nothing;
+    return html`${
+      this.#cli.map((alert) => {
+        const text = cliText(alert);
+        const busy = `update-cli:${alert.provider}`;
+        const updating = alert.updating || this.#busy.has(busy);
+        return html`
+          <div class="update checkout-alert cli-alert" role="alert">
+            <span>${text.label}</span>
+            ${this.#bannerInfo(text)} ${alert.update
+              ? html`
+                <button
+                  class="primary"
+                  title="Runs ${alert.update}"
+                  ?disabled="${updating}"
+                  @click="${() => this.#updateCli(alert.provider, busy)}"
+                >${updating ? "Updating…" : "Update"}</button>
+              `
+              : html`<span class="cli-hint">update it, and helm resumes them</span>`}
+          </div>
+        `;
+      })
+    }`;
+  }
+
+  async #updateCli(provider: ProviderId, busy: string): Promise<void> {
+    const receipt = await this.#command(
+      { kind: "update-cli", provider },
+      busy,
+    );
+    if (receipt.status !== "succeeded") return;
+    const result = receipt.result as
+      | { changed?: boolean; version?: string | null }
+      | undefined;
+    if (result?.changed) {
+      this.#note(
+        `Updated${
+          result.version ? ` to ${result.version}` : ""
+        }: the paused sessions resume.`,
+      );
+    }
   }
 
   /** The rest of a banner's words, in a bubble beside its label. */
@@ -4999,7 +5057,7 @@ export class HelmApp extends LitElement {
           </div>
         </header>
         ${this.#passStrip()} ${this.#quietBanner()} ${this
-          .#checkoutBanner()} ${this.#updateBanner()}
+          .#checkoutBanner()} ${this.#cliBanners()} ${this.#updateBanner()}
         ${this.#redCiCards()}
         <div class="groups">
           ${orchestrators.length > 0
@@ -8416,7 +8474,7 @@ export class HelmApp extends LitElement {
           </button>
         </div>
         ${this.#passStrip()} ${this.#quietBanner()} ${this
-          .#checkoutBanner()} ${this.#updateBanner()}
+          .#checkoutBanner()} ${this.#cliBanners()} ${this.#updateBanner()}
         ${session.statusDetail
           ? html`
             <div class="banner ${session.status === "error" ? "error" : ""}">
@@ -9747,7 +9805,7 @@ export class HelmApp extends LitElement {
         this.requestUpdate();
       },
       banners:
-        html`${this.#quietBanner()} ${this.#checkoutBanner()} ${this.#updateBanner()} ${this.#redCiCards()}`,
+        html`${this.#quietBanner()} ${this.#checkoutBanner()} ${this.#cliBanners()} ${this.#updateBanner()} ${this.#redCiCards()}`,
       awaiting: this.#awaitingGroup(true),
       working: workingSessions(this.#sessions.values()),
       recent: recentSessions(this.#sessions.values(), new Set(needing), now),

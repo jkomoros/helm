@@ -52,6 +52,7 @@ import {
   type AnswerPage,
   type AttachedFile,
   type CheckoutReport,
+  type CliAlert,
   type Command,
   type DirectoryInfo,
   type EventRecord,
@@ -134,6 +135,8 @@ export type ServerMessage =
   | { type: "paused"; profiles: string[] }
   /** helm's checkout has things out of place, or (null) no longer has. */
   | { type: "checkout"; checkout: CheckoutReport | null }
+  /** The providers whose CLI sessions wait on being updated changed. */
+  | { type: "cli"; cli: CliAlert[] }
   /** The red CI watch's cards changed. */
   | { type: "red-ci"; redCi: RedCiStatus }
   /** The idle sweep's item changed, or a sweep started or ended. */
@@ -506,6 +509,7 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
   "rank-dreams": { order: list(text(100), 1000) },
   "delete-template": { templateId: text(100) },
   "rescue-checkout": {},
+  "update-cli": { provider: oneOf(["claude", "codex", "antigravity"]) },
   "check-profile": { profile: text(4096) },
   "set-profile-paused": { profile: text(4096), paused: bool },
   "set-repo-worktree": { repoRoot: text(4096), worktree: bool },

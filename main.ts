@@ -30,6 +30,7 @@ import {
   runningCommit,
   setCurrent,
 } from "./src/deploy-dir.ts";
+import { cliPort } from "./src/host/cli-update.ts";
 import { AgentHost } from "./src/host/host.ts";
 import { Upstream, type UpstreamStatus } from "./src/upstream.ts";
 import { readPower, readScreenLocked } from "./src/host/power.ts";
@@ -136,6 +137,13 @@ const host = new AgentHost({
   liveOffer: () => live.deployer?.status() ?? null,
   updateStatus: () => live.deployer?.status() ?? null,
   checkoutHead: () => headCommit(projectDir),
+  // Each provider's binary, looked at for a version too old or updated
+  // under helm; its own update command run on the user's tap.
+  cli: cliPort({
+    claude: config.claudeExecutable,
+    codex: config.codexExecutable,
+    antigravity: config.antigravityExecutable,
+  }),
   upstream: (): UpstreamStatus | null => upstream?.status() ?? null,
   config: {
     ...config,

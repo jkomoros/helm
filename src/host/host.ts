@@ -230,6 +230,12 @@ import {
   turnErrorText,
 } from "./limit-stop.ts";
 import { turnSucceeded } from "./dialect.ts";
+import {
+  type CliBinary,
+  type CliPort,
+  parseOutdatedCli,
+  updateCommand,
+} from "./cli-update.ts";
 import { AccountPool } from "./account-pool.ts";
 import { blockedUntil, shortRisk } from "../shared/usage.ts";
 import {
@@ -425,6 +431,7 @@ import {
   CLAIMS_COMMAND_KINDS,
   type ClaimsCommand,
   type ClearSubagentsCommand,
+  type CliAlert,
   type Command,
   DEFAULT_WORKSPACE,
   type DeleteTemplateCommand,
@@ -521,6 +528,7 @@ import {
   type TemplateSuggestions,
   TO_SUBAGENT_KIND,
   type ToSubagentEvent,
+  type UpdateCliCommand,
   WAIT_KIND,
   type WaitCommand,
   WAITING_ON_USER_KIND,
@@ -719,6 +727,11 @@ export interface HostOptions {
   indicatorSpawn?: IndicatorSpawn;
   /** The commit helm's checkout is at, for `helm_status`. */
   checkoutHead?: () => string | null;
+  /**
+   * Looks at each provider's binary and runs its own update command
+   * (docs/cli-update.md). Left out, helm neither looks nor updates.
+   */
+  cli?: CliPort;
   /**
    * What the last look at origin's main found (`src/upstream.ts`), for
    * `helm_status` and the checkout's banner. Left out, nothing is said.
@@ -1198,6 +1211,14 @@ const LOGIN_RECHECK_MS = 10 * 60_000;
 const HEAL_SWEEP_MS = 5 * 60_000;
 /** How often parks for a while are checked for their end. */
 const UNPARK_SWEEP_MS = 30_000;
+/** Whether a status is a turn under way, whose process must not be let go. */
+function midTurn(status: SessionStatus): boolean {
+  return status === "working" || status === "waiting" ||
+    status === "listening";
+}
+
+/** How often each provider's binary is looked at, for an update under helm. */
+const CLI_PROBE_MS = 5 * 60_000;
 
 /** A trial start's settings: everything that would act on the world, off. */
 function trialConfig(config: HostConfig): HostConfig {
@@ -1369,6 +1390,20 @@ export class AgentHost implements HostApi {
   #watchFirstLooked = new Map<string, string>();
   /** The newest turn end each session's limit check has looked at. */
   readonly #limitChecked = new Map<string, number>();
+  /** The newest turn end each session's CLI check has looked at. */
+  readonly #outdatedChecked = new Map<string, number>();
+  /** Looks at the providers' binaries; null when not given one. */
+  readonly #cli: CliPort | null;
+  /** Each provider's binary, as last looked at. */
+  readonly #clis = new Map<ProviderId, CliBinary>();
+  /** Providers whose update command runs now. */
+  readonly #cliUpdating = new Set<ProviderId>();
+  /** What a provider's last update said, when it failed or changed nothing. */
+  readonly #cliFailed = new Map<ProviderId, string>();
+  /** Sessions whose process runs an old binary, let go at their turn's end. */
+  readonly #retireOnIdle = new Set<string>();
+  /** The CLI alerts as the pages were last told them. */
+  #cliShown = "[]";
   /**
    * Each account's resume queue: the user's order, the ranker's, those let
    * go whose turn has not ended, and when it last let one go. Kept in the
@@ -1656,6 +1691,7 @@ export class AgentHost implements HostApi {
       : options.config.indicator ?? null;
     this.#indicatorSpawn = options.indicatorSpawn;
     this.#checkoutHead = options.checkoutHead ?? (() => null);
+    this.#cli = options.config.trial ? null : options.cli ?? null;
     this.#upstream = options.upstream ?? (() => null);
     // The coordinator acts through the bus's burn watch: without the bus
     // it has nothing to act with.
@@ -1916,6 +1952,7 @@ export class AgentHost implements HostApi {
         if (session) {
           this.#notify({ type: "session", session: this.#report(session) });
         }
+        this.#notifyCli();
       },
       run: this.#git,
       check: this.#waitCheck,
@@ -1941,6 +1978,7 @@ export class AgentHost implements HostApi {
         },
         live: () => this.#liveCommit(),
         quiet: () => this.#quiet.demo(),
+        cli: (provider) => this.#clis.get(provider as ProviderId) ?? null,
         includes: async (commit, live) => {
           const { helmDir } = this.#config;
           if (!helmDir) return null;
@@ -2359,6 +2397,15 @@ export class AgentHost implements HostApi {
         when: () => true,
         run: () => this.unparkDue(),
       },
+      {
+        // A binary updated under helm (by the user, or by itself) is seen,
+        // and the processes still on the old one are let go.
+        name: "cli",
+        every: CLI_PROBE_MS,
+        firstNow: true,
+        when: () => this.#cli !== null,
+        run: () => this.probeClis(),
+      },
     ]));
     // A turn a usage limit cut off before this helm recognised it (stopped
     // under an older one, or while it was down) is paused now as a fresh
@@ -2369,7 +2416,10 @@ export class AgentHost implements HostApi {
         !session.archived && !interrupted.has(session.id) &&
         (session.status === "idle" || session.status === "error") &&
         !this.#waits.openOf(session.id)
-      ) this.#limitStopCheck(session.id);
+      ) {
+        this.#limitStopCheck(session.id);
+        this.#outdatedCheck(session.id);
+      }
     }
     // What an archived orchestrator left live goes to the one in use, before
     // anything is resumed or reported.
@@ -2764,6 +2814,7 @@ export class AgentHost implements HostApi {
         ? { profileColors: this.#config.profileColors }
         : {}),
       ...(this.#checkout ? { checkout: this.#checkout } : {}),
+      ...(this.cliAlerts().length > 0 ? { cli: this.cliAlerts() } : {}),
       templates: this.#templatesShown(),
       dreams: this.#dreams.list(),
       allowRules: this.#store.allowRules(),
@@ -5168,6 +5219,7 @@ export class AgentHost implements HostApi {
   async execute(command: Command): Promise<Receipt> {
     const sessionId = isClaimsCommand(command) ||
         command.kind === "rescue-checkout" ||
+        command.kind === "update-cli" ||
         (command.kind === "red-ci" && command.action !== "fix") ||
         command.kind === "check-profile" ||
         command.kind === "set-profile-paused" || isTemplateCommand(command) ||
@@ -5245,6 +5297,9 @@ export class AgentHost implements HostApi {
         }
         return await Promise.resolve(this.#rescueCheckout());
       })();
+    } else if (command.kind === "update-cli") {
+      // Belongs to no session: it changes the machine, on the user's tap.
+      outcome = this.#updateCli(command.provider);
     } else if (command.kind === "set-profile-paused") {
       // Belongs to no session: what is sent to an account from now on.
       outcome = (async () =>
@@ -5897,6 +5952,7 @@ export class AgentHost implements HostApi {
       Command,
       | ClaimsCommand
       | RescueCheckoutCommand
+      | UpdateCliCommand
       | RedCiCommand
       | IdleSweepCommand
       | CheckProfileCommand
@@ -11408,6 +11464,8 @@ export class AgentHost implements HostApi {
       // A session the limit queue let go has ended its turn: a slot is free.
       if (this.#letGoEnded(sessionId)) void this.#waits.tick();
       this.#limitStopCheck(sessionId);
+      this.#outdatedCheck(sessionId);
+      if (this.#retireOnIdle.delete(sessionId)) this.#retire(sessionId);
     }
   }
 
@@ -11959,6 +12017,228 @@ export class AgentHost implements HostApi {
     if (this.#store.session(sessionId)?.status === "error") {
       this.#setStatus(sessionId, "idle");
     }
+  }
+
+  /**
+   * A turn just ended: if its provider's CLI was too old for it, the
+   * session is paused until the binary on disk changes, its process (which
+   * runs the old binary whatever is on disk) is let go, and the binary is
+   * looked at again (docs/cli-update.md). Each turn is looked at once.
+   */
+  #outdatedCheck(sessionId: string): void {
+    const session = this.#store.session(sessionId);
+    if (!session || session.archived || session.role === "claims") return;
+    const after = Math.max(
+      this.#store.lastEventOfKind(sessionId, "helm.prompt")?.seq ?? 0,
+      this.#store.lastEventOfKind(sessionId, WAIT_KIND)?.seq ?? 0,
+      this.#outdatedChecked.get(sessionId) ?? 0,
+    );
+    const ends = this.#store.eventsOfKinds(
+      sessionId,
+      ["result", "error", "helm.error"],
+      after,
+    ).filter((event) => event.parentToolUseId === null);
+    if (ends.length === 0) return;
+    this.#outdatedChecked.set(sessionId, ends.at(-1)!.seq);
+    // A usage limit's pause, just made, stands.
+    if (this.#waits.openOf(sessionId)?.limit) return;
+    let stop = null;
+    for (const event of ends) {
+      const text = turnErrorText(event.kind, event.native);
+      stop = (text ? parseOutdatedCli(text) : null) ?? stop;
+    }
+    if (!stop) return;
+    const provider = session.provider;
+    const binary = this.#clis.get(provider)?.identity ?? null;
+    // A second stop on a binary that has not changed since the first waits
+    // on it changing: the version the error named may not be the binary's.
+    const previous = this.#waits.lastOutdated(sessionId);
+    const again = previous !== null && binary !== null &&
+      previous.binary === binary;
+    const was = (again ? binary : stop.running) ?? binary ?? "unknown";
+    this.#waits.pauseForOutdated(session, {
+      provider,
+      text: stop.text,
+      running: stop.running,
+      required: stop.required,
+      binary,
+    }, was);
+    // Paused, not failed: the wait says what happened and what it waits on.
+    if (this.#store.session(sessionId)?.status === "error") {
+      this.#setStatus(sessionId, "idle");
+    }
+    this.#retire(sessionId);
+    if (this.#cli) void this.#probeCli(provider);
+    this.#notifyCli();
+  }
+
+  /**
+   * Lets a session's provider process go, in its queue, so its next turn
+   * starts the binary on disk. One still running something in the
+   * background is let go at its next turn's end.
+   */
+  #retire(sessionId: string): void {
+    const session = this.#store.session(sessionId);
+    if (!session || this.#stopped) return;
+    const driver = this.#drivers.get(session.provider);
+    if (!driver?.isLive(sessionId)) return;
+    if (
+      midTurn(session.status) ||
+      this.#activityOf(session).running().length > 0
+    ) {
+      this.#retireOnIdle.add(sessionId);
+      return;
+    }
+    this.#enqueue(sessionId, async () => {
+      const now = this.#store.session(sessionId);
+      if (!now || midTurn(now.status) || this.#stopped) {
+        this.#retireOnIdle.add(sessionId);
+        return;
+      }
+      await driver.release(sessionId);
+    }).catch((error) =>
+      console.error("helm: letting an old process go failed", error)
+    );
+  }
+
+  /** Looks at every provider's binary (docs/cli-update.md). */
+  async probeClis(): Promise<void> {
+    await Promise.all(
+      [...this.#drivers.keys()].map((provider) => this.#probeCli(provider)),
+    );
+  }
+
+  /**
+   * Looks at a provider's binary. When it has changed since the last look,
+   * every process of the provider was started from the old one: each is
+   * let go once its turn is over, and the pauses waiting on it look.
+   */
+  async #probeCli(provider: ProviderId): Promise<CliBinary | null> {
+    if (!this.#cli || this.#stopped) return null;
+    let binary: CliBinary | null;
+    try {
+      binary = await this.#cli.probe(provider);
+    } catch (error) {
+      console.error(`helm: looking at ${provider}'s binary failed`, error);
+      return null;
+    }
+    if (!binary || this.#stopped) return binary;
+    const before = this.#clis.get(provider);
+    this.#clis.set(provider, binary);
+    if (before && before.identity !== binary.identity) {
+      this.#cliFailed.delete(provider);
+      for (const session of this.#store.listSessions()) {
+        if (!session.archived && session.provider === provider) {
+          this.#retire(session.id);
+        }
+      }
+    }
+    if (!before || before.identity !== binary.identity) {
+      this.#waits.helmMoved();
+      this.#notifyCli();
+    }
+    return binary;
+  }
+
+  /**
+   * The user's tap: runs the provider's own update command, then looks at
+   * the binary again, which lets the old processes go and resumes the
+   * sessions paused on it.
+   */
+  async #updateCli(provider: ProviderId): Promise<Record<string, unknown>> {
+    if (this.#stopped) throw new CommandError("stopped", "helm is stopping.");
+    const facts = PROVIDERS[provider];
+    if (!this.#cli || !this.#drivers.has(provider) || !facts?.update) {
+      throw new CommandError(
+        "unsupported",
+        `helm cannot update ${facts?.agent ?? provider}: update it the way ` +
+          "it was installed, and helm resumes the sessions once its version " +
+          "changes.",
+      );
+    }
+    if (this.#cliUpdating.has(provider)) {
+      throw new CommandError("busy", `${facts.agent} is being updated.`);
+    }
+    this.#cliUpdating.add(provider);
+    this.#cliFailed.delete(provider);
+    this.#notifyCli();
+    try {
+      const before = this.#clis.get(provider)?.identity ?? null;
+      const result = await this.#cli.update(provider);
+      const binary = await this.#probeCli(provider);
+      const changed = binary !== null && binary.identity !== before;
+      if (!result?.ok || !changed) {
+        const said = result?.output.trim().split("\n").slice(-3).join(" ") ??
+          "";
+        this.#cliFailed.set(
+          provider,
+          !result?.ok
+            ? `${
+              updateCommand(provider, binary?.executable ?? null) ??
+                "The update"
+            } failed${said ? `: ${said}` : "."}`
+            : `${facts.agent} is still ${binary?.version ?? "the same"}${
+              said ? `: ${said}` : "."
+            }`,
+        );
+      }
+      return {
+        ok: result?.ok ?? false,
+        changed,
+        version: binary?.version ?? null,
+        output: result?.output ?? "",
+      };
+    } finally {
+      this.#cliUpdating.delete(provider);
+      this.#notifyCli();
+    }
+  }
+
+  /** The providers whose CLI some session waits on being updated. */
+  cliAlerts(): CliAlert[] {
+    const byProvider = new Map<ProviderId, CliAlert>();
+    const pauses = this.#waits.outdatedPauses().sort((a, b) =>
+      a.wait.parkedAt.localeCompare(b.wait.parkedAt)
+    );
+    for (const { wait } of pauses) {
+      const outdated = wait.outdated!;
+      const provider = outdated.provider as ProviderId;
+      const binary = this.#clis.get(provider) ?? null;
+      const alert: CliAlert = byProvider.get(provider) ?? {
+        provider,
+        agent: PROVIDERS[provider]?.agent ?? provider,
+        executable: binary?.executable ?? null,
+        resolved: binary?.resolved ?? null,
+        version: binary?.version ?? null,
+        running: null,
+        required: null,
+        text: "",
+        sessions: 0,
+        update: this.#cli && this.#drivers.has(provider)
+          ? updateCommand(provider, binary?.executable ?? null)
+          : null,
+        updating: this.#cliUpdating.has(provider),
+        ...(this.#cliFailed.has(provider)
+          ? { failed: this.#cliFailed.get(provider)! }
+          : {}),
+      };
+      alert.sessions++;
+      // The newest stop says it best.
+      alert.running = outdated.running ?? alert.running;
+      alert.required = outdated.required ?? alert.required;
+      alert.text = outdated.text;
+      byProvider.set(provider, alert);
+    }
+    return [...byProvider.values()];
+  }
+
+  /** Tells the pages when the CLI alerts changed. */
+  #notifyCli(): void {
+    const cli = this.cliAlerts();
+    const shown = JSON.stringify(cli);
+    if (shown === this.#cliShown) return;
+    this.#cliShown = shown;
+    this.#notify({ type: "cli", cli });
   }
 
   /**

@@ -55,6 +55,12 @@ export interface ProviderFacts {
    * turn of its own. Left out, a message in mid-turn steers the turn at once.
    */
   queuesAfterTools?: true;
+  /**
+   * The arguments of its CLI's own update command (`claude update`), which
+   * helm runs on the user's tap when the CLI is too old (docs/cli-update.md).
+   * Left out, helm knows of none, and the user updates it themselves.
+   */
+  update?: string[];
 }
 
 export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
@@ -64,6 +70,7 @@ export const PROVIDERS: Record<ProviderId, ProviderFacts> = {
     aliases: ["anthropic"],
     configDir: "~/.claude",
     queuesAfterTools: true,
+    update: ["update"],
     defaultMode: "auto",
     arrival: { asking: "default", edits: "acceptEdits", wide: "auto" },
     modes: {

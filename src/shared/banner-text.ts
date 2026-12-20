@@ -5,6 +5,7 @@
 
 import type {
   CheckoutReport,
+  CliAlert,
   ProviderId,
   SessionRecord,
 } from "../host/types.ts";
@@ -239,6 +240,50 @@ export function checkoutText(
     ),
     listHeading: plural(checkout.files.length, "file", "files"),
   };
+}
+
+/**
+ * A provider's CLI too old for some session's turn (docs/cli-update.md):
+ * which binary helm runs and its version, what the error said, and how it
+ * is updated.
+ */
+export function cliText(alert: CliAlert): BannerText {
+  const { agent } = alert;
+  const failing = alert.running ?? alert.version;
+  const label = `${agent}${failing ? ` ${failing}` : ""} is too old${
+    alert.required ? `: needs ${alert.required}+` : ""
+  } · ${plural(alert.sessions, "session", "sessions")} paused`;
+  const about: string[] = [];
+  if (alert.executable) {
+    about.push(
+      `helm runs ${alert.executable}${
+        alert.resolved && alert.resolved !== alert.executable
+          ? ` (${alert.resolved})`
+          : ""
+      }, which says it is ${alert.version ?? "of no version it will say"}.`,
+    );
+  }
+  if (
+    alert.running && alert.version && alert.running !== alert.version
+  ) {
+    about.push(
+      `The failing process ran ${alert.running}: it was started before the ` +
+        "binary changed. helm starts it afresh.",
+    );
+  }
+  about.push(alert.text);
+  about.push(
+    alert.update
+      ? `Update runs ${alert.update}, ${agent}'s own update command.`
+      : `helm knows no update command for ${agent}: update it the way it ` +
+        "was installed.",
+  );
+  about.push(
+    `Once its version changes, helm starts its processes afresh and ` +
+      "resumes the paused sessions. Nobody need say try again.",
+  );
+  if (alert.failed) about.push(alert.failed);
+  return { label, about, list: [], listHeading: "" };
 }
 
 const FAILURES_SHOWN = 8;

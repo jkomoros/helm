@@ -37,70 +37,80 @@ breaks offline, never in a panel, and needs to be invented again by each agent.
 ## The design in one paragraph
 
 Three layers, each on the one below, none of them about printing. **A panel's
-page may load files from where its session works**, scripts and data alike, read
-by its script, through the same per-panel capability and roots media already
-uses (the general mechanism). **helm serves a small set of pinned, vendored
-libraries** at `/vendor/`, starting with three.js and its loaders, so the common
-case copies nothing and works offline (the library layer). **A ready-made part,
+page may read the files its agent declares for it**, data and scripts alike,
+through the per-panel capability media already uses (the general mechanism).
+**helm serves a small set of pinned, vendored libraries** at `/vendor/`,
+starting with three.js and its loaders, so the common case copies nothing and
+works offline (the library layer). **A ready-made part,
 `<helm-model src="part.stl">`**, beside `<helm-media>`, draws an interactive
 model in one line, many to a page, with touch orbit and a value that can be sent
 ("this view", "this point"); and a model path in a message draws a card that
 opens it (the declarative layer). helm learns no project nouns: a 3D model
 becomes a kind of media, like video did in step 6.
 
-## Layer 1: a page reads files where its session works
+## Layer 1: a page reads the files declared for it
+
+**The agent declares what the page may read.** `show_panel`, `open_panel` and
+`update_panel` take `files`: paths, each a file or a directory, whole or taken
+from the session's working directory. Each must be inside the session's roots,
+checked as written and with links resolved (`placeInRoots` in
+`src/host/panel-media.ts`, the checker media and `html_path` already share), and
+no segment of either may start with a dot. The list is kept with the panel (the
+`panels` row, and `helm.panel.opened`/`updated` in the log), so the user can see
+exactly what a page was given. A panel opened by `html_path` has its root
+(step 11) declared as well, so a directory of pages can carry its own scripts
+and styles. A refused entry refuses the call, saying why, as step 9 does.
+
+A grant to the whole working tree was the first draft and is the wrong one: it
+would let any hostile page script read every eligible file in the session's
+checkout and enumerate what exists. A declaration makes the page's reach the
+agent's choice, visible in the log, and as narrow as the work.
 
 A new route beside `/panel-media/`:
 
 ```
-/panel-files/<panel>/<capability>/<path from the panel's root>
+/panel-files/<panel>/<capability>/<path>
 ```
 
-- **Same capability, same scope.** The capability minted when the page is served
-  (step 6) is reused, unchanged: a MAC over the panel's id and its end, good
-  only while the panel is on show. A file is served if, with links resolved, it
-  is inside the panel session's working directory or repository (`placeInRoots`
-  in `src/host/panel-media.ts`, the one checker media and `html_path` already
-  share). Every refusal is the same `404`.
+- **The capability is step 6's,** minted when helm's page is given the panel's
+  page, good for a day and only while the panel is on show. It reads only files
+  under that panel's declared entries. Every refusal is one `404`, and a path
+  not under an entry as written is refused before the disk is touched.
 - **The page asks by `helm.file(path)`,** as it asks for media by
-  `helm.media(path)`: it returns this route's address for a path taken from the
-  panel's root (the directory of its `html_path` when it has one, step 11, else
-  the working directory). The page's own address is `/panel/…`, and its policy
-  has `base-uri 'none'`, so a bare relative URL in the page does not reach
-  files; `helm.file` does.
-- **The path is in the address,** not a `?path=`, so references _inside_ served
-  files resolve on their own: a `.gltf` naming its `.bin`, a module importing
-  `./util.js`.
-- **Readable.** The answer carries `Access-Control-Allow-Origin: null` (the
-  frame's origin is opaque, so it asks as `null`) and `nosniff`. The policy
-  gains this route's prefix, and only it, on `connect-src`, `script-src` and
-  `style-src`. So `fetch`, `import` and `<link rel=stylesheet>` reach this
-  route, and nothing else.
-- **What is served: web and data types by name.** `js`, `mjs`, `css`, `json`,
-  `csv`, `txt`, and the model formats `stl`, `obj`, `mtl`, `ply`, `glb`, `gltf`,
-  `bin`, `3mf`, `gcode`, `pcd`. Where a format has a mark (`glTF` for GLB, a ZIP
-  header for 3MF) it is checked. **No path segment may start with a dot**, as
-  `local-files.ts` already rules: no `.env`, `.git`, `.ssh`, `~/.claude`,
-  `~/.codex`. That keeps credential and token files out even for a session whose
-  working directory is the home directory.
-- **Large files.** Streamed, no size limit, as media; `Range` is honoured.
-  `cache-control: private, no-cache`, so a file rewritten under the same name is
-  read again.
+  `helm.media(path)`. The page's own address is `/panel/…` and its policy has
+  `base-uri 'none'`, so a bare relative URL in the page does not reach files.
+  The path is in the route's address, not a `?path=`, so references _inside_
+  served files resolve on their own: a `.gltf` naming its `.bin`, a module
+  importing `./util.js`.
+- **Readable.** `Access-Control-Allow-Origin: null` (the frame's origin is
+  opaque, and asks as `null`; any opaque document can, so the capability is the
+  boundary, not the header), `nosniff`, `cache-control: no-store`, and no
+  redirects ever (a CSP path rule is not checked after one). The policy gains
+  this panel's prefix on `connect-src`, `script-src` and `style-src`.
+- **Types, by name, with a mark where one exists:** the model formats `stl`,
+  `obj`, `mtl`, `ply`, `glb` (`glTF` mark), `gltf`, `bin`, `3mf` (ZIP mark),
+  `gcode`, `pcd`; data `json`, `csv`; and, from a declared directory, `js`,
+  `mjs`, `css`.
+- **Large files.** Streamed, no size limit, as media; `Range` answered `206`
+  with the same headers.
 
-**Why this widens nothing that matters.** The page's script is already the
-agent's, and step 11 already lets anything that can write the session's files
-change what a panel shows. A script read from a file is the same authority as an
-inline one. What is new is that the page can read bytes, not only show them. It
-can still send them nowhere: `connect-src` names only this route, which writes
-nothing and passes nothing on, and the one effect a page has is an offer the
-user sees in helm's own drawing and chooses to send, to the agent, which can
-read those files anyway. The type list and the dot rule bound what a hostile
-page could even put in front of the user.
+**What it widens, honestly.** A declared file is disclosed to the page's code:
+the page can read its bytes, not only show them. That is the point, and it is
+bounded three ways. _What_: only what the agent declared, which the agent could
+read already. _Where to_: the frame cannot send it out. Its own policy has no
+`connect-src` beyond helm's routes, which write nothing and pass nothing on; and
+if the frame navigates itself away, helm's own page's `frame-src 'self'`
+(`src/web/server.ts`) refuses to load anything but helm in it, while the sandbox
+refuses popups, forms and top navigation. _To whom_: the one effect a page has
+is an offer the user sees in helm's drawing and chooses to send, to the agent. A
+script read from a declared file has the same authority as an inline one, which
+is already the agent's; step 11 already accepted that whoever writes the
+session's files can change what a panel shows.
 
 **What the general layer buys on its own:** any viewer an agent brings. An agent
-that copies a charting library or a map renderer into its project and writes a
-page that imports it now just works in a panel, offline, with its data read by
-path. helm need not know the library exists.
+that copies a charting library or a map renderer into its project, declares its
+directory and writes a page that imports it now has it in a panel, offline, with
+its data read by path. helm need not know the library exists.
 
 ## Layer 2: vendored libraries at `/vendor/`
 
@@ -117,30 +127,41 @@ a ready-made part can rely on. So helm carries a short list itself.
   `MTLLoader`, `PLYLoader`, `GLTFLoader`, `3MFLoader` (with `fflate`, which it
   imports), `GCodeLoader`, `PCDLoader`. About 1.2 MB in all.
 - **Served** at `/vendor/<name>@<version>/<file>`, behind `authorize()` like
-  every route, `cache-control: public, max-age=31536000, immutable` (the path
-  names the version), and `Access-Control-Allow-Origin: *`, which ES modules
-  from an opaque origin need. That header is safe here and only here: these
-  files are public open-source code, the same bytes for everyone, holding
-  nothing of the user's. (`LOCAL_FILE_CSP`'s warning against the header is about
-  the user's files, and stands.)
+  every route, `cache-control: private, max-age=31536000, immutable` (the path
+  names the version), a JavaScript type, and
+  `Access-Control-Allow-Origin: null`, which ES modules from an opaque origin
+  need (panels and #171's message pages are both opaque). The header is safe
+  here: the files are public open-source code, the same bytes for everyone,
+  holding nothing of the user's; at worst a page that can reach helm learns
+  which three.js it carries, as it can already tell helm is there by loading its
+  icon. (`LOCAL_FILE_CSP`'s warning against the header is about the user's
+  files, and stands.) Only files in the manifest are served.
 - **An import map, given by helm.** The bridge, which comes first in every
   panel's page, writes `<script type="importmap">` mapping `three` and
   `three/addons/` to the pinned files. A page writes
   `import * as THREE from "three"` and never names a version. The policy gains
   `script-src <host>/vendor/`.
-  - One import map per document is what Safari allows, so a page cannot add its
-    own; it imports its own modules by relative path (layer 1), which needs no
-    map.
-  - A page that must not move when helm bumps three imports the versioned path
-    itself. Versioned directories stay when a newer one is added, so such a page
-    keeps working; the bare alias moves rarely, in a PR that says so.
+  - The map is markup before any module, so it is in force when the page's
+    modules resolve. Safari before 18.4 takes one map per document, so a page
+    cannot add its own; it reaches its own modules by `helm.file`, which needs
+    no map.
+  - Pinning is by the map's `scopes`, not by a page naming a versioned file: an
+    addon imports bare `three`, so each version's directory is scoped to its own
+    `three`. The map also names `three@<version>`, so a page that must not move
+    when helm bumps three imports that, and its addons follow. Versioned
+    directories stay when a newer one is added; the bare alias moves rarely, in
+    a PR that says so.
 - **Also for message pages.** A `.html` page in a message (#171) can import
   `http(s)://<helm>/vendor/three@…/…` by absolute address, which is better than
   a CDN: pinned, and offline.
-- **On the page lane.** `vendor/` is static and loaded by no server module, so
-  it joins `pageOnly()` in `src/web/assets.ts`, and the route serves it from the
-  page lane's copy, as it serves `app.js`. A new library, a bump, or (below) a
-  change to the model part reaches the user with no restart.
+- **On the page lane, once plumbed.** Today `pageOnly()` (`src/web/assets.ts`)
+  only classifies changes, and `PageAssets` carries the page's script, styles
+  and icons. Slice 1 makes `vendor/` part of `PageAssets`, swapped whole with
+  them and compared with them, and has the import map and the kit's stub read
+  the manifest from there rather than being written in server code. Then a new
+  library, a bump, or a change to the model part (`vendor/helm@<n>/model.js`,
+  versioned too) reaches the user with no restart. The route, the policy and the
+  bridge's place for the map are server code, in slice 1 once.
 
 What earns a place on the list: a library that several kinds of work would use,
 that runs in a sandbox with no network, and that a ready-made part may build on.
@@ -181,22 +202,28 @@ timecode, with nothing new on helm's side of the frame.
   and a printer's progress is the agent pushing the layer it is on.
 - **In choices.** An option of `<helm-choices>` takes `model`, as it takes
   `media`: "which of these three variants?" in one element.
+- **Its file is declared.** `src` is read through layer 1, so the agent names it
+  (or its directory) in the call's `files`. A path not declared draws "not
+  shared with this page" in the element, never a silent blank.
 - **Lazy.** The kit carries only a small stub. The first `<helm-model>` on a
-  page `import()`s the part from `/vendor/helm/model.js`, which imports three. A
-  page without one loads nothing new.
+  page `import()`s the part from `/vendor/helm@<n>/model.js`, which imports
+  three. A page without one loads nothing new.
 
 ### Many models on one page
 
 A browser keeps a few live WebGL contexts per page (Chrome sixteen, iOS fewer)
-and silently drops the oldest beyond that. So `<helm-model>` never makes a
-context of its own: all the models on a page share one renderer, which draws
-each view in turn and copies it into that element's own 2D canvas. A grid of
-twenty parts is twenty canvases and one context. Combined with:
+and drops the oldest beyond that. The part is built to stay well under it, in
+two steps, the second only when measured to be needed:
 
-- **Drawing on demand,** never in a loop: on load, resize, a camera move, or a
-  change of attribute. A page of still models costs nothing while it sits.
-- **Only what is seen:** an `IntersectionObserver` skips models scrolled out of
-  view, and a frame hidden by helm draws nothing.
+- **First, one context per model, drawn on demand,** never in a loop: on load,
+  resize, a camera move, a change of attribute. A page of still models costs
+  nothing while it sits. An `IntersectionObserver` releases the context of a
+  model scrolled well out of view and makes it again when it returns, and the
+  part handles `webglcontextlost` by drawing again, so a page of a dozen works.
+- **Then, if galleries need it, one shared renderer** that draws each view in
+  turn and copies it into that element's 2D canvas: twenty parts, one context.
+  The copy has a cost per frame that is measured on a phone before this is
+  chosen.
 
 A gallery needs no element of its own: CSS grid and several `<helm-model>`.
 
@@ -205,10 +232,13 @@ A gallery needs no element of its own: CSS grid and several `<helm-model>`.
 The user often steers from a phone about 382 px wide, by touch.
 
 - **Orbit, pinch to zoom, two fingers to pan,** from three's `OrbitControls`.
-- **A page must still scroll.** In a page that scrolls, a model takes no drag
-  until it is tapped once (an outline shows it is live); a tap elsewhere lets
-  go. A page that is one model, or helm's Full screen or the phone's sheet
-  (steps 3 and 7), takes touch at once.
+- **A page must still scroll.** `OrbitControls` sets `touch-action: none` on its
+  element, which stops a page scrolling under a finger whether or not the camera
+  moves. So in a page that scrolls, the controls are not attached until the
+  model is tapped: an outline and a small **Done** button show it is live, and
+  **Done** (or a tap outside) detaches them and gives the page its scroll back.
+  A page that is one model, or helm's Full screen or the phone's sheet (steps 3
+  and 7), attaches them at once.
 - **Cheap to draw:** pixel ratio at most 2, no shadows by default, a model
   centred and fitted to the view as it loads.
 - **Large files** are parsed on the main thread at first. If a phone stalls on a
@@ -222,15 +252,16 @@ in the transcript: the name, the size, and **View in 3D**, which opens a viewer
 beside the session, in the side panel or the phone's sheet, as an `.html` path
 does. No WebGL runs in the transcript itself: a long chat with twenty models
 would hit the context limit and drain a phone. The viewer is a page of helm's
-own, one `<helm-model>` in the same sandbox and policy as a panel, the file read
-under the same roots as a message's images. The card is page code
-(`src/client`); the viewer needs the route that gives it a capability.
+own, one `<helm-model>` in the same sandbox and policy as a panel, its one
+declared file the path the message named, under the same roots as a message's
+images. The card is page code (`src/client`); the viewer needs the route that
+gives it a capability.
 
 ## What it looks like for the AnkerMake session
 
-- After slicing: `open_panel` with three `<helm-model>`s in a grid, or one
-  `<helm-choices>` with `model` options, "which screw?", answered by helm's
-  Send.
+- After slicing: `open_panel` with `files: ["out/"]` and three `<helm-model>`s
+  in a grid, or one `<helm-choices>` with `model` options, "which screw?",
+  answered by helm's Send.
 - During a print: a panel of the G-code with `layers="0-N"`, the agent pushing
   the current layer as data each time it checks; the camera frame beside it by
   `helm.media`, as today.
@@ -241,15 +272,16 @@ None of that is printer code in helm.
 
 ## Security, in one place
 
-| Concern                       | Answer                                                                                                                                        |
-| ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Reach into helm's origin      | Unchanged: `sandbox allow-scripts`, opaque origin, no `allow-same-origin`, no top navigation.                                                 |
-| Send data out                 | `connect-src` names only `/panel-files/<this panel>/`; `script-src` adds only that and `/vendor/`. Neither route writes or forwards anything. |
-| Read the user's secrets       | Only the panel session's own roots, only listed types, no dot-segments (`.env`, `.ssh`, `~/.claude`). The agent could read all of it already. |
-| Probe the disk                | One `404` for every refusal; a path outside the roots as written is refused before the disk is touched (as step 6).                           |
-| Hostile library               | Vendored files are pinned and hashed in the repo, changed only by a reviewed PR. Agents cannot add to `/vendor/`.                             |
-| `Access-Control-Allow-Origin` | `*` only on `/vendor/` (public code). `null` on `/panel-files/`, behind the capability. Never on `/local-files/` or `/panel-media/`.          |
-| Credential rule (CLAUDE.md)   | No profile or credential file is reachable: dot-segments are refused everywhere on this route.                                                |
+| Concern                       | Answer                                                                                                                                                                                    |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Reach into helm's origin      | Unchanged: `sandbox allow-scripts`, opaque origin, no `allow-same-origin`, popups, forms or top navigation.                                                                               |
+| Send data out                 | The frame's `connect-src` names only its own `/panel-files/` prefix; a frame that navigates itself is held to helm by helm's page's `frame-src 'self'`. No helm route writes or forwards. |
+| What a page can read          | Only files the agent declared for that panel, inside the session's roots, written and resolved paths both checked, no dot-segment (`.env`, `.ssh`, `~/.claude`). Kept in the log.         |
+| Probe the disk                | One `404` for every refusal; a path not under a declared entry as written is refused before the disk is touched.                                                                          |
+| Redirects                     | None on either route: a CSP path rule is not checked after a redirect.                                                                                                                    |
+| Hostile library               | Vendored files are pinned and hashed in the repo, changed only by a reviewed PR; only manifest files are served. Agents cannot add to `/vendor/`.                                         |
+| `Access-Control-Allow-Origin` | `null`, on `/vendor/` (public code) and `/panel-files/` (behind the capability) only. Never on `/local-files/` or `/panel-media/`.                                                        |
+| Credential rule (CLAUDE.md)   | No profile or credential file is reachable: declarations and reads refuse dot-segments, as written and resolved.                                                                          |
 
 ## Alternatives rejected
 
@@ -273,10 +305,11 @@ None of that is printer code in helm.
 
 ## Why this will not be regretted
 
-- **It extends what exists, three times, and invents one route.** The
+- **It extends what exists and invents one route and one parameter.** The
   capability, the roots checker, the sandbox, the bridge, the kit's value and
   save envelope, helm's one Send: all reused. The new route is the media route
-  made readable for typed data.
+  made readable, for files the agent names; `files` is the one new thing an
+  agent learns, and it is the one that keeps the grant narrow.
 - **The general layer is general.** Layer 1 is what makes a chart or a map
   possible, with no change to helm. Layers 2 and 3 are conveniences that can be
   wrong without costing layer 1 anything.
@@ -288,25 +321,27 @@ None of that is printer code in helm.
 ## Build plan
 
 The first slice cannot be page-only: today's policy forbids any script by
-address and any read of a file, so one server change is the floor. After it,
+address and any read of a file, so one server change is the floor. It is cut to
+the first real use, one model on a real phone, not a smoke test; after it,
 almost everything rides the page lane.
 
-1. **`/vendor/` and three.js** (server, small). The route, on the page lane;
-   `vendor/three@<pinned>/` with addons, licence and manifest;
-   `scripts/vendor.ts`; the bridge's import map; `script-src` gains `/vendor/`.
-   Checked by a headless-Chrome script, as `scripts/panel-media-check.ts`: a
-   panel imports `three` and draws a cube, at 390 and 1200 wide.
-2. **`/panel-files/`** (server). The readable route under the existing
-   capability, the type list, the dot rule, `connect-src`/`script-src`/
-   `style-src`. Tests as `test/panel_media_test.ts` (scope, types, dot-segments,
-   capability, closed panel, CORS header) and a check that a page fetches an STL
-   and cannot fetch outside. From here an agent can hand-write any viewer.
-3. **`<helm-model>`** (page lane: `vendor/helm/model.js`, plus the kit's stub).
-   STL, OBJ, PLY, GLB, 3MF; the shared renderer; on-demand drawing; touch and
-   tap-to-activate; the value; `model` on `<helm-choices>`; the tool
-   descriptions' one line (`src/host/bus.ts`, server, folded into this step's
-   PR).
-4. **G-code:** `kind="gcode"`, the layer range and slider, live layer by data.
+1. **One declared STL in a panel, on a phone** (server, then page). `files` on
+   the panel tools; `/panel-files/` for model types only;
+   `/vendor/three@<pinned>/` with `OrbitControls` and `STLLoader`, licence and
+   manifest; the import map with scopes; `vendor/` in `PageAssets`; a first
+   `<helm-model>` for STL, one context, on demand, tap to attach. Tests as
+   `test/panel_media_test.ts` (declared scope, written and resolved paths,
+   dot-segments, capability, closed panel, headers, `206`); a headless-Chrome
+   check as `scripts/panel-media-check.ts` at 390 and 1200 wide (a model draws,
+   the page cannot read an undeclared file); then a real iPhone over Tailscale.
+2. **More formats and choosing:** OBJ, PLY, GLB, 3MF (with `fflate`); `model` on
+   `<helm-choices>`; the value's `pick`; a gallery, with the shared renderer
+   only if slice 1's measurements ask for it. Page lane.
+3. **G-code:** `kind="gcode"`, the layer range and slider, live layer by data.
+   Page lane.
+4. **Pages bring their own code:** `js`, `mjs`, `css`, `json`, `csv` from
+   declared directories, and `scripts/vendor.ts` for the next library. Built
+   when a viewer that is not 3D asks for it (a chart, a map), not before.
 5. **Models in messages:** the transcript card and the viewer beside the
    session.
 

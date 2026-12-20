@@ -36,7 +36,12 @@ export class ContextMenu extends LitElement {
   #opener: HTMLElement | null = null;
   /** What the menu is for, so a second ask for the same one is let be. */
   key: string | null = null;
-  /** What the menu last closed on, and when, so its button can toggle it. */
+  /**
+   * The menu a press on its own button last closed, and when: that press's
+   * click must not open it again. Only such a press sets it, so a menu
+   * closed some other way (a press elsewhere, a scroll, Escape, a choice)
+   * never swallows the next click on its button.
+   */
   closed: { key: string; at: number } | null = null;
   /** Called when the menu closes, however it does. */
   onClose: (() => void) | null = null;
@@ -45,7 +50,7 @@ export class ContextMenu extends LitElement {
     return this;
   }
 
-  /** Whether the menu for `key` closed just now, as a press began. */
+  /** Whether a press closed the menu for `key` just now, as a click began. */
   justClosed(key: string): boolean {
     return this.closed?.key === key && Date.now() - this.closed.at < 400;
   }
@@ -99,7 +104,6 @@ export class ContextMenu extends LitElement {
   close(refocus = true): void {
     if (!this.isOpen) return;
     this.#levels = [];
-    this.closed = this.key ? { key: this.key, at: Date.now() } : null;
     this.key = null;
     document.removeEventListener("pointerdown", this.#outside, true);
     removeEventListener("scroll", this.#scrolled, true);
@@ -116,11 +120,33 @@ export class ContextMenu extends LitElement {
   #dismiss = () => this.close(false);
 
   #outside = (event: Event) => {
-    if (!this.contains(event.target as Node)) this.close(false);
+    const target = event.target as Node;
+    if (this.contains(target)) return;
+    // A press on the menu's own button closes it, and that click is the
+    // same gesture; a press anywhere else is not, so the button's next
+    // click, however soon, opens the menu again.
+    this.closed = this.key && this.#opener?.contains(target)
+      ? { key: this.key, at: Date.now() }
+      : null;
+    this.close(false);
   };
 
+  /**
+   * A scroll closes the menu only when it moves what the menu was opened
+   * from: the page, or a list holding the opener. Some other pane scrolling
+   * on its own, such as a transcript keeping to its end as steps stream in,
+   * leaves it be; it used to close the menu the moment it opened, so in a
+   * busy session a click on ⋯ seemed lost.
+   */
   #scrolled = (event: Event) => {
-    if (!this.contains(event.target as Node)) this.close(false);
+    const target = event.target;
+    if (target instanceof Node && this.contains(target)) return;
+    const opener = this.#opener;
+    if (
+      opener?.isConnected && target instanceof Node &&
+      target !== document && !target.contains(opener)
+    ) return;
+    this.close(false);
   };
 
   #choose(depth: number, index: number): void {

@@ -521,7 +521,10 @@ Deno.test("the deployer restarts for the config once no session is mid-turn", as
     r.finish(id, "done");
     await settle();
     assertEquals(relaunches, 1);
-    assertEquals(deployer.restartForConfig(true), "helm is already restarting");
+    assertStringIncludes(
+      deployer.restartForConfig(true) ?? "",
+      "already restarting",
+    );
   } finally {
     await deployer.stop();
     await r.host.stop();

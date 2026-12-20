@@ -58,12 +58,13 @@ typing. What is missing is what makes it safe and comfortable to use for
   the pipe helm already owns. No new launch switch, no emulation override, no
   script injected or evaluated, no `Runtime.enable`, no change of window size,
   device scale factor or user agent. Section "Detectability" lists every CDP
-  command the design adds and why each is unseen.
+  command the design adds, what a page could observe of it, and how it is
+  tested.
 - **What reaches the page is what the human did.** A key the human pressed goes
   in as that key, at the moment they pressed it. A paste or a password manager's
-  fill goes in as a paste. helm makes up no timing, no mouse path and no
-  "human-like" jitter: that would be hiding more, which `docs/browser.md` rules
-  out.
+  fill goes in as committed text, as Chrome's own autofill would put it. helm
+  makes up no timing, no mouse path and no "human-like" jitter: that would be
+  hiding more, which `docs/browser.md` rules out.
 - **The human's hands are a holder.** The existing one-holder lease gains a
   second kind of holder, the human, who outranks any session. Holding is
   explicit, shown everywhere, and it ends.
@@ -94,10 +95,20 @@ interface TakeOver {
 ```
 
 - **Take over** (a command through `HostApi.execute()`, so the gate is the
-  ordinary one: `fromHuman()` passes, and an `external` token or an agent never
-  does). It waits its turn in `#queue` like any call, so a tool call already
-  under way finishes first. Then the human holds the tab. The agent's lease is
-  **set aside, not ended**: its grant, its site list and the page all stay.
+  ordinary one: `fromHuman()` passes, and an `external` token or a bus message
+  never does). The agent's lease is **set aside, not ended**: its grant, its
+  site list and the page all stay.
+- **Ownership is an operation lock, not only an acquisition.** Today
+  `Browser.page()` queues only the _getting_ of the tab; the tool then acts in
+  `drive()` outside the queue, the user's `input()` bypasses the queue
+  altogether (including the async continuation of back and forward), and
+  `browser_release` skips `onPage()`. So "a queued take-over waits for the tool
+  in flight" would be false today. Slice 1 makes every whole operation (a tool's
+  act from start to result, a human input, a release, a take-over, a hand-back)
+  run under one lock, stamped with the owner and a **generation**. Work stamped
+  with an old generation is refused when it reaches the tab, not when it was
+  queued. The view says **You have the browser** only once the agent's operation
+  in flight has drained.
 - **While the human holds**, every browser tool of every session is refused
   before it touches the tab, with what the agent can do about it:
 
@@ -112,44 +123,73 @@ interface TakeOver {
   (below). The paused session holds the tab again _on the page the human left it
   on_. That is the point: it continues signed in. It is told once, in its next
   tool result or as a wake (layer 5): "The user handed the browser back. The tab
-  is at `<url>` (`<title>`)." It is never told what was typed.
+  is on `<origin>`." That is the scheme and host only: a full URL can carry an
+  OAuth code, and a title can carry anything. It is never told what was typed.
+- **Before the lease goes back, the tab is made safe, and it fails closed.** In
+  this order, each step confirmed: popups the human opened are closed and their
+  closure confirmed (layer 6); the session's current grant is read again (it may
+  have changed during the hold); the site guard (`Fetch.enable`) is put back;
+  the committed document's URL is read. Only then is the lease published. If any
+  step fails, the tab goes to `about:blank` and the session is told why.
 - **Sites, after a hand-back.** The human may go anywhere while they hold: the
-  site guard (`Fetch.enable`) is lifted for them and put back on hand-back. If
-  the tab is then on a site outside the session's list (a sign-in that ended on
-  the identity provider), the session's **reads** are refused too, not only its
-  navigations, until the tab is on an allowed site again. This is a new, general
-  check: `onPage` compares `page.url()` with `sites()` before a read. It closes
-  the gap the guard leaves anyway: today a page reached before the grant
-  narrowed can still be read.
+  guard is lifted for them, as it is when no session holds and the user browses
+  from the view today. If, after hand-back, the committed document is outside
+  the session's list (a sign-in that ended on the identity provider), **every**
+  tool is refused, acts as well as reads, except a `browser_navigate` to an
+  allowed site. The check runs under the operation lock, so a navigation cannot
+  slip between check and act. This is a new, general check, and it also closes
+  an existing gap: today a page reached before the grant narrowed can still be
+  read and clicked. As before, the guard judges where the tab goes, not what an
+  allowed page embeds.
 - **Ends by itself.** After 5 minutes with no input, or 30 minutes in all
   (configurable under `browser.takeOver`). Also when Chrome exits, or when the
   session it set aside is archived (the hold then simply ends: nobody resumes).
-  **A closed socket does not end it at once.** Switching to the password manager
+  An unattended end after secret entry is handled differently (layer 4, point
+  5).
+- **A closed socket does not end it at once.** Switching to the password manager
   app sends Safari to the background, and iOS drops its WebSocket. The hold
-  waits 120 s for a page presenting the same take-over `id` to come back, then
-  ends.
+  waits 120 s for its view to come back. The take-over `id` is a name and
+  carries no authority. Resuming takes a **per-view secret**: 32 random bytes
+  the server gives only to the socket that took over, which the page keeps in
+  memory (and `sessionStorage`, for a reload). It is bound to the same
+  authorized principal (the same Tailscale login, or local with the key). It is
+  rotated on every resume, and the old socket and any input it had queued are
+  dropped.
 - **One human hold at a time.** A second device's Take over asks first ("Your
-  other device has the browser. Take it here?"), then moves the hold, and the
-  first view drops to watching. There is only ever one set of hands.
+  other device has the browser. Take it here?"), then moves the hold. The first
+  view's secret is revoked, and that view drops to watching. There is only ever
+  one set of hands.
 - **Audit, with no content.** Take-over start and end are appended to the event
   log of the session it set aside (or to helm's own log if none was set aside),
-  with origin `human`: who, from when to when, and the URL it ended on. Never a
-  key, never a frame. This is the "human's input is marked as the human's" of
-  `docs/primitives.md`, kept at the level of acts and not keystrokes.
+  with origin `human`: who, from when to when, and the origin it ended on. Never
+  a key, a frame, a full URL or a title. This is the "human's input is marked as
+  the human's" of `docs/primitives.md`, kept at the level of acts and not
+  keystrokes.
 
 ### Layer 2: input is off until taken (server and page)
 
 - An open Browser view **watches only**. Its input is dropped by the server
-  unless its socket is the one bound to the current take-over. The binding is
-  made when the socket presents the take-over `id` on its first message, after
-  `authorize()` and the key. The view shows **Take over** (one tap: the per-use
-  start), and, while it holds, a coloured frame round the tab with **You have
-  the browser · Hand back · 4:12 left**.
+  unless its socket holds the current take-over's per-view secret. The view
+  shows **Take over** (one tap: the per-use start), and, while it holds, a
+  coloured frame round the tab with **You have the browser · Hand back · 4:12
+  left**.
+- **Other views see nothing while a human holds.** Spectator frames are paused
+  server-side for the whole hold, not only during a secret: a focus check after
+  a tap races rendering, and an overlay drawn by the client cannot take back a
+  frame already sent. Holding starts a new **capture generation**. The replay
+  cache (`#lastFrame`, sent at once to a view that opens) is cleared at the
+  start and the end of a hold, and frames of an earlier generation are dropped.
+  Other views show "The user has the browser", with no picture.
 - This tightens today's behaviour. Today, every open view types. That is the one
   change a current user notices, and it is deliberate.
-- The socket's own protection is unchanged: `authorize()`, same-origin and the
-  local key. `/api/v1` gets no browser route, and an `external` origin cannot
-  take over.
+- **The socket's checks get stricter.** `/browser` passes `authorize()`, then
+  `sameOrigin()`, then the local key (for a local request). `sameOrigin()`
+  compares hosts only: it ignores the scheme and accepts `X-Forwarded-Host`.
+  Slice 1 makes `/browser` (and the take-over command) require the exact
+  canonical origin: scheme, host and port, from the loopback address or the
+  served tailnet name. Tests cover a token-only request, a foreign origin and a
+  login not on the list. `/api/v1` gets no browser route, and an `external`
+  origin cannot take over.
 
 ### Layer 3: seeing it well on a phone (page only)
 
@@ -159,75 +199,92 @@ interface TakeOver {
   scrolls the page, as now. Two fingers: pinch zooms and drags pan the image. A
   double tap zooms to 2× around the point, and again back to fit. Coordinate
   mapping stays the one existing formula, through the transform.
-- **Sharper frames when zoomed.** The view tells the server its displayed width
-  × devicePixelRatio × zoom. The server restarts the screencast with
-  `maxWidth`/`maxHeight` to match: at least 800 px, at most 1600 px, never above
-  the tab's real size. `startScreencast`'s size is an encoder setting and the
-  tab never sees it. While frames arrive faster than the link drains them
-  (`bufferedAmount` already drops stale ones above 2 MB), quality steps down
-  from 70 to 45 and back.
+- **The screencast stays as it is** (q70, at most 1600 px) at first. Following
+  the view's size and quality is a later step, with its own acceptance test,
+  because restarting the cast is a new pattern to check (see "Detectability").
 - **Bandwidth and latency.** Frames are sent only on change, so a still page
-  costs nothing. A 1170 px JPEG at q60 is about 40–120 KB. Scrolling bursts at
-  10–20 frames/s, roughly 1–2 MB/s, and drops frames rather than queueing them
-  on a weak link. Over Tailscale a tap's round trip is about 50–150 ms plus one
-  frame. The view draws a small ring where a tap landed at once, so the touch
-  feels taken before the frame confirms it.
+  costs nothing. A 1600 px JPEG at q70 is about 80–200 KB. Scrolling bursts at
+  10–20 frames/s, a few MB/s, and drops frames rather than queueing them on a
+  weak link (`bufferedAmount` over 2 MB already skips). Over Tailscale a tap's
+  round trip is about 50–150 ms plus one frame. The view draws a small ring
+  where a tap landed at once, so the touch feels taken before the frame confirms
+  it.
 - **The tab switcher, popups and dialogs** are layer 6.
 
 ### Layer 4: secrets
 
-**Secret mode** is a state of the take-over. It turns on by itself when the
-focused field is a password field (`type=password`), or a one-time-code field
-(`autocomplete="one-time-code"`). The user can also turn it on by hand, for a
-security answer, a recovery code, or an OTP field a site did not mark. How helm
-knows what has focus: after each tap, `DOM.getDocument` (depth 1) and
-`DOM.querySelector(":focus")` / `DOM.describeNode`. These are the DOM queries
-`browser_type` already uses for `isPassword()`. They need no `DOM.enable` and
-leave nothing in the page.
+**Secret mode** is a state of the take-over, **started explicitly**: a key
+button in the view, **Enter a secret**. Before the phone's field takes focus,
+the view switches it to its secure form, so no character of a secret ever passes
+through the ordinary typing path. helm also _suggests_ secret mode (highlights
+the button) when it sees focus on a password or one-time-code field. It finds
+this after a tap with `DOM.getDocument` (depth 1) and
+`DOM.querySelector(":focus")` / `DOM.describeNode`, which need no `DOM.enable`.
+That is only a hint, since `:focus` in the main document misses iframes, shadow
+trees and replaced fields. It is never the gate.
 
 In secret mode:
 
-1. **The phone's field becomes a secret field.**
+1. **The phone's field is a secret field.**
    `<input type="password"
    autocomplete="current-password">`, or
    `autocomplete="one-time-code"` for a code. So iOS turns off prediction and
    learning, and offers the Passwords app or 1Password above the keyboard. Its
    suggestions are keyed to helm's own address, so the user picks "Passwords…"
    and searches for the site; a one-time code from Messages is offered on its
-   own. Android's autofill works the same way. This is the "manage passwords" of
-   the ask: the phone's own password manager fills helm's field, and helm passes
-   it on.
+   own. Android's autofill should work the same way (to verify on devices, slice
+   3). Above the field, the view shows **the origin it goes to** (the tab's
+   committed origin, read just before), so the user sees which site receives
+   what they fill. The field is cleared after each send. This is the "manage
+   passwords" of the ask: the phone's own password manager fills helm's field,
+   and helm passes it on.
 2. **How it reaches the page.** A character the human types goes in as that key,
    `keyDown` (with its text) then `keyUp`, as they type it. The page sees real
-   keystroke timing because it _is_ real. A fill or a paste (one input event
-   carrying several characters) goes in as one `Input.insertText`, which is what
-   a paste is to a page. Humans paste passwords from managers all the time, and
-   sites accept it. Nothing is buffered: each event is forwarded and dropped.
+   keystroke timing because it _is_ real. A fill (one input event carrying
+   several characters) goes in as one `Input.insertText`. To the page that is
+   text committed with no key events, as an IME or Chrome's own autofill commits
+   it. It is **not** a paste: no `paste` event, and no clipboard. It is what
+   `browser_type` already sends for an agent. A site that watches keystroke
+   rhythm on a password field may notice it. If one does, the user types the
+   password out instead: real keys, real timing. helm never splits a fill into
+   made-up keystrokes. Nothing is buffered: each event is forwarded and dropped.
 3. **No agent sees it being typed.** The human holds, so every tool is refused,
-   reads included (layer 1). When the hold ends while secret mode is on and the
-   field still has content (the form was not sent), the view asks first: "There
-   is still a secret in the page. Clear it, or hand back as it is?" Clearing is
-   `Input.dispatchKeyEvent` select-all and Delete, which is the human's keys.
-4. **No other viewer sees it.** While secret mode is on, frames go only to the
-   socket bound to the take-over. Every other view (another device, a second
-   tab) shows "The user is typing a secret" over a frozen, blurred last frame.
-5. **helm never writes it.** The `/browser` socket's messages go into no log, no
-   event, no store, no transcript, no error message. A parse failure logs the
-   kind and length, never the text. A test drives a fake browser through a
-   secret take-over and asserts the secret's bytes appear nowhere in the data
-   directory or in helm's stdout and stderr.
-6. **After the hold.** A password field's value is masked in Chrome's
-   accessibility tree, and `outline()` drops the value of any node that
-   `isPassword()` holds to be one. A test pins this, so a later snapshot cannot
-   read a password left in a field. A one-time code is only as secret as the
-   page leaves it. It is short-lived, which is the case the hold-end prompt
-   covers.
+   reads included (layer 1), and spectators get no frames (layer 2).
+4. **No agent sees it after.** Once secret mode has been used in a hold, the tab
+   is _tainted_ until the user, at **Hand back**, says the page is clean. The
+   view shows the tab one last time and asks: "A secret was entered here. Hand
+   back this page?" Clearing a field by keys is not offered, since it can hit
+   another field, and copies of the secret can sit in a reveal widget, a
+   validation message or another frame. A sign-in that went through has usually
+   left the page anyway. The user's yes is what lets reads resume.
+5. **An unattended end after a secret** (idle, the time limit, the grace running
+   out) cannot ask. So it resets the tab to `about:blank` before the session's
+   lease is published, and the session is told: "The user's take-over ended
+   without a hand-back; the page was cleared."
+6. **Snapshots never carry a password.** `outline()` emits every node's value
+   today. Slice 3 makes `snapshot()` look up, for each textbox that has a value,
+   whether its DOM node is a password field (`isPassword()`, batched), and drop
+   the value if it is. Tests pin it twice: the outline of a page with a filled
+   password field, and a screenshot of it (Chrome draws bullets).
+7. **helm never writes it.** The `/browser` socket's messages go into no log, no
+   event, no store, no transcript, no error message, no client telemetry. A
+   parse failure or a CDP error logs the kind and length, never the text or the
+   CDP params. A test drives a fake browser through a secret take-over, then a
+   CDP error, a disconnect and a helm restart. It asserts the secret's bytes
+   appear nowhere in the data directory or in helm's stdout and stderr.
 
-What a secret still is not safe from, and the doc says so: an agent that reads
-`data/local-key` could open `/browser` itself (README, "Permissions debt").
-Point 4 keeps such a socket from seeing frames during a secret, but it could
-take over. That needs the same fix as the debt's own (a key an agent cannot
-read), not a browser-specific one.
+**Where this stops, honestly.** helm's own guarantees hold against agents that
+go only through helm. An agent running as the user can read `data/local-key`,
+open `/browser` as the human, and take over. It can also start its own Chrome on
+the profile directory (README, "Permissions debt";
+`docs/design/tool-pipe-key.md`, which concedes the same ceiling: helm's line
+there is the provider's sandbox and the user's approvals). No browser-specific
+measure fixes that, and no design for a key that agents cannot read exists yet.
+So secret mode protects a secret from agents using helm's tools, from other
+viewers and from helm's own logs, but not from an agent set on attacking helm.
+That is still far better than today, where the user types passwords into the
+same view with an agent free to take a screenshot mid-word. The view says so in
+one line beside **Enter a secret**.
 
 ### Layer 5: "hand me the browser at this step"
 
@@ -240,7 +297,7 @@ A new tool, `browser_hand_over({ why })`, for a session that holds the browser:
 - The agent's lease stays (the page is not cleared). The tool's result tells it
   to park on a new helm condition, `browser-returned`, and end its turn. This is
   the existing `park_until` mechanism with one more `helm` action, and helm
-  wakes it on hand-back with the URL and title it ended on.
+  wakes it on hand-back with the origin the tab ended on.
 - `browser_request` (sites) and `browser_hand_over` (hands) stay separate. The
   first is permission, the second is a step. An agent with no grant cannot hand
   over: it must hold the browser first.
@@ -249,21 +306,27 @@ A new tool, `browser_hand_over({ why })`, for a session that holds the browser:
 
 ### Layer 6: what Chrome draws outside the page
 
-All of these use events and commands on the existing pipe, and none is visible
-to the page:
+All of these use events and commands on the existing pipe. None injects anything
+into a page, but some change what a page can observe of its own action (a
+dialog's answer, a popup's life), so each is tested on controlled pages before
+it ships:
 
 - **JS dialogs.** `Page.javascriptDialogOpening` (Page is already enabled) shows
   the dialog's text as a sheet in the view. The human's answer is
-  `Page.handleJavaScriptDialog`. When no human holds, the agent's tool result
-  says a dialog is open, as now, and the agent cannot answer one; that is a
-  separate decision, not made here.
+  `Page.handleJavaScriptDialog`. The answer and its timing are the human's, as a
+  click on Chrome's own dialog would be. While a secret is being entered,
+  spectators get no dialog text either. Today an agent is not told that a dialog
+  is open (its tool simply stalls); telling it is a small separate fix, and
+  letting it answer one is a separate decision, not made here.
 - **Popups and new windows.** While the human holds, a window a page opens is
   **kept**, not closed. The OAuth popup is the common case. The view switches
   its screencast to the new target (`Target.attachToTarget`, flat session,
   `Page.enable`, `startScreencast`) and shows a strip of open windows to switch
   between. When the popup closes itself, the view goes back to the tab. On
-  hand-back, any window still open but the tab is closed, so the session goes on
-  with the one tab it knows and its site guard.
+  hand-back, any window still open but the tab is closed, and its closure
+  confirmed, before the lease goes back (layer 1). The session goes on with the
+  one tab it knows and its site guard. A popup kept open, and its `opener`, are
+  what a human's Chrome would show the page anyway.
 - **File pickers** (a later slice). `Page.setInterceptFileChooserDialog` while
   the human holds; the view offers the phone's own file picker, the file travels
   over the socket into a temporary file outside the profile, and
@@ -277,17 +340,20 @@ to the page:
 
 ## Detectability
 
-What the page can measure today stays exactly as it is. Every addition:
+Claims here are specific and each is tested, not asserted: slice 1 re-runs the
+table in `docs/browser.md` ("What a page sees"), and each slice adds controlled
+test pages for what it adds (key and composition events, focus, popups,
+dialogs). Every addition:
 
-| Added                                                          | Seen by the page?                                                                                       |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `Page.startScreencast`, restarted at new sizes                 | No. An encoder setting; it changes no viewport or scale, and it is already on whenever someone watches. |
-| CSS zoom and pan in helm's page                                | No. It happens on the phone.                                                                            |
-| `DOM.getDocument` / `querySelector` / `describeNode` for focus | No. Already sent by `browser_type`, with no `DOM.enable`.                                               |
-| Human keys as `dispatchKeyEvent`, a fill as `insertText`       | Same commands as today and as the agent's. Real cadence. No made-up timing.                             |
-| `Page.handleJavaScriptDialog`                                  | No. Same as a click on the dialog.                                                                      |
-| Popups kept and attached while the human holds                 | No. Attaching a target is the pipe's business; `Runtime.enable` is still never sent.                    |
-| `Page.setInterceptFileChooserDialog` (later slice)             | To be tested before it ships.                                                                           |
+| Added                                                          | Seen by the page?                                                                                                                                 |
+| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Page.startScreencast`, as today, while someone watches        | Not seen today (the fingerprint table was run with it). Restarting it at new sizes is deferred until tested.                                      |
+| CSS zoom and pan in helm's page                                | No. It happens on the phone.                                                                                                                      |
+| `DOM.getDocument` / `querySelector` / `describeNode` for focus | Expected not: no `DOM.enable`, nothing in the page. `describeNode` is already sent by `browser_type`; the query sequence is new, so it is tested. |
+| Human keys as `dispatchKeyEvent`, a fill as `insertText`       | Same commands as today and as the agent's. Real cadence for keys. A fill is text with no key events (not a paste event).                          |
+| `Page.handleJavaScriptDialog`                                  | The page sees the answer and when it came, as with any human answer.                                                                              |
+| Popups kept and attached while the human holds                 | The popup lives, as in any Chrome. Attaching injects nothing; `Runtime.enable` is still never sent. Focus and visibility to be tested.            |
+| `Page.setInterceptFileChooserDialog` (later slice)             | To be tested before it ships.                                                                                                                     |
 
 Not sent, ever: `Emulation.*`, `Runtime.*`,
 `Page.addScriptToEvaluateOnNewDocument`, `Input.dispatchTouchEvent` (a touch on
@@ -301,16 +367,17 @@ neither adds nor hides that. A desktop browser's view sends the real mouse
 moves, and a phone sends taps. If a site comes to refuse that, the rule in
 `docs/browser.md` stands: the site is not used through helm.
 
-Slice 1 re-runs the table in `docs/browser.md` ("What a page sees") with a view
-open, a zoomed view and a take-over, against the same fingerprinting page,
-Cloudflare challenge and Google sign-in.
+The fingerprint re-run covers a view open, a zoomed view and a take-over,
+against the same fingerprinting page, Cloudflare challenge and Google sign-in.
 
 ## Security model
 
 - **Who.** The principals of `/browser` today: the page of an allowlisted
   Tailscale login, or this Mac's page with the local key. Taking over is a
-  human-origin command: `external` tokens and agents never pass. No new route,
-  port, origin or listener. Nothing here touches `authorize()`.
+  human-origin command: `external` tokens and bus messages never pass. No new
+  route, port, origin or listener. `authorize()` is unchanged; `/browser`'s
+  origin check becomes exact (layer 2). Resuming a hold takes a rotating
+  per-view secret bound to the principal, never the take-over's id alone.
 - **When.** Only during an explicit take-over, started per use, shown in the
   view (frame and countdown), in helm's header on every device ("Browser: you,
   from iPhone"), in the session the hold set aside, and to the indicator program
@@ -325,9 +392,16 @@ Cloudflare challenge and Google sign-in.
   approve its acts, so the browser was never reachable by anyone who could not
   already reach everything. This is why the design widens nothing, and so asks
   no reach decision.
-- **Secrets.** See layer 4: never written, never read by agents mid-typing,
-  never framed to another viewer, filled by the phone's own manager. The
-  remaining hole is the existing `local-key` debt, named in README.
+- **The site guard.** The human goes anywhere while holding, as from the view
+  today. The session they set aside gets the tab back only after its current
+  grant and guard are back and the document is on an allowed site, or else can
+  only navigate to one. It fails closed.
+- **Secrets.** See layer 4: entered only in an explicit secure field, never
+  written, never readable by agents' tools during the hold or after it until the
+  user hands back the page, never framed to another viewer, filled by the
+  phone's own manager, with the receiving origin shown. The remaining hole is
+  the existing `local-key` debt: an agent set on attacking helm can act as the
+  human.
 - **A lost or unlocked phone.** It is the same risk as helm's page itself, which
   can do far more. The take-over timeout bounds a forgotten hold, not a stolen
   phone. A future `browser.takeOverConfirm` (a second tap from another of the
@@ -357,7 +431,12 @@ Cloudflare challenge and Google sign-in.
   touch support mid-session, which is a fingerprint change, and a site gets a
   different layout from the one the agent sees. Zooming the picture is enough.
 - **Synthesized human cadence for a password manager's fill.** That would be
-  hiding, which `docs/browser.md` refuses. A paste is honest and accepted.
+  hiding, which `docs/browser.md` refuses. A fill goes in as committed text, as
+  autofill does; the user can type it out if a site minds.
+- **Faking a paste** (a `paste` event with clipboard data). Only by script in
+  the page, which is a signal and is ruled out.
+- **Clearing a secret by keys at hand-back.** It can hit another field and
+  misses copies; the taint rule (layer 4) replaces it.
 - **Blocking (not refusing) agents' calls during a take-over.** Tool timeouts,
   and an agent that cannot say why it is stuck.
 - **A browser-only login list** (`browser.remoteLogins`). helm's page is already
@@ -377,27 +456,33 @@ Cloudflare challenge and Google sign-in.
   There is no vault in helm, nothing to sync and nothing to breach.
 - Hand-over is a need plus a park condition: two existing primitives, durable
   across a restart, with one new action each.
-- The detectability rule stays one line: _nothing reaches Chrome but the pipe's
-  commands already in use, and the human's own acts_.
+- The detectability rule stays one line: _nothing reaches Chrome but the pipe,
+  nothing is injected into a page, nothing about the window or device changes,
+  and every input is an act the human did_.
 
 ## Build plan
 
-1. **View-only by default, with the human lease.** `TakeOver` in `Browser`;
-   take-over and hand-back as human-origin commands; input dropped unless bound
-   to the hold; tools refused while it is held; idle and total timeouts with a
-   reconnect grace; indicators in the view, the header and the indicator state;
-   audit events. The fingerprint table re-run with a view and a hold. Tests
-   against `test/fake-driver.ts` and a fake `Launched`.
-2. **Phone comfort.** Pinch and pan, double-tap zoom, screencast size and
-   quality following the view, a tap ring. JS dialogs as sheets. Popups kept,
-   attached and switchable while the human holds, and closed on hand-back. The
-   reads-follow-sites check after a hand-back.
-3. **Secrets.** Focus detection; secret mode with the phone's
-   password/one-time-code field; per-key versus paste delivery; frames to the
-   holder only; the hold-end clear prompt; `outline()` masking and its test; the
-   no-bytes-anywhere test.
+1. **View-only by default, with the human lease.** The operation lock and
+   generations; `TakeOver` in `Browser`; take-over and hand-back as human-origin
+   commands; the exact-origin check on `/browser`; input taken only from the
+   socket with the per-view secret, with the reconnect grace; spectators paused
+   and the replay cache cleared during a hold; tools refused while it is held;
+   the fail-closed hand-back (popups closed, grant read again, guard back,
+   document on an allowed site) and the navigate-only rule; idle and total
+   timeouts; indicators in the view, the header and the indicator state; audit
+   events with origins only. The fingerprint table re-run with a view and a
+   hold. Tests against `test/fake-driver.ts` and a fake `Launched`.
+2. **Phone comfort.** Pinch and pan, double-tap zoom, a tap ring. JS dialogs as
+   sheets. Popups kept, attached and switchable while the human holds. Each
+   tested on controlled pages.
+3. **Secrets.** **Enter a secret** with the secure phone field and the receiving
+   origin shown; the focus hint; per-key versus fill delivery; the taint rule
+   and the unattended reset; `snapshot()` dropping password values, with its
+   outline and pixel tests; the no-bytes-anywhere test across errors,
+   disconnects and restart. Checked on a real iPhone (Passwords, 1Password, SMS
+   code) and, if one is to hand, an Android phone.
 4. **Hand-over.** `browser_hand_over`, its need and its Take over action,
    `browser-returned` for `park_until`, and the new agent instructions.
-5. **Later, each on its own:** file upload through the phone's picker (tested
-   for detectability first); an opt-in read-only window capture for Chrome's own
-   dialogs.
+5. **Later, each on its own and with its own detectability test:** screencast
+   size and quality following the view; file upload through the phone's picker;
+   an opt-in read-only window capture for Chrome's own dialogs.

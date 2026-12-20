@@ -218,6 +218,13 @@ export function checkoutText(
     );
   }
   if (updateWaits) about.push("An update waits until they are moved.");
+  if (checkout.upstreamBehind) {
+    about.push(
+      `origin's ${checkout.home} has ${
+        plural(checkout.upstreamBehind, "new commit", "new commits")
+      }; helm fast-forwards onto them once the checkout is clean.`,
+    );
+  }
   about.push(
     `Move puts each session's changes in a new worktree of its own and ` +
       `the checkout back on ${checkout.home}. Nothing is discarded.`,

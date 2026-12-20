@@ -14,6 +14,7 @@
   "idleReleaseMinutes": 30,
   "backupRemote": "git@github.com:you/helm-data.git",
   "backupIntervalMinutes": 5,
+  "upstreamFetchMinutes": 10,
   "worktreesRoot": "~/Code/worktrees",
   "repos": {
     "~/Code/notes": { "kind": "notes" }

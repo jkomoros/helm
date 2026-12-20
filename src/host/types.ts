@@ -3425,6 +3425,11 @@ export interface CheckoutReport {
   files: CheckoutReportFile[];
   /** The sessions files are put down to, with their titles. */
   sessions: { id: string; title: string }[];
+  /**
+   * Commits on origin's main the checkout lacks, which helm cannot
+   * fast-forward onto while it is out of place. Left out when none.
+   */
+  upstreamBehind?: number;
 }
 
 /** What the new-session form needs to know about a directory. */

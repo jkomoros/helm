@@ -169,6 +169,11 @@ export interface HelmConfig {
   /** Minutes between backups. */
   backupIntervalMinutes: number;
   /**
+   * Minutes between fetches of origin's main, to fast-forward helm's checkout
+   * onto what landed elsewhere (`src/upstream.ts`). 0: never.
+   */
+  upstreamFetchMinutes: number;
+  /**
    * Where a repository's first linked worktree goes, as
    * `<worktreesRoot>/<repository>/<branch>`, when a new session asks for
    * one. Later ones go beside the repository's others.
@@ -1443,6 +1448,10 @@ export function resolveConfig(
         raw.backupIntervalMinutes > 0
       ? raw.backupIntervalMinutes
       : 5,
+    upstreamFetchMinutes: typeof raw.upstreamFetchMinutes === "number" &&
+        raw.upstreamFetchMinutes >= 0
+      ? raw.upstreamFetchMinutes
+      : 10,
     updateAutomatically: raw.updateAutomatically === true,
     repos: reposConfig(raw.repos),
     worktreesRoot: expandHome(

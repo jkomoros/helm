@@ -31,6 +31,7 @@ import {
   setCurrent,
 } from "./src/deploy-dir.ts";
 import { AgentHost } from "./src/host/host.ts";
+import { Upstream, type UpstreamStatus } from "./src/upstream.ts";
 import { readPower, readScreenLocked } from "./src/host/power.ts";
 import { caffeinate } from "./src/host/keep-awake.ts";
 import { runPs } from "./src/host/load.ts";
@@ -85,6 +86,18 @@ if (!trial) Deno.writeTextFileSync(toolPortFile, String(toolSocket.port));
 const keeper = config.keeper && !trial ? new Keeper(config.dataDir) : undefined;
 // Made once the host is: until then helm's own "deployed" is not known.
 const live: { deployer?: Deployer } = {};
+// Fetches origin's main and fast-forwards a clean checkout onto it, so an
+// install where no session lands anything still sees what landed elsewhere.
+// A trial start leaves that to the helm that is running.
+const upstream: Upstream | null = !trial && config.upstreamFetchMinutes > 0
+  ? new Upstream({
+    dir: projectDir,
+    held: (): boolean => {
+      const quiet = host.quiet();
+      return quiet.demo || quiet.lowBattery;
+    },
+  })
+  : null;
 const host = new AgentHost({
   store,
   machines,
@@ -123,6 +136,7 @@ const host = new AgentHost({
   liveOffer: () => live.deployer?.status() ?? null,
   updateStatus: () => live.deployer?.status() ?? null,
   checkoutHead: () => headCommit(projectDir),
+  upstream: (): UpstreamStatus | null => upstream?.status() ?? null,
   config: {
     ...config,
     helmDir: projectDir,
@@ -215,6 +229,11 @@ const unwatch = trial ? () => {} : watchHead(projectDir, () => {
   host.inspectCheckout();
   deployer.consider();
 });
+// A fast-forward moves the checkout, which `watchHead` hears; what it found
+// out about origin goes to the checkout's banner.
+upstream?.subscribe(() => host.inspectCheckout());
+const stopUpstream = upstream?.start(config.upstreamFetchMinutes * 60_000) ??
+  (() => {});
 
 const server = serve({
   host,
@@ -258,6 +277,7 @@ async function stop() {
   if (stopping) return;
   stopping = true;
   unwatch();
+  stopUpstream();
   unwatchPage();
   clearInterval(checkoutTimer);
   await deployer.stop();

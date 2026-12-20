@@ -882,6 +882,18 @@ built.
 
 ### Updating
 
+**What landed elsewhere.** On the install where sessions land helm's pull
+requests, each landing fast-forwards the checkout. A second install, on a Mac
+where nothing lands, would never move, so helm also fetches origin's main at
+start and every `upstreamFetchMinutes` (10; 0 turns it off), plain git with no
+GitHub API (`src/upstream.ts`). When origin is ahead and the checkout is clean,
+on main and has no commits origin lacks, helm fast-forwards it, and the rest
+follows as below. It never does anything but a fast-forward: a checkout with
+changes, on another branch or diverged is left alone, and `helm_status` and the
+checkout's banner say that origin has new commits and why they wait. A session's
+own `pull --ff-only` racing it is safe: git locks the ref and index, and
+whichever loses finds nothing to do or tries again next time.
+
 helm watches the commit of the checkout it serves (`src/deploy.ts`). When that
 moves, whoever moved it, and has stayed put for a few seconds, helm looks at
 which files changed since the code that is live, and takes one of two lanes.

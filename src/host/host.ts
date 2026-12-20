@@ -237,6 +237,7 @@ import {
 } from "./pulls.ts";
 import { landingOf } from "./landing.ts";
 import { helmStatusText } from "./helm-status.ts";
+import type { UpstreamStatus } from "../upstream.ts";
 import type { UpdateStatus } from "../shared/update.ts";
 import { LoadWatch } from "./load.ts";
 import { CpuWatch, type CpuWatchConfig, type Spawn } from "./cpu-watch.ts";
@@ -714,6 +715,11 @@ export interface HostOptions {
   indicatorSpawn?: IndicatorSpawn;
   /** The commit helm's checkout is at, for `helm_status`. */
   checkoutHead?: () => string | null;
+  /**
+   * What the last look at origin's main found (`src/upstream.ts`), for
+   * `helm_status` and the checkout's banner. Left out, nothing is said.
+   */
+  upstream?: () => UpstreamStatus | null;
   /** Runs the commands waits were approved with. Left out, for real. */
   waitCheck?: CheckRunner;
 }
@@ -1348,6 +1354,7 @@ export class AgentHost implements HostApi {
   #liveOffer: () => HelmOffer | null;
   #updateStatus: () => UpdateStatus | null;
   #checkoutHead: () => string | null;
+  #upstream: () => UpstreamStatus | null;
   /** Changes in flight, looked at again now and then (`lifecycle-watch.ts`). */
   #watch: LifecycleWatch;
   #watchLooking: Promise<void> | null = null;
@@ -1620,6 +1627,7 @@ export class AgentHost implements HostApi {
                 ? { keepAwake: this.#keepAwake.status() }
                 : {}),
               checkout: this.#checkout,
+              upstream: this.#upstream(),
               now: Date.now(),
             }),
           park: (caller, args, options) =>
@@ -1644,6 +1652,7 @@ export class AgentHost implements HostApi {
       : options.config.indicator ?? null;
     this.#indicatorSpawn = options.indicatorSpawn;
     this.#checkoutHead = options.checkoutHead ?? (() => null);
+    this.#upstream = options.upstream ?? (() => null);
     // The coordinator acts through the bus's burn watch: without the bus
     // it has nothing to act with.
     if (options.config.coordinator?.enabled && this.#bus) {
@@ -4935,10 +4944,16 @@ export class AgentHost implements HostApi {
       console.error("helm: looking at its own checkout failed", error);
       return this.#checkout;
     }
-    const seen = dirt ? JSON.stringify([dirt.branch, dirt.files]) : "";
+    const behind = this.#upstream()?.behind ?? 0;
+    const seen = dirt ? JSON.stringify([dirt.branch, dirt.files, behind]) : "";
     if (seen === this.#checkoutSeen) return this.#checkout;
     this.#checkoutSeen = seen;
-    this.#checkout = dirt ? this.#checkoutReport(helmDir, dirt) : null;
+    this.#checkout = dirt
+      ? {
+        ...this.#checkoutReport(helmDir, dirt),
+        ...(behind > 0 ? { upstreamBehind: behind } : {}),
+      }
+      : null;
     this.#notify({ type: "checkout", checkout: this.#checkout });
     return this.#checkout;
   }

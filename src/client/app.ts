@@ -365,6 +365,10 @@ import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
 import { HEAVY_NOTE, runningPanel, runningRows } from "./running-view.ts";
 import { spendPanel } from "./spend-view.ts";
+import {
+  indicatorKeyPanel,
+  type IndicatorKeyState,
+} from "./indicator-key-view.ts";
 import type { BurnReport } from "../host/spend-types.ts";
 import { isSwitchKey } from "./switch-rank.ts";
 import {
@@ -629,6 +633,10 @@ export class HelmApp extends LitElement {
   #showSpend = false;
   /** Its figures, once the server sent them. */
   #spend: BurnReport | null = null;
+  /** The Status light key is open (indicator-key-view.ts). */
+  #showIndicatorKey = false;
+  /** The key, or why there is none, once the server answered. */
+  #indicatorKey: IndicatorKeyState | null = null;
   #showClaims = false;
   /** The Dreams page (`#/dreams`) is showing. */
   #showDreams = false;
@@ -1133,6 +1141,9 @@ export class HelmApp extends LitElement {
               openRunning: () => this.#openRunning(),
               running: this.#runningCount(),
               openSpend: () => this.#openSpend(),
+              ...(this.#description?.indicatorKey
+                ? { openIndicatorKey: () => this.#openIndicatorKey() }
+                : {}),
               quickPass: this.#pass !== null,
               toggleQuickPass: () => this.#toggleQuickPass(),
               ...(this.#idleSweep.enabled
@@ -1354,6 +1365,11 @@ export class HelmApp extends LitElement {
       }
       case "burn":
         this.#spend = message.report;
+        break;
+      case "indicator-key":
+        this.#indicatorKey = "key" in message
+          ? { key: message.key }
+          : { error: message.error };
         break;
       case "answers": {
         const { page } = message;
@@ -1972,6 +1988,10 @@ export class HelmApp extends LitElement {
       spend: {
         open: () => this.#showSpend,
         close: () => this.#showSpend = false,
+      },
+      "indicator-key": {
+        open: () => this.#showIndicatorKey,
+        close: () => this.#showIndicatorKey = false,
       },
       "archive-family-dialog": {
         open: () => this.#archiveFamilyFor !== null,
@@ -4150,6 +4170,27 @@ export class HelmApp extends LitElement {
     this.#spend = null;
     this.#connection.send({ type: "burn" });
     this.requestUpdate();
+  }
+
+  /** Opens the Status light key, and asks the light for it. */
+  #openIndicatorKey(): void {
+    this.#menu()?.close(false);
+    this.#switcher()?.close();
+    this.#showIndicatorKey = true;
+    this.#indicatorKey = null;
+    this.#connection.send({ type: "indicator-key" });
+    this.requestUpdate();
+  }
+
+  #indicatorKeyPanel(): TemplateResult | typeof nothing {
+    if (!this.#showIndicatorKey) return nothing;
+    return indicatorKeyPanel(this.#indicatorKey, {
+      refresh: () => this.#openIndicatorKey(),
+      close: () => {
+        this.#showIndicatorKey = false;
+        this.requestUpdate();
+      },
+    });
   }
 
   #spendPanel(): TemplateResult | typeof nothing {
@@ -9770,6 +9811,7 @@ export class HelmApp extends LitElement {
           `}
         ${this.#showFeedback ? this.#feedbackPanel() : nothing}
         ${this.#runningPanel()} ${this.#spendPanel()} ${this
+          .#indicatorKeyPanel()} ${this
           .#interruptPanel()} ${this.#archiveFamilyPanel()} ${this
           .#dirDialogPanel()} ${this.#showHelp ? this.#helpPanel() : nothing}
         ${this.#instanceSheet

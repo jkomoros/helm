@@ -18,6 +18,29 @@ user's what it knows, and the program decides what to show.
 optional. Left out, there is no indicator. A trial start (port 0) never starts
 one.
 
+## The key
+
+```json
+"indicator": { "command": ["…"], "key": ["deno", "run", "-A", "~/indicators/strip-key.ts"] }
+```
+
+`key`, optional, is a command that says what each of the light's looks means.
+With one, the sidebar's ⋯ menu offers **Status light key**: a sheet that plays
+each look as the light plays it, with its meaning and what triggers it, and
+marks the looks the light shows now.
+
+helm runs the command each time the sheet opens, writes the current `state` line
+to its stdin, and reads one JSON object from its stdout (`IndicatorKey` in
+`src/shared/indicator-key.ts`): the device's name, how many lights it has and a
+label for each, and its entries. Each entry is `ambient` (held while it is so)
+or `event` (a moment), with a `title`, a `look`, a `trigger`, and `frames`: the
+light over time, one frame every `frameMs`, each the lights' colours as hex run
+together. `active` lists the entries the light shows for the picture given. helm
+knows no device, so the page only plays frames back: the program samples them
+from the same code that drives the light, and the key cannot drift from it. A
+command that fails, prints something else or runs past 30 s shows its error in
+the sheet.
+
 ## The pipe
 
 helm starts the program when it starts, and writes newline-delimited JSON to its
@@ -76,3 +99,5 @@ adding, never by renaming.
 `scripts/sidepulse/adapter.ts` shows the pipe on a SidePulse Pro: eight LEDs in
 a MacBook's SD slot. `scripts/sidepulse/LANGUAGE.md` holds the design.
 `scripts/sidepulse/README.md` covers the device and how the adapter drives it.
+`scripts/sidepulse/key.ts` is its key, played on SidePulse's own firmware
+engine.

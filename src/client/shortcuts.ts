@@ -592,6 +592,7 @@ export const ESCAPE_ORDER = [
   "interrupt-dialog",
   "running",
   "spend",
+  "indicator-key",
   "feedback",
   "text-box",
   "subagent",

@@ -497,6 +497,20 @@ export function createHandler(options: WebServerOptions) {
         send(connection, { type: "burn", report: host.burn() });
         return;
       }
+      case "indicator-key": {
+        try {
+          send(connection, {
+            type: "indicator-key",
+            key: await host.indicatorKey(),
+          });
+        } catch (error) {
+          send(connection, {
+            type: "indicator-key",
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        return;
+      }
       case "answers": {
         const page = host.answerHistory(message.sessionId, message.before);
         if (page) send(connection, { type: "answers", page });

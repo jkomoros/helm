@@ -42,7 +42,7 @@ const COALESCE_MS = 5_000;
 const GONE_HOLD_S = 180;
 
 /** Most pressing first (LANGUAGE.md, "Event priority"). */
-const PRIORITY: EventName[] = [
+export const PRIORITY: EventName[] = [
   "restart-down",
   "red-main",
   "needs-you",
@@ -307,7 +307,7 @@ class Player {
 }
 
 /** helm's event names, as patterns.ts knows them. */
-const EVENTS: Record<string, EventName> = {
+export const EVENTS: Record<string, EventName> = {
   stopping: "restart-down",
 };
 

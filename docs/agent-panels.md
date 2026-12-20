@@ -1,10 +1,10 @@
 # Agent panels
 
-Status: steps 1 to 7 built (see [Step 1, as built](#step-1-as-built),
+Status: steps 1 to 8 built (see [Step 1, as built](#step-1-as-built),
 [Step 2, as built](#step-2-as-built), [Step 3, as built](#step-3-as-built),
 [Step 4, as built](#step-4-as-built), [Step 5, as built](#step-5-as-built),
-[Step 6, as built](#step-6-as-built) and [Step 7, as built](#step-7-as-built));
-the rest is design.
+[Step 6, as built](#step-6-as-built), [Step 7, as built](#step-7-as-built) and
+[Step 8, as built](#step-8-as-built)); the rest is design.
 
 ## Step 1, as built
 
@@ -322,6 +322,74 @@ panel (`src/client/panel-question.ts`, `openPanelCard` in
   headless Chrome at a phone's and a desktop's width,
   `scripts/panel-question-check.ts`.
 
+## Step 8, as built
+
+A repository's home. Some work on helm is a long-running project with one
+standing lead session and a human directing it, and the human wants one place to
+see the project as a whole, say a project's plan and open decisions, without
+opening the lead's chat. An open panel (step 2) is already a durable page the
+agent keeps current; it was only ever drawn inside its session. A home is one
+open panel that is also listed where the user looks for the repository. There is
+no record above sessions, and helm does not know what the page is about.
+
+- **What the agent calls.** `open_panel {title, html, home: true}`. The panel is
+  then the home of the repository the session works in (its `repoRoot`, so a
+  linked worktree counts as its repository). `update_panel` and `close_panel`
+  work on it as on any panel. The pattern, which the tool's description gives in
+  a line: when the project's state changes, as a turn ends, the lead pushes data
+  or a new page. Nothing polls, nothing is scheduled, and the page reads no file
+  itself: it is as current as the agent last made it.
+- **Who may set one.** Only a session of the user's own: one no other session
+  started, and that the user themselves has typed to (`#homeRefusal` in
+  `src/host/host.ts`). Anything else is refused, with words telling the agent to
+  open an ordinary panel or ask its parent. A home is put before the user
+  outside the session that wrote it, so the rule is drawn where an agent cannot
+  move it: a sub-agent has a parent whatever it does, and a session helm or a
+  token started (a spare-quota run, a CI fixer, an outside program's) has no
+  typing of the user's until the user chooses to speak to it. There is no
+  one-tap yes for the others: a child that wants a home asks its parent, which
+  is a session the user can see and judge.
+- **One per repository.** A later home takes the earlier one's place: the
+  earlier panel is closed (`helm.panel.closed`, `by: "replaced"`, in its own
+  session's log, with who replaced it), and its agent is not woken for it. The
+  user is shown it: the new session's log says whose home it took the place of,
+  and so does a line above the home on its page, with a link to that session.
+- **It is not one of the five.** `OPEN_PANELS_MAX` counts a session's other open
+  panels, so a lead never chooses between its home and asking something. A
+  session has at most one home per repository, since a new one replaces the old.
+- **Where it shows.** A row, "Home · <repository>" with the panel's title and
+  how long ago it was updated, in the sidebar: at the head of the repository's
+  rows when the sidebar is grouped by project, else above the grouped rows. The
+  sidebar is the phone's list too. The row opens the home as a page of its own
+  (`#/home/<repository>`, `src/client/home.ts`): helm's head says when the agent
+  last wrote to it, so a stale home shows as stale, and links to the session
+  that keeps it; under it is the same card as any open panel's, with the frame
+  given the room of the pane. The frame, its sandbox and policy, the confirmed
+  send, helm's own box and the saved state are step 2's and 3's, unchanged, and
+  a send reaches the owning session as the user's message. In that session the
+  home is not pinned above the composer as well; a line there links to it.
+- **What is kept.** A home is a row in `panels` like any open panel: its html,
+  the newest data pushed, and now `updated_at` and `home` (the repository, and
+  what it replaced). So it is served after helm restarts and while its session's
+  process is released, and a send then starts the agent as any message does.
+  Moving the session to another account or provider keeps it, since the session
+  keeps helm's id. Moved to a directory in another repository, the session still
+  keeps the home of the one it was set in, until it closes it.
+- **Archiving.** A home is listed only while its session is not archived: it
+  goes with the session (the page's notice and the log's line say so) and comes
+  back if the session is unarchived. No successor adopts it: the next lead opens
+  its own, which takes its place.
+- **As a question.** A lead may park on its home (`panel-sent`, step 5): the
+  send answers it and ends the wait as any does, but the home is not closed by
+  it. While it waits, the session's Needs you card draws the panel (step 7), as
+  for any panel parked on.
+- **For other programs.** `HostApi.homes()` and `GET /api/v1/homes` (scope
+  `read`, within the token's workspace) list each home's `repo`, `sessionId`,
+  `panelId`, `title` and `updatedAt`. The page itself is still served only to
+  helm's own page.
+- **Checked** by `test/project_home_test.ts`, `test/home_test.ts` and, in a
+  browser at a desktop's and a phone's width, `scripts/home-check.ts`.
+
 ## Why
 
 An agent that needs the human's direction can only ask `AskUserQuestion`: up to
@@ -510,6 +578,7 @@ so moving to the new runtime changes one label instead of every agent's habits.
 Chosen to keep going, not decided by the user. Change any of them freely.
 
 - A `wait: false` panel's send reaches a running turn, as a bus message does.
-- At most 5 open panels per session, and 256 KB of HTML per panel.
+- At most 5 open panels per session, beside its repository's home, and 256 KB of
+  HTML per panel.
 - A sub-agent's panel shows in its own session, with a "Needs you" entry like
   any held act. It does not show in the session above it.

@@ -39,6 +39,8 @@ export interface OpenPanelContext {
    * is a phone's, where the page opens over the card as a sheet.
    */
   question?: { facts: QuestionFacts; compact: boolean };
+  /** Drawn as its repository's home, on the home's own page. */
+  home?: boolean;
 }
 
 /** The draft key of the words the human writes beside an open panel. */
@@ -124,7 +126,7 @@ export function openPanelCard(
         : html`
           <div class="held-head">
             <strong>${panel.title}</strong>
-            <span class="badge">open panel</span>
+            <span class="badge">${context.home ? "home" : "open panel"}</span>
             ${fullScreenButton(panel.id, context.expanded, context.toggle)}
             <button
               class="plain open-panel-close"
@@ -133,8 +135,10 @@ export function openPanelCard(
             >Close</button>
           </div>
           <div class="held-hint">
-            Made by the agent and left open, so you can steer it while it
-            works. Each send goes to it as a message.
+            ${context.home
+              ? "Made by the agent and kept as this project's home."
+              : "Made by the agent and left open, so you can steer it while it works."}
+            Each send goes to it as a message.
           </div>
         `}
       ${frame

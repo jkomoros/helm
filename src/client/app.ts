@@ -163,6 +163,15 @@ import {
 } from "./dashboard-view.ts";
 import { openPanelNote, panelState } from "./panel-view.ts";
 import {
+  type Home,
+  homeHash,
+  homePage,
+  homeRow,
+  homesOf,
+  parseHome,
+  repoName,
+} from "./home.ts";
+import {
   type CommentDraft,
   CommentDrafts,
   forHelm,
@@ -371,6 +380,7 @@ import {
   type DecisionsCtx,
   heldCardView,
   needsOf,
+  openPanelCardView,
   overageCard,
   steeringPanels,
 } from "./decisions-view.ts";
@@ -606,6 +616,8 @@ export class HelmApp extends LitElement {
   #showDreams = false;
   /** The Allowed commands page (`#/allowed`) is showing. */
   #showAllowed = false;
+  /** The repository whose home (`#/home/<repo>`) is showing, if one is. */
+  #homeRepo: string | null = null;
   /** helm's browser (`#/browser`) is showing. */
   #showBrowser = false;
   /** The dashboard (`#/dashboard`) is showing (dashboard-view.ts). */
@@ -964,6 +976,8 @@ export class HelmApp extends LitElement {
       depth?: number,
       named?: boolean,
     ) => TemplateResult,
+    /** The homes to put at the head of their repository's rows. */
+    homes: readonly Home[] = [],
   ): TemplateResult[] {
     const now = Date.now();
     const below = (session: SessionRecord) =>
@@ -985,10 +999,16 @@ export class HelmApp extends LitElement {
               section.notes ? notesMark() : nothing
             }${section.label}</h2>`
             : nothing}
+          ${homes.filter((home) => section.key === `project:${home.repo}`)
+            .map((home) => this.#homeRow(home))}
           ${section.rows.map((session) => row(session, 0, section.named))}
         </section>
       `
     );
+  }
+
+  #homeRow(home: Home): TemplateResult {
+    return homeRow(home, this.#homeRepo === home.repo, Date.now());
   }
 
   /** Sets how the sidebar groups and sorts, and keeps it in this browser. */
@@ -1625,6 +1645,9 @@ export class HelmApp extends LitElement {
     const showAllowed = !id && location.hash === "#/allowed";
     if (showAllowed && !this.#showAllowed) this.#showNew = false;
     this.#showAllowed = showAllowed;
+    const homeRepo = id ? null : parseHome(location.hash);
+    if (homeRepo && homeRepo !== this.#homeRepo) this.#showNew = false;
+    this.#homeRepo = homeRepo;
     const showBrowser = !id && location.hash === "#/browser";
     if (showBrowser && !this.#showBrowser) this.#showNew = false;
     this.#showBrowser = showBrowser;
@@ -1634,7 +1657,7 @@ export class HelmApp extends LitElement {
     this.#screenWake.want(showDashboard);
     if (
       !id && !showClaims && !showDreams && !showAllowed && !showBrowser &&
-      !showDashboard &&
+      !showDashboard && !homeRepo &&
       this.#loaded &&
       this.#sessions.size === 0
     ) this.#showNew = true;
@@ -4602,6 +4625,14 @@ export class HelmApp extends LitElement {
     );
     const parkedCount =
       sessions.filter((session) => session.parked && !session.archived).length;
+    // A repository's home heads its project's rows where the rows are
+    // grouped by project and it has a group; else it is listed above them.
+    const homes = this.#homes();
+    const grouped = new Set(
+      this.#railView.group === "project" ? roots.map((root) => root.group) : [],
+    );
+    const homesInGroups = homes.filter((home) => grouped.has(home.repo));
+    const homesAbove = homes.filter((home) => !grouped.has(home.repo));
     const row = (
       session: SessionRecord,
       depth = 0,
@@ -5123,8 +5154,13 @@ export class HelmApp extends LitElement {
             `
             : nothing}
           ${this.#teamSections(teamed, row)}
+          ${homesAbove.length > 0
+            ? html`<section class="homes">${
+              homesAbove.map((home) => this.#homeRow(home))
+            }</section>`
+            : nothing}
           ${roots.length > 0 ? this.#railViewControl() : nothing}
-          ${this.#railSections(roots, spawned, row)}
+          ${this.#railSections(roots, spawned, row, homesInGroups)}
           ${archived.length > 0
             ? html`
               <section>
@@ -6451,6 +6487,8 @@ export class HelmApp extends LitElement {
         (this.#sessions.get(id) !== undefined &&
           !this.#sessions.get(id)!.archived)
       );
+    // Its repository's home is listed only while it is not archived.
+    const home = this.#homes().find((each) => each.session.id === session.id);
     const receipt = await this.#command(
       {
         kind: "archive",
@@ -6474,7 +6512,7 @@ export class HelmApp extends LitElement {
     this.#note(
       `Archived ${session.title}${
         more > 0 ? ` and ${more} sub-session${more === 1 ? "" : "s"}` : ""
-      }`,
+      }${home ? `. The home of ${repoName(home.repo)} went with it` : ""}`,
       {
         label: "Undo",
         run: () => {
@@ -7735,6 +7773,26 @@ export class HelmApp extends LitElement {
     return true;
   }
 
+  /** Each repository's home, as the sidebar lists them. */
+  #homes(): Home<SessionRecord>[] {
+    return homesOf(
+      [...this.#panels.values()].flat(),
+      (id) => this.#sessions.get(id),
+    );
+  }
+
+  /** A repository's home, as a page. */
+  #homeView(repo: string): TemplateResult {
+    return homePage(
+      repo,
+      this.#homes().find((home) => home.repo === repo),
+      (panel) =>
+        openPanelCardView(this.#decisionsCtx(), panel, undefined, true),
+      (id) => this.#sessions.get(id),
+      Date.now(),
+    );
+  }
+
   /** Sends what an open panel gave, with the human's words, if any. */
   async #panelSend(panel: OpenPanel, card: HTMLElement): Promise<void> {
     const box = card.querySelector<HTMLInputElement>(".held-note");
@@ -8210,6 +8268,7 @@ export class HelmApp extends LitElement {
       : session.provider;
     const held = this.#held.get(session.id) ?? [];
     const panels = steeringPanels(this.#decisionsCtx(), session);
+    const home = this.#homes().find((each) => each.session.id === session.id);
     const needs = this.#needs(session);
     const active = session.status === "working" || session.status === "waiting";
     const attachments = this.#chatAttachments(session.id);
@@ -8519,6 +8578,15 @@ export class HelmApp extends LitElement {
             passLocked,
             decisionCards(this.#decisionsCtx(), session, view),
           )
+          : nothing}
+        ${home && view === "chat"
+          ? html`
+            <a class="home-link" href="${homeHash(home.repo)}">
+              <span aria-hidden="true">⌂</span>
+              Home of ${repoName(home.repo)}: ${home.panel.title}
+              <span class="muted">updated ${ago(home.panel.updatedAt)}</span>
+            </a>
+          `
           : nothing}
         ${(held.length > 0 || panels.length > 0) && view === "chat"
           ? html`
@@ -9509,6 +9577,8 @@ export class HelmApp extends LitElement {
       ? "dreams"
       : this.#showAllowed
       ? "allowed"
+      : this.#homeRepo
+      ? "home"
       : this.#showBrowser
       ? "browser"
       : this.#showDashboard
@@ -9557,6 +9627,8 @@ export class HelmApp extends LitElement {
             open: (sessionId) => location.hash = `#/s/${sessionId}`,
             now: Date.now(),
           })
+          : this.#homeRepo
+          ? this.#homeView(this.#homeRepo)
           : this.#showBrowser
           ? html`
             <helm-browser-view></helm-browser-view>

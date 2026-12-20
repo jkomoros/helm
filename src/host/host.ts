@@ -188,6 +188,7 @@ import type { Browser } from "../browser/browser.ts";
 import { siteAllows, SITES_MAX } from "../browser/sites.ts";
 import type { BrowserView } from "../browser/view.ts";
 import {
+  type OpenedPanel,
   type PanelAnswer,
   type PanelChange,
   type PanelInput,
@@ -476,6 +477,7 @@ import {
   type ParkedEvent,
   type ParkWhy,
   type ProfileLimit,
+  type ProjectHome,
   PROMOTED_KIND,
   type PromotedEvent,
   type PromoteSubagentCommand,
@@ -4067,6 +4069,25 @@ export class AgentHost implements HostApi {
     return this.#store.openPanels();
   }
 
+  homes(filter?: SessionFilter): ProjectHome[] {
+    // An archived session's home goes with it, and comes back with it.
+    const live = new Set(
+      this.listSessions(filter).filter((session) => !session.archived)
+        .map((session) => session.id),
+    );
+    return this.#store.openPanels().flatMap((panel) =>
+      panel.home && live.has(panel.sessionId)
+        ? [{
+          repo: panel.home.repo,
+          sessionId: panel.sessionId,
+          panelId: panel.id,
+          title: panel.title,
+          updatedAt: panel.updatedAt,
+        }]
+        : []
+    );
+  }
+
   browserView(): BrowserView | undefined {
     return this.#browser ?? undefined;
   }
@@ -6482,18 +6503,29 @@ export class AgentHost implements HostApi {
       ...(archived ? { archiveRequest: null } : {}),
     }, false);
     if (session.archived !== archived) {
+      // Its repository's home is listed only while it is not archived.
+      const home = this.#store.openPanels(sessionId).find((panel) =>
+        panel.home
+      );
+      const homeNote = home
+        ? archived
+          ? `. The home of ${basename(home.home!.repo)} it kept, ` +
+            `"${home.title}", is put away with it`
+          : `. The home of ${basename(home.home!.repo)} it kept, ` +
+            `"${home.title}", is back`
+        : "";
       this.#append(
         sessionId,
         helmEvent(
           ARCHIVED_KIND,
           "system",
-          archived
+          (archived
             ? issuedBy.startsWith("session:")
               ? "Archived by the session that started it"
               : issuedBy === SWEEP_ISSUER
               ? "Archived by helm's idle sweep"
               : "Archived"
-            : "Unarchived",
+            : "Unarchived") + homeNote,
           {
             archived,
             issuedBy,
@@ -7218,33 +7250,99 @@ export class AgentHost implements HostApi {
     });
   }
 
+  /**
+   * Why a session may not set its repository's home, or null. The home is
+   * put before the user outside the session that wrote it, so only a
+   * session of the user's own sets one: started by no other session, and
+   * typed to by the user themselves. A sub-agent never passes, nor does a
+   * session helm or an outside program started that the user never spoke to.
+   */
+  #homeRefusal(session: StoredSession): string | null {
+    const ordinary = "Open it as an ordinary panel instead (without home).";
+    if (session.parentId !== null) {
+      return "Only a session the user started sets a repository's home, " +
+        "and another session started you. Ask your parent to open it, if " +
+        `it is the user's own. ${ordinary}`;
+    }
+    if (session.role !== null || !this.#store.lastHumanPrompt(session.id)) {
+      return "Only a session the user started sets a repository's home, " +
+        `and the user has not typed to this one. ${ordinary}`;
+    }
+    return null;
+  }
+
   /** Opens a panel for steering. Throws, for the agent, when it may not. */
-  #openPanel(sessionId: string, input: PanelInput): string {
-    if (this.#store.openPanels(sessionId).length >= OPEN_PANELS_MAX) {
+  #openPanel(sessionId: string, input: PanelInput): OpenedPanel {
+    const session = this.#requireSession(sessionId);
+    if (input.home) {
+      const refusal = this.#homeRefusal(session);
+      if (refusal) throw new Error(refusal);
+    } else if (
+      // The home is not counted: a lead never chooses between it and asking.
+      this.#store.openPanels(sessionId).filter((panel) => !panel.home)
+        .length >= OPEN_PANELS_MAX
+    ) {
       throw new Error(
         `You have ${OPEN_PANELS_MAX} panels open already. Close one first.`,
       );
     }
+    // One home per repository: a new one takes the old one's place.
+    const repo = session.repoRoot;
+    const before = input.home ? this.#store.homePanel(repo) : undefined;
+    const beforeOwner = before && before.sessionId !== sessionId
+      ? this.#store.session(before.sessionId)
+      : undefined;
+    if (before) {
+      this.#closePanel(
+        before.sessionId,
+        before.id,
+        "replaced",
+        beforeOwner
+          ? `"${session.title}" set a new home of ${basename(repo)}`
+          : "you set a new home",
+      );
+    }
+    const replaced = before && beforeOwner
+      ? { sessionId: beforeOwner.id, title: before.title }
+      : undefined;
     const panel = this.#store.createPanel({
       id: this.#newId(),
       sessionId,
       title: input.title,
       html: input.html,
+      ...(input.home
+        ? { home: { repo, ...(replaced ? { replaced } : {}) } }
+        : {}),
     });
+    const inPlace = replaced && beforeOwner
+      ? `"${replaced.title}" of the session "${beforeOwner.title}"`
+      : undefined;
     this.#append(
       sessionId,
       helmEvent(
         "helm.panel.opened",
         "system",
-        `Opened panel "${panel.title}"`,
+        `Opened panel "${panel.title}"${
+          panel.home
+            ? ` as the home of ${basename(repo)}${
+              inPlace ? `, in place of ${inPlace}` : ""
+            }`
+            : ""
+        }`,
         {
           panelId: panel.id,
           title: panel.title,
+          ...(panel.home ? { home: panel.home } : {}),
         },
       ),
     );
     this.#panelsChanged(sessionId);
-    return panel.id;
+    return {
+      id: panel.id,
+      ...(panel.home
+        ? { home: { repo, ...(inPlace ? { replaced: inPlace } : {}) } }
+        : {}),
+    };
   }
 
   #updatePanel(sessionId: string, panelId: string, change: PanelChange): void {
@@ -7273,7 +7371,7 @@ export class AgentHost implements HostApi {
   #closePanel(
     sessionId: string,
     panelId: string,
-    by: "agent" | "user" | "answered",
+    by: "agent" | "user" | "answered" | "replaced",
     reason?: string,
     issuedBy?: string,
   ): void {
@@ -7363,7 +7461,10 @@ export class AgentHost implements HostApi {
     // A panel the session parked on (`panel-sent`) is a question: this is
     // its answer, which ends the wait as the user's message, and the panel
     // has done its work.
-    const asked = this.#waits.asksPanel(panel.sessionId, panel.id);
+    // A home parked on is answered the same, and stays: it is the
+    // repository's page, not a question that has done its work.
+    const asked = !panel.home &&
+      this.#waits.asksPanel(panel.sessionId, panel.id);
     const result = await this.#prompt(
       panel.sessionId,
       asked ? `${text}\n(That answers it: the panel is closed.)` : text,

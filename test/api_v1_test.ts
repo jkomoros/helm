@@ -501,3 +501,50 @@ Deno.test("/api/v1 input from a token is an outside program's; the local key's i
     await r.stop();
   }
 });
+
+Deno.test("/api/v1/homes lists each repository's home, within the token's workspace", async () => {
+  const r = await rig({ localKey: "c".repeat(64) });
+  try {
+    const reader = await r.tokens.create({
+      name: "proj-a reader",
+      workspace: "proj-a",
+      scopes: ["read"],
+    });
+    const other = await r.tokens.create({
+      name: "proj-b reader",
+      workspace: "proj-b",
+      scopes: ["read"],
+    });
+    const started = await r.host.execute({
+      id: crypto.randomUUID(),
+      issuedBy: "local",
+      kind: "start",
+      cwd,
+      prompt: "lead the project",
+      workspace: "proj-a",
+    });
+    const sessionId = started.sessionId!;
+    const opened = await r.driver.tool(sessionId, "open_panel", {
+      title: "Plan and open decisions",
+      html: "<h1>Plan</h1>",
+      home: true,
+    });
+    assertEquals(opened.isError, false, opened.text);
+    const homes = await new HelmClient({
+      baseUrl: r.baseUrl,
+      token: reader.token,
+    }).homes();
+    assertEquals(homes.length, 1);
+    assertEquals(Deno.realPathSync(homes[0].repo), Deno.realPathSync(cwd));
+    assertEquals(homes[0].sessionId, sessionId);
+    assertEquals(homes[0].title, "Plan and open decisions");
+    assert(opened.text.includes(homes[0].panelId));
+    assert(!Number.isNaN(Date.parse(homes[0].updatedAt)));
+    assertEquals(
+      await new HelmClient({ baseUrl: r.baseUrl, token: other.token }).homes(),
+      [],
+    );
+  } finally {
+    await r.stop();
+  }
+});

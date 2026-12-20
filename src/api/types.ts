@@ -8,6 +8,7 @@ import type {
   NeedItem,
   ProfileAccount,
   ProfileLimit,
+  ProjectHome,
   ProviderDescription,
   ProviderId,
   QuietStatus,
@@ -108,6 +109,12 @@ export interface ApiV1OverviewResponse {
 export interface ApiV1NeedsResponse {
   v: 1;
   needs: NeedItem[];
+}
+
+/** Each repository's home: the session and the open panel that is it. */
+export interface ApiV1HomesResponse {
+  v: 1;
+  homes: ProjectHome[];
 }
 
 export interface ApiV1ReceiptResponse {

@@ -18,6 +18,14 @@ import {
 export interface PanelInput {
   title: string;
   html: string;
+  /** Opened as the home of the repository the session works in. */
+  home?: boolean;
+}
+
+/** An opened panel; `home` says what being the home came to. */
+export interface OpenedPanel {
+  id: string;
+  home?: { repo: string; replaced?: string };
 }
 
 /** How the human answered a panel; `null` if it was withdrawn unanswered. */
@@ -46,8 +54,8 @@ export interface PanelChange {
 export interface PanelToolsOptions {
   /** Holds the panel for the human until they answer or the call ends. */
   hold(input: PanelInput, signal?: AbortSignal): Promise<PanelAnswer>;
-  /** Opens a panel for steering; returns its id. */
-  open(input: PanelInput): string;
+  /** Opens a panel for steering. */
+  open(input: PanelInput): OpenedPanel;
   update(panelId: string, change: PanelChange): void;
   close(panelId: string, reason?: string): void;
 }
@@ -110,7 +118,14 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "To ask one thing whose answer may take days, open it here, call " +
   'park_until with {"kind": "helm", "action": "panel-sent", "panel": its ' +
   "id}, and end your turn: Needs you lists it, the answer reaches you as " +
-  "a message even after a restart, and the panel then closes." + KIT;
+  "a message even after a restart, and the panel then closes. With " +
+  "`home: true` it is the home of the repository you work in: the page the " +
+  "user opens from that repository in their sidebar to see the project as " +
+  "a whole, say its plan and open decisions. One per repository (a new one " +
+  "replaces the old), kept across restarts, and not counted in the " +
+  `${OPEN_PANELS_MAX}. Only a session the user started may set one. Keep ` +
+  "it current: update_panel when the project's state changes, as you end " +
+  "a turn." + KIT;
 
 const UPDATE_DESCRIPTION = "Changes a panel you opened with open_panel: " +
   "`html` replaces the page (it reloads), `data` pushes a JSON value to the " +
@@ -215,17 +230,32 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
   }, {
     name: "open_panel",
     description: OPEN_DESCRIPTION,
-    parameters: { title: TITLE, html: HTML },
+    parameters: {
+      title: TITLE,
+      html: HTML,
+      home: {
+        type: "boolean",
+        description: "true: the home of the repository you work in.",
+        optional: true,
+      },
+    },
     run(args) {
       const title = String(args.title ?? "").trim();
       const html = String(args.html ?? "");
+      const home = args.home === true || args.home === "true";
       const invalid = invalidPage(title, html);
       if (invalid) return Promise.resolve(refused(invalid));
       return Promise.resolve(attempt(() => {
-        const id = options.open({ title, html });
-        return `Opened the panel "${title}", id ${id}. What the user sends ` +
-          "from it reaches you as a message. Change it with update_panel, " +
-          "close it with close_panel.";
+        const { id, home: made } = options.open({ title, html, home });
+        const opened = `Opened the panel "${title}", id ${id}`;
+        const rest = "What the user sends from it reaches you as a " +
+          "message. Change it with update_panel, close it with close_panel.";
+        if (!made) return `${opened}. ${rest}`;
+        return `${opened}, as the home of ${made.repo}${
+          made.replaced ? `, in place of ${made.replaced}` : ""
+        }: the user opens it from that repository in their sidebar. ${rest} ` +
+          "Keep it current with update_panel when the project's state " +
+          "changes, as you end a turn.";
       }));
     },
   }, {

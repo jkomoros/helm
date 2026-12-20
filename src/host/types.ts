@@ -2642,6 +2642,33 @@ export interface OpenPanel {
   /** The newest sends, oldest first. */
   sends: PanelSend[];
   createdAt: string;
+  /** When the agent last wrote to it: opened it, replaced it or pushed data. */
+  updatedAt: string;
+  /** It is the home of a repository; left out for an ordinary panel. */
+  home?: PanelHome;
+}
+
+/**
+ * What makes an open panel a repository's home: the page the user reaches
+ * from that repository's place in the sidebar, whichever session is open.
+ * One per repository. See `docs/agent-panels.md`, step 8.
+ */
+export interface PanelHome {
+  /** The repository: its owning session's `repoRoot` when it was set. */
+  repo: string;
+  /** The other session's home this one took the place of, if it did. */
+  replaced?: { sessionId: string; title: string };
+}
+
+/** A repository's home, for a program that lists them. */
+export interface ProjectHome {
+  repo: string;
+  /** The session that owns the panel, and takes what is sent from it. */
+  sessionId: string;
+  panelId: string;
+  title: string;
+  /** When its agent last wrote to it. */
+  updatedAt: string;
 }
 
 /** The human sends from an open panel: data from it, words, or both. */
@@ -3638,6 +3665,11 @@ export interface HostApi {
   pendingHeldActs(): HeldAct[];
   /** Every session's open panels. */
   openPanels(): OpenPanel[];
+  /**
+   * Each repository's home: the open panel a session that is not archived
+   * marked as one. At most one per repository.
+   */
+  homes(filter?: SessionFilter): ProjectHome[];
   /**
    * The html of a panel that is on show: one waiting as a held act, or one
    * open for steering. Undefined once it is answered or closed.

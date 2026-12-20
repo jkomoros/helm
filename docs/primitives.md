@@ -116,8 +116,8 @@ Each of these was considered and left out. The condition that reopens it:
   a record above sessions.
 - **Schedules.** When a project has no human trigger and a session parking
   itself again (`park_until` on a time) proves too costly.
-- **Comments anchored to a text range, jobs that outlive the agent's process, a
-  project home page.** Each when a second use appears.
+- **Comments anchored to a text range, jobs that outlive the agent's process.**
+  Each when a second use appears.
 
 Done since: **video in pages**, when a production needed takes compared and a
 cut reviewed. A panel's page shows media files of its session's by path
@@ -125,6 +125,15 @@ cut reviewed. A panel's page shows media files of its session's by path
 that panel (`docs/agent-panels.md`, step 6). It covers **comments at a
 timecode** with no primitive of their own: a player beside a note, sent
 together.
+
+Done since: **a project home page**, when a long-running project with one lead
+session needed a place to be seen whole. It is not a record above sessions, and
+helm learned no noun for it: it is one of a session's open panels, marked as the
+home of the repository the session works in (`open_panel` with `home: true`),
+which the page lists at that repository's place in the sidebar. What it shows is
+the agent's own HTML, drawn from the project's files by the agent; helm keeps
+the last page and data pushed and when, and nothing of what they mean
+(`docs/agent-panels.md`, step 8).
 
 **The rule the design kept.** helm does not learn a project's nouns. A project's
 own records live as files in its repository. No plugins, no record store, no

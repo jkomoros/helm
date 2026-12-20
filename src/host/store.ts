@@ -47,6 +47,7 @@ import {
   MOVED_KIND,
   type OpenPanel,
   PANEL_SENDS_KEPT,
+  type PanelHome,
   type PanelSend,
   type ProfileLimit,
   type Receipt,
@@ -270,7 +271,11 @@ CREATE TABLE IF NOT EXISTS panels (
   sends TEXT NOT NULL,
   status TEXT NOT NULL,
   created_at TEXT NOT NULL,
-  closed_at TEXT
+  closed_at TEXT,
+  -- When the agent last wrote to it; null in a row made before this was kept.
+  updated_at TEXT,
+  -- JSON (PanelHome) when it is a repository's home, else null.
+  home TEXT
 );
 CREATE INDEX IF NOT EXISTS panels_by_status ON panels (status, session_id);
 -- The linked machines a human lets a session run commands on.
@@ -449,6 +454,10 @@ function panelFromRow(row: Row): OpenPanel {
     dataSeq: row.data_seq as number,
     sends: JSON.parse(row.sends as string) as PanelSend[],
     createdAt: row.created_at as string,
+    updatedAt: (row.updated_at ?? row.created_at) as string,
+    ...(row.home === null
+      ? {}
+      : { home: JSON.parse(row.home as string) as PanelHome }),
   };
 }
 
@@ -760,6 +769,16 @@ export class Store {
       "CREATE INDEX IF NOT EXISTS sessions_by_workspace " +
         "ON sessions (workspace, updated_at DESC)",
     );
+    const panels = new Set(
+      this.#db.prepare("PRAGMA table_info(panels)").all()
+        .map((column) => column.name),
+    );
+    if (!panels.has("updated_at")) {
+      this.#db.exec("ALTER TABLE panels ADD COLUMN updated_at TEXT");
+    }
+    if (!panels.has("home")) {
+      this.#db.exec("ALTER TABLE panels ADD COLUMN home TEXT");
+    }
     const browser = this.#db.prepare("PRAGMA table_info(session_browser)")
       .all().map((column) => column.name);
     if (!browser.includes("sites")) {
@@ -2237,18 +2256,32 @@ export class Store {
     sessionId: string;
     title: string;
     html: string;
+    home?: PanelHome;
   }): OpenPanel {
+    const now = this.#timestamp();
     this.#run(
       `INSERT INTO panels (id, session_id, title, html, revision, data,
-         data_seq, sends, status, created_at)
-       VALUES (?, ?, ?, ?, 1, NULL, 0, '[]', 'open', ?)`,
+         data_seq, sends, status, created_at, updated_at, home)
+       VALUES (?, ?, ?, ?, 1, NULL, 0, '[]', 'open', ?, ?, ?)`,
       panel.id,
       panel.sessionId,
       panel.title,
       panel.html,
-      this.#timestamp(),
+      now,
+      now,
+      panel.home ? JSON.stringify(panel.home) : null,
     );
     return this.openPanel(panel.id)!;
+  }
+
+  /** The open panel that is a repository's home, whoever owns it. */
+  homePanel(repo: string): OpenPanel | undefined {
+    const row = this.#get(
+      `SELECT * FROM panels WHERE status = 'open'
+         AND json_extract(home, '$.repo') = ?`,
+      repo,
+    );
+    return row && panelFromRow(row);
   }
 
   /** An open panel; undefined once it is closed. */
@@ -2306,12 +2339,14 @@ export class Store {
          html = COALESCE(?, html),
          revision = revision + (CASE WHEN ? IS NULL THEN 0 ELSE 1 END),
          data = COALESCE(?, data),
-         data_seq = data_seq + (CASE WHEN ? IS NULL THEN 0 ELSE 1 END)
+         data_seq = data_seq + (CASE WHEN ? IS NULL THEN 0 ELSE 1 END),
+         updated_at = ?
        WHERE id = ? AND status = 'open' RETURNING *`,
       change.html ?? null,
       change.html ?? null,
       change.data ?? null,
       change.data ?? null,
+      this.#timestamp(),
       id,
     );
     return row && panelFromRow(row);

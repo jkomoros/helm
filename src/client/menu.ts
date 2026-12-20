@@ -777,6 +777,8 @@ export interface HeaderMenuContext {
   /** Whether a chime plays when a session finishes or needs the user. */
   sounds: boolean;
   openClaims(): void;
+  /** Opens the dashboard (`#/dashboard`): needs you, working, quota. */
+  openDashboard?: () => void;
   /** Opens the Dreams page: the backlog spare quota is spent on. */
   openDreams?: () => void;
   /** Opens the Allowed commands page: the user's allow rules. */
@@ -826,6 +828,15 @@ export interface HeaderMenuContext {
 export function headerMenu(context: HeaderMenuContext): MenuItem[] {
   const waiting = context.claimsWaiting;
   return [
+    ...(context.openDashboard
+      ? [{
+        kind: "action" as const,
+        label: "Dashboard",
+        title: "What needs you, what is working, and quota",
+        run: context.openDashboard,
+        shortcut: "go-dashboard" as const,
+      }]
+      : []),
     ...(context.openRunning
       ? [{
         kind: "action" as const,

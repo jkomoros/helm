@@ -755,6 +755,7 @@ Deno.test("the header menu leads to Claims, with its count, sounds and the link"
     claimsWaiting: 3,
     sounds: true,
     openClaims: () => done.push("claims"),
+    openDashboard: () => done.push("dashboard"),
     toggleSounds: () => done.push("sounds"),
     copyLink: () => done.push("copy"),
     openInBrowser: () => done.push("browser"),
@@ -762,15 +763,17 @@ Deno.test("the header menu leads to Claims, with its count, sounds and the link"
   });
   const actions = items.flatMap((item) => item.kind === "action" ? [item] : []);
   assertEquals(actions.map((item) => item.label), [
+    "Dashboard",
     "Claims (3 waiting)",
     "Sounds",
     "Keyboard shortcuts",
     "Copy link",
     "Open in browser",
   ]);
-  assertEquals(actions[1].checked, true);
+  assertEquals(actions[2].checked, true);
   // Keycaps come from the shortcuts table.
   assertEquals(actions.map((item) => item.shortcut), [
+    "go-dashboard",
     "go-claims",
     "sounds",
     "help",
@@ -778,7 +781,14 @@ Deno.test("the header menu leads to Claims, with its count, sounds and the link"
     undefined,
   ]);
   actions.forEach((item) => item.run());
-  assertEquals(done, ["claims", "sounds", "shortcuts", "copy", "browser"]);
+  assertEquals(done, [
+    "dashboard",
+    "claims",
+    "sounds",
+    "shortcuts",
+    "copy",
+    "browser",
+  ]);
 
   // Dreams says how many agents' proposals wait for an Accept.
   const dreams = (dreamsProposed: number) =>

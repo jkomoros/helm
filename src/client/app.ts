@@ -1058,8 +1058,8 @@ export class HelmApp extends LitElement {
       <button
         class="icon-button header-more ${waiting > 0 ? "claims-waiting" : ""}"
         title="${waiting > 0
-          ? `More: Claims (${waiting} waiting), sounds, link`
-          : "More: Claims, sounds, link"}"
+          ? `More: Dashboard, Claims (${waiting} waiting), sounds, link`
+          : "More: Dashboard, Claims, sounds, link"}"
         aria-label="More"
         aria-haspopup="menu"
         aria-expanded="${this.#menuFor === key}"
@@ -1071,6 +1071,7 @@ export class HelmApp extends LitElement {
               claimsWaiting: waiting,
               sounds: this.#sounds.enabled,
               openClaims: () => location.hash = "#/claims",
+              openDashboard: () => location.hash = "#/dashboard",
               openDreams: () => location.hash = "#/dreams",
               openAllowed: () => location.hash = "#/allowed",
               ...(this.#description?.browser
@@ -4910,15 +4911,6 @@ export class HelmApp extends LitElement {
               />
             </svg>
           </button>
-          <a
-            class="icon-button dashboard-button"
-            href="#/dashboard"
-            title="${tip(
-              "Dashboard: what needs you, what is working, and quota",
-              "go-dashboard",
-            )}"
-            aria-label="Dashboard"
-          >${icon("dashboard")}</a>
           <button
             class="icon-button"
             title="${tip(

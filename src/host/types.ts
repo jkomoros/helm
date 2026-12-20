@@ -159,6 +159,13 @@ export type InputOrigin =
 /** The `issuedBy` of a command helm issues itself. */
 export const HELM_ISSUER = "helm";
 
+export interface RepoInfo {
+  /** The primary checkout the directory belongs to, or the directory. */
+  repoRoot: string;
+  /** The repository's shared `.git` directory, when it is outside `cwd`. */
+  externalGitDir: string | null;
+}
+
 /**
  * `running`: it has not ended. `done` and `failed`: it ended and said how.
  * `stopped`: it was cut off, by an interruption or by its process ending.

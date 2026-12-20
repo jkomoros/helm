@@ -18,12 +18,18 @@ const root = resolve(dirname(new URL(import.meta.url).pathname), "..");
 
 /** The modules the web half and shared layer must not reach. */
 export function forbidden(path: string): boolean {
-  return /^src\/host\/(store|driver|host|[\w-]+-driver)\.ts$/.test(path);
+  return /^src\/host\/(store|driver|host|[\w-]+-driver)\.ts$/.test(path) ||
+    /^src\/policies\//.test(path);
 }
 
-/** The modules the host and shared layers must not reach. */
+/** The modules the host, policy, and shared layers must not reach. */
 export function forbiddenFromHost(path: string): boolean {
   return /^src\/(web|client)\//.test(path);
+}
+
+/** Policies talk to the core through narrow ports, never importing AgentHost. */
+export function forbiddenFromPolicies(path: string): boolean {
+  return /^src\/(web|client)\//.test(path) || path === "src/host/host.ts";
 }
 
 // `import … from "./x"`, `export … from "./x"`, `import "./x"` and
@@ -104,17 +110,27 @@ Deno.test("the web half and shared layer import neither the store nor a driver",
   );
 });
 
-Deno.test("the host and shared layers import neither src/web nor src/client", () => {
+Deno.test("the host, policy and shared layers import neither src/web nor src/client", () => {
   const found = violations(
     root,
-    ["src/host", "src/shared"],
+    ["src/host", "src/policies", "src/shared"],
     forbiddenFromHost,
   );
   assertEquals(
     found.map((chain) => chain.join(" -> ")),
     [],
-    "src/host and src/shared must not depend on src/web or src/client. " +
-      "Move shared pure logic or types into src/shared/.",
+    "src/host, src/policies and src/shared must not depend on src/web or " +
+      "src/client. Move shared pure logic or types into src/shared/.",
+  );
+});
+
+Deno.test("policies do not import src/host/host.ts", () => {
+  const found = violations(root, ["src/policies"], forbiddenFromPolicies);
+  assertEquals(
+    found.map((chain) => chain.join(" -> ")),
+    [],
+    "src/policies/* must talk to the session core through narrow ports, " +
+      "not by importing AgentHost from src/host/host.ts.",
   );
 });
 

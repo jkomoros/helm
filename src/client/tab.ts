@@ -6,6 +6,7 @@
  */
 
 import { showDockBadge } from "./app-window.ts";
+import { type InstanceIdentity, tintedIcon } from "../shared/instance.ts";
 
 const TITLE_LENGTH = 40;
 
@@ -14,11 +15,20 @@ export type TabView =
   | { kind: "new" }
   | { kind: "session"; title: string };
 
-export function tabTitle(view: TabView, held: number): string {
-  const prefix = held > 0 ? `(${held}) ` : "";
-  if (view.kind === "list") return `${prefix}helm`;
+export function tabTitle(
+  view: TabView,
+  held: number,
+  instance: InstanceIdentity = {},
+): string {
+  // The mark leads, so a tab squeezed to its first letters still shows it.
+  const mark = instance.mark ? `${instance.mark} ` : "";
+  const prefix = `${mark}${held > 0 ? `(${held}) ` : ""}`;
+  const helm = instance.name ?? "helm";
+  if (view.kind === "list") {
+    return instance.name ? `${prefix}${helm} · helm` : `${prefix}helm`;
+  }
   const name = view.kind === "new" ? "New session" : shorten(view.title);
-  return `${prefix}${name} · helm`;
+  return `${prefix}${name} · ${helm}`;
 }
 
 function shorten(title: string): string {
@@ -34,6 +44,24 @@ export function dockLabel(held: number): string {
   return held > 99 ? "99+" : String(held);
 }
 
+/**
+ * What the Dock icon carries of this helm: its mark, else its name's first
+ * letter, and its colour. Empty when it has neither name, mark nor colour.
+ */
+export function dockIdentity(
+  instance: InstanceIdentity,
+): { mark?: string; accent?: string } {
+  const first = instance.name
+    ? [...new Intl.Segmenter().segment(instance.name)][0]?.segment
+      .toUpperCase()
+    : undefined;
+  const mark = instance.mark ?? first;
+  return {
+    ...(mark ? { mark } : {}),
+    ...(instance.color ? { accent: instance.color } : {}),
+  };
+}
+
 /** The page's own amber for what waits on the human (`--waiting`). */
 function waitingColor(): string {
   return getComputedStyle(document.documentElement)
@@ -47,51 +75,58 @@ export function heldIcon(svg: string): string {
   return svg.replace(/<\/svg>\s*$/, `${dot}</svg>`);
 }
 
+export { tintedIcon };
+
 /** Keeps the page's title and icon in step with what it is given. */
 export class Tab {
   #plain: string | null = null;
-  #dotted: string | null = null;
+  #source: string | null = null;
   #fetching = false;
   #wantDot = false;
+  #color: string | undefined;
   #dock: string | null = null;
 
-  show(view: TabView, held: number): void {
-    const title = tabTitle(view, held);
+  show(view: TabView, held: number, instance: InstanceIdentity = {}): void {
+    const title = tabTitle(view, held, instance);
     if (document.title !== title) document.title = title;
     this.#wantDot = held > 0;
+    this.#color = instance.color;
     this.#icon();
     // Sent again only when it changes; the colour follows light and dark.
     const label = dockLabel(held);
     const color = label ? waitingColor() : "";
-    if (`${label} ${color}` !== this.#dock) {
-      this.#dock = `${label} ${color}`;
-      showDockBadge(label, color);
+    const identity = dockIdentity(instance);
+    const key = JSON.stringify([label, color, identity]);
+    if (key !== this.#dock) {
+      this.#dock = key;
+      showDockBadge(label, color, identity);
     }
   }
 
   #icon(): void {
     const link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (!link) return;
-    if (!this.#plain) {
-      this.#plain = link.getAttribute("href");
-      if (!this.#wantDot) return;
+    this.#plain ??= link.getAttribute("href");
+    let href = this.#plain!;
+    if (this.#wantDot || this.#color) {
+      if (this.#source === null) {
+        if (!this.#fetching) void this.#load(this.#plain!);
+        return;
+      }
+      let svg = this.#source;
+      if (this.#color) svg = tintedIcon(svg, this.#color);
+      if (this.#wantDot) svg = heldIcon(svg);
+      href = `data:image/svg+xml,${encodeURIComponent(svg)}`;
     }
-    if (this.#wantDot && !this.#dotted) {
-      if (!this.#fetching) void this.#loadDotted(this.#plain!);
-      return;
-    }
-    const href = this.#wantDot ? this.#dotted! : this.#plain!;
     if (link.getAttribute("href") !== href) link.setAttribute("href", href);
   }
 
-  async #loadDotted(href: string): Promise<void> {
+  async #load(href: string): Promise<void> {
     this.#fetching = true;
     try {
       const response = await fetch(href);
       if (!response.ok) return;
-      this.#dotted = `data:image/svg+xml,${
-        encodeURIComponent(heldIcon(await response.text()))
-      }`;
+      this.#source = await response.text();
       this.#icon();
     } catch {
       // The plain icon stays; the title still carries the count.

@@ -29,6 +29,7 @@ import {
 } from "./auth.ts";
 import { createApiV1Handler } from "./api-v1.ts";
 import type { TokenStore } from "./tokens.ts";
+import { type InstanceIdentity, tintedIcon } from "../shared/instance.ts";
 import { JOIN_HEADER, joinAddress, joinScript } from "../machines/join.ts";
 import { MACHINE_HEADER, MACHINE_KEY_HEADER } from "../machines/protocol.ts";
 import {
@@ -143,8 +144,34 @@ const MANIFEST = {
   ],
 };
 
-function shell(version: string): string {
+/** The manifest, under this helm's name when it has one (src/shared/instance.ts). */
+export function manifest(instance: InstanceIdentity): typeof MANIFEST {
+  return instance.name
+    ? {
+      ...MANIFEST,
+      name: `${instance.name} · helm`,
+      short_name: instance.name,
+    }
+    : MANIFEST;
+}
+
+/** The icon, its orange in this helm's colour when it has one. */
+export function favicon(svg: string, instance: InstanceIdentity): string {
+  return instance.color ? tintedIcon(svg, instance.color) : svg;
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+export function shell(
+  version: string,
+  instance: InstanceIdentity = {},
+): string {
   const v = encodeURIComponent(version);
+  // The name before the page loads, and under its icon on a Home Screen.
+  const name = escapeHtml(instance.name ?? "helm");
+  const title = instance.name ? `${name} · helm` : "helm";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -152,13 +179,13 @@ function shell(version: string): string {
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
 <meta name="color-scheme" content="light dark">
 <meta name="helm-version" content="${version.replace(/[^\w.:+-]/g, "")}">
-<title>helm</title>
+<title>${title}</title>
 <link rel="icon" type="image/svg+xml" href="/favicon.svg">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="helm">
+<meta name="apple-mobile-web-app-title" content="${name}">
 <link rel="stylesheet" href="/assets/app.css?v=${v}">
 <script type="module" src="/assets/app.js?v=${v}"></script>
 </head>
@@ -821,7 +848,7 @@ export function createHandler(options: WebServerOptions) {
     const files = assets.files;
     switch (url.pathname) {
       case "/":
-        return new Response(shell(version), {
+        return new Response(shell(version, host.instance()), {
           headers: headers("text/html; charset=utf-8", hostHeader),
         });
       case "/assets/app.js":
@@ -834,7 +861,7 @@ export function createHandler(options: WebServerOptions) {
         });
       case "/favicon.svg":
         if (files.favicon === undefined) break;
-        return new Response(files.favicon, {
+        return new Response(favicon(files.favicon, host.instance()), {
           headers: headers("image/svg+xml", hostHeader),
         });
       case "/apple-touch-icon.png":
@@ -843,7 +870,7 @@ export function createHandler(options: WebServerOptions) {
           headers: headers("image/png", hostHeader),
         });
       case "/manifest.webmanifest":
-        return new Response(JSON.stringify(MANIFEST), {
+        return new Response(JSON.stringify(manifest(host.instance())), {
           headers: headers("application/manifest+json", hostHeader),
         });
       case "/sw.js":

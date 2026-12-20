@@ -83,6 +83,8 @@ import {
   KeepAwake,
   type KeepAwakeConfig,
 } from "./keep-awake.ts";
+import { Instance } from "./instance.ts";
+import { hasIdentity, type InstanceIdentity } from "../shared/instance.ts";
 import {
   BURN_KINDS as METERED_KINDS,
   CARRY_ON_TEXT,
@@ -488,6 +490,7 @@ import {
   type SetBrowserCommand,
   type SetDeadlineCommand,
   type SetGroupCommand,
+  type SetInstanceCommand,
   type SetKeepAwakeCommand,
   type SetMachineCommand,
   type SetParkedCommand,
@@ -607,6 +610,8 @@ export interface HostConfig {
   topTierModels?: string[] | null;
   /** Profiles pinned to a colour on the page. Left out, by their names. */
   profileColors?: Record<string, number> | null;
+  /** This helm's name, mark and colour, before the page sets any. */
+  instance?: InstanceIdentity;
   /**
    * Whether an agent looks at the sessions the human starts, now and then,
    * and suggests templates. Left out, it does not; asked from the page, it
@@ -1408,6 +1413,7 @@ export class AgentHost implements HostApi {
   /** Quiet mode: a demo, a low battery (docs/quiet.md). */
   #quiet: Quiet;
   #keepAwake: KeepAwake | null = null;
+  #instance: Instance;
   #indicator: Indicator | null = null;
   #indicatorConfig: IndicatorConfig | null;
   #indicatorSpawn: IndicatorSpawn | undefined;
@@ -1742,6 +1748,10 @@ export class AgentHost implements HostApi {
         ...(options.cpuSpawn ? { spawn: options.cpuSpawn } : {}),
       });
     }
+    this.#instance = new Instance(
+      options.store.database,
+      options.config.instance ?? {},
+    );
     if (options.keepAwake && options.power && !options.config.trial) {
       this.#keepAwake = new KeepAwake({
         db: options.store.database,
@@ -2718,6 +2728,10 @@ export class AgentHost implements HostApi {
     ]);
   }
 
+  instance(): InstanceIdentity {
+    return this.#instance.identity();
+  }
+
   describe(): HostDescription {
     const machines = this.#machines?.list() ?? [];
     return {
@@ -2751,6 +2765,9 @@ export class AgentHost implements HostApi {
       idleSweep: this.#idleSweep.status(),
       quiet: this.#quietStatus(),
       ...(this.#keepAwake ? { keepAwake: this.#keepAwake.status() } : {}),
+      ...(hasIdentity(this.#instance.identity())
+        ? { instance: this.#instance.identity() }
+        : {}),
       ...(this.#config.workspaces &&
           Object.keys(this.#config.workspaces).length > 0
         ? { workspaces: this.#config.workspaces }
@@ -5143,7 +5160,8 @@ export class AgentHost implements HostApi {
         command.kind === "start-team" || command.kind === "team" ||
         command.kind === "spare-offer" ||
         command.kind === "set-quiet" || command.kind === "route" ||
-        command.kind === "set-keep-awake" || command.kind === "idle-sweep"
+        command.kind === "set-keep-awake" || command.kind === "idle-sweep" ||
+        command.kind === "set-instance"
       ? null
       : command.kind === "start" || command.kind === "red-ci" ||
           command.kind === "spend-spare"
@@ -5220,6 +5238,10 @@ export class AgentHost implements HostApi {
       // Belongs to no session: where the form starts a repository's next.
       outcome = (async () =>
         await Promise.resolve(this.#setRepoWorktree(command)))();
+    } else if (command.kind === "set-instance") {
+      // Belongs to no session: what the user calls this helm.
+      outcome = (async () =>
+        await Promise.resolve(this.#setInstance(command)))();
     } else if (command.kind === "set-keep-awake") {
       // Belongs to no session: the user's own switch.
       outcome = (async () => {
@@ -5827,6 +5849,30 @@ export class AgentHost implements HostApi {
     };
   }
 
+  #setInstance(command: SetInstanceCommand): Record<string, unknown> {
+    if (
+      promptOrigin(command.issuedBy).kind !== "human" ||
+      command.issuedBy.startsWith("session:")
+    ) {
+      throw new CommandError(
+        "not-the-user",
+        "Only the user names this helm.",
+      );
+    }
+    let instance: InstanceIdentity;
+    try {
+      instance = this.#instance.set({
+        ...(command.name !== null ? { name: command.name } : {}),
+        ...(command.mark !== null ? { mark: command.mark } : {}),
+        ...(command.color !== null ? { color: command.color } : {}),
+      });
+    } catch (error) {
+      throw new CommandError("bad-instance", (error as Error).message);
+    }
+    this.#notify({ type: "instance", instance });
+    return { instance };
+  }
+
   #run(
     command: Exclude<
       Command,
@@ -5841,6 +5887,7 @@ export class AgentHost implements HostApi {
       | TemplateCommand
       | SetQuietCommand
       | SetKeepAwakeCommand
+      | SetInstanceCommand
       | SaveDreamCommand
       | RankDreamsCommand
       | RemoveAllowRuleCommand

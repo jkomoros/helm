@@ -158,6 +158,26 @@ it may use**; then each command is subject to the session's permission mode.
 [docs/machines.md](docs/machines.md) has the design, how to move helm itself to
 another Mac, and what comes next.
 
+### More than one helm
+
+A helm can carry a name ("work", "cloud"), a mark (one emoji or a short glyph)
+and an accent colour, each optional, so that two helms open side by side are
+told apart at a glance. The sidebar's header shows the mark and name in place of
+"helm", with a swatch and a rule in the colour; the tab's title leads with the
+mark and ends with the name ("W Fix scroll · work"); the tab's icon takes the
+colour; the Mac app's Dock icon carries the mark (or the name's first letter) on
+a disc of the colour, opposite the count of what waits on you; and an app added
+to a phone's Home Screen is labelled with the name (iOS keeps the icon it saved
+when the app was added, so only the label says which). Set them in the config:
+
+```json
+"instance": { "name": "work", "mark": "W", "color": "#3a7be0" }
+```
+
+or from the page, under **More → Name this helm…**. What the page sets is kept
+in the data directory and wins over the config; saving it all empty goes back to
+the config's. With none set, helm looks as it always has.
+
 ### A browser
 
 helm can keep a Chrome of its own, which you sign in to and a session you allow

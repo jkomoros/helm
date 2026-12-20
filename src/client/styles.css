@@ -627,16 +627,7 @@ pre code {
   padding: 8px;
 }
 
-/*
- * Short of room, New drops its key hint (its tooltip still names the key):
- * when the Claims count takes room too, and on any narrow header.
- */
-@container (max-width: 340px) {
-  .sidebar header:has(.claims-next) .new-button kbd.key {
-    display: none;
-  }
-}
-
+/* Short of room, New drops its key hint (its tooltip still names the key). */
 @container (max-width: 280px) {
   .sidebar header .new-button kbd.key {
     display: none;
@@ -651,6 +642,94 @@ pre code {
   text-overflow: ellipsis;
   font-weight: 700;
   letter-spacing: 0.02em;
+}
+
+/*
+ * A named helm (src/shared/instance.ts): its mark and name, with its colour
+ * as a rule along the top of the header, so two helms side by side differ at
+ * a glance. Unnamed, the brand is the plain "helm" above, which gives way
+ * first. Named, New's key hint (its tooltip still names the key) gives way to
+ * the name, and the mark never does; a long name is cut short with an
+ * ellipsis, whole in the tab's title and the brand's tooltip.
+ */
+.brand.named,
+.brand.colored {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.brand.named {
+  min-width: 2.4em;
+}
+
+.sidebar header:has(.brand.named) .new-button kbd.key {
+  display: none;
+}
+
+.brand .instance-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.brand .instance-mark {
+  flex: none;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.sidebar header.instance-colored {
+  box-shadow: inset 0 3px 0 var(--instance);
+}
+
+.instance-sheet .instance-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.instance-sheet .instance-field input:not([type]) {
+  flex: 1;
+  min-width: 0;
+}
+
+.instance-sheet .instance-color label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.instance-sheet input[type="checkbox"] {
+  flex: none;
+  width: auto;
+}
+
+.instance-sheet input[type="color"] {
+  flex: none;
+  width: 44px;
+  height: 28px;
+  padding: 2px;
+}
+
+.instance-sheet .instance-mark-input {
+  max-width: 10em;
+}
+
+.instance-sheet .instance-error:empty {
+  display: none;
+}
+
+.instance-sheet .instance-error {
+  color: var(--error);
+}
+
+.instance-sheet .quiet-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 
 .link {
@@ -689,25 +768,24 @@ pre code {
 }
 
 .header-more {
+  position: relative;
   font-size: 18px;
   line-height: 1;
 }
 
-/* What waits in Claims, on the header itself: it opens the queue. */
-.claims-next {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  width: auto;
-  padding: 0 3px;
-}
-
-.claims-next .held-count {
-  min-width: 17px;
-  padding: 0 4px;
-  font-size: 10.5px;
-  line-height: 16px;
+/*
+ * Something waits in Claims: a dot on More, where Claims is, rather than a
+ * count of its own taking the header's room.
+ */
+.header-more.claims-waiting::after {
+  content: "";
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--waiting);
 }
 
 .new-button {

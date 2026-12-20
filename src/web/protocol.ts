@@ -82,6 +82,7 @@ import {
 } from "../host/types.ts";
 
 import type { UpdateStatus } from "../shared/update.ts";
+import type { InstanceIdentity } from "../shared/instance.ts";
 export type { UpdateFailure, UpdateStatus } from "../shared/update.ts";
 
 export type ServerMessage =
@@ -141,6 +142,8 @@ export type ServerMessage =
   | { type: "quiet"; quiet: QuietStatus }
   /** Keep awake changed: switched, or began or stopped holding. */
   | { type: "keep-awake"; keepAwake: KeepAwakeStatus }
+  /** This helm's name, mark or colour changed; `{}` for none. */
+  | { type: "instance"; instance: InstanceIdentity }
   /** What helm and its sessions use of the CPU changed. */
   | { type: "load"; load: LoadStatus }
   /** A remote machine's CPU moved (`cpu-watch.ts`). */
@@ -513,6 +516,11 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
   },
   "set-quiet": { until: nullable(positive) },
   "set-keep-awake": { on: bool },
+  "set-instance": {
+    name: nullable(text(200)),
+    mark: nullable(text(200)),
+    color: nullable(text(200)),
+  },
   "red-ci": {
     repo: text(200),
     action: oneOf(["fix", "not-now", "off", "on"]),

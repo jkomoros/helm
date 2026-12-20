@@ -67,6 +67,24 @@ Configuration is optional. Copy `helm.config.example.json` to `helm.config.json`
 (not committed) to change it; `src/config.ts` documents every field. The one
 that matters for use from another device is `allowedLogins`.
 
+No agent edits `helm.config.json`, and none hands you a script to. An agent that
+wants a change calls `propose_config_change` with JSON-path edits
+(`{"path": "browser.enabled", "value": true}`, or `"remove": true`) and a
+one-line reason (`src/host/config-change.ts`). helm checks that helm would start
+on the result, and Needs you shows a card: the reason, a before/after of just
+the changed keys, and a plain warning for any key that loosens what agents may
+do or who can reach helm (`allowBypassPermissions`, `defaultMode`,
+`defaultSandbox`, `allowedLogins`, `allowedOrigins`, `port`, `dataDir`,
+`browser`, `bus`). Nothing is written until you tap **Apply**: helm copies the
+file into `<dataDir>/config-backups/` (the newest 20 are kept; never beside the
+config, where the checkout would show it as stray), writes the change to a
+temporary file beside it and renames it over, tells the agent "Applied" as your
+words, and restarts to load it once no session is mid-turn, holding new work
+meanwhile as Update when idle does. **Apply and restart now** restarts at once,
+cutting off the sessions mid-turn (the card counts them); each resumes after.
+**Decline** tells the agent no. helm reads its config only as it starts, so
+every change restarts it.
+
 ### On the tailnet
 
 helm listens on 127.0.0.1 only, always. To use it from another device:
@@ -437,7 +455,8 @@ the code falls short of it.
   what the header's model picker does and then tells the agent "Switched you to
   <model>", and **Keep** tells it the user kept the one it is on. It never
   switches without the user's tap, and a newer suggestion replaces an older one.
-  `docs/self-park.md` has the design.
+  `propose_config_change` is one too, for a change to `helm.config.json` (below,
+  "Configuration"). `docs/self-park.md` has the design.
 
 - `cli-update.ts`: a vendor CLI too old. A turn that fails because the
   provider's CLI is too old for it ("Claude Code 2.1.207 does not support this

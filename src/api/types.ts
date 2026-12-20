@@ -33,6 +33,18 @@ export interface ApiV1Info {
   workspace: string;
   scopes: ApiV1Scope[];
   providers: ProviderDescription[];
+  /**
+   * For a token: the directories it may start a session in or move one to
+   * (each with everything under it, and the linked worktrees of a
+   * repository inside one). Left out for the user's own credentials, which
+   * are not confined.
+   */
+  startDirs?: string[];
+  /**
+   * For a token: the widest mode it may start a session in or set, as
+   * `plan`, `ask`, `edits`, `auto` or `bypass`.
+   */
+  modeCeiling?: string;
 }
 
 export interface WorkspaceLoad {
@@ -110,6 +122,11 @@ export interface ApiV1ResolveNeedResponse {
 }
 
 export interface ApiV1StartSessionRequest {
+  /**
+   * From a token, a directory inside those it was given (`startDirs` of
+   * `ApiV1Info`); a token may also not send `trustDirectory`, nor
+   * `sandbox: false`, nor a `mode` wider than its `modeCeiling`.
+   */
   cwd: string;
   prompt?: string;
   title?: string;

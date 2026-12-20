@@ -14,6 +14,28 @@ import { claudeEvents, FakeDriver } from "./fake-driver.ts";
 const cwd = Deno.makeTempDirSync({ prefix: "helm-api-v1-" });
 globalThis.addEventListener("unload", () => Deno.removeSync(cwd));
 
+/**
+ * The user's own first session in a directory, since archived: what trusts
+ * the directory, which a token cannot do for itself.
+ */
+async function trustDirectory(host: AgentHost, dir: string) {
+  const started = await host.execute({
+    id: crypto.randomUUID(),
+    issuedBy: "local",
+    kind: "start",
+    cwd: dir,
+    prompt: "hello",
+    trustDirectory: true,
+  });
+  await host.execute({
+    id: crypto.randomUUID(),
+    issuedBy: "local",
+    kind: "archive",
+    sessionId: started.sessionId!,
+    archived: true,
+  });
+}
+
 async function rig(options: {
   localKey?: string;
   allowedOrigins?: string[];
@@ -34,6 +56,7 @@ async function rig(options: {
     resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: null }),
   });
   await host.start();
+  await trustDirectory(host, cwd);
   const tokens = new TokenStore(dataDir);
   const assets = new PageAssets({
     script: "/* script */",
@@ -78,11 +101,13 @@ Deno.test("/api/v1 enforces auth, scopes, CORS allowedOrigins, and workspace iso
       name: "proj-a writer",
       workspace: "proj-a",
       scopes: ["read", "sessions:write"],
+      dirs: [cwd],
     });
     const writerB = await r.tokens.create({
       name: "proj-b writer",
       workspace: "proj-b",
       scopes: ["read", "sessions:write", "needs:resolve"],
+      dirs: [cwd],
     });
 
     // Unauthenticated local request refused when localKey is set.
@@ -174,7 +199,6 @@ Deno.test("/api/v1 enforces auth, scopes, CORS allowedOrigins, and workspace iso
       cwd,
       title: "Secret A",
       prompt: "work on A",
-      trustDirectory: true,
     });
     assertEquals(rA.status, "succeeded");
     const idA = rA.sessionId!;
@@ -182,7 +206,6 @@ Deno.test("/api/v1 enforces auth, scopes, CORS allowedOrigins, and workspace iso
       cwd,
       title: "Secret B",
       prompt: "work on B",
-      trustDirectory: true,
     });
     assertEquals(rB.status, "succeeded");
     const idB = rB.sessionId!;
@@ -233,11 +256,13 @@ Deno.test("/api/v1/needs/:id/resolve resolves held acts and enforces needs:resol
       name: "writer only",
       workspace: "proj-a",
       scopes: ["read", "sessions:write"],
+      dirs: [cwd],
     });
     const resolver = await r.tokens.create({
       name: "resolver",
       workspace: "proj-a",
       scopes: ["read", "sessions:write", "needs:resolve"],
+      dirs: [cwd],
     });
     const otherWs = await r.tokens.create({
       name: "other ws",
@@ -253,7 +278,6 @@ Deno.test("/api/v1/needs/:id/resolve resolves held acts and enforces needs:resol
       cwd,
       title: "Needs test",
       prompt: "run bash",
-      trustDirectory: true,
     });
     const sessionId = started.sessionId!;
 
@@ -319,11 +343,13 @@ Deno.test("/api/v1/ws streams workspace-scoped updates and per-session events vi
       name: "ws-a",
       workspace: "proj-a",
       scopes: ["read", "sessions:write"],
+      dirs: [cwd],
     });
     const tokB = await r.tokens.create({
       name: "ws-b",
       workspace: "proj-b",
       scopes: ["read", "sessions:write"],
+      dirs: [cwd],
     });
     const clientA = new HelmClient({ baseUrl: r.baseUrl, token: tokA.token });
     const clientB = new HelmClient({ baseUrl: r.baseUrl, token: tokB.token });
@@ -366,7 +392,6 @@ Deno.test("/api/v1/ws streams workspace-scoped updates and per-session events vi
         cwd,
         title: "Private B",
         prompt: "hi B",
-        trustDirectory: true,
       });
       assertEquals(startedB.status, "succeeded");
 
@@ -375,7 +400,6 @@ Deno.test("/api/v1/ws streams workspace-scoped updates and per-session events vi
         cwd,
         title: "Visible A",
         prompt: "hi A",
-        trustDirectory: true,
       });
       const idA = startedA.sessionId!;
       await waitFor((m) => m.type === "session" && m.session.id === idA);

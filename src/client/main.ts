@@ -1,5 +1,6 @@
 /** The page's entry point: defining the elements is all it takes. */
 import "./app.ts";
+import { autosize, composerMax } from "./autosize.ts";
 
 // So that a reload while helm is restarting shows "restarting" and comes
 // back by itself, not a blank page (src/web/service-worker.ts). A WebView
@@ -15,17 +16,37 @@ navigator.serviceWorker?.register("/sw.js").catch(() => {});
 // --app-top and --app-height, which styles.css reads. Otherwise, and
 // pinch-zoomed, it is left to CSS: a height set here at any other time can go
 // stale (iOS reports one late after the screen changes shape) and leave the
-// foot of the page off the screen.
+// foot of the page off the screen. data-soft-keyboard says the keyboard is
+// up, so the session pane can give the message box the little room there is
+// (styles.css, "Typing above the iOS keyboard"). Not data-keyboard: that one
+// says a hardware keyboard has driven the device.
 const viewport = globalThis.visualViewport;
 if (viewport) {
   const root = document.documentElement.style;
+  // The message box is reshaped when the keyboard comes or goes (wider,
+  // taller allowed), so its height is measured again for its text.
+  const reshape = (up: boolean) => {
+    const root = document.documentElement;
+    if (up === (root.dataset.softKeyboard !== undefined)) return;
+    if (up) root.dataset.softKeyboard = "";
+    else delete root.dataset.softKeyboard;
+    requestAnimationFrame(() => {
+      for (
+        const box of document.querySelectorAll<HTMLTextAreaElement>(
+          ".pane.session > .composer textarea",
+        )
+      ) autosize(box, composerMax());
+    });
+  };
   const follow = () => {
     const keyboard = document.documentElement.clientHeight - viewport.height;
     if (Math.abs(viewport.scale - 1) > 0.01 || keyboard < 120) {
       root.removeProperty("--app-top");
       root.removeProperty("--app-height");
+      reshape(false);
       return;
     }
+    reshape(true);
     root.setProperty("--app-top", `${viewport.offsetTop}px`);
     root.setProperty("--app-height", `${viewport.height}px`);
   };

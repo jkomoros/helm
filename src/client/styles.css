@@ -9936,3 +9936,51 @@ helm-quick-pass-strip[hidden] {
     min-height: 40px;
   }
 }
+
+/*
+ * Typing above the iOS keyboard. The keyboard covers half a phone's screen
+ * or more (main.ts shrinks the page to the part above it and sets
+ * data-soft-keyboard), and the session's header alone would take most of
+ * what is left, leaving the message box a slot beside its buttons, cut off
+ * below. So while the keyboard is up and the composer has the focus, the
+ * header folds to the title, the box takes a row of its own at full width
+ * with its buttons under it, and it grows with its text to nearly all the
+ * room there is; the overview or chat above gives way first. Off the
+ * keyboard (and on any desktop) nothing here applies.
+ */
+:root[data-soft-keyboard] .pane.session:has(> .composer textarea:focus) {
+  > .pane-head {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  > .pane-head > :not(h1) {
+    display: none;
+  }
+
+  > :not(.composer) {
+    flex-shrink: 1;
+    min-height: 0;
+  }
+
+  > .session-body {
+    min-height: 0;
+  }
+
+  > .composer {
+    padding-top: 6px;
+    padding-bottom: 6px;
+  }
+
+  > .composer textarea {
+    order: -1;
+    flex: 1 0 100%;
+    /* The visible height less the title line and the row of buttons. */
+    max-height: calc(var(--app-height, 100dvh) - 104px);
+  }
+
+  /* The buttons' row: attach at the start, the rest at the end. */
+  > .composer > textarea + * {
+    margin-left: auto;
+  }
+}

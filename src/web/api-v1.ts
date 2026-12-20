@@ -878,6 +878,15 @@ export function createApiV1Handler(options: ApiV1Options) {
       }
       case "config": {
         if (action === "apply" || action === "apply-now") {
+          const config = isRecord(data.config) ? data.config : {};
+          const proposal = typeof config.id === "string" ? config.id : "";
+          if (!proposal) {
+            return {
+              ok: false,
+              code: "stale-need",
+              message: "The proposed config change is missing.",
+            };
+          }
           return {
             ok: true,
             command: {
@@ -885,6 +894,7 @@ export function createApiV1Handler(options: ApiV1Options) {
               issuedBy,
               kind: "apply-config",
               sessionId: need.sessionId,
+              proposal,
               ...(action === "apply-now" ? { now: true } : {}),
             },
           };

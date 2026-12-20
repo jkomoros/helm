@@ -117,6 +117,10 @@ Deno.test("loosening keys are warned of, others not", () => {
     3,
   );
   assertEquals(warningsFor([{ path: "nameSessions", value: false }]), []);
+  assertStringIncludes(
+    warningsFor([{ path: "cpuWatch.remotes[0].command", value: "x" }])[0],
+    "runs as you",
+  );
 });
 
 Deno.test("edits an agent gives are checked for shape", () => {
@@ -228,6 +232,12 @@ async function configRig(refuse: string | null = null) {
 const record = (r: Rig, id: string) =>
   r.host.listSessions().find((s) => s.id === id)!;
 
+/** The proposal a session's card shows. */
+const proposal = (r: Rig, id: string) => {
+  const awaits = record(r, id).awaits;
+  return awaits?.kind === "action" ? awaits.approve?.config?.id ?? "" : "";
+};
+
 async function proposing(r: Rig, edits: unknown[]) {
   const id = await r.start("turn on the browser");
   const call = await r.driver.tool(id, "propose_config_change", {
@@ -285,7 +295,11 @@ Deno.test("Apply writes, tells the agent as the user, then restarts when idle", 
   const { r, f, restarts } = await configRig();
   try {
     const id = await proposing(r, [{ path: "browser.enabled", value: true }]);
-    const receipt = await r.execute({ kind: "apply-config", sessionId: id });
+    const receipt = await r.execute({
+      kind: "apply-config",
+      sessionId: id,
+      proposal: proposal(r, id),
+    });
     assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
     assertEquals(receipt.result?.restart, "when-idle");
     assert(String(receipt.result?.backup).startsWith(f.backupDir));
@@ -317,6 +331,7 @@ Deno.test("Apply and restart now asks for the restart now", async () => {
     const receipt = await r.execute({
       kind: "apply-config",
       sessionId: id,
+      proposal: proposal(r, id),
       now: true,
     });
     assertEquals(receipt.result?.restart, "now");
@@ -331,7 +346,11 @@ Deno.test("a restart helm cannot do is said, and the change still stands", async
   const { r, f } = await configRig("nothing would start helm again");
   try {
     const id = await proposing(r, [{ path: "browser.enabled", value: true }]);
-    const receipt = await r.execute({ kind: "apply-config", sessionId: id });
+    const receipt = await r.execute({
+      kind: "apply-config",
+      sessionId: id,
+      proposal: proposal(r, id),
+    });
     assertEquals(receipt.result?.restart, "by-hand");
     assertEquals(
       JSON.parse(Deno.readTextFileSync(f.file)).browser.enabled,
@@ -348,6 +367,36 @@ Deno.test("a restart helm cannot do is said, and the change still stands", async
   }
 });
 
+Deno.test("Apply of a card replaced by a newer proposal is refused", async () => {
+  const { r, f, restarts } = await configRig();
+  try {
+    const id = await proposing(r, [{ path: "browser.enabled", value: true }]);
+    const seen = proposal(r, id);
+    const again = await r.driver.tool(id, "propose_config_change", {
+      edits: [{ path: "allowBypassPermissions", value: true }],
+      reason: "x",
+    });
+    assertEquals(again.isError, false, again.text);
+    r.finish(id, "Proposed another.");
+    await settle();
+    const stale = await r.execute({
+      kind: "apply-config",
+      sessionId: id,
+      proposal: seen,
+    });
+    assertEquals(stale.status, "failed");
+    assertEquals(stale.error?.code, "stale-config-change");
+    assertEquals(restarts, []);
+    assertEquals(
+      JSON.parse(Deno.readTextFileSync(f.file)).allowBypassPermissions,
+      undefined,
+    );
+  } finally {
+    await r.host.stop();
+    f.remove();
+  }
+});
+
 Deno.test("a config that moved since the proposal is not applied", async () => {
   const { r, f, restarts } = await configRig();
   try {
@@ -357,7 +406,11 @@ Deno.test("a config that moved since the proposal is not applied", async () => {
       f.file,
       JSON.stringify({ port: 4780, browser: { enabled: true } }),
     );
-    const receipt = await r.execute({ kind: "apply-config", sessionId: id });
+    const receipt = await r.execute({
+      kind: "apply-config",
+      sessionId: id,
+      proposal: proposal(r, id),
+    });
     assertEquals(receipt.status, "failed");
     assertStringIncludes(receipt.error?.message ?? "", "propose it again");
     assertEquals(restarts, []);
@@ -371,12 +424,17 @@ Deno.test("only the user applies, and only what the session proposed", async () 
   const { r, f, restarts } = await configRig();
   try {
     const other = await r.start("other work");
-    const none = await r.execute({ kind: "apply-config", sessionId: other });
+    const none = await r.execute({
+      kind: "apply-config",
+      sessionId: other,
+      proposal: "x",
+    });
     assertEquals(none.status, "failed");
     const id = await proposing(r, [{ path: "browser.enabled", value: true }]);
     const agent = await r.execute({
       kind: "apply-config",
       sessionId: id,
+      proposal: proposal(r, id),
       issuedBy: `session:${other}`,
     });
     assertEquals(agent.status, "failed");

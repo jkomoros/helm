@@ -180,7 +180,7 @@ const SAMPLES: { [K in Command["kind"]]: Record<string, unknown> } = {
   "answer-overage": { sessionId: "s", decision: "deny" },
   "dismiss-archive-request": { sessionId: "s" },
   "handoff": { sessionId: "s" },
-  "apply-config": { sessionId: "s", now: true },
+  "apply-config": { sessionId: "s", proposal: "p", now: true },
   "mark-message": { sessionId: "s", label: "plan", seq: 3 },
   "decide": { sessionId: "s", mark: 1, verdict: "approve" },
   "dismiss-mark": { sessionId: "s", mark: 1, dismissed: true },

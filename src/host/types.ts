@@ -2574,6 +2574,8 @@ export interface HandoffCommand extends CommandBase {
 export interface ApplyConfigCommand extends CommandBase {
   kind: "apply-config";
   sessionId: string;
+  /** The proposal the user saw (`ConfigAsk.id`). */
+  proposal: string;
   now?: boolean;
 }
 

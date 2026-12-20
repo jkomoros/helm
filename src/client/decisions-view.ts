@@ -837,7 +837,12 @@ function configDecision(
     ).length;
   const apply = (now: boolean) => async () => {
     const receipt = await ctx.command(
-      { kind: "apply-config", sessionId: session.id, ...(now ? { now } : {}) },
+      {
+        kind: "apply-config",
+        sessionId: session.id,
+        proposal: config.id,
+        ...(now ? { now } : {}),
+      },
       busy,
     );
     if (receipt.status !== "succeeded") return;
@@ -851,7 +856,7 @@ function configDecision(
     );
   };
   return {
-    key: `config:${session.id}:${ask.act}`,
+    key: `config:${session.id}:${config.id}`,
     tone: "pitch",
     label: "Proposes a change to helm.config.json",
     ask: html`${

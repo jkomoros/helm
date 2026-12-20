@@ -4940,6 +4940,12 @@ export class AgentHost implements HostApi {
         "This session is not waiting on a change to helm's config.",
       );
     }
+    if (ask.id !== command.proposal) {
+      throw new CommandError(
+        "stale-config-change",
+        "The agent has proposed another change since; look at it again.",
+      );
+    }
     let applied: ReturnType<typeof applyChange>;
     try {
       applied = applyChange(files, ask.edits, new Date(), ask.diff);
@@ -4953,6 +4959,8 @@ export class AgentHost implements HostApi {
     const keys = ask.diff.map((row) => row.path).join(", ");
     // Told first, so that its turn is the one a restart when idle waits for,
     // and a restart now resumes it after.
+    // The change is written: a failure to tell the agent must not keep
+    // helm from loading it.
     await this.execute({
       id: this.#newId(),
       kind: "prompt",
@@ -4961,7 +4969,9 @@ export class AgentHost implements HostApi {
       text: `Applied: I changed helm.config.json (${keys}). helm restarts ` +
         `to load it${now ? " now" : " once no session is mid-turn"}. ` +
         "Don't edit the file or hand me a script for it.",
-    });
+    }).catch((error) =>
+      console.error("helm: telling a session its config change failed", error)
+    );
     const refused = files.restart(now);
     if (refused !== null) {
       this.note(

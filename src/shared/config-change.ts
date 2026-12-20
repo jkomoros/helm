@@ -41,6 +41,11 @@ export interface ConfigDiffRow {
  * key that loosens what agents may do or who can reach helm.
  */
 export interface ConfigAsk {
+  /**
+   * This proposal, as Apply names it: a newer one replaces it, and Apply of
+   * a card the user saw before then is refused.
+   */
+  id: string;
   edits: ConfigEdit[];
   diff: ConfigDiffRow[];
   warnings: string[];

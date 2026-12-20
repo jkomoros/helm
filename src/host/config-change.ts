@@ -230,13 +230,38 @@ export function diffEdits(
   return rows;
 }
 
+/**
+ * Sections of the config whose values helm runs as shell commands, as the
+ * user and outside any sandbox (ref readers, deploy targets, the indicator,
+ * remote CPU watches, red CI checks, lifecycle checks).
+ */
+const RUNS_COMMANDS = new Set([
+  "selfPark",
+  "indicator",
+  "cpuWatch",
+  "redCi",
+  "lifecycle",
+  "lifecycleWatch",
+  "quiet",
+]);
+
 /** A warning line for each loosening key the edits touch. */
 export function warningsFor(edits: readonly ConfigEdit[]): string[] {
   const out = new Set<string>();
   for (const edit of edits) {
-    const first = parsePath(edit.path)[0];
+    const segments = parsePath(edit.path);
+    const first = segments[0];
     if (typeof first === "string" && Object.hasOwn(LOOSENING, first)) {
       out.add(LOOSENING[first]);
+    }
+    if (
+      typeof first === "string" && RUNS_COMMANDS.has(first) &&
+      edit.remove !== true
+    ) {
+      out.add(
+        `${first} holds commands helm runs as you, outside any sandbox: ` +
+          "read every one before you apply.",
+      );
     }
   }
   return [...out];
@@ -317,7 +342,12 @@ export function previewChange(
   if (problem !== null) {
     throw new ConfigChangeError(`helm would not start on it: ${problem}`);
   }
-  return { edits: [...edits], diff, warnings: warningsFor(edits) };
+  return {
+    id: crypto.randomUUID(),
+    edits: [...edits],
+    diff,
+    warnings: warningsFor(edits),
+  };
 }
 
 /**

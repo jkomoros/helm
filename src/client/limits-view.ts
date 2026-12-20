@@ -616,7 +616,7 @@ function spareOffer(
       <div class="usage-spare-offer going">
         <button
           type="button"
-          class="plain spare-reveal"
+          class="bare spare-reveal"
           title="Show the sessions spending it: each is marked with a spark"
           @click="${() => ctx.revealSpare(going)}"
         >${icon("spark")} Spending spare quota · stops ${resetGlance(

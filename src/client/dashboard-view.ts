@@ -201,7 +201,7 @@ function needView(need: DashboardNeed, ctx: DashboardCtx): TemplateResult {
         ${hasCards
           ? html`
             <button
-              class="plain dash-answer"
+              class="pill dash-answer"
               aria-expanded="${need.open}"
               title="${need.open ? "Fold" : "Answer here"}"
               @click="${() => ctx.toggle(need.session.id)}"

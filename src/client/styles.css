@@ -47,6 +47,18 @@
   --model-version: #94700a;
   --code: #efede8;
   --radius: 8px;
+  /* Buttons: see "Buttons", the one place a button's look is set. */
+  --btn-radius: 6px;
+  --btn-pad: 5px 11px;
+  --btn-quiet-pad: 2px 4px;
+  --btn-small-pad: 2px 8px;
+  --btn-small-font: 12.5px;
+  --btn-large-pad: 6px 14px;
+  --btn-large-font: 14px;
+  --btn-large-min: 36px;
+  --btn-icon-width: 28px;
+  --btn-icon-height: 32px;
+  --btn-touch: 44px;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
 }
@@ -163,7 +175,6 @@ helm-context-menu {
   display: contents;
 }
 
-button,
 input,
 select,
 textarea {
@@ -171,12 +182,12 @@ textarea {
   color: inherit;
 }
 
-button,
+/* A select is drawn as a default button is: see "Buttons" below. */
 select {
   border: 1px solid var(--line);
   background: var(--raised);
-  border-radius: 6px;
-  padding: 5px 11px;
+  border-radius: var(--btn-radius);
+  padding: var(--btn-pad);
   cursor: pointer;
 }
 
@@ -277,6 +288,46 @@ select optgroup {
   color: var(--model-version);
 }
 
+/*
+ * Buttons: the one place a button's look is set.
+ *
+ * Why: buttons styled one rule at a time drifted apart (the new-session
+ * form's "Find its session" stood beside Start at another height, padding and
+ * size). Every button now takes its look from here: the base below, which is
+ * the default (secondary) button, and a few named variants. A rule elsewhere
+ * places a button (margin, flex, position, colour of its words) but does not
+ * set its padding, height, radius, font size, border or background:
+ * test/button_system_test.ts fails if one does, outside its short allowlist
+ * of components that are not drawn as buttons at all (rail rows, menu items,
+ * segmented toggles).
+ *
+ *   (none)       the default button: bordered, raised.
+ *   .primary     the one main act of a form or card: filled with the accent.
+ *   .danger      stops or ends something: the error colour.
+ *   .plain       quiet: words only, muted, no border or fill.
+ *   .text-link   quiet, in the accent colour: reads as a link.
+ *   .pill        a chip-shaped small button, round-ended.
+ *   .icon-button an icon only, square-ish.
+ *   .bare        not drawn as a button at all: a row, a tab, a chip whose
+ *                component styles it (and is on the test's allowlist).
+ * Sizes: .small (dense rows, meta lines), .large (a form's or a question's
+ * main buttons). Modifier: .flush, a quiet button with no side padding, so
+ * its words line up with the text above them. State: .current, the chosen
+ * one of a set.
+ *
+ * A context may retune a size by its custom property (the rail sets
+ * --btn-small-font to its own meta size), never by restyling the buttons.
+ */
+button {
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--line);
+  background: var(--raised);
+  border-radius: var(--btn-radius);
+  padding: var(--btn-pad);
+  cursor: pointer;
+}
+
 button:disabled {
   opacity: 0.55;
   cursor: default;
@@ -289,14 +340,45 @@ button.primary {
   font-weight: 600;
 }
 
+button.current:not(.bare) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+button.small {
+  padding: var(--btn-small-pad);
+  font-size: var(--btn-small-font);
+}
+
+button.large {
+  min-height: var(--btn-large-min);
+  padding: var(--btn-large-pad);
+  font-size: var(--btn-large-font);
+}
+
+button.pill {
+  padding: var(--btn-small-pad);
+  border-radius: 999px;
+  font-size: var(--btn-small-font);
+}
+
+button.pill.current {
+  background: color-mix(in srgb, var(--accent) 12%, var(--raised));
+}
+
 button.plain,
+button.text-link,
 a.plain {
   border: none;
   background: none;
-  padding: 2px 4px;
+  padding: var(--btn-quiet-pad);
   color: var(--muted);
   text-decoration: none;
   cursor: pointer;
+}
+
+button.text-link {
+  color: var(--accent);
 }
 
 button.plain:hover,
@@ -304,22 +386,78 @@ a.plain:hover {
   color: var(--text);
 }
 
+button.text-link:hover {
+  text-decoration: underline;
+}
+
+button.plain.flush,
+button.text-link.flush {
+  padding-left: 0;
+  padding-right: 0;
+}
+
+/* After the quiet ones: a quiet Stop is still red. */
+button.danger {
+  border-color: var(--error);
+  color: var(--error);
+}
+
+/* Base weight, so a rule that places one (absolute, in a corner) wins. */
+button:where(.icon-button) {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--btn-icon-width);
+  height: var(--btn-icon-height);
+  padding: 0;
+  color: var(--muted);
+}
+
+button:where(.icon-button):hover {
+  color: var(--text);
+}
+
+/* No more weight than the base, so the component's own rules win. */
+button:where(.bare) {
+  border: none;
+  border-radius: 0;
+  background: none;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: inherit;
+}
+
 /*
  * Where a finger presses, a text button answers a finger's width around its
- * words, without taking that room from the layout. :where() keeps any rule
- * that places a button elsewhere in charge of it.
+ * words, without taking that room from the layout, and the big buttons grow
+ * to a finger's height. :where() keeps any rule that places a button
+ * elsewhere in charge of it.
  */
 @media (pointer: coarse) {
-  :where(button.plain, a.plain) {
+  :where(button.plain, button.text-link, a.plain) {
     position: relative;
   }
 
-  :where(button.plain, a.plain)::after {
+  :where(button.plain, button.text-link, a.plain)::after {
     content: "";
     position: absolute;
     inset: -8px -4px;
   }
+
+  button.large {
+    min-height: var(--btn-touch);
+  }
+
+  button:where(.icon-button) {
+    width: 36px;
+    height: 36px;
+  }
 }
+
+/* The end of "Buttons". */
 
 input,
 textarea {
@@ -588,6 +726,8 @@ pre code {
  */
 .sidebar {
   --rail-font: 13px;
+  /* Small and pill buttons in the rail take its meta size. */
+  --btn-small-font: var(--rail-meta);
   --rail-meta: 11.5px;
   --rail-small: 10.5px;
   --rail-leading: 1.35;
@@ -769,22 +909,6 @@ pre code {
   vertical-align: -0.125em;
 }
 
-.icon-button {
-  position: relative;
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 32px;
-  padding: 0;
-  color: var(--muted);
-}
-
-.icon-button:hover {
-  color: var(--text);
-}
-
 .header-more {
   position: relative;
   font-size: 18px;
@@ -837,11 +961,6 @@ pre code {
 }
 
 @media (pointer: coarse) {
-  .icon-button {
-    width: 36px;
-    height: 36px;
-  }
-
   /* Taller for a finger, not wider: its words are tap target enough. */
   .new-button {
     height: 36px;
@@ -2489,7 +2608,6 @@ option.reserve {
 .earlier {
   display: block;
   margin: 0 auto 14px;
-  font-size: 12.5px;
   color: var(--muted);
 }
 
@@ -2848,8 +2966,6 @@ details.bus[open] .bus-who {
 .chip {
   display: inline-block;
   margin-top: -4px;
-  font-size: 12.5px;
-  border-radius: 999px;
   color: var(--accent);
 }
 
@@ -3063,9 +3179,6 @@ details.bus[open] .bus-who {
 
 .decision-more {
   align-self: flex-start;
-  padding: 0;
-  font-size: 12.5px;
-  color: var(--accent);
 }
 
 .decision-answers {
@@ -3075,9 +3188,6 @@ details.bus[open] .bus-who {
 }
 
 .decision-answers button {
-  min-height: 36px;
-  padding: 6px 14px;
-  font-size: 14px;
   text-align: left;
 }
 
@@ -3104,11 +3214,6 @@ details.bus[open] .bus-who {
   padding: 7px 10px;
 }
 
-.decision-reply > button:not(.attach) {
-  min-height: 36px;
-  padding: 6px 14px;
-}
-
 .decision-reply > .attach {
   align-self: center;
   padding: 6px;
@@ -3132,9 +3237,7 @@ details.bus[open] .bus-who {
 }
 
 .decision-quiet button {
-  padding: 0;
   color: var(--muted);
-  font-size: 12.5px;
 }
 
 @media (max-width: 760px) {
@@ -3148,7 +3251,6 @@ details.bus[open] .bus-who {
 
   .decision-answers button {
     flex: 1 1 100%;
-    min-height: 44px;
   }
 
   .decision-reply {
@@ -3161,7 +3263,6 @@ details.bus[open] .bus-who {
   }
 
   .decision-reply > button:not(.attach) {
-    min-height: 44px;
     margin-left: auto;
   }
 
@@ -3331,16 +3432,10 @@ details.bus[open] .bus-who {
 }
 
 .held .question-tab {
-  padding: 3px 9px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: 12.5px;
   color: var(--muted);
 }
 
 .held .question-tab.current {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 12%, var(--raised));
   color: var(--text);
 }
 
@@ -3429,11 +3524,6 @@ details.bus[open] .bus-who {
 
 .composer .tell-me.on .icon-bell-filled {
   display: inline-block;
-}
-
-.stop {
-  border-color: var(--error);
-  color: var(--error);
 }
 
 /* New session */
@@ -3531,10 +3621,7 @@ details.bus[open] .bus-who {
 }
 
 .new-session .folder-near button {
-  padding: 0;
   font-family: var(--mono);
-  font-size: 13px;
-  color: var(--accent);
 }
 
 .new-session .hint {
@@ -3545,7 +3632,6 @@ details.bus[open] .bus-who {
 
 .new-session button.primary {
   align-self: flex-start;
-  padding: 8px 22px;
 }
 
 .new-session .template-bar {
@@ -3577,28 +3663,12 @@ details.bus[open] .bus-who {
   margin-top: -6px;
 }
 
-.new-session .template-chip {
-  padding: 2px 10px;
-  font-size: 12.5px;
-  border: 1px solid var(--accent);
-  border-radius: 999px;
-  background: none;
+/* A template chip is a pill; one that clearly fits is offered first, filled. */
+.new-session .template-chip:not(.primary) {
   color: var(--accent);
-  cursor: pointer;
 }
 
-.new-session .template-chip:hover {
-  background: var(--raised);
-}
-
-/* A template that clearly fits: offered first, filled. */
-.new-session .template-chip.strong {
-  background: var(--accent);
-  color: var(--accent-text);
-  font-weight: 600;
-}
-
-.new-session .template-chip.strong:hover {
+.new-session .template-chip.primary:hover {
   filter: brightness(1.1);
 }
 
@@ -3845,18 +3915,6 @@ details.bus[open] .bus-who {
   color: var(--accent);
 }
 
-.quiet-banner.quiet-near button,
-.quiet-banner.quiet-imminent button {
-  min-height: 34px;
-  padding: 0 14px;
-  font-size: 14px;
-}
-
-.quiet-banner.loud button.plain {
-  border: 1px solid var(--accent);
-  border-radius: var(--radius);
-}
-
 /* The last minute: pulsing. */
 .quiet-banner.quiet-imminent {
   animation: quiet-pulse 1s ease-in-out infinite;
@@ -3972,7 +4030,6 @@ details.bus[open] .bus-who {
   min-width: 0;
   min-height: 0;
   margin-left: 6px;
-  padding: 4px;
   line-height: 1;
 }
 
@@ -4031,13 +4088,7 @@ details.bus[open] .bus-who {
 }
 
 .toast .link-button {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--accent);
-  font: inherit;
   font-weight: 600;
-  cursor: pointer;
 }
 
 /* Feedback */
@@ -4404,7 +4455,6 @@ details.bus[open] .bus-who {
   position: absolute;
   top: 6px;
   right: 12px;
-  border-radius: 6px;
 }
 
 .details-toggle .rail-fill {
@@ -4615,8 +4665,6 @@ details.bus[open] .bus-who {
 }
 
 .clamp-toggle {
-  font-size: 12.5px;
-  color: var(--accent);
   margin-bottom: 4px;
 }
 
@@ -4846,7 +4894,6 @@ pre.kv-value {
 
 button.plain.needs {
   color: color-mix(in srgb, var(--waiting) 82%, var(--text));
-  padding: 0;
   text-align: left;
 }
 
@@ -4921,13 +4968,8 @@ ol.dream-list > .dream::before {
 .dream-title {
   flex: 1 1 220px;
   min-width: 0;
-  background: none;
-  border: none;
-  padding: 0;
   text-align: left;
   color: var(--text);
-  font: inherit;
-  cursor: pointer;
 }
 
 .dream-tags {
@@ -5030,11 +5072,6 @@ ol.dream-list > .dream::before {
   margin-top: 18px;
   border-bottom: 1px solid var(--line);
   padding-bottom: 6px;
-}
-
-.claim-tabs button.current {
-  border-color: var(--accent);
-  color: var(--accent);
 }
 
 .claim-tabs .count {
@@ -5358,12 +5395,6 @@ ol.dream-list > .dream::before {
   color: var(--muted);
 }
 
-.claim-actions button.current,
-.claim .options button.current {
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
 .claim .agent-turn {
   margin: 0 0 4px;
   font-size: 12.5px;
@@ -5396,8 +5427,6 @@ ol.dream-list > .dream::before {
 
 .claim-link button {
   margin-left: 6px;
-  padding: 1px 8px;
-  font-size: 12px;
 }
 
 .claim-history code {
@@ -5742,7 +5771,6 @@ helm-info[open] .info-bubble {
 
 .worktree-default {
   margin-left: auto;
-  font-size: 12px;
 }
 
 /* The overview: the view a session opens in (overview-view.ts) */
@@ -5921,8 +5949,6 @@ helm-info[open] .info-bubble {
 
 button.plain.fam-more {
   flex: none;
-  padding: 0 4px;
-  font-size: 12px;
 }
 
 .ov-goal {
@@ -5996,8 +6022,6 @@ button.plain.fam-more {
 }
 
 .ov-goal .goal-empty {
-  padding: 0;
-  font-size: 13px;
   color: var(--muted);
   font-style: italic;
 }
@@ -6088,7 +6112,6 @@ button.plain.fam-more {
 /* ✕ on a mark: takes it off the overview. */
 .mark-dismiss {
   margin-left: auto;
-  padding: 0 6px;
   color: var(--muted);
   line-height: 1.4;
 }
@@ -6116,7 +6139,6 @@ button.plain.fam-more {
 .ov-settled .settled-line {
   flex: 1;
   min-width: 0;
-  padding: 4px 0;
   text-align: left;
   color: inherit;
   overflow-wrap: anywhere;
@@ -6130,9 +6152,6 @@ button.plain.fam-more {
 .ov-earlier {
   display: block;
   margin: 0 0 8px;
-  padding: 2px 0;
-  color: var(--muted);
-  font-size: 12.5px;
 }
 
 /* A stale mark, opened from its line: history, not a to-do. Nothing in it
@@ -6261,6 +6280,9 @@ button.plain.fam-more {
 .assumption-claim,
 .assumption-state {
   margin-left: auto;
+}
+
+.assumption-state {
   font-size: 12.5px;
 }
 
@@ -6321,7 +6343,6 @@ button.plain.fam-more {
 .assumption-fold {
   display: block;
   margin: 2px 0;
-  font-size: 12.5px;
 }
 
 .ov-work > header {
@@ -6773,7 +6794,6 @@ button.plain.fam-more {
 
 .quote-chip > button {
   flex: none;
-  padding: 2px 6px;
 }
 
 .comment-pop {
@@ -7268,7 +7288,6 @@ button.plain.fam-more {
 
 .ov-progress button.more {
   margin-top: 4px;
-  font-size: 12.5px;
 }
 
 /* The turn before's last word, while a new turn runs: folded to a line. */
@@ -7426,9 +7445,6 @@ button.primary kbd.key {
 
 .nudge-close {
   margin-left: 10px;
-  padding: 0 2px;
-  color: var(--muted);
-  cursor: pointer;
 }
 
 /*
@@ -7607,30 +7623,6 @@ nav[tabindex="-1"]:focus,
   gap: 6px;
 }
 
-.idle-sweep .sweep-actions button.plain {
-  padding: 2px 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  color: var(--text);
-  background: var(--raised);
-  font-size: var(--rail-meta);
-}
-
-.idle-sweep .sweep-actions button.plain:hover:not(:disabled) {
-  border-color: var(--waiting);
-}
-
-/* The rest, folded under one quiet line. */
-.idle-sweep .sweep-fold button.plain {
-  padding: 2px 0;
-  color: var(--muted);
-  font-size: var(--rail-meta);
-}
-
-.idle-sweep .sweep-fold button.plain:hover {
-  color: var(--text);
-}
-
 /* Each of the rest: one compact muted line. */
 .idle-sweep .sweep-row {
   display: flex;
@@ -7661,11 +7653,7 @@ nav[tabindex="-1"]:focus,
 
 .idle-sweep .sweep-row button.plain {
   flex: none;
-  padding: 0 6px;
   margin: 0;
-  border: none;
-  color: var(--muted);
-  font-size: var(--rail-meta);
 }
 
 .idle-sweep .sweep-row button.plain:hover:not(:disabled) {
@@ -7673,12 +7661,8 @@ nav[tabindex="-1"]:focus,
   text-decoration: underline;
 }
 
-.idle-sweep .sweep-foot button.plain {
-  padding: 1px 8px;
+.idle-sweep .sweep-foot button.pill {
   margin-right: 4px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: var(--rail-meta);
 }
 
 .idle-sweep .sweep-foot {
@@ -7691,11 +7675,7 @@ nav[tabindex="-1"]:focus,
   color: var(--muted);
 }
 
-button.plain.parked-chip {
-  padding: 1px 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: var(--rail-meta);
+.parked-chip {
   color: var(--muted);
 }
 
@@ -7870,8 +7850,6 @@ button.plain.parked-chip {
   right: 10px;
   top: 50%;
   transform: translateY(-50%);
-  font-size: 12px;
-  padding: 3px 8px;
 }
 
 .switcher li.selected {
@@ -8727,7 +8705,6 @@ helm-browser-view {
   gap: 8px;
   min-width: 0;
   max-width: 70%;
-  padding: 0;
   text-align: left;
 }
 
@@ -8741,12 +8718,6 @@ helm-browser-view {
 
 .answer-card.folded > header {
   margin-bottom: 0;
-}
-
-.answer-card .answer-ack {
-  padding: 0 6px;
-  color: var(--accent);
-  font-weight: 600;
 }
 
 .answer-card .card-copy + .answer-ack {
@@ -8966,11 +8937,6 @@ helm-browser-view {
   padding-left: 14px;
 }
 
-.running-actions button {
-  font-size: 12px;
-  padding: 2px 0;
-}
-
 /* Quota spend (24h): spend-view.ts */
 .spend-body {
   flex: 1;
@@ -9181,18 +9147,6 @@ helm-browser-view {
   color: var(--muted);
 }
 
-.offer-keep {
-  font-size: 0.85em;
-  color: var(--accent);
-  cursor: pointer;
-}
-
-.offer-more {
-  color: var(--accent);
-  cursor: pointer;
-  padding: 4px 0;
-}
-
 .offer-empty {
   color: var(--muted);
 }
@@ -9228,12 +9182,6 @@ helm-browser-view {
 }
 
 .usage-spare-offer .spare-reveal {
-  font: inherit;
-  color: inherit;
-  background: none;
-  border: 0;
-  padding: 0;
-  cursor: pointer;
   text-align: left;
 }
 
@@ -9249,13 +9197,6 @@ helm-browser-view {
 
 .answer-card .answer-reply {
   margin-top: 10px;
-}
-
-/* Got it, an answer card's main act: an accent button, as Done is. */
-.answer-card .answer-ack.primary {
-  padding: 2px 10px;
-  font-size: 12px;
-  color: var(--accent-text);
 }
 
 .answer-card.quiet .answer-ack.primary {
@@ -9324,8 +9265,6 @@ helm-browser-view {
 .answers-earlier {
   display: block;
   margin: 0 0 6px auto;
-  font-size: 11.5px;
-  color: var(--muted);
 }
 
 /* An answer seen long enough to count as read: kept until the user leaves. */
@@ -9452,11 +9391,6 @@ helm-quick-pass-strip[hidden] {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted);
-}
-
-.quick-pass-strip button.plain {
-  padding: 1px 6px;
-  font-size: 12.5px;
 }
 
 .quick-pass-confirm {
@@ -9628,14 +9562,8 @@ helm-quick-pass-strip[hidden] {
   margin-top: 4px;
 }
 
-.awaiting .awaiting-actions button {
-  padding: 1px 8px;
-  font-size: var(--rail-meta);
-}
-
-.awaiting .awaiting-actions button.plain {
-  border: 1px solid var(--line);
-  border-radius: 999px;
+.awaiting .awaiting-actions button.pill {
+  color: var(--muted);
 }
 
 /*
@@ -9783,10 +9711,6 @@ helm-quick-pass-strip[hidden] {
 .dashboard .dash-answer {
   flex: none;
   min-height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  font-size: 12.5px;
   color: var(--accent);
 }
 

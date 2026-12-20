@@ -67,7 +67,7 @@ export function familyStrip<S extends FamilySession>(
           html`${link(each, "crumb")}${sep}${
             folded && index === 0
               ? html`
-                <button class="plain fam-more"
+                <button class="plain small fam-more"
                   title="Show the ${above.length - shown.length} between"
                   @click="${() => context.toggle(crumbsKey)}">…</button>${sep}
               `
@@ -96,7 +96,7 @@ export function familyStrip<S extends FamilySession>(
         ${chips.map((each) => link(each, "chip"))}
         ${live.length > chips.length
           ? html`
-            <button class="plain fam-more"
+            <button class="plain small fam-more"
               @click="${() => context.toggle(`${key}:all`)}"
             >+${live.length - chips.length} more</button>
           `
@@ -104,7 +104,7 @@ export function familyStrip<S extends FamilySession>(
         ${old ? archived.map((each) => link(each, "chip")) : nothing}
         ${archived.length > 0
           ? html`
-            <button class="plain fam-more"
+            <button class="plain small fam-more"
               @click="${() => context.toggle(`${key}:archived`)}"
             >${old ? "hide archived" : `${archived.length} archived`}</button>
           `

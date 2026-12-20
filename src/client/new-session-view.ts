@@ -416,7 +416,7 @@ export function newSessionView(ctx: NewSessionCtx): TemplateResult {
             ${routeCard(ctx)}
             <div class="start-row">
               <button
-                class="primary"
+                class="primary large"
                 title="${tip("Start", "send")}"
                 ?disabled="${ctx.busy.has("start")}"
               >
@@ -426,7 +426,7 @@ export function newSessionView(ctx: NewSessionCtx): TemplateResult {
               </button>
               <button
                 type="button"
-                class="route-button"
+                class="large route-button"
                 title="Something happened (a message, a screenshot, a link)? Find the session that should hear it, or one to start"
                 ?disabled="${ctx.busy.has("route")}"
                 @click="${() => void ctx.routeNews()}"
@@ -630,7 +630,7 @@ function templateMatches(
         html`
           <button
             type="button"
-            class="template-chip${strong ? " strong" : ""}"
+            class="pill template-chip${strong ? " primary" : ""}"
             title="${[each.description, each.cwd].filter(Boolean).join(
               "\n",
             )}"
@@ -667,7 +667,7 @@ function sessionMatches(
               : session.status} · ${ago(session.updatedAt)})</span>
             <button
               type="button"
-              class="template-chip${strong ? " strong" : ""}"
+              class="pill template-chip${strong ? " primary" : ""}"
               title="Send what you typed to that session instead of starting a new one${session
                   .archived
                 ? "; it is brought back from the archive"
@@ -724,7 +724,7 @@ function routeCard(ctx: NewSessionCtx): TemplateResult | typeof nothing {
         </span>
         <button
           type="button"
-          class="${first ? "primary" : "template-chip"}"
+          class="${first ? "primary" : "pill template-chip"}"
           title="Send what you typed, and the files, to that session as your message${session
               .archived
             ? "; it is brought back from the archive"
@@ -1023,7 +1023,7 @@ function missingFolder(ctx: NewSessionCtx, cwd: string): TemplateResult {
               html`
                 <button
                   type="button"
-                  class="plain"
+                  class="text-link small flush"
                   @click="${() => ctx.useFolder(dir)}"
                 >${dir}</button>
               `
@@ -1122,7 +1122,7 @@ function worktreeDefaultButton(
   return html`
     <button
       type="button"
-      class="plain worktree-default"
+      class="plain small worktree-default"
       title="${on
         ? `New sessions in ${repoRoot} start in a new worktree, unless you untick it`
         : `New sessions in ${repoRoot} start in it, with no worktree, unless you tick it`}"

@@ -127,9 +127,9 @@ function rowView(row: RunningRow, actions: RunningActions): TemplateResult {
       <div class="running-actions">
         ${row.turn
           ? html`
-            <button type="button" class="plain stop"
+            <button type="button" class="plain small flush danger stop"
               @click="${() => actions.stop(session.id)}">Stop</button>
-            <button type="button" class="plain"
+            <button type="button" class="plain small flush"
               @click="${() => actions.interruptWith(session.id)}"
             >Interrupt…</button>
           `
@@ -187,7 +187,7 @@ export function runningPanel(
           </p>`
           : nothing}
         <div class="running-all">
-          <button type="button" class="stop"
+          <button type="button" class="danger stop"
             ?disabled="${heavy.length === 0}"
             title="Interrupt every session running a heavy command, and tell it to wait"
             @click="${() => actions.stopHeavy(heavy)}"

@@ -102,7 +102,7 @@ function sessionRow(
           <div class="running-actions">
             ${working(session)
               ? html`
-                <button type="button" class="plain stop"
+                <button type="button" class="plain small flush danger stop"
                   @click="${() => actions.stop(session.id)}">Stop</button>
               `
               : nothing}

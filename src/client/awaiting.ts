@@ -142,13 +142,13 @@ function rowView(row: AwaitingRow, ctx: AwaitingCtx): TemplateResult {
       ></textarea>
       <div class="awaiting-actions">
         <button
-          class="primary"
+          class="primary small"
           ?disabled="${busy}"
           title="Send it ${row.to}'s reply, as your message"
           @click="${pass}"
         >Pass to agent</button>
         <button
-          class="plain"
+          class="pill"
           ?disabled="${busy}"
           title="Take it off this list"
           @click="${() => ctx.dismiss(row)}"

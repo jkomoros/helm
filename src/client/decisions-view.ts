@@ -429,7 +429,7 @@ function startDecision(
         : nothing}
       ${held.brief
         ? html`
-          <button class="plain decision-more" aria-expanded="${briefOpen}"
+          <button class="plain small flush decision-more" aria-expanded="${briefOpen}"
             @click="${() => ctx.toggleOpen(briefKey)}">${briefOpen
               ? "Hide its brief"
               : "Read its brief"}</button>
@@ -918,14 +918,14 @@ function sendDecision(
         ${long
           ? html`
             <button
-              class="plain decision-more"
+              class="plain small flush decision-more"
               title="${whole ? "Fold the message" : "Show the whole message"}"
               @click="${() => ctx.toggleSendOpen(key)}"
             >${whole ? "Less" : "More"}</button>
           `
           : nothing}
         <button
-          class="plain decision-more send-draft-edit"
+          class="plain small flush decision-more send-draft-edit"
           title="${editing
             ? "Show the message as it will read"
             : "Change the message, as markdown"}"

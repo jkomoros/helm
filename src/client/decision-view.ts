@@ -82,7 +82,7 @@ function contextPart(
       ${markdown(open || !folds ? context : last)}
       ${folds
         ? html`
-          <button class="plain decision-more" aria-expanded="${open}"
+          <button class="plain small flush decision-more" aria-expanded="${open}"
             @click="${() => ui.toggle(key)}">${open ? "less" : "more"}</button>
         `
         : nothing}
@@ -159,7 +159,7 @@ export function steerBox(box: SteerBox, busy: boolean): TemplateResult {
       ></textarea>
       ${target ? attachButton(target) : nothing}
       <button
-        class="${box.main ? "primary" : ""}"
+        class="large ${box.main ? "primary" : ""}"
         ?disabled="${busy}"
         title="${box.title} (${MAC ? "⌘" : "Ctrl"}-Enter)"
         @click="${(event: Event) => send(event, box)}"
@@ -194,8 +194,12 @@ export function decisionCard(
           ${decision.ask}
         </div>
         ${decision.long
-          ? html`<button class="plain decision-more" @click="${() =>
-            ui.toggle(longKey)}">${clamped ? "Read it all" : "less"}</button>`
+          ? html`
+            <button class="plain small flush decision-more"
+              @click="${() => ui.toggle(longKey)}">${clamped
+                ? "Read it all"
+                : "less"}</button>
+          `
           : nothing}
         ${contextPart(decision, ui)}
         ${decision.answers.length > 0 || decision.other
@@ -204,7 +208,7 @@ export function decisionCard(
               ${decision.answers.map((answer) =>
                 html`
                   <button
-                    class="${answer.primary ? "primary" : ""}"
+                    class="large ${answer.primary ? "primary" : ""}"
                     data-key="${answer.key ?? ""}"
                     ?disabled="${decision.busy}"
                     title="${answer.title}${answer.key
@@ -218,7 +222,8 @@ export function decisionCard(
               )}
               ${decision.other
                 ? html`
-                  <button title="Write another answer" @click="${focusBox}"
+                  <button class="large" title="Write another answer"
+                    @click="${focusBox}"
                   >Something else…</button>
                 `
                 : nothing}
@@ -230,7 +235,7 @@ export function decisionCard(
           ? html`<div class="decision-quiet">${
             decision.quiet.map((quiet) =>
               html`
-                <button class="plain" title="${quiet.title}"
+                <button class="plain small flush" title="${quiet.title}"
                   @click="${quiet.run}">${quiet.label}</button>
               `
             )

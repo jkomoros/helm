@@ -12,6 +12,7 @@ import {
   type ApiV1Channel,
   type ApiV1ClientMessage,
   type ApiV1EventsResponse,
+  type ApiV1HomesResponse,
   type ApiV1Info,
   type ApiV1NeedsResponse,
   type ApiV1OverviewResponse,
@@ -1362,6 +1363,48 @@ export function createApiV1Handler(options: ApiV1Options) {
       const body: ApiV1NeedsResponse = {
         v: API_V1_VERSION,
         needs: host.needs(filter),
+      };
+      return json(body, 200, check.origin, check.crossOrigin);
+    }
+
+    // GET /api/v1/homes: which repository has a home, and whose panel
+    if (sub === "/homes" && request.method === "GET") {
+      if (!hasScope(principal, "read")) {
+        return err(
+          403,
+          "insufficient-scope",
+          'Scope "read" is required.',
+          check.origin,
+          check.crossOrigin,
+        );
+      }
+      const requestedWs = url.searchParams.get("workspace");
+      if (requestedWs !== null) {
+        if (!WORKSPACE_PATTERN.test(requestedWs)) {
+          return err(
+            400,
+            "bad-workspace",
+            "Invalid workspace slug.",
+            check.origin,
+            check.crossOrigin,
+          );
+        }
+        if (!workspaceMatches(principal, requestedWs)) {
+          return err(
+            403,
+            "workspace-forbidden",
+            "Token cannot access that workspace.",
+            check.origin,
+            check.crossOrigin,
+          );
+        }
+      }
+      const filter: SessionFilter | undefined = requestedWs
+        ? { workspace: requestedWs }
+        : filterFor(principal);
+      const body: ApiV1HomesResponse = {
+        v: API_V1_VERSION,
+        homes: host.homes(filter),
       };
       return json(body, 200, check.origin, check.crossOrigin);
     }

@@ -3528,6 +3528,74 @@ details.bus[open] .bus-who {
   }
 }
 
+/*
+ * A repository's home (home.ts): its row in the sidebar, the way to it from
+ * its session, and its page, where the panel has the room of the pane.
+ */
+.home-row .home-mark {
+  flex: none;
+  width: 8px;
+  color: var(--accent);
+  font-size: 13px;
+  line-height: 1;
+  text-align: center;
+}
+
+.home-row .home-of {
+  color: var(--muted);
+}
+
+.home-row .home-age {
+  flex: none;
+  font-size: var(--rail-meta);
+  color: var(--muted);
+}
+
+.home-link {
+  display: block;
+  margin: 4px 16px 0;
+  font-size: 12px;
+  color: inherit;
+  text-decoration: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.home-link:hover {
+  text-decoration: underline;
+}
+
+.pane.home .home-lead {
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.pane.home .home-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 16px 24px;
+}
+
+.pane.home .home-replaced,
+.pane.home .home-none {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.pane.home .home-none {
+  padding: 16px;
+}
+
+.pane.home .held.open-panel:not(.panel-fullscreen) .panel-frame {
+  min-height: 60dvh;
+}
+
 .panel-sends {
   margin: 4px 0;
   padding-left: 18px;
@@ -5694,6 +5762,7 @@ ol.dream-list > .dream::before {
   .app.showing-claims .sidebar,
   .app.showing-dreams .sidebar,
   .app.showing-allowed .sidebar,
+  .app.showing-home .sidebar,
   .app.showing-browser .sidebar,
   .app.showing-new .sidebar {
     display: none;

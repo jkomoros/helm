@@ -1628,7 +1628,11 @@ starts none another helm already has.
   frames from itself and nothing else. What the panel sends is shown to the
   human before it goes, and the agent is told the panel's script reported it;
   only the text in helm's own box is passed on as the user's words. helm does
-  not yet vouch for what a panel reports.
+  not yet vouch for what a panel reports. One open panel may be a repository's
+  **home** (`home: true`): the same frame and policy, reached from that
+  repository's place in the sidebar rather than from inside its session. Only a
+  session the user started, and typed to, may set one, so no sub-agent puts a
+  page there.
 - Codex's approval requests are held acts the same way: running a command,
   applying a file change (the card shows the change itself, from the item Codex
   announced), extra permissions, and an MCP server's request to the user. "Allow

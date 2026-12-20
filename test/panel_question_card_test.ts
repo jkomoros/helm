@@ -20,6 +20,7 @@ const panel = (id: string, over: Partial<OpenPanel> = {}): OpenPanel => ({
   dataSeq: 0,
   sends: [],
   createdAt: "2026-03-01T10:00:00.000Z",
+  updatedAt: "2026-03-01T10:00:00.000Z",
   ...over,
 });
 

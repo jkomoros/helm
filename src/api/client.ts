@@ -8,6 +8,7 @@
 import type {
   EventRecord,
   NeedItem,
+  ProjectHome,
   Receipt,
   SessionOverview,
   SessionRecord,
@@ -16,6 +17,7 @@ import type {
   ApiV1Channel,
   ApiV1ClientMessage,
   ApiV1EventsResponse,
+  ApiV1HomesResponse,
   ApiV1Info,
   ApiV1NeedsResponse,
   ApiV1OverviewResponse,
@@ -314,6 +316,18 @@ export class HelmClient {
       `/needs${qs ? `?${qs}` : ""}`,
     );
     return res.needs;
+  }
+
+  /** Each repository's home, in the workspaces the caller may read. */
+  async homes(options?: { workspace?: string }): Promise<ProjectHome[]> {
+    const params = new URLSearchParams();
+    if (options?.workspace) params.set("workspace", options.workspace);
+    const qs = params.toString();
+    const res = await this.#request<ApiV1HomesResponse>(
+      "GET",
+      `/homes${qs ? `?${qs}` : ""}`,
+    );
+    return res.homes;
   }
 
   async resolveNeed(

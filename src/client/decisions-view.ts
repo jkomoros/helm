@@ -294,9 +294,10 @@ export function steeringPanels(
   ctx: DecisionsCtx,
   session: SessionRecord,
 ): TemplateResult[] {
-  return splitPanels(session, ctx.panels.get(session.id) ?? []).rest.map(
-    (panel) => openPanelCardView(ctx, panel),
-  );
+  // Nor its repository's home, which has a page of its own (`home.ts`).
+  return splitPanels(session, ctx.panels.get(session.id) ?? []).rest
+    .filter((panel) => !panel.home)
+    .map((panel) => openPanelCardView(ctx, panel));
 }
 
 /**
@@ -1178,9 +1179,11 @@ export function openPanelCardView(
   ctx: DecisionsCtx,
   panel: OpenPanel,
   question?: { facts: QuestionFacts; compact: boolean },
+  home = false,
 ): TemplateResult {
   return openPanelCard(panel, {
     ...(question ? { question } : {}),
+    home,
     busy: ctx.busy.has(panel.id),
     draft: (key) => ctx.draft(key),
     expanded: ctx.expandedHeld,

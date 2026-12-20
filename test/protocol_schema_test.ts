@@ -241,6 +241,7 @@ Deno.test("every other message type has a schema", () => {
     "indicator-key": {},
     "approve-update": { commit: "abc", approved: true },
     "fix-update": { commit: "abc" },
+    "restart-helm": {},
     "claims": {},
     "directory": { cwd: "/tmp" },
     "choose-folder": {},

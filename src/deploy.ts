@@ -115,6 +115,11 @@ export interface DeployerOptions {
   dirty?: () => string | null;
   restart: (commit: string) => void;
   /**
+   * Restarts onto the code that runs now, nothing new: the user's Restart
+   * helm, or a changed config. Without it, those are not offered.
+   */
+  relaunch?: () => void;
+  /**
    * Whether a session's turn runs on across a restart, its process kept by
    * helm's keeper (docs/keeper.md): it is not counted as mid-turn.
    */
@@ -217,6 +222,20 @@ export class Deployer {
   /** The drain has gone on past `drainStallMs`. */
   #stalled = false;
   #stallTimer: ReturnType<typeof setTimeout> | undefined;
+  /**
+   * A restart onto the running code that the banner shows whatever else is
+   * on offer: the user asked for one, or agreed to one for the config.
+   */
+  #self: "asked" | "config" | null = null;
+  #selfApproved = false;
+  #selfNow = false;
+  #selfWhenIdle = false;
+  /** helm.config.json differs from what this process started with. */
+  #configChanged = false;
+  /** Why the config on disk would not load, or null. */
+  #configError: string | null = null;
+  /** Not now, for this change to the config. */
+  #configDismissed = false;
 
   constructor(options: DeployerOptions) {
     this.#options = options;
@@ -244,6 +263,10 @@ export class Deployer {
         this.#publish();
         if (this.#whenIdle) this.#restartIfReady();
       }
+      if (changed && this.#selfShown()) {
+        this.#publish();
+        this.#relaunchIfReady();
+      }
       // The orchestrator ending a turn may have landed something, and an
       // update that is ready waits for its sub-agents alone.
       if (
@@ -269,8 +292,149 @@ export class Deployer {
     return this.#running;
   }
 
-  /** What the pages show. Null when there is nothing newer to run. */
+  /**
+   * What the pages show. Null when there is nothing newer to run and no
+   * restart onto the running code is asked for or offered.
+   */
   status(): UpdateStatus | null {
+    const self = this.#selfShown();
+    return self ? this.#selfStatus(self) : this.#updateStatus();
+  }
+
+  /**
+   * The restart onto the running code the banner shows, if any: one asked
+   * for wins over an update; a changed config gives way to one, which
+   * reads the config afresh too.
+   */
+  #selfShown(): "asked" | "config" | null {
+    if (!this.#options.relaunch) return null;
+    if (this.#self) return this.#self;
+    if (!this.#configChanged || this.#configDismissed) return null;
+    return this.#updateStatus() === null ? "config" : null;
+  }
+
+  #selfStatus(kind: "asked" | "config"): UpdateStatus {
+    return {
+      commit: this.#running ?? "",
+      problem: null,
+      changes: [],
+      approved: this.#selfApproved,
+      waitingFor: [],
+      ...this.#midTurnShown(),
+      canRestart: this.#options.supervised && this.#running !== null,
+      restart: kind,
+      ...(this.#configError !== null ? { configError: this.#configError } : {}),
+      ...(this.#selfNow ? { now: true } : {}),
+      ...(this.#selfWhenIdle ? { whenIdle: true } : {}),
+      ...(this.#draining ? this.#drainShown() : {}),
+      ...(this.#stalled ? { stalled: true } : {}),
+      ...(this.#restarting ? { restarting: true } : {}),
+    };
+  }
+
+  /**
+   * The user's Restart helm: the banner offers a restart onto the code that
+   * runs now, when idle or now. Returns why it could not, or null.
+   */
+  offerRestart(): string | null {
+    if (!this.#options.relaunch || !this.#options.supervised) {
+      return "Nothing would start helm again, so restart it by hand.";
+    }
+    if (this.#running === null) {
+      return "helm does not know the commit it runs, so restart it by hand.";
+    }
+    if (this.#restarting) return "helm is already restarting.";
+    if (this.#self === null) {
+      this.#self = "asked";
+      this.#publish();
+    }
+    return null;
+  }
+
+  /**
+   * What helm.config.json on disk is now: whether it differs from what this
+   * process started with, and why it would not load (null when it would).
+   */
+  configChanged(changed: boolean, error: string | null): void {
+    if (changed !== this.#configChanged || error !== this.#configError) {
+      // A new change is offered again, even after Not now.
+      this.#configDismissed = false;
+    }
+    this.#configChanged = changed;
+    this.#configError = error;
+    // Back as it started: nothing to apply.
+    if (!changed && this.#self === "config" && !this.#selfApproved) {
+      this.#self = null;
+    }
+    this.#publish();
+  }
+
+  /**
+   * Restarts to apply a config change helm itself just wrote, without
+   * waiting for the watch to notice it: as soon as no session is mid-turn,
+   * or with `now` at once. Returns why it could not, or null.
+   */
+  restartForConfig(now: boolean): string | null {
+    if (!this.#options.relaunch || !this.#options.supervised) {
+      return "Nothing would start helm again, so restart it by hand.";
+    }
+    if (this.#running === null) {
+      return "helm does not know the commit it runs, so restart it by hand.";
+    }
+    if (this.#restarting) return "helm is already restarting.";
+    this.#configChanged = true;
+    this.#configDismissed = false;
+    // One asked for from the menu is the same restart: it stays "asked".
+    return this.#approveSelf(this.#self ?? "config", true, now, !now);
+  }
+
+  #approveSelf(
+    kind: "asked" | "config",
+    approved: boolean,
+    now: boolean,
+    whenIdle: boolean,
+  ): string | null {
+    if (approved && this.#configError !== null) {
+      return "helm.config.json would not load, so helm would not start " +
+        `again: ${this.#configError}`;
+    }
+    if (!approved) {
+      if (kind === "config") this.#configDismissed = true;
+      this.#self = null;
+    } else {
+      this.#self = kind;
+    }
+    this.#selfApproved = approved;
+    // With nobody mid-turn, the banner's one button means now.
+    this.#selfNow = approved && (now || !whenIdle);
+    this.#selfWhenIdle = approved && !this.#selfNow;
+    this.#publish();
+    this.#relaunchIfReady();
+    return null;
+  }
+
+  /** Restarts onto the running code, if agreed to and nothing holds it. */
+  #relaunchIfReady(): void {
+    const { supervised, relaunch } = this.#options;
+    if (
+      this.#stopped || this.#restarting || !relaunch || !supervised ||
+      !this.#self || !this.#selfApproved || this.#running === null
+    ) return;
+    if (this.#selfWhenIdle && Object.keys(this.#midTurn()).length > 0) {
+      return;
+    }
+    this.#note(
+      this.#self === "config"
+        ? "Restarting to apply helm.config.json"
+        : "Restarting, as asked from the page",
+    );
+    this.#restarting = true;
+    this.#publish();
+    void this.stop();
+    relaunch();
+  }
+
+  #updateStatus(): UpdateStatus | null {
     const canRestart = this.#options.supervised;
     const failure = this.#failure();
     const going = {
@@ -412,6 +576,13 @@ export class Deployer {
       return "Nothing would start helm again, so restart it by hand.";
     }
     if (this.#restarting) return "helm is already restarting.";
+    const self = this.#selfShown();
+    if (self) {
+      if (commit !== this.#running) {
+        return "That restart is no longer on offer.";
+      }
+      return this.#approveSelf(self, approved, now, whenIdle);
+    }
     const offered = this.#checking?.commit ?? this.#ready?.commit;
     if (offered !== commit) {
       return offered
@@ -491,8 +662,9 @@ export class Deployer {
    * by itself.
    */
   #syncDrain(): void {
-    const on = this.#approved && (this.#whenIdle || this.#now) &&
-      (this.#ready !== null || this.#checking !== null);
+    const on = (this.#approved && (this.#whenIdle || this.#now) &&
+      (this.#ready !== null || this.#checking !== null)) ||
+      (this.#self !== null && this.#selfApproved && this.#selfWhenIdle);
     if (on === this.#draining) return;
     this.#draining = on;
     this.#drainSince = on ? Date.now() : null;

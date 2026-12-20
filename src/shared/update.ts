@@ -84,4 +84,15 @@ export interface UpdateStatus {
    * one, while what passed before it is still on offer.
    */
   failure?: UpdateFailure;
+  /**
+   * Not new code: a restart onto the code helm runs now. "asked" is the
+   * user's Restart helm; "config" is helm.config.json changed on disk, which
+   * helm reads only as it starts. `commit` is the running one.
+   */
+  restart?: "asked" | "config";
+  /**
+   * With `restart` "config": why the config on disk would not load. helm
+   * offers no restart onto a config it could not start with.
+   */
+  configError?: string;
 }

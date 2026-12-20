@@ -53,6 +53,7 @@ export function updateText(update: UpdateStatus): BannerText {
       "context, which spends quota. A session only waiting for your answer " +
       "is not counted: its request stays open across a restart.";
   const changes = { list: update.changes, listHeading: "What it adds" };
+  if (update.restart) return restartText(update, busy, cost);
   if (update.dirty) {
     return {
       label: "Update blocked: checkout has changes",
@@ -199,6 +200,93 @@ export function updateText(update: UpdateStatus): BannerText {
       "This page reloads once it is back.",
     ],
     ...changes,
+  };
+}
+
+/**
+ * A restart onto the code helm runs now: the user's Restart helm, or a
+ * changed helm.config.json, which helm reads only as it starts.
+ */
+function restartText(
+  update: UpdateStatus,
+  busy: number,
+  cost: string,
+): BannerText {
+  const none = { list: [], listHeading: "" };
+  const config = update.restart === "config";
+  const why = config
+    ? "helm.config.json changed on disk. helm reads most of it only as it " +
+      "starts, so the change applies once helm restarts."
+    : "helm restarts its server on the code it runs now: nothing new is " +
+      "deployed. The engine reads its config afresh as it starts.";
+  if (update.configError) {
+    return {
+      label: "Config changed, but would not load",
+      about: [
+        "helm.config.json changed on disk, and helm could not start with it " +
+        "as it is, so no restart is offered until it is fixed.",
+        update.configError,
+      ],
+      ...none,
+    };
+  }
+  if (!update.canRestart) {
+    return {
+      label: config
+        ? "Config changed: restart helm by hand"
+        : "Restart by hand",
+      about: [why, "Nothing would start helm again by itself."],
+      ...none,
+    };
+  }
+  if (update.restarting) {
+    return {
+      label: "Restarting…",
+      about: [
+        "This page reloads once helm is back, and sessions continue after it.",
+      ],
+      ...none,
+    };
+  }
+  if (!update.approved) {
+    return {
+      label: (config ? "Config changed: restart to apply" : "Restart helm?") +
+        (busy > 0 ? ` · ${plural(busy, "session", "sessions")} mid-turn` : ""),
+      about: [
+        why,
+        busy > 0
+          ? "Restart when idle restarts helm as soon as no session is " +
+            "mid-turn. Restart now restarts it at once."
+          : "Restart restarts helm now.",
+        cost,
+        "Other sessions continue after it. Not now drops the offer.",
+      ],
+      ...none,
+    };
+  }
+  if (update.whenIdle && busy > 0) {
+    const running = update.draining ?? [];
+    return {
+      label: update.stalled
+        ? `Still not idle · ${plural(busy, "session", "sessions")} running`
+        : `Holding new work · ${busy} still running`,
+      about: [
+        "helm restarts as soon as no session is mid-turn.",
+        "helm holds new work meanwhile: a message, a wake, a spare-quota run " +
+        "or a new sub-agent that would start a turn waits until after the " +
+        "restart. What you type still goes through.",
+        cost,
+        "Now restarts it at once; Not yet calls it off and lets the held " +
+        "work go.",
+      ],
+      list: running,
+      listHeading: running.length > 0 ? "Still running" : "",
+    };
+  }
+  return {
+    label: "Restarting…",
+    about: ["This page reloads once helm is back."],
+    ...none,
   };
 }
 

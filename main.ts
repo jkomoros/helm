@@ -4,7 +4,7 @@
 
 import { join } from "node:path";
 import { scheduleBackups } from "./src/backup/schedule.ts";
-import { loadConfig } from "./src/config.ts";
+import { codexPlaces, loadConfig, usualPlaces } from "./src/config.ts";
 import { AcpDriver } from "./src/host/acp-driver.ts";
 import { ToolSocket } from "./src/host/tool-socket.ts";
 import { Keeper } from "./src/keeper/client.ts";
@@ -30,7 +30,7 @@ import {
   runningCommit,
   setCurrent,
 } from "./src/deploy-dir.ts";
-import { cliPort } from "./src/host/cli-update.ts";
+import { cliPort, newestBinary } from "./src/host/cli-update.ts";
 import { AgentHost } from "./src/host/host.ts";
 import { Upstream, type UpstreamStatus } from "./src/upstream.ts";
 import { readPower, readScreenLocked } from "./src/host/power.ts";
@@ -99,33 +99,40 @@ const upstream: Upstream | null = !trial && config.upstreamCheckSeconds > 0
     },
   })
   : null;
+// Each provider's CLI: the one the config names, else the newest installed.
+const [claudeExecutable, codexExecutable, antigravityExecutable] = await Promise
+  .all([
+    config.claudeExecutable ?? newestBinary(usualPlaces("claude")),
+    config.codexExecutable ?? newestBinary(codexPlaces()),
+    config.antigravityExecutable ?? newestBinary(usualPlaces("agy")),
+  ]);
 const host = new AgentHost({
   store,
   machines,
   browser,
   drivers: [
     new ClaudeDriver({
-      executable: config.claudeExecutable,
+      executable: claudeExecutable ?? "claude",
       allowBypassPermissions: config.allowBypassPermissions,
       // No session edits the checkout helm runs from.
       guardDir: projectDir,
     }),
     // Codex is offered only where its CLI is installed.
-    ...(config.codexExecutable
+    ...(codexExecutable
       ? [
         new CodexDriver({
-          executable: config.codexExecutable,
+          executable: codexExecutable,
           allowBypassPermissions: config.allowBypassPermissions,
           tools: toolSocket,
         }),
       ]
       : []),
     // As is Antigravity.
-    ...(config.antigravityExecutable
+    ...(antigravityExecutable
       ? [
         new AcpDriver({
           agent: ANTIGRAVITY,
-          executable: config.antigravityExecutable,
+          executable: antigravityExecutable,
           tools: toolSocket,
           keeper,
         }),
@@ -140,9 +147,9 @@ const host = new AgentHost({
   // Each provider's binary, looked at for a version too old or updated
   // under helm; its own update command run on the user's tap.
   cli: cliPort({
-    claude: config.claudeExecutable,
-    codex: config.codexExecutable,
-    antigravity: config.antigravityExecutable,
+    claude: claudeExecutable ?? "claude",
+    codex: codexExecutable,
+    antigravity: antigravityExecutable,
   }),
   upstream: (): UpstreamStatus | null => upstream?.status() ?? null,
   lookUpstream: (): void => void upstream?.nudge(),

@@ -5,6 +5,8 @@ import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import {
   type CliBinary,
   type CliPort,
+  compareVersions,
+  newestBinary,
   parseOutdatedCli,
   parseVersion,
   updateCommand,
@@ -143,7 +145,7 @@ Deno.test("updated under helm already: the stale process is let go and the turn 
   await r.host.stop();
 });
 
-Deno.test("too old on disk too: one alert, the update on a tap, and every paused session resumed", async () => {
+Deno.test("too old on disk too: one alert, the update on a tap after helm's own failed, and every paused session resumed", async () => {
   const cli = fakeCli({ claude: "2.1.207" });
   const r = await rig({ cli: cli.port });
   await settle();
@@ -168,11 +170,14 @@ Deno.test("too old on disk too: one alert, the update on a tap, and every paused
   assertEquals(alerts[0].update, "claude update");
   assertEquals(alerts[0].resolved, "/home/alice/.local/share/claude/2.1.207");
   assertEquals(given(r, a).length, 0);
+  // helm ran the update by itself once, for both stops; it changed nothing.
+  assertEquals(cli.updates, ["claude"]);
+  assertStringIncludes(alerts[0].failed!, "still 2.1.207");
 
   cli.updatesTo("2.1.353");
   const receipt = await r.execute({ kind: "update-cli", provider: "claude" });
   assertEquals(receipt.status, "succeeded", JSON.stringify(receipt));
-  assertEquals(cli.updates, ["claude"]);
+  assertEquals(cli.updates, ["claude", "claude"]);
   await settle();
   await r.host.waitWatch.tick();
   await settle();
@@ -182,6 +187,27 @@ Deno.test("too old on disk too: one alert, the update on a tap, and every paused
     assertEquals(record(r, id).wait, undefined);
   }
   assertEquals(r.host.cliAlerts(), []);
+  await r.host.stop();
+});
+
+Deno.test("helm updates a CLI too old by itself, and the paused session resumes with no tap", async () => {
+  const cli = fakeCli({ claude: "2.1.207" });
+  cli.updatesTo("2.1.353");
+  const r = await rig({ cli: cli.port });
+  await settle();
+  const id = await r.start();
+  tooOld(r, id);
+  await settle();
+  await r.host.waitWatch.tick();
+  await settle();
+  assertEquals(cli.updates, ["claude"]);
+  assertEquals(given(r, id).length, 1);
+  assertStringIncludes(given(r, id)[0].text, "updated to 2.1.353");
+  assertEquals(r.host.cliAlerts(), []);
+  // Another stop soon after does not update again.
+  tooOld(r, id);
+  await settle();
+  assertEquals(cli.updates, ["claude"]);
   await r.host.stop();
 });
 
@@ -317,4 +343,42 @@ Deno.test("Codex and Antigravity: paused, with no update helm can run", async ()
   assertEquals(record(r, codex).wait, undefined);
   assert(record(r, agy).wait);
   await r.host.stop();
+});
+
+Deno.test("of several copies installed, the newest by --version is run", async () => {
+  const dir = await Deno.makeTempDir();
+  try {
+    const versions: Record<string, string | null> = {
+      [`${dir}/a`]: "2.1.207",
+      [`${dir}/b`]: "2.1.353",
+      [`${dir}/c`]: null,
+    };
+    for (const path of Object.keys(versions)) {
+      await Deno.writeTextFile(path, "");
+    }
+    // The same file twice on PATH is looked at once.
+    await Deno.symlink(`${dir}/a`, `${dir}/a2`);
+    const looked: string[] = [];
+    const probe = (path: string): Promise<CliBinary> => {
+      looked.push(path);
+      return Promise.resolve({
+        executable: path,
+        resolved: path,
+        version: versions[path] ?? null,
+        identity: path,
+      });
+    };
+    const candidates = [`${dir}/a`, `${dir}/a2`, `${dir}/c`, `${dir}/b`];
+    assertEquals(await newestBinary(candidates, probe), `${dir}/b`);
+    assertEquals(looked, [`${dir}/a`, `${dir}/c`, `${dir}/b`]);
+    assertEquals(
+      await newestBinary([`${dir}/c`, `${dir}/x`], probe),
+      `${dir}/c`,
+    );
+    assertEquals(await newestBinary([`${dir}/x`], probe), null);
+    assert(compareVersions("2.10.0", "2.9.9") > 0);
+    assertEquals(compareVersions("1.2.3-beta", "1.2.3"), 0);
+  } finally {
+    await Deno.remove(dir, { recursive: true });
+  }
 });

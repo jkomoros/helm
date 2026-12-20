@@ -233,6 +233,8 @@ import { turnSucceeded } from "./dialect.ts";
 import {
   type CliBinary,
   type CliPort,
+  compareVersions,
+  type OutdatedCli,
   parseOutdatedCli,
   updateCommand,
 } from "./cli-update.ts";
@@ -747,6 +749,8 @@ export interface HostOptions {
 }
 
 const TEXT_PREVIEW = 400;
+/** The least time between two updates of one CLI helm runs by itself. */
+const CLI_AUTO_UPDATE_MS = 30 * 60_000;
 /** How long a family's landing is reused before git is asked again. */
 const LANDING_REUSE_MS = 30_000;
 /** Turns looked back through for a session's newest reply. */
@@ -1404,6 +1408,8 @@ export class AgentHost implements HostApi {
   readonly #clis = new Map<ProviderId, CliBinary>();
   /** Providers whose update command runs now. */
   readonly #cliUpdating = new Set<ProviderId>();
+  /** When helm last updated each provider's CLI by itself. */
+  readonly #cliAutoUpdated = new Map<ProviderId, number>();
   /** What a provider's last update said, when it failed or changed nothing. */
   readonly #cliFailed = new Map<ProviderId, string>();
   /** Sessions whose process runs an old binary, let go at their turn's end. */
@@ -12079,8 +12085,36 @@ export class AgentHost implements HostApi {
       this.#setStatus(sessionId, "idle");
     }
     this.#retire(sessionId);
-    if (this.#cli) void this.#probeCli(provider);
+    if (this.#cli) void this.#autoUpdateCli(provider, stop);
     this.#notifyCli();
+  }
+
+  /**
+   * After a stop on a CLI too old: looks at the binary, and if it is still
+   * the old one, runs the vendor's own update as the user's Update would,
+   * at most once per `CLI_AUTO_UPDATE_MS` a provider. Whatever the outcome,
+   * the banner says it; one that failed keeps Update for the user.
+   */
+  async #autoUpdateCli(provider: ProviderId, stop: OutdatedCli): Promise<void> {
+    const binary = await this.#probeCli(provider);
+    if (!binary || !PROVIDERS[provider]?.update) return;
+    if (this.#cliUpdating.has(provider) || this.#stopped) return;
+    // New enough on disk already: the look let the old processes go.
+    if (
+      binary.version && stop.required &&
+      compareVersions(binary.version, stop.required) >= 0
+    ) return;
+    if (
+      binary.version && stop.running && !stop.required &&
+      binary.version !== stop.running
+    ) return;
+    const last = this.#cliAutoUpdated.get(provider);
+    const now = this.#now();
+    if (last !== undefined && now - last < CLI_AUTO_UPDATE_MS) return;
+    this.#cliAutoUpdated.set(provider, now);
+    await this.#updateCli(provider).catch((error) =>
+      console.error(`helm: updating ${provider}'s CLI failed`, error)
+    );
   }
 
   /**

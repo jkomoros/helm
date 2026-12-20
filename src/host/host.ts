@@ -737,6 +737,11 @@ export interface HostOptions {
    * `helm_status` and the checkout's banner. Left out, nothing is said.
    */
   upstream?: () => UpstreamStatus | null;
+  /**
+   * Looks at origin's main now, throttled, because a page came to the front.
+   * Left out, nothing happens.
+   */
+  lookUpstream?: () => void;
   /** Runs the commands waits were approved with. Left out, for real. */
   waitCheck?: CheckRunner;
 }
@@ -1380,6 +1385,7 @@ export class AgentHost implements HostApi {
   #updateStatus: () => UpdateStatus | null;
   #checkoutHead: () => string | null;
   #upstream: () => UpstreamStatus | null;
+  #lookUpstream: () => void;
   /** Changes in flight, looked at again now and then (`lifecycle-watch.ts`). */
   #watch: LifecycleWatch;
   #watchLooking: Promise<void> | null = null;
@@ -1693,6 +1699,7 @@ export class AgentHost implements HostApi {
     this.#checkoutHead = options.checkoutHead ?? (() => null);
     this.#cli = options.config.trial ? null : options.cli ?? null;
     this.#upstream = options.upstream ?? (() => null);
+    this.#lookUpstream = options.lookUpstream ?? (() => {});
     // The coordinator acts through the bus's burn watch: without the bus
     // it has nothing to act with.
     if (options.config.coordinator?.enabled && this.#bus) {
@@ -3999,6 +4006,10 @@ export class AgentHost implements HostApi {
    * Where each provider's quota went over the last day (docs/spend.md). Read
    * from the log, so worked out again at most every two minutes.
    */
+  lookUpstream(): void {
+    this.#lookUpstream();
+  }
+
   burn(): BurnReport {
     const now = this.#now();
     if (this.#burnCache && now - this.#burnCache.at < BURN_CACHE_MS) {

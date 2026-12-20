@@ -169,10 +169,11 @@ export interface HelmConfig {
   /** Minutes between backups. */
   backupIntervalMinutes: number;
   /**
-   * Minutes between fetches of origin's main, to fast-forward helm's checkout
-   * onto what landed elsewhere (`src/upstream.ts`). 0: never.
+   * Seconds between asking origin where its main is, to fast-forward helm's
+   * checkout onto what landed elsewhere (`src/upstream.ts`). 0: never. The
+   * older `upstreamFetchMinutes` is honoured when this is not set.
    */
-  upstreamFetchMinutes: number;
+  upstreamCheckSeconds: number;
   /**
    * Where a repository's first linked worktree goes, as
    * `<worktreesRoot>/<repository>/<branch>`, when a new session asks for
@@ -1337,6 +1338,17 @@ function workspacesConfig(raw: unknown): Record<string, WorkspacePolicy> {
 }
 
 /** Applies defaults to a parsed config file. `baseDir` anchors `dataDir`. */
+/**
+ * Seconds between looks at origin's main: `upstreamCheckSeconds`, else the
+ * older `upstreamFetchMinutes` in seconds, else 60.
+ */
+export function upstreamCheckSeconds(raw: Record<string, unknown>): number {
+  const { upstreamCheckSeconds: seconds, upstreamFetchMinutes: minutes } = raw;
+  if (typeof seconds === "number" && seconds >= 0) return seconds;
+  if (typeof minutes === "number" && minutes >= 0) return minutes * 60;
+  return 60;
+}
+
 export function resolveConfig(
   raw: Record<string, unknown>,
   baseDir: string,
@@ -1448,10 +1460,7 @@ export function resolveConfig(
         raw.backupIntervalMinutes > 0
       ? raw.backupIntervalMinutes
       : 5,
-    upstreamFetchMinutes: typeof raw.upstreamFetchMinutes === "number" &&
-        raw.upstreamFetchMinutes >= 0
-      ? raw.upstreamFetchMinutes
-      : 10,
+    upstreamCheckSeconds: upstreamCheckSeconds(raw),
     updateAutomatically: raw.updateAutomatically === true,
     repos: reposConfig(raw.repos),
     worktreesRoot: expandHome(

@@ -894,15 +894,22 @@ built.
 
 **What landed elsewhere.** On the install where sessions land helm's pull
 requests, each landing fast-forwards the checkout. A second install, on a Mac
-where nothing lands, would never move, so helm also fetches origin's main at
-start and every `upstreamFetchMinutes` (10; 0 turns it off), plain git with no
-GitHub API (`src/upstream.ts`). When origin is ahead and the checkout is clean,
-on main and has no commits origin lacks, helm fast-forwards it, and the rest
-follows as below. It never does anything but a fast-forward: a checkout with
-changes, on another branch or diverged is left alone, and `helm_status` and the
-checkout's banner say that origin has new commits and why they wait. A session's
-own `pull --ff-only` racing it is safe: git locks the ref and index, and
-whichever loses finds nothing to do or tries again next time.
+where nothing lands, would never move, so helm also asks origin where its main
+is, at start, every `upstreamCheckSeconds` (60; 0 turns it off; the older
+`upstreamFetchMinutes` is honoured when it is not set), and whenever a page of
+helm comes to the front (at most every 15 s). It asks with `git ls-remote`: one
+small round trip, nothing downloaded, no GitHub API (`src/upstream.ts`). Only
+when origin's main differs from the checkout's copy does helm fetch it. A failed
+look backs off, doubling up to ten minutes, and the next good one resets it;
+quiet mode skips looks. On the install where it lands, a session's own `pull`
+moves the checkout and helm notices at once (`watchHead`). When origin is ahead
+and the checkout is clean, on main and has no commits origin lacks, helm
+fast-forwards it, and the rest follows as below. It never does anything but a
+fast-forward: a checkout with changes, on another branch or diverged is left
+alone, and `helm_status` and the checkout's banner say that origin has new
+commits and why they wait. A session's own `pull --ff-only` racing it is safe:
+git locks the ref and index, and whichever loses finds nothing to do or tries
+again next time.
 
 helm watches the commit of the checkout it serves (`src/deploy.ts`). When that
 moves, whoever moved it, and has stayed put for a few seconds, helm looks at

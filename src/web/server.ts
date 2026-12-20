@@ -438,6 +438,10 @@ export function createHandler(options: WebServerOptions) {
         send(connection, { type: "pong" });
         return;
       }
+      case "front": {
+        host.lookUpstream();
+        return;
+      }
       case "burn": {
         send(connection, { type: "burn", report: host.burn() });
         return;

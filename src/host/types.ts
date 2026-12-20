@@ -3609,6 +3609,11 @@ export interface HostApi {
   /** Where each provider's quota went over the last day (docs/spend.md). */
   burn(): BurnReport;
   /**
+   * A page came to the front: look at origin's main now, so an update that
+   * landed elsewhere shows at once. Throttled; does nothing when off.
+   */
+  lookUpstream(): void;
+  /**
    * What the details rail shows beyond the session's record. A recent answer
    * is reused unless `fresh`. Undefined for a session that does not exist.
    */

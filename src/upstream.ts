@@ -6,9 +6,12 @@
  * `deploy.ts`). On the install where sessions land helm's pull requests, they
  * move it: each landing ends in `git pull --ff-only origin main`. A second
  * install, on another Mac where no session lands anything, never moved, so it
- * never saw an update. This fetches origin's main now and then (plain git over
- * the network, no GitHub API) and, when the checkout is clean, on main and only
- * behind, fast-forwards it. The usual check and offer take over from there.
+ * never saw an update. This asks origin where its main is every minute or so
+ * (`git ls-remote`: one small round trip, no objects, no GitHub API), and also
+ * when a page of helm comes to the front; only when that differs from the
+ * checkout's copy does it fetch. When the checkout is clean, on main and only
+ * behind, it fast-forwards it. The usual check and offer take over from there.
+ * A failed look backs off, doubling up to ten minutes, and a good one resets.
  *
  * It only ever fast-forwards, which is how CLAUDE.md says main may move. A
  * checkout with changes, on another branch, or with commits origin lacks is
@@ -23,9 +26,13 @@ import { HOME_BRANCH, inspectCheckout } from "./host/checkout.ts";
 
 /** What the last look at origin found. */
 export interface UpstreamStatus {
+  /** When origin last answered where its main is, in ms; null if never. */
+  checkedAt: number | null;
   /** When origin was last fetched successfully, in ms; null if never. */
   fetchedAt: number | null;
-  /** Why the last fetch failed, or null. */
+  /** How often it looks now, in ms, backing off included; 0: only on asking. */
+  everyMs: number;
+  /** Why the last look or fetch failed, or null. */
   error: string | null;
   /** Commits origin's main has that the checkout lacks. */
   behind: number;
@@ -45,15 +52,29 @@ export interface UpstreamOptions {
   now?: () => number;
 }
 
+/** The longest a failing look backs off to. */
+export const MAX_BACKOFF_MS = 10 * 60_000;
+/** A page coming to the front looks at most this often. */
+export const NUDGE_MS = 15_000;
+
 interface Run {
   ok: boolean;
   out: string;
   err: string;
 }
 
-async function git(dir: string, args: string[]): Promise<Run> {
+/** How long a call to origin may take before it is given up on. */
+const NETWORK_MS = 2 * 60_000;
+
+async function git(
+  dir: string,
+  args: string[],
+  timeoutMs?: number,
+): Promise<Run> {
   const { success, stdout, stderr } = await new Deno.Command("git", {
     args: ["-C", dir, ...args],
+    // A stalled network would otherwise hold the one look forever.
+    ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
     stdin: "null",
     stdout: "piped",
     stderr: "piped",
@@ -70,15 +91,25 @@ const firstLine = (text: string) =>
 export class Upstream {
   #options: UpstreamOptions;
   #status: UpstreamStatus = {
+    checkedAt: null,
     fetchedAt: null,
+    everyMs: 0,
     error: null,
     behind: 0,
     blocked: null,
     moved: null,
   };
   #looking: Promise<void> | null = null;
-  #timer: ReturnType<typeof setInterval> | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
   #listeners = new Set<() => void>();
+  /** The interval `start` was given; 0 until then. */
+  #intervalMs = 0;
+  /** Looks that failed in a row, for the backoff. */
+  #failures = 0;
+  /** When the last look began, for `nudge`'s throttle. */
+  #lastLook = -Infinity;
+  /** Whether a look has counted the checkout against origin yet. */
+  #counted = false;
 
   constructor(options: UpstreamOptions) {
     this.#options = options;
@@ -93,17 +124,55 @@ export class Upstream {
     return () => this.#listeners.delete(listener);
   }
 
-  /** Looks now and every `intervalMs` after. Returns how to stop. */
+  /**
+   * Looks now and every `intervalMs` after, longer while looks fail. Returns
+   * how to stop.
+   */
   start(intervalMs: number): () => void {
-    void this.look();
-    this.#timer = setInterval(() => void this.look(), intervalMs);
-    Deno.unrefTimer(this.#timer);
-    return () => clearInterval(this.#timer);
+    this.#intervalMs = intervalMs;
+    let stopped = false;
+    const tick = async () => {
+      await this.look();
+      if (stopped) return;
+      this.#timer = setTimeout(tick, this.#delay());
+      Deno.unrefTimer(this.#timer);
+    };
+    void tick();
+    return () => {
+      stopped = true;
+      clearTimeout(this.#timer);
+    };
   }
 
-  /** Fetches origin and fast-forwards if it can. One look at a time. */
+  /** How long until the next scheduled look: doubled for each failure. */
+  #delay(): number {
+    const base = this.#intervalMs;
+    if (base <= 0) return 0;
+    return Math.min(
+      base * 2 ** this.#failures,
+      Math.max(base, MAX_BACKOFF_MS),
+    );
+  }
+
+  /**
+   * Looks now unless a look began in the last `NUDGE_MS`: a page of helm came
+   * to the front, and what it shows should be fresh.
+   */
+  nudge(): Promise<void> {
+    const now = this.#options.now ?? Date.now;
+    if (now() - this.#lastLook < NUDGE_MS) {
+      return this.#looking ?? Promise.resolve();
+    }
+    return this.look();
+  }
+
+  /**
+   * Asks origin where its main is, fetches if that moved, and fast-forwards
+   * if it can. One look at a time.
+   */
   look(): Promise<void> {
     if (this.#options.held?.()) return Promise.resolve();
+    if (!this.#looking) this.#lastLook = (this.#options.now ?? Date.now)();
     this.#looking ??= this.#look().catch((error) =>
       console.error("helm: looking for upstream updates failed", error)
     ).finally(() => this.#looking = null);
@@ -115,23 +184,47 @@ export class Upstream {
     const remote = this.#options.remote ?? "origin";
     const branch = this.#options.branch ?? HOME_BRANCH;
     const now = this.#options.now ?? Date.now;
-    const before = JSON.stringify(this.#status);
     const status = { ...this.#status };
-    // Only main, and no tags: the least there is to fetch.
-    const fetched = await git(dir, [
-      "fetch",
-      "--quiet",
-      "--no-tags",
-      remote,
-      branch,
-    ]);
-    if (fetched.ok) {
-      status.fetchedAt = now();
-      status.error = null;
-    } else {
-      status.error = firstLine(fetched.err);
-    }
     const upstream = `refs/remotes/${remote}/${branch}`;
+    // Where origin's main is: one round trip, nothing downloaded.
+    const asked = await git(dir, [
+      "ls-remote",
+      "--quiet",
+      remote,
+      `refs/heads/${branch}`,
+    ], NETWORK_MS);
+    if (!asked.ok) {
+      this.#failures++;
+      status.error = firstLine(asked.err);
+      status.everyMs = this.#delay();
+      this.#publish(status);
+      return;
+    }
+    this.#failures = 0;
+    status.checkedAt = now();
+    status.error = null;
+    status.everyMs = this.#delay();
+    const there = asked.out.split(/\s+/)[0] ?? "";
+    const here =
+      (await git(dir, ["rev-parse", "--verify", "--quiet", upstream]))
+        .out;
+    if (there && there !== here) {
+      // Only main, and no tags: the least there is to fetch.
+      const fetched = await git(dir, [
+        "fetch",
+        "--quiet",
+        "--no-tags",
+        remote,
+        branch,
+      ], NETWORK_MS);
+      if (fetched.ok) status.fetchedAt = now();
+      else status.error = firstLine(fetched.err);
+    } else if (this.#counted && status.behind === 0) {
+      // Nothing new on origin and nothing waiting: nothing more to look at.
+      this.#publish(status);
+      return;
+    }
+    this.#counted = true;
     const counts = await git(dir, [
       "rev-list",
       "--left-right",
@@ -161,10 +254,19 @@ export class Upstream {
         }
       }
     }
+    this.#publish(status);
+  }
+
+  /**
+   * Keeps `status`, and tells listeners if what it says changed: not merely
+   * when it was checked or how often, which change on every look.
+   */
+  #publish(status: UpstreamStatus): void {
+    const gist = ({ checkedAt: _c, everyMs: _e, ...rest }: UpstreamStatus) =>
+      JSON.stringify(rest);
+    const changed = gist(status) !== gist(this.#status);
     this.#status = status;
-    if (JSON.stringify(status) !== before) {
-      for (const listener of this.#listeners) listener();
-    }
+    if (changed) { for (const listener of this.#listeners) listener(); }
   }
 
   /** Why the checkout cannot be fast-forwarded, or null when it can. */
@@ -186,13 +288,30 @@ export class Upstream {
 /** The lines `helm_status` gives for it. */
 export function upstreamText(status: UpstreamStatus, now: number): string[] {
   const out: string[] = [];
-  const minutes = (ms: number) => Math.max(0, Math.round((now - ms) / 60_000));
+  const ago = (ms: number) => {
+    const seconds = Math.max(0, Math.round((now - ms) / 1000));
+    return seconds < 90
+      ? `${seconds} s ago`
+      : `${Math.round(seconds / 60)} min ago`;
+  };
+  const every = status.everyMs >= 90_000
+    ? `${Math.round(status.everyMs / 60_000)} min`
+    : `${Math.round(status.everyMs / 1000)} s`;
   out.push(
-    status.fetchedAt === null
-      ? "origin has not been fetched yet."
-      : `origin was last fetched ${minutes(status.fetchedAt)} min ago.`,
+    (status.everyMs > 0
+      ? `helm asks origin where its main is every ${every}`
+      : "helm asks origin where its main is only") +
+      ", and when a page of helm comes to the front.",
   );
-  if (status.error) out.push(`The last fetch failed: ${status.error}`);
+  out.push(
+    status.checkedAt === null
+      ? "origin has not answered yet."
+      : `origin last answered ${ago(status.checkedAt)}` +
+        (status.fetchedAt === null
+          ? "."
+          : `; helm last fetched from it ${ago(status.fetchedAt)}.`),
+  );
+  if (status.error) out.push(`The last look failed: ${status.error}`);
   if (status.behind > 0) {
     out.push(
       `origin's main has ${status.behind} commit(s) the checkout lacks` +
@@ -207,7 +326,7 @@ export function upstreamText(status: UpstreamStatus, now: number): string[] {
     out.push(
       `helm last fast-forwarded the checkout to ${
         status.moved.to.slice(0, 7)
-      } ${minutes(status.moved.at)} min ago.`,
+      } ${ago(status.moved.at)}.`,
     );
   }
   return out;

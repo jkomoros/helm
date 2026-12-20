@@ -125,13 +125,6 @@ const PATHS = {
     <rect x="2" y="3" width="12" height="10" rx="1.5" />
     <path d="M4.8 6.3 6.8 8l-2 1.7M8.5 10h2.7" />
   `,
-  // Four tiles of uneven size: the dashboard.
-  dashboard: svg`
-    <rect x="2.5" y="2.5" width="5" height="6" rx="1" />
-    <rect x="8.5" y="2.5" width="5" height="3.5" rx="1" />
-    <rect x="2.5" y="9.5" width="5" height="4" rx="1" />
-    <rect x="8.5" y="7" width="5" height="6.5" rx="1" />
-  `,
   // Work going on below: an arrow down and in.
   below: svg`
     <path d="M4 2.5v5.5a2 2 0 0 0 2 2h6.5M10 7.5l2.5 2.5-2.5 2.5" />

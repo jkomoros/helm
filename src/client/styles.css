@@ -836,13 +836,14 @@ pre code {
     height: 36px;
   }
 
+  /* Taller for a finger, not wider: its words are tap target enough. */
   .new-button {
     height: 36px;
-    padding: 0 10px;
+    padding: 0 8px;
   }
 
   .new-templates {
-    width: 30px;
+    width: 26px;
     height: 36px;
   }
 }
@@ -9617,10 +9618,6 @@ helm-quick-pass-strip[hidden] {
 
 .app.showing-dashboard > .sidebar {
   display: none;
-}
-
-.sidebar a.dashboard-button {
-  text-decoration: none;
 }
 
 .dashboard {

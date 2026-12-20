@@ -2904,12 +2904,12 @@ export class HelmApp extends LitElement {
     const pr = owner.pr
       ? html`
         (<a href="${owner.pr.url}" target="_blank" rel="noopener"
-              >PR #${owner.pr.number}</a>)
+        >PR #${owner.pr.number}</a>)
       `
       : owner.claim
       ? html`
         (<a href="${owner.claim}" target="_blank" rel="noopener"
-              >claimed</a>)
+        >claimed</a>)
       `
       : nothing;
     const who = owner.session

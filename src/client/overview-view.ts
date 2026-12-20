@@ -2497,8 +2497,10 @@ export function overviewView(given: OverviewContext): TemplateResult {
       ) ?? nothing}">
         <span class="dot ${overview.status.status}"></span>
         ${line.map((part, index) =>
-          html`${index > 0 ? html`<span class="sep">·</span>` : nothing}<span
-          >${part}</span>`
+          html`
+            ${index > 0 ? html`<span class="sep">·</span>` : nothing}<span
+            >${part}</span>
+          `
         )}
         ${notes
           ? html`<span class="notes-tag">${notesMark()}Ideas</span>`

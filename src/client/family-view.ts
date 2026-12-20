@@ -58,15 +58,19 @@ export function familyStrip<S extends FamilySession>(
     ? html`
       <div class="fam-line fam-up">
         ${family.team
-          ? html`<span class="fam-team" title="A team: its sessions run together"
-            >team ${family.team.title}</span>${sep}`
+          ? html`
+            <span class="fam-team" title="A team: its sessions run together"
+            >team ${family.team.title}</span>${sep}
+          `
           : nothing}
         ${shown.map((each, index) =>
           html`${link(each, "crumb")}${sep}${
             folded && index === 0
-              ? html`<button class="plain fam-more"
-                title="Show the ${above.length - shown.length} between"
-                @click="${() => context.toggle(crumbsKey)}">…</button>${sep}`
+              ? html`
+                <button class="plain fam-more"
+                  title="Show the ${above.length - shown.length} between"
+                  @click="${() => context.toggle(crumbsKey)}">…</button>${sep}
+              `
               : nothing
           }`
         )}

@@ -165,10 +165,17 @@ import {
 import {
   currentPage,
   navStack,
+  pagePath,
   PANEL_NAV_MAX,
   panelNav,
   resolvePanelPage,
 } from "./panel-nav.ts";
+import {
+  PANEL_CHECK_MS,
+  readTag,
+  refreshKey,
+  refreshPlan,
+} from "./panel-refresh.ts";
 import { openPanelNote, panelState } from "./panel-view.ts";
 import {
   parseShown,
@@ -516,6 +523,18 @@ export class HelmApp extends LitElement {
   #panelSeq = new Map<string, number>();
   /** When each panel's page was last let go to another, by panel. */
   #panelWent = new Map<string, number>();
+  /**
+   * How a live panel's page stands against its file (`panel-refresh.ts`):
+   * the tag each frame said it loaded and whether its page says the user
+   * is busy in it; then, by panel and page, the newer tag the server would
+   * serve, and the tag helm last reloaded for; and by panel, how many
+   * times its frame was loaded again.
+   */
+  #panelLoaded = new WeakMap<HTMLIFrameElement, string>();
+  #panelBusy = new WeakMap<HTMLIFrameElement, boolean>();
+  #panelNewer = new Map<string, string>();
+  #panelReloadedFor = new Map<string, string>();
+  #panelReloads = new Map<string, number>();
   /** Folded parts of held acts' cards the human opened. */
   #expandedHeld = new Set<string>();
   /** A phone's width: a page question opens as a sheet over its card. */
@@ -905,8 +924,14 @@ export class HelmApp extends LitElement {
       // A phone may drop a hidden page without another word.
       if (document.visibilityState === "hidden") this.#saveView();
       // Seen again: the open session is read, and its row says so.
-      else this.requestUpdate();
+      else {
+        this.requestUpdate();
+        this.#checkPanels();
+      }
     });
+    // A live panel's file may be written again while its page is open.
+    setInterval(() => this.#checkPanels(), PANEL_CHECK_MS);
+    addEventListener("focus", () => this.#checkPanels());
     addEventListener("hashchange", () => this.#route());
     // A phone's selection handles fire this as well as a mouse's drag.
     document.addEventListener("selectionchange", () => this.#onSelection());
@@ -1443,6 +1468,9 @@ export class HelmApp extends LitElement {
         this.#panels.set(message.sessionId, message.panels);
         break;
       }
+      case "panel-tag":
+        this.#panelTag(message.panelId, message.page, readTag(message.tag));
+        break;
       case "limits":
         this.#limits = message.limits;
         this.#watchResets();
@@ -2725,10 +2753,26 @@ export class HelmApp extends LitElement {
       }, "*");
       this.#panelSeq.delete(id);
       this.#pushPanelData();
+      // Which text of its file it is, to tell when the file has changed.
+      const tag = readTag(message.tag);
+      if (tag) this.#panelLoaded.set(frame, tag);
+      else this.#panelLoaded.delete(frame);
+      this.#panelBusy.delete(frame);
+      const panel = this.#openPanel(id);
+      if (panel && this.#panelNewer.delete(this.#refreshKey(panel))) {
+        this.requestUpdate();
+      }
+    } else if (message.helm === "busy") {
+      // The user is in the middle of something in the page, or no longer.
+      this.#panelBusy.set(frame, message.busy === true);
+      const panel = this.#openPanel(id);
+      if (panel) this.#settlePanel(panel, frame);
     } else if (message.helm === "reload") {
       // Its media's address is about to end (`src/web/panel-media.ts`): the
       // same page again, which brings a new one. What it saved comes back.
-      frame.src = frame.getAttribute("src")!;
+      const panel = this.#openPanel(id);
+      if (panel) this.#panelReload(panel);
+      else frame.src = frame.getAttribute("src")!;
     } else if (
       message.helm === "save" && typeof message.state === "string" &&
       message.state.length <= PANEL_DATA_MAX
@@ -2783,6 +2827,106 @@ export class HelmApp extends LitElement {
 
   #openPanel(id: string): OpenPanel | undefined {
     return [...this.#panels.values()].flat().find((each) => each.id === id);
+  }
+
+  /** The page of a live panel this tab shows, less its query: its file. */
+  #panelFile(panel: OpenPanel): string | undefined {
+    const page = currentPage(
+      panel,
+      navStack(this.#drafts.get(panelNav(panel.id))),
+    );
+    return page === undefined ? undefined : pagePath(page);
+  }
+
+  #refreshKey(panel: OpenPanel): string {
+    return refreshKey(panel.id, this.#panelFile(panel));
+  }
+
+  /**
+   * Asks, for each live panel whose frame is in front, what its page would
+   * be served as now (`panel-refresh.ts`). Nothing is asked of a hidden
+   * tab, nor for a frame that is not drawn or is put away.
+   */
+  #checkPanels(): void {
+    if (document.visibilityState !== "visible") return;
+    const asked = new Set<string>();
+    for (
+      const frame of this.querySelectorAll<HTMLIFrameElement>(
+        ".open-panel iframe[data-panel]",
+      )
+    ) {
+      const panel = this.#openPanel(frame.dataset.panel!);
+      if (!panel?.live || frame.getClientRects().length === 0) continue;
+      const page = this.#panelFile(panel);
+      const key = refreshKey(panel.id, page);
+      if (asked.has(key)) continue;
+      asked.add(key);
+      this.#connection.send({
+        type: "panel-check",
+        panelId: panel.id,
+        ...(page !== undefined ? { page } : {}),
+      });
+    }
+  }
+
+  /** The server's answer: what a panel's page would be served as now. */
+  #panelTag(
+    panelId: string,
+    page: string | undefined,
+    tag: string | undefined,
+  ): void {
+    const panel = this.#openPanel(panelId);
+    // An answer about a page since left says nothing of the one shown.
+    if (!panel || !tag || this.#panelFile(panel) !== page) return;
+    const key = refreshKey(panelId, page);
+    const frame = this.querySelector<HTMLIFrameElement>(
+      `.open-panel iframe[data-panel="${CSS.escape(panelId)}"]`,
+    );
+    if (!frame) return;
+    const was = this.#panelNewer.get(key);
+    if (this.#panelLoaded.get(frame) === tag) this.#panelNewer.delete(key);
+    else this.#panelNewer.set(key, tag);
+    if (this.#panelNewer.get(key) !== was) this.requestUpdate();
+    this.#settlePanel(panel, frame);
+  }
+
+  /** How a panel's frame stands against the newest tag known for its page. */
+  #refreshPlan(panel: OpenPanel, frame: HTMLIFrameElement | null) {
+    const key = this.#refreshKey(panel);
+    return refreshPlan({
+      loaded: frame ? this.#panelLoaded.get(frame) : undefined,
+      current: this.#panelNewer.get(key),
+      busy: frame ? this.#panelBusy.get(frame) === true : false,
+      offer: parseShown(this.#drafts.get(panelDraft(panel.id))),
+      words: String(this.#drafts.get(openPanelNote(panel.id)) ?? ""),
+      reloadedFor: this.#panelReloadedFor.get(key),
+    });
+  }
+
+  /**
+   * Loads a panel's page again by itself if its file changed and the user
+   * is in the middle of nothing there; otherwise the card offers Reload.
+   */
+  #settlePanel(panel: OpenPanel, frame: HTMLIFrameElement): void {
+    const plan = this.#refreshPlan(panel, frame);
+    if (plan === "reload") {
+      const key = this.#refreshKey(panel);
+      this.#panelReloadedFor.set(key, this.#panelNewer.get(key)!);
+      this.#panelReload(panel);
+    } else this.requestUpdate();
+  }
+
+  /**
+   * Loads the page a panel's frame shows again: the same page of the panel,
+   * at a new address. What the page saved is given back as it loads.
+   */
+  #panelReload(panel: OpenPanel): void {
+    this.#panelReloads.set(
+      panel.id,
+      (this.#panelReloads.get(panel.id) ?? 0) + 1,
+    );
+    this.#panelNewer.delete(this.#refreshKey(panel));
+    this.requestUpdate();
   }
 
   /**
@@ -7792,6 +7936,16 @@ export class HelmApp extends LitElement {
       draft: (key) => this.#drafts.get(key),
       setDraft: (key, value) => this.#drafts.set(key, value),
       panelGo: (panel, stack) => this.#panelGo(panel, stack),
+      panelRefresh: (panel) => ({
+        reloads: this.#panelReloads.get(panel.id) ?? 0,
+        updated: this.#refreshPlan(
+          panel,
+          this.querySelector<HTMLIFrameElement>(
+            `.open-panel iframe[data-panel="${CSS.escape(panel.id)}"]`,
+          ),
+        ) === "ask",
+      }),
+      panelReload: (panel) => this.#panelReload(panel),
       alwaysAllow: (act) => this.#alwaysAllow(act),
       refresh: () => this.requestUpdate(),
       toggleOpen: (key) => {

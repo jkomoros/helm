@@ -170,7 +170,10 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   `${OPEN_PANELS_MAX}. Only a session the user started may set one. Keep ` +
   "it current: update_panel when the project's state changes, as you end " +
   "a turn. A page given by `html_path` is live: helm reads the file again " +
-  "each time the page loads, so a tool that rewrites it refreshes the page " +
+  "each time the page loads, and loads an open page again within seconds " +
+  "of its file changing (not under a user who is mid-answer in it, who is " +
+  "offered a Reload instead; `helm.busy(true)` says they are), so a tool " +
+  "that rewrites it refreshes the page " +
   "with no call of yours, and the user browses from it with no turn of " +
   'yours: `helm.go("docs/part-2.html?v=3")`, or a plain relative link, ' +
   "shows another .html file beside or below it in the same panel, with " +
@@ -179,7 +182,8 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
 const UPDATE_DESCRIPTION = "Changes a panel you opened with open_panel: " +
   "`html_path` (a file a tool wrote, read again at each load) or `html` " +
   "replaces the page (it reloads); `data_path` (a JSON file, read again at " +
-  "each load) or `data` pushes a JSON value to " +
+  "each load, and as it changes while the page is open) or `data` pushes " +
+  "a JSON value to " +
   'the running page without reloading it, for its `helm.on("data")` ' +
   "handler. Give a page, data, or both.";
 
@@ -376,7 +380,8 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
         const rest = "What the user sends from it reaches you as a " +
           "message. Change it with update_panel, close it with close_panel." +
           (page?.path
-            ? " helm reads the file again each time the page loads."
+            ? " helm reads the file again each time the page loads, and loads " +
+              "an open page again when the file changes."
             : "");
         if (!made) return `${opened}. ${rest}`;
         return `${opened}, as the home of ${made.repo}${

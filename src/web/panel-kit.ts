@@ -62,8 +62,29 @@ const SCRIPT = String.raw`
       node.preload = "metadata";
       // Else an iPhone plays it full screen, over helm's page.
       node.setAttribute("playsinline", "");
+      // A file this browser cannot play, or that is not there, is said in
+      // words: a black box with dead controls tells the user nothing.
+      const fail = (why) => {
+        if (node.hidden) return;
+        node.hidden = true;
+        node.after(el("div", "hk-media-error", why + " (" + path + ")"));
+      };
+      node.addEventListener("error", () =>
+        fail("This file cannot be played here: it is missing, or in a " +
+          "format this browser does not play."));
+      // Sound alone from what should be a video: its picture's format.
+      if (tag === "video") {
+        node.addEventListener("loadedmetadata", () => {
+          if (node.videoWidth === 0) {
+            node.after(el("div", "hk-media-error", "This browser cannot " +
+              "show this video's picture; only its sound plays. (" + path + ")"));
+          }
+        });
+      }
     }
-    node.src = helm.media(path);
+    // A video starts a moment in: an iPhone draws no picture for one that
+    // has not played, only a black box, and four takes look alike.
+    node.src = helm.media(path) + (tag === "video" ? "#t=0.001" : "");
     return node;
   };
 
@@ -112,6 +133,7 @@ const SCRIPT = String.raw`
       const [moved] = this.items.splice(from, 1);
       this.items.splice(to, 0, moved);
       this.draw();
+      kit.touched();
       this.changed();
       this.querySelectorAll(".hk-rank-row")[to]?.querySelector("button")?.focus();
     }
@@ -188,6 +210,7 @@ const SCRIPT = String.raw`
         this.picked = new Set([id]);
       }
       this.mark();
+      kit.touched();
       this.changed();
     }
     mark() {
@@ -260,6 +283,7 @@ const SCRIPT = String.raw`
         box.onchange = () => {
           if (box.checked) this.checked.add(each.id);
           else this.checked.delete(each.id);
+          kit.touched();
           this.changed();
         };
         const text = el("span", "hk-text");
@@ -294,9 +318,9 @@ const SCRIPT = String.raw`
       this.append(this.player);
     }
     get value() {
-      return this.timed
-        ? { t: Math.round(this.player.currentTime * 1000) / 1000 }
-        : null;
+      // The moment in that a video starts at is none.
+      const t = this.player.currentTime;
+      return this.timed ? { t: t < 0.01 ? 0 : Math.round(t * 1000) / 1000 } : null;
     }
     set value(value) {
       this.restore(value);
@@ -311,6 +335,23 @@ const SCRIPT = String.raw`
       };
       if (this.player.readyState >= 1) seek();
       else this.player.addEventListener("loadedmetadata", seek, { once: true });
+      // An iPhone goes to the moment in that the address names (player)
+      // after the file's facts load, over a seek made as they did: for a
+      // little while, a player found back at its start is put where it was.
+      this.wanted = t;
+      if (t > 0.01 && !this.settling) {
+        const settle = () => {
+          if (this.player.currentTime < 0.01 && !this.player.seeking) {
+            this.player.currentTime = this.wanted;
+          }
+        };
+        this.player.addEventListener("seeked", settle);
+        this.settling = true;
+        const end = () => this.player.removeEventListener("seeked", settle);
+        const started = () => setTimeout(end, 3000);
+        if (this.player.readyState >= 1) started();
+        else this.player.addEventListener("loadedmetadata", started, { once: true });
+      }
     }
   }
 
@@ -480,6 +521,10 @@ helm-rank, helm-choices, helm-checklist, helm-media, helm-model, helm-send {
 .hk-model-done { position: absolute; right: 6px; top: 6px; }
 .hk-media { display: block; width: 100%; max-height: 70vh; border-radius: 6px; }
 video.hk-media { background: #000; }
+.hk-media[hidden] { display: none; }
+.hk-media-error { padding: 10px 12px; border: 1px dashed var(--line);
+  border-radius: 6px; color: var(--muted); font-size: 12.5px;
+  overflow-wrap: anywhere; }
 img.hk-media { width: auto; max-width: 100%; }
 .hk-option { display: flex; flex-direction: column; gap: 4px; }
 .hk-choices:has(.hk-option) {

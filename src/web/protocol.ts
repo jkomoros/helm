@@ -185,6 +185,11 @@ export type ServerMessage =
     hasMoreBefore: boolean;
   }
   | { type: "receipt"; receipt: Receipt }
+  /**
+   * The answer to `panel-check`: the tag of what the panel's page would be
+   * served as now (`pageTag`), or none if it would not be served.
+   */
+  | { type: "panel-tag"; panelId: string; page?: string; tag?: string }
   /** The answer to `details`. */
   | { type: "details"; details: SessionDetails }
   /** The answer to `answers`. */
@@ -233,6 +238,12 @@ export type ClientMessage =
   | { type: "open"; sessionId: string; afterSeq?: number }
   | { type: "close" }
   | { type: "older"; sessionId: string; beforeSeq: number }
+  /**
+   * Asks what a live panel's page would be served as now, from a page that
+   * shows it (`src/client/panel-refresh.ts`). `page` is a page under the
+   * panel's root, less its query; left out, the entry page.
+   */
+  | { type: "panel-check"; panelId: string; page?: string }
   /** The open session's whole overview again, after a diff that missed. */
   | { type: "overview"; sessionId: string }
   /**
@@ -844,6 +855,7 @@ export const MESSAGE_SCHEMAS: { [T in MessageType]: Shape<MessageBody<T>> } = {
   "open": { sessionId: SESSION_ID, afterSeq: optional(int()) },
   "close": {},
   "older": { sessionId: SESSION_ID, beforeSeq: int() },
+  "panel-check": { panelId: text(100), page: optional(text(2000)) },
   "overview": { sessionId: SESSION_ID },
   "details": { sessionId: SESSION_ID, fresh: flag },
   "answers": { sessionId: SESSION_ID, before: optional(int()) },

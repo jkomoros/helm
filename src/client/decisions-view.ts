@@ -107,6 +107,10 @@ export interface DecisionsCtx {
   setDraft(key: string, value: string | boolean): void;
   /** Shows the pages of a live panel gone to; none is its entry page. */
   panelGo(panel: OpenPanel, stack: string[]): void;
+  /** How a live panel's page stands against its file (`panel-refresh.ts`). */
+  panelRefresh(panel: OpenPanel): { reloads: number; updated: boolean };
+  /** Loads a panel's page again, at the user's word. */
+  panelReload(panel: OpenPanel): void;
   alwaysAllow(act: HeldAct): RuleSuggestion | undefined;
   /** Draws the page again. */
   refresh(): void;
@@ -1332,5 +1336,7 @@ export function openPanelCardView(
     press: () => ctx.pressSend(panel.id),
     close: () => ctx.closePanel(panel),
     go: (stack) => ctx.panelGo(panel, stack),
+    ...ctx.panelRefresh(panel),
+    reload: () => ctx.panelReload(panel),
   });
 }

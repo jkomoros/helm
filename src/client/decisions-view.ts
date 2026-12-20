@@ -879,7 +879,10 @@ function configDecision(
       </table>
       ${
       config.warnings.map((warning) =>
-        html`<p class="config-warning" role="alert">⚠ Loosens access: ${warning}</p>`
+        html`
+          <p class="config-warning"
+            role="alert">${icon("warning")} Loosens access: ${warning}</p>
+        `
       )
     }
       <p class="config-restart">${CONFIG_RESTART_NOTE}${

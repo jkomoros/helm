@@ -9,7 +9,7 @@ import type { BrowserView } from "../browser/view.ts";
 import type { InstanceIdentity } from "../shared/instance.ts";
 import type { IndicatorKey } from "../shared/indicator-key.ts";
 import type { AllowRule } from "./allow-rules.ts";
-import type { ConfigAsk } from "./config-change.ts";
+import type { ConfigAsk } from "../shared/config-change.ts";
 import type { Dream } from "./dreams.ts";
 import type { PanelMediaFile } from "./panel-media.ts";
 import type { Team, TeamStart } from "./teams.ts";

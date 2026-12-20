@@ -11,3 +11,37 @@ export const DECLINED_CONFIG_TEXT =
 /** What the card says of when helm restarts after Apply. */
 export const CONFIG_RESTART_NOTE =
   "Apply restarts helm to load it, once no session is mid-turn.";
+
+/** One edit: set `path` to `value`, or remove it. */
+export interface ConfigEdit {
+  /**
+   * Where, into the config's JSON: keys by dots, array indexes and keys
+   * with dots or slashes in brackets (`browser.enabled`,
+   * `repos["~/Code/app"].kind`, `allowedLogins[0]`).
+   */
+  path: string;
+  /** The new value. Left out with `remove`. */
+  value?: unknown;
+  /** Removes the key (or array element) instead. */
+  remove?: true;
+}
+
+/** One changed key, as the card shows it: JSON before and after. */
+export interface ConfigDiffRow {
+  path: string;
+  /** Left out: the key was not there. */
+  before?: string;
+  /** Left out: the key is removed. */
+  after?: string;
+}
+
+/**
+ * What the card carries (`ApprovalAsk.config`): the edits as proposed, the
+ * diff they made against the config when proposed, and a warning for each
+ * key that loosens what agents may do or who can reach helm.
+ */
+export interface ConfigAsk {
+  edits: ConfigEdit[];
+  diff: ConfigDiffRow[];
+  warnings: string[];
+}

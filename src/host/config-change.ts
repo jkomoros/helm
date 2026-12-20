@@ -14,40 +14,13 @@
 import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { resolveConfig } from "../config.ts";
+import type {
+  ConfigAsk,
+  ConfigDiffRow,
+  ConfigEdit,
+} from "../shared/config-change.ts";
 
-/** One edit: set `path` to `value`, or remove it. */
-export interface ConfigEdit {
-  /**
-   * Where, into the config's JSON: keys by dots, array indexes and keys
-   * with dots or slashes in brackets (`browser.enabled`,
-   * `repos["~/Code/app"].kind`, `allowedLogins[0]`).
-   */
-  path: string;
-  /** The new value. Left out with `remove`. */
-  value?: unknown;
-  /** Removes the key (or array element) instead. */
-  remove?: true;
-}
-
-/** One changed key, as the card shows it: JSON before and after. */
-export interface ConfigDiffRow {
-  path: string;
-  /** Left out: the key was not there. */
-  before?: string;
-  /** Left out: the key is removed. */
-  after?: string;
-}
-
-/**
- * What the card carries (`ApprovalAsk.config`): the edits as proposed, the
- * diff they made against the config when proposed, and a warning for each
- * key that loosens what agents may do or who can reach helm.
- */
-export interface ConfigAsk {
-  edits: ConfigEdit[];
-  diff: ConfigDiffRow[];
-  warnings: string[];
-}
+export type { ConfigAsk, ConfigDiffRow, ConfigEdit };
 
 /** What helm needs to read, check and write its config. */
 export interface ConfigFiles {

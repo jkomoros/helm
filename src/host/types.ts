@@ -654,7 +654,8 @@ export type WaitCondition =
       | "dream-accepted"
       | "update-accepted"
       | "update-applied"
-      | "quiet-ended";
+      | "quiet-ended"
+      | "cli-updated";
     subject?: string;
     was?: string;
   };
@@ -675,6 +676,56 @@ export interface WaitEvent {
    * it resumes, and the wake is the carry-on prompt.
    */
   limit?: WaitLimit;
+  /**
+   * Set when helm paused the session because its provider's CLI was too old
+   * for its turn (docs/cli-update.md): its one condition is the binary on
+   * disk changing (`cli-updated`), and the wake is the carry-on prompt.
+   */
+  outdated?: WaitOutdated;
+}
+
+/** A pause for a CLI too old, on its wait. */
+export interface WaitOutdated {
+  provider: string;
+  /** The error the turn ended on, in a line. */
+  text: string;
+  /** The version the failing process ran, and the one needed, if said. */
+  running: string | null;
+  required: string | null;
+  /**
+   * The binary's identity as helm last saw it when it paused, so a second
+   * stop on the same binary waits on it changing, not on a version.
+   */
+  binary: string | null;
+}
+
+/**
+ * A provider whose CLI was too old for some session's turn, while any
+ * session waits on it: the one item the page shows for it, with what helm
+ * runs and how to update it (docs/cli-update.md).
+ */
+export interface CliAlert {
+  provider: ProviderId;
+  /** The agent, as people call it: "Claude Code". */
+  agent: string;
+  /** The binary helm starts, as configured, and what it resolves to. */
+  executable: string | null;
+  resolved: string | null;
+  /** Its version on disk now; null if it would not say. */
+  version: string | null;
+  /** The version that failed, and the one needed, as the error said. */
+  running: string | null;
+  required: string | null;
+  /** The newest such error, in a line. */
+  text: string;
+  /** The sessions paused until it is updated. */
+  sessions: number;
+  /** The update command helm can run, as words; null if none. */
+  update: string | null;
+  /** helm is running it now. */
+  updating: boolean;
+  /** What the last update said, when it failed or changed nothing. */
+  failed?: string;
 }
 
 /** A pause for a usage limit, on its wait. */
@@ -2753,6 +2804,15 @@ export interface RescueCheckoutCommand extends CommandBase {
 }
 
 /**
+ * Runs a provider's own CLI update command (`claude update`), on the user's
+ * tap, when its CLI was too old (docs/cli-update.md).
+ */
+export interface UpdateCliCommand extends CommandBase {
+  kind: "update-cli";
+  provider: ProviderId;
+}
+
+/**
  * The user's answer to a red CI card (docs/red-ci.md): `fix` starts the
  * fixer, and is the user's approval of its outward acts for this break;
  * `not-now` hides the break; `off` and `on` turn the watch off or back on
@@ -3141,6 +3201,7 @@ export type Command =
   | SetRepoKindCommand
   | SetSessionKindCommand
   | RescueCheckoutCommand
+  | UpdateCliCommand
   | CheckProfileCommand
   | SaveTemplateCommand
   | DeleteTemplateCommand
@@ -3365,6 +3426,8 @@ export interface HostDescription {
   profileColors?: Record<string, number>;
   /** What is out of place in helm's own checkout; left out when nothing. */
   checkout?: CheckoutReport;
+  /** Providers whose CLI sessions wait on being updated; left out, none. */
+  cli?: CliAlert[];
   /** Saved starts for a new session, by name. */
   templates: SessionTemplate[];
   /** The dreams, the backlog spare quota is spent on. */
@@ -3476,6 +3539,7 @@ export type HostNotification =
   | { type: "paused"; profiles: string[] }
   | { type: "claims"; summary: ClaimsSummary }
   | { type: "checkout"; checkout: CheckoutReport | null }
+  | { type: "cli"; cli: CliAlert[] }
   /** The overviews of these sessions changed: each named, and those above. */
   | { type: "overview"; sessionIds: string[] }
   | { type: "templates"; templates: SessionTemplate[] }

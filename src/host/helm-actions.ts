@@ -12,7 +12,8 @@
  * is kept as `was`, and a change from it is the action.
  */
 
-import type { StoredSession, WaitCondition } from "./types.ts";
+import { PROVIDERS } from "./providers.ts";
+import type { ProviderId, StoredSession, WaitCondition } from "./types.ts";
 
 export const HELM_ACTIONS = [
   "machine-granted",
@@ -26,6 +27,14 @@ export const HELM_ACTIONS = [
 ] as const;
 
 export type HelmAction = typeof HELM_ACTIONS[number];
+
+/**
+ * helm's own pause for a CLI too old (docs/cli-update.md) waits on the
+ * provider's binary on disk changing: `subject` is the provider, `was` the
+ * version that failed, or the binary's identity when that is not known. It
+ * is not in `HELM_ACTIONS`: no agent parks on it.
+ */
+export const CLI_UPDATED = "cli-updated";
 
 export type HelmCondition = Extract<WaitCondition, { kind: "helm" }>;
 
@@ -48,6 +57,8 @@ export interface HelmState {
   includes(commit: string, live: string): Promise<boolean | null>;
   /** Whether quiet mode's demo holds now (docs/quiet.md). */
   quiet(): boolean;
+  /** A provider's binary, as last looked at; null if not looked at. */
+  cli?(provider: string): { version: string | null; identity: string } | null;
 }
 
 /**
@@ -60,7 +71,9 @@ export interface HelmState {
 export function waitsOnUser(condition: WaitCondition): boolean {
   return (condition.kind === "user" && !condition.after) ||
     (condition.kind === "helm" && condition.action !== "quiet-ended" &&
-      condition.action !== "update-applied");
+      condition.action !== "update-applied" &&
+      // One banner asks for the update, not each session paused on it.
+      condition.action !== CLI_UPDATED);
 }
 
 /** A condition, from the agent's arguments, or why it is refused. */
@@ -191,6 +204,10 @@ export function helmActionText(
         : "helm to restart onto a new version";
     case "quiet-ended":
       return "end quiet mode, or let it run out";
+    case "cli-updated":
+      return `${
+        PROVIDERS[subject as ProviderId]?.agent ?? subject
+      } to be updated`;
   }
 }
 
@@ -254,5 +271,16 @@ export async function helmHolds(
     }
     case "quiet-ended":
       return state.quiet() ? null : "quiet mode is over";
+    case "cli-updated": {
+      // An identity is never a bare version, so either changing is seen.
+      const now = state.cli?.(subject!);
+      if (!now || now.identity === was || now.version === was) return null;
+      // Waiting on a version, a binary that will not say its own is not
+      // known to be another.
+      if (!was?.includes("|") && now.version === null) return null;
+      return `${PROVIDERS[subject as ProviderId]?.agent ?? subject} is now ${
+        now.version ?? "updated"
+      }`;
+    }
   }
 }

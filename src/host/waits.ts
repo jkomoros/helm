@@ -15,6 +15,7 @@
 import type { EventRecord } from "./types.ts";
 import {
   type ApprovalAsk,
+  type ProviderId,
   type SendDraft,
   type StoredSession,
   WAIT_CHECK_KIND,
@@ -28,6 +29,7 @@ import {
   WAITING_ON_USER_KIND,
   type WaitingOnUserEvent,
   type WaitLimit,
+  type WaitOutdated,
   type WaitView,
   WAKE_REASON,
   workspaceOf,
@@ -35,6 +37,8 @@ import {
 import type { NewEvent, Store } from "./store.ts";
 import { oneLine } from "../lines.ts";
 import { providerLabel, resumePrompt } from "./limit-stop.ts";
+import { outdatedResumePrompt } from "./cli-update.ts";
+import { PROVIDERS } from "./providers.ts";
 import { existsSync } from "node:fs";
 import type { Runner, RunResult } from "./pulls.ts";
 import { type CheckRunner, githubName } from "./lifecycle.ts";
@@ -594,7 +598,7 @@ export class WaitWatch {
    */
   standingNote(sessionId: string): string | null {
     const wait = this.openOf(sessionId);
-    if (!wait || wait.limit) return null;
+    if (!wait || wait.limit || wait.outdated) return null;
     const { store } = this.#port;
     const titleOf = (id: string) => store.session(id)?.title ?? id;
     return [
@@ -861,6 +865,65 @@ export class WaitWatch {
     );
     this.#open.set(session.id, { seq: record.seq, wait });
     this.#port.changed(session.id);
+  }
+
+  /**
+   * helm's own pause of a session whose provider's CLI was too old for its
+   * turn (docs/cli-update.md): a wait whose one condition is the binary on
+   * disk changing from `was`, replacing any wait of the agent's. It does not
+   * wait on the user: one banner asks for the update. Its wake is the
+   * carry-on prompt; a message from the user ends it as any wait.
+   */
+  pauseForOutdated(
+    session: StoredSession,
+    outdated: WaitOutdated,
+    was: string,
+  ): void {
+    const now = this.#port.now();
+    if (this.#open.has(session.id)) this.end(session.id, "replaced");
+    const agent = PROVIDERS[outdated.provider as ProviderId]?.agent ??
+      outdated.provider;
+    const wait: WaitEvent = {
+      id: this.#port.newId(),
+      conditions: [{
+        kind: "helm",
+        action: "cli-updated",
+        subject: outdated.provider,
+        was,
+      }],
+      summary: `Paused until ${agent} is updated`,
+      // A week: past that, the user is asked, as for any wait.
+      deadline: new Date(now + 7 * 86_400_000).toISOString(),
+      parkedAt: new Date(now).toISOString(),
+      cwd: session.cwd,
+      outdated,
+    };
+    const record = this.#port.append(
+      session.id,
+      helmEvent(
+        WAIT_KIND,
+        `Paused: ${agent}${
+          outdated.running ? ` ${outdated.running}` : ""
+        } is too old for this turn. helm resumes it once ${agent} is ` +
+          `updated. ${outdated.text}`,
+        wait,
+      ),
+    );
+    this.#open.set(session.id, { seq: record.seq, wait });
+    this.#port.changed(session.id);
+  }
+
+  /** The newest pause for a CLI too old, open or ended; null if not one. */
+  lastOutdated(sessionId: string): WaitOutdated | null {
+    return (this.#open.get(sessionId)?.wait ??
+      this.#ended.get(sessionId)?.wait)?.outdated ?? null;
+  }
+
+  /** The open pauses for a CLI too old. */
+  outdatedPauses(): { sessionId: string; wait: WaitEvent }[] {
+    return [...this.#open].flatMap(([sessionId, { wait }]) =>
+      wait.outdated ? [{ sessionId, wait }] : []
+    );
   }
 
   /**
@@ -1511,6 +1574,13 @@ export class WaitWatch {
           await this.#port.wake(
             sessionId,
             resumePrompt(wait.limit.provider, true),
+          );
+          return;
+        }
+        if (wait.outdated) {
+          await this.#port.wake(
+            sessionId,
+            outdatedResumePrompt(wait.outdated.provider, null, true),
           );
           return;
         }
@@ -2682,6 +2752,12 @@ export class WaitWatch {
       : "a condition";
     const text = wait.limit
       ? resumePrompt(wait.limit.provider, false)
+      : wait.outdated
+      ? outdatedResumePrompt(
+        wait.outdated.provider,
+        this.#port.helm?.cli?.(wait.outdated.provider)?.version ?? null,
+        false,
+      )
       : `Woken: ${what} — ${end.evidence ?? "met"}. You parked ` +
         `for: ${wait.summary}`;
     this.#waking.add(sessionId);

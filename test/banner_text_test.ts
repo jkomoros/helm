@@ -1,6 +1,7 @@
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import {
   checkoutText,
+  cliText,
   failingTests,
   failureFixer,
   failureText,
@@ -229,4 +230,31 @@ Deno.test("a failed update's bubble names the commit and what still runs", () =>
     offered.about[1],
     "The running version is aaaaaaa; what passed (bbbbbbb) is still offered.",
   );
+});
+
+Deno.test("a CLI too old: the version, what is needed, and the binary helm runs", () => {
+  const alert = {
+    provider: "claude" as const,
+    agent: "Claude Code",
+    executable: "/home/alice/.local/bin/claude",
+    resolved: "/home/alice/.local/share/claude/versions/2.1.353",
+    version: "2.1.353",
+    running: "2.1.207",
+    required: "2.1.280",
+    text: "Claude Code 2.1.207 does not support this model",
+    sessions: 3,
+    update: "claude update",
+    updating: false,
+  };
+  const text = cliText(alert);
+  assertEquals(
+    text.label,
+    "Claude Code 2.1.207 is too old: needs 2.1.280+ · 3 sessions paused",
+  );
+  const about = text.about.join(" ");
+  assertStringIncludes(about, "/home/alice/.local/bin/claude");
+  assertStringIncludes(about, "started before the binary changed");
+  assertStringIncludes(about, "claude update");
+  const none = cliText({ ...alert, provider: "claude", update: null });
+  assertStringIncludes(none.about.join(" "), "the way it was installed");
 });

@@ -435,6 +435,16 @@ Two halves with a narrow boundary between them, in one process for now.
   switches without the user's tap, and a newer suggestion replaces an older one.
   `docs/self-park.md` has the design.
 
+- `cli-update.ts`: a vendor CLI too old. A turn that fails because the
+  provider's CLI is too old for it ("Claude Code 2.1.207 does not support this
+  model; version 2.1.280 or newer is required") pauses its session until the
+  binary on disk changes, and lets go its process, which runs the old binary
+  whatever is on disk. One banner per provider names the binary helm runs and
+  its version, with **Update** where helm knows the vendor's own update command
+  (`claude update`). helm looks at each binary every 5 minutes; when one
+  changes, every process of that provider is let go once its turn is over, and
+  the paused sessions resume on their own. `docs/cli-update.md` has the design.
+
 - `spare.ts`, `dreams.ts`, `spare-run.ts`: spare quota. Usage shows how much of
   each account would go unused at its reset even if the user came in now with
   their busiest stretch of work ("✦ Gemini ~90% spare until 6:42p"). Dreams

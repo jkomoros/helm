@@ -1,3 +1,4 @@
+import type { CliPort } from "../src/host/cli-update.ts";
 import type { InstanceIdentity } from "../src/shared/instance.ts";
 import type { UpdateStatus } from "../src/web/protocol.ts";
 import type { CheckRunner } from "../src/host/lifecycle.ts";
@@ -88,6 +89,8 @@ export interface Options {
     pid: number;
     signal: (pid: number, signal: "SIGSTOP" | "SIGCONT") => void;
   };
+  /** Looks at the providers' binaries and updates them. Left out, none. */
+  cli?: CliPort;
   /** Per-repository settings, as the config's `repos`. */
   repos?: Record<string, { worktree?: boolean; kind?: "code" | "notes" }>;
 }
@@ -149,6 +152,7 @@ export async function rig(options: Options = {}) {
     ...(options.waitCheck ? { waitCheck: options.waitCheck } : {}),
     ...(options.machines ? { machines: options.machines } : {}),
     ...(options.load ? { load: options.load } : {}),
+    ...(options.cli ? { cli: options.cli } : {}),
   });
   await host.start();
   // Unlike across rigs on one store: a receipt answers a repeated command id.

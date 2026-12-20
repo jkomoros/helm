@@ -5907,9 +5907,53 @@ ol.dream-list > .dream::before {
     content: "‹ ";
   }
 
-  .session-facts {
-    margin-left: 0;
-    width: 100%;
+  /*
+   * A session's header in two rows, not five: ‹ Sessions and the title
+   * share the first (the details toggle sits in its corner), and the
+   * Overview / Chat toggle, the status, its chips, the context and More
+   * flow together after it, wrapping at the full width rather than each
+   * starting a row of its own. Tighter padding and gaps too: on a phone's
+   * short screen the header took a third of it.
+   */
+  .session .pane-head {
+    gap: 4px 8px;
+    padding: 4px 48px 4px 12px;
+  }
+
+  /* Wide enough that the toggle after it starts the second row. */
+  .session .pane-head h1,
+  .session .pane-head .rename {
+    flex: 1 1 55%;
+  }
+
+  .session .details-toggle {
+    top: 4px;
+    right: 8px;
+  }
+
+  .session .session-facts {
+    display: contents;
+  }
+
+  /*
+   * A "Needs you" line takes a row of its own, last, after the toggle and
+   * its chips (beside them it was squeezed to a column of one word a
+   * line). Its words carry the state in its colour, so its dot, which
+   * would be left alone at the end of the row above, is not drawn.
+   */
+  .session .session-facts .needs {
+    order: 1;
+    flex: 1 1 100%;
+    min-width: 0;
+    text-align: left;
+  }
+
+  .session .session-facts .dot:has(+ .needs) {
+    display: none;
+  }
+
+  .session .context-gauge .meter {
+    width: 28px;
   }
 
   .path {
@@ -5922,17 +5966,6 @@ ol.dream-list > .dream::before {
 
   .session-facts:not(.open) .facts-more {
     display: none;
-  }
-
-  /*
-   * Its status beside its dot, on a line of its own: the chips after it
-   * (Interrupt, Detach, context) wrap below rather than squeeze it to a
-   * column of one word a line.
-   */
-  .session-facts .needs {
-    flex: 1 1 calc(100% - 20px);
-    min-width: 0;
-    text-align: left;
   }
 
   .session-facts .account-select {
@@ -10176,6 +10209,16 @@ helm-quick-pass-strip[hidden] {
   .composer .stop,
   .composer > button.primary {
     min-height: 40px;
+  }
+
+  .session .view-toggle button {
+    padding: 2px 11px;
+  }
+
+  /* A link among the chips centres its words in its finger-sized box. */
+  .session .session-facts a {
+    display: inline-flex;
+    align-items: center;
   }
 }
 

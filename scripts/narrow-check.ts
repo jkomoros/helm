@@ -119,6 +119,33 @@ r.driver.emit(
 );
 r.driver.emit(chatty, claudeEvents.toolResult("t1", `${long}\n${url}`));
 r.finish(chatty, `Done: ${long}`);
+// A session at work with a long title and a context gauge: the header at
+// its fullest when nothing needs you (dot, Working, Interrupt…, context,
+// More).
+const busy = await r.start("control the printer");
+await r.execute({
+  kind: "rename",
+  sessionId: busy,
+  title: "AnkerMake M5 local control + cardboard enclosure for the printer",
+});
+r.driver.emit(busy, claudeEvents.init());
+r.driver.emit(
+  busy,
+  claudeEvents.call("Looking.", { input: 2, cacheRead: 60_000, cacheWrite: 0 }),
+);
+r.driver.emit(
+  busy,
+  claudeEvents.resultWithWindows({ "fake-large-1": 200_000 }),
+);
+await r.execute({ kind: "prompt", sessionId: busy, text: "and the camera?" });
+r.driver.emit(
+  busy,
+  claudeEvents.call("Trying the camera.", {
+    input: 2,
+    cacheRead: 70_000,
+    cacheWrite: 0,
+  }),
+);
 await settle();
 
 const key = loadLocalKey(keyDir);
@@ -350,6 +377,11 @@ const steps: [string, string][] = [
     `document.querySelector("helm-app").insertAdjacentHTML("beforeend",
       '<div class="toast sent narrow-check" role="status">Sending to the orchestrator…</div>')`,
   ],
+  [
+    "working",
+    `document.querySelector('.facts-toggle[aria-expanded="true"]')?.click(); location.hash = "#/s/${busy}"`,
+  ],
+  ["working-chat", click("Chat")],
   ["pitch", `location.hash = "#/s/${pitched}"`],
   ["answer", `location.hash = "#/s/${asked}"`],
   ["draft", `location.hash = "#/s/${drafted}"`],
@@ -369,6 +401,7 @@ const failures: string[] = [];
 const viewports = [
   [360, 700],
   [382, 678],
+  [382, 800],
   [400, 700],
   [382, 500],
   [669, 672],
@@ -455,7 +488,11 @@ if (shots) {
   });
   await call("Page.navigate", { url: `${base}/#key=${key}` });
   await sleep(1500);
-  for (const [name, step] of steps.slice(0, 2)) {
+  for (
+    const [name, step] of steps.filter(([n]) =>
+      ["list", "child", "working"].includes(n)
+    )
+  ) {
     await evaluate(step);
     await sleep(900);
     const { data } = await call("Page.captureScreenshot", {});

@@ -177,6 +177,9 @@ Deno.test("a token passes no gate that asks for the user", async () => {
     { kind: "handoff", sessionId: id },
     { kind: "refill-bus-budget", sessionId: id },
     { kind: "set-goal", sessionId: id, text: "Ship it" },
+    // A panel's send is told to the agent as the user's, before any panel
+    // is looked for.
+    { kind: "panel-send", sessionId: id, panelId: "p1", note: "yes" },
   ];
   for (const command of refused) {
     const asToken = await execute({ ...command, issuedBy: TOKEN });

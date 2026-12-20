@@ -7297,6 +7297,13 @@ export class AgentHost implements HostApi {
   async #panelSend(
     command: PanelSendCommand,
   ): Promise<Record<string, unknown>> {
+    // The send is told to the agent as the user's: nobody else's is one.
+    if (!fromHuman(command.issuedBy)) {
+      throw new CommandError(
+        "not-the-user",
+        "Only the user sends from a panel.",
+      );
+    }
     const panel = this.#store.openPanel(command.panelId);
     if (!panel || panel.sessionId !== command.sessionId) {
       throw new CommandError("no-panel", "This panel is no longer open.");

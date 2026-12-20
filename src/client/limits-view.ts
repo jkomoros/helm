@@ -1008,11 +1008,20 @@ export function keepAwakeView(ctx: LimitsCtx): TemplateResult | typeof nothing {
   const keepAwake = ctx.keepAwake;
   if (!keepAwake?.holding) return nothing;
   return html`
-    <div class="awake-line"
-      title="helm keeps this Mac from sleeping while agents work on good power. Turn it off from the ⋯ menu, Keep Mac awake.">
-      ${keepAwake.line}
+    <div class="awake-line" title="${awakeTitle(keepAwake)}">
+      ${icon("sun")}<span>${keepAwake.short ?? keepAwake.line}</span>
     </div>
   `;
+}
+
+/** The full detail behind the terse line: reason, power, charge, lock. */
+export function awakeTitle(keepAwake: KeepAwakeStatus): string {
+  const lock = keepAwake.locked === true
+    ? " The screen is locked."
+    : keepAwake.locked === false
+    ? " The screen is unlocked."
+    : "";
+  return `${keepAwake.line}.${lock}\nhelm keeps this Mac from sleeping while agents work on good power. Turn it off from the ⋯ menu, Keep Mac awake.`;
 }
 
 export function cpuLineView(ctx: LimitsCtx): TemplateResult | typeof nothing {

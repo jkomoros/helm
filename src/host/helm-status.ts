@@ -12,6 +12,7 @@
 import { updateText } from "../shared/banner-text.ts";
 import type { UpdateStatus } from "../shared/update.ts";
 import type { CheckoutReport, KeepAwakeStatus, QuietStatus } from "./types.ts";
+import { type UpstreamStatus, upstreamText } from "../upstream.ts";
 
 export interface HelmStatusInput {
   /** The commit whose code is live now; null if helm does not know. */
@@ -25,6 +26,8 @@ export interface HelmStatusInput {
   keepAwake?: KeepAwakeStatus;
   /** What is out of place in the checkout, or null. */
   checkout: CheckoutReport | null;
+  /** What the last look at origin's main found; left out, nothing. */
+  upstream?: UpstreamStatus | null;
   now: number;
 }
 
@@ -53,6 +56,7 @@ export function helmStatusText(input: HelmStatusInput): string {
         : `Its checkout's main is at ${short(head)}.`,
     );
   }
+  if (input.upstream) out.push(...upstreamText(input.upstream, now));
   out.push(
     "Changes to the page alone are served at once, without a restart, and " +
       "are never offered as an update.",

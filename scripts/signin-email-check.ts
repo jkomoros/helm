@@ -12,7 +12,6 @@
 
 import { join } from "node:path";
 import { AgentHost } from "../src/host/host.ts";
-import { PROVIDERS } from "../src/host/providers.ts";
 import { Store } from "../src/host/store.ts";
 import { buildPage, PageAssets } from "../src/web/assets.ts";
 import { loadLocalKey } from "../src/web/auth.ts";
@@ -125,23 +124,6 @@ const evaluate = async (expression: string): Promise<any> =>
     returnByValue: true,
   })).result.value;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-/** Each segment of the agent switch: its label, tag, and whether chosen. */
-const segments = `[...document.querySelectorAll(".agent-switch label")]
-  .map((label) => ({
-    value: label.querySelector("input").value,
-    text: label.textContent.replace(/\\s+/g, " ").trim(),
-    paused: label.classList.contains("paused"),
-    tag: label.querySelector(".paused-note")?.textContent.trim() ?? null,
-    tagShown: (() => {
-      const tag = label.querySelector(".paused-note");
-      if (!tag) return false;
-      const r = tag.getBoundingClientRect();
-      return r.width > 0 && r.height > 0 &&
-        getComputedStyle(tag).visibility !== "hidden";
-    })(),
-    checked: label.querySelector("input").checked,
-  }))`;
 
 const failures: string[] = [];
 const expect = (ok: boolean, what: string) => {

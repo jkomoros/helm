@@ -17,6 +17,13 @@ import {
   tree,
 } from "./held-view.ts";
 import {
+  currentPage,
+  navStack,
+  pageStateKey,
+  panelFrameSrc,
+  panelNav,
+} from "./panel-nav.ts";
+import {
   drawsFrame,
   type QuestionFacts,
   sheetOpenedKey,
@@ -43,6 +50,11 @@ export interface OpenPanelContext {
   question?: { facts: QuestionFacts; compact: boolean };
   /** Drawn as its repository's home, on the home's own page. */
   home?: boolean;
+  /**
+   * Shows the pages of a live panel gone to (`panel-nav.ts`): the list
+   * that replaces the one kept, empty for the entry page.
+   */
+  go(stack: string[]): void;
 }
 
 /** The draft key of the words the human writes beside an open panel. */
@@ -88,6 +100,10 @@ export function openPanelCard(
     }
     context.toggle(fullScreenKey(panel.id));
   };
+  // Where the human has gone in a live panel, and helm's own way back.
+  const stack = navStack(context.draft(panelNav(panel.id)));
+  const page = currentPage(panel, stack);
+  const stateKey = pageStateKey(panel, page);
   return html`
     <section
       class="held open-panel ${question ? "panel-question" : ""} ${question
@@ -150,13 +166,39 @@ export function openPanelCard(
             agent as a message.
           </div>
         `}
+      ${panel.live?.stale
+        ? html`
+          <div class="held-hint panel-stale" role="status">
+            <strong>Not current.</strong> helm could not read this panel's
+            file again, and shows what it last read. ${panel.live.stale}
+          </div>
+        `
+        : nothing}
+      ${stack.length > 0
+        ? html`
+          <div class="panel-nav">
+            <button
+              class="plain small panel-nav-back"
+              title="The page you came from"
+              @click="${() => context.go(stack.slice(0, -1))}"
+            >← Back</button>
+            <button
+              class="plain small panel-nav-home"
+              title="The panel's first page"
+              @click="${() => context.go([])}"
+            >First page</button>
+            <span class="panel-nav-page" title="The file this page is">${page}</span>
+          </div>
+        `
+        : nothing}
       ${frame
         ? html`
           <iframe
             class="panel-frame"
-            src="/panel/${encodeURIComponent(panel.id)}?r=${panel.revision}"
+            src="${panelFrameSrc(panel, page)}"
             sandbox="allow-scripts"
             data-panel="${panel.id}"
+            data-page="${stateKey || nothing}"
             title="Panel made by the agent"
           ></iframe>
         `

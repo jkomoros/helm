@@ -2620,8 +2620,26 @@ export interface PanelSend {
   data?: string;
   /** What the human typed in helm's box beside the panel. */
   note?: string;
+  /** The page of a live panel it was sent from, when not its entry page. */
+  page?: string;
   sentBy: string;
   sentAt: string;
+}
+
+/**
+ * The files a panel is read from, when the agent gave paths in place of
+ * inline text (`docs/agent-panels.md`, step 11). Whole paths, as named: the
+ * rules are checked again at every read.
+ */
+export interface PanelSource {
+  htmlPath?: string;
+  dataPath?: string;
+  /**
+   * Why the newest read of each failed, so what is shown is what was read
+   * before.
+   */
+  htmlStale?: string;
+  dataStale?: string;
 }
 
 /**
@@ -2646,6 +2664,13 @@ export interface OpenPanel {
   updatedAt: string;
   /** It is the home of a repository; left out for an ordinary panel. */
   home?: PanelHome;
+  /**
+   * Its page or data is read from a file each time the page is served.
+   * `entry` is the page's file name, when the page is: its directory is the
+   * panel's root, and the page may go to other pages under it. `stale` says
+   * why the newest read failed, when it did.
+   */
+  live?: { entry?: string; stale?: string };
 }
 
 /**
@@ -2678,6 +2703,8 @@ export interface PanelSendCommand extends CommandBase {
   panelId: string;
   data?: string;
   note?: string;
+  /** The page of a live panel the frame showed, when not its entry page. */
+  page?: string;
 }
 
 /** The human closes an open panel. */
@@ -3675,6 +3702,12 @@ export interface HostApi {
    * open for steering. Undefined once it is answered or closed.
    */
   panelHtml(id: string): string | undefined;
+  /**
+   * The html to serve for a panel on show. A panel read from a file is read
+   * again, and `page` names another page under its root; undefined for a
+   * page that may not be served, as for a panel no longer on show.
+   */
+  panelPage(id: string, page?: string): Promise<string | undefined>;
   /**
    * The user's own view of helm's browser: frames of its tab, and their
    * mouse and keys sent to it. Undefined when this helm has no browser.

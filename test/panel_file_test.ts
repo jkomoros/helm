@@ -90,7 +90,7 @@ Deno.test("show_panel shows the page a file holds, as if it were inline", async 
   await done();
 });
 
-Deno.test("open_panel and update_panel take the page and the data from files, read once", async () => {
+Deno.test("open_panel and update_panel take the page and the data from files", async () => {
   const { host, tool, cwd, done } = await rig();
   const page = join(cwd, "out/page.html");
   const data = join(cwd, "out/data.json");
@@ -101,7 +101,8 @@ Deno.test("open_panel and update_panel take the page and the data from files, re
   assertEquals(opened.isError, false, opened.text);
   const panelId = openedId(opened.text);
   assertEquals(host.panelHtml(panelId), PAGE);
-  // The file is not watched: what was read stays.
+  // The file is not watched: nothing changes until the page is served
+  // (test/panel_live_test.ts).
   await Deno.writeTextFile(page, "<p>v2</p>");
   assertEquals(host.panelHtml(panelId), PAGE);
   const pushed = await tool("update_panel", {

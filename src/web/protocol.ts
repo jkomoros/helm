@@ -709,6 +709,7 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     panelId: text(100),
     data: optional(panelData),
     note: optional(text(10_000)),
+    page: optional(text(2000)),
   },
   "panel-close": { sessionId: SESSION_ID, panelId: text(100) },
   "claim-add": {

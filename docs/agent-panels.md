@@ -1,11 +1,12 @@
 # Agent panels
 
-Status: steps 1 to 10 built (see [Step 1, as built](#step-1-as-built),
+Status: steps 1 to 11 built (see [Step 1, as built](#step-1-as-built),
 [Step 2, as built](#step-2-as-built), [Step 3, as built](#step-3-as-built),
 [Step 4, as built](#step-4-as-built), [Step 5, as built](#step-5-as-built),
 [Step 6, as built](#step-6-as-built), [Step 7, as built](#step-7-as-built),
-[Step 8, as built](#step-8-as-built), [Step 9, as built](#step-9-as-built) and
-[Step 10, as built](#step-10-as-built)); the rest is design.
+[Step 8, as built](#step-8-as-built), [Step 9, as built](#step-9-as-built),
+[Step 10, as built](#step-10-as-built) and
+[Step 11, as built](#step-11-as-built)); the rest is design.
 
 ## Step 1, as built
 
@@ -411,12 +412,13 @@ and open to corruption. Now each of the two takes a path in its place.
   `html`, and `data_path` in place of `data`: one of each pair, never both. The
   two pairs are independent, so a page from a file goes with inline data. The
   tools' descriptions name the path form first.
-- **Read once, then as if inline.** helm reads the file when the tool is called
-  (`readPanelFile` in `src/host/panel-file.ts`), and what it read is the panel's
-  content from then on: stored with the panel, under the same limits (256 KB for
-  a page, 64 KB for data, which must parse as JSON), in the same sandbox, kept
-  the same way. helm does not watch the file or read it again: to show a newer
-  file, the agent calls `update_panel`.
+- **Read at the call, then as if inline.** helm reads the file when the tool is
+  called (`readPanelFile` in `src/host/panel-file.ts`), and what it read is the
+  panel's content: stored with the panel, under the same limits (256 KB for a
+  page, 64 KB for data, which must parse as JSON), in the same sandbox, kept the
+  same way. For `show_panel` that is all: what waits on the user is what was
+  shown, under the held act's digest. An open panel's file is read again each
+  time its page is served (step 11). Nothing watches a file.
 - **Where the file may be.** The path is whole, or taken from the directory the
   session works in. With links resolved it must be inside that directory or the
   session's repository (its `repoRoot`, so a session in a linked worktree reads
@@ -527,6 +529,128 @@ helm's Send then sends its value.
 never asks the page after it: a page offers the time of its last change. An
 older page is not rewritten: it keeps its own button, and its two presses.
 
+## Step 11, as built
+
+A panel opened from a path is live, and browsable. With step 9 alone every page
+the human wanted to see was still a request to the agent: a whole turn, tens of
+seconds and thousands of tokens, only to navigate. Now a tool writes a directory
+of pages, the agent opens the first once, and the human browses with no turn of
+the agent's and no tool call.
+
+**What a page author writes.** Plain pages in one directory, the first opened
+with `open_panel {title, html_path: "site/home.html"}`:
+
+```html
+<a href="docs/part-2.html?v=3">Part 2</a>
+<button onclick="helm.go('docs/part-3.html')">Part 3</button>
+<script>
+const view = new URLSearchParams(location.search).get("v");
+</script>
+```
+
+- **Live.** helm keeps the path (`PanelSource`, the `source` column of
+  `panels`), and reads the file again each time it serves the panel's page
+  (`panelPage` in `src/host/host.ts`): a tool that writes the file again
+  refreshes the page on its next load. `data_path` is read again at the same
+  moment, and data that changed is pushed to the running pages as `update_panel`
+  would push it. What was read is kept as the panel's content, with no new
+  revision (the page being loaded is the one that has it) and no line in the
+  log. `html` or `data` given inline later takes that half back to what was
+  given: each of the two is read from the file last named for it, or from none.
+- **Stale.** If a file is gone, or now fails a rule of step 9, helm serves what
+  it last read and says so in its own chrome, above the frame: "Not current",
+  and which rule failed. The reason is in the panel's record
+  (`OpenPanel.live.stale`), so every page showing the panel says it, also after
+  a restart; it goes when a read succeeds.
+- **The root, and other pages.** The directory holding `html_path` is the
+  panel's root. A page asks for another with `helm.go(to)`, or with a plain
+  relative link, which the bridge turns into the same ask. `to` is taken from
+  the page it is on (from the root if it starts with `/`), and may carry a query
+  and a fragment, which are the address's own, so the page reads them from
+  `location`: one generated page shows many things. Only names ending `.html`
+  are pages; media still goes through `helm.media`. There is no listing of a
+  directory.
+- **Who loads the next page.** helm's own page, never the frame. The frame only
+  posts `{helm: "go", to}`; helm's page resolves it (`resolvePanelPage` in
+  `src/client/panel-nav.ts`), refuses another site and a way out by `..`, and
+  sets the frame's address to `/panel/<id>/<revision>/<page>`. A frame that goes
+  there by itself is refused as before: the route serves only a request from
+  helm's own page (`Sec-Fetch-Site: same-origin`), and a sandboxed frame's is
+  cross-site. Nothing was granted for this: the frame has no
+  `allow-top-navigation`, and helm's `frame-src` is unchanged.
+- **What is served.** The file must be under the root as written, and with links
+  resolved inside both the root and the session's directories (the same checker
+  as media, twice: `readPanelFile` with `within`), a regular file of UTF-8 text
+  within the page limit. Anything else is one `404`, "Not found". A page is
+  served exactly as the entry page is: the same bridge and parts, the same
+  policy, a media capability of its own. Only the entry page is kept as a
+  fallback; another page that fails is not found.
+- **helm's chrome.** Once the human has left the entry page, a line above the
+  frame names the page they are on and has **Back** and **First page**. They are
+  helm's, outside the frame, so they work whatever the page does. The same line
+  is in the home's page (step 8), the question's card and its sheet on a phone
+  (step 7), and full screen (step 3): one drawing of a panel.
+- **What is remembered.** Where the human has gone (at most 50 pages back) is
+  kept by the tab, as every unsent input is (`drafts.ts`, under the panel's
+  prefix, cleared when it closes): after a reload, or a restart of helm, the
+  frame is on the page they were on. Two tabs, or a phone and a desktop, each
+  have their own place.
+- **Per page.** `helm.save` state is kept per page and query (the entry page's
+  is the panel's, as before). Going to another page drops what the last one gave
+  to send: an offer is of the page that made it.
+- **A send says where from.** `panel-send` carries the page the frame showed,
+  when it is not the entry page, and the agent reads
+  `[helm panel] The user
+  sent from your panel "Site" (<id>), from its page "docs/part-2.html?v=3".`
+  It is helm's page that says which, not the panel's script.
+
+**What changes in what is trusted.** Before, a panel's content changed only by a
+tool call of the session that owns it, which the log records. Now anything that
+can write the file changes what the human sees, with no turn and no record: the
+session's own tools, sub-agents and other sessions that work in the same
+directories, and any process with the user's rights. For a home (step 8) that
+reaches a page the user opens outside the session. This is accepted, for these
+reasons:
+
+- _What a page can do does not depend on who wrote it._ The sandbox, the policy,
+  the opaque origin and the bridge are those of every panel. No content can
+  reach helm's page, its key or its socket, send anything out, or read a file.
+- _The one effect a page has is a send, and the human confirms it._ helm's own
+  drawing shows exactly what will be sent before it is, and the agent reads it
+  as "reported by the panel's own script", now with the page it came from. A
+  page that lies can only mislead the person looking at it, which was already so
+  (see Containing the agent's HTML): the parts helm vouches for are outside the
+  frame.
+- _A writer in those directories already has more than this._ It can change the
+  code the agent runs, the instructions it reads and the tool that makes the
+  page. The owning agent could always show anything with `update_panel`. A live
+  file gives such a writer no new power, only a shorter way.
+- _The owner chose it._ A panel is live only when its session names a file, and
+  a home only when a session of the user's own does (the rule of step 8 is
+  unchanged). Naming a file hands the page to whatever writes that file, as
+  naming a tool's output does.
+- _What is lost is a record,_ not a guard: the log no longer holds what the
+  human saw between two calls. It holds the path, and each send with its page;
+  helm's chrome names the file a page is, so the human can look at it. An answer
+  that must be to exactly what was shown is `show_panel`, which stays read once.
+
+Navigation adds one thing a page could not do before: bring another file's text
+into the frame. The file is an `.html` file under the panel's own root, which
+the agent can read anyway; the page that asked is replaced by it, so its script
+never sees the answer; and a file that may not be served answers as one that is
+not there.
+
+**Checked.** `test/panel_live_test.ts`: the re-read, the fallback and each
+reason it is stale, data, each rule of what is served (by the host and by the
+route), a restart, the send's page, and the page's own model of where to go and
+what it remembers. `scripts/panel-live-check.ts` browses a three-page panel in a
+headless Chrome, as a home, in full screen and as a question's sheet on a phone,
+with no turn of the agent's.
+
+**Not built.** A live `show_panel`. A page that refreshes while it is open (helm
+watches no file: the next load shows the new one). A place shared between tabs
+or devices. Pages that are not `.html`.
+
 ## Why
 
 An agent that needs the human's direction can only ask `AskUserQuestion`: up to
@@ -587,6 +711,8 @@ HTML:
   true` closes the panel after sending. In `wait: true` mode the first
   send is final.
 - `helm.on("data", fn)`: receives what `update_panel` pushes.
+- `helm.go(to)`: in a panel opened from a path, shows another page under its
+  root (step 11).
 - `helm.state` / `helm.save(value)`: state kept across a reload of the page, in
   the tab's drafts, like every other unsent input in helm (`drafts.ts`). helm
   reloads its pages when it updates, so a half-done ranking must survive that.

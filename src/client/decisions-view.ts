@@ -101,6 +101,8 @@ export interface DecisionsCtx {
   replyFiles(key: string): AttachTarget;
   draft(key: string): string | boolean | undefined;
   setDraft(key: string, value: string | boolean): void;
+  /** Shows the pages of a live panel gone to; none is its entry page. */
+  panelGo(panel: OpenPanel, stack: string[]): void;
   alwaysAllow(act: HeldAct): RuleSuggestion | undefined;
   /** Draws the page again. */
   refresh(): void;
@@ -1194,5 +1196,6 @@ export function openPanelCardView(
     send: (card) => ctx.panelSend(panel, card),
     press: () => ctx.pressSend(panel.id),
     close: () => ctx.closePanel(panel),
+    go: (stack) => ctx.panelGo(panel, stack),
   });
 }

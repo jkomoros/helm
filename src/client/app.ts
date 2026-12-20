@@ -6396,7 +6396,7 @@ export class HelmApp extends LitElement {
     return html`
       ·
       <button
-        class="link flush link-button"
+        class="text-link flush link-button"
         title="${action.label === "Undo" ? tip("Undo", "undo") : ""}"
         @click="${action.run}"
       >${action.label}</button>

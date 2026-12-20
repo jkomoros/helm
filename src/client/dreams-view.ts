@@ -310,7 +310,7 @@ export class DreamsPane {
           ${ticked
             ? html`
               <button
-                class="link small offer-keep"
+                class="plain small offer-keep"
                 title="${keep
                   ? "Keeps going after " + clock(offer.cutoff) +
                     " as an ordinary session. Tap for bonus only."
@@ -356,7 +356,7 @@ export class DreamsPane {
             `
             : html`
               <button
-                class="link flush offer-more"
+                class="plain flush offer-more"
                 @click="${() => {
                   ticks.more = true;
                   this.#options.update();

@@ -305,7 +305,7 @@ select optgroup {
  *   .primary     the one main act of a form or card: filled with the accent.
  *   .danger      stops or ends something: the error colour.
  *   .plain       quiet: words only, muted, no border or fill.
- *   .link        quiet, in the accent colour: reads as a link.
+ *   .text-link   quiet, in the accent colour: reads as a link.
  *   .pill        a chip-shaped small button, round-ended.
  *   .icon-button an icon only, square-ish.
  *   .bare        not drawn as a button at all: a row, a tab, a chip whose
@@ -367,7 +367,7 @@ button.pill.current {
 }
 
 button.plain,
-button.link,
+button.text-link,
 a.plain {
   border: none;
   background: none;
@@ -377,7 +377,7 @@ a.plain {
   cursor: pointer;
 }
 
-button.link {
+button.text-link {
   color: var(--accent);
 }
 
@@ -386,12 +386,12 @@ a.plain:hover {
   color: var(--text);
 }
 
-button.link:hover {
+button.text-link:hover {
   text-decoration: underline;
 }
 
 button.plain.flush,
-button.link.flush {
+button.text-link.flush {
   padding-left: 0;
   padding-right: 0;
 }
@@ -402,7 +402,8 @@ button.danger {
   color: var(--error);
 }
 
-button.icon-button {
+/* Base weight, so a rule that places one (absolute, in a corner) wins. */
+button:where(.icon-button) {
   position: relative;
   flex: none;
   display: inline-flex;
@@ -414,7 +415,7 @@ button.icon-button {
   color: var(--muted);
 }
 
-button.icon-button:hover {
+button:where(.icon-button):hover {
   color: var(--text);
 }
 
@@ -436,11 +437,11 @@ button:where(.bare) {
  * elsewhere in charge of it.
  */
 @media (pointer: coarse) {
-  :where(button.plain, button.link, a.plain) {
+  :where(button.plain, button.text-link, a.plain) {
     position: relative;
   }
 
-  :where(button.plain, button.link, a.plain)::after {
+  :where(button.plain, button.text-link, a.plain)::after {
     content: "";
     position: absolute;
     inset: -8px -4px;
@@ -450,7 +451,7 @@ button:where(.bare) {
     min-height: var(--btn-touch);
   }
 
-  button.icon-button {
+  button:where(.icon-button) {
     width: 36px;
     height: 36px;
   }
@@ -3662,28 +3663,12 @@ details.bus[open] .bus-who {
   margin-top: -6px;
 }
 
-.new-session .template-chip {
-  padding: 2px 10px;
-  font-size: 12.5px;
-  border: 1px solid var(--accent);
-  border-radius: 999px;
-  background: none;
+/* A template chip is a pill; one that clearly fits is offered first, filled. */
+.new-session .template-chip:not(.primary) {
   color: var(--accent);
-  cursor: pointer;
 }
 
-.new-session .template-chip:hover {
-  background: var(--raised);
-}
-
-/* A template that clearly fits: offered first, filled. */
-.new-session .template-chip.strong {
-  background: var(--accent);
-  color: var(--accent-text);
-  font-weight: 600;
-}
-
-.new-session .template-chip.strong:hover {
+.new-session .template-chip.primary:hover {
   filter: brightness(1.1);
 }
 

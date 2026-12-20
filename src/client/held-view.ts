@@ -390,7 +390,7 @@ function collapsible(
   const open = context.expanded.has(key);
   return html`
     <div class="clamp ${open ? "open" : ""}">${content}</div>
-    <button class="link small clamp-toggle" @click="${() =>
+    <button class="plain small clamp-toggle" @click="${() =>
       context.toggle(key)}">
       ${open ? "Show less" : `Show all ${lines} lines`}
     </button>

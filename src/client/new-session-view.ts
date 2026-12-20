@@ -630,7 +630,7 @@ function templateMatches(
         html`
           <button
             type="button"
-            class="template-chip${strong ? " strong" : ""}"
+            class="pill template-chip${strong ? " primary" : ""}"
             title="${[each.description, each.cwd].filter(Boolean).join(
               "\n",
             )}"
@@ -667,7 +667,7 @@ function sessionMatches(
               : session.status} · ${ago(session.updatedAt)})</span>
             <button
               type="button"
-              class="template-chip${strong ? " strong" : ""}"
+              class="pill template-chip${strong ? " primary" : ""}"
               title="Send what you typed to that session instead of starting a new one${session
                   .archived
                 ? "; it is brought back from the archive"
@@ -724,7 +724,7 @@ function routeCard(ctx: NewSessionCtx): TemplateResult | typeof nothing {
         </span>
         <button
           type="button"
-          class="${first ? "primary" : "template-chip"}"
+          class="${first ? "primary" : "pill template-chip"}"
           title="Send what you typed, and the files, to that session as your message${session
               .archived
             ? "; it is brought back from the archive"
@@ -1023,7 +1023,7 @@ function missingFolder(ctx: NewSessionCtx, cwd: string): TemplateResult {
               html`
                 <button
                   type="button"
-                  class="link small flush"
+                  class="text-link small flush"
                   @click="${() => ctx.useFolder(dir)}"
                 >${dir}</button>
               `

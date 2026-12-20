@@ -82,7 +82,7 @@ function contextPart(
       ${markdown(open || !folds ? context : last)}
       ${folds
         ? html`
-          <button class="link small flush decision-more" aria-expanded="${open}"
+          <button class="plain small flush decision-more" aria-expanded="${open}"
             @click="${() => ui.toggle(key)}">${open ? "less" : "more"}</button>
         `
         : nothing}
@@ -195,7 +195,7 @@ export function decisionCard(
         </div>
         ${decision.long
           ? html`
-            <button class="link small flush decision-more"
+            <button class="plain small flush decision-more"
               @click="${() => ui.toggle(longKey)}">${clamped
                 ? "Read it all"
                 : "less"}</button>

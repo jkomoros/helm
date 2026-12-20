@@ -98,7 +98,7 @@ export function openPanelCard(
       ${panel.sends.length > 0
         ? html`
           <button
-            class="link small clamp-toggle"
+            class="plain small clamp-toggle"
             @click="${() => context.toggle(sendsKey)}"
           >
             ${showSends ? "Hide" : "Show"} what you sent (${panel.sends.length})

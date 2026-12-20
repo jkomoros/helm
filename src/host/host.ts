@@ -213,7 +213,11 @@ import {
 import type { Machines } from "../machines/machines.ts";
 import { needsFor, type OpenBusVet } from "./needs.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
-import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
+import {
+  feedbackPrompt,
+  helmWhoami,
+  orchestratorInstructions,
+} from "./orchestrator.ts";
 import { claudeSpendsCredits, codexSpendsCredits } from "./overage.ts";
 import {
   blockedRefusal,
@@ -7231,7 +7235,11 @@ export class AgentHost implements HostApi {
     // Standing instructions, written in code each time the process starts.
     const instructions = [
       session.role === "orchestrator" && this.#config.helmDir
-        ? orchestratorInstructions(this.#config.helmDir, this.#bus !== null)
+        ? orchestratorInstructions(
+          this.#config.helmDir,
+          this.#bus !== null,
+          helmWhoami(this.#instance.identity(), Deno.hostname()),
+        )
         : "",
       // Which kind of sub-agent to use, and how to read what the bus brings;
       // or, for a child with no bus tools, that its last word is its report.

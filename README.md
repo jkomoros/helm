@@ -1521,6 +1521,12 @@ yet: there is no CI. The repository deletes a merged branch itself, and a squash
 commit takes the PR's title and body, so main's history carries each PR's
 account.
 
+Each piece of work opens its PR as a draft when it starts, from an empty commit,
+and marks the same PR ready to land. Other helms (the user's other machines)
+work on helm too, and the open drafts are how they see what is in flight: the
+orchestrator reads `gh pr list --state open` before it starts a feature, and
+starts none another helm already has.
+
 **Enforced by helm**
 
 - Who may connect: a page on this Mac that holds the local key, or an

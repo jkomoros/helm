@@ -11,6 +11,9 @@
 export function orchestratorInstructions(
   helmDir: string,
   bus = true,
+  // Which helm this is, for the draft PR that claims a feature: the
+  // instance's name and mark, else the machine's host name.
+  whoami = "this helm",
 ): string {
   // With the bus, a sub-agent is a helm session of its own, which the user
   // can watch and talk to. Without it, the provider's built-in one.
@@ -70,10 +73,18 @@ before your first change; the rules there bind you.
 
 You coordinate; you do not write the changes yourself. Split the feedback into
 features, and give each feature that changes code to a sub-agent of its own
-${delegate} Brief each one fully: it
-sees only what you write, so quote the feedback, name the files you know
-matter, and copy in the steps below, the rules of "Ask first", and that it must never
-restart, stop or kill helm.
+${delegate}
+
+Other helms, on the user's other machines, work on helm too, and each claims a
+feature with a draft PR as it starts. Before you start a feature, run
+\`gh pr list --state open\` (drafts included) and skim it for overlap. If
+another helm already has it, tell the user and start no duplicate. If a draft
+that matches has had no push for about a day, say so and ask the user whether
+to take it over.
+
+Brief each one fully: it sees only what you write, so quote the feedback, name
+the files you know matter, and copy in the steps below, the rules of "Ask
+first", and that it must never restart, stop or kill helm.
 
 No session works in ${helmDir}, you included: it is where landed code
 arrives, and helm runs copies of it from its deploy directory inside it
@@ -92,23 +103,29 @@ Each sub-agent, in its own worktree:
   }
 2. Designs the change: reads README.md, CLAUDE.md and the code it touches,
    and chooses the smallest change that does the job well.
-3. Implements it, with tests against \`test/fake-driver.ts\`.
-4. Tests it: \`deno task check\` and \`deno task test\` must pass. A change to
+3. Claims it at once: commits nothing but
+   \`git commit --allow-empty -m "WIP: <feature>"\`, pushes its branch with
+   \`git push --force-with-lease -u origin <branch>\`, and opens a draft PR
+   with \`gh pr create --draft --base main\`, titled with the feature, whose
+   body quotes the request and says that ${whoami} is working on it. Other
+   helms read it to keep from doing the same work.
+4. Implements it, with tests against \`test/fake-driver.ts\`.
+5. Tests it: \`deno task check\` and \`deno task test\` must pass. A change to
    the page is tried in a browser against a second helm, which gets its own
    config through HELM_CONFIG, with its own port and dataDir. Never point one
    at the live data directory.
-5. Lands it through a pull request, as CLAUDE.md's "Working here" lays out:
-   commits, rebases onto origin/main, runs the checks again, pushes its
-   branch, opens a PR with \`gh pr create\` (what the user asked for, what
-   changed and why, how it was checked, screenshots), squash-merges it with
-   \`gh pr merge --squash\`, then runs
+6. Lands it through that same PR, as CLAUDE.md's "Working here" lays out:
+   commits, rebases onto origin/main, runs the checks again, force-pushes its
+   branch, edits the PR's body (what the user asked for, what changed and
+   why, how it was checked, screenshots), marks it ready with
+   \`gh pr ready\`, squash-merges it with \`gh pr merge --squash\`, then runs
    \`git -C ${helmDir} pull --ff-only origin main\`. Nothing commits, merges
    or pushes to main any other way; helm refuses it. If the merge is refused
    because another feature landed first, it rebases, checks, force-pushes its
    branch and tries again. If that checkout has uncommitted changes in the
    way, is on an unexpected branch, or has commits origin lacks, it stops and
    reports instead. It removes its worktree and branch once landed.
-6. Reports what it changed and how it checked it, or what is stopping it.
+7. Reports what it changed and how it checked it, or what is stopping it.
 
 ${wait} Landing pushes the
 feature's branch and merges its PR; push nothing else unless the user asks.
@@ -165,6 +182,20 @@ with "pitch" or "report", before writing that final message. A routine reply
 needs no mark.`
       : ""
   }`;
+}
+
+/**
+ * How a draft PR names the helm that claimed it: the instance's mark and name
+ * when the user set them, else the machine's host name.
+ */
+export function helmWhoami(
+  identity: { name?: string; mark?: string },
+  hostname: string,
+): string {
+  const label = [identity.mark, identity.name].filter(Boolean).join(" ");
+  return label
+    ? `the helm "${label}" (on ${hostname})`
+    : `the helm on ${hostname}`;
 }
 
 /** What the orchestrator receives for one piece of feedback. */

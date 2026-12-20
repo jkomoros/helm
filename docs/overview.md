@@ -76,7 +76,24 @@ From the top:
    `gh pr checks` or `gh run watch`, else the command, short (`backgroundWait`).
    Hovering the status, here or on the sidebar row, shows that and the command
    whole, and what it parked on (`waitingOnTitle`). Under it, the session's own
-   **lifecycle** line (see Lifecycle below).
+   **lifecycle** line (see Lifecycle below). **Progress**, under that, only
+   while the session works: how far the turn it is running has got
+   (`src/host/turn-progress.ts`, `progressSection`). Its own plan, as its
+   provider's todo list last set it this turn (Claude's `TodoWrite`, Codex's
+   `turn/plan/updated`, Antigravity's `update_steps`, ACP's `plan` update),
+   drawn as a checklist (✓ done, ● under way, ○ to do); the last six steps of
+   the turn, newest first, a line each ("edited folds.ts, store.ts", "ran deno
+   task test: 1806 passed", "committed "Slice 1…"", "opened PR #175"), reads and
+   searches left out and edits in a row folded into one; "N earlier steps · open
+   Chat"; and a line of counts: how long the turn has run, commits, files
+   changed, pull requests opened and merged. Derived from the tool events the
+   overview fold already reads since the newest turn end, started over at each
+   turn end, so a restart rebuilds it from the log. A pull request is counted
+   from the URL `gh pr
+   create` prints, a commit from git's "[branch abc1234]"
+   line. While a new turn runs, the latest reply, when it is still the turn
+   before's last word, folds to one line, "latest reply · from the previous turn
+   ▸", so a question the user already answered never reads as asked now.
 2. **Marks**, right under the status line. The pitch first: the newest version
    of the `pitch` mark: "PITCH v3 · marked by the agent · 2 turns ago" (or
    "marked by you" for the user's override, with "your words" on a prompt of
@@ -309,8 +326,9 @@ row (a failed stage's detail shown, the rest on hover). On a phone it wraps.
   failing. With no checks at all the repository has no CI, and no stage.
 - **landed**: the pull request merged, or landing reads `landed` (the branch's
   commits are in the primary checkout). Pending while there are commits not
-  landed, changes uncommitted, or an open pull request. The landed commit is the
-  merge commit gh reports, else the branch's head.
+  landed, changes uncommitted, or an open pull request, drawn "not landed: 2
+  commits, uncommitted changes". The landed commit is the merge commit gh
+  reports, else the branch's head.
 - **deployed, active, or any label of the user's**: per repository, checks the
   user configures in `helm.config.json` (`lifecycle`, see `src/config.ts`),
   matched by the repository's primary checkout path (`~` allowed) or the GitHub

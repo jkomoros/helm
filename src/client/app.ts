@@ -404,6 +404,7 @@ import {
   newSessionView,
   OTHER_FOLDER,
 } from "./new-session-view.ts";
+import { whenShown } from "./resume.ts";
 
 const STATUS_LABEL: Record<SessionRecord["status"], string> = {
   working: "Working",
@@ -2882,7 +2883,9 @@ export class HelmApp extends LitElement {
       const waiting = this.#connection.waiting &&
         Date.now() - since < ANSWER_WAIT_MS;
       if (typing || waiting) setTimeout(attempt, 200);
-      else location.reload();
+      // Never while hidden, nor in the moment the page shows again: an iOS
+      // Home Screen app reloaded then can stay black (resume.ts).
+      else whenShown(() => location.reload());
     };
     attempt();
   }

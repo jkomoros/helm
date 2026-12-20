@@ -1,6 +1,7 @@
 /** The page's entry point: defining the elements is all it takes. */
 import "./app.ts";
 import { autosize, composerMax } from "./autosize.ts";
+import { onResume, repaint } from "./resume.ts";
 
 // So that a reload while helm is restarting shows "restarting" and comes
 // back by itself, not a blank page (src/web/service-worker.ts). A WebView
@@ -40,7 +41,12 @@ if (viewport) {
   };
   const follow = () => {
     const keyboard = document.documentElement.clientHeight - viewport.height;
-    if (Math.abs(viewport.scale - 1) > 0.01 || keyboard < 120) {
+    // A locked phone's page is hidden, and its viewport may say anything
+    // (resume.ts): no keyboard is up then, so CSS alone sizes the page.
+    if (
+      document.visibilityState === "hidden" || viewport.height <= 0 ||
+      Math.abs(viewport.scale - 1) > 0.01 || keyboard < 120
+    ) {
       root.removeProperty("--app-top");
       root.removeProperty("--app-height");
       reshape(false);
@@ -60,5 +66,12 @@ if (viewport) {
   viewport.addEventListener("scroll", follow);
   globalThis.addEventListener("resize", settle);
   globalThis.addEventListener("orientationchange", settle);
+  // Back from a locked screen, or the back-forward cache: no resize may
+  // come, so measure again.
+  onResume(settle);
   follow();
 }
+
+// And have the page painted afresh then: WebKit may bring a Home Screen app
+// back from a locked screen without (resume.ts).
+onResume(() => repaint(document.querySelector("helm-app")));

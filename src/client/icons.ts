@@ -134,6 +134,10 @@ const PATHS = {
     <circle cx="8" cy="8" r="1.1" fill="currentColor" stroke="none" />
     <circle cx="12.5" cy="8" r="1.1" fill="currentColor" stroke="none" />
   `,
+  // A fold: points right when shut; turned a quarter down when open.
+  chevron: svg`
+    <path d="M6 3.5 10.5 8 6 12.5" />
+  `,
   up: svg`
     <path d="M8 13V3M4 7l4-4 4 4" />
   `,

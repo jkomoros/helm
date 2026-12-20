@@ -165,6 +165,7 @@ export function limitsView(ctx: LimitsCtx): TemplateResult | typeof nothing {
   const riskLine = riskLineOf(ctx);
   if (level === "compact") return usageCompact(ctx, rows, forecast, show);
   const expanded = level === "detail";
+  const fold = usageFold(level);
   const showing = expanded && ctx.showingReserve;
   const reserveLine = reserve.length === 0 ? nothing : html`
     <button
@@ -178,18 +179,22 @@ export function limitsView(ctx: LimitsCtx): TemplateResult | typeof nothing {
     >${reserveToggleLabel(reserve.length, showing)}</button>
   `;
   return html`
-    <section class="usage open ${expanded ? "expanded" : ""}">
+    <section
+      class="usage open ${expanded ? "expanded" : ""}"
+      @keydown="${(event: KeyboardEvent) => {
+        if (event.key !== "Escape" || !expanded) return;
+        event.stopPropagation();
+        collapseUsage(event, show);
+      }}"
+    >
       <button
         class="usage-head"
-        title="${tip(
-          expanded ? "Fewer details" : "Fold to one line",
-          "go-usage",
-        )}"
+        title="${tip(fold.title, "go-usage")}"
         aria-expanded="true"
-        @click="${() => show(expanded ? "rows" : "compact")}"
+        @click="${() => show(fold.next)}"
       >
         <span class="usage-title">Usage</span>
-        <span class="chevron" aria-hidden="true">▸</span>
+        ${foldChevron()}
         ${blockedLine || riskLine || forecast
           ? html`<span class="usage-summary-text">${
             [
@@ -283,8 +288,65 @@ export function limitsView(ctx: LimitsCtx): TemplateResult | typeof nothing {
           )}</div>
         `
         : nothing}
+      ${expanded
+        ? html`
+          <button
+            type="button"
+            class="plain small usage-collapse"
+            title="Back to one line per account (Esc)"
+            @click="${(event: Event) => collapseUsage(event, show)}"
+          >${foldChevron()} Collapse</button>
+        `
+        : nothing}
     </section>
   `;
+}
+
+/**
+ * What the Usage panel's head does at each level, and says it does: open, it
+ * collapses a step (the detail to one line per account, those to one line);
+ * folded, it expands.
+ *
+ * Why: the user opened the detail and could not see how to close it. The head
+ * read as a label with a tiny glyph, so it says "Collapse" now, beside a
+ * chevron that turns, with a second Collapse at the foot of the detail.
+ */
+export function usageFold(
+  level: UsageLevelShown,
+): { next: UsageLevelShown; title: string } {
+  if (level === "detail") {
+    return { next: "rows", title: "Collapse to one line per account" };
+  }
+  if (level === "rows") {
+    return { next: "compact", title: "Collapse to one line" };
+  }
+  return { next: "rows", title: "Expand" };
+}
+
+/** A fold's chevron: right when shut, turned down by CSS when open. */
+function foldChevron(): TemplateResult {
+  return html`<span class="chevron" aria-hidden="true">${
+    icon("chevron")
+  }</span>`;
+}
+
+/**
+ * Collapses the detail to one line per account, and keeps focus on the head,
+ * so a keyboard is not dropped at the top of the page.
+ */
+function collapseUsage(
+  event: Event,
+  show: (level: UsageLevelShown) => void,
+): void {
+  const section = (event.currentTarget as HTMLElement | null)?.closest(
+    ".usage",
+  );
+  show("rows");
+  requestAnimationFrame(() => {
+    const head = section?.querySelector<HTMLElement>(".usage-head");
+    head?.focus({ preventScroll: true });
+    head?.scrollIntoView({ block: "nearest" });
+  });
 }
 
 /**
@@ -352,13 +414,13 @@ function usageCompact(
     <section class="usage compact">
       <button
         class="usage-head usage-summary"
-        title="${title}"
+        title="${title ? `${title}\n\n` : ""}Expand"
         aria-expanded="false"
         aria-label="Usage: ${forecast?.text ?? ""}. Show accounts"
         @click="${() => show("rows")}"
       >
         <span class="usage-title">Usage</span>
-        <span class="chevron" aria-hidden="true">▸</span>
+        ${foldChevron()}
         <span class="usage-summary-text">${parts.map((part, i) =>
           i === 0 ? part : html`<span class="usage-dot">·</span>${part}`
         )}</span>
@@ -853,10 +915,9 @@ function resumeQueueView(
           : ""}. Open to reorder or skip."}"
         @click="${() => ctx.toggleQueue(profile)}"
       >
-        <span class="chevron" aria-hidden="true">▸</span>
-        ${queue.head}${queue.held ? " · held" : ""}${queue.ranked
-          ? " · ranked by agent"
-          : ""}
+        ${foldChevron()} ${queue.head}${queue.held
+          ? " · held"
+          : ""}${queue.ranked ? " · ranked by agent" : ""}
       </button>
       ${open
         ? html`
@@ -1044,7 +1105,7 @@ export function cpuLineView(ctx: LimitsCtx): TemplateResult | typeof nothing {
         @click="${() => ctx.openRunning()}"
       >
         <span>${line}</span>
-        <span class="chevron" aria-hidden="true">▸</span>
+        ${foldChevron()}
       </button>
     </section>
   `;

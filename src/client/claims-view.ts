@@ -3169,7 +3169,8 @@ export class ClaimsPane {
                   <select data-draft="claims:new:reach" title="Which kind it is">
                     <option value="">Wait until I say which kind</option>
                     <option value="inward">Teach agents</option>
-                    <option value="outward">Just record it: it would let agents act on their own</option>
+                    <option
+                      value="outward">Just record it: it would let agents act on their own</option>
                   </select>
                   <button
                     class="primary"

@@ -37,10 +37,18 @@ export function lifecycleStrip(
         const title = `${stage.name}: ${SAID[stage.state]}${
           stage.detail ? ` · ${stage.detail}` : ""
         }`;
+        // Not landed yet reads as that, with what there is to land: "not
+        // landed: 2 commits, uncommitted changes", never "landed
+        // uncommitted".
+        const unlanded = stage.name === "landed" && stage.state === "pending";
         const body = html`<span class="stage-mark">${
           icon(MARK[stage.state])
         }</span>
-          <span class="stage-name">${stage.name}</span>${
+          <span class="stage-name">${
+          unlanded
+            ? `not landed${stage.detail && shown ? ":" : ""}`
+            : stage.name
+        }</span>${
           shown
             ? html`<span class="stage-detail">${stage.detail}</span>`
             : nothing

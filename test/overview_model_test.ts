@@ -149,7 +149,7 @@ Deno.test("a family's landing reads in one line", () => {
         member("uncommitted", ["open"]),
       ],
     } as never),
-    "2 landed, 1 uncommitted changes, 1 pull request open",
+    "2 landed, 1 with uncommitted changes, 1 pull request open",
   );
 });
 

@@ -230,14 +230,17 @@ export function changeStages(
     member.state === "committed" || member.state === "uncommitted" ||
     pull?.state === "open" || pull?.state === "draft"
   ) {
+    // What there is to land: the branch's own commits, and changes not
+    // yet committed. "2 commits, uncommitted changes".
+    const parts = [];
+    if (member.ahead > 0) {
+      parts.push(`${member.ahead} commit${member.ahead === 1 ? "" : "s"}`);
+    }
+    if (member.state === "uncommitted") parts.push("uncommitted changes");
     stages.push({
       name: "landed",
       state: "pending",
-      detail: member.state === "uncommitted"
-        ? "uncommitted"
-        : member.state === "committed" && member.ahead > 0
-        ? `${member.ahead} commit${member.ahead === 1 ? "" : "s"} not landed`
-        : null,
+      detail: parts.length > 0 ? parts.join(", ") : null,
     });
   }
   const commit = merged

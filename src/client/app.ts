@@ -8737,6 +8737,7 @@ export class HelmApp extends LitElement {
           `goal:${id}`,
         )).status === "succeeded",
       refreshLanding: () => this.#askLanding(true),
+      openChat: () => this.#setView(id, "chat"),
       dismissLifecycle: (sessionId) =>
         this.#command(
           { kind: "set-read", sessionId, state: "done" },

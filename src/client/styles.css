@@ -6950,6 +6950,122 @@ button.plain.fam-more {
   overflow-wrap: anywhere;
 }
 
+/* A working session's progress in its running turn (turn-progress.ts). */
+.ov-progress {
+  margin: 0 0 12px;
+}
+
+.ov-progress > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin-bottom: 6px;
+  font-size: 12.5px;
+}
+
+.turn-plan {
+  margin: 0 0 8px;
+}
+
+.turn-plan .plan-count {
+  font-size: 12px;
+}
+
+.turn-plan ol,
+.turn-steps {
+  list-style: none;
+  margin: 2px 0 0;
+  padding: 0;
+}
+
+.turn-plan li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 1px 0;
+  font-size: 13.5px;
+}
+
+.turn-plan .plan-mark {
+  flex: none;
+  width: 14px;
+  display: inline-flex;
+  justify-content: center;
+  align-self: center;
+}
+
+.turn-plan li.done {
+  color: var(--muted);
+}
+
+.turn-plan li.done .plan-mark {
+  color: var(--working);
+}
+
+.turn-plan li.doing {
+  font-weight: 600;
+}
+
+.turn-plan li.todo .plan-mark {
+  color: var(--muted);
+}
+
+.turn-plan .doing-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--waiting);
+}
+
+.turn-steps li {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 0 2px 10px;
+  border-left: 2px solid var(--line);
+  font-size: 13px;
+}
+
+.turn-steps li:first-child {
+  border-left-color: var(--accent);
+}
+
+.turn-steps .step-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.turn-steps .step-at {
+  margin-left: auto;
+  flex: none;
+  font-size: 12px;
+}
+
+.turn-steps li.failed .step-failed {
+  color: var(--error);
+  font-size: 12px;
+}
+
+.ov-progress button.more {
+  margin-top: 4px;
+  font-size: 12.5px;
+}
+
+/* The turn before's last word, while a new turn runs: folded to a line. */
+.ov-card.latest.previous header .fold {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 0;
+  color: inherit;
+}
+
+.ov-card.latest.previous.shut {
+  padding-bottom: 6px;
+  opacity: 0.8;
+}
+
 /* A change's lifecycle: PR → CI → landed → deployed → active. */
 .lifecycle {
   display: flex;

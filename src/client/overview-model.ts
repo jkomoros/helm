@@ -12,6 +12,7 @@ import type {
   OverviewMark,
   OverviewMember,
   OverviewReply,
+  OverviewTurn,
   PullSummary,
   SessionOverview,
   SessionStatus,
@@ -455,6 +456,12 @@ const LANDING_LABEL: Record<MemberLanding["state"], string> = {
   unknown: "",
 };
 
+/** The same, after a count: "1 with uncommitted changes". */
+const SUMMARY_LABEL: Record<MemberLanding["state"], string> = {
+  ...LANDING_LABEL,
+  uncommitted: "with uncommitted changes",
+};
+
 /** How one session's work stands in git, in a few words; empty for none. */
 export function landingLabel(landing: MemberLanding | undefined): string {
   if (!landing) return "";
@@ -464,13 +471,13 @@ export function landingLabel(landing: MemberLanding | undefined): string {
     : label;
 }
 
-/** The family's landing in one line: "2 landed, 1 uncommitted". */
+/** The family's landing in one line: "2 landed, 1 with uncommitted changes". */
 export function landingSummary(landing: FamilyLanding | null): string {
   if (!landing) return "";
   const counts = new Map<string, number>();
   for (const member of landing.members) {
     if (member.state === "shared" || member.state === "unknown") continue;
-    const label = LANDING_LABEL[member.state];
+    const label = SUMMARY_LABEL[member.state];
     counts.set(label, (counts.get(label) ?? 0) + 1);
   }
   const open = landing.members.flatMap((member) => member.pulls)
@@ -803,7 +810,8 @@ export type OverviewSection =
   | "said"
   | "answer"
   | "reply"
-  | "keepers";
+  | "keepers"
+  | "progress";
 
 /**
  * The order of an overview, top to bottom: what the agent put to the user
@@ -827,6 +835,12 @@ export function overviewLayout(
   writing: WritingMark | null;
   /** The user's message has no reply yet, and the agent is at work. */
   waiting: boolean;
+  /**
+   * The reply shown is the turn before's last word, and a new turn is
+   * running: drawn folded, labelled as from the previous turn, so a question
+   * the user already answered does not read as asked now.
+   */
+  previous: boolean;
 } {
   let shown = latestReply(overview, reply);
   const answers = overview.answers ?? [];
@@ -844,7 +858,9 @@ export function overviewLayout(
   ) {
     shown = null;
   }
+  const busy = status === "working" || status === "waiting";
   const sections: OverviewSection[] = [
+    ...(busy && overview.turn ? ["progress" as const] : []),
     ...(overview.marks.length > 0 || (overview.dismissed?.length ?? 0) > 0 ||
         writing
       ? ["marks" as const]
@@ -854,7 +870,6 @@ export function overviewLayout(
     "work",
     "needs",
   ];
-  const busy = status === "working" || status === "waiting";
   const answered = !!said && !!reply &&
     (reply.streaming || reply.seq > said.seq);
   const showSaid = !!said && (!answered || busy);
@@ -870,6 +885,8 @@ export function overviewLayout(
     reply: shown,
     writing,
     waiting: showSaid && !answered && busy,
+    previous: busy && !!shown && !shown.streaming &&
+      shown.seq <= (overview.latest?.seq ?? 0),
   };
 }
 
@@ -976,4 +993,36 @@ export function draftQuestions(
 /** What a tapped open question sends: the question, then the answer. */
 export function questionAnswer(question: string, answer: string): string {
   return `Re: ${question.replace(/\s+/g, " ").trim()} — ${answer.trim()}`;
+}
+
+/** "45s", "12m", "1h 05m": how long a turn has run. */
+export function elapsed(ms: number): string {
+  const seconds = Math.max(0, Math.floor(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/**
+ * The Progress section's one line of counts for the running turn: how long
+ * it has run, then what it committed, changed and opened, those it has.
+ */
+export function turnStats(turn: OverviewTurn, now = Date.now()): string[] {
+  const parts: string[] = [];
+  const started = turn.startedAt ? Date.parse(turn.startedAt) : NaN;
+  if (Number.isFinite(started)) parts.push(`${elapsed(now - started)} so far`);
+  const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+  if (turn.commits > 0) parts.push(count(turn.commits, "commit"));
+  if (turn.files > 0) parts.push(`${count(turn.files, "file")} changed`);
+  const merged = new Set(turn.merged);
+  const opened = turn.opened.filter((n) => !merged.has(n));
+  if (opened.length > 0) {
+    parts.push(`opened ${opened.map((n) => `#${n}`).join(", ")}`);
+  }
+  if (turn.merged.length > 0) {
+    parts.push(`merged ${turn.merged.map((n) => `#${n}`).join(", ")}`);
+  }
+  return parts;
 }

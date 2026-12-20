@@ -20,6 +20,12 @@ interface Config {
   asker: string;
   askerPanel: string;
   site: string;
+  /**
+   * Fingers work the page from outside (the Simulator's, by XCUITest): this
+   * script only watches where things are as the keyboard comes and the
+   * phone is turned.
+   */
+  touch?: boolean;
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -469,6 +475,131 @@ async function question(config: Config) {
   );
 }
 
+/**
+ * The question's sheet under real fingers: something outside taps Answer,
+ * types in helm's box and turns the phone; this watches, four times a
+ * second, that helm's box and Send stay on the visible screen, clear of the
+ * keyboard and of the phone's notch.
+ */
+async function touch(config: Config) {
+  await go(`#/s/${config.asker}`);
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:fixed;visibility:hidden;" +
+    "padding:env(safe-area-inset-top) env(safe-area-inset-right) " +
+    "env(safe-area-inset-bottom) env(safe-area-inset-left)";
+  document.body.append(probe);
+  const sample = () => {
+    const visual = visualViewport!;
+    const style = getComputedStyle(probe);
+    const sheet = $(".panel-question.panel-fullscreen");
+    const active = document.activeElement;
+    return {
+      landscape: Math.abs(Number(globalThis.orientation ?? 0)) === 90,
+      appTop: document.documentElement.style.getPropertyValue("--app-top"),
+      keyboard: Math.round(
+        document.documentElement.clientHeight - visual.height,
+      ),
+      // Where things are is told from the top of what shows (so it was
+      // seen in Safari on iOS, with the page panned under the keyboard).
+      top: 0,
+      bottom: Math.round(visual.height),
+      panned: Math.round(visual.offsetTop),
+      width: Math.round(visual.width),
+      safe: [
+        style.paddingTop,
+        style.paddingRight,
+        style.paddingBottom,
+        style.paddingLeft,
+      ].map((each) => parseFloat(each)),
+      typing: active instanceof HTMLInputElement &&
+        active.classList.contains("held-note"),
+      typed: $<HTMLInputElement>(".panel-question .held-note")?.value ?? "",
+      sheet: sheet ? box(sheet) : null,
+      frame: sheet ? box(frameOf()) : null,
+      words: sheet ? box($(".panel-question .held-note")) : null,
+      send: sheet ? box($(".panel-question .open-panel-send")) : null,
+    };
+  };
+  type Sample = ReturnType<typeof sample>;
+  const fits = (at: Sample) =>
+    at.sheet !== null && at.words !== null && at.send !== null &&
+    at.words.top >= at.top - 1 && at.send.bottom <= at.bottom + 1 &&
+    at.words.left >= at.safe[3] - 1 &&
+    at.send.right <= at.width - at.safe[1] + 1;
+  const kind = (at: Sample) =>
+    `${at.sheet ? "sheet" : "card"}, ${at.landscape ? "turned" : "upright"}, ${
+      at.keyboard > 120 ? "keyboard up" : "no keyboard"
+    }`;
+  // Of each state, the last sample that stood still, and whether one ever
+  // stood still with something off the screen.
+  const seen = new Map<string, { at: Sample; ok: boolean }>();
+  let last = "";
+  let still = 0;
+  const began = Date.now();
+  const end = began + 120000;
+  for (let turn = 0; Date.now() < end; turn++) {
+    const at = sample();
+    const text = JSON.stringify(at);
+    still = text === last ? still + 1 : 0;
+    if (still === 0 && config.touch) {
+      await info(
+        `touch: at ${Date.now() - began} ms`,
+        [
+          at.landscape ? "turned" : "upright",
+          `keyboard ${at.keyboard}`,
+          `visible ${at.top}-${at.bottom} panned ${at.panned}`,
+          `--app-top ${at.appTop}`,
+          `sheet ${at.sheet?.top}-${at.sheet?.bottom}`,
+          `words ${at.words?.top}-${at.words?.bottom}`,
+          `send ${at.send?.top}-${at.send?.bottom}`,
+        ].join(", "),
+      );
+    }
+    // Still for a second: where things came to rest, not on their way.
+    if (still === 8) {
+      const name = kind(at);
+      const was = seen.get(name);
+      if (!was) {
+        await info(`touch: ${name}`, at);
+        await shot(`touch-${name.replace(/[, ]+/g, "-")}`);
+      }
+      seen.set(name, { at, ok: (was?.ok ?? true) && (!at.sheet || fits(at)) });
+    }
+    last = text;
+    if (turn % 8 === 0 && (await ask("touched")).done) break;
+    await sleep(125);
+  }
+  for (
+    const name of [
+      "sheet, upright, no keyboard",
+      "sheet, upright, keyboard up",
+      "sheet, turned, no keyboard",
+    ]
+  ) {
+    const was = seen.get(name);
+    await expect(was, `touch: seen: ${name}`);
+    if (was) {
+      await expect(
+        was.ok,
+        `touch: ${name}: helm's box and Send are on the visible screen`,
+        was.at,
+      );
+    }
+  }
+  // Turned with the keyboard up, an iPhone leaves the page no room at all
+  // (Safari's bars and the keyboard are taller than the screen): told, not
+  // judged.
+  await info(
+    "touch: turned with the keyboard up",
+    seen.get("sheet, turned, keyboard up")?.at ?? "not seen",
+  );
+  const typed = [...seen.values()].some((each) => each.at.typed === "hello");
+  await expect(
+    typed,
+    "touch: what was typed with the keyboard is in helm's box",
+  );
+}
+
 async function main() {
   let config: Config;
   try {
@@ -486,6 +617,11 @@ async function main() {
   try {
     // helm's page has its sessions once the sidebar lists them.
     await until(() => $(".session-row"), 20000);
+    if (config.touch) {
+      await touch(config);
+      await ask("done");
+      return;
+    }
     const at = sessionStorage.getItem(`check:${config.run}`);
     if (at !== "home-reloaded") {
       await info("the browser", {

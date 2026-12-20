@@ -234,6 +234,7 @@ Deno.test("every other message type has a schema", () => {
     "open": { sessionId: "s", afterSeq: 4 },
     "close": {},
     "older": { sessionId: "s", beforeSeq: 9 },
+    "panel-check": { panelId: "p", page: "docs/two.html" },
     "overview": { sessionId: "s" },
     "details": { sessionId: "s" },
     "answers": { sessionId: "s", before: 12 },

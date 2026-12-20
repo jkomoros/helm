@@ -13,6 +13,10 @@
  *   simulator  Safari in an iOS Simulator (Xcode's `simctl`); $SIM names the
  *              device, else "iPhone 17". It is booted if it is not, and shut
  *              down again if this script booted it.
+ *   touch      the same Safari under real fingers: an XCUITest (built with
+ *              xcodebuild in a temporary directory) taps Answer, types in
+ *              helm's box with the soft keyboard and turns the phone, while
+ *              the page watches that helm's box and Send stay on screen
  *   safari     Safari itself, by safaridriver: needs "Allow remote
  *              automation" in Safari's Developer settings
  *
@@ -39,7 +43,7 @@ import { claudeEvents, FakeDriver } from "../test/fake-driver.ts";
 
 const browsers = (Deno.args[0] ?? "").split(",").filter(Boolean);
 const shots = Deno.args[1];
-const KINDS = ["chrome", "webkit", "simulator", "safari"];
+const KINDS = ["chrome", "webkit", "simulator", "touch", "safari"];
 if (browsers.length === 0 || browsers.some((each) => !KINDS.includes(each))) {
   console.error(
     `usage: panel-webkit-check.ts <${KINDS.join("|")}>[,…] [shotDir]`,
@@ -246,7 +250,8 @@ const tell = async (extra) => {
 video.addEventListener("loadedmetadata", () => {
   state.duration = video.duration;
   state.width = video.videoWidth;
-  if (!state.reloaded) video.currentTime = 7.5;
+  // By the part, which holds its place on an iPhone too.
+  if (!state.reloaded) document.querySelector("helm-media[name=cut]").value = { t: 7.5 };
 }, { once: true });
 // Not the seek to the moment in that a player starts at.
 video.addEventListener("seeked", () => {
@@ -275,6 +280,7 @@ async function check(
   name: string,
   via: Via,
   launch: () => Promise<Browser>,
+  fingers?: () => Promise<void>,
 ): Promise<string[]> {
   const label = `${name}/${via}`;
   const dataDir = await Deno.makeTempDir({ prefix: "helm-webkit-check-" });
@@ -389,6 +395,7 @@ async function check(
   let finished = () => {};
   const done = new Promise<void>((resolve) => finished = resolve);
   let shotCount = 0;
+  let fingersDone = false;
   const doing: Record<string, (arg: any) => unknown> = {
     write: ([path, marker]: [string, string]) => write(path, marker),
     data: (text: string) => Deno.writeTextFile(join(site, "data.json"), text),
@@ -399,7 +406,16 @@ async function check(
         .map((call) => JSON.stringify((call as any).input)),
   };
   const answers: Record<string, (body: any) => unknown> = {
-    config: () => ({ run: label, media, lead, asker, askerPanel, site }),
+    config: () => ({
+      run: label,
+      media,
+      lead,
+      asker,
+      askerPanel,
+      site,
+      touch: fingers !== undefined,
+    }),
+    touched: () => ({ done: fingersDone }),
     report: (report: Report) => {
       reports.push(report);
       const mark = report.info ? "info" : report.ok ? "ok" : "FAIL";
@@ -522,6 +538,10 @@ async function check(
     browser = await launch();
     console.log(`[${label}] ${url}`);
     await browser.open(url);
+    if (fingers) {
+      await fingers().catch((error) => failures.push(`${label}: ${error}`));
+      fingersDone = true;
+    }
     const timedOut = await Promise.race([
       done.then(() => false),
       sleep(240_000).then(() => true),
@@ -758,6 +778,197 @@ async function safari(size: Size): Promise<Browser> {
   };
 }
 
+/**
+ * Fingers for Safari in the Simulator: a UI test of a stub app's, which
+ * works Safari as it stands (the question's page already open in it). The
+ * project is written to a temporary directory and built there.
+ */
+const TOUCH_TEST = `import XCTest
+
+final class TouchTests: XCTestCase {
+  func testAnswerSheet() throws {
+    let safari = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+    safari.activate()
+    let answer = safari.buttons["Answer"]
+    XCTAssertTrue(answer.waitForExistence(timeout: 60), "the question's card shows")
+    answer.tap()
+    sleep(4)
+    let box = safari.textFields["Or answer in words…"]
+    XCTAssertTrue(box.waitForExistence(timeout: 20), "helm's box is in the sheet")
+    box.tap()
+    sleep(4)
+    safari.typeText("hello")
+    sleep(5)
+    XCUIDevice.shared.orientation = .landscapeLeft
+    sleep(5)
+    XCUIDevice.shared.orientation = .portrait
+    sleep(5)
+  }
+}
+`;
+const TOUCH_APP = `import SwiftUI
+
+@main
+struct TouchApp: App {
+  var body: some Scene {
+    WindowGroup { Text("helm touch check") }
+  }
+}
+`;
+function touchProject(): string {
+  const ids = new Map<string, string>();
+  const i = (name: string) => {
+    if (!ids.has(name)) {
+      ids.set(name, "AA" + String(ids.size + 1).padStart(22, "0"));
+    }
+    return ids.get(name)!;
+  };
+  const settings = (extra: Record<string, string>) =>
+    "{" + Object.entries({
+      PRODUCT_NAME: '"$(TARGET_NAME)"',
+      SWIFT_VERSION: "5.0",
+      IPHONEOS_DEPLOYMENT_TARGET: "17.0",
+      SDKROOT: "iphoneos",
+      CODE_SIGNING_ALLOWED: "NO",
+      GENERATE_INFOPLIST_FILE: "YES",
+      ...extra,
+    }).map(([key, value]) => `${key} = ${value};`).join(" ") + "}";
+  const sources = (name: string) =>
+    `{isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (${
+      i(`${name}Build`)
+    }); runOnlyForDeploymentPostprocessing = 0; }`;
+  const configs = (name: string) =>
+    `{isa = XCConfigurationList; buildConfigurations = (${
+      i(`${name}Debug`)
+    }); defaultConfigurationIsVisible = 0; defaultConfigurationName = Debug; }`;
+  const config = (extra: Record<string, string>) =>
+    `{isa = XCBuildConfiguration; buildSettings = ${
+      settings(extra)
+    }; name = Debug; }`;
+  const file = (path: string) =>
+    `{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ${path}; sourceTree = "<group>"; }`;
+  const product = (type: string, path: string) =>
+    `{isa = PBXFileReference; explicitFileType = ${type}; includeInIndex = 0; path = ${path}; sourceTree = BUILT_PRODUCTS_DIR; }`;
+  const target = (name: string, title: string, type: string, deps: string) =>
+    `{isa = PBXNativeTarget; buildConfigurationList = ${
+      i(`${name}Configs`)
+    }; buildPhases = (${
+      i(`${name}Sources`)
+    }); buildRules = (); dependencies = (${deps}); name = ${title}; productName = ${title}; productReference = ${
+      i(`${name}Product`)
+    }; productType = "com.apple.product-type.${type}"; }`;
+  const objects: [string, string][] = [
+    ["appBuild", `{isa = PBXBuildFile; fileRef = ${i("appSwift")}; }`],
+    ["testBuild", `{isa = PBXBuildFile; fileRef = ${i("testSwift")}; }`],
+    ["appSwift", file("App.swift")],
+    ["testSwift", file("TouchTests.swift")],
+    ["appProduct", product("wrapper.application", "Touch.app")],
+    ["testProduct", product("wrapper.cfbundle", "TouchUITests.xctest")],
+    [
+      "root",
+      `{isa = PBXGroup; children = (${i("appSwift")}, ${i("testSwift")}, ${
+        i("products")
+      }); sourceTree = "<group>"; }`,
+    ],
+    [
+      "products",
+      `{isa = PBXGroup; children = (${i("appProduct")}, ${
+        i("testProduct")
+      }); name = Products; sourceTree = "<group>"; }`,
+    ],
+    ["appSources", sources("app")],
+    ["testSources", sources("test")],
+    [
+      "proxy",
+      `{isa = PBXContainerItemProxy; containerPortal = ${
+        i("project")
+      }; proxyType = 1; remoteGlobalIDString = ${
+        i("appTarget")
+      }; remoteInfo = Touch; }`,
+    ],
+    [
+      "dep",
+      `{isa = PBXTargetDependency; target = ${i("appTarget")}; targetProxy = ${
+        i("proxy")
+      }; }`,
+    ],
+    ["appTarget", target("app", "Touch", "application", "")],
+    [
+      "testTarget",
+      target("test", "TouchUITests", "bundle.ui-testing", i("dep")),
+    ],
+    [
+      "project",
+      `{isa = PBXProject; attributes = {LastUpgradeCheck = 1600; TargetAttributes = {${
+        i("testTarget")
+      } = {TestTargetID = ${i("appTarget")};};};}; buildConfigurationList = ${
+        i("projConfigs")
+      }; compatibilityVersion = "Xcode 14.0"; developmentRegion = en; hasScannedForEncodings = 0; knownRegions = (en, Base); mainGroup = ${
+        i("root")
+      }; productRefGroup = ${
+        i("products")
+      }; projectDirPath = ""; projectRoot = ""; targets = (${i("appTarget")}, ${
+        i("testTarget")
+      }); }`,
+    ],
+    ["projDebug", config({ ONLY_ACTIVE_ARCH: "YES" })],
+    ["appDebug", config({ PRODUCT_BUNDLE_IDENTIFIER: "dev.helm.check.touch" })],
+    [
+      "testDebug",
+      config({
+        PRODUCT_BUNDLE_IDENTIFIER: "dev.helm.check.touch.uitests",
+        TEST_TARGET_NAME: "Touch",
+      }),
+    ],
+    ["projConfigs", configs("proj")],
+    ["appConfigs", configs("app")],
+    ["testConfigs", configs("test")],
+  ];
+  return `// !$*UTF8*$!
+{
+archiveVersion = 1; classes = {}; objectVersion = 56;
+objects = {
+${objects.map(([name, body]) => `${i(name)} = ${body};`).join("\n")}
+};
+rootObject = ${i("project")};
+}
+`;
+}
+async function fingers(): Promise<void> {
+  const udid = await simulatorDevice();
+  const dir = await Deno.makeTempDir({ prefix: "helm-webkit-touch-" });
+  try {
+    await Deno.mkdir(join(dir, "Touch.xcodeproj"));
+    await Deno.writeTextFile(
+      join(dir, "Touch.xcodeproj/project.pbxproj"),
+      touchProject(),
+    );
+    await Deno.writeTextFile(join(dir, "App.swift"), TOUCH_APP);
+    await Deno.writeTextFile(join(dir, "TouchTests.swift"), TOUCH_TEST);
+    const tested = await run("xcodebuild", [
+      "test",
+      "-project",
+      join(dir, "Touch.xcodeproj"),
+      "-scheme",
+      "TouchUITests",
+      "-destination",
+      `platform=iOS Simulator,id=${udid}`,
+      "-derivedDataPath",
+      join(dir, "build"),
+    ]);
+    if (!tested.ok) {
+      throw new Error(
+        "the fingers failed:\n" +
+          tested.out.split("\n").filter((line) =>
+            /error|XCTAssert|failed|FAILED/.test(line)
+          ).slice(0, 12).join("\n"),
+      );
+    }
+  } finally {
+    await Deno.remove(dir, { recursive: true }).catch(() => {});
+  }
+}
+
 const onlySize = Deno.env.get("SIZE") as Size | undefined;
 const onlyVia = Deno.env.get("VIA") as Via | undefined;
 const sizes: Size[] = onlySize ? [onlySize] : ["desktop", "phone"];
@@ -766,6 +977,10 @@ const failures: string[] = [];
 try {
   for (const kind of browsers) {
     for (const via of vias) {
+      if (kind === "touch") {
+        failures.push(...await check("touch", via, simulator, fingers));
+        continue;
+      }
       if (kind === "simulator") {
         failures.push(...await check("simulator", via, simulator));
         continue;

@@ -296,3 +296,16 @@ Deno.test("a page showing a live panel is told what its file holds now, and data
   }
   await r.done();
 });
+
+Deno.test("the kit's player shows a first frame on a phone, and says when it cannot play", async () => {
+  const { PANEL_KIT } = await import("../src/web/panel-kit.ts");
+  // Inline, a moment in (iOS draws no picture for a video not yet played),
+  // and words in place of a black box for a file it cannot play.
+  assert(PANEL_KIT.includes('node.setAttribute("playsinline", "")'));
+  assert(PANEL_KIT.includes('(tag === "video" ? "#t=0.001" : "")'));
+  assert(PANEL_KIT.includes("hk-media-error"));
+  // The moment in is no time: an untouched player's value is zero.
+  assert(PANEL_KIT.includes("t < 0.01 ? 0"));
+  // A part changed by hand says the user is busy in the page.
+  assert(PANEL_KIT.includes("kit.touched()"));
+});

@@ -139,7 +139,7 @@ export function homePage(
           class="muted home-updated"
           title="${`Last written by its session at ${
             new Date(home.panel.updatedAt).toLocaleString()
-          }. It is as current as that: the page does not refresh by itself.`}"
+          }. A page read from a file shows its file as it changes.`}"
         >updated ${ago(home.panel.updatedAt, now)}</span>
         <a
           class="home-lead"

@@ -269,7 +269,7 @@ capability (with, without, wrong, another panel's, ended), the policy, a
 restart, and a closed panel. `scripts/panel-media-check.ts` does it in a
 headless Chrome: a video over a page's size plays and seeks in the sandboxed
 frame, cannot be read by the page's script, and plays again after the reload the
-page asks for.
+page asks for. In Safari and on a phone: "Safari and phones".
 
 **Not built.** Full screen of the video itself (the frame has no
 `allowfullscreen`: helm's own Full screen shows the whole panel); a poster or
@@ -295,7 +295,8 @@ panel (`src/client/panel-question.ts`, `openPanelCard` in
   Answer button, and helm's box, so words alone answer it without opening the
   page. Answer opens the page over the card as a sheet the size of the visible
   screen, above the keyboard when one is up (`--app-top` and `--app-height`,
-  `src/client/main.ts`): helm's header, the frame taking the room left and
+  `src/client/main.ts`; what the sheet keeps under an iPhone's keyboard is in
+  "Safari and phones"): helm's header, the frame taking the room left and
   scrolling within itself, then what the page offers (two lines, the rest
   folded), the box and Send, always in view. Back (or Escape) puts the sheet
   away. The frame is made when the sheet first opens and is kept, hidden, when
@@ -647,9 +648,166 @@ what it remembers. `scripts/panel-live-check.ts` browses a three-page panel in a
 headless Chrome, as a home, in full screen and as a question's sheet on a phone,
 with no turn of the agent's.
 
-**Not built.** A live `show_panel`. A page that refreshes while it is open (helm
-watches no file: the next load shows the new one). A place shared between tabs
-or devices. Pages that are not `.html`.
+**Not built.** A live `show_panel`. A place shared between tabs or devices.
+Pages that are not `.html`. (A page that refreshes while it is open is step 12.)
+
+## Step 12, as built
+
+An open live panel refreshes itself when its file changes. With step 11 a file
+written again showed only on the next load, so a home left open on a phone went
+stale until the human reloaded it.
+
+- **Who notices.** helm's own page, and only while it shows the panel. Every
+  four seconds (`PANEL_CHECK_MS`), and when the tab is looked at or focused
+  again, it asks over its socket what each live panel's frame in front would be
+  served now (`panel-check`, with the page of the panel it is on). The server
+  answers by doing what serving the page does (`panelPage` in
+  `src/host/host.ts`: the files read again under every rule of steps 9 and 11,
+  what was read kept, a failed read said as "Not current") and gives back a
+  **tag**: a short hash of the text it would serve (`pageTag` in
+  `src/web/panel-page.ts`). Nothing watches a file, nothing runs on a timer in
+  the host, and nothing is asked for a panel no page shows, a hidden tab, or a
+  frame put away (a phone's sheet gone back to its card).
+- **Who compares.** Each page helm serves tells helm's page its own tag as it
+  loads (`{helm: "ready", tag}`, written into the bridge). A tag that differs
+  from the answer means the file changed. The page's word is not trusted for
+  anything else: a page that lies about its tag can only get itself loaded
+  again, once (`reloadedFor` in `refreshPlan`), or not.
+- **What happens** (`refreshPlan` in `src/client/panel-refresh.ts`). The frame
+  is loaded again, on the same page of the panel with its query, and given back
+  what it saved (`helm.save`, the parts' own state), as after any reload. Its
+  address is new each time (`panelFrameSrc` counts reloads beside the revision,
+  which the server reads no more than before), since the same address set again
+  is no load at all when it ends in a fragment; the reload a page asks for
+  before its media's address ends (step 6) goes the same way.
+- **Never under the user.** The frame is left as it is, and helm's own chrome
+  says "Updated. This page's file has changed." with a **Reload** button, when:
+  the page's answer is ready and not yet sent; there are words in helm's box; or
+  the page says the user is busy in it. The bridge says that (`{helm: "busy"}`)
+  while a field of the page has the keyboard, once a field or a part
+  (`<helm-rank>`, `<helm-choices>`, `<helm-checklist>`) was changed by hand,
+  while a video or sound plays, and while the page itself says so:
+  `helm.busy(true)`, taken back with `helm.busy(false)`. When that ends (the
+  field is left, the video stops), the next check loads the page.
+- **Data** is not a reload: `data_path` is read at the same check, and data that
+  changed is pushed to the running page (`helm.on("data")`), as step 11 already
+  did at each load.
+- **Two tabs, a phone and a desktop** each ask for themselves, and each reloads
+  its own frame.
+
+**What changes in what is trusted:** nothing. The check serves no text, only a
+hash of a file helm's own page could already load into the frame; it reads the
+files the page's address would, by the same function; and the socket is helm's
+page's own, behind `authorize()`.
+
+**Checked.** `test/panel_refresh_test.ts`: the plan, the tag, the address, and
+the check over a socket (the page, another page, data, a file that is gone, what
+is never served). `scripts/panel-webkit-check.ts`, in every browser below: a
+page and the entry page written again show by themselves with their query and
+saved state; data arrives with no reload; a page that says the user is busy is
+left, with helm's Reload, which loads it; a file that is gone leaves the page
+with "Not current". That a field with the keyboard holds the page back is the
+bridge's own rule, and was not seen in a browser: none here lets a script put
+the keyboard in a sandboxed frame's field.
+
+**Not built.** A push from the host when a file changes (it would need a watcher
+that outlives the view). The reload is of the whole page: a page that wants to
+change without one reads `data_path`.
+
+## Safari and phones
+
+Until this section everything above was seen in headless Chrome and the Mac app
+only. `scripts/panel-webkit-check.ts` now runs one set of scenarios, from inside
+helm's page, in any browser that can open an address, on loopback and by a name
+that is not loopback's with the headers `tailscale serve` adds:
+
+| Where       | What it is                                                                                                                                                          |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `chrome`    | headless Chrome, at 1200 and 390 wide                                                                                                                               |
+| `webkit`    | the system's WebKit (a `WKWebView`, `scripts/webkit-runner.swift`), at both                                                                                         |
+| `safari`    | Safari on macOS, by `safaridriver` (needs "Allow remote automation")                                                                                                |
+| `simulator` | Safari in an iOS Simulator, by `simctl`                                                                                                                             |
+| `touch`     | the same Safari under real fingers and the soft keyboard: an XCUITest taps Answer, types in helm's box and turns the phone, while the page watches where things are |
+
+**Seen to work** in all of them (Safari 26 on macOS, Safari on iOS 27 in the
+Simulator), on loopback and by the other name:
+
+- _Video._ An H.264 MP4 loads from the capability address in the sandboxed,
+  opaque-origin frame; WebKit asks in ranges (`bytes=0-1` first) and is answered
+  `206`; it seeks; `<helm-media>` reports the time; the page can show the file
+  and read neither its pixels nor its bytes, nor any other helm route; a file
+  outside and a missing one fail alike. The player is inline (`playsinline`), a
+  muted video plays with no tap, and the frame's request says `cross-site` in
+  Safari as in Chrome. The policy's media source, spelled from the host asked
+  for, is right by a name that is not loopback's.
+- _The home and its pages._ Links, `helm.go`, helm's Back and First page, a way
+  out refused, per-page saved state, the page kept across a reload of helm's
+  page, and step 12.
+- _The question._ The card, the sheet the size of the visible screen, the frame
+  scrolling within itself, the two-line preview, the sheet put away and opened
+  again with what was done in it, and one press of helm's Send.
+- _The soft keyboard_ (`touch`, upright). helm's box and Send are above the
+  keyboard as soon as it is up, with the frame and what it would send.
+- _Turned on its side_ with no keyboard, the sheet keeps clear of the notch.
+
+**What was broken, and fixed here.**
+
+- With the keyboard up, the sheet did not fit the half screen left, and iOS left
+  helm's box and Send below its fold until the first key was typed. Now a
+  full-screen panel under an iPhone's keyboard is only its title and Back, the
+  frame, what it would send, and helm's box and Send on one line
+  (`:root[data-soft-keyboard]` in `styles.css`), and the field the keyboard came
+  for is brought into view (`main.ts`).
+- Full screen of a panel that is not a question (a home, an open panel) ignored
+  the keyboard and the notch: it now follows the visible screen and keeps inside
+  the safe area, on every side.
+- An iPhone draws no picture for a video that has not played: four takes were
+  four black boxes. A kit player's address now ends `#t=0.001`, which makes iOS
+  draw the first frame. iOS then goes there after the file's facts load, over a
+  seek made as they did, so `<helm-media>` puts a restored time back
+  (`restore`).
+- A video in a format the browser lacks, or a missing file, was a black box with
+  dead controls. The kit's player now says so in words, and says when only the
+  sound of a video can be played.
+- A reload of a frame whose address ends in a fragment was no reload (step 12).
+
+**Known not to work.**
+
+- _An iPhone on its side with the keyboard up._ Safari's bars and the keyboard
+  are taller than the screen: the page is told it has no height at all, and
+  there is nothing to lay out in. Type upright.
+- _A video with sound cannot start without a tap_ in Safari, on a phone or a
+  desktop (`play()` is refused). The check's browsers are driven, which lifts
+  that rule, so it was not seen here; it is WebKit's documented policy.
+- _Full screen of the video itself_ is still not offered (step 6): the frame has
+  no `allowfullscreen`.
+- _Formats._ Safari plays H.264 and HEVC in MP4 or QuickTime, and AAC, MP3, WAV,
+  FLAC. WebM (VP9) plays in Safari on macOS and was refused by the Simulator;
+  Ogg video (Theora) plays nowhere current. Give a phone H.264 MP4.
+
+**Not seen, and why.** No real iPhone was driven, only the Simulator: the Home
+Screen web app (standalone, where the safe area's top is not Safari's bar),
+cellular or Low Power Mode (where iOS may load nothing of a video until it is
+tapped), a locked phone coming back, and a real `tailscale serve` over https
+(the check's proxy speaks http, though the policy names both schemes) rest on
+reasoning. Safari's tracking prevention has nothing to act on: helm sets no
+cookie, and the media address carries its own right.
+
+**What a page author must do.**
+
+- Use `<helm-media>` or an option's `media` for a player: it is inline, shows
+  its first frame, says when it cannot play, and keeps its place. A `<video>` of
+  the page's own needs `playsinline` (else an iPhone plays it full screen, over
+  helm), `controls`, and `src = helm.media(path) + "#t=0.001"` for a first
+  frame; on an iPhone a time set as the file's facts load is then undone, which
+  the kit's player mends and a page's own must.
+- To move a kit player, set its `value` (`{t: 12.5}`), not the video's time.
+- Do not rely on autoplay with sound; a muted video may play by itself.
+- Encode video as H.264 in MP4 (`-pix_fmt yuv420p -movflags +faststart`).
+- Keep typed text in a `name`d field beside `<helm-send>`, or `helm.save` it: a
+  page is loaded again when its file changes, unless the user is busy in it, and
+  `helm.busy(true)` says they are when helm cannot tell.
+- Give inputs a 16px font: an iPhone zooms the page for a smaller one.
 
 ## Why
 
@@ -713,6 +871,8 @@ HTML:
 - `helm.on("data", fn)`: receives what `update_panel` pushes.
 - `helm.go(to)`: in a panel opened from a path, shows another page under its
   root (step 11).
+- `helm.busy(on)`: the user is in the middle of something in the page, so helm
+  does not load it again when its file changes (step 12).
 - `helm.state` / `helm.save(value)`: state kept across a reload of the page, in
   the tab's drafts, like every other unsent input in helm (`drafts.ts`). helm
   reloads its pages when it updates, so a half-done ranking must survive that.

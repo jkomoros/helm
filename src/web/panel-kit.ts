@@ -335,6 +335,23 @@ const SCRIPT = String.raw`
       };
       if (this.player.readyState >= 1) seek();
       else this.player.addEventListener("loadedmetadata", seek, { once: true });
+      // An iPhone goes to the moment in that the address names (player)
+      // after the file's facts load, over a seek made as they did: for a
+      // little while, a player found back at its start is put where it was.
+      this.wanted = t;
+      if (t > 0.01 && !this.settling) {
+        const settle = () => {
+          if (this.player.currentTime < 0.01 && !this.player.seeking) {
+            this.player.currentTime = this.wanted;
+          }
+        };
+        this.player.addEventListener("seeked", settle);
+        this.settling = true;
+        const end = () => this.player.removeEventListener("seeked", settle);
+        const started = () => setTimeout(end, 3000);
+        if (this.player.readyState >= 1) started();
+        else this.player.addEventListener("loadedmetadata", started, { once: true });
+      }
     }
   }
 

@@ -39,6 +39,22 @@ if (viewport) {
       ) autosize(box, composerMax());
     });
   };
+  // A full-screen panel is fitted to the screen above the keyboard, and
+  // scrolls within itself: the field the keyboard came for (helm's box, or
+  // the panel's frame) may be left below its fold, where iOS, which pans
+  // the page for a field, does not look. So once the room changes, the
+  // field is brought into view.
+  let room = 0;
+  const showField = () => {
+    if (viewport.height === room) return;
+    room = viewport.height;
+    requestAnimationFrame(() => {
+      const field = document.activeElement;
+      if (field instanceof HTMLElement && field.closest(".panel-fullscreen")) {
+        field.scrollIntoView({ block: "nearest" });
+      }
+    });
+  };
   const follow = () => {
     const keyboard = document.documentElement.clientHeight - viewport.height;
     // A locked phone's page is hidden, and its viewport may say anything
@@ -55,6 +71,7 @@ if (viewport) {
     reshape(true);
     root.setProperty("--app-top", `${viewport.offsetTop}px`);
     root.setProperty("--app-height", `${viewport.height}px`);
+    showField();
   };
   // And once more after the screen settles: iOS may report the new size a
   // beat after the event.

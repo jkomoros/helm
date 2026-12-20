@@ -1310,6 +1310,9 @@ function answerCard(
   // Its last words asking stand as an "Asks you" card already, with a box
   // of their own: this one is for an answer later turns have passed.
   const asksCard = context.session.asks && !context.session.awaits;
+  // The user has typed since it asked: its question is answered, and a box
+  // to answer it again would read as asked now.
+  const repliedSince = (context.said?.seq ?? 0) > answer.seq;
   return html`
     <article
       class="ov-card latest answer answer-card ${folded
@@ -1360,7 +1363,7 @@ function answerCard(
           ? html`<button class="plain more" @click="${() =>
             context.toggle(key)}">${open ? "Less" : "More"}</button>`
           : nothing}
-        ${answer.asks && !asksCard
+        ${answer.asks && !asksCard && !repliedSince
           ? html`<div class="answer-reply">${
             steerBox({
               placeholder: "Your answer…",

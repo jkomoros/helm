@@ -58,6 +58,11 @@ export interface PanelToolsOptions {
   open(input: PanelInput): OpenedPanel;
   update(panelId: string, change: PanelChange): void;
   close(panelId: string, reason?: string): void;
+  /**
+   * The text of a file the agent names in place of inline content, of at
+   * most `maxBytes`; rejects with why not (`panel-file.ts`).
+   */
+  read(path: string, maxBytes: number): Promise<string>;
 }
 
 /** The ready-made parts (`src/web/panel-kit.ts`), as the agent is told. */
@@ -80,7 +85,8 @@ const KIT = " Ready-made parts save you writing the common ones, and keep " +
 const DESCRIPTION = "Shows the user a page you write, and waits for what " +
   "they send back from it. Use it when a choice is richer than a few " +
   "options: ranking items, comparing layouts or mockups by sight, picking " +
-  "lines of a diff, setting values. `html` is a whole page with its own " +
+  "lines of a diff, setting values. `html_path` names a file a tool wrote " +
+  "the page to, or `html` gives it inline: a whole page with its own " +
   "inline <style> and <script>; it can load nothing from the network. " +
   "Inline a small image as a data: URL; a video, sound or image file in " +
   "your working directory or repository, of any size, loads by path: set " +
@@ -105,7 +111,8 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "the user can steer you with it while you work: each time they send from " +
   "it, it reaches you as a message, in your turn if you are working, else " +
   "starting one. Returns at once with the panel's id. The page is the same " +
-  "as for show_panel: inline <style> and <script>, nothing from the " +
+  "as for show_panel: `html_path` for a file a tool wrote, or `html`; " +
+  "inline <style> and <script>, nothing from the " +
   "network, `helm.media(path)` for a media file's `src`, " +
   "`helm.send(value)` to send (the user confirms each send in " +
   'helm), `helm.save()` and `helm.on("state")` to survive a reload, ' +
@@ -128,9 +135,10 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "a turn." + KIT;
 
 const UPDATE_DESCRIPTION = "Changes a panel you opened with open_panel: " +
-  "`html` replaces the page (it reloads), `data` pushes a JSON value to the " +
-  'running page without reloading it, for its `helm.on("data")` ' +
-  "handler. Give either or both.";
+  "`html_path` (a file a tool wrote) or `html` replaces the page (it " +
+  "reloads); `data_path` (a JSON file) or `data` pushes a JSON value to " +
+  'the running page without reloading it, for its `helm.on("data")` ' +
+  "handler. Give a page, data, or both.";
 
 const CLOSE_DESCRIPTION = "Closes a panel you opened with open_panel, " +
   "taking it off the user's screen.";
@@ -149,7 +157,7 @@ function invalidPage(title: string, html: string): string | null {
 }
 
 function invalidHtml(html: string): string | null {
-  if (!html.trim()) return "A panel needs some html.";
+  if (!html.trim()) return "A panel needs html_path or html.";
   if (new TextEncoder().encode(html).length > PANEL_HTML_MAX) {
     return `The html is larger than ${PANEL_HTML_MAX / 1024} KB. Make it ` +
       "smaller: inline less, or show less at once.";
@@ -162,7 +170,7 @@ function attempt(run: () => string): ToolOutcome {
   try {
     return { text: run() };
   } catch (error) {
-    return refused(error instanceof Error ? error.message : String(error));
+    return refused(why(error));
   }
 }
 
@@ -177,10 +185,40 @@ const HTML = {
     PANEL_HTML_MAX / 1024
   } KB).`,
 };
+const IN_PLACE = "A file in your working directory or repository, read " +
+  "now, in place of";
+const HTML_PATH = {
+  type: "string" as const,
+  description: `${IN_PLACE} \`html\`.`,
+  optional: true,
+};
 const PANEL = {
   type: "string" as const,
   description: "The panel's id, as open_panel returned it.",
 };
+
+/**
+ * The content given inline as `name` or by a file as `name_path`: one of
+ * them, read as text. Undefined if neither; throws with why not.
+ */
+async function given(
+  args: Record<string, unknown>,
+  name: "html" | "data",
+  maxBytes: number,
+  options: PanelToolsOptions,
+): Promise<string | undefined> {
+  const path = args[`${name}_path`];
+  if (path === undefined) {
+    return args[name] === undefined ? undefined : String(args[name]);
+  }
+  if (args[name] !== undefined) {
+    throw new Error(`Give ${name}_path or ${name}, not both.`);
+  }
+  return await options.read(String(path), maxBytes);
+}
+
+const why = (error: unknown) =>
+  error instanceof Error ? error.message : String(error);
 
 function quoted(note: string): string {
   return `"${note}"`;
@@ -218,10 +256,19 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
   return [{
     name: "show_panel",
     description: DESCRIPTION,
-    parameters: { title: TITLE, html: HTML },
+    parameters: {
+      title: TITLE,
+      html_path: HTML_PATH,
+      html: { ...HTML, optional: true },
+    },
     async run(args, signal) {
       const title = String(args.title ?? "").trim();
-      const html = String(args.html ?? "");
+      let html: string;
+      try {
+        html = await given(args, "html", PANEL_HTML_MAX, options) ?? "";
+      } catch (error) {
+        return refused(why(error));
+      }
       const invalid = invalidPage(title, html);
       if (invalid) return refused(invalid);
       if (signal?.aborted) return describeAnswer(title, null);
@@ -232,20 +279,26 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
     description: OPEN_DESCRIPTION,
     parameters: {
       title: TITLE,
-      html: HTML,
+      html_path: HTML_PATH,
+      html: { ...HTML, optional: true },
       home: {
         type: "boolean",
         description: "true: the home of the repository you work in.",
         optional: true,
       },
     },
-    run(args) {
+    async run(args) {
       const title = String(args.title ?? "").trim();
-      const html = String(args.html ?? "");
+      let html: string;
+      try {
+        html = await given(args, "html", PANEL_HTML_MAX, options) ?? "";
+      } catch (error) {
+        return refused(why(error));
+      }
       const home = args.home === true || args.home === "true";
       const invalid = invalidPage(title, html);
-      if (invalid) return Promise.resolve(refused(invalid));
-      return Promise.resolve(attempt(() => {
+      if (invalid) return refused(invalid);
+      return attempt(() => {
         const { id, home: made } = options.open({ title, html, home });
         const opened = `Opened the panel "${title}", id ${id}`;
         const rest = "What the user sends from it reaches you as a " +
@@ -256,14 +309,20 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
         }: the user opens it from that repository in their sidebar. ${rest} ` +
           "Keep it current with update_panel when the project's state " +
           "changes, as you end a turn.";
-      }));
+      });
     },
   }, {
     name: "update_panel",
     description: UPDATE_DESCRIPTION,
     parameters: {
       panel: PANEL,
+      html_path: HTML_PATH,
       html: { ...HTML, optional: true },
+      data_path: {
+        type: "string",
+        description: `${IN_PLACE} \`data\`.`,
+        optional: true,
+      },
       data: {
         type: "string",
         description: "A JSON value, as text, for the running page " +
@@ -271,37 +330,38 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
         optional: true,
       },
     },
-    run(args) {
+    async run(args) {
       const panel = String(args.panel ?? "");
       const change: PanelChange = {};
-      if (args.html !== undefined) {
-        const invalid = invalidHtml(String(args.html));
-        if (invalid) return Promise.resolve(refused(invalid));
-        change.html = String(args.html);
+      try {
+        change.html = await given(args, "html", PANEL_HTML_MAX, options);
+        change.data = await given(args, "data", PANEL_DATA_MAX, options);
+      } catch (error) {
+        return refused(why(error));
       }
-      if (args.data !== undefined) {
-        const data = String(args.data);
-        if (data.length > PANEL_DATA_MAX) {
-          return Promise.resolve(
-            refused(`data is larger than ${PANEL_DATA_MAX / 1024} KB.`),
-          );
+      if (change.html !== undefined) {
+        const invalid = invalidHtml(change.html);
+        if (invalid) return refused(invalid);
+      }
+      if (change.data !== undefined) {
+        if (change.data.length > PANEL_DATA_MAX) {
+          return refused(`data is larger than ${PANEL_DATA_MAX / 1024} KB.`);
         }
         try {
-          JSON.parse(data);
+          JSON.parse(change.data);
         } catch {
-          return Promise.resolve(refused("data must be JSON text."));
+          return refused("data must be JSON text.");
         }
-        change.data = data;
       }
       if (change.html === undefined && change.data === undefined) {
-        return Promise.resolve(refused("Give html, data, or both."));
+        return refused("Give a page (html_path or html), data, or both.");
       }
-      return Promise.resolve(attempt(() => {
+      return attempt(() => {
         options.update(panel, change);
         return change.html !== undefined
           ? "The panel's page is replaced."
           : "The data is pushed to the panel.";
-      }));
+      });
     },
   }, {
     name: "close_panel",

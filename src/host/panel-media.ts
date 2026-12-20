@@ -101,6 +101,42 @@ export function sniffMedia(head: Uint8Array, name: string): string | undefined {
   return undefined;
 }
 
+/** Where a path leads, or why it may not be read. */
+export type Placed =
+  | { path: string }
+  /** `outside` as written, `missing`, or a `link` that leads out. */
+  | { not: "outside" | "missing" | "link" };
+
+/**
+ * The real path of the file `path` names, if it is inside one of `roots`
+ * with links resolved. A relative path is taken from `cwd`. Shared with a
+ * panel's page read from a file (`panel-file.ts`).
+ */
+export async function placeInRoots(
+  path: string,
+  cwd: string,
+  roots: string[],
+): Promise<Placed> {
+  if (path === "" || path.includes("\0")) return { not: "missing" };
+  if (!isAbsolute(cwd)) return { not: "outside" };
+  const named = isAbsolute(path) ? normalize(path) : resolve(cwd, path);
+  const written = roots.filter((root) => isAbsolute(root)).map((root) =>
+    normalize(root)
+  );
+  const resolvedRoots = (await Promise.all(written.map(real)))
+    .filter((root): root is string => root !== undefined);
+  // Before the disk is asked about the path itself.
+  if (![...written, ...resolvedRoots].some((root) => inside(named, root))) {
+    return { not: "outside" };
+  }
+  const resolved = await real(named);
+  if (!resolved) return { not: "missing" };
+  if (!resolvedRoots.some((root) => inside(resolved, root))) {
+    return { not: "link" };
+  }
+  return { path: resolved };
+}
+
 /**
  * Opens the media file `path` names, if the rule above lets it be served.
  * A relative path is taken from `cwd`.
@@ -110,21 +146,9 @@ export async function openPanelMedia(
   cwd: string,
   roots: string[],
 ): Promise<PanelMediaFile | undefined> {
-  if (path === "" || path.includes("\0") || !isAbsolute(cwd)) return undefined;
-  const named = isAbsolute(path) ? normalize(path) : resolve(cwd, path);
-  const written = roots.filter((root) => isAbsolute(root)).map((root) =>
-    normalize(root)
-  );
-  const resolvedRoots = (await Promise.all(written.map(real)))
-    .filter((root): root is string => root !== undefined);
-  // Before the disk is asked about the path itself.
-  if (![...written, ...resolvedRoots].some((root) => inside(named, root))) {
-    return undefined;
-  }
-  const resolved = await real(named);
-  if (!resolved || !resolvedRoots.some((root) => inside(resolved, root))) {
-    return undefined;
-  }
+  const placed = await placeInRoots(path, cwd, roots);
+  if (!("path" in placed)) return undefined;
+  const resolved = placed.path;
   let file: Deno.FsFile;
   try {
     file = await Deno.open(resolved, { read: true });

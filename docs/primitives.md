@@ -19,10 +19,11 @@ again; and its answer returns to the agent as the human's words.
 
 **Where it falls short.**
 
-- A question whose body is a page (`show_panel`) is a tool call held open: it
-  ends with its turn or after 24 hours, and a restart drops it
-  (`docs/agent-panels.md`, `detachable()` in `src/host/host.ts`). A known
-  deviation, being closed.
+- Closed for a question that may take days: a page-bodied question is an open
+  panel plus a wait (`open_panel`, then `park_until` on `panel-sent`), durable
+  and answered by the user's message (`docs/agent-panels.md`). `show_panel`
+  stays a held tool call, for an answer expected now: it ends with its turn or
+  after 24 hours, and a restart drops it (`detachable()`, `src/host/host.ts`).
 - The page does not read `NeedItem`. It derives its own Needs you from session
   records (`src/shared/attention.ts`, `src/client/attention.ts`), sharing the
   host's rules for quiet and folded asks but not its list. Two derivations of

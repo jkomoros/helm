@@ -6,7 +6,7 @@
  * that cannot be sent in time fails with a toast that is one tidy row. It
  * runs a throwaway host in a temporary data directory with fake providers
  * (no agent, no quota), stops and restarts its server to cut the network,
- * and drives a headless Chrome emulating a 382×502 touch phone.
+ * and drives a headless Chrome emulating touch phones (382×502, 669×672).
  *
  *   deno run -A scripts/flaky-check.ts [screenshotDir] [pageCodeDir]
  *
@@ -144,12 +144,6 @@ await call("Emulation.setTouchEmulationEnabled", {
   enabled: true,
   maxTouchPoints: 5,
 });
-await call("Emulation.setDeviceMetricsOverride", {
-  width: 382,
-  height: 502,
-  deviceScaleFactor: 2,
-  mobile: true,
-});
 
 const failures: string[] = [];
 const expect = (ok: boolean, what: string) => {
@@ -175,6 +169,11 @@ const state = `(() => {
     toastBox: box && [box.left, box.top, box.width, box.height].map(Math.round),
     xMid: x && Math.round(x.top + x.height / 2),
     textMid: text && Math.round(text.top + text.height / 2),
+    stripBottom: (() => {
+      const r = document.querySelector(".reconnecting")?.getBoundingClientRect();
+      return r ? Math.round(r.bottom) : null;
+    })(),
+    appTop: Math.round(document.querySelector(".app").getBoundingClientRect().top),
     reconnecting: document.querySelector(".reconnecting")?.textContent
       .replace(/\\s+/g, " ").trim() ?? null,
     start: start?.textContent.replace(/\\s+/g, " ").trim() ?? null,
@@ -182,95 +181,118 @@ const state = `(() => {
 })()`;
 const sessions = () => host.listSessions().length;
 
-await call("Page.navigate", { url: `${base}/#key=${key}` });
-await sleep(1500);
-// The throwaway directory is not trusted yet: say yes to the question.
-await evaluate(`window.confirm = () => true`);
-await evaluate(`document.querySelector('[aria-label="New session"]').click()`);
-await sleep(500);
-await evaluate(`(() => {
-  const dir = document.querySelector('input[name="cwd"]');
-  dir.value = ${JSON.stringify(workDir)};
-  dir.dispatchEvent(new Event("input", { bubbles: true }));
-  const box = document.querySelector('textarea[name="prompt"]');
-  box.value = "Summarize the open pull requests";
-  box.dispatchEvent(new Event("input", { bubbles: true }));
-})()`);
-await sleep(300);
-await shot("1-connected");
-
-// The network goes: helm stops answering.
-await server.stop();
-await sleep(2500);
-let s = await evaluate(state);
-expect(
-  s.reconnecting?.startsWith("Reconnecting"),
-  `offline shows "${s.reconnecting}"`,
-);
-await shot("2-offline");
-
-const before = sessions();
-await evaluate(`document.querySelector(".start-row button.primary").click()`);
-await sleep(1500);
-s = await evaluate(state);
-expect(
-  s.toast === null,
-  `a tap while offline shows no error (toast: ${s.toast})`,
-);
-expect(s.start?.startsWith("Starting…"), `the Start button shows "${s.start}"`);
-expect(
-  /1 waiting to send/.test(s.reconnecting ?? ""),
-  `the line says "${s.reconnecting}"`,
-);
-await shot("3-tapped-offline");
-
-// The network comes back, and the page is told so.
-server = up(port);
-await evaluate(`dispatchEvent(new Event("online"))`);
-await sleep(2500);
-s = await evaluate(state);
-expect(
-  sessions() === before + 1,
-  `the queued Start ran once on reconnect (${before} -> ${sessions()})`,
-);
-expect(
-  s.reconnecting === null,
-  `back online, no Reconnecting line ("${s.reconnecting}")`,
-);
-expect(s.toast === null, `back online, no error (toast: ${s.toast})`);
-await shot("4-reconnected");
-
-// Out of reach for longer than a queued command waits: one tidy toast.
-await evaluate(`document.querySelector('[aria-label="New session"]').click()`);
-await sleep(500);
-await evaluate(`(() => {
-  const dir = document.querySelector('input[name="cwd"]');
-  dir.value = ${JSON.stringify(workDir)};
-  dir.dispatchEvent(new Event("input", { bubbles: true }));
-  const box = document.querySelector('textarea[name="prompt"]');
-  box.value = "Another one";
-  box.dispatchEvent(new Event("input", { bubbles: true }));
-})()`);
-await server.stop();
-await sleep(2000);
-await evaluate(`document.querySelector(".start-row button.primary").click()`);
-await sleep(32_000);
-s = await evaluate(state);
-expect(s.toast !== null, `after 30s unsent, it says so: "${s.toast}"`);
-if (s.toastBox) {
-  const [left, , width, height] = s.toastBox;
-  expect(
-    left >= 0 && left + width <= 382,
-    `the toast fits the screen (${s.toastBox})`,
+const sizes = [[382, 502], [669, 672]];
+for (const [width, height] of sizes) {
+  await call("Emulation.setDeviceMetricsOverride", {
+    width,
+    height,
+    deviceScaleFactor: 2,
+    mobile: true,
+  });
+  console.log(`-- ${width}×${height}`);
+  // The run before left helm out of reach.
+  if (width !== sizes[0][0]) server = up(port);
+  await call("Page.navigate", { url: `${base}/#key=${key}` });
+  await sleep(1500);
+  // The throwaway directory is not trusted yet: say yes to the question.
+  await evaluate(`window.confirm = () => true`);
+  await evaluate(
+    `document.querySelector('[aria-label="New session"]').click()`,
   );
-  expect(height < 90, `the toast is not tall (${height}px)`);
+  await sleep(500);
+  await evaluate(`(() => {
+    const dir = document.querySelector('input[name="cwd"]');
+    dir.value = ${JSON.stringify(workDir)};
+    dir.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = document.querySelector('textarea[name="prompt"]');
+    box.value = "Summarize the open pull requests";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await sleep(300);
+  await shot(`${width}-1-connected`);
+
+  // The network goes: helm stops answering.
+  await server.stop();
+  await sleep(2500);
+  let s = await evaluate(state);
   expect(
-    Math.abs(s.xMid - s.textMid) <= 12,
-    `its × sits on the text's row (${s.xMid} vs ${s.textMid})`,
+    s.reconnecting?.startsWith("Reconnecting"),
+    `offline shows "${s.reconnecting}"`,
   );
+  expect(
+    s.stripBottom !== null && s.appTop >= s.stripBottom,
+    `the strip covers nothing (it ends at ${s.stripBottom}, the app starts at ${s.appTop})`,
+  );
+  await shot(`${width}-2-offline`);
+
+  const before = sessions();
+  await evaluate(`document.querySelector(".start-row button.primary").click()`);
+  await sleep(1500);
+  s = await evaluate(state);
+  expect(
+    s.toast === null,
+    `a tap while offline shows no error (toast: ${s.toast})`,
+  );
+  expect(
+    s.start?.startsWith("Starting…"),
+    `the Start button shows "${s.start}"`,
+  );
+  expect(
+    /1 waiting to send/.test(s.reconnecting ?? ""),
+    `the line says "${s.reconnecting}"`,
+  );
+  await shot(`${width}-3-tapped-offline`);
+
+  // The network comes back, and the page is told so.
+  server = up(port);
+  await evaluate(`dispatchEvent(new Event("online"))`);
+  await sleep(2500);
+  s = await evaluate(state);
+  expect(
+    sessions() === before + 1,
+    `the queued Start ran once on reconnect (${before} -> ${sessions()})`,
+  );
+  expect(
+    s.reconnecting === null,
+    `back online, no Reconnecting line ("${s.reconnecting}")`,
+  );
+  expect(s.toast === null, `back online, no error (toast: ${s.toast})`);
+  await shot(`${width}-4-reconnected`);
+
+  // Out of reach for longer than a queued command waits: one tidy toast.
+  await evaluate(
+    `document.querySelector('[aria-label="New session"]').click()`,
+  );
+  await sleep(500);
+  await evaluate(`(() => {
+    const dir = document.querySelector('input[name="cwd"]');
+    dir.value = ${JSON.stringify(workDir)};
+    dir.dispatchEvent(new Event("input", { bubbles: true }));
+    const box = document.querySelector('textarea[name="prompt"]');
+    box.value = "Another one";
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+  })()`);
+  await server.stop();
+  await sleep(2000);
+  await evaluate(`document.querySelector(".start-row button.primary").click()`);
+  await sleep(32_000);
+  s = await evaluate(state);
+  expect(s.toast !== null, `after 30s unsent, it says so: "${s.toast}"`);
+  if (s.toastBox) {
+    const [left, , w, height] = s.toastBox;
+    expect(
+      left >= 0 && left + w <= width,
+      `the toast fits the screen (${s.toastBox})`,
+    );
+    expect(height < 90, `the toast is not tall (${height}px)`);
+    expect(
+      Math.abs(s.xMid - s.textMid) <= 12,
+      `its × sits on the text's row (${s.xMid} vs ${s.textMid})`,
+    );
+  }
+  expect(sessions() === before + 1, "the failed command did not run");
+  await shot(`${width}-5-unsent-toast`);
 }
-expect(sessions() === before + 1, "the failed command did not run");
-await shot("5-unsent-toast");
 
 ws.close();
 browser.kill();

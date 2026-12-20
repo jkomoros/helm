@@ -101,6 +101,11 @@ export class Connection {
    * became of the first sending instead of running it twice.
    */
   #pending = new Map<string, Pending>();
+  /**
+   * Presses that are messages rather than commands (`sendSoon`), made while
+   * the socket was down: sent once it is back, unless they are too old.
+   */
+  #held: { message: ClientMessage; at: number }[] = [];
   #onMessage: (message: ServerMessage) => void;
   #onStatus: (connected: boolean) => void;
 
@@ -180,6 +185,10 @@ export class Connection {
       this.#heard = Date.now();
       this.connected = true;
       for (const [id, pending] of this.#pending) this.#write(id, pending);
+      const fresh = Date.now() - UNSENT_MS;
+      for (const { message, at } of this.#held.splice(0)) {
+        if (at >= fresh) socket.send(JSON.stringify(message));
+      }
       this.#onStatus(true);
     };
     socket.onmessage = (event) => {
@@ -300,15 +309,37 @@ export class Connection {
     return this.#pending.size > 0;
   }
 
-  /** How many commands wait for the socket to come back. */
+  /** How many presses wait for the socket to come back. */
   get queued(): number {
-    return this.connected ? 0 : this.#pending.size;
+    if (this.connected) return 0;
+    const fresh = Date.now() - UNSENT_MS;
+    return this.#pending.size +
+      this.#held.filter(({ at }) => at >= fresh).length;
   }
 
+  /** Sends a request now, or not at all: what it asks for is asked again. */
   send(message: ClientMessage): void {
     if (this.#socket?.readyState === WebSocket.OPEN) {
       this.#socket.send(JSON.stringify(message));
     }
+  }
+
+  /**
+   * Sends a press that is a message, not a command (an update's approval):
+   * now, or once the socket is back if that is within `UNSENT_MS`. A later
+   * press of the same type replaces one still waiting, as it says what the
+   * user wants now.
+   */
+  sendSoon(message: ClientMessage): void {
+    if (this.#socket?.readyState === WebSocket.OPEN) {
+      this.#socket.send(JSON.stringify(message));
+      return;
+    }
+    this.#held = this.#held.filter((held) =>
+      held.message.type !== message.type
+    );
+    this.#held.push({ message, at: Date.now() });
+    this.wake();
   }
 
   /**

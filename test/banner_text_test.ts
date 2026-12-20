@@ -258,3 +258,34 @@ Deno.test("a CLI too old: the version, what is needed, and the binary helm runs"
   const none = cliText({ ...alert, provider: "claude", update: null });
   assertStringIncludes(none.about.join(" "), "the way it was installed");
 });
+
+Deno.test("a restart onto the running code says why, in its own words", () => {
+  const restart: UpdateStatus = { ...base, changes: [], restart: "asked" };
+  assertEquals(updateText(restart).label, "Restart helm?");
+  assertEquals(
+    updateText({ ...restart, midTurn: { claude: 2 } }).label,
+    "Restart helm? · 2 sessions mid-turn",
+  );
+  const config = updateText({ ...restart, restart: "config" });
+  assertEquals(config.label, "Config changed: restart to apply");
+  assertStringIncludes(config.about[0], "helm.config.json");
+  assertEquals(
+    updateText({ ...restart, restart: "config", configError: "bad JSON" })
+      .label,
+    "Config changed, but would not load",
+  );
+  assertEquals(
+    updateText({
+      ...restart,
+      approved: true,
+      whenIdle: true,
+      midTurn: { claude: 1 },
+      draining: ["Busy"],
+    }).label,
+    "Holding new work · 1 still running",
+  );
+  assertEquals(
+    updateText({ ...restart, approved: true, restarting: true }).label,
+    "Restarting…",
+  );
+});

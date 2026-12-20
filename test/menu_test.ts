@@ -971,3 +971,21 @@ Deno.test("a session's menu says its repository holds notes, or code again", () 
   choose(notes, "app is a notes repo");
   assertEquals(calls, [["setNotes", true], ["setNotes", false]]);
 });
+
+Deno.test("the header menu ends on Restart helm, after a separator", () => {
+  let asked = 0;
+  const items = headerMenu({
+    claimsWaiting: 0,
+    sounds: false,
+    openClaims: () => {},
+    toggleSounds: () => {},
+    copyLink: () => {},
+    showShortcuts: () => {},
+    restartHelm: () => asked++,
+  });
+  const last = items.at(-1)!;
+  assertEquals(items.at(-2)!.kind, "separator");
+  assert(last.kind === "action" && last.label === "Restart helm…");
+  last.run();
+  assertEquals(asked, 1);
+});

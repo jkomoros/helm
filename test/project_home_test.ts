@@ -320,3 +320,31 @@ Deno.test("panels kept by an earlier helm open, and say when they were made", ()
     Deno.removeSync(path);
   }
 });
+
+Deno.test("a home its session parked on is answered by a send, and stays", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const home = await open(r, id);
+  const parked = await r.driver.tool(id, "park_until", {
+    conditions: [{ kind: "helm", action: "panel-sent", panel: home.panel }],
+    summary: "the decision",
+  });
+  assertEquals(parked.isError, false, parked.text);
+  r.finish(id, "Asked.");
+  await settle();
+  const sent = await r.execute({
+    kind: "panel-send",
+    sessionId: id,
+    panelId: home.panel,
+    data: '{"ok":1}',
+  });
+  assertEquals(sent.status, "succeeded", JSON.stringify(sent));
+  await settle();
+  const got = given(r, id);
+  assertEquals(got.length, 1, JSON.stringify(got));
+  assertStringIncludes(got[0].text, '{"ok":1}');
+  assert(!got[0].text.includes("the panel is closed"), got[0].text);
+  assertEquals(r.host.homes().map((each) => each.panelId), [home.panel]);
+  assertEquals(r.host.listSessions()[0].wait, undefined);
+  await r.host.stop();
+});

@@ -379,6 +379,10 @@ no record above sessions, and helm does not know what the page is about.
   goes with the session (the page's notice and the log's line say so) and comes
   back if the session is unarchived. No successor adopts it: the next lead opens
   its own, which takes its place.
+- **As a question.** A lead may park on its home (`panel-sent`, step 5): the
+  send answers it and ends the wait as any does, but the home is not closed by
+  it. While it waits, the session's Needs you card draws the panel (step 7), as
+  for any panel parked on.
 - **For other programs.** `HostApi.homes()` and `GET /api/v1/homes` (scope
   `read`, within the token's workspace) list each home's `repo`, `sessionId`,
   `panelId`, `title` and `updatedAt`. The page itself is still served only to

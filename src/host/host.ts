@@ -7461,7 +7461,10 @@ export class AgentHost implements HostApi {
     // A panel the session parked on (`panel-sent`) is a question: this is
     // its answer, which ends the wait as the user's message, and the panel
     // has done its work.
-    const asked = this.#waits.asksPanel(panel.sessionId, panel.id);
+    // A home parked on is answered the same, and stays: it is the
+    // repository's page, not a question that has done its work.
+    const asked = !panel.home &&
+      this.#waits.asksPanel(panel.sessionId, panel.id);
     const result = await this.#prompt(
       panel.sessionId,
       asked ? `${text}\n(That answers it: the panel is closed.)` : text,

@@ -859,3 +859,22 @@ Deno.test("signInEmail: the live account, else the last seen, else none", () => 
   assertEquals(signInEmail("~/.a", { accounts: {} }), null);
   assertEquals(signInEmail("~/.a", null), null);
 });
+
+Deno.test("the Usage head says it collapses when open, and expands when folded", async () => {
+  const { usageFold } = await import("../src/client/limits-view.ts");
+  assertEquals(usageFold("detail").next, "rows");
+  assertEquals(usageFold("rows").next, "compact");
+  assertEquals(usageFold("compact").next, "rows");
+  assertEquals(usageFold("detail").title.startsWith("Collapse"), true);
+  assertEquals(usageFold("rows").title.startsWith("Collapse"), true);
+  assertEquals(usageFold("compact").title, "Expand");
+});
+
+Deno.test("the open Usage detail has a Collapse at its foot, a quiet button", async () => {
+  const source = await Deno.readTextFile(
+    new URL("../src/client/limits-view.ts", import.meta.url),
+  );
+  const foot = source.match(/class="([^"]*usage-collapse[^"]*)"/);
+  assertEquals(foot?.[1].split(" ").includes("plain"), true);
+  assertEquals(source.includes("▸</span>"), false, 'folds use icon("chevron")');
+});

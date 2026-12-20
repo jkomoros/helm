@@ -1743,18 +1743,48 @@ button.plain.show-done.open .chevron {
   text-transform: uppercase;
 }
 
-.usage-head:hover {
-  color: var(--text);
+/*
+ * The whole head is the fold's control: it lights up under the pointer and
+ * its chevron turns, so it does not read as a mere label.
+ */
+.usage .usage-head {
+  width: calc(100% + 8px);
+  margin: 0 -4px;
+  padding: 1px 4px;
+  border-radius: 4px;
 }
 
-.usage-head .chevron {
-  display: inline-block;
-  font-size: 9px;
+.usage .usage-head:hover,
+.usage .usage-head:focus-visible {
+  color: var(--text);
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+/* Every fold's chevron (the Usage head, its foot, a resume queue, CPU). */
+.usage .chevron,
+.cpu-head .chevron,
+.resume-queue-head .chevron {
+  display: inline-flex;
+  flex: none;
+  font-size: 12px;
   transition: transform 120ms ease;
 }
 
-.usage.open .usage-head .chevron {
+.usage.open .usage-head .chevron,
+.resume-queue-head[aria-expanded="true"] .chevron {
   transform: rotate(90deg);
+}
+
+/* The detail's foot: collapse without scrolling back up to the head. */
+.usage .usage-collapse {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.usage .usage-collapse .chevron {
+  transform: rotate(-90deg);
 }
 
 .cpu-hot {
@@ -1908,12 +1938,6 @@ button.plain.show-done.open .chevron {
   border: 0;
   text-align: left;
   cursor: pointer;
-}
-
-.cpu-head .chevron {
-  display: inline-block;
-  font-size: 9px;
-  transition: transform 120ms ease;
 }
 
 .usage-line {
@@ -2264,7 +2288,6 @@ option.reserve {
  * per account, all one button.
  */
 .usage-head {
-  width: 100%;
   min-width: 0;
 }
 
@@ -8703,16 +8726,6 @@ button.usage-line.blocked .meter {
 
 .resume-queue.held .resume-queue-head {
   color: var(--waiting);
-}
-
-.resume-queue-head .chevron {
-  display: inline-block;
-  font-size: 9px;
-  transition: transform 120ms ease;
-}
-
-.resume-queue-head[aria-expanded="true"] .chevron {
-  transform: rotate(90deg);
 }
 
 .resume-queue-list {

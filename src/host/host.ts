@@ -37,7 +37,7 @@ import {
 import { imageType } from "./images.ts";
 import { readLocalImage } from "./local-images.ts";
 import { readLocalFile, tmpRoots } from "./local-files.ts";
-import { readPanelFile } from "./panel-file.ts";
+import { panelPagePath, readPanelFile } from "./panel-file.ts";
 import { openPanelMedia, type PanelMediaFile } from "./panel-media.ts";
 import { htmlPathsInSource } from "./html-files.ts";
 import {
@@ -472,8 +472,10 @@ import {
   type OverviewReply,
   PANEL_ACT,
   PANEL_DATA_MAX,
+  PANEL_HTML_MAX,
   type PanelCloseCommand,
   type PanelSendCommand,
+  type PanelSource,
   PARKED_KIND,
   type ParkedEvent,
   type ParkWhy,
@@ -4107,6 +4109,117 @@ export class AgentHost implements HostApi {
     return this.#store.openPanelHtml(id);
   }
 
+  async panelPage(id: string, page?: string): Promise<string | undefined> {
+    const kept = this.#store.openPanelContent(id);
+    const source = kept?.source;
+    const session = kept && this.#store.session(kept.sessionId);
+    if (!kept || !source || !session) {
+      // Held, or given inline: one page, as it was stored.
+      return page === undefined ? this.panelHtml(id) : undefined;
+    }
+    const roots = panelRoots(session);
+    const entry = source.htmlPath && basename(source.htmlPath);
+    if (page !== undefined && (!source.htmlPath || page !== entry)) {
+      // Another page under the root of the panel's own: read, never kept.
+      const root = source.htmlPath && dirname(source.htmlPath);
+      const path = root && panelPagePath(root, page);
+      if (!path) return undefined;
+      const text = await readPanelFile(
+        path,
+        session.cwd,
+        roots,
+        PANEL_HTML_MAX,
+        root,
+      ).catch(() => undefined);
+      if (text?.trim()) await this.#refreshPanel(id, session, false);
+      return text?.trim() ? text : undefined;
+    }
+    return await this.#refreshPanel(id, session, true);
+  }
+
+  /**
+   * Reads a live panel's files again, as its page is served: what they hold
+   * now is kept as what to show if a later read fails, and a read that
+   * fails leaves what was kept, with why. Returns the page to show.
+   */
+  async #refreshPanel(
+    id: string,
+    session: StoredSession,
+    page: boolean,
+  ): Promise<string | undefined> {
+    const before = this.#store.openPanelContent(id);
+    const source = before?.source;
+    if (!before || !source) return before?.html;
+    const roots = panelRoots(session);
+    const read = async (
+      path: string,
+      max: number,
+      valid: (text: string) => string | null,
+    ): Promise<{ text: string } | { stale: string }> => {
+      try {
+        const text = await readPanelFile(path, session.cwd, roots, max);
+        const invalid = valid(text);
+        return invalid ? { stale: `${path}: ${invalid}` } : { text };
+      } catch (error) {
+        return { stale: (error as Error).message };
+      }
+    };
+    // A page that is not the entry leaves the entry as it was last read.
+    const htmlRead = page && source.htmlPath
+      ? await read(
+        source.htmlPath,
+        PANEL_HTML_MAX,
+        (text) => text.trim() ? null : "the file is empty.",
+      )
+      : undefined;
+    const dataRead = source.dataPath
+      ? await read(source.dataPath, PANEL_DATA_MAX, (text) => {
+        try {
+          JSON.parse(text);
+          return null;
+        } catch {
+          return "the file is not JSON.";
+        }
+      })
+      : undefined;
+    // The agent may have changed the panel while the files were read: a
+    // file it no longer names says nothing.
+    const now = this.#store.openPanelContent(id);
+    if (!now?.source) return now?.html;
+    const html = now.source.htmlPath === source.htmlPath ? htmlRead : undefined;
+    const data = now.source.dataPath === source.dataPath ? dataRead : undefined;
+    const stale = (
+      read: { text: string } | { stale: string } | undefined,
+      was: string | undefined,
+    ) => read ? ("stale" in read ? read.stale : undefined) : was;
+    const next: PanelSource = {
+      ...(now.source.htmlPath ? { htmlPath: now.source.htmlPath } : {}),
+      ...(now.source.dataPath ? { dataPath: now.source.dataPath } : {}),
+    };
+    const htmlStale = stale(html, now.source.htmlStale);
+    const dataStale = stale(data, now.source.dataStale);
+    if (htmlStale) next.htmlStale = htmlStale;
+    if (dataStale) next.dataStale = dataStale;
+    const newHtml = html && "text" in html && html.text !== now.html
+      ? html.text
+      : undefined;
+    const newData = data && "text" in data && data.text !== now.data
+      ? data.text
+      : undefined;
+    if (
+      newHtml !== undefined || newData !== undefined ||
+      htmlStale !== now.source.htmlStale || dataStale !== now.source.dataStale
+    ) {
+      this.#store.refreshPanel(id, {
+        ...(newHtml !== undefined ? { html: newHtml } : {}),
+        ...(newData !== undefined ? { data: newData } : {}),
+        source: next,
+      });
+      this.#panelsChanged(session.id);
+    }
+    return newHtml ?? now.html;
+  }
+
   /** Runs the bus's burn watch now; the host runs it once a minute. */
   checkBurn(): string[] {
     return this.#bus?.checkBurn() ?? [];
@@ -7137,7 +7250,8 @@ export class AgentHost implements HostApi {
         read: (path, maxBytes) => {
           // Where it works now: a session can be moved.
           const now = this.#store.session(session.id) ?? session;
-          return readPanelFile(path, now.cwd, panelRoots(now), maxBytes);
+          return readPanelFile(path, now.cwd, panelRoots(now), maxBytes)
+            .then((text) => ({ text, path: resolve(now.cwd, path) }));
         },
       }),
       ...(machines
@@ -7322,6 +7436,7 @@ export class AgentHost implements HostApi {
       ...(input.home
         ? { home: { repo, ...(replaced ? { replaced } : {}) } }
         : {}),
+      ...(input.htmlPath ? { source: { htmlPath: input.htmlPath } } : {}),
     });
     const inPlace = replaced && beforeOwner
       ? `"${replaced.title}" of the session "${beforeOwner.title}"`
@@ -7342,6 +7457,7 @@ export class AgentHost implements HostApi {
           panelId: panel.id,
           title: panel.title,
           ...(panel.home ? { home: panel.home } : {}),
+          ...(input.htmlPath ? { htmlPath: input.htmlPath } : {}),
         },
       ),
     );
@@ -7356,7 +7472,25 @@ export class AgentHost implements HostApi {
 
   #updatePanel(sessionId: string, panelId: string, change: PanelChange): void {
     this.#panelOf(sessionId, panelId);
-    const panel = this.#store.updatePanel(panelId, change)!;
+    // Each of the page and the data is read from the file last given for
+    // it, or from none once it is given inline.
+    const before = this.#store.openPanelContent(panelId)?.source;
+    const htmlPath = change.html !== undefined
+      ? change.htmlPath
+      : before?.htmlPath;
+    const dataPath = change.data !== undefined
+      ? change.dataPath
+      : before?.dataPath;
+    const panel = this.#store.updatePanel(panelId, {
+      ...(change.html !== undefined ? { html: change.html } : {}),
+      ...(change.data !== undefined ? { data: change.data } : {}),
+      source: htmlPath || dataPath
+        ? {
+          ...(htmlPath ? { htmlPath } : {}),
+          ...(dataPath ? { dataPath } : {}),
+        }
+        : null,
+    })!;
     this.#append(
       sessionId,
       helmEvent(
@@ -7367,6 +7501,8 @@ export class AgentHost implements HostApi {
           panelId,
           ...(change.html !== undefined ? { revision: panel.revision } : {}),
           ...(change.data !== undefined ? { data: change.data } : {}),
+          ...(change.htmlPath ? { htmlPath: change.htmlPath } : {}),
+          ...(change.dataPath ? { dataPath: change.dataPath } : {}),
         },
       ),
     );
@@ -7445,12 +7581,19 @@ export class AgentHost implements HostApi {
     if (command.data === undefined && !note) {
       throw new CommandError("empty-send", "Nothing to send.");
     }
+    // Which page of a live panel the user was on, as helm's page says.
+    const page = panel.live?.entry && command.page &&
+        command.page !== panel.live.entry
+      ? command.page
+      : undefined;
+    const from = page ? `, from its page ${JSON.stringify(page)}` : "";
     if (command.data !== undefined && command.data.length > PANEL_DATA_MAX) {
       throw new CommandError("too-large", "The panel sent too much.");
     }
     this.#store.addPanelSend(panel.id, {
       ...(command.data !== undefined ? { data: command.data } : {}),
       ...(note ? { note } : {}),
+      ...(page ? { page } : {}),
       sentBy: command.issuedBy,
       sentAt: new Date().toISOString(),
     });
@@ -7458,9 +7601,9 @@ export class AgentHost implements HostApi {
     const text = [
       command.data === undefined
         ? `[helm panel] The user wrote about your panel "${panel.title}" ` +
-          `(${panel.id}), and sent nothing from it.`
+          `(${panel.id})${from}, and sent nothing from it.`
         : `[helm panel] The user sent from your panel "${panel.title}" ` +
-          `(${panel.id}). This was reported by the panel's own script, not ` +
+          `(${panel.id})${from}. This was reported by the panel's own script, not ` +
           `typed by the user:\n${command.data}`,
       note
         ? `The user wrote in helm's own box beside the panel (their own ` +

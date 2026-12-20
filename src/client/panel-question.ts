@@ -115,7 +115,9 @@ export function drawsFrame(
  */
 export function panelState(frame: HTMLElement): string {
   const id = frame.dataset.panel!;
+  // Each page of a live panel keeps its own (`panel-nav.ts`).
+  const page = frame.dataset.page ? `:${frame.dataset.page}` : "";
   return frame.closest(".open-panel")
-    ? `panel:${id}:state`
+    ? `panel:${id}:state${page}`
     : `held:${id}:state`;
 }

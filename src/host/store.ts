@@ -4,6 +4,7 @@
  * for each command, held acts, and the newest usage limits per profile.
  */
 
+import { basename } from "node:path";
 import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
 import {
@@ -49,6 +50,7 @@ import {
   PANEL_SENDS_KEPT,
   type PanelHome,
   type PanelSend,
+  type PanelSource,
   type ProfileLimit,
   type Receipt,
   type ReceiptStatus,
@@ -275,7 +277,9 @@ CREATE TABLE IF NOT EXISTS panels (
   -- When the agent last wrote to it; null in a row made before this was kept.
   updated_at TEXT,
   -- JSON (PanelHome) when it is a repository's home, else null.
-  home TEXT
+  home TEXT,
+  -- JSON (PanelSource) when its page or data is read from a file, else null.
+  source TEXT
 );
 CREATE INDEX IF NOT EXISTS panels_by_status ON panels (status, session_id);
 -- The linked machines a human lets a session run commands on.
@@ -444,7 +448,14 @@ export interface NewHeldAct {
   reason: string | null;
 }
 
+function sourceFromRow(row: Row): PanelSource | undefined {
+  return typeof row.source === "string"
+    ? JSON.parse(row.source) as PanelSource
+    : undefined;
+}
+
 function panelFromRow(row: Row): OpenPanel {
+  const source = sourceFromRow(row);
   return {
     id: row.id as string,
     sessionId: row.session_id as string,
@@ -458,6 +469,19 @@ function panelFromRow(row: Row): OpenPanel {
     ...(row.home === null
       ? {}
       : { home: JSON.parse(row.home as string) as PanelHome }),
+    ...(source?.htmlPath || source?.dataPath
+      ? {
+        live: {
+          ...(source.htmlPath ? { entry: basename(source.htmlPath) } : {}),
+          ...(source.htmlStale || source.dataStale
+            ? {
+              stale: [source.htmlStale, source.dataStale].filter(Boolean)
+                .join(" "),
+            }
+            : {}),
+        },
+      }
+      : {}),
   };
 }
 
@@ -778,6 +802,9 @@ export class Store {
     }
     if (!panels.has("home")) {
       this.#db.exec("ALTER TABLE panels ADD COLUMN home TEXT");
+    }
+    if (!panels.has("source")) {
+      this.#db.exec("ALTER TABLE panels ADD COLUMN source TEXT");
     }
     const browser = this.#db.prepare("PRAGMA table_info(session_browser)")
       .all().map((column) => column.name);
@@ -2257,12 +2284,13 @@ export class Store {
     title: string;
     html: string;
     home?: PanelHome;
+    source?: PanelSource;
   }): OpenPanel {
     const now = this.#timestamp();
     this.#run(
       `INSERT INTO panels (id, session_id, title, html, revision, data,
-         data_seq, sends, status, created_at, updated_at, home)
-       VALUES (?, ?, ?, ?, 1, NULL, 0, '[]', 'open', ?, ?, ?)`,
+         data_seq, sends, status, created_at, updated_at, home, source)
+       VALUES (?, ?, ?, ?, 1, NULL, 0, '[]', 'open', ?, ?, ?, ?)`,
       panel.id,
       panel.sessionId,
       panel.title,
@@ -2270,6 +2298,7 @@ export class Store {
       now,
       now,
       panel.home ? JSON.stringify(panel.home) : null,
+      panel.source ? JSON.stringify(panel.source) : null,
     );
     return this.openPanel(panel.id)!;
   }
@@ -2329,10 +2358,31 @@ export class Store {
     return rows.map(panelFromRow);
   }
 
-  /** Replaces an open panel's html, its pushed data, or both. */
+  /** What an open panel is served from: its files, and what was last read. */
+  openPanelContent(id: string):
+    | { sessionId: string; html: string; data?: string; source?: PanelSource }
+    | undefined {
+    const row = this.#get(
+      `SELECT session_id, html, data, source FROM panels
+       WHERE id = ? AND status = 'open'`,
+      id,
+    );
+    const source = row && sourceFromRow(row);
+    return row && {
+      sessionId: row.session_id as string,
+      html: row.html as string,
+      ...(row.data === null ? {} : { data: row.data as string }),
+      ...(source ? { source } : {}),
+    };
+  }
+
+  /**
+   * Replaces an open panel's html, its pushed data, or both, by the agent.
+   * `source` replaces the files it is read from; null says none.
+   */
   updatePanel(
     id: string,
-    change: { html?: string; data?: string },
+    change: { html?: string; data?: string; source?: PanelSource | null },
   ): OpenPanel | undefined {
     const row = this.#get(
       `UPDATE panels SET
@@ -2340,12 +2390,44 @@ export class Store {
          revision = revision + (CASE WHEN ? IS NULL THEN 0 ELSE 1 END),
          data = COALESCE(?, data),
          data_seq = data_seq + (CASE WHEN ? IS NULL THEN 0 ELSE 1 END),
+         source = CASE WHEN ? THEN ? ELSE source END,
          updated_at = ?
        WHERE id = ? AND status = 'open' RETURNING *`,
       change.html ?? null,
       change.html ?? null,
       change.data ?? null,
       change.data ?? null,
+      change.source === undefined ? 0 : 1,
+      change.source ? JSON.stringify(change.source) : null,
+      this.#timestamp(),
+      id,
+    );
+    return row && panelFromRow(row);
+  }
+
+  /**
+   * Keeps what a panel's files held when its page was served: no new
+   * revision, since the page being loaded is the one that has it, and the
+   * data counted as pushed, so running pages are given it.
+   */
+  refreshPanel(
+    id: string,
+    read: { html?: string; data?: string; source: PanelSource },
+  ): OpenPanel | undefined {
+    const changed = read.html !== undefined || read.data !== undefined;
+    const row = this.#get(
+      `UPDATE panels SET
+         html = COALESCE(?, html),
+         data = COALESCE(?, data),
+         data_seq = data_seq + (CASE WHEN ? IS NULL THEN 0 ELSE 1 END),
+         source = ?,
+         updated_at = CASE WHEN ? THEN ? ELSE updated_at END
+       WHERE id = ? AND status = 'open' RETURNING *`,
+      read.html ?? null,
+      read.data ?? null,
+      read.data ?? null,
+      JSON.stringify(read.source),
+      changed ? 1 : 0,
       this.#timestamp(),
       id,
     );

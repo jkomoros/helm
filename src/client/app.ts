@@ -161,6 +161,13 @@ import {
   ScreenWake,
   workingSessions,
 } from "./dashboard-view.ts";
+import {
+  currentPage,
+  navStack,
+  PANEL_NAV_MAX,
+  panelNav,
+  resolvePanelPage,
+} from "./panel-nav.ts";
 import { openPanelNote, panelState } from "./panel-view.ts";
 import {
   parseShown,
@@ -501,6 +508,8 @@ export class HelmApp extends LitElement {
   #panels = new Map<string, OpenPanel[]>();
   /** The `dataSeq` each panel's frame was last given, by panel id. */
   #panelSeq = new Map<string, number>();
+  /** When each panel's page was last let go to another, by panel. */
+  #panelWent = new Map<string, number>();
   /** Folded parts of held acts' cards the human opened. */
   #expandedHeld = new Set<string>();
   /** A phone's width: a page question opens as a sheet over its card. */
@@ -2699,6 +2708,20 @@ export class HelmApp extends LitElement {
       message.state.length <= PANEL_DATA_MAX
     ) {
       this.#drafts.set(panelState(frame), message.state);
+    } else if (message.helm === "go" && typeof message.to === "string") {
+      // A live panel's page asks for another page under its root: this
+      // page loads it, since a frame cannot (`panel-nav.ts`). A page that
+      // asks again at once is not followed, so two cannot trade places
+      // for ever.
+      const panel = this.#openPanel(id);
+      const stack = navStack(this.#drafts.get(panelNav(id)));
+      const current = panel && currentPage(panel, stack);
+      const last = this.#panelWent.get(id) ?? 0;
+      if (!panel || current === undefined || Date.now() - last < 250) return;
+      const next = resolvePanelPage(current, message.to, panel.live!.entry!);
+      if (!next || next === current) return;
+      this.#panelWent.set(id, Date.now());
+      this.#panelGo(panel, [...stack, next].slice(-PANEL_NAV_MAX));
     } else {
       // What the page's answer is now: kept, and drawn in helm's own part
       // of the card, where the one Send is. Nothing is sent by it.
@@ -2730,6 +2753,22 @@ export class HelmApp extends LitElement {
         });
       }
     }
+  }
+
+  #openPanel(id: string): OpenPanel | undefined {
+    return [...this.#panels.values()].flat().find((each) => each.id === id);
+  }
+
+  /**
+   * Shows another page of a live panel. What the last page gave to send is
+   * not the new page's, so it is dropped.
+   */
+  #panelGo(panel: OpenPanel, stack: string[]): void {
+    if (stack.length > 0) {
+      this.#drafts.set(panelNav(panel.id), JSON.stringify(stack));
+    } else this.#drafts.clear(panelNav(panel.id));
+    this.#drafts.clear(panelDraft(panel.id));
+    this.requestUpdate();
   }
 
   /** When the pointer went down on a panel's Send, and which panel's. */
@@ -7686,6 +7725,7 @@ export class HelmApp extends LitElement {
       replyFiles: (key) => this.#replyFiles(key),
       draft: (key) => this.#drafts.get(key),
       setDraft: (key, value) => this.#drafts.set(key, value),
+      panelGo: (panel, stack) => this.#panelGo(panel, stack),
       alwaysAllow: (act) => this.#alwaysAllow(act),
       refresh: () => this.requestUpdate(),
       toggleOpen: (key) => {
@@ -7851,12 +7891,18 @@ export class HelmApp extends LitElement {
       return;
     }
     const { data, note } = plan;
+    const page = currentPage(
+      panel,
+      navStack(this.#drafts.get(panelNav(panel.id))),
+    );
     const receipt = await this.#command({
       kind: "panel-send",
       sessionId: panel.sessionId,
       panelId: panel.id,
       ...(data !== undefined ? { data } : {}),
       note,
+      // Which page of a live panel it is sent from.
+      ...(page !== undefined && page !== panel.live?.entry ? { page } : {}),
     }, panel.id);
     if (receipt.status === "succeeded") {
       // The page's answer stands until the page changes it: it is marked

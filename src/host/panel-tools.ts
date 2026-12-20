@@ -18,6 +18,11 @@ import {
 export interface PanelInput {
   title: string;
   html: string;
+  /**
+   * The file `html` was read from, whole, when the agent gave a path: an
+   * open panel then reads it again each time its page is served.
+   */
+  htmlPath?: string;
   /** Opened as the home of the repository the session works in. */
   home?: boolean;
 }
@@ -43,8 +48,12 @@ export type PanelAnswer =
 /** A change the agent makes to an open panel. */
 export interface PanelChange {
   html?: string;
+  /** The file `html` was read from, when the agent gave a path. */
+  htmlPath?: string;
   /** JSON text, pushed to the running page. */
   data?: string;
+  /** The file `data` was read from, when the agent gave a path. */
+  dataPath?: string;
 }
 
 /**
@@ -60,9 +69,10 @@ export interface PanelToolsOptions {
   close(panelId: string, reason?: string): void;
   /**
    * The text of a file the agent names in place of inline content, of at
-   * most `maxBytes`; rejects with why not (`panel-file.ts`).
+   * most `maxBytes`, and its whole path; rejects with why not
+   * (`panel-file.ts`).
    */
-  read(path: string, maxBytes: number): Promise<string>;
+  read(path: string, maxBytes: number): Promise<{ text: string; path: string }>;
 }
 
 /** The ready-made parts (`src/web/panel-kit.ts`), as the agent is told. */
@@ -89,7 +99,8 @@ const DESCRIPTION = "Shows the user a page you write, and waits for what " +
   "they send back from it. Use it when a choice is richer than a few " +
   "options: ranking items, comparing layouts or mockups by sight, picking " +
   "lines of a diff, setting values. `html_path` names a file a tool wrote " +
-  "the page to, or `html` gives it inline: a whole page with its own " +
+  "the page to (read once, now), or `html` gives it inline: a whole page " +
+  "with its own " +
   "inline <style> and <script>; it can load nothing from the network. " +
   "Inline a small image as a data: URL; a video, sound or image file in " +
   "your working directory or repository, of any size, loads by path: set " +
@@ -138,11 +149,17 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "replaces the old), kept across restarts, and not counted in the " +
   `${OPEN_PANELS_MAX}. Only a session the user started may set one. Keep ` +
   "it current: update_panel when the project's state changes, as you end " +
-  "a turn." + KIT;
+  "a turn. A page given by `html_path` is live: helm reads the file again " +
+  "each time the page loads, so a tool that rewrites it refreshes the page " +
+  "with no call of yours, and the user browses from it with no turn of " +
+  'yours: `helm.go("docs/part-2.html?v=3")`, or a plain relative link, ' +
+  "shows another .html file beside or below it in the same panel, with " +
+  "helm's own Back, and a send says which page it came from." + KIT;
 
 const UPDATE_DESCRIPTION = "Changes a panel you opened with open_panel: " +
-  "`html_path` (a file a tool wrote) or `html` replaces the page (it " +
-  "reloads); `data_path` (a JSON file) or `data` pushes a JSON value to " +
+  "`html_path` (a file a tool wrote, read again at each load) or `html` " +
+  "replaces the page (it reloads); `data_path` (a JSON file, read again at " +
+  "each load) or `data` pushes a JSON value to " +
   'the running page without reloading it, for its `helm.on("data")` ' +
   "handler. Give a page, data, or both.";
 
@@ -205,17 +222,18 @@ const PANEL = {
 
 /**
  * The content given inline as `name` or by a file as `name_path`: one of
- * them, read as text. Undefined if neither; throws with why not.
+ * them, read as text, with the file's whole path. Undefined if neither;
+ * throws with why not.
  */
 async function given(
   args: Record<string, unknown>,
   name: "html" | "data",
   maxBytes: number,
   options: PanelToolsOptions,
-): Promise<string | undefined> {
+): Promise<{ text: string; path?: string } | undefined> {
   const path = args[`${name}_path`];
   if (path === undefined) {
-    return args[name] === undefined ? undefined : String(args[name]);
+    return args[name] === undefined ? undefined : { text: String(args[name]) };
   }
   if (args[name] !== undefined) {
     throw new Error(`Give ${name}_path or ${name}, not both.`);
@@ -271,7 +289,9 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
       const title = String(args.title ?? "").trim();
       let html: string;
       try {
-        html = await given(args, "html", PANEL_HTML_MAX, options) ?? "";
+        // Read once: what waits on the user is what was shown.
+        html = (await given(args, "html", PANEL_HTML_MAX, options))?.text ??
+          "";
       } catch (error) {
         return refused(why(error));
       }
@@ -295,20 +315,29 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
     },
     async run(args) {
       const title = String(args.title ?? "").trim();
-      let html: string;
+      let page: { text: string; path?: string } | undefined;
       try {
-        html = await given(args, "html", PANEL_HTML_MAX, options) ?? "";
+        page = await given(args, "html", PANEL_HTML_MAX, options);
       } catch (error) {
         return refused(why(error));
       }
+      const html = page?.text ?? "";
       const home = args.home === true || args.home === "true";
       const invalid = invalidPage(title, html);
       if (invalid) return refused(invalid);
       return attempt(() => {
-        const { id, home: made } = options.open({ title, html, home });
+        const { id, home: made } = options.open({
+          title,
+          html,
+          ...(page?.path ? { htmlPath: page.path } : {}),
+          home,
+        });
         const opened = `Opened the panel "${title}", id ${id}`;
         const rest = "What the user sends from it reaches you as a " +
-          "message. Change it with update_panel, close it with close_panel.";
+          "message. Change it with update_panel, close it with close_panel." +
+          (page?.path
+            ? " helm reads the file again each time the page loads."
+            : "");
         if (!made) return `${opened}. ${rest}`;
         return `${opened}, as the home of ${made.repo}${
           made.replaced ? `, in place of ${made.replaced}` : ""
@@ -340,8 +369,16 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
       const panel = String(args.panel ?? "");
       const change: PanelChange = {};
       try {
-        change.html = await given(args, "html", PANEL_HTML_MAX, options);
-        change.data = await given(args, "data", PANEL_DATA_MAX, options);
+        const html = await given(args, "html", PANEL_HTML_MAX, options);
+        const data = await given(args, "data", PANEL_DATA_MAX, options);
+        if (html) {
+          change.html = html.text;
+          if (html.path) change.htmlPath = html.path;
+        }
+        if (data) {
+          change.data = data.text;
+          if (data.path) change.dataPath = data.path;
+        }
       } catch (error) {
         return refused(why(error));
       }

@@ -10,7 +10,7 @@ import {
   type SessionOverview,
 } from "../host/types.ts";
 import { diffOverview } from "./overview-diff.ts";
-import { panelCsp, panelPage } from "./panel-page.ts";
+import { panelCsp, panelPage, parsePanelPath } from "./panel-page.ts";
 import {
   MEDIA_REFRESH_MS,
   mediaCapHolds,
@@ -778,14 +778,20 @@ export function createHandler(options: WebServerOptions) {
    * the human. Only helm's own page loads it: a browser says where a request
    * comes from, and a request from anywhere else is refused.
    */
-  const panel = (request: Request, url: URL): Response => {
+  const panel = async (request: Request, url: URL): Promise<Response> => {
     if (request.headers.get("sec-fetch-site") !== "same-origin") {
       return new Response("Panels load only in helm's page", { status: 403 });
     }
-    const id = decodeURIComponent(url.pathname.slice("/panel/".length));
-    const html = host.panelHtml(id);
+    // A live panel's files are read again here, and another page under its
+    // root is named by the address (`docs/agent-panels.md`, step 11).
+    const named = parsePanelPath(url.pathname);
+    if (!named) return new Response("Not found", { status: 404 });
+    const { id } = named;
+    const html = await host.panelPage(id, named.page);
     if (html === undefined) {
-      return new Response("This panel is no longer on show", { status: 404 });
+      return named.page === undefined
+        ? new Response("This panel is no longer on show", { status: 404 })
+        : new Response("Not found", { status: 404 });
     }
     // Each serving of the page carries a new right to read its session's
     // media (`panel-media.ts`), so a reloaded page never holds a dead one.

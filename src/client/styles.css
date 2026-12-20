@@ -3655,6 +3655,27 @@ details.bus[open] .bus-who {
   min-height: 60dvh;
 }
 
+/* helm's own way among a live panel's pages, and its word that a page is
+   not current: outside the frame, like everything helm vouches for. */
+.panel-nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.panel-question.compact:not(.panel-fullscreen) .panel-nav {
+  display: none;
+}
+.panel-nav-page {
+  color: var(--muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.panel-stale {
+  border-left: 3px solid var(--warn, var(--accent));
+  padding-left: 8px;
+  overflow-wrap: anywhere;
+}
 .panel-sends {
   margin: 4px 0;
   padding-left: 18px;

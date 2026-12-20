@@ -24,6 +24,35 @@ export function panelCsp(mediaSources = ""): string {
     "form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 }
 
+/**
+ * What a panel's address names: `/panel/<id>`, or for a page of a live
+ * panel `/panel/<id>/<revision>/<page>`, the page's path from the panel's
+ * root (`docs/agent-panels.md`, step 11). The revision only makes the
+ * address new when the agent replaces the page. Undefined for anything
+ * else: an empty, `.` or `..` part, or one that hides a `/`.
+ */
+export function parsePanelPath(
+  pathname: string,
+): { id: string; page?: string } | undefined {
+  if (!pathname.startsWith("/panel/")) return undefined;
+  let parts: string[];
+  try {
+    parts = pathname.slice("/panel/".length).split("/").map(decodeURIComponent);
+  } catch {
+    return undefined;
+  }
+  const [id, _revision, ...page] = parts;
+  if (!id) return undefined;
+  if (parts.length === 1) return { id };
+  if (
+    page.length === 0 ||
+    page.some((part) =>
+      part === "" || part === "." || part === ".." || /[\/\\\0]/.test(part)
+    )
+  ) return undefined;
+  return { id, page: page.join("/") };
+}
+
 /** The policy of a panel that can load no media by path. */
 export const PANEL_CSP = panelCsp();
 
@@ -126,6 +155,13 @@ const BRIDGE = `<script>
         state = value;
         persist();
       },
+      // Another page under this one's directory, in the same frame: helm's
+      // page loads it, if the panel is read from a file. A frame cannot go
+      // there by itself: only helm's own page is served a panel's page.
+      go(to) {
+        if (typeof to !== "string") throw new TypeError("helm.go needs a path");
+        post({ helm: "go", to });
+      },
       media(path) {
         if (typeof path !== "string") throw new TypeError("helm.media needs a path");
         mediaUsed = true;
@@ -206,6 +242,17 @@ const BRIDGE = `<script>
         document.documentElement.style.setProperty(name, value);
       }
     }
+  });
+  // A plain link to another page is the same ask as helm.go. A link within
+  // the page is the browser's; one to another site goes nowhere, as ever.
+  addEventListener("click", (event) => {
+    if (event.defaultPrevented || event.button !== 0) return;
+    const link = event.target instanceof Element && event.target.closest("a[href]");
+    const to = link && link.getAttribute("href");
+    if (!to || to.startsWith("#")) return;
+    event.preventDefault();
+    if (/^[a-z][a-z0-9+.-]*:/i.test(to) || to.startsWith("//")) return;
+    post({ helm: "go", to });
   });
   const size = () => post({
     helm: "size",

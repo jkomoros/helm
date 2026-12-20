@@ -74,9 +74,9 @@ export { tintedIcon };
 export function markedIcon(svg: string, mark: string, accent?: string): string {
   const back = accent ?? "#26262b";
   const text = mark.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-  const disc = `<circle cx="9" cy="23" r="8.4" fill="${back}" ` +
+  const disc = `<circle cx="8.2" cy="23.8" r="7.6" fill="${back}" ` +
     'stroke="#fff" stroke-width="1.1"/>' +
-    `<text x="9" y="23.6" font-size="10" font-weight="bold" ` +
+    `<text x="8.2" y="24.3" font-size="9" font-weight="bold" ` +
     'font-family="system-ui, sans-serif" text-anchor="middle" ' +
     `dominant-baseline="central" fill="${inkOn(back)}">${text}</text>`;
   return svg.replace(/<\/svg>\s*$/, `${disc}</svg>`);

@@ -112,6 +112,13 @@ export const SHORTCUTS = [
     scope: "page",
   },
   {
+    id: "go-dashboard",
+    keys: ["g", "d"],
+    label: "Dashboard: what needs you, what is working",
+    group: "Getting around",
+    scope: "page",
+  },
+  {
     id: "go-overview",
     keys: ["g", "o"],
     label: "Go to Overview",

@@ -232,13 +232,14 @@ export function overageCard(
 function decisionsOf(
   ctx: DecisionsCtx,
   session: SessionRecord,
-  view: SessionView,
+  view: CardsView,
 ): Decision[] {
   return [
     // The chat offers it under the closing words instead: `#archiveLine`.
-    view === "overview" ? archiveDecision(ctx, session) : null,
+    view !== "chat" ? archiveDecision(ctx, session) : null,
     actionDecision(ctx, session),
     deadlineDecision(ctx, session),
+    // The dashboard holds no overview: a pitch or plan is opened there.
     view === "chat" ? markDecision(ctx, session) : null,
     // The chat draws it in the transcript, under the brief.
     view === "overview" ? startDecision(ctx, session) : null,
@@ -246,10 +247,13 @@ function decisionsOf(
   ].filter((each): each is Decision => each !== null);
 }
 
+/** Where cards are drawn: a session's two views, or the dashboard. */
+export type CardsView = SessionView | "dashboard";
+
 export function decisionCards(
   ctx: DecisionsCtx,
   session: SessionRecord,
-  view: SessionView,
+  view: CardsView,
 ): TemplateResult | typeof nothing {
   const decisions = decisionsOf(ctx, session, view);
   if (decisions.length === 0) return nothing;

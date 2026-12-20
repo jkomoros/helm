@@ -201,7 +201,7 @@ export function openPanelCard(
       ${question
         ? html`
           <button
-            class="plain panel-question-close"
+            class="plain small panel-question-close"
             title="Close the page with nothing sent: the agent is told"
             ?disabled="${context.busy}"
             @click="${() => context.close()}"

@@ -30,6 +30,7 @@ import {
   type WaitLimit,
   type WaitView,
   WAKE_REASON,
+  workspaceOf,
 } from "./types.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { oneLine } from "../lines.ts";
@@ -1071,7 +1072,7 @@ export class WaitWatch {
       case "session": {
         const id = String(fields.sessionId ?? "");
         const target = this.#port.store.session(id);
-        if (!target) {
+        if (!target || workspaceOf(target) !== workspaceOf(caller)) {
           throw new WaitError(`${where}: there is no session ${id}.`);
         }
         if (id === caller.id) {

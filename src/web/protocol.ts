@@ -445,6 +445,7 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     pin: notFromSender,
     deadline: notFromSender,
     teamId: notFromSender,
+    workspace: optional(text(64)),
   },
   // Only helm builds a team start (Start these on a spare-quota offer,
   // `spare-offer`); a page that sends one is refused.

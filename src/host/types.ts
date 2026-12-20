@@ -34,6 +34,22 @@ export const PROVIDER_IDS: readonly ProviderId[] = [
   "antigravity",
 ];
 
+/** The workspace namespace for helm's own UI and sessions that name none. */
+export const DEFAULT_WORKSPACE = "default";
+
+/** Allowed workspace namespace names: lowercase slug, up to 64 characters. */
+export const WORKSPACE_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+/** The workspace a session belongs to, defaulting to `DEFAULT_WORKSPACE`. */
+export function workspaceOf(session: { workspace?: string }): string {
+  return session.workspace || DEFAULT_WORKSPACE;
+}
+
+/** Filter for listing sessions. */
+export interface SessionFilter {
+  workspace?: string;
+}
+
 /**
  * `working`: the provider is running a turn. `waiting`: a held act needs the
  * human. `listening`: no turn is running, but a background task the agent
@@ -236,6 +252,12 @@ export interface StoredSession {
   deadline?: SessionDeadline | null;
   /** On a root: the team it is listed and acted on with (§3). */
   teamId?: string | null;
+  /**
+   * The workspace namespace this session belongs to (`DEFAULT_WORKSPACE` for
+   * helm's own UI). Sessions in different workspaces share the machine's
+   * account pool while keeping their bus, waits, and listings isolated.
+   */
+  workspace?: string;
 }
 
 /** A family kept on one account (docs/session-groups.md §1). */
@@ -1809,6 +1831,11 @@ export interface StartCommand extends CommandBase {
   /** The team it is listed and acted on with (§3). */
   teamId?: string;
   /**
+   * The workspace namespace to start the session in (`DEFAULT_WORKSPACE` when
+   * omitted). Must match `WORKSPACE_PATTERN`.
+   */
+  workspace?: string;
+  /**
    * Files the human attached to the first prompt, as to a later one
    * (`PromptCommand.files`): saved in the data directory, and named to the
    * agent after the prompt.
@@ -3334,7 +3361,7 @@ export interface EventPage {
 /** The whole surface the web server may use. */
 export interface HostApi {
   describe(): HostDescription;
-  listSessions(): SessionRecord[];
+  listSessions(filter?: SessionFilter): SessionRecord[];
   execute(command: Command): Promise<Receipt>;
   /**
    * Everything after `afterSeq`, in order. Streaming deltas a later complete

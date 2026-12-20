@@ -3,6 +3,7 @@
  * arrives over the WebSocket; this element holds the page's copy of it.
  */
 
+import { keepTyping } from "./keep-typing.ts";
 import { foldedAsks } from "../host/folded-asks.ts";
 import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { HELD_WHY, PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
@@ -8726,6 +8727,8 @@ export class HelmApp extends LitElement {
               @dragover="${dropTarget}"
               @drop="${(event: DragEvent) =>
                 dropped(event, this.#target(attachments))}"
+              @pointerdown="${keepTyping}"
+              @mousedown="${keepTyping}"
             >
               ${this.#chipsView(session.id)}
               ${attachedList(attachments)} ${attachButton(

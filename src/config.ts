@@ -49,6 +49,7 @@ import {
   DEFAULT_WATCH_CONFIG,
   type WatchConfig,
 } from "./host/lifecycle-watch.ts";
+import { WORKSPACE_PATTERN, type WorkspacePolicy } from "./host/types.ts";
 
 export interface HelmConfig {
   /** Loopback port. helm never binds any other interface. */
@@ -66,6 +67,11 @@ export interface HelmConfig {
    * loopback origins — wildcards and remote hosts are refused.
    */
   allowedOrigins: string[];
+  /**
+   * Per-workspace fairness and concurrency limits (`maxWorking`,
+   * `reserveHeadroom`), keyed by workspace slug.
+   */
+  workspaces: Record<string, WorkspacePolicy>;
   /**
    * Claude configuration directories a session may run under. Each is a
    * separate login. Found on disk (`~/.claude`, `~/.claude-*`) when omitted,
@@ -1267,6 +1273,57 @@ function allowedOriginsConfig(raw: unknown): string[] {
   return out;
 }
 
+function workspacesConfig(raw: unknown): Record<string, WorkspacePolicy> {
+  if (raw === undefined) return {};
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new Error("helm config: workspaces must be an object");
+  }
+  const out: Record<string, WorkspacePolicy> = {};
+  for (const [slug, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!WORKSPACE_PATTERN.test(slug)) {
+      throw new Error(
+        `helm config: workspaces key "${slug}" is not a valid workspace slug`,
+      );
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error(`helm config: workspaces.${slug} must be an object`);
+    }
+    const given = value as Record<string, unknown>;
+    for (const key of Object.keys(given)) {
+      if (key !== "maxWorking" && key !== "reserveHeadroom") {
+        throw new Error(`helm config: unknown workspaces.${slug}.${key}`);
+      }
+    }
+    const policy: WorkspacePolicy = {};
+    if (given.maxWorking !== undefined) {
+      if (
+        typeof given.maxWorking !== "number" ||
+        !Number.isInteger(given.maxWorking) ||
+        given.maxWorking < 1
+      ) {
+        throw new Error(
+          `helm config: workspaces.${slug}.maxWorking must be an integer >= 1`,
+        );
+      }
+      policy.maxWorking = given.maxWorking;
+    }
+    if (given.reserveHeadroom !== undefined) {
+      if (
+        typeof given.reserveHeadroom !== "number" ||
+        !Number.isFinite(given.reserveHeadroom) ||
+        !(given.reserveHeadroom > 0 && given.reserveHeadroom < 1)
+      ) {
+        throw new Error(
+          `helm config: workspaces.${slug}.reserveHeadroom must be between 0 and 1`,
+        );
+      }
+      policy.reserveHeadroom = given.reserveHeadroom;
+    }
+    out[slug] = policy;
+  }
+  return out;
+}
+
 /** Applies defaults to a parsed config file. `baseDir` anchors `dataDir`. */
 export function resolveConfig(
   raw: Record<string, unknown>,
@@ -1338,6 +1395,7 @@ export function resolveConfig(
     allowedLogins: (stringList(raw.allowedLogins, "allowedLogins") ?? [])
       .map((login) => login.trim().toLowerCase()).filter(Boolean),
     allowedOrigins: allowedOriginsConfig(raw.allowedOrigins),
+    workspaces: workspacesConfig(raw.workspaces),
     profiles,
     defaultProfile,
     ignoreProfiles: ignore,

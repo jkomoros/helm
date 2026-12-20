@@ -331,7 +331,7 @@ Deno.test("/api/v1/ws streams workspace-scoped updates and per-session events vi
     const messagesA: ApiV1ServerMessage[] = [];
     let wake = () => {};
     const streamA = await clientA.connect({
-      topics: ["sessions", "pool"],
+      channels: ["sessions", "pool"],
       onMessage(msg) {
         messagesA.push(msg);
         wake();

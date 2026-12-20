@@ -309,6 +309,13 @@ export function loginState(
   return profile in accounts ? "signed-in" : "unknown";
 }
 
+/**
+ * Virtual headroom weight deducted per in-flight `working` session on a
+ * profile when placing new work (`chooseProfile`), so bursts spread across
+ * comparable accounts before provider usage numbers refresh.
+ */
+export const ACTIVE_TURN_WEIGHT = 0.05;
+
 export interface ProfileChoice {
   /** The configured default, which wins ties. */
   preferred?: string;
@@ -322,6 +329,18 @@ export interface ProfileChoice {
    * the model is not known or another, and that window is ignored.
    */
   topTier?: boolean;
+  /**
+   * Active (`working`) sessions currently running on each profile across all
+   * workspaces. Spreads concurrent starts across accounts before usage
+   * numbers catch up.
+   */
+  activeByProfile?: Readonly<Record<string, number>>;
+  /**
+   * Minimum projected/remaining headroom (`0 < minHeadroom < 1`) required for
+   * this start (a workspace's `reserveHeadroom` policy). Accounts whose known
+   * headroom is below this threshold are skipped.
+   */
+  minHeadroom?: number;
 }
 
 /**
@@ -465,6 +484,8 @@ export function chooseProfile(
     login = () => "unknown",
     now = Date.now(),
     topTier = false,
+    activeByProfile,
+    minHeadroom,
   }: ProfileChoice = {},
 ): ProfilePick | null {
   const order = preferred !== undefined && profiles.includes(preferred)
@@ -477,7 +498,26 @@ export function chooseProfile(
     if (state === "signed-out") continue;
     const own = limits.filter((limit) => limit.profile === profile);
     if (blockedUntil(own, now, topTier) !== null) continue;
-    const each = standing(profile, limits, state, now, topTier);
+    const raw = standing(profile, limits, state, now, topTier);
+    if (minHeadroom !== undefined && minHeadroom > 0) {
+      if (raw.tier === 2) continue;
+      if (raw.tier === 3) {
+        const remaining = 1 + raw.score;
+        if (remaining < minHeadroom) continue;
+      } else if (raw.tier === 0) {
+        const room = raw.headroom ?? raw.score;
+        if (room < minHeadroom) continue;
+      }
+    }
+    const active = Math.max(0, activeByProfile?.[profile] ?? 0);
+    const each: Standing = active > 0
+      ? {
+        ...raw,
+        score: raw.tier === 1
+          ? -active
+          : raw.score - active * ACTIVE_TURN_WEIGHT,
+      }
+      : raw;
     if (!best || byPlacement(each, best) < 0) best = each;
   }
   if (!best) return null;

@@ -13,6 +13,7 @@ import type {
   SessionRecord,
 } from "../host/types.ts";
 import type {
+  ApiV1Channel,
   ApiV1ClientMessage,
   ApiV1EventsResponse,
   ApiV1Info,
@@ -26,7 +27,6 @@ import type {
   ApiV1SessionResponse,
   ApiV1SessionsResponse,
   ApiV1StartSessionRequest,
-  ApiV1Topic,
 } from "./types.ts";
 
 export * from "./types.ts";
@@ -334,12 +334,12 @@ export class HelmClient {
    * `helm-key.`), so it works identically in browsers and server runtimes.
    */
   async connect(options?: {
-    topics?: ApiV1Topic[];
+    channels?: ApiV1Channel[];
     onMessage?: (message: ApiV1ServerMessage) => void;
   }): Promise<HelmStream> {
     const wsBase = this.#baseUrl.replace(/^http/i, "ws");
     const params = new URLSearchParams();
-    if (options?.topics) params.set("topics", options.topics.join(","));
+    if (options?.channels) params.set("channels", options.channels.join(","));
     const qs = params.toString();
     const url = `${wsBase}/api/v1/ws${qs ? `?${qs}` : ""}`;
     const protocols = [API_V1_PROTOCOL];

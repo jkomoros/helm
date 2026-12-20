@@ -521,6 +521,7 @@ import {
   WAKE_REASON,
   WORKSPACE_PATTERN,
   workspaceOf,
+  type WorkspacePolicy,
 } from "./types.ts";
 
 export interface HostConfig {
@@ -565,6 +566,11 @@ export interface HostConfig {
    * (`HelmConfig.repos`). Left out, none.
    */
   repos?: Record<string, { worktree?: boolean; kind?: "code" | "notes" }>;
+  /**
+   * Per-workspace fairness and concurrency policies (`maxWorking`,
+   * `reserveHeadroom`). Left out, none.
+   */
+  workspaces?: Record<string, WorkspacePolicy>;
   /**
    * Whether `start` continues the turns the previous process was cut off in.
    * Never on a copy of a database whose own helm is running: both would then
@@ -1490,6 +1496,7 @@ export class AgentHost implements HostApi {
         isStopped: () => this.#stopped,
         spendsCredits: (profile) => this.#spendsCredits(profile),
         targetedProfiles: () => this.#spare?.targetedProfiles() ?? new Set(),
+        activeByProfile: () => this.#activeByProfile(),
       },
       options.config,
     );
@@ -2744,6 +2751,10 @@ export class AgentHost implements HostApi {
       idleSweep: this.#idleSweep.status(),
       quiet: this.#quietStatus(),
       ...(this.#keepAwake ? { keepAwake: this.#keepAwake.status() } : {}),
+      ...(this.#config.workspaces &&
+          Object.keys(this.#config.workspaces).length > 0
+        ? { workspaces: this.#config.workspaces }
+        : {}),
       ...(this.#load ? { load: this.#load.status() } : {}),
       ...(this.#cpuWatch ? { remoteCpu: this.#cpuWatch.status() } : {}),
     };
@@ -3167,6 +3178,40 @@ export class AgentHost implements HostApi {
 
   #startProfile(provider: ProviderId, model?: string | null): string {
     return this.#pool.startProfile(provider, model);
+  }
+
+  /** Active (`working`) non-claims session counts per profile across all workspaces. */
+  #activeByProfile(): Record<string, number> {
+    const counts: Record<string, number> = {};
+    for (const session of this.#store.listSessions()) {
+      if (
+        session.archived || session.role === "claims" ||
+        session.status !== "working"
+      ) continue;
+      counts[session.profile] = (counts[session.profile] ?? 0) + 1;
+    }
+    return counts;
+  }
+
+  /** Enforces a workspace's configured `maxWorking` concurrency cap, if any. */
+  #requireWorkspaceRoom(workspace: string): void {
+    const cap = this.#pool.workspacePolicy(workspace)?.maxWorking;
+    if (cap === undefined) return;
+    let working = 0;
+    for (const session of this.#store.listSessions({ workspace })) {
+      if (
+        session.archived || session.role === "claims" ||
+        session.status !== "working"
+      ) continue;
+      working++;
+    }
+    if (working >= cap) {
+      throw new CommandError(
+        "workspace-busy",
+        `Workspace "${workspace}" already has ${working} active session(s) ` +
+          `(maxWorking=${cap}).`,
+      );
+    }
   }
 
   #blockedUntil(profile: string): number | null {
@@ -7608,10 +7653,29 @@ export class AgentHost implements HostApi {
           "make one with Claude.",
       );
     }
-    const profile = command.profile ??
-      this.#startProfile(provider, command.model);
-    if (!this.#profiles(provider).includes(profile)) {
-      throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
+    if (role !== "claims") this.#requireWorkspaceRoom(workspace);
+    let profile: string;
+    if (command.profile !== undefined) {
+      profile = command.profile;
+      if (!this.#profiles(provider).includes(profile)) {
+        throw new CommandError("bad-profile", `Unknown profile ${profile}.`);
+      }
+      if (role !== "claims") {
+        const refusal = this.#pool.workspaceHeadroomRefusal(
+          provider,
+          profile,
+          workspace,
+          command.model,
+        );
+        if (refusal) throw new CommandError("workspace-headroom", refusal);
+      }
+    } else {
+      const picked = this.#pool.pickStartProfile(provider, {
+        model: command.model,
+        ...(role === "claims" ? {} : { workspace }),
+      });
+      if (!picked.ok) throw new CommandError(picked.code, picked.message);
+      profile = picked.profile;
     }
     this.#requireReserveAgreed(profile, command);
     const mode = command.mode ?? this.#defaultMode(provider);
@@ -7959,7 +8023,17 @@ export class AgentHost implements HostApi {
           `your turn.`,
       );
     }
-    const profile = pin ? pin.profile : this.#startProfile(provider, model);
+    let profile: string;
+    if (pin) {
+      profile = pin.profile;
+    } else {
+      const picked = this.#pool.pickStartProfile(provider, {
+        model,
+        workspace: workspaceOf(parent),
+      });
+      if (!picked.ok) throw new BusError(picked.message);
+      profile = picked.profile;
+    }
     // Nothing new goes into a usage limit: `#startProfile` skips a blocked
     // account, so one picked blocked means every one is.
     const blocked = this.#blockedUntil(profile);

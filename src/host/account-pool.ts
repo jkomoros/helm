@@ -30,6 +30,7 @@ import type {
   ProfileAccount,
   ProfileLimit,
   ProviderId,
+  WorkspacePolicy,
 } from "./types.ts";
 import { claudeScopeLimit, SCOPE_WINDOW } from "./usage-scope.ts";
 
@@ -40,6 +41,7 @@ export interface AccountPoolConfig {
   defaultCodexProfile?: string;
   reserveProfiles?: string[];
   topTierModels?: string[] | null;
+  workspaces?: Record<string, WorkspacePolicy>;
 }
 
 export interface AccountPoolPort {
@@ -53,7 +55,13 @@ export interface AccountPoolPort {
   spendsCredits(profile: string): boolean;
   /** Accounts a team is currently pacing itself on (placed on last). */
   targetedProfiles(): Set<string>;
+  /** Active (`working`) session counts per profile across all workspaces. */
+  activeByProfile?(): Record<string, number>;
 }
+
+export type ProfilePlacementResult =
+  | { ok: true; profile: string }
+  | { ok: false; code: "workspace-headroom"; message: string };
 
 export class AccountPool {
   #port: AccountPoolPort;
@@ -150,6 +158,119 @@ export class AccountPool {
       named;
   }
 
+  workspacePolicy(workspace: string): WorkspacePolicy | undefined {
+    return this.#config.workspaces?.[workspace];
+  }
+
+  /**
+   * Placement for starting work in `workspace`: applies `activeByProfile`
+   * burst spreading and any per-workspace `reserveHeadroom` floor. Returns a
+   * structured refusal when every available account is below the workspace's
+   * headroom floor.
+   */
+  pickStartProfile(
+    provider: ProviderId,
+    options: { model?: string | null; workspace?: string } = {},
+  ): ProfilePlacementResult {
+    const targeted = this.#port.targetedProfiles();
+    const all = this.profiles(provider);
+    const others = all.filter((profile) =>
+      !targeted.has(profile) && this.everyday(profile) &&
+      !this.#signedOut.has(profile) && this.blockedUntil(profile) === null
+    );
+    const candidates = targeted.size > 0 && others.length > 0 ? others : all;
+    const limits = this.limits();
+    const activeByProfile = this.#port.activeByProfile?.();
+    const minHeadroom = options.workspace
+      ? this.workspacePolicy(options.workspace)?.reserveHeadroom
+      : undefined;
+    const choiceOptions = {
+      preferred: this.defaultProfile(provider),
+      now: this.#port.now(),
+      topTier: this.runsTopTier(provider, options.model),
+      login: (profile: string) =>
+        this.#signedOut.has(profile)
+          ? "signed-out" as const
+          : this.#accounts.has(profile)
+          ? "signed-in" as const
+          : "unknown" as const,
+      ...(activeByProfile ? { activeByProfile } : {}),
+    };
+    const picked = chooseProfile(
+      candidates,
+      limits,
+      (profile) => !this.everyday(profile),
+      {
+        ...choiceOptions,
+        ...(minHeadroom !== undefined ? { minHeadroom } : {}),
+      },
+    );
+    if (picked) return { ok: true, profile: picked.profile };
+    if (minHeadroom !== undefined) {
+      // Distinguish "every account fell below reserveHeadroom" from "no
+      // usable accounts at all" so normal blocked-account handling stays intact.
+      const withoutFloor = chooseProfile(
+        candidates,
+        limits,
+        (profile) => !this.everyday(profile),
+        choiceOptions,
+      );
+      if (withoutFloor) {
+        const pct = Math.round(minHeadroom * 100);
+        return {
+          ok: false,
+          code: "workspace-headroom",
+          message: `Workspace "${options.workspace}" requires at least ` +
+            `${pct}% projected headroom, and every ${
+              PROVIDERS[provider].label
+            } account is below that floor.`,
+        };
+      }
+    }
+    return { ok: true, profile: this.defaultProfile(provider) };
+  }
+
+  /**
+   * Whether an explicitly named `profile` meets `workspace`'s configured
+   * `reserveHeadroom` floor (if any). Returns a refusal message, or null.
+   */
+  workspaceHeadroomRefusal(
+    provider: ProviderId,
+    profile: string,
+    workspace: string,
+    model?: string | null,
+  ): string | null {
+    const minHeadroom = this.workspacePolicy(workspace)?.reserveHeadroom;
+    if (minHeadroom === undefined) return null;
+    if (!this.everyday(profile)) return null;
+    const ok = chooseProfile(
+      [profile],
+      this.limits(),
+      () => false,
+      {
+        now: this.#port.now(),
+        topTier: this.runsTopTier(provider, model),
+        login: () =>
+          this.#signedOut.has(profile)
+            ? "signed-out"
+            : this.#accounts.has(profile)
+            ? "signed-in"
+            : "unknown",
+        minHeadroom,
+      },
+    );
+    if (ok) return null;
+    // If the profile isn't blocked/signed-out, it failed specifically due to headroom.
+    if (
+      !this.#signedOut.has(profile) && this.blockedUntil(profile) === null
+    ) {
+      const pct = Math.round(minHeadroom * 100);
+      return `Workspace "${workspace}" requires at least ${pct}% projected ` +
+        `headroom, and ${profile} is below that floor.`;
+    }
+    return null;
+  }
+
   /**
    * The profile a new session starts on when none is named: of the
    * provider's everyday profiles signed in, the one least likely to run out
@@ -158,28 +279,8 @@ export class AccountPool {
    * the one the session will run, when known; left out, its default.
    */
   startProfile(provider: ProviderId, model?: string | null): string {
-    const targeted = this.#port.targetedProfiles();
-    const all = this.profiles(provider);
-    const others = all.filter((profile) =>
-      !targeted.has(profile) && this.everyday(profile) &&
-      !this.#signedOut.has(profile) && this.blockedUntil(profile) === null
-    );
-    return chooseProfile(
-      targeted.size > 0 && others.length > 0 ? others : all,
-      this.limits(),
-      (profile) => !this.everyday(profile),
-      {
-        preferred: this.defaultProfile(provider),
-        now: this.#port.now(),
-        topTier: this.runsTopTier(provider, model),
-        login: (profile) =>
-          this.#signedOut.has(profile)
-            ? "signed-out"
-            : this.#accounts.has(profile)
-            ? "signed-in"
-            : "unknown",
-      },
-    )?.profile ?? this.defaultProfile(provider);
+    const picked = this.pickStartProfile(provider, { model });
+    return picked.ok ? picked.profile : this.defaultProfile(provider);
   }
 
   /**

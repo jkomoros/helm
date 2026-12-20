@@ -14,6 +14,7 @@ import type {
   Receipt,
   SessionOverview,
   SessionRecord,
+  WorkspacePolicy,
 } from "../host/types.ts";
 
 export const API_V1_VERSION = 1 as const;
@@ -24,7 +25,7 @@ export type ApiV1Scope =
   | "needs:resolve"
   | "admin";
 
-export type ApiV1Topic = "sessions" | "needs" | "pool";
+export type ApiV1Channel = "sessions" | "needs" | "pool";
 
 export interface ApiV1Info {
   v: 1;
@@ -42,6 +43,7 @@ export interface WorkspaceLoad {
   idle: number;
   error: number;
   total: number;
+  policy?: WorkspacePolicy;
 }
 
 export interface ProfileLoad {
@@ -148,7 +150,7 @@ export type ApiV1ServerMessage =
     version: string;
     workspace: string;
     scopes: ApiV1Scope[];
-    topics: ApiV1Topic[];
+    channels: ApiV1Channel[];
     sessions?: SessionRecord[];
     needs?: NeedItem[];
     pool?: ApiV1Pool;

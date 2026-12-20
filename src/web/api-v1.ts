@@ -9,6 +9,7 @@
 
 import {
   API_V1_VERSION,
+  type ApiV1Channel,
   type ApiV1ClientMessage,
   type ApiV1EventsResponse,
   type ApiV1Info,
@@ -23,7 +24,6 @@ import {
   type ApiV1SessionResponse,
   type ApiV1SessionsResponse,
   type ApiV1StartSessionRequest,
-  type ApiV1Topic,
   type ProfileLoad,
   type WorkspaceLoad,
 } from "../api/types.ts";
@@ -56,7 +56,7 @@ const MAX_BUFFERED_BYTES = 8_000_000;
 const MAX_BODY_BYTES = 1_048_576;
 const DEFAULT_EVENTS_LIMIT = 200;
 const MAX_EVENTS_LIMIT = 500;
-const VALID_TOPICS = new Set<ApiV1Topic>(["sessions", "needs", "pool"]);
+const VALID_CHANNELS = new Set<ApiV1Channel>(["sessions", "needs", "pool"]);
 
 export interface ApiV1Options {
   host: HostApi;
@@ -76,7 +76,7 @@ interface Principal {
 interface ApiConnection {
   socket: WebSocket;
   principal: Principal;
-  topics: Set<ApiV1Topic>;
+  channels: Set<ApiV1Channel>;
   /** Per-session stream subscriptions (already workspace-checked). */
   subscriptions: Map<string, Set<"events" | "overview">>;
   lastNeedsJson: string;
@@ -135,6 +135,24 @@ export function buildPoolSummary(host: HostApi): ApiV1Pool {
     byProfile[session.profile] = prof;
   }
 
+  for (const [slug, policy] of Object.entries(desc.workspaces ?? {})) {
+    const existing = byWorkspace.get(slug);
+    if (existing) {
+      existing.policy = policy;
+    } else {
+      byWorkspace.set(slug, {
+        workspace: slug,
+        working: 0,
+        waiting: 0,
+        listening: 0,
+        idle: 0,
+        error: 0,
+        total: 0,
+        policy,
+      });
+    }
+  }
+
   const workspaces = [...byWorkspace.values()].sort((a, b) =>
     a.workspace.localeCompare(b.workspace)
   );
@@ -176,7 +194,7 @@ export function createApiV1Handler(options: ApiV1Options) {
       : { workspace: principal.workspace };
 
   const pushNeeds = (conn: ApiConnection) => {
-    if (!conn.topics.has("needs")) return;
+    if (!conn.channels.has("needs")) return;
     const needs = host.needs(filterFor(conn.principal));
     const json = JSON.stringify(needs);
     if (json === conn.lastNeedsJson) return;
@@ -188,7 +206,7 @@ export function createApiV1Handler(options: ApiV1Options) {
     let pool: ApiV1Pool | null = null;
     let json = "";
     for (const conn of connections) {
-      if (!conn.topics.has("pool")) continue;
+      if (!conn.channels.has("pool")) continue;
       if (!pool) {
         pool = buildPoolSummary(host);
         json = JSON.stringify(pool);
@@ -238,7 +256,7 @@ export function createApiV1Handler(options: ApiV1Options) {
       const ws = workspaceOf(notification.session);
       for (const conn of connections) {
         if (!workspaceMatches(conn.principal, ws)) continue;
-        if (conn.topics.has("sessions")) {
+        if (conn.channels.has("sessions")) {
           send(conn, {
             v: API_V1_VERSION,
             type: "session",
@@ -467,6 +485,7 @@ export function createApiV1Handler(options: ApiV1Options) {
     const code = receipt.error?.code;
     if (
       code === "workspace-busy" ||
+      code === "workspace-headroom" ||
       code === "busy" ||
       code === "already-running"
     ) {
@@ -857,21 +876,21 @@ export function createApiV1Handler(options: ApiV1Options) {
     url: URL,
     principal: Principal,
   ): Response {
-    const rawTopics = url.searchParams.get("topics");
-    const topics = new Set<ApiV1Topic>();
-    if (rawTopics === null) {
-      topics.add("sessions");
-      topics.add("needs");
-      topics.add("pool");
-    } else if (rawTopics.trim() !== "") {
-      for (const part of rawTopics.split(",")) {
-        const name = part.trim() as ApiV1Topic;
-        if (!VALID_TOPICS.has(name)) {
-          return new Response(`Unknown topic "${part.trim()}"`, {
+    const rawChannels = url.searchParams.get("channels");
+    const channels = new Set<ApiV1Channel>();
+    if (rawChannels === null) {
+      channels.add("sessions");
+      channels.add("needs");
+      channels.add("pool");
+    } else if (rawChannels.trim() !== "") {
+      for (const part of rawChannels.split(",")) {
+        const name = part.trim() as ApiV1Channel;
+        if (!VALID_CHANNELS.has(name)) {
+          return new Response(`Unknown channel "${part.trim()}"`, {
             status: 400,
           });
         }
-        topics.add(name);
+        channels.add(name);
       }
     }
 
@@ -890,7 +909,7 @@ export function createApiV1Handler(options: ApiV1Options) {
     const conn: ApiConnection = {
       socket,
       principal,
-      topics,
+      channels,
       subscriptions: new Map(),
       lastNeedsJson: "",
       lastPoolJson: "",
@@ -899,11 +918,11 @@ export function createApiV1Handler(options: ApiV1Options) {
     socket.onopen = () => {
       connections.add(conn);
       const filter = filterFor(principal);
-      const sessions = topics.has("sessions")
+      const sessions = channels.has("sessions")
         ? host.listSessions(filter)
         : undefined;
-      const needs = topics.has("needs") ? host.needs(filter) : undefined;
-      const pool = topics.has("pool") ? buildPoolSummary(host) : undefined;
+      const needs = channels.has("needs") ? host.needs(filter) : undefined;
+      const pool = channels.has("pool") ? buildPoolSummary(host) : undefined;
       if (needs) conn.lastNeedsJson = JSON.stringify(needs);
       if (pool) conn.lastPoolJson = JSON.stringify(pool);
       send(conn, {
@@ -912,7 +931,7 @@ export function createApiV1Handler(options: ApiV1Options) {
         version: options.version(),
         workspace: principal.workspace,
         scopes: principal.scopes,
-        topics: [...topics],
+        channels: [...channels],
         ...(sessions ? { sessions } : {}),
         ...(needs ? { needs } : {}),
         ...(pool ? { pool } : {}),

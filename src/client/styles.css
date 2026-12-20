@@ -112,10 +112,13 @@ body {
 }
 
 /*
- * The visible screen, every pixel of it: with the iOS keyboard up, the part
- * above the keyboard (app.ts follows the visual viewport into --app-top and
- * --app-height). clip, not hidden, so nothing can scroll it, not even a
- * scrollIntoView.
+ * The visible screen, every pixel of it: pinned to its edges, so the
+ * browser sizes it, through a rotation or a foldable opening out; with the
+ * iOS keyboard up, the part above the keyboard (main.ts follows the visual
+ * viewport into --app-top and --app-height only then: a height read at
+ * other times can go stale and leave the foot of the page, composer and
+ * all, off the screen where nothing can scroll to it). clip, not hidden, so
+ * nothing can scroll it, not even a scrollIntoView.
  */
 helm-app {
   display: block;
@@ -123,7 +126,8 @@ helm-app {
   left: 0;
   right: 0;
   top: var(--app-top, 0px);
-  height: var(--app-height, 100dvh);
+  bottom: 0;
+  height: var(--app-height, auto);
   overflow: clip;
 }
 
@@ -334,6 +338,14 @@ code {
   background: var(--code);
   border-radius: 4px;
   padding: 1px 4px;
+  /*
+   * A long command or path breaks where it would overflow (break-word, not
+   * anywhere: it leaves min-content alone, so nothing squeezes narrower),
+   * and each line it breaks onto keeps its own padded box.
+   */
+  overflow-wrap: break-word;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 
 pre code {
@@ -5465,9 +5477,13 @@ ol.dream-list > .dream::before {
     display: none;
   }
 
-  /* Its status beside its dot, not a line below it. */
+  /*
+   * Its status beside its dot, on a line of its own: the chips after it
+   * (Interrupt, Detach, context) wrap below rather than squeeze it to a
+   * column of one word a line.
+   */
   .session-facts .needs {
-    flex: 1 1 0;
+    flex: 1 1 calc(100% - 20px);
     min-width: 0;
     text-align: left;
   }
@@ -6797,6 +6813,12 @@ button.plain.fam-more {
     position: static;
     float: right;
     opacity: 0.35;
+    /*
+     * Its face is only "⋯": as wide as its longest option, it took a third
+     * of a phone's width from the bubble beside it.
+     */
+    width: 36px;
+    min-width: 0;
   }
 }
 
@@ -9752,4 +9774,74 @@ helm-quick-pass-strip[hidden] {
 
 .dashboard .dash-awaiting .awaiting-head {
   pointer-events: none;
+}
+
+/*
+ * A narrow phone (360 to 480px wide). Rules that only matter where every
+ * pixel of width counts; the wider layouts above stay as they are.
+ */
+@media (max-width: 480px) {
+  /*
+   * The composer gives its width to the message: tighter gaps and buttons,
+   * so the field is not squeezed to a sliver beside Stop, the bell and Send.
+   */
+  .composer {
+    gap: 6px;
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  .composer textarea {
+    min-width: 0;
+  }
+
+  /*
+   * Held cards over the chat give way (and scroll) before the composer is
+   * pushed off a short screen under a tall header.
+   */
+  .held-list {
+    flex: 0 1 auto;
+    min-height: 0;
+  }
+
+  /*
+   * The chat keeps a few lines beside them, and what it cannot fit it
+   * scrolls or clips, never draws over the cards below it.
+   */
+  .session-body {
+    overflow: hidden;
+  }
+
+  .session-body.chat {
+    min-height: min(96px, 10dvh);
+  }
+
+  /* One line of placeholder, cut short, not a second line clipped. */
+  .composer textarea::placeholder {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .composer .stop,
+  .composer > button.primary {
+    padding-left: 10px;
+    padding-right: 10px;
+  }
+
+  /*
+   * A card's header keeps its ✕ on its first line: the muted note beside
+   * the label wraps within itself rather than push the ✕ to a line alone.
+   */
+  .ov-card > header > .muted {
+    flex: 1 1 0;
+    min-width: 7em;
+  }
+}
+
+@media (max-width: 480px) and (pointer: coarse) {
+  .composer .stop,
+  .composer > button.primary {
+    min-height: 40px;
+  }
 }

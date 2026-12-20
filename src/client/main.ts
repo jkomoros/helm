@@ -6,16 +6,22 @@ import "./app.ts";
 // without service workers has the Mac app's own wait instead.
 navigator.serviceWorker?.register("/sw.js").catch(() => {});
 
-// The page fills the part of the screen that shows: on iOS the keyboard
-// covers the page rather than shortening it, and pans the page up to show
-// the field being typed in. So the page follows the visual viewport: its top
-// and height, into --app-top and --app-height, which styles.css reads.
-// Pinch-zoomed, it is left alone.
+// The page fills the part of the screen that shows. CSS pins it to the
+// screen's edges, which the browser keeps right through a rotation or a
+// foldable opening out. Only the iOS keyboard needs more: it covers the page
+// rather than shortening it, and pans the page up to show the field being
+// typed in. So while the visual viewport is much shorter than the layout
+// viewport (a keyboard is up), the page follows it: its top and height, into
+// --app-top and --app-height, which styles.css reads. Otherwise, and
+// pinch-zoomed, it is left to CSS: a height set here at any other time can go
+// stale (iOS reports one late after the screen changes shape) and leave the
+// foot of the page off the screen.
 const viewport = globalThis.visualViewport;
 if (viewport) {
   const root = document.documentElement.style;
   const follow = () => {
-    if (Math.abs(viewport.scale - 1) > 0.01) {
+    const keyboard = document.documentElement.clientHeight - viewport.height;
+    if (Math.abs(viewport.scale - 1) > 0.01 || keyboard < 120) {
       root.removeProperty("--app-top");
       root.removeProperty("--app-height");
       return;
@@ -23,7 +29,15 @@ if (viewport) {
     root.setProperty("--app-top", `${viewport.offsetTop}px`);
     root.setProperty("--app-height", `${viewport.height}px`);
   };
+  // And once more after the screen settles: iOS may report the new size a
+  // beat after the event.
+  const settle = () => {
+    follow();
+    setTimeout(follow, 400);
+  };
   viewport.addEventListener("resize", follow);
   viewport.addEventListener("scroll", follow);
+  globalThis.addEventListener("resize", settle);
+  globalThis.addEventListener("orientationchange", settle);
   follow();
 }

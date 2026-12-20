@@ -1754,10 +1754,17 @@ button.plain.show-done.open .chevron {
   border-radius: 4px;
 }
 
-.usage .usage-head:hover,
 .usage .usage-head:focus-visible {
   color: var(--text);
   background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+/* Under a pointer only: a tap would leave a finger's hover stuck on. */
+@media (hover: hover) {
+  .usage .usage-head:hover {
+    color: var(--text);
+    background: color-mix(in srgb, var(--text) 7%, transparent);
+  }
 }
 
 /* Every fold's chevron (the Usage head, its foot, a resume queue, CPU). */

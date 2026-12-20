@@ -89,7 +89,7 @@ const live: { deployer?: Deployer } = {};
 // Fetches origin's main and fast-forwards a clean checkout onto it, so an
 // install where no session lands anything still sees what landed elsewhere.
 // A trial start leaves that to the helm that is running.
-const upstream: Upstream | null = !trial && config.upstreamFetchMinutes > 0
+const upstream: Upstream | null = !trial && config.upstreamCheckSeconds > 0
   ? new Upstream({
     dir: projectDir,
     held: (): boolean => {
@@ -137,6 +137,7 @@ const host = new AgentHost({
   updateStatus: () => live.deployer?.status() ?? null,
   checkoutHead: () => headCommit(projectDir),
   upstream: (): UpstreamStatus | null => upstream?.status() ?? null,
+  lookUpstream: (): void => void upstream?.nudge(),
   config: {
     ...config,
     helmDir: projectDir,
@@ -232,7 +233,7 @@ const unwatch = trial ? () => {} : watchHead(projectDir, () => {
 // A fast-forward moves the checkout, which `watchHead` hears; what it found
 // out about origin goes to the checkout's banner.
 upstream?.subscribe(() => host.inspectCheckout());
-const stopUpstream = upstream?.start(config.upstreamFetchMinutes * 60_000) ??
+const stopUpstream = upstream?.start(config.upstreamCheckSeconds * 1000) ??
   (() => {});
 
 const server = serve({

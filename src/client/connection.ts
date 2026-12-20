@@ -58,6 +58,8 @@ export const OPEN_MS = 8_000;
 export const UNSENT_MS = 30_000;
 /** A command sent and unanswered this long makes the page check the socket. */
 export const ANSWER_MS = 5_000;
+/** A page tells helm it came to the front at most this often. */
+const FRONT_MS = 15_000;
 /** A socket that hears nothing this long after a ping is taken as dead. */
 export const PROBE_MS = 4_000;
 
@@ -131,6 +133,24 @@ export class Connection {
     addEventListener("online", wake);
   }
 
+  /** When the page last told helm it came to the front. */
+  #frontAt = -Infinity;
+
+  /**
+   * Tells helm the page is at the front, at most every `FRONT_MS`, so it
+   * looks at origin's main now and an update that landed elsewhere shows at
+   * once rather than at its next look.
+   */
+  #front(): void {
+    const socket = this.#socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    if (document.visibilityState !== "visible") return;
+    const now = Date.now();
+    if (now - this.#frontAt < FRONT_MS) return;
+    this.#frontAt = now;
+    socket.send(JSON.stringify({ type: "front" } satisfies ClientMessage));
+  }
+
   /** Finds out whether helm will take this page before trying a socket. */
   async #begin(): Promise<void> {
     try {
@@ -155,8 +175,10 @@ export class Connection {
    */
   wake(): void {
     if (this.locked) return;
-    if (this.#socket?.readyState === WebSocket.OPEN) this.#check();
-    else {
+    if (this.#socket?.readyState === WebSocket.OPEN) {
+      this.#check();
+      this.#front();
+    } else {
       this.#attempt = 0;
       this.#connect();
     }
@@ -190,6 +212,7 @@ export class Connection {
         if (at >= fresh) socket.send(JSON.stringify(message));
       }
       this.#onStatus(true);
+      this.#front();
     };
     socket.onmessage = (event) => {
       if (this.#socket !== socket) return;

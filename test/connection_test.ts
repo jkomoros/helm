@@ -48,6 +48,13 @@ class FakeSocket {
   get commands() {
     return this.sent.filter((m) => m.type === "command");
   }
+  /** What was sent beyond the page's "front" notices. */
+  get said() {
+    return this.sent.filter((m) => m.type !== "front");
+  }
+  get fronts() {
+    return this.sent.filter((m) => m.type === "front").length;
+  }
 }
 
 /** A clock the test moves by hand, standing in for the page's timers. */
@@ -274,7 +281,7 @@ Deno.test("a press that is a message waits for the socket, the latest of its typ
     assertEquals(connection.queued, 1);
     world.advance(1000);
     last().open();
-    assertEquals(last().sent, [{
+    assertEquals(last().said, [{
       type: "approve-update",
       commit: "abc",
       approved: false,
@@ -291,7 +298,33 @@ Deno.test("a press that waited too long is not sent", async () => {
     world.advance(UNSENT_MS + 1);
     assertEquals(connection.queued, 0);
     last().open();
-    assertEquals(last().sent, []);
+    assertEquals(last().said, []);
+  } finally {
+    world.restore();
+  }
+});
+
+Deno.test("a page at the front tells helm, at most every 15 s", async () => {
+  const { world } = await started();
+  try {
+    const socket = last();
+    socket.open();
+    assertEquals(socket.fronts, 1);
+    const focus = () => {
+      world.fire("focus");
+      // The ping a wake sends, answered, so the socket stays.
+      socket.hear({ type: "pong" });
+    };
+    focus();
+    assertEquals(socket.fronts, 1);
+    world.advance(15_000);
+    focus();
+    assertEquals(socket.fronts, 2);
+    // A page in the background says nothing.
+    world.advance(15_000);
+    (document as { visibilityState: string }).visibilityState = "hidden";
+    world.fire("pageshow");
+    assertEquals(socket.fronts, 2);
   } finally {
     world.restore();
   }

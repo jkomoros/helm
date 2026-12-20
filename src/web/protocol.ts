@@ -268,6 +268,11 @@ export type ClientMessage =
    * change of network left dead without either end noticing.
    */
   | { type: "ping" }
+  /**
+   * The page came to the front: helm looks at origin's main now (throttled),
+   * so an update that landed elsewhere shows at once.
+   */
+  | { type: "front" }
   | { type: "command"; command: ClientCommand };
 
 /** Events sent when a session is opened cold, and per older page. */
@@ -825,6 +830,7 @@ export const MESSAGE_SCHEMAS: { [T in MessageType]: Shape<MessageBody<T>> } = {
   "directory": { cwd: text(4096) },
   "choose-folder": { near: optional(text(4096)) },
   "ping": {},
+  "front": {},
 };
 
 /**

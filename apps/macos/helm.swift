@@ -396,7 +396,8 @@ final class HelmWindow: NSObject, WKNavigationDelegate, WKUIDelegate,
     }
     if body["type"] as? String == "badge" {
       app.badge.show(
-        label: body["label"] as? String ?? "", color: body["color"] as? String ?? "")
+        label: body["label"] as? String ?? "", color: body["color"] as? String ?? "",
+        mark: body["mark"] as? String ?? "", accent: body["accent"] as? String ?? "")
       return
     }
     guard body["type"] as? String == "open-in-browser",
@@ -424,27 +425,70 @@ func color(hex: String) -> NSColor? {
     blue: CGFloat(value & 0xff) / 255, alpha: 1)
 }
 
+/** Dark text on a light fill, white on a deep one. */
+func ink(on fill: NSColor) -> NSColor {
+  let rgb = fill.usingColorSpace(.sRGB) ?? fill
+  let light = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent
+    + 0.0722 * rgb.blueComponent > 0.5
+  return light ? NSColor(srgbRed: 0.24, green: 0.1, blue: 0.03, alpha: 1) : .white
+}
+
 /**
  * The Dock icon, with a pill in its corner saying how many things wait on the
  * user, in the page's own amber (`--waiting`) rather than the system's red,
- * which `badgeLabel` would draw. The page says what (src/client/tab.ts).
+ * which `badgeLabel` would draw; and, when this helm has a name, mark or
+ * colour (src/shared/instance.ts), its mark on a disc of its colour in the
+ * opposite corner, so two helms' icons differ in the Dock. The page says what
+ * (src/client/tab.ts).
  */
 final class BadgeTile: NSView {
   var label = ""
   var fill = NSColor(srgbRed: 0.94, green: 0.65, blue: 0.23, alpha: 1)
+  var mark = ""
+  var accent: NSColor? = nil
 
   override func draw(_ dirty: NSRect) {
     NSApp.applicationIconImage?.draw(in: bounds)
+    drawMark()
+    drawPill()
+  }
+
+  private func drawMark() {
+    guard !mark.isEmpty || accent != nil else { return }
+    let side = bounds.width
+    let diameter = side * 0.44
+    let disc = NSRect(
+      x: bounds.minX + side * 0.02, y: bounds.minY + side * 0.02,
+      width: diameter, height: diameter)
+    let path = NSBezierPath(ovalIn: disc)
+    let back = accent ?? NSColor(srgbRed: 0.15, green: 0.15, blue: 0.17, alpha: 1)
+    NSGraphicsContext.saveGraphicsState()
+    let shadow = NSShadow()
+    shadow.shadowColor = NSColor.black.withAlphaComponent(0.35)
+    shadow.shadowBlurRadius = side * 0.03
+    shadow.shadowOffset = NSSize(width: 0, height: -side * 0.01)
+    shadow.set()
+    back.setFill()
+    path.fill()
+    NSGraphicsContext.restoreGraphicsState()
+    NSColor.white.withAlphaComponent(0.9).setStroke()
+    path.lineWidth = max(1, side * 0.014)
+    path.stroke()
+    guard !mark.isEmpty else { return }
+    let font = NSFont.systemFont(ofSize: diameter * 0.56, weight: .bold)
+    let text = NSAttributedString(
+      string: mark, attributes: [.font: font, .foregroundColor: ink(on: back)])
+    let size = text.size()
+    text.draw(
+      at: NSPoint(x: disc.midX - size.width / 2, y: disc.midY - size.height / 2))
+  }
+
+  private func drawPill() {
     guard !label.isEmpty else { return }
     let side = bounds.width
     let font = NSFont.systemFont(ofSize: side * 0.24, weight: .bold)
-    // Dark text on a light amber, white on a deep one.
-    let rgb = fill.usingColorSpace(.sRGB) ?? fill
-    let light = 0.2126 * rgb.redComponent + 0.7152 * rgb.greenComponent
-      + 0.0722 * rgb.blueComponent > 0.5
-    let ink = light ? NSColor(srgbRed: 0.24, green: 0.1, blue: 0.03, alpha: 1) : .white
     let text = NSAttributedString(
-      string: label, attributes: [.font: font, .foregroundColor: ink])
+      string: label, attributes: [.font: font, .foregroundColor: ink(on: fill)])
     let size = text.size()
     let height = side * 0.36
     let width = max(height, size.width + height * 0.6)
@@ -474,13 +518,15 @@ final class BadgeTile: NSView {
 final class Badge {
   private let tile = BadgeTile()
 
-  func show(label: String, color hex: String) {
+  func show(label: String, color hex: String, mark: String = "", accent: String = "") {
     let dock = NSApp.dockTile
-    if label.isEmpty {
+    if label.isEmpty && mark.isEmpty && accent.isEmpty {
       guard dock.contentView != nil else { return }
       dock.contentView = nil
     } else {
       tile.label = label
+      tile.mark = mark
+      tile.accent = color(hex: accent)
       if let fill = color(hex: hex) { tile.fill = fill }
       tile.frame = NSRect(origin: .zero, size: dock.size)
       dock.contentView = tile

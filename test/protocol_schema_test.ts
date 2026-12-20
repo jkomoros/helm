@@ -139,6 +139,7 @@ const SAMPLES: { [K in Command["kind"]]: Record<string, unknown> } = {
   "set-session-kind": { sessionId: "s", sessionKind: "question" },
   "set-quiet": { until: null },
   "set-keep-awake": { on: false },
+  "set-instance": { name: "work", mark: null, color: "#3a7be0" },
   "red-ci": { repo: "acme/app", action: "fix" },
   "idle-sweep": { action: "undo", target: "s1" },
   "prompt": { sessionId: "s", text: "hi" },

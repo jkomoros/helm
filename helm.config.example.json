@@ -1,5 +1,6 @@
 {
   "port": 4780,
+  "instance": { "name": "work", "mark": "W", "color": "#3a7be0" },
   "dataDir": "data",
   "allowedLogins": ["you@example.com"],
   "defaultProfile": "~/.claude",

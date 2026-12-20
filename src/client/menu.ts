@@ -792,6 +792,10 @@ export interface HeaderMenuContext {
   openInBrowser?: () => void;
   /** Opens the list of keyboard shortcuts. */
   showShortcuts(): void;
+  /** Opens the sheet that names this helm, gives it a mark and a colour. */
+  nameHelm?(): void;
+  /** This helm has a name, mark or colour already. */
+  named?: boolean;
   /** Whether the user's demo quiet holds now (docs/quiet.md). */
   quiet?: boolean;
   /** Opens the sheet a demo's quiet starts from, or ends it. */
@@ -927,6 +931,15 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
           ? `While agents work on good power, the Mac does not sleep. ${context.keepAwake.line}`
           : "The Mac sleeps as usual while agents work",
         run: context.toggleKeepAwake,
+      }]
+      : []),
+    ...(context.nameHelm
+      ? [{
+        kind: "action" as const,
+        label: context.named ? "Rename this helm…" : "Name this helm…",
+        title:
+          "A name, mark and colour, to tell this helm from your others at a glance",
+        run: context.nameHelm,
       }]
       : []),
     {

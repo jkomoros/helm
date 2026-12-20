@@ -6,6 +6,7 @@
  */
 
 import type { BrowserView } from "../browser/view.ts";
+import type { InstanceIdentity } from "../shared/instance.ts";
 import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
 import type { Team, TeamStart } from "./teams.ts";
@@ -2889,6 +2890,18 @@ export interface KeepAwakeStatus {
   short?: string;
 }
 
+/**
+ * The user names this helm, gives it a mark or a colour, from the page
+ * (`src/shared/instance.ts`); all empty goes back to the config's. Belongs to
+ * no session.
+ */
+export interface SetInstanceCommand extends CommandBase {
+  kind: "set-instance";
+  name: string | null;
+  mark: string | null;
+  color: string | null;
+}
+
 /** The user turns keep awake on or off. Belongs to no session. */
 export interface SetKeepAwakeCommand extends CommandBase {
   kind: "set-keep-awake";
@@ -3178,6 +3191,7 @@ export type Command =
   | IdleSweepCommand
   | SetQuietCommand
   | SetKeepAwakeCommand
+  | SetInstanceCommand
   | ClaimsCommand;
 
 /**
@@ -3378,6 +3392,8 @@ export interface HostDescription {
   quiet: QuietStatus;
   /** Keep awake, on a helm that can hold the Mac awake. */
   keepAwake?: KeepAwakeStatus;
+  /** This helm's name, mark and colour; left out when none is set. */
+  instance?: InstanceIdentity;
   /** Per-workspace concurrency and headroom policies, when configured. */
   workspaces?: Record<string, WorkspacePolicy>;
   /** What helm and its sessions use of the CPU. */
@@ -3473,6 +3489,8 @@ export type HostNotification =
   | { type: "idle-sweep"; idleSweep: IdleSweepStatus }
   | { type: "quiet"; quiet: QuietStatus }
   | { type: "keep-awake"; keepAwake: KeepAwakeStatus }
+  /** This helm's name, mark or colour changed; `{}` for none. */
+  | { type: "instance"; instance: InstanceIdentity }
   | { type: "load"; load: LoadStatus }
   | { type: "remote-cpu"; remotes: RemoteCpuStatus[] };
 
@@ -3485,6 +3503,8 @@ export interface EventPage {
 /** The whole surface the web server may use. */
 export interface HostApi {
   describe(): HostDescription;
+  /** This helm's name, mark and colour; `{}` for none. */
+  instance(): InstanceIdentity;
   listSessions(filter?: SessionFilter): SessionRecord[];
   /** Unified Needs-you items waiting on the human, optionally filtered by workspace. */
   needs(filter?: SessionFilter): NeedItem[];

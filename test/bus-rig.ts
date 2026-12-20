@@ -1,3 +1,4 @@
+import type { InstanceIdentity } from "../src/shared/instance.ts";
 import type { UpdateStatus } from "../src/web/protocol.ts";
 import type { CheckRunner } from "../src/host/lifecycle.ts";
 import type { SelfParkConfig } from "../src/host/waits.ts";
@@ -41,6 +42,8 @@ globalThis.addEventListener("unload", () => {
 
 export interface Options {
   store?: Store;
+  /** This helm's name, mark and colour from the config. */
+  instance?: InstanceIdentity;
   bus?: Partial<BusConfig>;
   sandbox?: boolean;
   resume?: boolean;
@@ -118,6 +121,7 @@ export async function rig(options: Options = {}) {
         ? { lifecycleWatch: options.lifecycleWatch }
         : {}),
       ...(options.redCi ? { redCi: options.redCi } : {}),
+      ...(options.instance ? { instance: options.instance } : {}),
       ...(options.idleSweep ? { idleSweep: options.idleSweep } : {}),
       ...(options.repos ? { repos: options.repos } : {}),
       ...(options.worktreesRoot

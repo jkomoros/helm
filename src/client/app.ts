@@ -197,6 +197,8 @@ import {
   type TellMeModel,
 } from "./tell-me.ts";
 import { NOT_QUIET, quietHeld, quietSheet } from "./quiet-view.ts";
+import { brand, instanceSheet } from "./instance-view.ts";
+import { hasIdentity, type InstanceIdentity } from "../shared/instance.ts";
 import {
   ANSWERING_KINDS,
   keepGoing,
@@ -773,6 +775,9 @@ export class HelmApp extends LitElement {
   #quietAlerts = new QuietAlerts();
   /** The sheet a demo's quiet starts from is open. */
   #quietSheet = false;
+  #instanceSheet = false;
+  /** This helm's name, mark and colour; `{}` for none. */
+  #instance: InstanceIdentity = {};
   /** The quick pass on this device, if one is on (quick-pass.ts). */
   #pass: QuickPass | null = readPass(stored(QUICK_PASS_KEY));
   /** The dialog a quick pass starts from is open. */
@@ -937,31 +942,6 @@ export class HelmApp extends LitElement {
   }
 
   /**
-   * How many things wait for the human in Claims, on the header itself. It
-   * opens the queue. Not drawn when nothing waits, so the header's one row
-   * is no fuller than it was.
-   */
-  #claimsNext(): TemplateResult | typeof nothing {
-    const waiting = this.#claims?.next ?? 0;
-    if (waiting === 0) return nothing;
-    return html`
-      <button
-        class="icon-button claims-next"
-        title="${tip(`${waiting} waiting for you in Claims`, "go-claims")}"
-        aria-label="Claims: ${waiting} waiting for you"
-        @click="${() => {
-          this.#claimsPane.showNext();
-          location.hash = "#/claims";
-          this.requestUpdate();
-        }}"
-      >
-        ${icon("check")}
-        <span class="held-count">${waiting > 99 ? "99+" : waiting}</span>
-      </button>
-    `;
-  }
-
-  /**
    * The sidebar's top-level rows, grouped and sorted as this browser chose
    * (`rail-order.ts`). Needs you is above, its items transcluded: each
    * is here too, in its place.
@@ -1076,7 +1056,7 @@ export class HelmApp extends LitElement {
     const waiting = this.#claims?.next ?? 0;
     return html`
       <button
-        class="icon-button header-more"
+        class="icon-button header-more ${waiting > 0 ? "claims-waiting" : ""}"
         title="${waiting > 0
           ? `More: Claims (${waiting} waiting), sounds, link`
           : "More: Claims, sounds, link"}"
@@ -1129,6 +1109,11 @@ export class HelmApp extends LitElement {
                 }
                 : {}),
               showShortcuts: () => this.#toggleHelp(true),
+              nameHelm: () => {
+                this.#instanceSheet = true;
+                this.requestUpdate();
+              },
+              named: hasIdentity(this.#instance),
               copyLink: () => this.#copy(location.href, "the link"),
               openInBrowser: inAppWindow()
                 ? () => openInBrowser(location.href)
@@ -1163,6 +1148,9 @@ export class HelmApp extends LitElement {
         break;
       case "keep-awake":
         this.#keepAwake = message.keepAwake;
+        break;
+      case "instance":
+        this.#instance = message.instance;
         break;
       case "remote-cpu":
         this.#remoteCpu = message.remotes;
@@ -1212,6 +1200,7 @@ export class HelmApp extends LitElement {
         this.#quietAlerts.set(this.#quiet);
         this.#load = message.description.load ?? null;
         this.#keepAwake = message.description.keepAwake ?? null;
+        this.#instance = message.description.instance ?? {};
         this.#remoteCpu = message.description.remoteCpu ?? [];
         this.#directoryAsked = "";
         this.#claims = message.claims;
@@ -1547,6 +1536,7 @@ export class HelmApp extends LitElement {
         ? { kind: "new" }
         : { kind: "list" },
       held,
+      this.#instance,
     );
   }
 
@@ -4883,8 +4873,13 @@ export class HelmApp extends LitElement {
     };
     return html`
       <nav class="sidebar">
-        <header>
-          <span class="brand">helm</span>
+        <header
+          class="${this.#instance.color ? "instance-colored" : ""}"
+          style="${this.#instance.color
+            ? `--instance: ${this.#instance.color}`
+            : ""}"
+        >
+          ${brand(this.#instance)}
           <span
             class="link ${this.#connected ? "up" : "down"}"
             title="${this.#connected ? "Connected" : "Reconnecting"}"
@@ -4964,7 +4959,7 @@ export class HelmApp extends LitElement {
               />
             </svg>
           </button>
-          ${this.#claimsNext()} ${this.#headerMore()}
+          ${this.#headerMore()}
           <div class="new-split">
             <button
               class="primary new-button"
@@ -9526,6 +9521,24 @@ export class HelmApp extends LitElement {
         ${this.#runningPanel()} ${this.#spendPanel()} ${this
           .#interruptPanel()} ${this.#archiveFamilyPanel()} ${this
           .#dirDialogPanel()} ${this.#showHelp ? this.#helpPanel() : nothing}
+        ${this.#instanceSheet
+          ? instanceSheet(this.#instance, {
+            close: () => {
+              this.#instanceSheet = false;
+              this.requestUpdate();
+            },
+            save: (identity) => {
+              this.#instanceSheet = false;
+              this.requestUpdate();
+              void this.#command({
+                kind: "set-instance",
+                name: identity.name ?? null,
+                mark: identity.mark ?? null,
+                color: identity.color ?? null,
+              });
+            },
+          })
+          : nothing}
         ${this.#quietSheet
           ? quietSheet(this.#sessions.values(), Date.now(), {
             close: () => {

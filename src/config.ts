@@ -50,6 +50,7 @@ import {
   type WatchConfig,
 } from "./host/lifecycle-watch.ts";
 import { WORKSPACE_PATTERN, type WorkspacePolicy } from "./host/types.ts";
+import { type InstanceIdentity, instanceIdentity } from "./shared/instance.ts";
 
 export interface HelmConfig {
   /** Loopback port. helm never binds any other interface. */
@@ -228,6 +229,12 @@ export interface HelmConfig {
    * takes the colour its name hashes to (`src/client/identity-colors.ts`).
    */
   profileColors: Record<string, number> | null;
+  /**
+   * Who this helm is, to tell it apart from the user's other helms: a name,
+   * a mark (one emoji or a short glyph) and an accent colour, each optional
+   * (`src/shared/instance.ts`). The page can set them over these.
+   */
+  instance: InstanceIdentity;
   /**
    * What "deployed" and "active" mean for a repository, for the lifecycle
    * line on the overview (`src/host/lifecycle.ts`). Keyed by the
@@ -1450,6 +1457,7 @@ export function resolveConfig(
     claims: claimsConfig(raw.claims),
     topTierModels: stringList(raw.topTierModels, "topTierModels") ?? null,
     profileColors: profileColors(raw.profileColors),
+    instance: instanceIdentity(raw.instance, "helm config: instance"),
     lifecycle: lifecycleConfig(raw.lifecycle),
     redCi: redCiConfig(raw.redCi),
     idleSweep: idleSweepConfig(raw.idleSweep),

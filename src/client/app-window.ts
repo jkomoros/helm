@@ -9,7 +9,15 @@ import type { QuietAlert } from "./quiet-view.ts";
 
 type MacAppMessage =
   | { type: "open-in-browser"; url: string }
-  | { type: "badge"; label: string; color: string }
+  | {
+    type: "badge";
+    label: string;
+    color: string;
+    /** This helm's mark (or its name's first letter), drawn on the icon. */
+    mark?: string;
+    /** This helm's colour, the disc behind the mark. */
+    accent?: string;
+  }
   /** Quiet's end, to notify of with Snooze and End (src/client/quiet-alerts.ts). */
   | { type: "quiet-alerts"; alerts: QuietAlert[] };
 
@@ -45,10 +53,15 @@ export function openInBrowser(url: string): void {
 
 /**
  * Shows the Mac app's Dock icon with a pill saying `label`, in `color`, or
- * with none when `label` is empty. Nothing outside the Mac app.
+ * with none when `label` is empty; and this helm's mark on a disc of its
+ * colour in the other corner, when it has either. Nothing outside the Mac app.
  */
-export function showDockBadge(label: string, color: string): void {
-  macApp()?.postMessage({ type: "badge", label, color });
+export function showDockBadge(
+  label: string,
+  color: string,
+  identity: { mark?: string; accent?: string } = {},
+): void {
+  macApp()?.postMessage({ type: "badge", label, color, ...identity });
 }
 
 /** Tells the Mac app something; nothing outside it. */

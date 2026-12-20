@@ -1058,6 +1058,10 @@ export class WaitWatch {
             ...(!user && inHelm?.action === "dream-accepted"
               ? { dream: inHelm.subject! }
               : {}),
+            // A question whose body is a page: its card names the panel.
+            ...(!user && inHelm?.action === "panel-sent"
+              ? { panel: inHelm.subject! }
+              : {}),
           } satisfies WaitingOnUserEvent,
         ),
       );
@@ -1731,7 +1735,24 @@ export class WaitWatch {
     return false;
   }
 
-  #dreamTitle = (id: string) => this.#port.helm?.dream(id)?.title ?? id;
+  /** The title of what a `helm` condition names: a dream, or a panel. */
+  #dreamTitle = (id: string) =>
+    this.#port.helm?.dream(id)?.title ??
+      this.#port.helm?.panel?.(id)?.title ?? id;
+
+  /**
+   * Whether a session's wait asks the user to answer this panel: its open
+   * wait, or the one that reached its deadline, which they may still answer.
+   */
+  asksPanel(sessionId: string, panelId: string): boolean {
+    const ended = this.#ended.get(sessionId);
+    const wait = this.#open.get(sessionId)?.wait ??
+      (ended?.end.why === "deadline" ? ended.wait : undefined);
+    return wait?.conditions.some((each) =>
+      each.kind === "helm" && each.action === "panel-sent" &&
+      each.subject === panelId
+    ) ?? false;
+  }
 
   /**
    * One look at every pull request, landing and command open waits name,

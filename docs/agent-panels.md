@@ -1,8 +1,9 @@
 # Agent panels
 
-Status: steps 1 to 4 built (see [Step 1, as built](#step-1-as-built),
-[Step 2, as built](#step-2-as-built), [Step 3, as built](#step-3-as-built) and
-[Step 4, as built](#step-4-as-built)); the rest is design.
+Status: steps 1 to 5 built (see [Step 1, as built](#step-1-as-built),
+[Step 2, as built](#step-2-as-built), [Step 3, as built](#step-3-as-built),
+[Step 4, as built](#step-4-as-built) and [Step 5, as built](#step-5-as-built));
+the rest is design.
 
 ## Step 1, as built
 
@@ -119,6 +120,42 @@ saved state comes back, wins over it.
 The question card stays helm's own drawing rather than becoming one of these:
 `AskUserQuestion` is the provider's tool, and its card already answers one at a
 time.
+
+## Step 5, as built
+
+A question whose body is a page, which outlives its turn. `show_panel` is a held
+act on purpose (step 1), so it ends with the turn and after 24 hours at most:
+right for an answer expected now, wrong for one the human gives two days later
+from their phone. Nothing new was needed for that one, only a join of two things
+that were already durable: an open panel (a row in `panels`, step 2) and a wait
+(`docs/self-park.md`).
+
+- **What the agent calls.** `open_panel {title, html}`, then
+  `park_until {conditions: [{kind: "helm", action: "panel-sent", panel: <id>}], summary, deadline?}`,
+  then it ends its turn. The panel must be one of its own, still open. Other
+  conditions may stand beside it ("or in two days").
+- **It is a wait on the user**, like every other: rebuilt from the log at start,
+  with `park_until`'s deadline (7 days, 14 at most), listed in Needs you and in
+  `GET /api/v1/needs` as an `action` item titled "Answer the panel “<title>”"
+  whose `data.panel` is the panel's id, and not swept as idle while it stands.
+  Archiving the session ends it.
+- **The answer is the user's message.** The page, its sandbox and policy, and
+  the confirmed send are step 2's, unchanged: `panel-send` is delivered as a
+  `helm.prompt` with human origin, starting a turn (and the agent's process, if
+  it was released, or helm restarted). A message of the user's ends a wait, so
+  this one does; the agent reads the send as in step 2, with "(That answers it:
+  the panel is closed.)" and the line that says which wait it ended. helm then
+  closes the panel (`helm.panel.closed`, `by: "answered"`), so it is answered
+  once.
+- **In words instead.** Words in helm's box beside the panel are a send, and
+  answer it. A message typed in the composer ends the wait as any does and
+  leaves the panel open: the user may be asking what an option means, and the
+  agent can answer and park on the same panel again.
+- **At the deadline** the wait ends and the agent is not woken, as for any wait;
+  the panel stays open and the ask stays in Needs you, and a send from it still
+  reaches the agent and closes it.
+- **A panel the agent closes itself** while parked on it fires the wait, saying
+  the panel was closed with nothing sent.
 
 ## Why
 

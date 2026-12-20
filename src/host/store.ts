@@ -389,6 +389,7 @@ export interface AttentionState {
       send?: SendDraft;
       approve?: ApprovalAsk;
       dream?: string;
+      panel?: string;
     }
     | null;
   /**
@@ -1205,7 +1206,8 @@ export class Store {
       `SELECT seq, json_extract(native, '$.action') AS action,
          json_extract(native, '$.send') AS send,
          json_extract(native, '$.approve') AS approve,
-         json_extract(native, '$.dream') AS dream FROM ${EVENTS}
+         json_extract(native, '$.dream') AS dream,
+         json_extract(native, '$.panel') AS panel FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'helm.waiting-on-user'
        ORDER BY seq DESC LIMIT 1`,
       id,
@@ -1274,6 +1276,9 @@ export class Store {
             : {}),
           ...(typeof waiting.dream === "string"
             ? { dream: waiting.dream }
+            : {}),
+          ...(typeof waiting.panel === "string"
+            ? { panel: waiting.panel }
             : {}),
         }
         : null,
@@ -2253,6 +2258,21 @@ export class Store {
       id,
     );
     return row && panelFromRow(row);
+  }
+
+  /** A panel's title and whether it is still open; undefined if never made. */
+  panelStanding(
+    id: string,
+  ): { sessionId: string; title: string; open: boolean } | undefined {
+    const row = this.#get(
+      "SELECT session_id, title, status FROM panels WHERE id = ?",
+      id,
+    );
+    return row && {
+      sessionId: row.session_id as string,
+      title: row.title as string,
+      open: row.status === "open",
+    };
   }
 
   openPanelHtml(id: string): string | undefined {

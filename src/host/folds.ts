@@ -25,6 +25,7 @@ export interface FoldAttentionState {
       send?: SendDraft;
       approve?: ApprovalAsk;
       dream?: string;
+      panel?: string;
     }
     | null;
   marked?: {
@@ -270,6 +271,9 @@ export class AttentionFold implements Fold<FoldAttentionState | undefined> {
           ...(send ? { send } : {}),
           ...(approve ? { approve } : {}),
           ...(dream !== undefined ? { dream } : {}),
+          ...(native && typeof native.panel === "string"
+            ? { panel: native.panel }
+            : {}),
         };
         return true;
       }

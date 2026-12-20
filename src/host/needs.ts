@@ -281,7 +281,11 @@ export function needsFor(
               { id: "done", label: "Done", primary: true },
               { id: "reply", label: "Reply" },
             ],
-            ...(awaits.dream ? { data: { dream: awaits.dream } } : {}),
+            ...(awaits.dream
+              ? { data: { dream: awaits.dream } }
+              : awaits.panel
+              ? { data: { panel: awaits.panel } }
+              : {}),
           });
         }
       } else if (awaits?.kind === "deadline") {

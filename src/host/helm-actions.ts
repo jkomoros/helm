@@ -1,9 +1,12 @@
 /**
  * What a session may wait on the user to do in helm itself: let it use a
  * machine, start a session it proposed, change its mode or model, accept a
- * dream, accept an Update. Each is read from state only the user's own
- * commands change, never an agent's tool, so a wait on one is woken by the
- * user doing it and by nothing else (docs/self-park.md, `helm`).
+ * dream, accept an Update, answer a panel it left open. Each is read from
+ * state only the user's own commands change, never an agent's tool, so a
+ * wait on one is woken by the user doing it and by nothing else
+ * (docs/self-park.md, `helm`). The one exception is `panel-sent`, whose
+ * panel the agent may close itself: then nothing is left to answer, and its
+ * wait fires saying so.
  *
  * A condition is checked against that state, not against an event: so one
  * already true when the agent parks is not parked on, and a restart (an
@@ -24,6 +27,7 @@ export const HELM_ACTIONS = [
   "update-accepted",
   "update-applied",
   "quiet-ended",
+  "panel-sent",
 ] as const;
 
 export type HelmAction = typeof HELM_ACTIONS[number];
@@ -57,6 +61,10 @@ export interface HelmState {
   includes(commit: string, live: string): Promise<boolean | null>;
   /** Whether quiet mode's demo holds now (docs/quiet.md). */
   quiet(): boolean;
+  /** A panel opened with `open_panel`, open or closed. Left out, none. */
+  panel?(id: string):
+    | { sessionId: string; title: string; open: boolean }
+    | undefined;
   /** A provider's binary, as last looked at; null if not looked at. */
   cli?(provider: string): { version: string | null; identity: string } | null;
 }
@@ -165,6 +173,17 @@ export function helmCondition(
     }
     case "quiet-ended":
       return { kind: "helm", action };
+    case "panel-sent": {
+      const id = given("panel");
+      const panel = id ? state.panel?.(id) : undefined;
+      if (!id || !panel?.open || panel.sessionId !== caller.id) {
+        return {
+          refused: `${where}: panel must be the id of a panel you have ` +
+            "open, as open_panel returned it.",
+        };
+      }
+      return { kind: "helm", action, subject: id };
+    }
     default:
       return {
         refused: `${where}: action must be one of ${HELM_ACTIONS.join(", ")}.`,
@@ -176,6 +195,7 @@ export function helmCondition(
 export function helmActionText(
   condition: HelmCondition,
   titleOf: (sessionId: string) => string,
+  /** The title of a dream or a panel, by its id. */
   dreamTitle: (id: string) => string = (id) => id,
 ): string {
   const { subject } = condition;
@@ -204,6 +224,8 @@ export function helmActionText(
         : "helm to restart onto a new version";
     case "quiet-ended":
       return "end quiet mode, or let it run out";
+    case "panel-sent":
+      return `answer the panel “${dreamTitle(subject!)}”`;
     case "cli-updated":
       return `${
         PROVIDERS[subject as ProviderId]?.agent ?? subject
@@ -271,6 +293,12 @@ export async function helmHolds(
     }
     case "quiet-ended":
       return state.quiet() ? null : "quiet mode is over";
+    case "panel-sent":
+      // The user's send from it is their message, which ends the wait
+      // itself; what is seen here is a panel no longer there to answer.
+      return state.panel?.(subject!)?.open
+        ? null
+        : "the panel was closed, with nothing sent from it";
     case "cli-updated": {
       // An identity is never a bare version, so either changing is seen.
       const now = state.cli?.(subject!);

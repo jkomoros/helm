@@ -82,7 +82,9 @@ const DESCRIPTION = "Shows the user a page you write, and waits for what " +
   "panel the user also has a box of helm's own, so they may answer with " +
   "words instead, or ask what you mean: then reply, and show the panel " +
   "again if you still need it. For a few plain options, AskUserQuestion is " +
-  "simpler." + KIT;
+  "simpler. The wait ends with your turn, so use it when the answer is " +
+  "expected now; when it may take days, use open_panel and park on it." +
+  KIT;
 
 const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "the user can steer you with it while you work: each time they send from " +
@@ -96,7 +98,11 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "...)`, and `helm.data` holds the newest. Use it for a board of " +
   "priorities, a dial, a live list the user prunes. Close it with " +
   `close_panel when it has done its work. At most ${OPEN_PANELS_MAX} open ` +
-  "at once. To ask one thing and wait for the answer, use show_panel." + KIT;
+  "at once. To ask one thing and wait for the answer now, use show_panel. " +
+  "To ask one thing whose answer may take days, open it here, call " +
+  'park_until with {"kind": "helm", "action": "panel-sent", "panel": its ' +
+  "id}, and end your turn: Needs you lists it, the answer reaches you as " +
+  "a message even after a restart, and the panel then closes." + KIT;
 
 const UPDATE_DESCRIPTION = "Changes a panel you opened with open_panel: " +
   "`html` replaces the page (it reloads), `data` pushes a JSON value to the " +

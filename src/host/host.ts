@@ -1991,6 +1991,7 @@ export class AgentHost implements HostApi {
         },
         live: () => this.#liveCommit(),
         quiet: () => this.#quiet.demo(),
+        panel: (id) => this.#store.panelStanding(id),
         cli: (provider) => this.#clis.get(provider as ProviderId) ?? null,
         includes: async (commit, live) => {
           const { helmDir } = this.#config;
@@ -7188,7 +7189,7 @@ export class AgentHost implements HostApi {
   #closePanel(
     sessionId: string,
     panelId: string,
-    by: "agent" | "user",
+    by: "agent" | "user" | "answered",
     reason?: string,
     issuedBy?: string,
   ): void {
@@ -7268,7 +7269,20 @@ export class AgentHost implements HostApi {
           `words): "${note}"`
         : "",
     ].filter(Boolean).join("\n");
-    return await this.#prompt(panel.sessionId, text, command.issuedBy, note);
+    // A panel the session parked on (`panel-sent`) is a question: this is
+    // its answer, which ends the wait as the user's message, and the panel
+    // has done its work.
+    const asked = this.#waits.asksPanel(panel.sessionId, panel.id);
+    const result = await this.#prompt(
+      panel.sessionId,
+      asked ? `${text}\n(That answers it: the panel is closed.)` : text,
+      command.issuedBy,
+      note,
+    );
+    if (asked && this.#store.openPanel(panel.id)) {
+      this.#closePanel(panel.sessionId, panel.id, "answered");
+    }
+    return result;
   }
 
   /**

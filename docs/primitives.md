@@ -59,9 +59,10 @@ more than its parent, another repository waits for the user's tap.
 
 **Where it falls short.**
 
-- A scoped token used to start a session in any directory; it is now confined to
-  the directories named when it was minted (`docs/api-tokens.md`). Templates are
-  not yet something a token can be confined to.
+- Closed: a scoped token used to start a session in any directory, and is now
+  confined to the directories named when it was minted, under a mode ceiling
+  (`docs/api-tokens.md`). Still open: a token with `sessions:write` can prompt,
+  interrupt or archive any session in its workspace, wherever it works.
 - Two kinds of session are made without the command: the tool-less sessions helm
   runs for claims, and a sub-agent promoted to a session of its own
   (`promote-subagent`). Both call `Store.createSession()` directly.

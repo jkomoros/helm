@@ -38,6 +38,7 @@ import {
   type ApprovalAsk,
   type ArchiveRequest,
   type Command,
+  DEFAULT_WORKSPACE,
   type EventPage,
   type EventRecord,
   type HeldAct,
@@ -52,6 +53,7 @@ import {
   type ReceiptStatus,
   type SendDraft,
   type SessionDeadline,
+  type SessionFilter,
   type SessionPin,
   type SessionRole,
   type SessionStatus,
@@ -126,7 +128,9 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- When it is wrapped up and held, as JSON (SessionDeadline), or null.
   deadline TEXT,
   -- The team it is listed and acted on with (session_teams), or null.
-  team_id TEXT
+  team_id TEXT,
+  -- The workspace namespace this session belongs to ('default' for helm's UI).
+  workspace TEXT NOT NULL DEFAULT 'default'
 );
 CREATE TABLE IF NOT EXISTS events (
   session_id TEXT NOT NULL,
@@ -366,6 +370,7 @@ export interface NewSession {
   pin?: SessionPin | null;
   deadline?: SessionDeadline | null;
   teamId?: string | null;
+  workspace?: string;
 }
 
 /** See `Store.attention`. */
@@ -537,6 +542,7 @@ function sessionFromRow(row: Row): StoredSession {
       ? { deadline: JSON.parse(row.deadline as string) as SessionDeadline }
       : {}),
     ...(row.team_id ? { teamId: row.team_id as string } : {}),
+    workspace: (row.workspace as string | null) || DEFAULT_WORKSPACE,
   };
 }
 
@@ -744,6 +750,15 @@ export class Store {
           "INTEGER NOT NULL DEFAULT 0",
       );
     }
+    if (!columns.has("workspace")) {
+      this.#db.exec(
+        "ALTER TABLE sessions ADD COLUMN workspace TEXT NOT NULL DEFAULT 'default'",
+      );
+    }
+    this.#db.exec(
+      "CREATE INDEX IF NOT EXISTS sessions_by_workspace " +
+        "ON sessions (workspace, updated_at DESC)",
+    );
     const browser = this.#db.prepare("PRAGMA table_info(session_browser)")
       .all().map((column) => column.name);
     if (!browser.includes("sites")) {
@@ -901,9 +916,9 @@ export class Store {
       `INSERT INTO sessions (id, provider, title, cwd, repo_root, profile, mode,
          model, sandbox, status, created_at, updated_at, sandbox_write_paths,
          role, parent_id, instructions, makes_templates, template_id, pin,
-         deadline, team_id)
+         deadline, team_id, workspace)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'idle', ?, ?, ?, ?, ?, ?, ?, ?, ?,
-         ?, ?)`,
+         ?, ?, ?)`,
       session.id,
       session.provider,
       session.title,
@@ -924,6 +939,7 @@ export class Store {
       session.pin ? JSON.stringify(session.pin) : null,
       session.deadline ? JSON.stringify(session.deadline) : null,
       session.teamId ?? null,
+      session.workspace ?? DEFAULT_WORKSPACE,
     );
     this.#folds.drop(session.id);
     return this.session(session.id)!;
@@ -1137,7 +1153,14 @@ export class Store {
     ).map((row) => row.id as string);
   }
 
-  listSessions(): StoredSession[] {
+  listSessions(filter?: SessionFilter): StoredSession[] {
+    if (filter?.workspace !== undefined) {
+      return this.#all(
+        `SELECT ${SESSION_COLUMNS} FROM sessions s
+         WHERE s.workspace = ? ORDER BY s.updated_at DESC`,
+        filter.workspace,
+      ).map(sessionFromRow);
+    }
     return this.#all(
       `SELECT ${SESSION_COLUMNS} FROM sessions s ORDER BY s.updated_at DESC`,
     ).map(sessionFromRow);

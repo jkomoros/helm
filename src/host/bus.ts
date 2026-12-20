@@ -120,6 +120,7 @@ import {
   type SendDraft,
   type SessionStatus,
   type StoredSession,
+  workspaceOf,
 } from "./types.ts";
 
 export interface BusConfig extends BurnThresholds {
@@ -3060,6 +3061,7 @@ export class Bus {
     const others = sessions.filter((session) =>
       reachable(session) && session.id !== caller.id &&
       session.id !== parent?.id && session.parentId !== caller.id &&
+      workspaceOf(session) === workspaceOf(caller) &&
       !this.#keptFrom(session, caller, sessions) &&
       !this.#lineage(session, sessions).some((above) => above.archived)
     );
@@ -3150,6 +3152,7 @@ export class Bus {
     const found = sessions
       .filter((session) =>
         session.role !== "claims" && session.id !== caller.id &&
+        workspaceOf(session) === workspaceOf(caller) &&
         !this.#keptFrom(session, caller, sessions) &&
         this.#lineage(session, sessions).some((above) => above.archived) &&
         (!query ||
@@ -3200,6 +3203,7 @@ export class Bus {
       : undefined;
     if (
       !target || target.role === "claims" || target.id === caller.id ||
+      workspaceOf(target) !== workspaceOf(caller) ||
       this.#keptFrom(target, caller, store.listSessions())
     ) {
       throw new BusError(
@@ -4755,6 +4759,7 @@ export class Bus {
     // in is an answer to a message it sent.
     if (
       !target || target.role === "claims" ||
+      workspaceOf(target) !== workspaceOf(caller) ||
       (this.#keptFrom(target, caller, this.#port.store.listSessions()) &&
         !(answering &&
           this.#port.store.busHeardFrom(caller.id, target.id)))

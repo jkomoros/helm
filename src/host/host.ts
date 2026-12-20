@@ -459,6 +459,7 @@ import {
   type ClaimsCommand,
   type ClearSubagentsCommand,
   type Command,
+  DEFAULT_WORKSPACE,
   type DeleteTemplateCommand,
   type DirectoryInfo,
   type DismissSuggestionCommand,
@@ -513,6 +514,7 @@ import {
   type SaveDreamCommand,
   type SaveTemplateCommand,
   type SessionDetails,
+  type SessionFilter,
   type SessionOverview,
   type SessionPhase,
   type SessionPin,
@@ -555,6 +557,8 @@ import {
   type WaitingOnUserEvent,
   type WaitView,
   WAKE_REASON,
+  WORKSPACE_PATTERN,
+  workspaceOf,
 } from "./types.ts";
 
 export interface HostConfig {
@@ -3246,8 +3250,10 @@ export class AgentHost implements HostApi {
     return modes.includes(wanted) ? wanted : modes[0];
   }
 
-  listSessions(): SessionRecord[] {
-    return this.#store.listSessions().map((session) => this.#report(session));
+  listSessions(filter?: SessionFilter): SessionRecord[] {
+    return this.#store.listSessions(filter).map((session) =>
+      this.#report(session)
+    );
   }
 
   #activityOf(session: StoredSession): SessionActivity {
@@ -8767,6 +8773,22 @@ export class AgentHost implements HostApi {
   ): Promise<Record<string, unknown>> {
     let prompt = command.prompt.trim();
     if (!prompt) throw new CommandError("empty-prompt", "Write a prompt.");
+    let workspace: string;
+    if (spawn) {
+      workspace = workspaceOf(spawn.parent);
+    } else if (command.workspace !== undefined) {
+      const candidate = command.workspace.trim();
+      if (!WORKSPACE_PATTERN.test(candidate)) {
+        throw new CommandError(
+          "bad-workspace",
+          `"${candidate}" is not a valid workspace name (use lowercase ` +
+            "letters, digits, '.', '_' or '-', up to 64 characters).",
+        );
+      }
+      workspace = candidate;
+    } else {
+      workspace = DEFAULT_WORKSPACE;
+    }
     const named = this.#directory(command.cwd);
     // Blank asks helm to name the branch, from the prompt, once it is known
     // to be wanted.
@@ -8893,6 +8915,7 @@ export class AgentHost implements HostApi {
       templateId: command.templateId && this.#store.template(command.templateId)
         ? command.templateId
         : null,
+      workspace,
       // A root's own; a child reads its root's (docs/session-groups.md).
       ...(spawn ? {} : {
         pin: command.pin ? { profile, until: command.pin.until } : null,
@@ -8912,7 +8935,9 @@ export class AgentHost implements HostApi {
     const related = (command.related ?? []).slice(0, MAX_RELATED)
       .filter((id) => id !== sessionId)
       .map((id) => this.#store.session(id))
-      .filter((each): each is StoredSession => each !== undefined);
+      .filter((each): each is StoredSession =>
+        each !== undefined && workspaceOf(each) === workspace
+      );
     const note = relatedNote(related, this.#bus?.hasTools(session) ?? false);
     const toName = prompt;
     if (note) {
@@ -10837,6 +10862,7 @@ export class AgentHost implements HostApi {
       sandbox: session.sandbox,
       sandboxWritePaths: resume?.sandboxWritePaths ?? [],
       role: null,
+      workspace: workspaceOf(session),
     });
     if (threadId) {
       this.#store.updateSession(newId, {

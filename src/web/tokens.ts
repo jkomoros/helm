@@ -13,7 +13,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, sep } from "node:path";
 import { WORKSPACE_PATTERN } from "../host/types.ts";
 import { keyMatches } from "../shared/keys.ts";
 
@@ -39,6 +39,88 @@ export interface TokenRecord {
   scopes: TokenScope[];
   createdAt: string;
   revokedAt?: string;
+  /**
+   * The directories the token may start a session in, or move one to: real
+   * absolute paths, each standing for itself and everything under it. Empty,
+   * it starts none. Left out in a record written before tokens were
+   * confined, which starts none either until `confine` names some.
+   */
+  dirs?: string[];
+  /**
+   * The widest mode the token may start a session in or set, as a width on
+   * the providers' shared scale (`TOKEN_MODE_CEILINGS`). Left out,
+   * `DEFAULT_MODE_CEILING`.
+   */
+  modeCeiling?: number;
+}
+
+/**
+ * The names a mode ceiling goes by, with the width each stands for on the
+ * scale of `PROVIDERS` in `src/host/providers.ts`: a token's mode may be no
+ * wider than its ceiling, whatever the provider calls its modes.
+ */
+export const TOKEN_MODE_CEILINGS = {
+  plan: 0,
+  ask: 1,
+  edits: 2,
+  auto: 3,
+  bypass: 4,
+} as const;
+
+export type TokenModeCeiling = keyof typeof TOKEN_MODE_CEILINGS;
+
+/** The ceiling of a token minted without one: it asks before it acts. */
+export const DEFAULT_MODE_CEILING = TOKEN_MODE_CEILINGS.ask;
+
+/** How a ceiling's width is named to the user. */
+export function modeCeilingName(width: number): string {
+  return Object.entries(TOKEN_MODE_CEILINGS).find(([, w]) => w === width)
+    ?.[0] ?? String(width);
+}
+
+function validModeCeiling(value: unknown): value is number {
+  return typeof value === "number" &&
+    (Object.values(TOKEN_MODE_CEILINGS) as number[]).includes(value);
+}
+
+/** Whether a real path is one of `dirs`, or under one. */
+export function insideDirs(dirs: readonly string[], real: string): boolean {
+  return dirs.some((dir) =>
+    real === dir || real.startsWith(dir.endsWith(sep) ? dir : dir + sep)
+  );
+}
+
+/**
+ * The real paths of the directories a token is given, which must exist:
+ * symlinks resolved now, so that what is compared later is what the user
+ * named, not what a link points at then.
+ */
+export function realDirs(named: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const one of named) {
+    if (!isAbsolute(one)) {
+      throw new Error(`"${one}" is not an absolute directory.`);
+    }
+    let real: string;
+    try {
+      real = Deno.realPathSync(one);
+      if (!Deno.statSync(real).isDirectory) throw new Error("not a directory");
+    } catch {
+      throw new Error(`"${one}" is not a directory.`);
+    }
+    if (!out.includes(real)) out.push(real);
+  }
+  return out;
+}
+
+/**
+ * Whether a token is one written before tokens were confined, that could
+ * start sessions then and cannot now: it is named to the user at startup
+ * and in `deno task token list`.
+ */
+export function predatesConfinement(record: TokenSummary): boolean {
+  return record.dirs === undefined && !record.revokedAt &&
+    record.scopes.some((s) => s === "sessions:write" || s === "admin");
 }
 
 /** Public view of a token record, safe to list without its digest. */
@@ -54,6 +136,10 @@ export interface CreateTokenOptions {
   name: string;
   workspace: string;
   scopes: readonly TokenScope[];
+  /** Directories it may start sessions in. Left out, none. */
+  dirs?: readonly string[];
+  /** A width of `TOKEN_MODE_CEILINGS`. Left out, `DEFAULT_MODE_CEILING`. */
+  modeCeiling?: number;
   now?: () => Date;
 }
 
@@ -137,7 +223,13 @@ export class TokenStore {
         validTokenWorkspace(rec.workspace) &&
         Array.isArray(rec.scopes) &&
         rec.scopes.every(isTokenScope) &&
-        typeof rec.createdAt === "string"
+        typeof rec.createdAt === "string" &&
+        // A record whose confinement cannot be read is no token at all:
+        // never one read as unconfined.
+        (rec.dirs === undefined ||
+          (Array.isArray(rec.dirs) &&
+            rec.dirs.every((d) => typeof d === "string" && isAbsolute(d)))) &&
+        (rec.modeCeiling === undefined || validModeCeiling(rec.modeCeiling))
       );
       this.#mtimeMs = mtimeMs;
     } catch {
@@ -181,6 +273,7 @@ export class TokenStore {
         `Token scopes must be one or more of: ${TOKEN_SCOPES.join(", ")}.`,
       );
     }
+    const { dirs, modeCeiling } = this.#confinement(options, scopes);
     const secret = `${TOKEN_PREFIX}${
       toHex(crypto.getRandomValues(new Uint8Array(32)))
     }`;
@@ -193,10 +286,58 @@ export class TokenStore {
       workspace: options.workspace,
       scopes,
       createdAt: (options.now?.() ?? new Date()).toISOString(),
+      dirs,
+      modeCeiling,
     };
     this.#records.push(record);
     this.#save();
     return { token: secret, record: summarize(record) };
+  }
+
+  /** What a token is confined to, checked: real directories and a ceiling. */
+  #confinement(
+    options: { dirs?: readonly string[]; modeCeiling?: number },
+    scopes: readonly TokenScope[],
+  ): { dirs: string[]; modeCeiling: number } {
+    const modeCeiling = options.modeCeiling ?? DEFAULT_MODE_CEILING;
+    if (!validModeCeiling(modeCeiling)) {
+      throw new Error(
+        `Mode ceiling must be one of: ${
+          Object.keys(TOKEN_MODE_CEILINGS).join(", ")
+        }.`,
+      );
+    }
+    if (
+      modeCeiling === TOKEN_MODE_CEILINGS.bypass && !scopes.includes("admin")
+    ) {
+      throw new Error(
+        'Only a token with scope "admin" may have ceiling bypass.',
+      );
+    }
+    return { dirs: realDirs(options.dirs ?? []), modeCeiling };
+  }
+
+  /**
+   * Sets where an existing token may start sessions, and its mode ceiling,
+   * in place of what it had: how a token minted before confinement is given
+   * its directories without a new secret. Returns null if there is no such
+   * active token.
+   */
+  confine(
+    id: string,
+    options: { dirs: readonly string[]; modeCeiling?: number },
+  ): TokenSummary | null {
+    this.#reloadIfChanged();
+    const record = this.#records.find((r) => r.id === id);
+    if (!record || record.revokedAt) return null;
+    const { dirs, modeCeiling } = this.#confinement({
+      dirs: options.dirs,
+      modeCeiling: options.modeCeiling ?? record.modeCeiling,
+    }, record.scopes);
+    record.dirs = dirs;
+    record.modeCeiling = modeCeiling;
+    this.#save();
+    return summarize(record);
   }
 
   /** Lists all tokens (without digests). */

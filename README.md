@@ -1549,6 +1549,12 @@ starts none another helm already has.
 - Who may connect: a page on this Mac that holds the local key, or an
   allowlisted Tailscale login. Everything a connected page can do, any allowed
   login can do.
+- What another program may do: one that reaches helm through `/api/v1` holds a
+  scoped token (`deno task token`), bound to a workspace and to scopes, and
+  confined: it starts a session, or moves one, only inside the directories named
+  for it when it was minted, no wider than its mode ceiling, and it cannot trust
+  a directory or turn the sandbox off. No scope lifts that.
+  [docs/api-tokens.md](docs/api-tokens.md) has the rule.
 - Trusting a directory: the first session of each provider in a repository helm
   has not run that provider in needs a confirmation, because that repository's
   own settings, hooks, instructions and MCP servers will load and can run

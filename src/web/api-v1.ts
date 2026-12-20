@@ -50,7 +50,14 @@ import {
   socketKey,
   socketToken,
 } from "./auth.ts";
-import { TOKEN_SCOPES, type TokenStore } from "./tokens.ts";
+import { PROVIDERS } from "../host/providers.ts";
+import {
+  DEFAULT_MODE_CEILING,
+  insideDirs,
+  modeCeilingName,
+  TOKEN_SCOPES,
+  type TokenStore,
+} from "./tokens.ts";
 
 const MAX_BUFFERED_BYTES = 8_000_000;
 const MAX_BODY_BYTES = 1_048_576;
@@ -71,6 +78,23 @@ interface Principal {
   workspace: string;
   scopes: ApiV1Scope[];
   issuedBy: string;
+  /**
+   * Where a token may put a session and how wide it may make one. Scope
+   * says which commands a token may send; this says where and how far, and
+   * no scope lifts it, `admin` included. Left out for the user's own page
+   * and the local key, which are not tokens and are not confined.
+   */
+  confine?: {
+    /** Real directories; null for a record that predates confinement. */
+    dirs: readonly string[] | null;
+    /** The widest mode's width, on the scale of `PROVIDERS`. */
+    modeCeiling: number;
+  };
+}
+
+/** How wide a provider's mode is; one helm does not know is the widest. */
+function widthOf(provider: ProviderId, mode: string): number {
+  return PROVIDERS[provider]?.modes[mode]?.width ?? 99;
 }
 
 interface ApiConnection {
@@ -365,6 +389,10 @@ export function createApiV1Handler(options: ApiV1Options) {
           workspace: summary.workspace,
           scopes: [...summary.scopes],
           issuedBy: `token:${summary.id}`,
+          confine: {
+            dirs: summary.dirs ?? null,
+            modeCeiling: summary.modeCeiling ?? DEFAULT_MODE_CEILING,
+          },
         },
       };
     }
@@ -412,6 +440,120 @@ export function createApiV1Handler(options: ApiV1Options) {
         scopes: [...TOKEN_SCOPES],
         issuedBy: "local",
       },
+    };
+  }
+
+  type Refusal = { ok: false; code: string; message: string };
+
+  /**
+   * The directory a principal may put a session in: for a token, the real
+   * path of the one it named (symlinks and `..` resolved), which must be
+   * inside a directory the token was given, or be a linked worktree of a
+   * repository that is: helm makes those beside the repository, not in it.
+   * One answer whether the directory is missing or out of bounds, so that a
+   * token cannot learn what is on the machine by asking.
+   */
+  function directoryFor(
+    principal: Principal,
+    named: string,
+  ): { ok: true; cwd: string } | Refusal {
+    const confine = principal.confine;
+    if (!confine) return { ok: true, cwd: named };
+    if (confine.dirs === null) {
+      return {
+        ok: false,
+        code: "token-unconfined",
+        message:
+          "This token was minted before tokens were confined to directories, " +
+          "and can no longer start or move a session. Name its directories " +
+          "with `deno task token confine <token-id> --dir <path>`.",
+      };
+    }
+    const info = host.directoryInfo(named);
+    const allowed = info !== undefined &&
+      (insideDirs(confine.dirs, info.dir) ||
+        (info.linkedWorktree && info.repoRoot !== null &&
+          insideDirs(confine.dirs, info.repoRoot)));
+    if (!info || !allowed) {
+      return {
+        ok: false,
+        code: "directory-forbidden",
+        message: confine.dirs.length === 0
+          ? "This token was given no directories to start sessions in " +
+            "(`deno task token confine <token-id> --dir <path>`)."
+          : "cwd is not a directory inside those this token may start " +
+            "sessions in.",
+      };
+    }
+    return { ok: true, cwd: info.dir };
+  }
+
+  /**
+   * The mode a principal may give a session on `provider`. A token's is no
+   * wider than its ceiling: one it asks for that is wider is refused, and
+   * where it asks for none it gets helm's usual mode if that fits, else the
+   * widest of the provider's that does.
+   */
+  function modeFor(
+    principal: Principal,
+    provider: ProviderId,
+    wanted: string | undefined,
+  ): { ok: true; mode: string | undefined } | Refusal {
+    const confine = principal.confine;
+    if (!confine) return { ok: true, mode: wanted };
+    const ceiling = confine.modeCeiling;
+    const refusal = (mode: string): Refusal => ({
+      ok: false,
+      code: "mode-forbidden",
+      message: `Mode ${mode} is wider than this token's ceiling (${
+        modeCeilingName(ceiling)
+      }).`,
+    });
+    if (wanted !== undefined) {
+      return widthOf(provider, wanted) <= ceiling
+        ? { ok: true, mode: wanted }
+        : refusal(wanted);
+    }
+    const described = host.describe().providers.find((p) => p.id === provider);
+    if (!described) return { ok: true, mode: undefined };
+    if (widthOf(provider, described.defaultMode) <= ceiling) {
+      return { ok: true, mode: described.defaultMode };
+    }
+    const fitting = described.modes.map((m) => m.id)
+      .filter((id) => widthOf(provider, id) <= ceiling)
+      .sort((a, b) => widthOf(provider, b) - widthOf(provider, a))[0];
+    return fitting !== undefined
+      ? { ok: true, mode: fitting }
+      : refusal(described.defaultMode);
+  }
+
+  /**
+   * Whether a token may move a session to another provider: the mode it
+   * would arrive in there (`#modeAcross` in the host) must be within the
+   * token's ceiling too.
+   */
+  function arrivalFor(
+    principal: Principal,
+    session: SessionRecord,
+    to: ProviderId,
+  ): { ok: true } | Refusal {
+    const confine = principal.confine;
+    if (!confine || to === session.provider) return { ok: true };
+    const { arrival } = PROVIDERS[to];
+    const width = widthOf(session.provider, session.mode);
+    const usual = host.describe().providers.find((p) => p.id === to)
+      ?.defaultMode;
+    const candidates = width <= 1
+      ? [arrival.asking]
+      : width === 2
+      ? [arrival.edits]
+      : [arrival.wide, ...(usual !== undefined ? [usual] : [])];
+    const widest = Math.max(...candidates.map((m) => widthOf(to, m)));
+    return widest <= confine.modeCeiling ? { ok: true } : {
+      ok: false,
+      code: "mode-forbidden",
+      message: `Moved to ${to}, the session's mode would be wider than ` +
+        `this token's ceiling (${modeCeilingName(confine.modeCeiling)}).`,
     };
   }
 
@@ -1134,6 +1276,12 @@ export function createApiV1Handler(options: ApiV1Options) {
         workspace: principal.workspace,
         scopes: principal.scopes,
         providers: host.describe().providers,
+        ...(principal.confine
+          ? {
+            startDirs: [...(principal.confine.dirs ?? [])],
+            modeCeiling: modeCeilingName(principal.confine.modeCeiling),
+          }
+          : {}),
       };
       return json(body, 200, check.origin, check.crossOrigin);
     }
@@ -1400,18 +1548,68 @@ export function createApiV1Handler(options: ApiV1Options) {
           check.crossOrigin,
         );
       }
+      // A token starts a session only where, and as wide as, the user said
+      // when they minted it. Trusting a directory helm has not worked in,
+      // and working unsandboxed, stay the user's own to say.
+      if (principal.confine && reqBody.trustDirectory !== undefined) {
+        return err(
+          403,
+          "trust-forbidden",
+          "A token cannot set trustDirectory: the user trusts a directory " +
+            "by starting a session there themselves.",
+          check.origin,
+          check.crossOrigin,
+        );
+      }
+      if (principal.confine && reqBody.sandbox === false) {
+        return err(
+          403,
+          "sandbox-forbidden",
+          "A token cannot start a session with the sandbox off.",
+          check.origin,
+          check.crossOrigin,
+        );
+      }
+      const startDir = directoryFor(principal, reqBody.cwd);
+      if (!startDir.ok) {
+        return err(
+          403,
+          startDir.code,
+          startDir.message,
+          check.origin,
+          check.crossOrigin,
+        );
+      }
+      const startMode = modeFor(
+        principal,
+        (reqBody.provider ?? "claude") as ProviderId,
+        typeof reqBody.mode === "string" ? reqBody.mode : undefined,
+      );
+      if (!startMode.ok) {
+        return err(
+          403,
+          startMode.code,
+          startMode.message,
+          check.origin,
+          check.crossOrigin,
+        );
+      }
       const receipt = await host.execute({
         id: commandIdOf(request, parsed.body),
         issuedBy: principal.issuedBy,
         kind: "start",
-        cwd: reqBody.cwd,
+        cwd: startDir.cwd,
         prompt: typeof reqBody.prompt === "string" ? reqBody.prompt : "",
         ...(reqBody.title !== undefined ? { title: reqBody.title } : {}),
         ...(reqBody.provider !== undefined
           ? { provider: reqBody.provider as ProviderId }
           : {}),
         ...(reqBody.profile !== undefined ? { profile: reqBody.profile } : {}),
-        ...(reqBody.mode !== undefined ? { mode: reqBody.mode } : {}),
+        ...(startMode.mode !== undefined
+          ? { mode: startMode.mode }
+          : reqBody.mode !== undefined
+          ? { mode: reqBody.mode }
+          : {}),
         ...(reqBody.model !== undefined ? { model: reqBody.model } : {}),
         ...(reqBody.sandbox !== undefined ? { sandbox: reqBody.sandbox } : {}),
         ...(reqBody.worktree !== undefined
@@ -1678,6 +1876,16 @@ export function createApiV1Handler(options: ApiV1Options) {
               check.crossOrigin,
             );
           }
+          const allowedMode = modeFor(principal, session.provider, mode);
+          if (!allowedMode.ok) {
+            return err(
+              403,
+              allowedMode.code,
+              allowedMode.message,
+              check.origin,
+              check.crossOrigin,
+            );
+          }
           const receipt = await host.execute({
             id,
             issuedBy,
@@ -1741,6 +1949,38 @@ export function createApiV1Handler(options: ApiV1Options) {
               check.crossOrigin,
             );
           }
+          // A move is a start by another name: the directory it goes to is
+          // held to the token's own, and so is the mode it arrives in.
+          let moveCwd = cwd;
+          if (cwd !== undefined) {
+            const to = directoryFor(principal, cwd);
+            if (!to.ok) {
+              return err(
+                403,
+                to.code,
+                to.message,
+                check.origin,
+                check.crossOrigin,
+              );
+            }
+            moveCwd = to.cwd;
+          }
+          if (provider !== undefined) {
+            const arrives = arrivalFor(
+              principal,
+              session,
+              provider as ProviderId,
+            );
+            if (!arrives.ok) {
+              return err(
+                403,
+                arrives.code,
+                arrives.message,
+                check.origin,
+                check.crossOrigin,
+              );
+            }
+          }
           const receipt = await host.execute({
             id,
             issuedBy,
@@ -1750,7 +1990,7 @@ export function createApiV1Handler(options: ApiV1Options) {
             ...(provider !== undefined
               ? { provider: provider as ProviderId }
               : {}),
-            ...(cwd !== undefined ? { cwd } : {}),
+            ...(moveCwd !== undefined ? { cwd: moveCwd } : {}),
           });
           return json(
             { v: API_V1_VERSION, receipt } satisfies ApiV1ReceiptResponse,

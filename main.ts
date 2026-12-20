@@ -41,7 +41,7 @@ import { Enrolment } from "./src/machines/enrolment.ts";
 import { Machines } from "./src/machines/machines.ts";
 import { headCommit, resolveVersion } from "./src/version.ts";
 import { loadLocalKey } from "./src/web/auth.ts";
-import { TokenStore } from "./src/web/tokens.ts";
+import { predatesConfinement, TokenStore } from "./src/web/tokens.ts";
 import {
   buildPage,
   PageAssets,
@@ -251,6 +251,17 @@ upstream?.subscribe(() => host.inspectCheckout());
 const stopUpstream = upstream?.start(config.upstreamCheckSeconds * 1000) ??
   (() => {});
 
+const tokens = new TokenStore(config.dataDir);
+// A token minted before tokens were confined to directories started
+// sessions anywhere and now starts none: say so, with what mends it.
+for (const token of tokens.list().filter(predatesConfinement)) {
+  console.warn(
+    `helm: API token ${token.id} ("${token.name}") was minted before tokens ` +
+      `were confined to directories, and can no longer start or move a ` +
+      `session. Name its directories: \`deno task token confine ${token.id} ` +
+      `--dir <path>\` (docs/api-tokens.md).`,
+  );
+}
 const server = serve({
   host,
   machines: {
@@ -264,7 +275,7 @@ const server = serve({
   allowedLogins: config.allowedLogins,
   allowedOrigins: config.allowedOrigins,
   localKey: loadLocalKey(config.dataDir),
-  tokens: new TokenStore(config.dataDir),
+  tokens,
   assets,
 });
 // `deno task dev`: the process restarts on a change to its own code, and

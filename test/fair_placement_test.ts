@@ -157,6 +157,28 @@ Deno.test("workspaces config validates maxWorking, reserveHeadroom, slugs, and u
   );
 });
 
+/**
+ * The user's own first session in a directory, since archived: what trusts
+ * the directory, which a token cannot do for itself.
+ */
+async function trustDirectory(host: AgentHost, dir: string) {
+  const started = await host.execute({
+    id: crypto.randomUUID(),
+    issuedBy: "local",
+    kind: "start",
+    cwd: dir,
+    prompt: "hello",
+    trustDirectory: true,
+  });
+  await host.execute({
+    id: crypto.randomUUID(),
+    issuedBy: "local",
+    kind: "archive",
+    sessionId: started.sessionId!,
+    archived: true,
+  });
+}
+
 Deno.test("host + /api/v1 enforce burst spread, maxWorking, and reserveHeadroom per workspace", async () => {
   const dataDir = Deno.makeTempDirSync({ prefix: "helm-fair-data-" });
   const store = new Store(":memory:");
@@ -178,6 +200,7 @@ Deno.test("host + /api/v1 enforce burst spread, maxWorking, and reserveHeadroom 
     resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: null }),
   });
   await host.start();
+  await trustDirectory(host, cwd);
   const tokens = new TokenStore(dataDir);
   const assets = new PageAssets({ script: "", styles: "" }, "test-fair-1");
   const server = serve({
@@ -211,6 +234,7 @@ Deno.test("host + /api/v1 enforce burst spread, maxWorking, and reserveHeadroom 
       name: "proj-a",
       workspace: "proj-a",
       scopes: ["read", "sessions:write"],
+      dirs: [cwd],
     });
     const clientA = new HelmClient({ baseUrl, token: tokA.token });
     const admin = new HelmClient({ baseUrl, localKey: "d".repeat(64) });
@@ -233,13 +257,11 @@ Deno.test("host + /api/v1 enforce burst spread, maxWorking, and reserveHeadroom 
       cwd,
       title: "Burst 1",
       prompt: "task 1",
-      trustDirectory: true,
     });
     const s2 = await clientA.startSession({
       cwd,
       title: "Burst 2",
       prompt: "task 2",
-      trustDirectory: true,
     });
     const r1 = await clientA.getSession(s1.sessionId!);
     const r2 = await clientA.getSession(s2.sessionId!);
@@ -256,7 +278,6 @@ Deno.test("host + /api/v1 enforce burst spread, maxWorking, and reserveHeadroom 
           cwd,
           title: "Burst 3",
           prompt: "task 3",
-          trustDirectory: true,
         }),
       HelmApiError,
     );
@@ -268,7 +289,6 @@ Deno.test("host + /api/v1 enforce burst spread, maxWorking, and reserveHeadroom 
       cwd,
       title: "Interactive default",
       prompt: "still runs",
-      trustDirectory: true,
     });
     assertEquals(defStart.status, "succeeded");
 
@@ -297,7 +317,6 @@ Deno.test("host + /api/v1 enforce burst spread, maxWorking, and reserveHeadroom 
           cwd,
           title: "Blocked by headroom",
           prompt: "should wait",
-          trustDirectory: true,
         }),
       HelmApiError,
     );
@@ -309,7 +328,6 @@ Deno.test("host + /api/v1 enforce burst spread, maxWorking, and reserveHeadroom 
       cwd,
       title: "Interactive still ok",
       prompt: "reserved for me",
-      trustDirectory: true,
     });
     assertEquals(def2.status, "succeeded");
   } finally {

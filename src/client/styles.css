@@ -9418,3 +9418,265 @@ helm-quick-pass-strip[hidden] {
   border: 1px solid var(--line);
   border-radius: 999px;
 }
+
+/*
+ * The dashboard (`#/dashboard`, dashboard-view.ts): the whole width at every
+ * size, for a phone or a foldable opened out. Panels flow into as many
+ * columns as fit, one on a phone, two or three on a tablet. Everything here
+ * is scoped to `.dashboard` so it changes no other screen.
+ */
+.app.showing-dashboard {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.app.showing-dashboard > .sidebar {
+  display: none;
+}
+
+.sidebar a.dashboard-button {
+  text-decoration: none;
+}
+
+.dashboard {
+  overflow-y: auto;
+  padding: 0 12px calc(16px + env(safe-area-inset-bottom));
+  background: var(--bg);
+}
+
+.dashboard .dash-head {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  margin: 0 -12px 10px;
+  padding: calc(6px + env(safe-area-inset-top)) 12px 6px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+
+.dashboard .dash-head h1 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.dashboard .dash-sum {
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.dashboard .dash-needs-count {
+  color: var(--waiting);
+}
+
+.dashboard .spacer {
+  flex: 1;
+}
+
+.dashboard .dash-wake,
+.dashboard .dash-offline {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.dashboard .dash-wake.on {
+  color: var(--working);
+}
+
+.dashboard .dash-offline {
+  color: var(--error);
+}
+
+.dashboard .dash-wake svg {
+  width: 14px;
+  height: 14px;
+}
+
+.dashboard .dash-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 330px), 1fr));
+  align-items: start;
+  gap: 12px;
+}
+
+.dashboard .dash-panel {
+  min-width: 0;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+}
+
+/* What needs the user leads, and takes two columns where three fit. */
+@media (min-width: 1040px) {
+  .dashboard .dash-needs {
+    grid-column: span 2;
+  }
+}
+
+.dashboard .dash-panel > h2,
+.dashboard .dash-awaiting .awaiting-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 6px;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.dashboard .dash-count {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+}
+
+.dashboard .dash-empty {
+  margin: 4px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.dashboard .dash-panel ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.dashboard .dash-need + .dash-need {
+  border-top: 1px solid var(--line);
+}
+
+.dashboard .dash-need-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dashboard .dash-need-line > .session-entry {
+  flex: 1;
+  min-width: 0;
+}
+
+.dashboard .dash-answer {
+  flex: none;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 12.5px;
+  color: var(--accent);
+}
+
+.dashboard .dash-need.open .dash-answer {
+  color: var(--muted);
+}
+
+.dashboard .dash-cards {
+  padding: 4px 0 8px;
+}
+
+.dashboard .dash-cards .decision-list,
+.dashboard .dash-cards .held-list {
+  margin: 0;
+  padding: 0;
+}
+
+.dashboard a.dash-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 4px 2px;
+  color: inherit;
+  text-decoration: none;
+}
+
+.dashboard li + li a.dash-row {
+  border-top: 1px solid var(--line);
+}
+
+.dashboard a.dash-row:hover .dash-row-title {
+  text-decoration: underline;
+}
+
+.dashboard .dash-row .dot {
+  flex: none;
+}
+
+.dashboard .dash-row-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.dashboard .dash-row-title,
+.dashboard .dash-row-line {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dashboard .dash-row-title {
+  font-size: 14px;
+  font-weight: 550;
+}
+
+.dashboard .dash-row-line {
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.dashboard .dash-row-line.failed {
+  color: var(--error);
+}
+
+.dashboard .dash-row-meta {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-end;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.dashboard .dash-plan {
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dashboard .dash-awaiting .awaiting {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.dashboard .dash-health {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.dashboard .session-row {
+  min-height: 44px;
+}
+
+/* Always open on the dashboard: its fold caret would do nothing. */
+.dashboard .dash-awaiting .awaiting-caret {
+  display: none;
+}
+
+.dashboard .dash-awaiting .awaiting-head {
+  pointer-events: none;
+}

@@ -136,6 +136,7 @@ Ctrl off a Mac. **Bold** marks the 80/20 set that lands first (phases 1–3).
 | **`g n`** | Needs you: focus its first row                                                              |
 | **`g l`** | Back to the list: focus the open session's row, or the first row; on a phone, show the list |
 | **`g c`** | Claims                                                                                      |
+| `g d`     | The dashboard (`#/dashboard`); again, back to the list                                      |
 | `g h`     | The orchestrator, pinned at the top                                                         |
 | **`g o`** | The open session's Overview                                                                 |
 | **`g t`** | The open session's Chat (transcript)                                                        |

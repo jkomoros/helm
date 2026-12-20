@@ -1250,6 +1250,26 @@ export interface SessionPhase {
    * answered"), and `ready` how many such, when more than one.
    */
   answer?: { end: number; flagged?: boolean; ready?: number };
+  /**
+   * The turn it is running, in a line, for the dashboard's Working now
+   * (`turnGlance`): its newest step, and its own todo list's progress.
+   * Left out between turns, and before a turn has shown a step or a plan.
+   */
+  turn?: TurnGlance;
+}
+
+/** A running turn in a line: what `OverviewTurn` shows, cut to a row. */
+export interface TurnGlance {
+  /** When the turn began (ISO). */
+  startedAt?: string;
+  /** What it is doing now, from the call it has open ("running deno task test"). */
+  now?: string;
+  /** Its newest step ("ran deno task test: 1806 passed"). */
+  step?: { text: string; at: string; failed?: true };
+  /** Its provider's todo list: how many done, of how many, and the one doing. */
+  plan?: { done: number; total: number; doing?: string };
+  /** Steps so far this turn. */
+  steps: number;
 }
 
 /** Another Mac linked to this helm. See `docs/machines.md`. */

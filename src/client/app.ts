@@ -150,6 +150,13 @@ import {
   questionDrafts,
 } from "./held-model.ts";
 import { needsView, panelDraft } from "./held-view.ts";
+import {
+  type DashboardNeed,
+  dashboardView,
+  recentSessions,
+  ScreenWake,
+  workingSessions,
+} from "./dashboard-view.ts";
 import { openPanelNote, panelState } from "./panel-view.ts";
 import {
   type CommentDraft,
@@ -585,6 +592,12 @@ export class HelmApp extends LitElement {
   #showAllowed = false;
   /** helm's browser (`#/browser`) is showing. */
   #showBrowser = false;
+  /** The dashboard (`#/dashboard`) is showing (dashboard-view.ts). */
+  #showDashboard = false;
+  /** The dashboard's Needs you items unfolded to their cards, by session. */
+  #dashOpen = new Set<string>();
+  /** Holds the screen on while the dashboard shows. */
+  #screenWake = new ScreenWake(() => this.requestUpdate());
   #dreamsPane = new DreamsPane({
     command: async (command) =>
       (await this.#command(command as NewCommand)).status === "succeeded",
@@ -1590,8 +1603,13 @@ export class HelmApp extends LitElement {
     const showBrowser = !id && location.hash === "#/browser";
     if (showBrowser && !this.#showBrowser) this.#showNew = false;
     this.#showBrowser = showBrowser;
+    const showDashboard = !id && location.hash === "#/dashboard";
+    if (showDashboard && !this.#showDashboard) this.#showNew = false;
+    this.#showDashboard = showDashboard;
+    this.#screenWake.want(showDashboard);
     if (
       !id && !showClaims && !showDreams && !showAllowed && !showBrowser &&
+      !showDashboard &&
       this.#loaded &&
       this.#sessions.size === 0
     ) this.#showNew = true;
@@ -2183,6 +2201,12 @@ export class HelmApp extends LitElement {
       enabled: () => true,
       run: () => {
         location.hash = "#/claims";
+      },
+    },
+    "go-dashboard": {
+      enabled: () => true,
+      run: () => {
+        location.hash = location.hash === "#/dashboard" ? "" : "#/dashboard";
       },
     },
     "answer-yes": {
@@ -4857,6 +4881,15 @@ export class HelmApp extends LitElement {
               />
             </svg>
           </button>
+          <a
+            class="icon-button dashboard-button"
+            href="#/dashboard"
+            title="${tip(
+              "Dashboard: what needs you, what is working, and quota",
+              "go-dashboard",
+            )}"
+            aria-label="Dashboard"
+          >${icon("dashboard")}</a>
           <button
             class="icon-button"
             title="${tip(
@@ -5277,10 +5310,10 @@ export class HelmApp extends LitElement {
    * "Waiting on others": messages the user sent for an agent, whose reply
    * is not passed back yet (awaiting.ts). Folded; no count, no chime.
    */
-  #awaitingGroup(): TemplateResult | typeof nothing {
+  #awaitingGroup(open = this.#awaitingOpen): TemplateResult | typeof nothing {
     const busy = (row: AwaitingRow) => `awaiting:${row.session.id}:${row.seq}`;
     return awaitingView(awaitingRows(this.#sessions.values()), {
-      open: this.#awaitingOpen,
+      open,
       toggle: () => {
         this.#awaitingOpen = !this.#awaitingOpen;
         this.requestUpdate();
@@ -9378,6 +9411,8 @@ export class HelmApp extends LitElement {
       ? "allowed"
       : this.#showBrowser
       ? "browser"
+      : this.#showDashboard
+      ? "dashboard"
       : this.#showNew
       ? "new"
       : "list";
@@ -9425,6 +9460,8 @@ export class HelmApp extends LitElement {
           ? html`
             <helm-browser-view></helm-browser-view>
           `
+          : this.#showDashboard
+          ? this.#dashboard()
           : this.#showAllowed
           ? allowRulesPage(this.#description?.allowRules ?? [], {
             busy: this.#busy,
@@ -9625,6 +9662,61 @@ export class HelmApp extends LitElement {
     }
     this.#passSheet = true;
     this.requestUpdate();
+  }
+
+  /**
+   * The dashboard (dashboard-view.ts): Needs you as the sidebar lists it,
+   * each with its cards to answer here, and the rest of the page's state.
+   */
+  #dashboard(): TemplateResult {
+    const now = Date.now();
+    const needing = this.#needingNow();
+    const ctx = this.#decisionsCtx();
+    const needs: DashboardNeed[] = needing.flatMap((id) => {
+      const session = this.#sessions.get(id);
+      if (!session) return [];
+      const held = this.#held.get(id) ?? [];
+      const panels = this.#panels.get(id) ?? [];
+      const decisions = decisionCards(ctx, session, "dashboard");
+      const cards = session.overage === "held" || decisions !== nothing ||
+          held.length > 0 || panels.length > 0
+        ? html`${
+          session.overage === "held" ? overageCard(ctx, session) : nothing
+        }${decisions}${
+          held.length > 0 || panels.length > 0
+            ? html`<div class="held-list">${
+              held.map((act) => heldCardView(ctx, act))
+            }${panels.map((panel) => openPanelCardView(ctx, panel))}</div>`
+            : nothing
+        }`
+        : nothing;
+      return [{
+        session,
+        item: this.#needsItem(session),
+        cards,
+        open: this.#dashOpen.has(id),
+      }];
+    });
+    const limits = this.#limitsCtx();
+    return dashboardView({
+      now,
+      connected: this.#connected,
+      needs,
+      toggle: (id) => {
+        if (!this.#dashOpen.delete(id)) this.#dashOpen.add(id);
+        this.requestUpdate();
+      },
+      banners:
+        html`${this.#quietBanner()} ${this.#checkoutBanner()} ${this.#updateBanner()} ${this.#redCiCards()}`,
+      awaiting: this.#awaitingGroup(true),
+      working: workingSessions(this.#sessions.values()),
+      recent: recentSessions(this.#sessions.values(), new Set(needing), now),
+      health: html`${remoteCpuView(limits)} ${cpuLineView(limits)} ${
+        keepAwakeView(limits)
+      } ${limitsView(limits)}`,
+      wake: this.#screenWake.state,
+      close: () => location.hash = "",
+    });
   }
 
   /** The sessions Needs you lists now: what a pass's freeze keeps. */

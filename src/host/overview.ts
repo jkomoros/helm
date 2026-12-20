@@ -49,10 +49,12 @@ import type {
   OverviewProposal,
   OverviewReply,
   OverviewReview,
+  OverviewTurn,
   SessionOverview,
   SessionPhase,
   SessionStatus,
   StoredSession,
+  TurnGlance,
 } from "./types.ts";
 
 // The bus's kinds, named here rather than imported so the fold stays a leaf.
@@ -963,5 +965,45 @@ export function phaseFacts(
   );
   if (reached) phase.reached = reached;
   if ((phase.ci || phase.reached) && checkedAt) phase.checkedAt = checkedAt;
+  const turn = turnGlance(fold.turn.view(), fold.activity());
+  if (turn) phase.turn = turn;
   return Object.keys(phase).length > 0 ? phase : null;
+}
+
+/**
+ * A running turn in a line, for a row: the call it has open (`activity`),
+ * its newest step and its todo list's progress. Null when the turn has
+ * shown none of them yet.
+ */
+export function turnGlance(
+  turn: OverviewTurn | null,
+  activity: string | null = null,
+): TurnGlance | null {
+  const newest = turn?.steps[0];
+  const plan = turn?.plan;
+  if (!activity && !newest && !plan?.length) return null;
+  const doing = plan?.find((item) => item.state === "doing")?.text;
+  return {
+    ...(turn?.startedAt ? { startedAt: turn.startedAt } : {}),
+    ...(activity ? { now: activity } : {}),
+    ...(newest
+      ? {
+        step: {
+          text: newest.text,
+          at: newest.at,
+          ...(newest.failed ? { failed: true as const } : {}),
+        },
+      }
+      : {}),
+    ...(plan?.length
+      ? {
+        plan: {
+          done: plan.filter((item) => item.state === "done").length,
+          total: plan.length,
+          ...(doing ? { doing } : {}),
+        },
+      }
+      : {}),
+    steps: turn ? turn.steps.length + turn.more : 0,
+  };
 }

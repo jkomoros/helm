@@ -14,6 +14,7 @@ import {
   BROWSER_ACT,
   type HeldAct,
   type NeedItem,
+  type OpenPanel,
   PANEL_ACT,
   type SessionRecord,
   workspaceOf,
@@ -31,11 +32,38 @@ export interface OpenBusVet {
   proposal?: Record<string, unknown>;
 }
 
+/**
+ * What a need that is a page-bodied question carries (an open panel the
+ * session parked on, docs/agent-panels.md step 5), so another UI can list
+ * it as helm's own card does: the panel's id and, while it is open, its
+ * title, its page, when the session started waiting and what it said it
+ * waits for. `page` is a path on helm, served only inside helm's own page
+ * (`src/web/server.ts`), and only the human sends from it: another UI
+ * shows these and sends the human to helm to answer.
+ */
+function panelQuestion(
+  session: SessionRecord,
+  panelId: string,
+  openPanel?: (panelId: string) => OpenPanel | undefined,
+): Record<string, unknown> {
+  const panel = openPanel?.(panelId);
+  if (!panel) return { panel: panelId };
+  const summary = session.wait?.summary.trim();
+  return {
+    panel: panelId,
+    panelTitle: panel.title,
+    page: `/panel/${encodeURIComponent(panel.id)}?r=${panel.revision}`,
+    since: session.wait?.parkedAt ?? panel.createdAt,
+    ...(summary ? { summary } : {}),
+  };
+}
+
 /** Builds the unified Needs-you list for `sessions` and their pending `held` acts. */
 export function needsFor(
   sessions: readonly SessionRecord[],
   held: readonly HeldAct[],
   openVets?: (sessionId: string) => OpenBusVet[],
+  openPanel?: (panelId: string) => OpenPanel | undefined,
 ): NeedItem[] {
   const live = sessions.filter((s) => !s.archived && s.role !== "claims");
   const byId = new Map(live.map((s) => [s.id, s]));
@@ -284,7 +312,7 @@ export function needsFor(
             ...(awaits.dream
               ? { data: { dream: awaits.dream } }
               : awaits.panel
-              ? { data: { panel: awaits.panel } }
+              ? { data: panelQuestion(session, awaits.panel, openPanel) }
               : {}),
           });
         }

@@ -3408,6 +3408,127 @@ details.bus[open] .bus-who {
   height: auto !important;
 }
 
+/*
+ * A question whose body is a page, in its Needs you card: the open panel's
+ * own card, among the decision cards. On a phone the card is a few lines
+ * and the page opens over it as a sheet (panel-question.ts).
+ */
+.decision-list > .held {
+  margin: 0;
+}
+
+.panel-question .held-head strong {
+  font-size: 15.5px;
+  overflow-wrap: anywhere;
+}
+
+.panel-question .panel-question-open {
+  flex: none;
+}
+
+.panel-question-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.panel-question-facts > span + span::before {
+  content: "\00b7";
+  margin-right: 10px;
+}
+
+.panel-question-facts .panel-question-session {
+  color: var(--text);
+}
+
+/* What it waits for, on a line of its own. */
+.panel-question-facts .panel-question-summary {
+  flex-basis: 100%;
+  overflow-wrap: anywhere;
+}
+
+.panel-question-facts > .panel-question-summary::before {
+  content: none;
+}
+
+.panel-question .panel-question-close {
+  display: block;
+  margin: 6px 0 0 auto;
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+/* On a phone, put away: the frame, once made, stays, out of sight. */
+.panel-question.compact:not(.panel-fullscreen) .panel-frame,
+.panel-question.compact:not(.panel-fullscreen) .panel-question-hint,
+.panel-question.compact:not(.panel-fullscreen) .held-label:has(+ .held-hint),
+.panel-question.compact:not(.panel-fullscreen) .held-label + .held-hint,
+.panel-question.compact:not(.panel-fullscreen) .panel-question-close {
+  display: none;
+}
+
+/*
+ * As a sheet: the visible screen, above the keyboard when one is up (the
+ * page's own --app-top and --app-height, from main.ts). The frame takes
+ * the room left and scrolls within itself, so helm's box and Send stay in
+ * view under it.
+ */
+.held.panel-question.panel-fullscreen {
+  top: var(--app-top, 0px);
+  bottom: 0;
+  height: var(--app-height, auto);
+  padding: max(10px, env(safe-area-inset-top)) 12px
+    max(10px, env(safe-area-inset-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.held.panel-question.panel-fullscreen > * {
+  flex: none;
+}
+
+.held.panel-question.panel-fullscreen .panel-frame {
+  flex: 1 1 0;
+  min-height: 120px;
+}
+
+.held.panel-question.panel-fullscreen > .kv {
+  max-height: 22dvh;
+  overflow-y: auto;
+}
+
+@media (max-width: 760px) {
+  .panel-question .held-head {
+    flex-wrap: wrap;
+  }
+
+  .panel-question .held-head strong {
+    flex-basis: 100%;
+  }
+
+  .panel-question .panel-question-open {
+    min-height: 44px;
+    margin-left: auto;
+  }
+
+  .panel-question .held-actions {
+    flex-wrap: wrap;
+  }
+
+  .panel-question .held-actions input {
+    flex-basis: 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  .panel-question .held-actions button {
+    min-height: 44px;
+    margin-left: auto;
+  }
+}
+
 .panel-sends {
   margin: 4px 0;
   padding-left: 18px;

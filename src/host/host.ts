@@ -3427,10 +3427,14 @@ export class AgentHost implements HostApi {
     const sessions = this.listSessions(filter);
     const ids = new Set(sessions.map((session) => session.id));
     const held = this.pendingHeldActs().filter((act) => ids.has(act.sessionId));
+    const panels = new Map(
+      this.#store.openPanels().map((panel) => [panel.id, panel]),
+    );
     return needsFor(
       sessions,
       held,
       (sessionId) => this.#openBusVets(sessionId),
+      (panelId) => panels.get(panelId),
     );
   }
 

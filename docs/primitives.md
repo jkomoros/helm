@@ -27,7 +27,8 @@ again; and its answer returns to the agent as the human's words.
 - The page does not read `NeedItem`. It derives its own Needs you from session
   records (`src/shared/attention.ts`, `src/client/attention.ts`), sharing the
   host's rules for quiet and folded asks but not its list. Two derivations of
-  one concept can drift.
+  one concept can drift. For a page-bodied question the two agree on which
+  session asks and differ in two details (`docs/agent-panels.md`, step 7).
 
 ## 2. Origin: every input says who said it
 

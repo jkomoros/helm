@@ -50,6 +50,12 @@ import type { NewCommand } from "./connection.ts";
 import { sessionNeeds } from "./held-model.ts";
 import { heldCard } from "./held-view.ts";
 import { openPanelCard } from "./panel-view.ts";
+import {
+  type QuestionFacts,
+  questionFacts,
+  questionPanel,
+  splitPanels,
+} from "./panel-question.ts";
 import { heldStart, newestReply, type SessionView } from "./overview-model.ts";
 import type { Transcript } from "../shared/model.ts";
 import {
@@ -72,6 +78,10 @@ export interface DecisionsCtx {
   /** Held acts sent to this page, by session. */
   readonly held: ReadonlyMap<string, readonly HeldAct[]>;
   readonly overviews: ReadonlyMap<string, SessionOverview>;
+  /** Each session's open panels. */
+  readonly panels: ReadonlyMap<string, readonly OpenPanel[]>;
+  /** A phone's width: a page question opens as a sheet over its card. */
+  readonly compact: boolean;
   /** The open session, and its transcript. */
   readonly currentId: string | null;
   readonly transcript: Transcript | null;
@@ -256,14 +266,37 @@ export function decisionCards(
   view: CardsView,
 ): TemplateResult | typeof nothing {
   const decisions = decisionsOf(ctx, session, view);
-  if (decisions.length === 0) return nothing;
+  // A question whose body is a page: the panel itself is the card.
+  const panel = questionPanel(session, ctx.panels.get(session.id) ?? []);
+  if (decisions.length === 0 && !panel) return nothing;
   const ui = {
     open: ctx.overviewOpen,
     toggle: (key: string) => ctx.toggleOpen(key),
   };
   return html`<div class="decision-list on-${view}">${
     decisions.map((each) => decisionCard(each, ui))
+  }${
+    panel
+      ? openPanelCardView(ctx, panel, {
+        facts: questionFacts(session, panel, Date.now()),
+        compact: ctx.compact,
+      })
+      : nothing
   }</div>`;
+}
+
+/**
+ * A session's panels left open for steering, drawn: all but the one that
+ * is its question, which its decision card draws (`decisionCards`), so a
+ * panel has one frame on the page.
+ */
+export function steeringPanels(
+  ctx: DecisionsCtx,
+  session: SessionRecord,
+): TemplateResult[] {
+  return splitPanels(session, ctx.panels.get(session.id) ?? []).rest.map(
+    (panel) => openPanelCardView(ctx, panel),
+  );
 }
 
 /**
@@ -487,6 +520,8 @@ function actionDecision(
   ) {
     return dreamDecision(ctx, session, dream);
   }
+  // A page to answer: the panel is the card (`decisionCards`).
+  if (questionPanel(session, ctx.panels.get(session.id) ?? [])) return null;
   const action = session.awaits.action;
   const busy = `waiting:${session.id}`;
   const parts = action.split(/`([^`\n]+)`/);
@@ -1142,8 +1177,10 @@ export function heldCardView(ctx: DecisionsCtx, act: HeldAct): TemplateResult {
 export function openPanelCardView(
   ctx: DecisionsCtx,
   panel: OpenPanel,
+  question?: { facts: QuestionFacts; compact: boolean },
 ): TemplateResult {
   return openPanelCard(panel, {
+    ...(question ? { question } : {}),
     busy: ctx.busy.has(panel.id),
     draft: (key) => ctx.draft(key),
     expanded: ctx.expandedHeld,

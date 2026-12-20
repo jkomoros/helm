@@ -72,13 +72,20 @@ Deno.test("a panel parked on is in Needs you, and its answer comes back once, as
   const [need] = panelNeeds(r, id);
   assertEquals(need.kind, "action");
   assertEquals(need.title, "Answer the panel “Pick a layout”");
-  assertEquals(need.data, { panel });
+  // What another UI needs to list it as helm's own card does.
+  assertEquals(need.data, {
+    panel,
+    panelTitle: "Pick a layout",
+    page: `/panel/${panel}?r=${r.host.openPanels()[0].revision}`,
+    since: waiting.wait!.parkedAt,
+    summary: "the layout picked",
+  });
 
   // helm restarts: the wait, the need and the panel's page are all there.
   await r.host.stop();
   r = await rig({ store });
   assertEquals(record(r, id).wait?.user, true);
-  assertEquals(panelNeeds(r, id).map((each) => each.data), [{ panel }]);
+  assertEquals(panelNeeds(r, id).map((each) => each.data?.panel), [panel]);
   assertEquals(r.host.panelHtml(panel), PAGE);
   await r.host.waitWatch.tick();
   await settle();
@@ -147,7 +154,7 @@ Deno.test("the user answers a parked panel in words instead: the wait ends, and 
   assertEquals(again.isError, false, again.text);
   r.finish(id, "It costs a day.");
   await settle();
-  assertEquals(panelNeeds(r, id).map((each) => each.data), [{ panel }]);
+  assertEquals(panelNeeds(r, id).map((each) => each.data?.panel), [panel]);
   // Words in helm's box beside the panel answer it too.
   await r.execute({
     kind: "panel-send",
@@ -171,7 +178,7 @@ Deno.test("a parked panel's deadline leaves it asked, and still answerable", asy
   assertEquals(ends(r, id).map((e) => e.why), ["deadline"]);
   assertEquals(given(r, id), []);
   assertEquals(record(r, id).asks, true);
-  assertEquals(panelNeeds(r, id).map((each) => each.data), [{ panel }]);
+  assertEquals(panelNeeds(r, id).map((each) => each.data?.panel), [panel]);
   await send(r, id, panel);
   await settle();
   assertEquals(given(r, id).length, 1);

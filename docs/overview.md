@@ -281,6 +281,15 @@ the open session's own held acts out). A descendant's state is its row in Work;
 what it needs is in Needs you, linked to its home. The session's own pitch is
 decided on its card; only a descendant's is listed in Needs you.
 
+**A question on a page.** A session that parked on a panel it opened
+(`open_panel`, then `park_until` on `panel-sent`) asks with that page. Its
+decision card is the panel itself, under the goal in the overview, above the
+composer in the chat and in the dashboard's Needs you, with the session's title,
+how long it has waited and what it said it waits for: in the card on a wide
+screen, and as a sheet opened from the card on a phone. It is drawn by that card
+alone, not also among the open panels below what needs the user
+(`docs/agent-panels.md`, step 7).
+
 **Notes sessions.** A session in a notes repository (`kind: "notes"`) is a riff,
 not a change to ship, so its overview leads with a **working draft** instead of
 a pitch: the mark label `draft`, which its agent is told (`NOTES_INSTRUCTIONS`

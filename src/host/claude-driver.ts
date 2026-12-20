@@ -1007,12 +1007,16 @@ async function copyTree(from: string, to: string): Promise<void> {
  * typed to this session is stamped `human`. What another session sent is a
  * `peer`'s, also when it carries the user's words: they were typed
  * elsewhere, and are no instruction of the user's to this session. What
- * helm wrote itself comes from a channel, not from a person.
+ * helm wrote itself comes from a channel, not from a person, and so does
+ * what an outside program sent through helm's API: helm's line before it
+ * says whose it is.
  */
 function sdkOrigin(input: PromptInput): Record<string, unknown> {
   const { origin, sender } = input;
   if (!origin || origin.kind === "human") return { kind: "human" };
-  if (origin.kind === "system") return { kind: "channel", server: "helm" };
+  if (origin.kind === "system" || origin.kind === "external") {
+    return { kind: "channel", server: "helm" };
+  }
   return {
     kind: "peer",
     from: `helm:${origin.from}`,

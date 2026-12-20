@@ -440,3 +440,64 @@ Deno.test("/api/v1/ws streams workspace-scoped updates and per-session events vi
     await r.stop();
   }
 });
+
+Deno.test("/api/v1 input from a token is an outside program's; the local key's is the user's", async () => {
+  const key = "c".repeat(64);
+  const r = await rig({ localKey: key });
+  try {
+    const minted = await r.tokens.create({
+      name: "nightly runner",
+      workspace: "proj-a",
+      scopes: ["read", "sessions:write", "needs:resolve"],
+      dirs: [cwd],
+    });
+    const viaToken = new HelmClient({
+      baseUrl: r.baseUrl,
+      token: minted.token,
+    });
+    const viaKey = new HelmClient({ baseUrl: r.baseUrl, localKey: key });
+    const origins = (sessionId: string) =>
+      r.host.eventsAfter(sessionId, 0)
+        .filter((event) => event.kind === "helm.prompt")
+        .map((event) => (event.native as { origin: unknown }).origin);
+    const external = {
+      kind: "external",
+      token: minted.record.id,
+      name: "nightly runner",
+    };
+
+    // The opening prompt of a session a token starts is the program's.
+    const started = await viaToken.startSession({
+      cwd,
+      title: "Report",
+      prompt: "run the report",
+    });
+    const sessionId = started.sessionId!;
+    assertEquals(origins(sessionId), [external]);
+    r.driver.emit(sessionId, claudeEvents.assistant("Which week?"));
+    r.driver.emit(sessionId, claudeEvents.result("Which week?"));
+
+    // And so is what it sends after; the user's own page stays the user.
+    assertEquals(
+      (await viaToken.prompt(sessionId, "last week")).status,
+      "succeeded",
+    );
+    assertEquals(
+      (await viaKey.prompt(sessionId, "this week")).status,
+      "succeeded",
+    );
+    assertEquals(origins(sessionId), [
+      external,
+      external,
+      { kind: "human", issuedBy: "local" },
+    ]);
+    const given = r.driver.calls.filter((call) =>
+      call.id === sessionId && call.method === "prompt"
+    );
+    assert(given[0].method === "prompt" && given[1].method === "prompt");
+    assert(given[0].input.text.includes('the token "nightly runner"'));
+    assertEquals(given[1].input.text, "this week");
+  } finally {
+    await r.stop();
+  }
+});

@@ -304,18 +304,26 @@ helm itself makes: see "The user's words, relayed" below.
 
 - **One origin field.** Every input event carries `native.origin`:
   `{kind: "human", issuedBy}`, `{kind: "relay", of, from, messageId, via}`,
-  `{kind: "bus", from, messageId}` or `{kind: "system", reason}`. `helm.prompt`
-  is the human's and helm's own input; bus traffic has its own kinds and is
-  never a `helm.prompt`. A steer is exactly `kind === "helm.prompt"` with a
-  human origin (or no origin, for logs written before this field). Only a
-  command from the web half, whose `issuedBy` is the authenticated user, can
-  produce one. A relay is that same steer seen from another session, named by
-  `of`: it is never a second steer.
+  `{kind: "bus", from, messageId}`, `{kind: "system", reason}` or
+  `{kind: "external", token, name}`. `helm.prompt` is the human's, helm's own
+  and an outside program's input; bus traffic has its own kinds and is never a
+  `helm.prompt`. A steer is exactly `kind === "helm.prompt"` with a human origin
+  (or no origin, for logs written before this field). Only a command from the
+  web half, whose `issuedBy` is the authenticated user (their Tailscale login,
+  or `local` for the page on this Mac), can produce one. A relay is that same
+  steer seen from another session, named by `of`: it is never a second steer.
+- **An outside program is not the user.** A command sent through `/api/v1` with
+  a scoped token is issued by `token:<id>`, and `fromHuman` never passes it
+  (`docs/api-tokens.md`). Its prompt is logged `external`, with helm's line
+  before it telling the agent whose words they are; `owner_messages` does not
+  offer it, it cannot be relayed as the user's words, it is not the user
+  speaking to a child, and it never gives a family its unattended turns back.
 - **To the provider**, only what the user typed to this session is stamped
   `origin: {kind: "human"}`. A bus message, also one carrying the user's words,
   is a `peer`'s. What helm writes itself (the note after a restart, a failed
   deploy's check output, a promoted sub-agent's notice) comes from a channel
-  named `helm`. A failed check's output is also fenced line by line as a
+  named `helm`, and so does an outside program's prompt, under helm's line
+  naming its token. A failed check's output is also fenced line by line as a
   program's output, to be read as data.
 - **Permissions.** No bus tool answers a held act, changes a mode or trusts a
   directory. A held act is released only by `answer-held-act` from the web half;

@@ -8,7 +8,15 @@
 import type { ProviderId } from "./types.ts";
 
 /** What set a turn going. */
-export type Starter = "you" | "agent" | "restart" | "wake" | "dream" | "helm";
+export type Starter =
+  | "you"
+  | "agent"
+  | "restart"
+  | "wake"
+  | "dream"
+  /** An outside program's prompt, through `/api/v1` with a scoped token. */
+  | "api"
+  | "helm";
 
 /** A session or a family, as the view lists it. */
 export interface BurnRow {

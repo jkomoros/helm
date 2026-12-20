@@ -381,7 +381,8 @@ export class OverviewFold {
           ? native.origin.kind === "human"
           : typeof native.issuedBy === "string" && native.issuedBy !== "" &&
             native.issuedBy !== "helm" &&
-            !native.issuedBy.startsWith("session:");
+            !native.issuedBy.startsWith("session:") &&
+            !native.issuedBy.startsWith("token:");
         if (!human) return false;
         this.lastTyped = event.seq;
         // Before answers accumulated, a new message of theirs acknowledged

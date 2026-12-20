@@ -42,9 +42,10 @@ and can never change what agents are told.
    a message from a sub-agent or a peer, and an agent-written memory are context
    at most. Every input event carries `native.origin`, set by the host path that
    made it (`InputOrigin` in `src/host/types.ts`: `human`, `relay`, `bus`,
-   `system`). Only `human` is queued to be read for steers. A `relay` is the
-   same words again, already read where they were typed, so it is neither a
-   second steer nor a repetition; `bus` and `system` are never evidence. The
+   `system`, `external`). Only `human` is queued to be read for steers. A
+   `relay` is the same words again, already read where they were typed, so it is
+   neither a second steer nor a repetition; `bus`, `system` and `external` (a
+   program outside helm, through `/api/v1` with a token) are never evidence. The
    agent's turn a message answered is kept beside the quote as context, and
    shown, and never counted.
 2. **An agent proposes, never decides.** What the extractor finds becomes a

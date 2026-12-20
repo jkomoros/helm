@@ -104,6 +104,11 @@ export type Item =
     key: string;
     seq: number;
     text: string;
+    /**
+     * Set when the words are not helm's but an outside program's, sent
+     * through `/api/v1` with this token: `text` is what it sent.
+     */
+    external?: { token: string; name?: string };
   }
   | {
     /** This family of sessions spent its bus-driven turns. */
@@ -747,6 +752,26 @@ export class Transcript {
             key: `${seq}`,
             seq,
             text: typeof data.text === "string" ? data.text : event.text ?? "",
+          });
+          return;
+        }
+        if (isRecord(data.origin) && data.origin.kind === "external") {
+          // An outside program's words are not drawn as the user's either.
+          push({
+            type: "helm",
+            key: `${seq}`,
+            seq,
+            text: typeof data.sent === "string"
+              ? data.sent
+              : typeof data.text === "string"
+              ? data.text
+              : event.text ?? "",
+            external: {
+              token: String(data.origin.token ?? ""),
+              ...(typeof data.origin.name === "string"
+                ? { name: data.origin.name }
+                : {}),
+            },
           });
           return;
         }

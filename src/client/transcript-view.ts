@@ -498,15 +498,23 @@ export class TranscriptView extends LitElement {
             .open="${open}"
             @toggle="${(event: Event) => this.#toggle(item.key, event)}"
           >
-            <summary title="Written by helm itself, not by you">
-              <span class="bus-mark">helm</span>
-              <span class="bus-who">told the agent</span>
+            <summary title="${item.external
+              ? `Sent by a program outside helm through its API, with the token ${
+                item.external.name || item.external.token
+              }: not by you`
+              : "Written by helm itself, not by you"}">
+              <span class="bus-mark">${item.external ? "api" : "helm"}</span>
+              <span class="bus-who">${item.external
+                ? `${item.external.name || item.external.token} told the agent`
+                : "told the agent"}</span>
               <span class="bus-gist">${busGist(item.text)}</span>
             </summary>
             ${open
               ? html`
                 <div class="bus-body" data-quote-seq="${item.seq}"
-                  data-quote-who="helm">${item.text}</div>
+                  data-quote-who="${item.external
+                    ? "an outside program"
+                    : "helm"}">${item.text}</div>
               `
               : nothing}
           </details>
@@ -815,6 +823,8 @@ function quotedWho(by: string | undefined): string {
       return "A tool's output";
     case "helm":
       return "helm's words";
+    case "external":
+      return "Words an outside program sent through helm's API";
     case undefined:
     case "agent":
       return "The agent's words";

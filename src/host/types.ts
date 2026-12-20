@@ -3849,6 +3849,18 @@ export interface HostApi {
     panelId: string,
     path: string,
   ): Promise<PanelMediaFile | undefined>;
+  /**
+   * A file a panel's page reads by path, opened: only for a panel on show,
+   * only under what its agent declared for it, inside where its session
+   * works, and only a kind on the list (`panel-files.ts`). The caller closes
+   * it. Undefined otherwise, whatever the reason.
+   */
+  panelFile(
+    panelId: string,
+    path: string,
+  ): Promise<PanelMediaFile | undefined>;
+  /** Whether a panel on show has files declared for its page to read. */
+  panelReads(panelId: string): boolean;
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }

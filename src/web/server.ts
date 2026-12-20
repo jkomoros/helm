@@ -22,6 +22,14 @@ import {
   panelMediaSources,
   parsePanelMediaPath,
 } from "./panel-media.ts";
+import {
+  PANEL_FILES,
+  panelFilesBase,
+  panelFilesSources,
+  parsePanelFilesPath,
+  vendorSources,
+} from "./panel-files.ts";
+import { importMap, VENDOR, vendorResponse } from "./vendor.ts";
 import { type BrowserView, parseBrowserInput } from "../browser/view.ts";
 import { SERVICE_WORKER } from "./service-worker.ts";
 import { ATTACHED_IMAGES, LOCAL_IMAGES } from "../host/images.ts";
@@ -823,20 +831,31 @@ export function createHandler(options: WebServerOptions) {
     }
     // Each serving of the page carries a new right to read its session's
     // media (`panel-media.ts`), so a reloaded page never holds a dead one.
+    // The same right reads the files its agent declared (`panel-files.ts`).
     const sources = panelMediaSources(id, request.headers);
-    const media = sources
+    const cap = sources ? mintMediaCap(panelMediaKey, id, now()) : undefined;
+    const media = cap
       ? {
-        base: panelMediaBase(id, mintMediaCap(panelMediaKey, id, now())),
+        base: panelMediaBase(id, cap),
         refreshMs: MEDIA_REFRESH_MS,
+        files: panelFilesBase(id, cap),
       }
       : undefined;
-    return new Response(panelPage(html, media), {
+    const map = importMap(assets.files.vendor);
+    return new Response(panelPage(html, media, map), {
       headers: {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
         "x-content-type-options": "nosniff",
         "referrer-policy": "no-referrer",
-        "content-security-policy": panelCsp(sources),
+        "content-security-policy": panelCsp(sources, {
+          // Only a page given files reads at all; one given them later
+          // reads them from its next load.
+          filesSources: cap && host.panelReads(id)
+            ? panelFilesSources(id, request.headers)
+            : "",
+          vendorSources: map ? vendorSources(request.headers) : "",
+        }),
       },
     });
   };
@@ -861,6 +880,24 @@ export function createHandler(options: WebServerOptions) {
     }
     const media = await host.panelMedia(named.panelId, path);
     return media ? mediaResponse(media, request.headers.get("range")) : gone();
+  };
+
+  /**
+   * A file a panel's page reads, which its agent declared for it. As for
+   * media, the capability in the address is the right, and every refusal is
+   * the same answer.
+   */
+  const panelFile = async (request: Request, url: URL): Promise<Response> => {
+    const gone = () => new Response("Not found", { status: 404 });
+    const named = parsePanelFilesPath(url.pathname);
+    if (!named) return gone();
+    if (!mediaCapHolds(panelMediaKey, named.panelId, named.cap, now())) {
+      return gone();
+    }
+    const file = await host.panelFile(named.panelId, named.path);
+    return file
+      ? mediaResponse(file, request.headers.get("range"), true)
+      : gone();
   };
 
   /**
@@ -1082,6 +1119,10 @@ export function createHandler(options: WebServerOptions) {
     }
     if (url.pathname.startsWith("/panel/")) return panel(request, url);
     if (url.pathname.startsWith(PANEL_MEDIA)) return panelMedia(request, url);
+    if (url.pathname.startsWith(PANEL_FILES)) return panelFile(request, url);
+    if (url.pathname.startsWith(VENDOR)) {
+      return vendorResponse(assets.files.vendor, url.pathname);
+    }
     if (url.pathname.startsWith(ATTACHED_IMAGES)) return attached(request, url);
     if (url.pathname.startsWith(LOCAL_IMAGES)) return local(request, url);
     if (url.pathname.startsWith(LOCAL_FILES)) return localFile(request, url);

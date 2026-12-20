@@ -315,6 +315,59 @@ const SCRIPT = String.raw`
   }
 
   /**
+   * <helm-model name="view" src="out/part.stl" up="z">: an interactive 3D
+   * model of a file the agent declared for the page (docs/rich-views.md).
+   * Its value is {camera, pick}: the view, and the point last tapped, in the
+   * file's own coordinates. The drawing is a module helm carries
+   * (vendor/helm-model@1/model.js), imported only once a model is on the
+   * page, through the import map.
+   */
+  class Model extends Part {
+    static get observedAttributes() {
+      return ["src", "up", "color"];
+    }
+    setup() {
+      this.classList.add("hk-model");
+      this.textContent = "Loading the 3D viewer…";
+      import("helm/model").then((module) => {
+        this.view = module.mount(this, {
+          save: (value) => {
+            this.state = value;
+            this.changed();
+          },
+          initial: this.state,
+        });
+      }).catch((error) => {
+        console.error(error);
+        this.textContent = "This page cannot draw 3D models.";
+      });
+    }
+    get src() {
+      return this.getAttribute("src") || "";
+    }
+    set src(path) {
+      this.setAttribute("src", path);
+    }
+    get value() {
+      return this.state ?? null;
+    }
+    set value(value) {
+      this.restore(value);
+    }
+    restore(value) {
+      this.state = value && typeof value === "object" ? value : null;
+      if (this.view) this.view.restore(this.state);
+    }
+    /** Reads the same file again, keeping the view. */
+    reload() {
+      if (this.view) this.view.reload();
+    }
+    attributeChangedCallback(name, before, after) {
+      if (this.view && before !== after) this.view.update(name);
+    }
+  }
+
+  /**
    * <helm-send label="Use these">: says which answer the page gives. It
    * draws no button: it offers helm one object of every named part's value
    * and every named input's, by name, each time one changes (helm.offer),
@@ -408,14 +461,23 @@ const SCRIPT = String.raw`
   customElements.define("helm-choices", Choices);
   customElements.define("helm-checklist", Checklist);
   customElements.define("helm-media", Media);
+  customElements.define("helm-model", Model);
   customElements.define("helm-send", Send);
   Object.defineProperty(window, "helmCollect", { value: collect });
 })();
 `;
 
 const STYLE = `
-helm-rank, helm-choices, helm-checklist, helm-media, helm-send { display: block;
-  margin: 6px 0; }
+helm-rank, helm-choices, helm-checklist, helm-media, helm-model, helm-send {
+  display: block; margin: 6px 0; }
+.hk-model { position: relative; border: 1px solid var(--line);
+  border-radius: 8px; overflow: hidden; color: var(--muted); font-size: 12.5px; }
+.hk-model-canvas { display: block; width: 100%; aspect-ratio: 4 / 3;
+  max-height: 70vh; }
+.hk-model-live { border-color: var(--accent); }
+.hk-model-note { position: absolute; left: 8px; bottom: 6px;
+  pointer-events: none; }
+.hk-model-done { position: absolute; right: 6px; top: 6px; }
 .hk-media { display: block; width: 100%; max-height: 70vh; border-radius: 6px; }
 video.hk-media { background: #000; }
 img.hk-media { width: auto; max-width: 100%; }

@@ -1,6 +1,65 @@
 # Rich views: interactive 3D and other heavy viewers in a panel
 
-Status: design, not built.
+Status: slice 1 built (see [Slice 1, as built](#slice-1-as-built)); the rest is
+design.
+
+## Slice 1, as built
+
+One STL model, declared by the agent, drawn in a panel, on a phone and a
+desktop. Where this differs from the design below, this is what is true.
+
+- **`files` on `show_panel`, `open_panel` and `update_panel`** (a list of paths;
+  a new `strings` tool parameter type, given to Claude, Codex and ACP agents
+  alike). `declarePanelFiles` (`src/host/panel-files.ts`) checks each entry as
+  written and resolved, refuses dot-segments, and keeps them whole: on the
+  `panels` row (`files`), in the held act's input for `show_panel`, and in
+  `helm.panel.opened`/`updated`. `update_panel` with `files` replaces the list
+  and loads the page again, since what it may read is in its policy.
+- **`/panel-files/<panel>/<capability>/r/<path>`** (or `/a/<whole path>`), under
+  step 6's capability, read by `openPanelFile`: only under a declared entry,
+  only model formats (`stl`, `obj`, `mtl`, `ply`, `glb`, `gltf`, `bin`, `3mf`,
+  `gcode`, `pcd`; GLB, PLY and 3MF by their marks too), streamed with `Range`,
+  `Access-Control-Allow-Origin: null`, `no-store`. A refusal is a `404` without
+  the CORS header, so the page cannot even tell it was refused rather than
+  unreachable. Scripts, styles and data from declared directories (slice 4) are
+  not served yet.
+- **A page's policy** gains `script-src` for `/vendor/` (when helm carries
+  libraries) and, only for a page given files, `script-src` and `connect-src`
+  for its own `/panel-files/<panel>/`. A page with nothing declared still has no
+  `connect-src` at all.
+- **`/vendor/`** (`src/web/vendor.ts`): `vendor/three@0.187.0/` holds the
+  published files byte for byte (`three.module.js`, `three.core.js`,
+  `OrbitControls`, `STLLoader`, the licence; the npm tarball's integrity was
+  checked), `vendor/manifest.json` their SHA-256 and the import map. A file
+  whose bytes differ, or one not listed, is not served; a test checks every file
+  in `vendor/` is listed and pinned. `vendor/` is read with the page's files
+  (`PageAssets`, compared by a digest) and is in `pageOnly()`, so a change under
+  it reaches the pages without a restart. Unminified: about 2.2 MB, compressed
+  in transit and cached as immutable under its versioned path.
+- **The import map** maps `three`, `three/addons/` and `helm/model`, written by
+  the bridge ahead of everything else in the page. No `scopes` yet: there is one
+  version.
+- **`<helm-model name src up color>`** (`src/web/panel-kit.ts` for the element,
+  its value and its saved state; `vendor/helm-model@1/model.js` for the drawing,
+  imported on first use). STL only; one WebGL context per model, drawn on
+  demand; normals worked out from the faces, since many STL files store zeros.
+  Value `{camera: {position, target}, pick?: {point, normal}}`, the point in the
+  file's own coordinates. In a page that scrolls, or with more than one model, a
+  model waits for a tap, shows **Done**, and gives the scroll back. Setting
+  `src` loads a new revision in the same view. A file the page cannot read says
+  "not shared with this page: name it, or its directory, in files".
+- **Checked.** `test/panel_files_test.ts` (kinds, dot-segments, declaring,
+  opening under entries and links, the address, the policy, the import map, the
+  pinned bytes, a tampered manifest, a page's reads in ranges, widening, a bare
+  panel, a closed one, a waiting one). `scripts/panel-model-check.ts` in a
+  headless Chrome: a 5 MB STL draws in the sandboxed frame, the page imports
+  `three` by name, a tap picks a point that a send carries, the page reads its
+  declared file and not an undeclared one, media's bytes or helm; at 390 wide,
+  two models in a scrolling page wait for a tap, a tap makes one live with Done,
+  and Done gives the scroll back.
+- **Not built yet:** a real iPhone over Tailscale (the headless check emulates
+  touch); the other formats; `model` on `<helm-choices>`; releasing a context
+  scrolled away; G-code; models in messages.
 
 ## The problem
 

@@ -60,8 +60,11 @@ export interface SourceDescriptor {
 }
 
 export interface ToolParameter {
-  /** `numbers` is a list of numbers; `objects` a list of JSON objects. */
-  type: "string" | "number" | "boolean" | "numbers" | "objects";
+  /**
+   * `numbers` is a list of numbers, `strings` a list of strings, `objects` a
+   * list of JSON objects.
+   */
+  type: "string" | "number" | "boolean" | "numbers" | "strings" | "objects";
   description: string;
   optional?: boolean;
 }

@@ -345,6 +345,8 @@ function schemaOf(parameter: ToolParameter): Record<string, unknown> {
       return { type: "number", description };
     case "numbers":
       return { type: "array", items: { type: "number" }, description };
+    case "strings":
+      return { type: "array", items: { type: "string" }, description };
     case "objects":
       return { type: "array", items: { type: "object" }, description };
     case "boolean":

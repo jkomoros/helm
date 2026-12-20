@@ -286,7 +286,9 @@ CREATE TABLE IF NOT EXISTS panels (
   -- JSON (PanelHome) when it is a repository's home, else null.
   home TEXT,
   -- JSON (PanelSource) when its page or data is read from a file, else null.
-  source TEXT
+  source TEXT,
+  -- JSON: the whole paths the agent declared its page may read, else null.
+  files TEXT
 );
 CREATE INDEX IF NOT EXISTS panels_by_status ON panels (status, session_id);
 -- The linked machines a human lets a session run commands on.
@@ -812,6 +814,9 @@ export class Store {
     }
     if (!panels.has("source")) {
       this.#db.exec("ALTER TABLE panels ADD COLUMN source TEXT");
+    }
+    if (!panels.has("files")) {
+      this.#db.exec("ALTER TABLE panels ADD COLUMN files TEXT");
     }
     const browser = this.#db.prepare("PRAGMA table_info(session_browser)")
       .all().map((column) => column.name);
@@ -2292,12 +2297,14 @@ export class Store {
     html: string;
     home?: PanelHome;
     source?: PanelSource;
+    /** What the page may read (`panel-files.ts`). */
+    files?: string[];
   }): OpenPanel {
     const now = this.#timestamp();
     this.#run(
       `INSERT INTO panels (id, session_id, title, html, revision, data,
-         data_seq, sends, status, created_at, updated_at, home, source)
-       VALUES (?, ?, ?, ?, 1, NULL, 0, '[]', 'open', ?, ?, ?, ?)`,
+         data_seq, sends, status, created_at, updated_at, home, source, files)
+       VALUES (?, ?, ?, ?, 1, NULL, 0, '[]', 'open', ?, ?, ?, ?, ?)`,
       panel.id,
       panel.sessionId,
       panel.title,
@@ -2306,6 +2313,7 @@ export class Store {
       now,
       panel.home ? JSON.stringify(panel.home) : null,
       panel.source ? JSON.stringify(panel.source) : null,
+      panel.files?.length ? JSON.stringify(panel.files) : null,
     );
     return this.openPanel(panel.id)!;
   }
@@ -2342,6 +2350,17 @@ export class Store {
       title: row.title as string,
       open: row.status === "open",
     };
+  }
+
+  /** The paths an open panel's page may read; empty when none. */
+  openPanelFiles(id: string): string[] {
+    const row = this.#get(
+      "SELECT files FROM panels WHERE id = ? AND status = 'open'",
+      id,
+    );
+    return typeof row?.files === "string"
+      ? JSON.parse(row.files) as string[]
+      : [];
   }
 
   openPanelHtml(id: string): string | undefined {
@@ -2385,11 +2404,17 @@ export class Store {
 
   /**
    * Replaces an open panel's html, its pushed data, or both, by the agent.
-   * `source` replaces the files it is read from; null says none.
+   * `source` replaces the files it is read from; null says none. `files`
+   * replaces what the page may read.
    */
   updatePanel(
     id: string,
-    change: { html?: string; data?: string; source?: PanelSource | null },
+    change: {
+      html?: string;
+      data?: string;
+      source?: PanelSource | null;
+      files?: string[];
+    },
   ): OpenPanel | undefined {
     const row = this.#get(
       `UPDATE panels SET
@@ -2398,6 +2423,7 @@ export class Store {
          data = COALESCE(?, data),
          data_seq = data_seq + (CASE WHEN ? IS NULL THEN 0 ELSE 1 END),
          source = CASE WHEN ? THEN ? ELSE source END,
+         files = CASE WHEN ? THEN ? ELSE files END,
          updated_at = ?
        WHERE id = ? AND status = 'open' RETURNING *`,
       change.html ?? null,
@@ -2406,6 +2432,8 @@ export class Store {
       change.data ?? null,
       change.source === undefined ? 0 : 1,
       change.source ? JSON.stringify(change.source) : null,
+      change.files === undefined ? 0 : 1,
+      change.files?.length ? JSON.stringify(change.files) : null,
       this.#timestamp(),
       id,
     );

@@ -215,13 +215,18 @@ try {
   await call("Page.navigate", { url: `${base}/#key=${key}` });
   await sleep(1500);
   await evaluate(`addEventListener("message", (e) => {
-    if (e.data?.check) window.__check = e.data.check; });
+    // Both loads' reports are kept: the second soon follows the first.
+    if (e.data?.check) {
+      (window.__checks ??= {})[e.data.check.reloaded] = e.data.check;
+    } });
     location.hash = "#/s/${id}"`);
   const report = async (reloaded: boolean) => {
     for (let tries = 0; tries < 40; tries++) {
       await sleep(500);
-      const check = await evaluate(`window.__check ?? null`);
-      if (check?.reloaded === reloaded) return check;
+      const check = await evaluate(
+        `window.__checks?.[${reloaded}] ?? null`,
+      );
+      if (check) return check;
     }
     return null;
   };

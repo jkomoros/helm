@@ -27,9 +27,15 @@ import {
   questionState,
   questionSummary,
   type TreeNode,
-  valueTree,
 } from "./held-model.ts";
 import { markdown } from "./markdown.ts";
+import {
+  folds,
+  offerLines,
+  parseShown,
+  type SendState,
+  sendState,
+} from "./panel-offer.ts";
 import { copyable } from "./copy.ts";
 
 export interface HeldCardContext {
@@ -57,6 +63,8 @@ export interface HeldCardContext {
   setDraft(key: string, value: string | boolean): void;
   /** Draws the page again, as what the human entered changed. */
   refresh(): void;
+  /** The pointer went down on a panel's Send (`sendPlan`'s `pressedAt`). */
+  press?(panelId: string): void;
 }
 
 /**
@@ -93,6 +101,15 @@ export function heldCard(
   ]);
   const card = (event: Event) =>
     (event.currentTarget as HTMLElement).closest<HTMLElement>(".held")!;
+  // A panel: what its page offers, and what helm's Send would send.
+  const offer = view.kind === "panel"
+    ? panelOffer(
+      act.id,
+      context,
+      String(context.draft(`held:${act.id}:note`) ?? ""),
+      buttons.allow,
+    )
+    : null;
   const keydown = (event: KeyboardEvent) => {
     const element = event.currentTarget as HTMLElement;
     // Only while the card itself has focus, never from a field in it.
@@ -131,7 +148,7 @@ export function heldCard(
       ${act.reason && act.reason !== said
         ? html`<div class="held-reason">${act.reason}</div>`
         : nothing}
-      ${body(act, view, context)}
+      ${offer ? panelView(act, context, offer) : body(act, view, context)}
       ${others.length > 0
         ? html`
           <div class="held-label">
@@ -158,7 +175,7 @@ export function heldCard(
           class="held-note"
           data-draft="held:${act.id}:note"
           placeholder="${view.kind === "panel"
-            ? "Say something to the agent about this…"
+            ? "Or say it in words…"
             : "Note to the agent (optional)"}"
           autocomplete="off"
         >
@@ -181,9 +198,12 @@ export function heldCard(
         <button
           class="primary held-allow"
           data-sends
-          ?disabled="${context.busy}"
+          ?disabled="${context.busy ||
+            (offer !== null && !offer.state.enabled)}"
+          title="${offer ? "Sends what is shown here to the agent" : ""}"
+          @pointerdown="${() => offer && context.press?.(act.id)}"
           @click="${(event: Event) => context.answer("allow", card(event))}"
-        >${buttons.allow}</button>
+        >${offer?.state.label ?? buttons.allow}</button>
       </div>
       ${context.alwaysAllow && context.expanded.has(alwaysKey(act.id))
         ? alwaysForm(act, context.alwaysAllow, context, card)
@@ -348,7 +368,8 @@ function body(
         <div class="held-hint">Granted for this turn only.</div>
       `;
     case "panel":
-      return panelView(act, context);
+      // Drawn by the card itself, with what its Send would send.
+      return html`${nothing}`;
     case "elicitation":
       return html`
         <div class="held-message">${view.message}</div>
@@ -619,28 +640,94 @@ export function fullScreenButton(
   `;
 }
 
-/** The draft key a panel's latest send is kept under, until it goes. */
-export const panelDraft = (actId: string) => `held:${actId}:panel`;
+/** The draft key what a panel's page offers is kept under, until it goes. */
+export const panelDraft = (actId: string) => `held:${actId}:offer`;
+
+/** The key in `expanded` that shows a panel's whole offer, unfolded. */
+export const offerOpenKey = (panelId: string) => `offer-open:${panelId}`;
+
+/**
+ * What a panel's page offers to send, in helm's own drawing, and what
+ * helm's Send would do with it and the user's words (`panel-offer.ts`).
+ * The human reads the value here, outside the frame, and the one Send
+ * sends what is drawn here: the panel's script is the agent's.
+ */
+export function panelOffer(
+  panelId: string,
+  context: Pick<HeldCardContext, "draft" | "expanded" | "toggle">,
+  words: string,
+  fallback: string,
+): { preview: TemplateResult; says: TemplateResult; state: SendState } {
+  const shown = parseShown(context.draft(panelDraft(panelId)));
+  const state = sendState(shown, words, fallback);
+  const lines = shown?.offer.data === undefined
+    ? []
+    : offerLines(shown.offer.data);
+  const open = context.expanded.has(offerOpenKey(panelId));
+  const preview = html`
+    <div
+      class="panel-offer ${lines.length === 0 ? "empty" : ""} ${open
+        ? "open"
+        : ""} ${shown?.offer.missing ? "not-ready" : ""}"
+      data-offer="${panelId}"
+    >
+      <div class="held-label">
+        ${lines.length === 0
+          ? "Nothing from the page to send yet."
+          : shown?.offer.missing
+          ? "From the page, not ready to send"
+          : shown?.sent
+          ? "From the page, sent. It can be sent again."
+          : "From the page, ready to send"}
+      </div>
+      ${lines.length > 0
+        ? html`
+          <div class="offer-lines">
+            ${lines.map((each) =>
+              html`
+                <div
+                  class="offer-line">${each.key !== undefined
+                    ? html`
+                      <span class="kv-key">${each.key}</span>
+                    `
+                    : nothing}<span class="offer-value">${each
+                    .text}</span></div>
+              `
+            )}
+          </div>
+          ${folds(lines)
+            ? html`
+              <button
+                class="plain small clamp-toggle offer-toggle"
+                aria-expanded="${open}"
+                @click="${() => context.toggle(offerOpenKey(panelId))}"
+              >${open ? "Show less" : "Show all"}</button>
+            `
+            : nothing}
+        `
+        : nothing}
+    </div>
+  `;
+  const says = state.says
+    ? html`<div class="held-hint offer-says" role="status">${state.says}</div>`
+    : html`${nothing}`;
+  return { preview, says, state };
+}
 
 /**
  * An agent's panel: its page in a sandboxed frame (`src/web/panel-page.ts`),
- * and below it, in helm's own drawing, what the panel has given to send. The
- * human sees that before it goes, since the panel's script is the agent's.
+ * and below it, in helm's own drawing, what the page offers to send.
  */
-function panelView(act: HeldAct, context: HeldCardContext): TemplateResult {
-  const data = context.draft(panelDraft(act.id));
-  let ready: TemplateResult | typeof nothing = nothing;
-  if (typeof data === "string") {
-    try {
-      ready = tree([valueTree("data", JSON.parse(data))]);
-    } catch {
-      // A draft that is not JSON is no send; the panel can send again.
-    }
-  }
+function panelView(
+  act: HeldAct,
+  context: HeldCardContext,
+  offer: { preview: TemplateResult; says: TemplateResult },
+): TemplateResult {
   return html`
     <div class="panel-bar">
       <span class="held-hint">
-        Made by the agent. What it sends is shown below before it goes.
+        Made by the agent. What it would send is shown below, and goes only
+        when you send it.
       </span>
       ${fullScreenButton(act.id, context.expanded, context.toggle)}
     </div>
@@ -651,12 +738,7 @@ function panelView(act: HeldAct, context: HeldCardContext): TemplateResult {
       data-panel="${act.id}"
       title="Panel made by the agent"
     ></iframe>
-    <div class="held-label">Ready to send</div>
-    ${ready === nothing
-      ? html`<div class="held-hint">
-        Nothing from the panel yet. Use it, or write to the agent below.
-      </div>`
-      : ready}
+    ${offer.preview} ${offer.says}
   `;
 }
 

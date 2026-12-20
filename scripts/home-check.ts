@@ -307,8 +307,12 @@ for (
     const note = document.querySelector(".pane.home .held-note");
     note.value = "ship it in two parts (${name})";
     note.dispatchEvent(new Event("input", { bubbles: true }));
-    document.querySelector(".pane.home .open-panel-send").click();
   })()`);
+  // Send is off until there is something to send: the words, once drawn.
+  await sleep(200);
+  await evaluate(
+    `document.querySelector(".pane.home .open-panel-send").click()`,
+  );
   await sleep(800);
   const sent = driver.calls.slice(before).find((each) =>
     each.method === "prompt" && each.id === lead

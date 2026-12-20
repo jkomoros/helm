@@ -3374,6 +3374,67 @@ details.bus[open] .bus-who {
   background: var(--bg);
 }
 
+/*
+ * What the page offers to send, in helm's own drawing (panel-offer.ts): a
+ * line or two, the rest folded, so helm's Send below it stays in view.
+ */
+.panel-offer {
+  margin-top: 6px;
+  border-radius: 6px;
+}
+
+.panel-offer .held-label {
+  margin-top: 0;
+}
+
+.panel-offer .offer-lines {
+  font-size: 13.5px;
+  line-height: 1.5;
+  max-height: 3em;
+  overflow: hidden;
+}
+
+.panel-offer .offer-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.panel-offer .offer-line .kv-key {
+  margin-right: 6px;
+}
+
+.panel-offer.not-ready .offer-value {
+  color: var(--muted);
+}
+
+.panel-offer.open .offer-lines {
+  max-height: 40dvh;
+  overflow-y: auto;
+}
+
+.panel-offer.open .offer-line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.panel-offer.pulse {
+  animation: offer-pulse 1.2s ease-out;
+}
+
+@keyframes offer-pulse {
+  from {
+    box-shadow: 0 0 0 3px var(--accent);
+  }
+  to {
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+
+.offer-says {
+  margin-top: 4px;
+}
+
 .open-panel .panel-fullscreen-toggle {
   margin-left: auto;
 }
@@ -3462,8 +3523,7 @@ details.bus[open] .bus-who {
 /* On a phone, put away: the frame, once made, stays, out of sight. */
 .panel-question.compact:not(.panel-fullscreen) .panel-frame,
 .panel-question.compact:not(.panel-fullscreen) .panel-question-hint,
-.panel-question.compact:not(.panel-fullscreen) .held-label:has(+ .held-hint),
-.panel-question.compact:not(.panel-fullscreen) .held-label + .held-hint,
+.panel-question.compact:not(.panel-fullscreen) .panel-offer.empty,
 .panel-question.compact:not(.panel-fullscreen) .panel-question-close {
   display: none;
 }
@@ -3493,9 +3553,8 @@ details.bus[open] .bus-who {
   min-height: 120px;
 }
 
-.held.panel-question.panel-fullscreen > .kv {
+.held.panel-question.panel-fullscreen .panel-offer.open .offer-lines {
   max-height: 22dvh;
-  overflow-y: auto;
 }
 
 @media (max-width: 760px) {

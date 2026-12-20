@@ -93,6 +93,12 @@ can hold an update.
 helm refuses a file edit there from any session, and a command that would
 change it as far as it can tell. You may read there and run read-only git.
 
+helm.config.json there is the user's: no session edits it. For a change to
+it, call propose_config_change with the edits and a one-line reason, and
+tell your sub-agents to do the same; never hand the user a script or a
+command for it. The user's Apply backs it up into helm's data directory,
+writes it, and restarts helm to load it once no session is mid-turn.
+
 Each sub-agent, in its own worktree:
 
 1. Works only in its linked git worktree${

@@ -10409,3 +10409,50 @@ helm-quick-pass-strip[hidden] {
     margin-left: auto;
   }
 }
+
+/* A change to helm.config.json an agent proposed: the changed keys, before
+   and after. */
+.config-diff {
+  border-collapse: collapse;
+  margin: 6px 0;
+  font-size: 12.5px;
+  max-width: 100%;
+}
+
+.config-diff th,
+.config-diff td {
+  padding: 2px 6px;
+  text-align: left;
+  vertical-align: top;
+  word-break: break-all;
+}
+
+.config-diff th {
+  font-weight: normal;
+  color: var(--muted);
+}
+
+.config-diff .before code {
+  text-decoration: line-through;
+  color: var(--muted);
+}
+
+.config-diff .arrow {
+  color: var(--muted);
+}
+
+.config-diff em {
+  color: var(--muted);
+}
+
+.config-warning {
+  color: var(--error);
+  font-weight: 600;
+  margin: 4px 0;
+}
+
+.config-restart {
+  color: var(--muted);
+  font-size: 12.5px;
+  margin: 4px 0;
+}

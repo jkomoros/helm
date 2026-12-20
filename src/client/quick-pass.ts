@@ -47,6 +47,7 @@ export const ANSWERING_KINDS: ReadonlySet<string> = new Set([
   "answer-held-act",
   "panel-send",
   "handoff",
+  "apply-config",
   "dismiss-archive-request",
 ]);
 

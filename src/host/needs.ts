@@ -275,6 +275,23 @@ export function needsFor(
             ],
             data: { model: awaits.approve.model },
           });
+        } else if (awaits.approve?.config) {
+          items.push({
+            id: `action:${session.id}`,
+            workspace: ws,
+            sessionId: session.id,
+            sessionTitle: session.title,
+            kind: "config",
+            title: "Apply a change to helm.config.json?",
+            ...(awaits.approve.detail ? { detail: awaits.approve.detail } : {}),
+            createdAt: session.updatedAt,
+            actions: [
+              { id: "apply", label: "Apply", primary: true },
+              { id: "apply-now", label: "Apply and restart now" },
+              { id: "decline", label: "Decline" },
+            ],
+            data: { config: awaits.approve.config },
+          });
         } else if (awaits.approve) {
           items.push({
             id: `action:${session.id}`,

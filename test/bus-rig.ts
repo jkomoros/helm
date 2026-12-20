@@ -5,7 +5,7 @@ import type { CheckRunner } from "../src/host/lifecycle.ts";
 import type { SelfParkConfig } from "../src/host/waits.ts";
 import { assertEquals } from "@std/assert";
 import { type BusConfig, DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
-import { AgentHost } from "../src/host/host.ts";
+import { AgentHost, type HostOptions } from "../src/host/host.ts";
 import type {
   LifecycleChecker,
   LifecycleConfig,
@@ -91,6 +91,8 @@ export interface Options {
   };
   /** Looks at the providers' binaries and updates them. Left out, none. */
   cli?: CliPort;
+  /** helm.config.json for `propose_config_change`. Left out, refused. */
+  configChange?: HostOptions["configChange"];
   /** Per-repository settings, as the config's `repos`. */
   repos?: Record<string, { worktree?: boolean; kind?: "code" | "notes" }>;
 }
@@ -153,6 +155,7 @@ export async function rig(options: Options = {}) {
     ...(options.machines ? { machines: options.machines } : {}),
     ...(options.load ? { load: options.load } : {}),
     ...(options.cli ? { cli: options.cli } : {}),
+    ...(options.configChange ? { configChange: options.configChange } : {}),
   });
   await host.start();
   // Unlike across rigs on one store: a receipt answers a repeated command id.

@@ -53,6 +53,7 @@ import {
   socketToken,
 } from "./auth.ts";
 import { PROVIDERS } from "../host/providers.ts";
+import { DECLINED_CONFIG_TEXT } from "../shared/config-change.ts";
 import {
   DEFAULT_MODE_CEILING,
   insideDirs,
@@ -873,6 +874,48 @@ export function createApiV1Handler(options: ApiV1Options) {
           ok: false,
           code: "bad-action",
           message: 'Model suggestions accept action "switch" or "keep".',
+        };
+      }
+      case "config": {
+        if (action === "apply" || action === "apply-now") {
+          const config = isRecord(data.config) ? data.config : {};
+          const proposal = typeof config.id === "string" ? config.id : "";
+          if (!proposal) {
+            return {
+              ok: false,
+              code: "stale-need",
+              message: "The proposed config change is missing.",
+            };
+          }
+          return {
+            ok: true,
+            command: {
+              id,
+              issuedBy,
+              kind: "apply-config",
+              sessionId: need.sessionId,
+              proposal,
+              ...(action === "apply-now" ? { now: true } : {}),
+            },
+          };
+        }
+        if (action === "decline") {
+          return {
+            ok: true,
+            command: {
+              id,
+              issuedBy,
+              kind: "prompt",
+              sessionId: need.sessionId,
+              text: text?.trim() || DECLINED_CONFIG_TEXT,
+            },
+          };
+        }
+        return {
+          ok: false,
+          code: "bad-action",
+          message:
+            'Config changes accept action "apply", "apply-now" or "decline".',
         };
       }
       case "approval": {

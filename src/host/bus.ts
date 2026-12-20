@@ -19,6 +19,7 @@ import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { expandHome } from "../config.ts";
+import { type ConfigAsk, ConfigChangeError } from "./config-change.ts";
 import { within } from "./guard.ts";
 import { lines as linesOf, newlines, oneLine } from "../lines.ts";
 
@@ -430,6 +431,13 @@ export interface BusPort {
   models?(
     sessionId: string,
   ): Promise<{ offered: ModelDescription[]; current: string | null }>;
+  /**
+   * The card for a proposed change to helm.config.json: the diff against
+   * the file now, and its warnings. Throws `ConfigChangeError` for edits
+   * that are malformed, change nothing, or leave a config helm would not
+   * start on. Left out, propose_config_change is refused.
+   */
+  previewConfigChange?(edits: unknown): ConfigAsk;
 }
 
 /**
@@ -762,6 +770,11 @@ sessions at once. ${choice}
   or the user asked for a model you are not on, call suggest_model with
   it and a one-line reason rather than explaining in prose: helm shows
   the user a Switch or Keep card, and tells you what they chose.
+- For a change to helm.config.json, helm's own config, call
+  propose_config_change with the edits and a one-line reason. Never edit
+  that file yourself, and never hand the user a script or a command to
+  change it: the user taps Apply on helm's card, helm backs the file up
+  and writes it, and restarts to load it.
 - Any text meant for someone other than the user (a note for a
   collaborator, an email, a chat message, a reply to someone's comment)
   goes through ask_user_to_send, never left in a plain reply, where the
@@ -1910,6 +1923,36 @@ export class Bus {
           },
         },
         (args) => this.#suggestModel(sessionId, args),
+      ),
+      tool(
+        "propose_config_change",
+        "Proposes a change to helm.config.json, helm's own config, for " +
+          "the user to apply with one tap. Never edit that file yourself, " +
+          "and never hand the user a script or a command to change it: " +
+          "call this. helm checks that the result would load, and shows " +
+          "the user a card, in this session and under Needs you: your " +
+          "reason and a before/after diff of the keys you change, with " +
+          "Apply and Decline. Apply backs the file up into helm's data " +
+          'directory, writes the change, tells you "Applied", and ' +
+          "restarts helm to load it once no session is mid-turn; Decline " +
+          "tells you no. It returns at once; then end your turn, or carry " +
+          "on until it suits you. A newer proposal replaces an older one.",
+        {
+          edits: {
+            type: "objects",
+            description: 'Each {"path": "browser.enabled", "value": true} ' +
+              'to set a key (any JSON value), or {"path": "...", ' +
+              '"remove": true} to remove one. Paths go into the JSON by ' +
+              "dots; an array index or a key with dots or slashes goes in " +
+              'brackets: \'repos["~/Code/app"].kind\', "allowedLogins[0]". ' +
+              "Applied in order; missing objects on the way are made.",
+          },
+          reason: {
+            type: "string",
+            description: "One line for the user: why this change.",
+          },
+        },
+        (args) => this.#proposeConfigChange(sessionId, args),
       ),
       tool(
         "ask_user_to_send",
@@ -4413,6 +4456,49 @@ export class Bus {
       `next turn, and tells you; Keep tells you the user kept ` +
       `${fromLabel}. Say so in a line in your final message, and end your ` +
       `turn, or carry on until it suits you.`;
+  }
+
+  /**
+   * A wait on the user's Apply or Decline of a change to helm.config.json:
+   * an approval whose `config` carries the edits, their diff and warnings.
+   */
+  async #proposeConfigChange(
+    callerId: string,
+    args: Record<string, unknown>,
+  ): Promise<string> {
+    const caller = this.#caller(callerId);
+    const reason = oneLine(this.#text(args.reason, "reason"))
+      .slice(0, MAX_APPROVAL_DETAIL);
+    if (!this.#port.previewConfigChange) {
+      throw new BusError("helm cannot change its config here.");
+    }
+    let config: ConfigAsk;
+    try {
+      config = this.#port.previewConfigChange(args.edits);
+    } catch (error) {
+      if (error instanceof ConfigChangeError) {
+        throw new BusError(error.message);
+      }
+      throw error;
+    }
+    const keys = config.diff.map((row) => row.path);
+    const act = `Change helm.config.json: ${keys.join(", ")}`
+      .slice(0, MAX_APPROVAL_ACT);
+    await this.#parkUntil(caller.id, {
+      conditions: [{ kind: "user", action: `${act}?` }],
+      summary: "Apply a change to helm.config.json?".slice(0, MAX_SUMMARY),
+    }, { approve: { act, detail: reason, config } });
+    const rows = config.diff.map((row) =>
+      `  ${row.path}: ${row.before ?? "(absent)"} → ${row.after ?? "(removed)"}`
+    ).join("\n");
+    return `Noted. When this turn ends, helm shows the user a card with ` +
+      `your reason and this diff:\n${rows}\n` +
+      (config.warnings.length > 0
+        ? `It warns: ${config.warnings.join(" ")}\n`
+        : "") +
+      `Apply writes it and tells you "Applied"; helm then restarts to load ` +
+      `it once no session is mid-turn. Decline tells you no. Say so in a ` +
+      `line in your final message, and end your turn, or carry on.`;
   }
 
   /**

@@ -591,6 +591,11 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
   },
   "dismiss-archive-request": { sessionId: SESSION_ID },
   "handoff": { sessionId: SESSION_ID },
+  "apply-config": {
+    sessionId: SESSION_ID,
+    proposal: text(100),
+    now: trueOrAbsent,
+  },
   "mark-message": {
     // Only a mark names the message: an unmark takes the label off.
     custom: {

@@ -47,6 +47,10 @@ import {
   plainInline,
 } from "./markdown.ts";
 import type { NewCommand } from "./connection.ts";
+import {
+  CONFIG_RESTART_NOTE,
+  DECLINED_CONFIG_TEXT,
+} from "../shared/config-change.ts";
 import { sessionNeeds } from "./held-model.ts";
 import { heldCard } from "./held-view.ts";
 import { openPanelCard } from "./panel-view.ts";
@@ -652,6 +656,7 @@ function approvalDecision(
 ): Decision {
   if (ask.handoff) return handoffDecision(ctx, session, ask);
   if (ask.model) return modelDecision(ctx, session, ask);
+  if (ask.config) return configDecision(ctx, session, ask);
   const busy = `approve:${session.id}`;
   const words = newestWords(ctx, session);
   // A guessed act is the agent's sentence: quoted, not repeated. One it
@@ -797,6 +802,136 @@ function modelDecision(
           true,
         ),
     }],
+    box: {
+      placeholder: "Or tell it something else…",
+      send: "Send",
+      title: "Send it these words",
+      attach: ctx.replyFiles(`approve:${session.id}`),
+      run: (text, files) => ctx.tell(session, text, busy, undefined, files),
+    },
+    busy: ctx.busy.has(busy),
+  };
+}
+
+/**
+ * A change to helm.config.json the agent proposed
+ * (`propose_config_change`): the reason, a before/after diff of the keys it
+ * changes, a warning for each that loosens what agents may do or who can
+ * reach helm, and Apply (restart when idle), Apply and restart now, or
+ * Decline. Apply is one command: helm backs the file up into its data
+ * directory, writes it, tells the agent, and restarts to load it.
+ */
+function configDecision(
+  ctx: DecisionsCtx,
+  session: SessionRecord,
+  ask: ApprovalAsk,
+): Decision {
+  const config = ask.config!;
+  const busy = `approve:${session.id}`;
+  // As the update banner counts them: a restart now cuts these off, and
+  // each is resumed after it.
+  const midTurn =
+    [...ctx.sessions.values()].filter((one) =>
+      !one.archived && one.id !== session.id &&
+      (one.status === "working" || one.status === "listening")
+    ).length;
+  const apply = (now: boolean) => async () => {
+    const receipt = await ctx.command(
+      {
+        kind: "apply-config",
+        sessionId: session.id,
+        proposal: config.id,
+        ...(now ? { now } : {}),
+      },
+      busy,
+    );
+    if (receipt.status !== "succeeded") return;
+    const restart = receipt.result?.restart;
+    ctx.note(
+      restart === "by-hand"
+        ? "Applied; restart helm to load it"
+        : restart === "now"
+        ? "Applied; helm restarts now"
+        : "Applied; helm restarts once no session is mid-turn",
+    );
+  };
+  return {
+    key: `config:${session.id}:${config.id}`,
+    tone: "pitch",
+    label: "Proposes a change to helm.config.json",
+    ask: html`${
+      ask.detail
+        ? html`<p class="approve-act"><strong>${ask.detail}</strong></p>`
+        : nothing
+    }
+      <table class="config-diff">
+        ${
+      config.diff.map((row) =>
+        html`
+          <tr>
+            <th scope="row"><code>${row.path}</code></th>
+            <td class="before">${row.before === undefined
+              ? html`<em>absent</em>`
+              : html`<code>${row.before}</code>`}</td>
+            <td class="arrow" aria-label="becomes">→</td>
+            <td class="after">${row.after === undefined
+              ? html`<em>removed</em>`
+              : html`<code>${row.after}</code>`}</td>
+          </tr>
+        `
+      )
+    }
+      </table>
+      ${
+      config.warnings.map((warning) =>
+        html`
+          <p class="config-warning"
+            role="alert">${icon("warning")} Loosens access: ${warning}</p>
+        `
+      )
+    }
+      <p class="config-restart">${CONFIG_RESTART_NOTE}${
+      midTurn > 0
+        ? ` ${midTurn} ${
+          midTurn === 1 ? "session is" : "sessions are"
+        } mid-turn now: restarting now cuts ${
+          midTurn === 1 ? "it" : "them"
+        } off, and each resumes after.`
+        : " No session is mid-turn, so it restarts right away."
+    }</p>`,
+    answers: [
+      {
+        label: "Apply",
+        title: "Back up and write the change, tell it, and restart helm " +
+          "once no session is mid-turn",
+        primary: true,
+        key: "y",
+        run: () => void apply(false)(),
+      },
+      ...(midTurn > 0
+        ? [{
+          label: "Apply and restart now",
+          title:
+            `Write the change and restart helm now, cutting off ${midTurn} ` +
+            `mid-turn ${midTurn === 1 ? "session" : "sessions"}`,
+          run: () => void apply(true)(),
+        }]
+        : []),
+      {
+        label: "Decline",
+        title: "Tell it no, as your message",
+        key: "x",
+        run: () =>
+          void ctx.tell(
+            session,
+            DECLINED_CONFIG_TEXT,
+            busy,
+            undefined,
+            [],
+            true,
+          ),
+      },
+    ],
     box: {
       placeholder: "Or tell it something else…",
       send: "Send",

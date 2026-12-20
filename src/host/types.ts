@@ -9,6 +9,7 @@ import type { BrowserView } from "../browser/view.ts";
 import type { InstanceIdentity } from "../shared/instance.ts";
 import type { IndicatorKey } from "../shared/indicator-key.ts";
 import type { AllowRule } from "./allow-rules.ts";
+import type { ConfigAsk } from "../shared/config-change.ts";
 import type { Dream } from "./dreams.ts";
 import type { PanelMediaFile } from "./panel-media.ts";
 import type { Team, TeamStart } from "./teams.ts";
@@ -79,6 +80,7 @@ export type NeedKind =
   | "send"
   | "handoff"
   | "model"
+  | "config"
   | "action"
   | "deadline"
   | "question"
@@ -498,6 +500,13 @@ export interface ApprovalAsk {
    * and tells it; Keep tells it the user kept the one it is on.
    */
   model?: ModelAsk;
+  /**
+   * A change to helm.config.json the agent proposed
+   * (`propose_config_change`). The user's Apply writes it (backed up into
+   * the data directory) and restarts helm to load it; Decline tells the
+   * agent no.
+   */
+  config?: ConfigAsk;
 }
 
 /** The model an agent suggested for itself, as helm offered it then. */
@@ -2555,6 +2564,21 @@ export interface HandoffCommand extends CommandBase {
   sessionId: string;
 }
 
+/**
+ * The user's Apply on a change to helm.config.json a session proposed
+ * (`propose_config_change`): helm backs the file up into its data
+ * directory, writes the change, tells the session "Applied" as the user's
+ * words, and restarts to load it: once no session is mid-turn, or with
+ * `now` at once. Only the user may issue it.
+ */
+export interface ApplyConfigCommand extends CommandBase {
+  kind: "apply-config";
+  sessionId: string;
+  /** The proposal the user saw (`ConfigAsk.id`). */
+  proposal: string;
+  now?: boolean;
+}
+
 export interface DismissArchiveRequestCommand extends CommandBase {
   kind: "dismiss-archive-request";
   sessionId: string;
@@ -3338,6 +3362,7 @@ export type Command =
   | AnswerOverageCommand
   | DismissArchiveRequestCommand
   | HandoffCommand
+  | ApplyConfigCommand
   | MarkMessageCommand
   | DecideCommand
   | DismissMarkCommand

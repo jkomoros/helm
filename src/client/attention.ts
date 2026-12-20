@@ -58,6 +58,8 @@ export function asksLabel(
           ? `Switch to ${
             clip(plainInline(session.awaits.approve.model.label))
           }?`
+          : session.awaits.approve.config
+          ? "Apply a change to helm.config.json?"
           : session.awaits.approve.step
           ? `Waiting on you: ${clip(plainInline(session.awaits.approve.act))}`
           : session.awaits.approve.guessed

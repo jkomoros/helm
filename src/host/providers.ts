@@ -57,7 +57,8 @@ export interface ProviderFacts {
   queuesAfterTools?: true;
   /**
    * The arguments of its CLI's own update command (`claude update`), which
-   * helm runs on the user's tap when the CLI is too old (docs/cli-update.md).
+   * helm runs when the CLI is too old, by itself or on the user's tap
+   * (docs/cli-update.md).
    * Left out, helm knows of none, and the user updates it themselves.
    */
   update?: string[];

@@ -143,16 +143,19 @@ export interface HelmConfig {
    * false.
    */
   suggestTemplates: boolean;
-  /** The installed Claude Code binary the Agent SDK runs. */
-  claudeExecutable: string;
   /**
-   * The installed Codex CLI, whose `app-server` helm drives. Found on disk
-   * when omitted; null when there is none, and then Codex is not offered.
+   * The Claude Code binary the Agent SDK runs, when the config names one.
+   * Null: the newest installed copy (`usualPlaces`).
+   */
+  claudeExecutable: string | null;
+  /**
+   * The Codex CLI, whose `app-server` helm drives, when the config names
+   * one. Null: the newest installed copy; with none, Codex is not offered.
    */
   codexExecutable: string | null;
   /**
-   * The installed Antigravity CLI (`agy`), whose ACP server helm drives.
-   * Found on disk when omitted; null when there is none, and then
+   * The Antigravity CLI (`agy`), whose ACP server helm drives, when the
+   * config names one. Null: the newest installed copy; with none,
    * Antigravity is not offered. It keeps one login, so it has no profiles.
    */
   antigravityExecutable: string | null;
@@ -498,37 +501,29 @@ function discoveredDefault(
   return profiles[0];
 }
 
-function discoverClaudeExecutable(): string {
-  const candidates = [
-    join(homedir(), ".local/bin/claude"),
-    "/opt/homebrew/bin/claude",
-    "/usr/local/bin/claude",
-  ];
-  return candidates.find((path) => existsSync(path)) ?? "claude";
-}
-
 /**
  * Where a CLI may be. helm may run under launchd with a bare PATH, so the
- * usual places are looked in by name, then PATH.
+ * usual places are looked in by name, then PATH. Of those there, helm runs
+ * the newest (`newestBinary` in `src/host/cli-update.ts`).
  */
-function usualPlaces(name: string): string[] {
+export function usualPlaces(name: string): string[] {
   return [
-    join(homedir(), ".local/bin"),
-    "/opt/homebrew/bin",
-    "/usr/local/bin",
-    ...(Deno.env.get("PATH") ?? "").split(":").filter(Boolean),
-  ].map((dir) => join(dir, name));
-}
-
-function discoverAntigravityExecutable(): string | null {
-  return usualPlaces("agy").find((path) => existsSync(path)) ?? null;
+    ...new Set(
+      [
+        join(homedir(), ".local/bin"),
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        ...(Deno.env.get("PATH") ?? "").split(":").filter(Boolean),
+      ].map((dir) => join(dir, name)),
+    ),
+  ];
 }
 
 /**
- * The Codex CLI: the usual places, then each Node version nvm keeps (where
- * `npm install -g @openai/codex` puts it), newest first.
+ * Where the Codex CLI may be: the usual places, then each Node version nvm
+ * keeps (where `npm install -g @openai/codex` puts it), newest first.
  */
-function discoverCodexExecutable(): string | null {
+export function codexPlaces(): string[] {
   const candidates = usualPlaces("codex");
   try {
     const nvm = join(homedir(), ".nvm/versions/node");
@@ -540,7 +535,7 @@ function discoverCodexExecutable(): string | null {
   } catch {
     // No nvm.
   }
-  return candidates.find((path) => existsSync(path)) ?? null;
+  return candidates;
 }
 
 function stringList(value: unknown, name: string): string[] | undefined {
@@ -1443,13 +1438,13 @@ export function resolveConfig(
     suggestTemplates: raw.suggestTemplates !== false,
     claudeExecutable: typeof raw.claudeExecutable === "string"
       ? expandHome(raw.claudeExecutable)
-      : discoverClaudeExecutable(),
+      : null,
     codexExecutable: typeof raw.codexExecutable === "string"
       ? expandHome(raw.codexExecutable)
-      : discoverCodexExecutable(),
+      : null,
     antigravityExecutable: typeof raw.antigravityExecutable === "string"
       ? expandHome(raw.antigravityExecutable)
-      : discoverAntigravityExecutable(),
+      : null,
     idleReleaseMinutes: typeof raw.idleReleaseMinutes === "number"
       ? raw.idleReleaseMinutes
       : 30,

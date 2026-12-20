@@ -179,6 +179,46 @@ export async function probeBinary(executable: string): Promise<CliBinary> {
   };
 }
 
+/** Negative, zero or positive, as `a` is older than, as old as or newer. */
+export function compareVersions(a: string, b: string): number {
+  const parts = (version: string) =>
+    version.split(/[-+]/)[0].split(".").map((part) => Number(part) || 0);
+  const left = parts(a);
+  const right = parts(b);
+  for (let index = 0; index < Math.max(left.length, right.length); index++) {
+    const diff = (left[index] ?? 0) - (right[index] ?? 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+/**
+ * Of the copies of a CLI installed, the newest by `--version`; the first
+ * found among equals or where none says; null when none is there. A Mac can
+ * hold several (the native installer's, Homebrew's, an npm global), and
+ * `claude update` in a shell updates the one that shell finds: taking the
+ * first that exists could leave helm on a stale copy for good.
+ */
+export async function newestBinary(
+  candidates: string[],
+  probe: (path: string) => Promise<CliBinary> = probeBinary,
+): Promise<string | null> {
+  const seen = new Set<string>();
+  let best: CliBinary | null = null;
+  for (const path of candidates) {
+    const resolved = await Deno.realPath(path).catch(() => null);
+    if (!resolved || seen.has(resolved)) continue;
+    seen.add(resolved);
+    const binary = await probe(path);
+    if (
+      !best ||
+      (binary.version &&
+        (!best.version || compareVersions(binary.version, best.version) > 0))
+    ) best = binary;
+  }
+  return best?.executable ?? null;
+}
+
 /** The real port: the configured binaries, run for real. */
 export function cliPort(
   executables: Partial<Record<ProviderId, string | null>>,

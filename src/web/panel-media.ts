@@ -181,23 +181,27 @@ function stream(
 
 /**
  * The answer for an open media file: all of it, or the range asked for, so
- * a player can seek and a phone can stream. It is never given headers that
- * let a page's script read it (no `Access-Control-Allow-Origin`): a page
- * can show it, not read it.
+ * a player can seek and a phone can stream. Media is never given headers
+ * that let a page's script read it (no `Access-Control-Allow-Origin`): a
+ * page can show it, not read it. A file a panel's agent declared for its
+ * page to read (`readable`, `panel-files.ts`) is, to the page's opaque
+ * origin alone, and is never kept.
  */
 export function mediaResponse(
   media: PanelMediaFile,
   rangeHeader: string | null,
+  readable = false,
 ): Response {
   const { file, size, type } = media;
   const headers: Record<string, string> = {
     "content-type": type,
     "accept-ranges": "bytes",
     // The file may change under the same path.
-    "cache-control": "private, no-cache",
+    "cache-control": readable ? "no-store" : "private, no-cache",
     "x-content-type-options": "nosniff",
     "content-security-policy": "default-src 'none'; sandbox",
     "referrer-policy": "no-referrer",
+    ...(readable ? { "access-control-allow-origin": "null" } : {}),
   };
   const range = byteRange(rangeHeader, size);
   if (range === "none") {

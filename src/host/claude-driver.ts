@@ -212,6 +212,8 @@ function toolServer(tools: SessionTool[], instructions: string | undefined) {
               ? z.number()
               : parameter.type === "numbers"
               ? z.array(z.number())
+              : parameter.type === "strings"
+              ? z.array(z.string())
               : parameter.type === "objects"
               ? z.array(z.record(z.string(), z.unknown()))
               : parameter.type === "boolean"

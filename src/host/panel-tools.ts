@@ -25,6 +25,11 @@ export interface PanelInput {
   htmlPath?: string;
   /** Opened as the home of the repository the session works in. */
   home?: boolean;
+  /**
+   * The whole paths the page may read (`panel-files.ts`), as `declare`
+   * gave them back.
+   */
+  files?: string[];
 }
 
 /** An opened panel; `home` says what being the home came to. */
@@ -54,6 +59,8 @@ export interface PanelChange {
   data?: string;
   /** The file `data` was read from, when the agent gave a path. */
   dataPath?: string;
+  /** Replaces what the page may read. */
+  files?: string[];
 }
 
 /**
@@ -73,6 +80,11 @@ export interface PanelToolsOptions {
    * (`panel-file.ts`).
    */
   read(path: string, maxBytes: number): Promise<{ text: string; path: string }>;
+  /**
+   * Checks the files the agent declares the page may read, and gives them
+   * back whole; rejects with why not (`declarePanelFiles`).
+   */
+  declare(files: unknown): Promise<string[]>;
 }
 
 /** The ready-made parts (`src/web/panel-kit.ts`), as the agent is told. */
@@ -92,6 +104,14 @@ const KIT = " Ready-made parts save you writing the common ones, and keep " +
   "image by path; its value is {t: seconds}, so a note sent beside it is a " +
   'comment at a timecode. An option of helm-choices takes "media": a path, ' +
   "to pick between takes. " +
+  '<helm-model name="view" src="out/part.stl" up="z"> draws an ' +
+  "interactive 3D model (STL) the user can orbit and zoom, by touch too; " +
+  "name the file or its directory in `files`, or the page cannot read it. " +
+  "Its value is {camera, pick}: a tap on the model sets pick.point, so a " +
+  "note sent beside it is a comment at a point on the model. Set `src` " +
+  'from helm.on("data") to show a new revision in the same view. A page ' +
+  'may also import * as THREE from "three" (and "three/addons/...") and ' +
+  "fetch(helm.file(path)) a declared file itself. " +
   "Each part has `value` and fires `change`. A panel can be just these, " +
   "with a line of text.";
 
@@ -215,6 +235,13 @@ const HTML_PATH = {
   description: `${IN_PLACE} \`html\`.`,
   optional: true,
 };
+const FILES = {
+  type: "strings" as const,
+  description: "Files or directories, in your working directory or " +
+    "repository, whose 3D models the page may read: what <helm-model src> " +
+    "and helm.file(path) load. Nothing else is readable by the page.",
+  optional: true,
+};
 const PANEL = {
   type: "string" as const,
   description: "The panel's id, as open_panel returned it.",
@@ -284,21 +311,30 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
       title: TITLE,
       html_path: HTML_PATH,
       html: { ...HTML, optional: true },
+      files: FILES,
     },
     async run(args, signal) {
       const title = String(args.title ?? "").trim();
       let html: string;
+      let files: string[] | undefined;
       try {
         // Read once: what waits on the user is what was shown.
         html = (await given(args, "html", PANEL_HTML_MAX, options))?.text ??
           "";
+        if (args.files !== undefined) files = await options.declare(args.files);
       } catch (error) {
         return refused(why(error));
       }
       const invalid = invalidPage(title, html);
       if (invalid) return refused(invalid);
       if (signal?.aborted) return describeAnswer(title, null);
-      return describeAnswer(title, await options.hold({ title, html }, signal));
+      return describeAnswer(
+        title,
+        await options.hold(
+          { title, html, ...(files ? { files } : {}) },
+          signal,
+        ),
+      );
     },
   }, {
     name: "open_panel",
@@ -312,12 +348,15 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
         description: "true: the home of the repository you work in.",
         optional: true,
       },
+      files: FILES,
     },
     async run(args) {
       const title = String(args.title ?? "").trim();
       let page: { text: string; path?: string } | undefined;
+      let files: string[] | undefined;
       try {
         page = await given(args, "html", PANEL_HTML_MAX, options);
+        if (args.files !== undefined) files = await options.declare(args.files);
       } catch (error) {
         return refused(why(error));
       }
@@ -331,6 +370,7 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
           html,
           ...(page?.path ? { htmlPath: page.path } : {}),
           home,
+          ...(files ? { files } : {}),
         });
         const opened = `Opened the panel "${title}", id ${id}`;
         const rest = "What the user sends from it reaches you as a " +
@@ -364,6 +404,10 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
           `(${PANEL_DATA_MAX / 1024} KB at most).`,
         optional: true,
       },
+      files: {
+        ...FILES,
+        description: `${FILES.description} Replaces the list.`,
+      },
     },
     async run(args) {
       const panel = String(args.panel ?? "");
@@ -378,6 +422,9 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
         if (data) {
           change.data = data.text;
           if (data.path) change.dataPath = data.path;
+        }
+        if (args.files !== undefined) {
+          change.files = await options.declare(args.files);
         }
       } catch (error) {
         return refused(why(error));
@@ -396,14 +443,23 @@ export function panelTools(options: PanelToolsOptions): SessionTool[] {
           return refused("data must be JSON text.");
         }
       }
-      if (change.html === undefined && change.data === undefined) {
-        return refused("Give a page (html_path or html), data, or both.");
+      if (
+        change.html === undefined && change.data === undefined &&
+        change.files === undefined
+      ) {
+        return refused(
+          "Give a page (html_path or html), data, files, or " +
+            "more than one.",
+        );
       }
       return attempt(() => {
         options.update(panel, change);
         return change.html !== undefined
           ? "The panel's page is replaced."
-          : "The data is pushed to the panel.";
+          : change.data !== undefined
+          ? "The data is pushed to the panel."
+          : "The files the page may read are replaced, and the page is " +
+            "loaded again.";
       });
     },
   }, {

@@ -13,14 +13,24 @@ import { PANEL_KIT } from "./panel-kit.ts";
  * no socket, no beacon. Images and fonts only from data the agent inlined,
  * and images and media also from `mediaSources`: this panel's own media
  * route (`panelMediaSources` in `panel-media.ts`), which a page can show and
- * cannot read.
+ * cannot read. Scripts also from `vendorSources`, the libraries helm
+ * carries (`vendor.ts`), and scripts and reads from `filesSources`: this
+ * panel's own declared files (`panel-files.ts`), the one place `fetch` may
+ * go (`docs/rich-views.md`).
  */
-export function panelCsp(mediaSources = ""): string {
+export function panelCsp(
+  mediaSources = "",
+  { filesSources = "", vendorSources = "" } = {},
+): string {
   const media = mediaSources ? ` ${mediaSources}` : "";
+  const files = filesSources ? ` ${filesSources}` : "";
+  const vendor = vendorSources ? ` ${vendorSources}` : "";
+  const connect = filesSources ? `connect-src ${filesSources}; ` : "";
   return "sandbox allow-scripts; default-src 'none'; " +
-    "script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
+    `script-src 'unsafe-inline'${vendor}${files}; ` +
+    "style-src 'unsafe-inline'; " +
     `img-src data: blob:${media}; font-src data:; ` +
-    `media-src data: blob:${media}; ` +
+    `media-src data: blob:${media}; ${connect}` +
     "form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 }
 
@@ -62,6 +72,11 @@ export interface PanelPageMedia {
   base: string;
   /** After this long the page asks to be reloaded, for a new capability. */
   refreshMs: number;
+  /**
+   * Where to ask for a declared file (`panel-files.ts`), capability
+   * included, less `/r/<path>` or `/a/<path>`.
+   */
+  files?: string;
 }
 
 /**
@@ -167,6 +182,21 @@ const BRIDGE = `<script>
         mediaUsed = true;
         return media ? media.base + "?path=" + encodeURIComponent(path) : "";
       },
+      // A file the agent declared this page may read (files on the panel
+      // tools), for fetch() or a loader. Relative to the working directory.
+      file(path) {
+        if (typeof path !== "string") throw new TypeError("helm.file needs a path");
+        if (!media || !media.files) return "";
+        mediaUsed = true;
+        const whole = path.startsWith("/");
+        const parts = [];
+        for (const part of path.split("/")) {
+          if (part === "" || part === ".") continue;
+          if (part === "..") parts.pop(); else parts.push(part);
+        }
+        return media.files + (whole ? "/a/" : "/r/") +
+          parts.map(encodeURIComponent).join("/");
+      },
       on(type, listener) {
         if (typeof listener !== "function") return;
         if (type === "data") listeners.push(listener);
@@ -270,10 +300,23 @@ body { margin: 0; padding: 8px; font: 14px/1.45 system-ui, sans-serif;
 </style>
 `;
 
-/** The agent's html with the bridge first, without forcing quirks mode. */
-export function panelPage(html: string, media?: PanelPageMedia): string {
+/**
+ * The agent's html with the bridge first, without forcing quirks mode. The
+ * import map (`vendor.ts`) goes before it, so it is in force before any
+ * module of the page's resolves.
+ */
+export function panelPage(
+  html: string,
+  media?: PanelPageMedia,
+  importMap?: string,
+): string {
   // JSON in a script: no "<" may end the script early.
-  const bridge = BRIDGE.replace(
+  const map = importMap
+    ? `<script type="importmap">${
+      importMap.replaceAll("<", "\\u003c")
+    }</script>`
+    : "";
+  const bridge = map + BRIDGE.replace(
     "/*HELM_MEDIA*/null",
     () => media ? JSON.stringify(media).replaceAll("<", "\\u003c") : "null",
   );

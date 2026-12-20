@@ -45,6 +45,7 @@ import { readLocalImage } from "./local-images.ts";
 import { readLocalFile, tmpRoots } from "./local-files.ts";
 import { panelPagePath, readPanelFile } from "./panel-file.ts";
 import { openPanelMedia, type PanelMediaFile } from "./panel-media.ts";
+import { declarePanelFiles, openPanelFile } from "./panel-files.ts";
 import { htmlPathsInSource } from "./html-files.ts";
 import {
   Bus,
@@ -3040,6 +3041,51 @@ export class AgentHost implements HostApi {
     const session = sessionId && this.#store.session(sessionId);
     if (!session) return Promise.resolve(undefined);
     return openPanelMedia(path, session.cwd, panelRoots(session));
+  }
+
+  /** A panel on show's session and what its page may read. */
+  #panelDeclared(
+    panelId: string,
+  ): { sessionId: string; declared: string[] } | undefined {
+    const held = this.#store.heldAct(panelId);
+    if (held) {
+      if (held.status !== "pending" || held.toolName !== PANEL_ACT) {
+        return undefined;
+      }
+      const files = held.input.files;
+      return {
+        sessionId: held.sessionId,
+        declared: Array.isArray(files)
+          ? files.filter((file): file is string => typeof file === "string")
+          : [],
+      };
+    }
+    const sessionId = this.#store.openPanel(panelId)?.sessionId;
+    return sessionId
+      ? { sessionId, declared: this.#store.openPanelFiles(panelId) }
+      : undefined;
+  }
+
+  panelReads(panelId: string): boolean {
+    return (this.#panelDeclared(panelId)?.declared.length ?? 0) > 0;
+  }
+
+  panelFile(
+    panelId: string,
+    path: string,
+  ): Promise<PanelMediaFile | undefined> {
+    // As panelMedia, and only under what the agent declared for it.
+    const found = this.#panelDeclared(panelId);
+    const session = found && this.#store.session(found.sessionId);
+    if (!session || found.declared.length === 0) {
+      return Promise.resolve(undefined);
+    }
+    return openPanelFile(
+      path,
+      session.cwd,
+      panelRoots(session),
+      found.declared,
+    );
   }
 
   directoryInfo(named: string): DirectoryInfo | undefined {
@@ -7392,6 +7438,10 @@ export class AgentHost implements HostApi {
           return readPanelFile(path, now.cwd, panelRoots(now), maxBytes)
             .then((text) => ({ text, path: resolve(now.cwd, path) }));
         },
+        declare: (files) => {
+          const now = this.#store.session(session.id) ?? session;
+          return declarePanelFiles(files, now.cwd, panelRoots(now));
+        },
       }),
       ...(machines
         ? machineTools({
@@ -7439,7 +7489,11 @@ export class AgentHost implements HostApi {
     input: PanelInput,
     signal?: AbortSignal,
   ): Promise<PanelAnswer> {
-    const panelInput = { title: input.title, html: input.html };
+    const panelInput = {
+      title: input.title,
+      html: input.html,
+      ...(input.files?.length ? { files: input.files } : {}),
+    };
     const act = this.#store.createHeldAct({
       id: this.#newId(),
       sessionId,
@@ -7576,6 +7630,7 @@ export class AgentHost implements HostApi {
         ? { home: { repo, ...(replaced ? { replaced } : {}) } }
         : {}),
       ...(input.htmlPath ? { source: { htmlPath: input.htmlPath } } : {}),
+      ...(input.files?.length ? { files: input.files } : {}),
     });
     const inPlace = replaced && beforeOwner
       ? `"${replaced.title}" of the session "${beforeOwner.title}"`
@@ -7597,6 +7652,7 @@ export class AgentHost implements HostApi {
           title: panel.title,
           ...(panel.home ? { home: panel.home } : {}),
           ...(input.htmlPath ? { htmlPath: input.htmlPath } : {}),
+          ...(input.files?.length ? { files: input.files } : {}),
         },
       ),
     );
@@ -7620,9 +7676,16 @@ export class AgentHost implements HostApi {
     const dataPath = change.data !== undefined
       ? change.dataPath
       : before?.dataPath;
+    // New files reload the page, as a new page does: what it may read is
+    // in the policy it is served under.
+    const html = change.html ??
+      (change.files !== undefined
+        ? this.#store.openPanelContent(panelId)?.html
+        : undefined);
     const panel = this.#store.updatePanel(panelId, {
-      ...(change.html !== undefined ? { html: change.html } : {}),
+      ...(html !== undefined ? { html } : {}),
       ...(change.data !== undefined ? { data: change.data } : {}),
+      ...(change.files !== undefined ? { files: change.files } : {}),
       source: htmlPath || dataPath
         ? {
           ...(htmlPath ? { htmlPath } : {}),
@@ -7638,10 +7701,11 @@ export class AgentHost implements HostApi {
         `Updated panel "${panel.title}"`,
         {
           panelId,
-          ...(change.html !== undefined ? { revision: panel.revision } : {}),
+          ...(html !== undefined ? { revision: panel.revision } : {}),
           ...(change.data !== undefined ? { data: change.data } : {}),
           ...(change.htmlPath ? { htmlPath: change.htmlPath } : {}),
           ...(change.dataPath ? { dataPath: change.dataPath } : {}),
+          ...(change.files !== undefined ? { files: change.files } : {}),
         },
       ),
     );

@@ -12,6 +12,7 @@
 import { join } from "node:path";
 import { bundleClient } from "./bundle.ts";
 import { processStartVersion } from "../version.ts";
+import { readVendor, type Vendor } from "./vendor.ts";
 
 export interface PageFiles {
   /** The bundled page script. */
@@ -21,23 +22,30 @@ export interface PageFiles {
   favicon?: string;
   /** The icon a phone puts on its home screen, a PNG. */
   touchIcon?: Uint8Array<ArrayBuffer>;
+  /** The libraries panels' pages import (`vendor.ts`). */
+  vendor?: Vendor;
 }
 
 /** Builds the page from the checkout as it stands. */
 export async function buildPage(projectDir: string): Promise<PageFiles> {
-  const [script, styles, favicon, touchIcon] = await Promise.all([
+  const [script, styles, favicon, touchIcon, vendor] = await Promise.all([
     bundleClient(join(projectDir, "src/client/main.ts")),
     Deno.readTextFile(join(projectDir, "src/client/styles.css")),
     Deno.readTextFile(join(projectDir, "src/web/favicon.svg")),
     Deno.readFile(join(projectDir, "src/web/apple-touch-icon.png")),
+    readVendor(projectDir),
   ]);
-  return { script, styles, favicon, touchIcon };
+  for (const problem of vendor.problems) {
+    console.error(`helm: vendor/ not served: ${problem}`);
+  }
+  return { script, styles, favicon, touchIcon, vendor };
 }
 
 function same(a: PageFiles, b: PageFiles): boolean {
   const bytes = (x?: Uint8Array) => x ? Array.from(x).join(",") : "";
   return a.script === b.script && a.styles === b.styles &&
-    a.favicon === b.favicon && bytes(a.touchIcon) === bytes(b.touchIcon);
+    a.favicon === b.favicon && bytes(a.touchIcon) === bytes(b.touchIcon) &&
+    (a.vendor?.digest ?? "") === (b.vendor?.digest ?? "");
 }
 
 export class PageAssets {
@@ -129,6 +137,7 @@ export function pageOnly(
       path.startsWith("docs/") ||
       path.startsWith("scripts/") ||
       path.startsWith("apps/") ||
+      path.startsWith("vendor/") ||
       path.endsWith(".md")
     )
   );
@@ -144,6 +153,7 @@ export function watchPage(
     join(projectDir, "src/client"),
     join(projectDir, "src/web/favicon.svg"),
     join(projectDir, "src/web/apple-touch-icon.png"),
+    join(projectDir, "vendor"),
   ]);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const rebuild = async () => {

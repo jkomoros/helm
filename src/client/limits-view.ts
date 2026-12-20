@@ -50,6 +50,7 @@ import {
   shortRiskLine,
   shortRiskTitle,
   shortWindowLabel,
+  signInEmail,
   spareLine,
   usageBar,
   usageLevel,
@@ -702,7 +703,10 @@ function usageBarView(row: ProfileUsage): TemplateResult {
 /** Who the profile is, and each window with when it resets. */
 function usageTitle(ctx: LimitsCtx, row: ProfileUsage): string {
   if (row.state === "signed-out") {
-    return `${row.profile} is not signed in. Open to see how to sign in.`;
+    const email = signInEmail(row.profile, ctx.description);
+    return `${row.profile} is not signed in${
+      email ? ` (it was ${email})` : ""
+    }. Open to see how to sign in.`;
   }
   return [
     ctx.accountTitle(row.profile),
@@ -745,9 +749,14 @@ function checkButton(
 /** What to do about a profile that is not signed in. */
 function signInView(ctx: LimitsCtx, row: ProfileUsage): TemplateResult {
   const command = row.provider && loginCommand(row.provider, row.profile);
+  const email = signInEmail(row.profile, ctx.description);
   return html`
     <div class="usage-login">
-      <p>Not signed in. ${command
+      <p>Not signed in. ${email
+        ? html`
+          Sign in as <strong class="usage-email">${email}</strong>.
+        `
+        : nothing}${command
         ? "Run this in a terminal and sign in, then check again:"
         : "Sign in with its provider's CLI, then check again."}</p>
       ${command ? copyable(html`<pre>${command}</pre>`) : nothing}

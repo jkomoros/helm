@@ -8,8 +8,11 @@ const cwd = Deno.makeTempDirSync({ prefix: "helm-test-" });
 globalThis.addEventListener("unload", () => Deno.removeSync(cwd));
 
 /** Two Claude profiles: `~/.claude` (the default) and `~/.claude-out`. */
-async function rig(out: Set<string>) {
-  const store = new Store(":memory:");
+async function rig(
+  out: Set<string>,
+  store = new Store(":memory:"),
+  profileEmails?: Record<string, string>,
+) {
   const claude = new FakeDriver("claude");
   claude.signedIn = (dir) => !out.has(dir ?? "default");
   const notes: HostNotification[] = [];
@@ -26,6 +29,7 @@ async function rig(out: Set<string>) {
       nameSessions: false,
       // As a served helm does: it then asks after each profile at start.
       resumeInterrupted: true,
+      ...(profileEmails ? { profileEmails } : {}),
     },
     newId: () => `id-${++next}`,
     resolveRepo: (dir) => ({ repoRoot: dir, externalGitDir: null }),
@@ -139,5 +143,45 @@ Deno.test("limits read after each turn only where events do not report them", as
   claude.emit(session.id, claudeEvents.result());
   await new Promise((resolve) => setTimeout(resolve, 0));
   assertEquals(reads, 0);
+  await host.stop();
+});
+
+Deno.test("a signed-out profile's prompt names the email it was last signed in to, after a restart", async () => {
+  const path = `${Deno.makeTempDirSync({ prefix: "helm-test-" })}/emails.db`;
+  const out = new Set<string>();
+  const first = await rig(out, new Store(path));
+  first.claude.account = {
+    email: "alice@example.com",
+    plan: "max",
+    organization: null,
+  };
+  await first.check("~/.claude-out");
+  assertEquals(
+    first.host.describe().signInEmails?.["~/.claude-out"],
+    "alice@example.com",
+  );
+  await first.host.stop();
+  // Signed out, and helm restarted: its provider names no account now.
+  out.add(outDir());
+  const second = await rig(out, new Store(path));
+  const described = second.host.describe();
+  assertEquals(described.signedOut, ["~/.claude-out"]);
+  assertEquals(described.accounts["~/.claude-out"], undefined);
+  assertEquals(
+    described.signInEmails?.["~/.claude-out"],
+    "alice@example.com",
+  );
+  await second.host.stop();
+});
+
+Deno.test("the config's profileEmails stands in until helm has seen the profile signed in", async () => {
+  const out = new Set([outDir()]);
+  const { host } = await rig(out, new Store(":memory:"), {
+    "~/.claude-out": "bob@example.com",
+  });
+  assertEquals(
+    host.describe().signInEmails?.["~/.claude-out"],
+    "bob@example.com",
+  );
   await host.stop();
 });

@@ -632,6 +632,8 @@ export interface HostConfig {
   topTierModels?: string[] | null;
   /** Profiles pinned to a colour on the page. Left out, by their names. */
   profileColors?: Record<string, number> | null;
+  /** The email each profile signs in with, before helm has seen one. */
+  profileEmails?: Record<string, string> | null;
   /** This helm's name, mark and colour, before the page sets any. */
   instance?: InstanceIdentity;
   /**
@@ -2876,6 +2878,15 @@ export class AgentHost implements HostApi {
     return this.#instance.identity();
   }
 
+  /** What each profile's sign-in prompt names: last seen, else configured. */
+  #signInEmails(): { signInEmails?: Record<string, string> } {
+    const emails = {
+      ...this.#config.profileEmails,
+      ...this.#store.profileEmails(),
+    };
+    return Object.keys(emails).length > 0 ? { signInEmails: emails } : {};
+  }
+
   describe(): HostDescription {
     const machines = this.#machines?.list() ?? [];
     return {
@@ -2885,6 +2896,7 @@ export class AgentHost implements HostApi {
       models: this.#pool.allModels(),
       accounts: this.#pool.accounts(),
       signedOut: this.#pool.signedOut(),
+      ...this.#signInEmails(),
       defaultSandbox: this.#config.defaultSandbox,
       recentDirectories: this.#folders(),
       directoryAliases: folderAliases(this.#store.recentRepoRoots()),

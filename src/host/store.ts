@@ -237,6 +237,13 @@ CREATE TABLE IF NOT EXISTS paused_profiles (
   paused_at TEXT NOT NULL,
   paused_by TEXT NOT NULL
 );
+-- The email each profile was last seen signed in to, as its provider
+-- reported it, so a sign-in prompt can name it after the login is gone.
+CREATE TABLE IF NOT EXISTS profile_emails (
+  profile TEXT PRIMARY KEY,
+  email TEXT NOT NULL,
+  seen_at TEXT NOT NULL
+);
 -- Whether a new session in a repository starts in a new linked worktree by
 -- default, as the user set it on the new-session form. Keyed by the primary
 -- checkout.
@@ -2711,6 +2718,28 @@ export class Store {
       this.#all("SELECT profile FROM paused_profiles").map((row) =>
         row.profile as string
       ),
+    );
+  }
+
+  /** The email each profile was last seen signed in to. */
+  profileEmails(): Record<string, string> {
+    return Object.fromEntries(
+      this.#all("SELECT profile, email FROM profile_emails").map((row) => [
+        row.profile as string,
+        row.email as string,
+      ]),
+    );
+  }
+
+  /** Remembers the email a profile's provider says it is signed in to. */
+  rememberProfileEmail(profile: string, email: string): void {
+    this.#run(
+      "INSERT INTO profile_emails (profile, email, seen_at) VALUES (?, ?, ?) " +
+        "ON CONFLICT(profile) DO UPDATE SET email = excluded.email, " +
+        "seen_at = excluded.seen_at",
+      profile,
+      email,
+      new Date().toISOString(),
     );
   }
 

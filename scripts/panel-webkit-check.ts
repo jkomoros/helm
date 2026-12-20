@@ -444,6 +444,7 @@ async function check(
       return {};
     },
   };
+  const agent = new http.Agent();
   const forwarded = (request: http.IncomingMessage) => {
     const headers = { ...request.headers };
     for (const name of Object.keys(headers)) {
@@ -458,6 +459,7 @@ async function check(
       headers["tailscale-user-login"] = LOGIN;
     }
     return {
+      agent,
       host: "127.0.0.1",
       port: server.port,
       method: request.method,
@@ -510,6 +512,7 @@ async function check(
   proxy.on("upgrade", (request, socket: Socket, head) => {
     const up = http.request(forwarded(request));
     up.on("upgrade", (answer, upSocket: Socket, upHead) => {
+      sockets.add(upSocket);
       const lines = [`HTTP/1.1 101 Switching Protocols`];
       for (let i = 0; i < answer.rawHeaders.length; i += 2) {
         lines.push(`${answer.rawHeaders[i]}: ${answer.rawHeaders[i + 1]}`);
@@ -556,11 +559,23 @@ async function check(
   } catch (error) {
     failures.push(`${label}: ${error}`);
   } finally {
-    await browser?.close().catch(() => {});
+    // No step of the tidying may hold the next run up.
+    const within = async (what: string, step: Promise<unknown>) => {
+      const late = await Promise.race([
+        step.then(() => false, () => false),
+        sleep(8000).then(() => true),
+      ]);
+      if (late) console.log(`[${label}] still ${what} after 8 s: left`);
+    };
+    await within("closing the browser", browser?.close() ?? Promise.resolve());
     for (const socket of sockets) socket.destroy();
-    await new Promise((resolve) => proxy.close(resolve));
-    await server.stop();
-    await host.stop();
+    agent.destroy();
+    await within(
+      "closing the proxy",
+      new Promise((resolve) => proxy.close(resolve)),
+    );
+    await within("stopping the server", server.stop());
+    await within("stopping the host", host.stop());
     store.close();
     for (const dir of [dataDir, base]) {
       await Deno.remove(dir, { recursive: true }).catch(() => {});
@@ -793,6 +808,11 @@ final class TouchTests: XCTestCase {
     XCTAssertTrue(answer.waitForExistence(timeout: 60), "the question's card shows")
     answer.tap()
     sleep(4)
+    // Turned on its side and back, before the keyboard is up.
+    XCUIDevice.shared.orientation = .landscapeLeft
+    sleep(4)
+    XCUIDevice.shared.orientation = .portrait
+    sleep(4)
     let box = safari.textFields["Or answer in words…"]
     XCTAssertTrue(box.waitForExistence(timeout: 20), "helm's box is in the sheet")
     box.tap()
@@ -1004,3 +1024,4 @@ if (failures.length) {
   Deno.exit(1);
 }
 console.log("all passed");
+Deno.exit(0);

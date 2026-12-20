@@ -748,7 +748,8 @@ Simulator), on loopback and by the other name:
   again with what was done in it, and one press of helm's Send.
 - _The soft keyboard_ (`touch`, upright). helm's box and Send are above the
   keyboard as soon as it is up, with the frame and what it would send.
-- _Turned on its side_ with no keyboard, the sheet keeps clear of the notch.
+- _Turned on its side_ with no keyboard, the sheet keeps clear of the notch,
+  with helm's box and Send on screen.
 
 **What was broken, and fixed here.**
 
@@ -757,7 +758,9 @@ Simulator), on loopback and by the other name:
   full-screen panel under an iPhone's keyboard is only its title and Back, the
   frame, what it would send, and helm's box and Send on one line
   (`:root[data-soft-keyboard]` in `styles.css`), and the field the keyboard came
-  for is brought into view (`main.ts`).
+  for is brought into view (`main.ts`). A phone on its side is as short, and put
+  helm's box and Send below the fold the same way: a screen 420px high or less
+  gets the same sheet.
 - Full screen of a panel that is not a question (a home, an open panel) ignored
   the keyboard and the notch: it now follows the visible screen and keeps inside
   the safe area, on every side.

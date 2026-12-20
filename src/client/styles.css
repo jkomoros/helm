@@ -3597,7 +3597,8 @@ details.bus[open] .bus-who {
  * With an iPhone's keyboard up the visible screen is half its height, and
  * a full-screen panel is only what answering needs: its title and the way
  * back on one line, the frame, what it would send, and helm's box and Send
- * on one line. The rest comes back with the keyboard down.
+ * on one line. The rest comes back with the keyboard down. The same on a
+ * screen as short without one: a phone held on its side.
  */
 :root[data-soft-keyboard] .held.panel-fullscreen .held-hint:not(.panel-stale):not(.panel-updated),
 :root[data-soft-keyboard] .held.panel-fullscreen .panel-question-facts,
@@ -3632,6 +3633,43 @@ details.bus[open] .bus-who {
 :root[data-soft-keyboard] .held.panel-fullscreen .held-actions input {
   flex: 1 1 0;
   min-width: 0;
+}
+
+@media (max-height: 420px) {
+  .held.panel-fullscreen .held-hint:not(.panel-stale):not(.panel-updated),
+  .held.panel-fullscreen .panel-question-facts,
+  .held.panel-fullscreen .panel-question-close,
+  .held.panel-fullscreen .held-head .badge,
+  .held.panel-fullscreen .clamp-toggle:not(.offer-toggle),
+  .held.panel-fullscreen .panel-sends {
+    display: none;
+  }
+
+  .held.panel-fullscreen .held-head {
+    flex-wrap: nowrap;
+  }
+
+  .held.panel-fullscreen .held-head strong {
+    flex: 1 1 0;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .held.panel-fullscreen .panel-frame {
+    flex: 1 1 0;
+    min-height: 80px;
+  }
+
+  .held.panel-fullscreen .held-actions {
+    flex-wrap: nowrap;
+  }
+
+  .held.panel-fullscreen .held-actions input {
+    flex: 1 1 0;
+    min-width: 0;
+  }
 }
 
 @media (max-width: 760px) {

@@ -204,6 +204,8 @@ export type ServerMessage =
   | { type: "landing"; landing: FamilyLanding }
   /** The answer to `burn`. */
   | { type: "burn"; report: BurnReport }
+  /** The answer to `ping`. */
+  | { type: "pong" }
   | { type: "error"; message: string };
 
 /** A command as the page sends it: the server fills in who issued it. */
@@ -258,6 +260,11 @@ export type ClientMessage =
    * only from a page on that Mac, when the user presses Choose.
    */
   | { type: "choose-folder"; near?: string }
+  /**
+   * Asks for a `pong`, so a page can tell a live socket from one a phone's
+   * change of network left dead without either end noticing.
+   */
+  | { type: "ping" }
   | { type: "command"; command: ClientCommand };
 
 /** Events sent when a session is opened cold, and per older page. */
@@ -809,6 +816,7 @@ export const MESSAGE_SCHEMAS: { [T in MessageType]: Shape<MessageBody<T>> } = {
   "claims": { claimId: optional(text(200)) },
   "directory": { cwd: text(4096) },
   "choose-folder": { near: optional(text(4096)) },
+  "ping": {},
 };
 
 /**

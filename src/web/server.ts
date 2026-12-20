@@ -394,6 +394,10 @@ export function createHandler(options: WebServerOptions) {
         });
         return;
       }
+      case "ping": {
+        send(connection, { type: "pong" });
+        return;
+      }
       case "burn": {
         send(connection, { type: "burn", report: host.burn() });
         return;

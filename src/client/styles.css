@@ -3818,28 +3818,101 @@ details.bus[open] .bus-who {
   }
 }
 
+/*
+ * One row: the text, then its action and its ×, aligned. The whitespace of
+ * the markup around the text is not shown (only the text itself keeps its
+ * line breaks), so a toast is as tall as its text, also on a phone.
+ */
 .toast {
   position: fixed;
   left: 50%;
-  bottom: 84px;
+  bottom: calc(84px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
-  max-width: min(560px, calc(100% - 32px));
-  padding: 9px 14px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(560px, calc(100vw - 24px));
+  padding: 9px 12px 9px 14px;
   border-radius: var(--radius);
   border: 1px solid var(--error);
   background: color-mix(in srgb, var(--error) 14%, var(--raised));
   color: var(--text);
   box-shadow: 0 4px 16px rgb(0 0 0 / 25%);
   font-size: 13.5px;
+  line-height: 1.4;
   z-index: 10;
-  white-space: pre-wrap;
+  white-space: normal;
   overflow-wrap: anywhere;
 }
 
+.toast-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-line;
+}
+
+.toast .nudge-close {
+  flex: none;
+  align-self: center;
+  display: inline-flex;
+  min-width: 0;
+  min-height: 0;
+  margin-left: 6px;
+  padding: 4px;
+  line-height: 1;
+}
+
+/* The socket is down: one small line at the top, not a toast per tap. */
+.reconnecting {
+  position: fixed;
+  top: calc(8px + env(safe-area-inset-top));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+  padding: 4px 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--muted);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 20%);
+  font-size: 12.5px;
+  white-space: nowrap;
+  z-index: 11;
+  pointer-events: none;
+}
+
+.reconnecting > span:not(.spinner) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.reconnecting .spinner {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--line);
+  border-top-color: var(--waiting);
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .reconnecting .spinner {
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+}
+
+/* Text with links and keycaps in it: inline, not a row of flex items. */
 .toast.sent {
+  display: block;
   border-color: var(--line);
   background: var(--raised);
-  white-space: normal;
 }
 
 .toast.sent a {

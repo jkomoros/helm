@@ -7788,6 +7788,13 @@ export class AgentHost implements HostApi {
     const external = origin.kind === "external";
     // Found before the prompt is appended: the agent's turn it answers.
     const context = human ? this.#lastAgentText(session.id) : null;
+    // Whether it asked the human anything: a prompt answers that. One to a
+    // session already working changes no status, so nothing else would
+    // tell the page, and an action it raised mid-turn would stand after
+    // Done until the turn ended.
+    const asked = this.#attentionOf(
+      this.#store.session(session.id) ?? session,
+    ).asks;
     const record = this.#append(
       session.id,
       helmEvent("helm.prompt", "user", text, {
@@ -7829,6 +7836,10 @@ export class AgentHost implements HostApi {
           : {}),
       }),
     );
+    if (asked) {
+      const now = this.#store.session(session.id);
+      if (now) this.#notify({ type: "session", session: this.#report(now) });
+    }
     if (!human || session.role === "claims") return;
     try {
       this.#claims.capture({

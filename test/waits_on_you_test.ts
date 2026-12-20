@@ -46,6 +46,39 @@ Deno.test("waiting_on_user puts the session in Needs you until the user replies"
   await r.host.stop();
 });
 
+Deno.test("Done on an action raised mid-turn clears it while the session still works", async () => {
+  const r = await rig();
+  const id = await r.start();
+  const seen: SessionRecord[] = [];
+  r.host.subscribe((note: HostNotification) => {
+    if (note.type === "session" && note.session.id === id) {
+      seen.push(note.session);
+    }
+  });
+  await r.driver.tool(id, "waiting_on_user", {
+    action: "Turn on remote automation in Safari. I carry on meanwhile.",
+  });
+  assertEquals(record(r, id).status, "working");
+  assertEquals(seen.at(-1)?.awaits?.kind, "action");
+  // Done while its turn still runs: the page hears at once that it is
+  // answered, with no status change to carry it.
+  await r.execute({
+    kind: "prompt",
+    sessionId: id,
+    text: "Done: Turn on remote automation in Safari. I carry on meanwhile.",
+    quick: true,
+  });
+  assertEquals(record(r, id).status, "working");
+  assertEquals(record(r, id).asks, false);
+  assertEquals(seen.at(-1)?.asks, false, JSON.stringify(seen.at(-1)));
+  assertEquals(seen.at(-1)?.awaits, undefined);
+  // A new action after it shows again.
+  await r.driver.tool(id, "waiting_on_user", { action: "Sign in to npm" });
+  assertEquals(seen.at(-1)?.awaits?.kind, "action");
+  assertEquals(record(r, id).asks, true);
+  await r.host.stop();
+});
+
 Deno.test("a sub-agent waiting on the user waits on the user, not its parent", async () => {
   const r = await rig();
   const parent = await r.start();

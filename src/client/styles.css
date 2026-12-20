@@ -106,6 +106,18 @@ body {
   overscroll-behavior: none;
 }
 
+/*
+ * No text inflation. iOS Safari in landscape enlarges a wide block of text it
+ * judges too small to read (a line in the overview's Work section came out at
+ * twice the size of its neighbours). helm sets its own sizes for a phone, so
+ * every font renders at the size the stylesheet gives it. Desktop browsers do
+ * not inflate, so nothing changes there.
+ */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
 body {
   position: fixed;
   inset: 0;

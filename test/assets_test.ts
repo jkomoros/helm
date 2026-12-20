@@ -35,3 +35,10 @@ Deno.test("only a change outside the server's modules goes live without a restar
   assertEquals(only("src/web/server.ts"), false);
   assertEquals(only("helm.config.example.json"), false);
 });
+
+Deno.test("the page turns off iOS text inflation", async () => {
+  const css = await Deno.readTextFile(`${projectDir}/src/client/styles.css`);
+  const rule = css.match(/\nhtml \{([^}]*)\}/)?.[1] ?? "";
+  assert(rule.includes("-webkit-text-size-adjust: 100%"), rule);
+  assert(/(^|[^-])text-size-adjust: 100%/.test(rule), rule);
+});

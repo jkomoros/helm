@@ -4342,6 +4342,27 @@ details.bus[open] .bus-who {
   font-size: 11.5px;
 }
 
+/* An id on one line, cut short with an ellipsis, its copy icon beside it. */
+.facts .session-id {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.facts .session-id > .mono {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.copy-msg.id-copy {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin: -2px 0;
+}
+
 .where-actions {
   display: flex;
   flex-wrap: wrap;

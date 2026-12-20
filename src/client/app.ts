@@ -334,7 +334,7 @@ import {
 } from "./attention.ts";
 import type { ReadingPlace, TranscriptView } from "./transcript-view.ts";
 import "./transcript-view.ts";
-import { writeClipboard } from "./copy.ts";
+import { plainCopyButton, writeClipboard } from "./copy.ts";
 import { copyRange } from "./clean-copy.ts";
 import type { Switcher } from "./switcher.ts";
 import "./switcher.ts";
@@ -9137,6 +9137,11 @@ export class HelmApp extends LitElement {
             <dd title="${session.updatedAt}">${ago(session.updatedAt)}</dd>
             <dt>Events</dt>
             <dd>${session.lastSeq.toLocaleString()}</dd>
+            <dt>Session ID</dt>
+            <dd class="session-id">
+              <span class="mono" title="${session.id}">${session.id}</span>
+              ${plainCopyButton(session.id, "id-copy")}
+            </dd>
           </dl>
           <p class="where-actions">
             ${session.role !== null ? nothing : html`

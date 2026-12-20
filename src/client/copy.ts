@@ -13,6 +13,11 @@ export const COPY_BUTTON = "copy-code";
 export const CODE_BLOCK = "code-block";
 /** The class of a message's button, which copies the text it was given. */
 export const COPY_MESSAGE = "copy-msg";
+/**
+ * Beside `COPY_MESSAGE`: the text goes as it is, with no rich flavour, as an
+ * id does, which no editor should paste as a paragraph.
+ */
+export const COPY_PLAIN = "copy-plain";
 
 const LABEL = "Copy";
 const DONE = "Copied";
@@ -87,6 +92,19 @@ export function copyButton(text: string, extra = ""): TemplateResult {
       .copyText="${text}"
     >${unsafeHTML(COPY_ICONS)}</button>
   `;
+}
+
+/** A quiet clipboard icon that copies an id, or other bare text, as it is. */
+export function plainCopyButton(text: string, extra = ""): TemplateResult {
+  return copyButton(text, `${COPY_PLAIN} ${extra}`.trim());
+}
+
+/**
+ * Whether a button's copy carries a rich flavour beside the plain one: a
+ * message's does, an id's does not.
+ */
+export function copiesRich(classes: Pick<DOMTokenList, "contains">): boolean {
+  return classes.contains(COPY_MESSAGE) && !classes.contains(COPY_PLAIN);
 }
 
 /**
@@ -200,7 +218,7 @@ if (typeof document !== "undefined") {
     // A message goes as its markdown, with the same drawn as bare HTML
     // beside it for an editor that pastes formatting (see clean-copy.ts).
     let rich: string | undefined;
-    if (button.classList.contains(COPY_MESSAGE) && messageHtml) {
+    if (copiesRich(button.classList) && messageHtml) {
       try {
         rich = messageHtml(text);
       } catch {

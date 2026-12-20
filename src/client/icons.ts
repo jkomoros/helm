@@ -63,6 +63,12 @@ const PATHS = {
     <path
       d="M6.5 2v2.5M9.5 2v2.5M6.5 11.5V14M9.5 11.5V14M2 6.5h2.5M2 9.5h2.5M11.5 6.5H14M11.5 9.5H14" />
   `,
+  // A sun: helm keeps the Mac awake.
+  sun: svg`
+    <circle cx="8" cy="8" r="2.8" />
+    <path
+      d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" />
+  `,
   // Spare quota, and the top-tier model: a four-pointed spark.
   spark: svg`
     <path fill="currentColor" stroke="none"

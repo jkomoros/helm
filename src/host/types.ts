@@ -2738,6 +2738,8 @@ export interface KeepAwakeStatus {
   locked?: boolean | null;
   /** Why, or why not, in one line: "Keeping awake: 3 agents working · …". */
   line: string;
+  /** The sidebar's terse label while holding: "Awake · 3 working". */
+  short?: string;
 }
 
 /** The user turns keep awake on or off. Belongs to no session. */

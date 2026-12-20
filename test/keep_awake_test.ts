@@ -43,6 +43,7 @@ Deno.test("decideKeepAwake holds while agents work on good power", () => {
     hold: true,
     display: false,
     line: "Keeping awake: 3 agents working · on 96 W power · 92%",
+    short: "Awake · 3 working",
   });
 });
 
@@ -76,6 +77,7 @@ Deno.test("decideKeepAwake keeps holding for the grace after work", () => {
     hold: true,
     display: false,
     line: "Keeping awake: agents finished 4 min ago · on 96 W power · 92%",
+    short: "Awake · done 4 min ago",
   });
   assertEquals(after(10).hold, false);
 });
@@ -351,6 +353,7 @@ Deno.test("decideKeepAwake keeps the display on only for recent browser work", (
       display: true,
       line:
         "Keeping awake: 3 agents working · on 96 W power · 92% · display on for browser work",
+      short: "Awake · 3 working",
     },
   );
   assertEquals(
@@ -422,4 +425,17 @@ Deno.test("helm_status says whether the screen is locked", () => {
   assert(status(true).includes("The Mac's screen is locked: GUI apps"));
   assert(status(false).includes("The Mac's screen is unlocked."));
   assert(!status(null).includes("screen is"));
+});
+
+Deno.test("the sidebar's awake line is terse; its tooltip has the detail", async () => {
+  const { awakeTitle } = await import("../src/client/limits-view.ts");
+  const title = awakeTitle({
+    on: true,
+    holding: true,
+    locked: true,
+    line: "Keeping awake: 4 agents working · on 94 W power · 80%",
+    short: "Awake · 4 working",
+  });
+  assert(title.includes("on 94 W power · 80%"));
+  assert(title.includes("The screen is locked."));
 });

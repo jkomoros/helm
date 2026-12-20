@@ -73,6 +73,8 @@ export interface KeepAwakeDecision {
   /** The hold keeps the display on too, for GUI work. */
   display: boolean;
   line: string;
+  /** The sidebar's terse label, while holding: "Awake · 3 working". */
+  short?: string;
 }
 
 const plural = (n: number, one: string, many: string) =>
@@ -95,13 +97,16 @@ export function decideKeepAwake(
   const { working, lastWorkAt, power, locked, now } = reading;
   const graceMs = config.graceMinutes * 60_000;
   let work: string;
+  let brief: string;
   if (working > 0) {
     work = plural(working, "agent working", "agents working");
+    brief = `${working} working`;
   } else if (lastWorkAt !== null && now - lastWorkAt < graceMs) {
     const minutes = Math.floor((now - lastWorkAt) / 60_000);
     work = minutes < 1
       ? "agents finished just now"
       : `agents finished ${minutes} min ago`;
+    brief = minutes < 1 ? "done just now" : `done ${minutes} min ago`;
   } else {
     return not("no agent is working");
   }
@@ -132,7 +137,12 @@ export function decideKeepAwake(
   const gui = reading.lastGuiAt ?? null;
   const display = gui !== null && now - gui < graceMs;
   if (display) parts.push("display on for browser work");
-  return { hold: true, display, line: `Keeping awake: ${parts.join(" · ")}` };
+  return {
+    hold: true,
+    display,
+    line: `Keeping awake: ${parts.join(" · ")}`,
+    short: `Awake · ${brief}`,
+  };
 }
 
 /** A running hold: a `caffeinate` process. */
@@ -198,6 +208,7 @@ export class KeepAwake {
   #lastWorkAt: number | null = null;
   #lastGuiAt: number | null = null;
   #line = "";
+  #short: string | undefined;
   #timer: ReturnType<typeof setInterval> | undefined;
   #reading = false;
   #stopped = false;
@@ -239,6 +250,7 @@ export class KeepAwake {
       display: this.#hold !== null && this.#display,
       locked: this.#locked,
       line: this.#line,
+      ...(this.#hold !== null && this.#short ? { short: this.#short } : {}),
     };
   }
 
@@ -298,7 +310,7 @@ export class KeepAwake {
     const working = this.#on ? this.#options.working() : 0;
     if (working > 0) this.#lastWorkAt = now;
     const before = this.status();
-    const { hold, display, line } = decideKeepAwake(
+    const { hold, display, line, short } = decideKeepAwake(
       this.#on,
       this.#hold !== null,
       {
@@ -321,10 +333,12 @@ export class KeepAwake {
     this.#line = hold && this.#hold === null && this.#failed
       ? "Not keeping awake: caffeinate would not start"
       : line;
+    this.#short = short;
     const after = this.status();
     if (
       force || after.on !== before.on || after.holding !== before.holding ||
-      after.line !== before.line || after.display !== before.display
+      after.line !== before.line || after.short !== before.short ||
+      after.display !== before.display
     ) this.#options.changed(after);
   }
 

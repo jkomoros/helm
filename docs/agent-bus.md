@@ -314,10 +314,10 @@ helm itself makes: see "The user's words, relayed" below.
   steer seen from another session, named by `of`: it is never a second steer.
 - **An outside program is not the user.** A command sent through `/api/v1` with
   a scoped token is issued by `token:<id>`, and `fromHuman` never passes it
-  (`docs/api-v1.md`). Its prompt is logged `external`, with helm's line before
-  it telling the agent whose words they are; `owner_messages` does not offer it,
-  it cannot be relayed as the user's words, it is not the user speaking to a
-  child, and it never gives a family its unattended turns back.
+  (`docs/api-tokens.md`). Its prompt is logged `external`, with helm's line
+  before it telling the agent whose words they are; `owner_messages` does not
+  offer it, it cannot be relayed as the user's words, it is not the user
+  speaking to a child, and it never gives a family its unattended turns back.
 - **To the provider**, only what the user typed to this session is stamped
   `origin: {kind: "human"}`. A bus message, also one carrying the user's words,
   is a `peer`'s. What helm writes itself (the note after a restart, a failed

@@ -488,7 +488,7 @@ process.
 
 - `api-v1.ts`: `/api/v1`, for other programs, with scoped tokens (`tokens.ts`).
   What a token sends is an outside program's input, never the user's:
-  [docs/api-v1.md](docs/api-v1.md).
+  [docs/api-tokens.md](docs/api-tokens.md).
 
 - `server.ts`: the shell page, the bundled script, and one WebSocket per page.
   Nothing polls.

@@ -449,6 +449,7 @@ Deno.test("/api/v1 input from a token is an outside program's; the local key's i
       name: "nightly runner",
       workspace: "proj-a",
       scopes: ["read", "sessions:write", "needs:resolve"],
+      dirs: [cwd],
     });
     const viaToken = new HelmClient({
       baseUrl: r.baseUrl,
@@ -470,7 +471,6 @@ Deno.test("/api/v1 input from a token is an outside program's; the local key's i
       cwd,
       title: "Report",
       prompt: "run the report",
-      trustDirectory: true,
     });
     const sessionId = started.sessionId!;
     assertEquals(origins(sessionId), [external]);

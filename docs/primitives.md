@@ -40,10 +40,10 @@ read for steers, pass a gate that asks for the user, are offered by
 weakens as it travels (`docs/agent-bus.md`, "Authority").
 
 **Where it falls short.** Nothing known. Input through `/api/v1` with a scoped
-token used to be logged as the human's; it is now `external` (`docs/api-v1.md`).
-Two edges remain: prompts a token sent before that are in the log as `human` and
-are read as written, and the Codex and ACP drivers' own wording of a denial
-still says "the user".
+token used to be logged as the human's; it is now `external`
+(`docs/api-tokens.md`). Two edges remain: prompts a token sent before that are
+in the log as `human` and are read as written, and the Codex and ACP drivers'
+own wording of a denial still says "the user".
 
 ## 3. Start: a session is born from a recipe, by a known origin
 
@@ -59,8 +59,9 @@ more than its parent, another repository waits for the user's tap.
 
 **Where it falls short.**
 
-- A scoped token can start a session in any directory. A known deviation, being
-  closed.
+- A scoped token used to start a session in any directory; it is now confined to
+  the directories named when it was minted (`docs/api-tokens.md`). Templates are
+  not yet something a token can be confined to.
 - Two kinds of session are made without the command: the tool-less sessions helm
   runs for claims, and a sub-agent promoted to a session of its own
   (`promote-subagent`). Both call `Store.createSession()` directly.

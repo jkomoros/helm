@@ -51,7 +51,17 @@ Deno.test("paths go into the JSON by dots, indexes and quoted keys", () => {
     "kind",
   ]);
   assertEquals(parsePath('a["x\\"y"]'), ["a", 'x"y']);
-  for (const bad of ["", "a..b", "a.", "a[", "a[x]"]) {
+  for (
+    const bad of [
+      "",
+      "a..b",
+      "a.",
+      "a[",
+      "a[x]",
+      "__proto__.polluted",
+      'a["constructor"].prototype',
+    ]
+  ) {
     assertThrows(() => parsePath(bad), ConfigChangeError);
   }
 });
@@ -332,6 +342,25 @@ Deno.test("a restart helm cannot do is said, and the change still stands", async
         e.kind === "helm.note" && e.text?.includes("could not restart")
       ),
     );
+  } finally {
+    await r.host.stop();
+    f.remove();
+  }
+});
+
+Deno.test("a config that moved since the proposal is not applied", async () => {
+  const { r, f, restarts } = await configRig();
+  try {
+    const id = await proposing(r, [{ path: "browser.enabled", value: true }]);
+    // Someone turned it on by hand meanwhile.
+    Deno.writeTextFileSync(
+      f.file,
+      JSON.stringify({ port: 4780, browser: { enabled: true } }),
+    );
+    const receipt = await r.execute({ kind: "apply-config", sessionId: id });
+    assertEquals(receipt.status, "failed");
+    assertStringIncludes(receipt.error?.message ?? "", "propose it again");
+    assertEquals(restarts, []);
   } finally {
     await r.host.stop();
     f.remove();

@@ -4942,7 +4942,7 @@ export class AgentHost implements HostApi {
     }
     let applied: ReturnType<typeof applyChange>;
     try {
-      applied = applyChange(files, ask.edits);
+      applied = applyChange(files, ask.edits, new Date(), ask.diff);
     } catch (error) {
       throw new CommandError(
         "config-change",

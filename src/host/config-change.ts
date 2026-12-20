@@ -93,6 +93,14 @@ export function parsePath(path: string): (string | number)[] {
     if (path[end] === "." && i === path.length) fail("an empty key");
   }
   if (segments.length === 0) fail("it is empty");
+  // Not keys of the config, but ways into every object's prototype.
+  if (
+    segments.some((s) =>
+      s === "__proto__" || s === "constructor" || s === "prototype"
+    )
+  ) {
+    fail("__proto__, constructor and prototype are not config keys");
+  }
   return segments;
 }
 
@@ -323,10 +331,18 @@ export function applyChange(
   files: ConfigFiles,
   edits: readonly ConfigEdit[],
   now: Date = new Date(),
+  /** The diff the user saw: refused if the file has moved since. */
+  shown?: readonly ConfigDiffRow[],
 ): { backup: string | null; diff: ConfigDiffRow[] } {
   const before = readRaw(files.file);
   const after = applyEdits(before, edits);
   const diff = diffEdits(before, after, edits);
+  if (shown && JSON.stringify(diff) !== JSON.stringify(shown)) {
+    throw new ConfigChangeError(
+      "helm.config.json changed since this was proposed, so it would not " +
+        "do what the card shows. Ask the agent to propose it again.",
+    );
+  }
   const problem = configProblem(after, files.baseDir);
   if (problem !== null) {
     throw new ConfigChangeError(`helm would not start on it: ${problem}`);

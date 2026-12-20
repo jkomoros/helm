@@ -73,8 +73,11 @@ const KIT = " Ready-made parts save you writing the common ones, and keep " +
   '"description":"...", "preview":"<b>html</b>"}]\' multiple> ' +
   'for option cards, one or several; <helm-checklist name="keep" ' +
   "items='[...]' checked='[...]'> to tick items; and <helm-send " +
-  'label="Use these">, which sends one object of every named part\'s and ' +
-  "input's value, by name. Items are strings or {id, label, description}. " +
+  'label="Use these">, which draws no button: it offers helm one object ' +
+  "of every named part's and input's value, by name, as the user works, " +
+  'and helm\'s own Send takes its label (add require="why" for names ' +
+  "that must be filled in first). Items are strings or {id, label, " +
+  "description}. " +
   '<helm-media name="cut" src="renders/cut.mp4"> plays a video, sound or ' +
   "image by path; its value is {t: seconds}, so a note sent beside it is a " +
   'comment at a timecode. An option of helm-choices takes "media": a path, ' +
@@ -90,11 +93,13 @@ const DESCRIPTION = "Shows the user a page you write, and waits for what " +
   "inline <style> and <script>; it can load nothing from the network. " +
   "Inline a small image as a data: URL; a video, sound or image file in " +
   "your working directory or repository, of any size, loads by path: set " +
-  '`src` to `helm.media("renders/take_a.mp4")` (no SVG). Your script ' +
-  "sends with " +
-  "`helm.send(value)`, where value is anything JSON can carry " +
-  `(${PANEL_DATA_MAX / 1024} KB at most); the user then confirms it in ` +
-  "helm. The page may be reloaded at any time (when the user's page " +
+  '`src` to `helm.media("renders/take_a.mp4")` (no SVG). The page ' +
+  "never sends, so draw no send button: each time the user's answer " +
+  "changes, call `helm.offer(value, {label, missing})`, where value is " +
+  `anything JSON can carry (${PANEL_DATA_MAX / 1024} KB at most). helm ` +
+  "shows it below the page, and the user sends it with helm's own " +
+  "button, named by `label`, in one click; `missing` says why it is not " +
+  "ready yet. The page may be reloaded at any time (when the user's page " +
   "reloads, or the panel moves), so keep what the user did with " +
   '`helm.save(value)` and draw from `helm.on("state", (saved) => ...)`, ' +
   "which is called once at load with what was saved, or null. " +
@@ -114,8 +119,9 @@ const OPEN_DESCRIPTION = "Opens a page you write and leaves it open, so " +
   "as for show_panel: `html_path` for a file a tool wrote, or `html`; " +
   "inline <style> and <script>, nothing from the " +
   "network, `helm.media(path)` for a media file's `src`, " +
-  "`helm.send(value)` to send (the user confirms each send in " +
-  'helm), `helm.save()` and `helm.on("state")` to survive a reload, ' +
+  "`helm.offer(value)` for what helm's own Send would send (no send " +
+  'button of your own), `helm.save()` and `helm.on("state")` to survive ' +
+  "a reload, " +
   "and helm's colours as CSS variables. Your script can also " +
   'receive what you push with update_panel: `helm.on("data", (value) => ' +
   "...)`, and `helm.data` holds the newest. Use it for a board of " +

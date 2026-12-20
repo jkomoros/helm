@@ -1,7 +1,8 @@
 /**
  * Ready-made parts for a panel's page, so an agent can build a common panel
  * in a few lines instead of writing it all: a ranked list, option cards, a
- * checklist, a media player, and a send button that gathers them. Each keeps its own state
+ * checklist, a media player, and a mark that offers helm their values to
+ * send (helm's own Send sends them). Each keeps its own state
  * across a reload, through the bridge's hook (`panel-page.ts`). See
  * `docs/agent-panels.md`, Step 4.
  *
@@ -314,19 +315,74 @@ const SCRIPT = String.raw`
   }
 
   /**
-   * <helm-send label="Use these">: sends one object of every named part's
-   * value and every named input's, by name, with helm.send.
+   * <helm-send label="Use these">: says which answer the page gives. It
+   * draws no button: it offers helm one object of every named part's value
+   * and every named input's, by name, each time one changes (helm.offer),
+   * and helm's own Send, outside the page, takes its label. The offer is
+   * not ready while nothing is filled in (unless allow-empty), while a name
+   * in require="why pick" is empty, or while its check(values) function
+   * gives a reason.
    */
+  let sender = null;
+  let offered;
+  let scheduled = false;
+  const empty = (value) =>
+    value == null || value === "" ||
+    (Array.isArray(value) && value.length === 0);
+  const report = () => {
+    scheduled = false;
+    if (!sender || !sender.isConnected) return;
+    const values = collect();
+    let missing = "";
+    try {
+      const said = typeof sender.check === "function"
+        ? sender.check(values)
+        : null;
+      if (typeof said === "string" && said) missing = said;
+    } catch (error) {
+      console.error(error);
+    }
+    if (!missing) {
+      const needed = (sender.getAttribute("require") || "").split(/\s+/)
+        .filter((name) => name && empty(values[name]));
+      if (needed.length > 0) missing = "Still needed: " + needed.join(", ");
+      else if (
+        !sender.hasAttribute("allow-empty") &&
+        Object.values(values).every(empty)
+      ) missing = "Nothing filled in yet";
+    }
+    const label = sender.getAttribute("label") || "";
+    const text = JSON.stringify([values, label, missing]);
+    if (text === offered) return;
+    offered = text;
+    helm.offer(values, { label, missing });
+  };
+  const schedule = () => {
+    if (scheduled) return;
+    scheduled = true;
+    setTimeout(report, 0);
+  };
   class Send extends HTMLElement {
     connectedCallback() {
-      if (this.drawn) return;
-      this.drawn = true;
-      const button = el("button", "hk-send", this.getAttribute("label") || "Send");
-      button.type = "button";
-      button.onclick = () => helm.send(collect());
-      this.append(button);
+      if (!this.drawn) {
+        this.drawn = true;
+        const label = this.getAttribute("label") || "Send";
+        this.append(el("div", "hk-send-note",
+          "Send with \u201c" + label + "\u201d, below this page."));
+      }
+      if (!sender || !sender.isConnected) sender = this;
+      schedule();
+    }
+    /** Offers again, after a value was set from script. */
+    refresh() {
+      schedule();
     }
   }
+  for (const type of ["input", "change"]) {
+    document.addEventListener(type, schedule, true);
+  }
+  document.addEventListener("DOMContentLoaded", schedule);
+  kit.onRestore(schedule);
 
   /** Every named part's and input's value, by name. */
   function collect() {
@@ -391,9 +447,7 @@ img.hk-media { width: auto; max-width: 100%; }
 .hk-preview { border-radius: 6px; overflow: hidden; }
 .hk-checklist { display: flex; flex-direction: column; gap: 4px; }
 .hk-check { display: flex; gap: 8px; align-items: baseline; cursor: pointer; }
-.hk-send { margin-top: 4px; padding: 6px 14px; border: 0; border-radius: 6px;
-  background: var(--accent); color: white; font: inherit; font-weight: 600;
-  cursor: pointer; }
+.hk-send-note { margin-top: 4px; font-size: 12.5px; color: var(--muted); }
 `;
 
 /** The parts, put in a panel's page after the bridge and before the agent's. */

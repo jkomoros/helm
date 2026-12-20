@@ -139,6 +139,8 @@ export interface DecisionsCtx {
     always?: boolean,
   ): void;
   panelSend(panel: OpenPanel, card: HTMLElement): void;
+  /** The pointer went down on a panel's Send. */
+  pressSend(panelId: string): void;
   closePanel(panel: OpenPanel): void;
 }
 
@@ -1172,6 +1174,7 @@ export function heldCardView(ctx: DecisionsCtx, act: HeldAct): TemplateResult {
     draft: (key) => ctx.draft(key),
     setDraft: (key, value) => ctx.setDraft(key, value),
     refresh: () => ctx.refresh(),
+    press: (id) => ctx.pressSend(id),
   });
 }
 
@@ -1189,6 +1192,7 @@ export function openPanelCardView(
     expanded: ctx.expandedHeld,
     toggle: (key) => ctx.toggleHeld(key),
     send: (card) => ctx.panelSend(panel, card),
+    press: () => ctx.pressSend(panel.id),
     close: () => ctx.closePanel(panel),
   });
 }

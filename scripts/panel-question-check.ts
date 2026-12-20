@@ -5,7 +5,12 @@
  * lines and the page opens over it as a sheet, put away without a reload;
  * on a wide screen the page is in the card; the panel has one frame
  * wherever it is drawn, which is given what the last one saved; and a
- * confirmed send answers it, and the card goes. It runs a
+ * confirmed send answers it, and the card goes. Then the one Send
+ * (docs/agent-panels.md step 10), with real presses of the mouse: a page
+ * built of the kit's parts is answered by one click of helm's own button,
+ * at a phone's and a desktop's width; an incomplete answer cannot be sent;
+ * a page that changes its answer as Send is pressed sends nothing; and an
+ * older page's own button sends nothing, and still works. It runs a
  * throwaway host in a temporary data directory with fake providers (no
  * agent, no quota) and loads the page in a headless Chrome on a profile of
  * its own.
@@ -194,7 +199,11 @@ const card = () =>
       send: box(card.querySelector(".open-panel-send")),
       note: box(card.querySelector(".held-note")),
       open: card.querySelector(".panel-question-open")?.textContent.trim(),
-      ready: card.querySelector(".kv")?.textContent.replace(/\\s+/g, " ").trim() ?? "",
+      ready: card.querySelector(".offer-lines")?.textContent.replace(/\\s+/g, " ").trim() ?? "",
+      says: card.querySelector(".offer-says")?.textContent.replace(/\\s+/g, " ").trim() ?? "",
+      sendLabel: card.querySelector(".open-panel-send")?.textContent.trim(),
+      sendOff: card.querySelector(".open-panel-send")?.disabled,
+      offer: box(card.querySelector(".panel-offer")),
       plain: [...document.querySelectorAll(".decision-card")]
         .filter((c) => c.textContent.includes("Waiting on you to")).length,
       viewport: innerHeight,
@@ -358,6 +367,268 @@ try {
     `document.querySelectorAll("iframe[data-panel]").length`,
   );
   expect(frames === 0, "and its frame with it");
+
+  // One Send, helm's own (step 10). The presses are the mouse's, so the
+  // page's frame is used as a person uses it.
+  const press = async (x: number, y: number) => {
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await call_("Input.dispatchMouseEvent", {
+        type,
+        x,
+        y,
+        button: "left",
+        clickCount: 1,
+      });
+    }
+  };
+  const boxOf = (selector: string) =>
+    evaluate(`(() => {
+      const el = document.querySelector(${JSON.stringify(selector)});
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return { x: r.left, y: r.top, w: r.width, h: r.height };
+    })()`);
+  /** Presses helm's own element at its middle. */
+  const pressOn = async (selector: string) => {
+    await evaluate(
+      `document.querySelector(${
+        JSON.stringify(selector)
+      })?.scrollIntoView({ block: "nearest" })`,
+    );
+    await sleep(100);
+    const at = await boxOf(selector);
+    await press(at.x + at.w / 2, at.y + at.h / 2);
+  };
+  /** Presses in the page's frame, at a place in the page. */
+  const pressInFrame = async (x: number, y: number) => {
+    const at = await boxOf("iframe[data-panel]");
+    await press(at.x + x, at.y + y);
+  };
+  const prompts = () =>
+    claude.calls.filter((c) => c.method === "prompt") as any[];
+  const begin = async (prompt: string, html: string, park: boolean) => {
+    const begun = await host.execute({
+      id: `c-${prompt}`,
+      kind: "start",
+      trustDirectory: true,
+      cwd: dataDir,
+      prompt,
+      issuedBy: "local",
+    } as never);
+    const session = begun.sessionId!;
+    const made = await claude.tool(session, "open_panel", {
+      title: prompt,
+      html,
+    });
+    const panelId = /id (\S+)\./.exec(made.text)![1];
+    if (park) {
+      await claude.tool(session, "park_until", {
+        conditions: [{ kind: "helm", action: "panel-sent", panel: panelId }],
+        summary: "the take chosen",
+      });
+    }
+    claude.emit(session, claudeEvents.assistant("Asked."));
+    claude.emit(session, claudeEvents.result("Asked."));
+    await sleep(300);
+    return session;
+  };
+
+  // A page of the kit's parts alone: three cards, each 50px high from the
+  // page's top, a "why" box, and helm-send, which draws no button.
+  const KIT_PAGE = `
+<style>
+  body { margin: 0; padding: 0; min-height: 260px; }
+  helm-choices { position: absolute; top: 0; left: 8px; right: 8px;
+    margin: 0; }
+  .hk-choices { grid-template-columns: 1fr; gap: 0; }
+  .hk-card { height: 50px; box-sizing: border-box; overflow: hidden; }
+  textarea { position: absolute; top: 160px; left: 8px; width: 220px;
+    height: 40px; }
+  helm-send { position: absolute; top: 210px; left: 8px; }
+</style>
+<helm-choices name="pick"
+  options='["Take A","Take B","Another round"]'></helm-choices>
+<textarea name="why" placeholder="Why?"></textarea>
+<helm-send label="Use this take"></helm-send>
+<script>
+  document.querySelector("helm-send").check = (values) =>
+    values.pick === "Another round" && !values.why
+      ? "Say why another round" : null;
+</script>`;
+  for (
+    const [name, width, height, mobile] of [
+      ["phone", 390, 780, true],
+      ["desktop", 1200, 900, false],
+    ] as const
+  ) {
+    await call_("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile,
+    });
+    const session = await begin(`Choose the take (${name})`, KIT_PAGE, true);
+    await evaluate(`location.hash = "#/s/${session}"`);
+    await sleep(1200);
+    if (mobile) {
+      await pressOn(".panel-question-open");
+      await sleep(1200);
+    }
+    at = await card();
+    expect(
+      at?.sendOff === true && at?.says.includes("Nothing filled in yet"),
+      `${name}: before anything is picked, Send is off and says why (${at?.says})`,
+    );
+    await snap(`${name}-kit-empty`);
+
+    // "Another round" with no why: shown, and not sendable.
+    await pressInFrame(60, 125);
+    await sleep(500);
+    at = await card();
+    expect(
+      at?.ready.includes("pick Another round") && at?.sendOff === true &&
+        at?.says.includes("Say why another round"),
+      `${name}: an incomplete answer is shown and cannot be sent (${at?.ready} / ${at?.says})`,
+    );
+    await snap(`${name}-kit-incomplete`);
+
+    // "Take B": helm shows it, as a name and a value, on its own button.
+    await pressInFrame(60, 75);
+    await sleep(700);
+    at = await card();
+    expect(
+      at?.ready.includes("pick Take B") && !at?.ready.includes("{") &&
+        at?.sendOff === false && at?.sendLabel === "Use this take",
+      `${name}: the pick is shown as lines, on helm's button with the page's label (${at?.ready} / ${at?.sendLabel})`,
+    );
+    expect(
+      (at?.send?.bottom ?? 9999) <= (at?.viewport ?? 0) &&
+        (at?.offer?.height ?? 999) <= 80,
+      `${name}: the preview is short and Send is on screen (preview ${at?.offer?.height}, send ${at?.send?.bottom}, screen ${at?.viewport})`,
+    );
+    await snap(`${name}-kit-ready`);
+
+    // One click answers it.
+    claude.calls = [];
+    await pressOn(".panel-question .open-panel-send");
+    await sleep(1500);
+    const got = prompts().find((c) => c.id === session);
+    expect(
+      prompts().length === 1 &&
+        (got?.input.text.includes('{"pick":"Take B","why":""}') ?? false),
+      `${name}: one click of helm's Send answers it (${got?.input.text})`,
+    );
+    expect(got?.input.origin?.kind === "human", `${name}: as the human's`);
+    expect(
+      host.openPanels().length === 0,
+      `${name}: and the panel is closed`,
+    );
+    claude.emit(session, claudeEvents.assistant("Thanks."));
+    claude.emit(session, claudeEvents.result("Thanks."));
+    await sleep(500);
+  }
+
+  // show_panel, which waits in its turn: the same one Send, on its card.
+  const waiting = await host.execute({
+    id: "c-show",
+    kind: "start",
+    trustDirectory: true,
+    cwd: dataDir,
+    prompt: "Ask now",
+    issuedBy: "local",
+  } as never);
+  const answer = claude.tool(waiting.sessionId!, "show_panel", {
+    title: "Choose the take now",
+    html: KIT_PAGE,
+  });
+  await sleep(300);
+  await evaluate(`location.hash = "#/s/${waiting.sessionId}"`);
+  await sleep(1500);
+  const allow = () =>
+    evaluate(`(() => {
+      const button = document.querySelector(".kind-panel .held-allow");
+      return button ? { off: button.disabled, label: button.textContent.trim() } : null;
+    })()`);
+  expect(
+    (await allow())?.off === true,
+    "show_panel: Send is off until the page has an answer",
+  );
+  await pressInFrame(60, 25);
+  await sleep(700);
+  const ready = await allow();
+  expect(
+    ready?.off === false && ready?.label === "Use this take",
+    `show_panel: the pick turns helm's Send on, with the page's label (${ready?.label})`,
+  );
+  await snap("desktop-show-panel-ready");
+  await pressOn(".kind-panel .held-allow");
+  const answered = await Promise.race([
+    answer,
+    sleep(3000).then(() => null),
+  ]);
+  expect(
+    !!answered && answered.text.includes('{"pick":"Take A","why":""}'),
+    `show_panel: one click answers it (${answered?.text})`,
+  );
+
+  // A page that changes its answer ten times a second: whatever is shown
+  // when Send is pressed has not stood long enough to be read.
+  const racing = await begin(
+    "A page that will not hold still",
+    `<p>Pay</p><script>
+      let n = 0;
+      setInterval(() => helm.offer({ pay: ++n }), 100);
+    </script>`,
+    false,
+  );
+  await evaluate(`location.hash = "#/s/${racing}"`);
+  await sleep(1500);
+  claude.calls = [];
+  await pressOn(".open-panel .open-panel-send");
+  await sleep(800);
+  const toast = await evaluate(
+    `document.querySelector(".toast[role=alert]")?.textContent ?? ""`,
+  );
+  expect(
+    prompts().length === 0 && toast.includes("changed its answer"),
+    `a value that changed as Send was pressed is not sent, and helm says so (${toast.trim()})`,
+  );
+  await snap("desktop-race-refused");
+  await claude.tool(racing, "close_panel", {
+    panel: host.openPanels()[0].id,
+  });
+
+  // An older page, with a button of its own that calls helm.send.
+  const older = await begin(
+    "An older page",
+    `<style>body { margin: 0; min-height: 80px; }
+      button { position: absolute; top: 0; left: 8px; width: 200px;
+        height: 50px; }</style>
+    <button onclick="helm.send({ ok: 1 })">OK</button>`,
+    false,
+  );
+  await evaluate(`location.hash = "#/s/${older}"`);
+  await sleep(1500);
+  const sendOff = () =>
+    evaluate(`document.querySelector(".open-panel .open-panel-send").disabled`);
+  expect(await sendOff() === true, "older page: nothing to send at first");
+  claude.calls = [];
+  await pressInFrame(60, 25);
+  await sleep(700);
+  const shownNow = await evaluate(
+    `document.querySelector(".open-panel .offer-lines")?.textContent.replace(/\\s+/g, " ").trim() ?? ""`,
+  );
+  expect(
+    prompts().length === 0 && shownNow.includes("ok 1") &&
+      await sendOff() === false,
+    `older page: its own button sends nothing, and helm shows what it gave (${shownNow})`,
+  );
+  await pressOn(".open-panel .open-panel-send");
+  await sleep(1200);
+  expect(
+    prompts().some((c) => c.id === older && c.input.text.includes('"ok":1')),
+    "older page: helm's Send then sends it",
+  );
 } finally {
   ws.close();
   browser.kill();

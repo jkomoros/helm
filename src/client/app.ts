@@ -163,6 +163,13 @@ import {
 } from "./dashboard-view.ts";
 import { openPanelNote, panelState } from "./panel-view.ts";
 import {
+  parseShown,
+  readOffer,
+  type SendPlan,
+  sendPlan,
+  takeOffer,
+} from "./panel-offer.ts";
+import {
   type Home,
   homeHash,
   homePage,
@@ -2692,18 +2699,53 @@ export class HelmApp extends LitElement {
       message.state.length <= PANEL_DATA_MAX
     ) {
       this.#drafts.set(panelState(frame), message.state);
-    } else if (
-      message.helm === "send" && typeof message.data === "string" &&
-      message.data.length <= PANEL_DATA_MAX
-    ) {
-      try {
-        JSON.parse(message.data);
-      } catch {
-        return;
-      }
-      this.#drafts.set(panelDraft(id), message.data);
+    } else {
+      // What the page's answer is now: kept, and drawn in helm's own part
+      // of the card, where the one Send is. Nothing is sent by it.
+      const offer = readOffer(message, PANEL_DATA_MAX);
+      if (offer === undefined) return;
+      const key = panelDraft(id);
+      const kept = takeOffer(
+        parseShown(this.#drafts.get(key)),
+        offer,
+        Date.now(),
+      );
+      if (kept === null) this.#drafts.clear(key);
+      else this.#drafts.set(key, kept);
       this.requestUpdate();
+      // A page's own button (`helm.send`) sends nothing either: helm shows
+      // where its Send is. The focus stays where it was, so a key meant
+      // for the page cannot press it.
+      if (message.helm === "send") {
+        this.updateComplete.then(() => {
+          const card = frame.closest<HTMLElement>(".held");
+          const send = card?.querySelector<HTMLElement>(
+            ".open-panel-send, .held-allow",
+          );
+          send?.scrollIntoView({ block: "nearest" });
+          const shown = card?.querySelector<HTMLElement>(".panel-offer");
+          shown?.classList.remove("pulse");
+          void shown?.offsetWidth;
+          shown?.classList.add("pulse");
+        });
+      }
     }
+  }
+
+  /** When the pointer went down on a panel's Send, and which panel's. */
+  #sendPressed: { id: string; at: number } | null = null;
+
+  /** `sendPlan` for a panel, from what its card shows now. */
+  #planSend(id: string, words: string | undefined): SendPlan {
+    const pressed = this.#sendPressed;
+    this.#sendPressed = null;
+    const now = Date.now();
+    return sendPlan(
+      parseShown(this.#drafts.get(panelDraft(id))),
+      words ?? "",
+      now,
+      pressed?.id === id && now - pressed.at < 5000 ? pressed.at : undefined,
+    );
   }
 
   // Reloading without losing anything
@@ -2712,6 +2754,8 @@ export class HelmApp extends LitElement {
     this.#lastInput = Date.now();
     const field = event.target as HTMLInputElement;
     if (!field.dataset?.draft) return;
+    // Words beside a panel change what its Send sends, and says.
+    if (field.classList.contains("held-note")) this.requestUpdate();
     const group = field.type === "radio"
       ? [...this.querySelectorAll<HTMLInputElement>("input[type=radio]")]
         .filter((other) => other.name === field.name)
@@ -4482,12 +4526,13 @@ export class HelmApp extends LitElement {
     const view = heldView(act);
     let panelData: string | undefined;
     if (view.kind === "panel" && decision === "allow") {
-      const data = this.#drafts.get(panelDraft(act.id));
-      panelData = typeof data === "string" ? data : undefined;
-      if (panelData === undefined && !note?.trim()) {
-        this.#fail("Use the panel first, or write something to the agent.");
+      // What the card shows, never what the page says after the press.
+      const plan = this.#planSend(act.id, note);
+      if (plan.kind === "refuse") {
+        this.#fail(plan.why);
         return;
       }
+      panelData = plan.data;
     }
     if (view.kind === "questions" && decision === "allow") {
       // From the drafts, which every keystroke and pick is written to: they
@@ -7692,6 +7737,9 @@ export class HelmApp extends LitElement {
       panels: this.#panels,
       compact: this.#compact.matches,
       panelSend: (panel, card) => this.#panelSend(panel, card),
+      pressSend: (id) => {
+        this.#sendPressed = { id, at: Date.now() };
+      },
       closePanel: (panel) =>
         this.#command({
           kind: "panel-close",
@@ -7796,21 +7844,28 @@ export class HelmApp extends LitElement {
   /** Sends what an open panel gave, with the human's words, if any. */
   async #panelSend(panel: OpenPanel, card: HTMLElement): Promise<void> {
     const box = card.querySelector<HTMLInputElement>(".held-note");
-    const note = box?.value.trim() || undefined;
-    const data = this.#drafts.get(panelDraft(panel.id));
-    if (typeof data !== "string" && !note) {
-      this.#fail("Use the panel first, or write something to the agent.");
+    // What the card shows, never what the page says after the press.
+    const plan = this.#planSend(panel.id, box?.value);
+    if (plan.kind === "refuse") {
+      this.#fail(plan.why);
       return;
     }
+    const { data, note } = plan;
     const receipt = await this.#command({
       kind: "panel-send",
       sessionId: panel.sessionId,
       panelId: panel.id,
-      ...(typeof data === "string" ? { data } : {}),
+      ...(data !== undefined ? { data } : {}),
       note,
     }, panel.id);
     if (receipt.status === "succeeded") {
-      this.#drafts.clear(panelDraft(panel.id));
+      // The page's answer stands until the page changes it: it is marked
+      // as sent, and can be sent again.
+      const key = panelDraft(panel.id);
+      const shown = parseShown(this.#drafts.get(key));
+      if (shown && data !== undefined && shown.offer.data === data) {
+        this.#drafts.set(key, JSON.stringify({ ...shown, sent: true }));
+      }
       this.#drafts.clear(openPanelNote(panel.id));
       if (box) box.value = "";
       this.requestUpdate();

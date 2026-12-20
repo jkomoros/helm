@@ -1,10 +1,11 @@
 # Agent panels
 
-Status: steps 1 to 8 built (see [Step 1, as built](#step-1-as-built),
+Status: steps 1 to 10 built (see [Step 1, as built](#step-1-as-built),
 [Step 2, as built](#step-2-as-built), [Step 3, as built](#step-3-as-built),
 [Step 4, as built](#step-4-as-built), [Step 5, as built](#step-5-as-built),
-[Step 6, as built](#step-6-as-built), [Step 7, as built](#step-7-as-built) and
-[Step 8, as built](#step-8-as-built)); the rest is design.
+[Step 6, as built](#step-6-as-built), [Step 7, as built](#step-7-as-built),
+[Step 8, as built](#step-8-as-built), [Step 9, as built](#step-9-as-built) and
+[Step 10, as built](#step-10-as-built)); the rest is design.
 
 ## Step 1, as built
 
@@ -20,12 +21,13 @@ Where step 1 differs from the design below, this section is what is true.
   `helm.held_act` and `helm.held_act_resolved` events, and a restart that tells
   the agent what was dropped. The answer is the existing `answer-held-act`
   command with one new field, `panelData`.
-- **The human confirms each send.** `helm.send(value)` does not send. It puts
-  the value under "Ready to send" in helm's own drawing, and the card's Send
-  button sends it, with whatever the human typed in helm's box. The box alone is
-  enough: Send with no data from the panel tells the agent the user answered in
-  words. Close tells it the panel was closed. A later `helm.send()` replaces
-  what is ready.
+- **The human sends, never the page.** The page's script is the agent's, so
+  nothing it does sends. It says what its answer is (`helm.offer(value)`; step
+  10 has the shape), helm draws that in its own part of the card, outside the
+  frame, and the card's Send button, the only one, sends what helm drew, with
+  whatever the human typed in helm's box. The box alone is enough: Send with no
+  data from the panel tells the agent the user answered in words. Close tells it
+  the panel was closed. A later offer replaces what is shown.
 - **The call ends with the turn.** The MCP call's abort signal (an interrupt, or
   the call's time limit) withdraws the panel, and the agent's result says so.
   helm's tools may now run 24 hours (`TOOL_TIMEOUT_MS` in `claude-driver.ts`),
@@ -109,8 +111,10 @@ Ready-made parts, so an agent builds a common panel in a few lines
   markup.
 - `<helm-checklist name items='[...]' checked='[...]'>` (`checked='true'` ticks
   all): tick items.
-- `<helm-send label>`: sends one object of every named part's and named input's
-  value, by name.
+- `<helm-send label require?>`: says what the page's answer is: one object of
+  every named part's and named input's value, by name. It draws no button (step
+  10): it offers that object to helm each time a value changes, and helm's own
+  Send takes its `label`.
 
 Items are strings or `{id, label, description}`; the value is the ids. Each part
 has `value` and fires `change`, and a named part keeps its value across a reload
@@ -183,17 +187,19 @@ where its session works, of any size, without holding them.
 <helm-send label="Send comment"></helm-send>
 ```
 
-The second sends `{"cut": {"t": 73.4}, "note": "too dark"}`: a comment at a
-timecode, through the same confirmed send as everything else, with no primitive
-of its own.
+The second offers `{"cut": {"t": 73.4}, "note": "too dark"}`: a comment at a
+timecode, sent by helm's own Send as everything else is, with no primitive of
+its own.
 
 - `helm.media(path)` returns the address to put in a `src`, for a `<video>`, an
   `<audio>` or an `<img>` the page draws itself. A relative path is taken from
   the session's working directory.
 - `<helm-media name src kind?>` draws the player (`kind` is `video`, `audio` or
   `image`; left out, the name's ending says). Its value is `{t}`, the seconds
-  played to, read as it stands when a send is gathered and kept across a reload,
-  so a reloaded player is where it was. For an image it is `null`.
+  played to, kept across a reload, so a reloaded player is where it was. What is
+  offered to send is the time as it stood when the page last changed: at a
+  pause, a seek, or a keystroke in the note beside it. For an image it is
+  `null`.
 - An option of `<helm-choices>` takes `media`: a path, played above the card.
   Picking does not stop what plays.
 
@@ -281,17 +287,19 @@ panel (`src/client/panel-question.ts`, `openPanelCard` in
   takes the place of the plain "Waiting on you to: Answer the panel" card
   wherever decision cards are drawn: the session's overview, its chat, and the
   dashboard's Needs you. There is no second way to draw a panel: the frame, its
-  sandbox and policy, "Ready to send" and the confirmed Send are step 2's.
+  sandbox and policy, and helm's one Send with what it would send drawn above
+  it, are step 2's and step 10's.
 - **On a wide screen** the page is in the card, with Full screen (step 3).
 - **On a phone** (760px and narrower) the card is a few lines: the facts, an
   Answer button, and helm's box, so words alone answer it without opening the
   page. Answer opens the page over the card as a sheet the size of the visible
   screen, above the keyboard when one is up (`--app-top` and `--app-height`,
   `src/client/main.ts`): helm's header, the frame taking the room left and
-  scrolling within itself, then what is ready, the box and Send, always in view.
-  Back (or Escape) puts the sheet away. The frame is made when the sheet first
-  opens and is kept, hidden, when it is put away, so what was typed in the page
-  is still there when it opens again, saved or not.
+  scrolling within itself, then what the page offers (two lines, the rest
+  folded), the box and Send, always in view. Back (or Escape) puts the sheet
+  away. The frame is made when the sheet first opens and is kept, hidden, when
+  it is put away, so what was typed in the page is still there when it opens
+  again, saved or not.
 - **One frame for a panel.** A session's panel that is its question is drawn by
   that card and left out of the panels left open for steering (`splitPanels`),
   and helm's page shows one of a session's chat, its overview or the dashboard
@@ -420,6 +428,104 @@ and open to corruption. Now each of the two takes a path in its place.
   not UTF-8, not JSON, or both forms given. A path outside is refused before the
   disk is asked, so the answer is the same whether or not the file is there.
   Nothing of a refused call is done.
+
+## Step 10, as built
+
+One Send, helm's own. Until this step a page drew a send button of its own, and
+pressing it only put the value under "Ready to send", where a second button,
+helm's, sent it. The second press was the one that counted, and the first told
+the user nothing: "I don't really get why I have to say "Send answer" and then
+send answer again in the helm panel".
+
+**The rule, unchanged.** What reaches the agent as the user's send is exactly
+what the user saw in helm's own drawing and chose to send. A page the agent
+wrote can never send for the user, nor change what is sent between the user
+seeing it and sending it. So the step that stays is helm showing the value
+outside the frame; the step that goes is the page's button, which carried no
+authority.
+
+**What a page author writes.** Nothing that sends.
+
+```html
+<helm-choices name="take"
+  options='["Take A","Take B","Another round"]'></helm-choices>
+<textarea name="why"></textarea>
+<helm-send label="Use this take"></helm-send>
+```
+
+- `<helm-send>` draws no button, only a line saying where Send is. It gathers
+  every named part's and input's value at each `input` and `change`, after the
+  saved state comes back, and at load, and offers the object to helm when it
+  differs from the last. Its `label` is what helm's Send says.
+- The offer is **not ready** while every value is empty (so an untouched page
+  cannot be sent; `allow-empty` lifts this), while a name listed in
+  `require="why pick"` is empty, or while the element's `check` gives a reason:
+
+  ```js
+  document.querySelector("helm-send").check = (values) =>
+    values.take === "Another round" && !values.why
+      ? "Say why another round"
+      : null;
+  ```
+
+  A value set from script fires no event: call the element's `refresh()`.
+- A hand-written page calls `helm.offer(value, {label?, missing?})` each time
+  its answer changes. `missing` is the reason it is not ready; `helm.offer()`
+  with no value takes the offer back.
+- **An older page** that calls `helm.send(value)` from a button of its own still
+  works: the call is an offer of that value, and helm scrolls its Send into view
+  and marks what it now shows. That is two presses, as before, and never a send
+  by the page. helm does not move the keyboard's focus to its Send: a key meant
+  for the page would then press it.
+
+**What the user sees** (`panelOffer` in `src/client/held-view.ts`, on the card
+of `show_panel`, of an open panel, of a page question, of a home, and full
+screen, which are all the same two cards). Under the frame, in helm's drawing:
+
+- **What the page offers,** as it stands now: a name and its value a line for an
+  object of named values, which is what the kit gives (a list joined by commas,
+  `(nothing)` for none); one line of JSON for anything else. It is made from the
+  value alone (`offerLines`): the page gives helm no labels for it, so what is
+  read is what is sent. Two lines show; "Show all" unfolds the rest, scrolling
+  within a part of the screen, so Send is never pushed off a phone's.
+- **helm's box,** for words instead or as well.
+- **One Send.** It says the page's `label` when the page's value goes, and
+  helm's own word ("Send", "Send answer") when only words do. A line beside it
+  says which goes whenever that is not plain: "Sends the page's answer and your
+  words.", "Sends your words alone.", or, with the button off, why nothing can
+  go yet: "Not ready to send: Say why another round". An offer that is not ready
+  never rides along with words.
+
+One press of that button sends the value helm is showing. An open panel's offer
+stands after it is sent, marked as sent, since the page still says so; a
+question's or a waiting panel's goes with its card.
+
+**The press** (`sendPlan` in `src/client/panel-offer.ts`). The page is not asked
+again after the press: what is sent is the offer helm kept and drew. A page
+could still change its offer in the moment before the press, too late to be
+read. So helm keeps when each offer was first shown (the same offer again keeps
+its time), notes when the pointer goes down on Send, and sends only a value that
+had been shown, unchanged, for 400 ms (`SETTLE_MS`) before that. Otherwise
+nothing is sent and helm says "The page changed its answer as you pressed Send".
+The guard is on the page's value alone; words go at once.
+
+**Unchanged.** `panel-send` and `answer-held-act`, their validation, the log,
+delivery with human origin, the labels the agent reads ("reported by the panel's
+own script"), that a token cannot send from a panel, and `helm.save`. The offer
+is kept in the tab's drafts, as the value waiting under "Ready to send" was.
+
+**Checked.** `test/panel_offer_test.ts`: the offer, the incomplete offer, the
+press, an older page's `helm.send`, how a value reads.
+`scripts/panel-question-check.ts`, with real presses of the mouse in a headless
+Chrome at 390 and 1200 wide: a kit page is answered by one click of helm's Send;
+an incomplete answer is shown and cannot be sent; the preview stays short and
+Send on screen; `show_panel`'s card does the same; a page that changes its offer
+ten times a second sends nothing; an older page's own button sends nothing, and
+helm's Send then sends its value.
+
+**Not built.** helm does not capture a player's time at the press, since it
+never asks the page after it: a page offers the time of its last change. An
+older page is not rewritten: it keeps its own button, and its two presses.
 
 ## Why
 

@@ -36,7 +36,7 @@ export interface PanelPageMedia {
 }
 
 /**
- * helm's part of the page: `helm.send()`, the theme, and the panel's height,
+ * helm's part of the page: `helm.offer()`, the theme, and the panel's height,
  * all by `postMessage` to the page holding the frame. The page checks that
  * each message comes from this frame.
  */
@@ -95,6 +95,25 @@ const BRIDGE = `<script>
   });
   Object.defineProperty(window, "helm", {
     value: Object.freeze({
+      // What the page's answer is now. It sends nothing: helm shows it in
+      // its own part of the card, where the user's one Send is. No value
+      // takes the offer back; options.missing says why it is not ready.
+      offer(value, options) {
+        const message = { helm: "offer" };
+        if (value !== undefined) {
+          const text = JSON.stringify(value);
+          if (text === undefined) throw new TypeError("helm.offer needs a JSON value");
+          message.data = text;
+        }
+        if (options && typeof options.label === "string") {
+          message.label = options.label;
+        }
+        if (options && typeof options.missing === "string") {
+          message.missing = options.missing;
+        }
+        post(message);
+      },
+      // The older way: offers the value, and helm points at its Send.
       send(value) {
         const text = JSON.stringify(value);
         if (text === undefined) throw new TypeError("helm.send needs a JSON value");

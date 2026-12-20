@@ -13,7 +13,7 @@ import { valueTree } from "./held-model.ts";
 import {
   fullScreenButton,
   fullScreenKey,
-  panelDraft,
+  panelOffer,
   tree,
 } from "./held-view.ts";
 import {
@@ -32,6 +32,8 @@ export interface OpenPanelContext {
   expanded: ReadonlySet<string>;
   toggle(key: string): void;
   send(card: HTMLElement): void;
+  /** The pointer went down on Send (`sendPlan`'s `pressedAt`). */
+  press(): void;
   close(): void;
   /**
    * The panel is the session's question (it parked on `panel-sent`), and
@@ -60,13 +62,18 @@ export function openPanelCard(
   panel: OpenPanel,
   context: OpenPanelContext,
 ): TemplateResult {
-  const ready = context.draft(panelDraft(panel.id));
-  const readyTree = typeof ready === "string" ? dataTree(ready) : null;
+  const question = context.question;
+  // What the page offers, and what helm's one Send would send.
+  const offer = panelOffer(
+    panel.id,
+    context,
+    String(context.draft(openPanelNote(panel.id)) ?? ""),
+    question ? "Send answer" : "Send",
+  );
   const sendsKey = `panel:${panel.id}:sends`;
   const showSends = context.expanded.has(sendsKey);
   const card = (event: Event) =>
     (event.currentTarget as HTMLElement).closest<HTMLElement>(".open-panel")!;
-  const question = context.question;
   const fullScreen = context.expanded.has(fullScreenKey(panel.id));
   const frame = drawsFrame({
     compact: question?.compact ?? false,
@@ -119,8 +126,9 @@ export function openPanelCard(
               : nothing}
           </div>
           <div class="held-hint panel-question-hint">
-            A page made by the agent. What you send from it, or write in the
-            box, answers it and closes the page.
+            A page made by the agent. Your answer on it is shown below the
+            page; sending it, or words in the box, answers it and closes the
+            page.
           </div>
         `
         : html`
@@ -138,7 +146,8 @@ export function openPanelCard(
             ${context.home
               ? "Made by the agent and kept as this project's home."
               : "Made by the agent and left open, so you can steer it while it works."}
-            Each send goes to it as a message.
+            What it would send is shown below the page; each send goes to the
+            agent as a message.
           </div>
         `}
       ${frame
@@ -152,11 +161,7 @@ export function openPanelCard(
           ></iframe>
         `
         : nothing}
-      <div class="held-label">Ready to send</div>
-      ${readyTree ??
-        html`<div class="held-hint">
-          Nothing from the panel yet. Use it, or write to the agent below.
-        </div>`}
+      ${offer.preview}
       ${panel.sends.length > 0
         ? html`
           <button
@@ -187,20 +192,23 @@ export function openPanelCard(
             : nothing}
         `
         : nothing}
+      ${offer.says}
       <div class="held-actions">
         <input
           class="held-note"
           data-draft="${openPanelNote(panel.id)}"
           placeholder="${question
             ? "Or answer in words…"
-            : "Say something to the agent about this…"}"
+            : "Or say it in words…"}"
           autocomplete="off"
         >
         <button
           class="primary open-panel-send"
-          ?disabled="${context.busy}"
+          ?disabled="${context.busy || !offer.state.enabled}"
+          title="Sends what is shown here to the agent"
+          @pointerdown="${() => context.press()}"
           @click="${(event: Event) => context.send(card(event))}"
-        >${question ? "Send answer" : "Send"}</button>
+        >${offer.state.label}</button>
       </div>
       ${question
         ? html`

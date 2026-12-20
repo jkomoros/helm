@@ -1,5 +1,13 @@
 import { assertEquals } from "@std/assert";
-import { copyText, messageCopyText, splitCommand } from "../src/client/copy.ts";
+import {
+  copiesRich,
+  COPY_MESSAGE,
+  COPY_PLAIN,
+  copyText,
+  messageCopyText,
+  plainCopyButton,
+  splitCommand,
+} from "../src/client/copy.ts";
 
 Deno.test("copyText drops the one newline a fenced block ends with", () => {
   assertEquals(copyText("deno task test\n"), "deno task test");
@@ -39,4 +47,22 @@ Deno.test("messageCopyText copies a message's markdown, trimmed around it", () =
   );
   assertEquals(messageCopyText("  hi"), "  hi");
   assertEquals(messageCopyText(""), "");
+});
+
+Deno.test("an id's copy button copies plain text, a message's rich", () => {
+  const classes = (...names: string[]) => ({
+    contains: (name: string) => names.includes(name),
+  });
+  assertEquals(copiesRich(classes(COPY_MESSAGE)), true);
+  assertEquals(copiesRich(classes(COPY_MESSAGE, COPY_PLAIN)), false);
+  assertEquals(copiesRich(classes("copy-code")), false);
+  const button = plainCopyButton("abc-123", "id-copy");
+  assertEquals(button.values.includes("abc-123"), true);
+  assertEquals(
+    button.values.some((value) =>
+      typeof value === "string" && value.split(" ").includes(COPY_PLAIN) &&
+      value.split(" ").includes("id-copy")
+    ),
+    true,
+  );
 });

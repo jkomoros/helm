@@ -93,6 +93,8 @@ Deno.test("the icon takes the colour in its orange", () => {
 Deno.test("the sheet's form reads to an identity or a reason", () => {
   assertEquals(brandLabel({}), "helm");
   assertEquals(brandLabel({ name: "work" }), "work");
+  assertEquals(brandLabel({ mark: "🚀" }), undefined);
+  assertEquals(brandLabel({ mark: "🚀", name: "work" }), "work");
   assertEquals(
     readInstanceForm({
       name: "work",

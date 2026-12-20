@@ -10,14 +10,19 @@ import {
   instanceIdentity,
 } from "../shared/instance.ts";
 
-/** What the brand at the top of the sidebar says: the name, else "helm". */
-export function brandLabel(instance: InstanceIdentity): string {
-  return instance.name ?? "helm";
+/**
+ * What the brand at the top of the sidebar says beside the mark: the name;
+ * nothing for a helm with a mark and no name, as the mark alone tells it
+ * apart (and "helm" beside it only crowds a phone's header); else "helm".
+ */
+export function brandLabel(instance: InstanceIdentity): string | undefined {
+  return instance.name ?? (instance.mark ? undefined : "helm");
 }
 
 /** The header's brand: the mark and name, in the colour, or just "helm". */
 export function brand(instance: InstanceIdentity): TemplateResult {
   const named = !!(instance.name || instance.mark);
+  const label = brandLabel(instance);
   return html`
     <span
       class="brand ${named ? "named" : ""} ${instance.color ? "colored" : ""}"
@@ -25,9 +30,9 @@ export function brand(instance: InstanceIdentity): TemplateResult {
       title="${instance.name ? `${instance.name} · helm` : "helm"}"
     >${instance.mark
       ? html`<span class="instance-mark">${instance.mark}</span>`
-      : nothing}<span class="instance-name">${brandLabel(
-        instance,
-      )}</span></span>
+      : nothing}${label === undefined
+      ? nothing
+      : html`<span class="instance-name">${label}</span>`}</span>
   `;
 }
 

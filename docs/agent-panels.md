@@ -1,9 +1,10 @@
 # Agent panels
 
-Status: steps 1 to 6 built (see [Step 1, as built](#step-1-as-built),
+Status: steps 1 to 7 built (see [Step 1, as built](#step-1-as-built),
 [Step 2, as built](#step-2-as-built), [Step 3, as built](#step-3-as-built),
-[Step 4, as built](#step-4-as-built), [Step 5, as built](#step-5-as-built) and
-[Step 6, as built](#step-6-as-built)); the rest is design.
+[Step 4, as built](#step-4-as-built), [Step 5, as built](#step-5-as-built),
+[Step 6, as built](#step-6-as-built) and [Step 7, as built](#step-7-as-built));
+the rest is design.
 
 ## Step 1, as built
 
@@ -137,7 +138,8 @@ that were already durable: an open panel (a row in `panels`, step 2) and a wait
 - **It is a wait on the user**, like every other: rebuilt from the log at start,
   with `park_until`'s deadline (7 days, 14 at most), listed in Needs you and in
   `GET /api/v1/needs` as an `action` item titled "Answer the panel “<title>”"
-  whose `data.panel` is the panel's id, and not swept as idle while it stands.
+  whose `data.panel` is the panel's id (step 7 says what else `data` carries,
+  and how its card draws the page), and not swept as idle while it stands.
   Archiving the session ends it.
 - **The answer is the user's message.** The page, its sandbox and policy, and
   the confirmed send are step 2's, unchanged: `panel-send` is delivered as a
@@ -266,6 +268,59 @@ page asks for.
 `allowfullscreen`: helm's own Full screen shows the whole panel); a poster or
 thumbnail made by helm; media outside the session's directories, such as a
 child's.
+
+## Step 7, as built
+
+The page question is answered where it is listed: its Needs you card is the
+panel (`src/client/panel-question.ts`, `openPanelCard` in
+`src/client/panel-view.ts`).
+
+- **The card is the open panel's own card,** headed otherwise: the panel's
+  title, "asks you", the session's title, how long it has waited (from the park;
+  past the deadline, from when the panel was opened) and the park's summary. It
+  takes the place of the plain "Waiting on you to: Answer the panel" card
+  wherever decision cards are drawn: the session's overview, its chat, and the
+  dashboard's Needs you. There is no second way to draw a panel: the frame, its
+  sandbox and policy, "Ready to send" and the confirmed Send are step 2's.
+- **On a wide screen** the page is in the card, with Full screen (step 3).
+- **On a phone** (760px and narrower) the card is a few lines: the facts, an
+  Answer button, and helm's box, so words alone answer it without opening the
+  page. Answer opens the page over the card as a sheet the size of the visible
+  screen, above the keyboard when one is up (`--app-top` and `--app-height`,
+  `src/client/main.ts`): helm's header, the frame taking the room left and
+  scrolling within itself, then what is ready, the box and Send, always in view.
+  Back (or Escape) puts the sheet away. The frame is made when the sheet first
+  opens and is kept, hidden, when it is put away, so what was typed in the page
+  is still there when it opens again, saved or not.
+- **One frame for a panel.** A session's panel that is its question is drawn by
+  that card and left out of the panels left open for steering (`splitPanels`),
+  and helm's page shows one of a session's chat, its overview or the dashboard
+  at a time; so a panel never runs twice in one page. Going from one to another
+  draws a new frame, which is given what the last one saved (`helm.save`): the
+  state's key is the open panel's wherever its card is (`panelState`). Two tabs
+  are two pages: each keeps its own drafts, as for every unsent input, and the
+  first confirmed send answers it and closes the panel in both.
+- **After the confirmed send** the wait is met and the panel closes (step 5), so
+  the card goes. "Close without answering" closes the page with nothing sent,
+  which tells the agent so.
+- **For another UI.** The need's `data` carries, beside `panel`, the panel's
+  `panelTitle`, its `page` (the path of the frame's page, with its revision),
+  `since` (when the session started waiting) and the park's `summary`
+  (`panelQuestion` in `src/host/needs.ts`). The page itself is served only
+  inside helm's own page, and a token is never the human, so it cannot send from
+  a panel (`docs/api-tokens.md`): another UI lists the question and sends the
+  human to helm to answer it. Its `reply` action is a message typed to the
+  session, which ends the wait and leaves the panel open, as in step 5.
+- **Where the two lists differ.** helm's page derives Needs you from session
+  records, not from `NeedItem` (`docs/primitives.md`). Both read the same
+  `awaits.panel`, so they agree on which session asks. They differ in two small
+  ways: the page draws the card only while the panel is among the open panels it
+  was sent (otherwise the plain card stands), where the need then carries
+  `panel` alone; and the need's `createdAt` is the session's `updatedAt`, where
+  the card counts from the park (`data.since`).
+- **Checked** by `test/panel_question_card_test.ts` (the model) and, in a
+  headless Chrome at a phone's and a desktop's width,
+  `scripts/panel-question-check.ts`.
 
 ## Why
 

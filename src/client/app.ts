@@ -152,7 +152,8 @@ import {
   questionAnswers,
   questionDrafts,
 } from "./held-model.ts";
-import { needsView, panelDraft } from "./held-view.ts";
+import { fullScreenKey, needsView, panelDraft } from "./held-view.ts";
+import { sheetOpenedKey } from "./panel-question.ts";
 import {
   type DashboardNeed,
   dashboardView,
@@ -370,8 +371,8 @@ import {
   type DecisionsCtx,
   heldCardView,
   needsOf,
-  openPanelCardView,
   overageCard,
+  steeringPanels,
 } from "./decisions-view.ts";
 import {
   type NewSessionCtx,
@@ -485,6 +486,8 @@ export class HelmApp extends LitElement {
   #panelSeq = new Map<string, number>();
   /** Folded parts of held acts' cards the human opened. */
   #expandedHeld = new Set<string>();
+  /** A phone's width: a page question opens as a sheet over its card. */
+  #compact = matchMedia("(max-width: 760px)");
   #limits: ProfileLimit[] = [];
   #currentId: string | null = null;
   #transcript: Transcript | null = null;
@@ -858,6 +861,7 @@ export class HelmApp extends LitElement {
     // What a panel's frame says: its height, that it is ready for the theme,
     // and what it gives to send.
     addEventListener("message", (event) => this.#panelMessage(event));
+    this.#compact.addEventListener("change", () => this.requestUpdate());
     addEventListener("pagehide", () => this.#saveView());
     document.addEventListener("visibilitychange", () => {
       // A phone may drop a hidden page without another word.
@@ -1372,7 +1376,11 @@ export class HelmApp extends LitElement {
         // What the tab kept for a panel that is closed goes with it.
         const open = new Set(message.panels.map((panel) => panel.id));
         for (const panel of this.#panels.get(message.sessionId) ?? []) {
-          if (!open.has(panel.id)) this.#drafts.clear(`panel:${panel.id}:`);
+          if (open.has(panel.id)) continue;
+          this.#drafts.clear(`panel:${panel.id}:`);
+          // A sheet it was shown in goes with it.
+          this.#expandedHeld.delete(fullScreenKey(panel.id));
+          this.#expandedHeld.delete(sheetOpenedKey(panel.id));
         }
         this.#panels.set(message.sessionId, message.panels);
         break;
@@ -7641,6 +7649,8 @@ export class HelmApp extends LitElement {
         this.#pushBackWith(sessionId, mark, text, files),
       answer: (act, decision, card, always) =>
         this.#answer(act, decision, card, always),
+      panels: this.#panels,
+      compact: this.#compact.matches,
       panelSend: (panel, card) => this.#panelSend(panel, card),
       closePanel: (panel) =>
         this.#command({
@@ -8197,7 +8207,7 @@ export class HelmApp extends LitElement {
       ? provider.label
       : session.provider;
     const held = this.#held.get(session.id) ?? [];
-    const panels = this.#panels.get(session.id) ?? [];
+    const panels = steeringPanels(this.#decisionsCtx(), session);
     const needs = this.#needs(session);
     const active = session.status === "working" || session.status === "waiting";
     const attachments = this.#chatAttachments(session.id);
@@ -8513,9 +8523,7 @@ export class HelmApp extends LitElement {
             <div class="held-list ${passLocked ? "pass-locked" : ""}"
               ?inert="${passLocked}">${held.map((act) =>
                 heldCardView(this.#decisionsCtx(), act)
-              )}${panels.map((panel) =>
-                openPanelCardView(this.#decisionsCtx(), panel)
-              )}</div>
+              )}${panels}</div>
           `
           : nothing}
         ${session.role === "claims"
@@ -8744,9 +8752,7 @@ export class HelmApp extends LitElement {
       heldCard: (act) => heldCardView(this.#decisionsCtx(), act),
       panels: view === "chat"
         ? []
-        : (this.#panels.get(id) ?? []).map((panel) =>
-          openPanelCardView(this.#decisionsCtx(), panel)
-        ),
+        : steeringPanels(this.#decisionsCtx(), session),
       landing: this.#landing.get(id) ?? null,
       landingPending: this.#landingPending.has(id),
       reply: this.#currentId === id ? newestReply(this.#transcript) : null,
@@ -9787,7 +9793,7 @@ export class HelmApp extends LitElement {
       const session = this.#sessions.get(id);
       if (!session) return [];
       const held = this.#held.get(id) ?? [];
-      const panels = this.#panels.get(id) ?? [];
+      const panels = steeringPanels(ctx, session);
       const decisions = decisionCards(ctx, session, "dashboard");
       const cards = session.overage === "held" || decisions !== nothing ||
           held.length > 0 || panels.length > 0
@@ -9797,7 +9803,7 @@ export class HelmApp extends LitElement {
           held.length > 0 || panels.length > 0
             ? html`<div class="held-list">${
               held.map((act) => heldCardView(ctx, act))
-            }${panels.map((panel) => openPanelCardView(ctx, panel))}</div>`
+            }${panels}</div>`
             : nothing
         }`
         : nothing;

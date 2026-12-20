@@ -250,6 +250,7 @@ import {
   templateTools,
 } from "./template-tools.ts";
 import type { Machines } from "../machines/machines.ts";
+import { needsFor, type OpenBusVet } from "./needs.ts";
 import { type NormalizedView, normalizeEvent } from "./normalize.ts";
 import { feedbackPrompt, orchestratorInstructions } from "./orchestrator.ts";
 import { claudeSpendsCredits, codexSpendsCredits } from "./overage.ts";
@@ -483,6 +484,7 @@ import {
   type MoveCommand,
   MOVED_KIND,
   type MovedEvent,
+  type NeedItem,
   OPEN_PANELS_MAX,
   type OpenPanel,
   OVERAGE_KIND,
@@ -3254,6 +3256,43 @@ export class AgentHost implements HostApi {
     return this.#store.listSessions(filter).map((session) =>
       this.#report(session)
     );
+  }
+
+  needs(filter?: SessionFilter): NeedItem[] {
+    const sessions = this.listSessions(filter);
+    const ids = new Set(sessions.map((session) => session.id));
+    const held = this.pendingHeldActs().filter((act) => ids.has(act.sessionId));
+    return needsFor(
+      sessions,
+      held,
+      (sessionId) => this.#openBusVets(sessionId),
+    );
+  }
+
+  /** Open bus vets / held proposals on a session, for `needs()`. */
+  #openBusVets(sessionId: string): OpenBusVet[] {
+    if (!this.#bus) return [];
+    const pending = this.#store.undeliveredBus(sessionId);
+    const out: OpenBusVet[] = [];
+    for (const event of pending) {
+      const native = event.native as BusReceived | undefined;
+      if (!native?.messageId) continue;
+      if (!this.#store.busVetAsked(sessionId, native.messageId)) continue;
+      if (this.#store.busVetted(sessionId, native.messageId)) continue;
+      out.push({
+        messageId: native.messageId,
+        from: native.from,
+        fromTitle: native.fromTitle,
+        text: native.text,
+        ts: event.ts,
+        ...(native.paused ? { paused: native.paused } : {}),
+        ...(native.proposed ? { proposed: native.proposed } : {}),
+        ...(native.proposal
+          ? { proposal: native.proposal as unknown as Record<string, unknown> }
+          : {}),
+      });
+    }
+    return out;
   }
 
   #activityOf(session: StoredSession): SessionActivity {

@@ -50,6 +50,53 @@ export interface SessionFilter {
   workspace?: string;
 }
 
+/** What kind of human attention a `NeedItem` asks for. */
+export type NeedKind =
+  | "held"
+  | "overage"
+  | "bus-vet"
+  | "pitch"
+  | "plan"
+  | "approval"
+  | "send"
+  | "handoff"
+  | "model"
+  | "action"
+  | "deadline"
+  | "question"
+  | "burn"
+  | "ci-failed";
+
+/** One action a UI or API caller can take to resolve a `NeedItem`. */
+export interface NeedAction {
+  /** Resolution verb (e.g. "allow", "deny", "approve", "revise", "reply", "done"). */
+  id: string;
+  label: string;
+  primary?: boolean;
+}
+
+/**
+ * One item waiting on the human, in a suggestion-card-friendly shape
+ * (docs/labs-glidepath.md step 2) shared by helm's UI, external UIs, and
+ * `/api/v1/needs`.
+ */
+export interface NeedItem {
+  /** Stable identifier within the host (e.g. `held:<id>`, `mark:<sid>:<seq>`). */
+  id: string;
+  workspace: string;
+  sessionId: string;
+  sessionTitle: string;
+  kind: NeedKind;
+  title: string;
+  detail?: string;
+  createdAt: string;
+  actions: NeedAction[];
+  /** Ancestor sessions whose relayed ask folded into this pitch or plan. */
+  alsoAskedBy?: { sessionId: string; title: string }[];
+  /** Structured kind-specific fields for rich renderers and resolution. */
+  data?: Record<string, unknown>;
+}
+
 /**
  * `working`: the provider is running a turn. `waiting`: a held act needs the
  * human. `listening`: no turn is running, but a background task the agent
@@ -3395,6 +3442,8 @@ export interface EventPage {
 export interface HostApi {
   describe(): HostDescription;
   listSessions(filter?: SessionFilter): SessionRecord[];
+  /** Unified Needs-you items waiting on the human, optionally filtered by workspace. */
+  needs(filter?: SessionFilter): NeedItem[];
   execute(command: Command): Promise<Receipt>;
   /**
    * Everything after `afterSeq`, in order. Streaming deltas a later complete

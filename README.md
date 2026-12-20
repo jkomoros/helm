@@ -233,6 +233,10 @@ Install it, then run `git lfs install && git lfs pull` in the data directory.
 
 Two halves with a narrow boundary between them, in one process for now.
 
+[docs/primitives.md](docs/primitives.md) states the five concepts the code is
+built on (need, origin, start, address, kind), the invariant of each, and where
+the code falls short of it.
+
 **The agent host** (`src/host/`) owns sessions and never knows about HTTP.
 
 - `store.ts`: one SQLite file. Sessions, events, commands, receipts and held
@@ -481,6 +485,10 @@ Two halves with a narrow boundary between them, in one process for now.
 (`src/host/types.ts`) only: describe, list, execute a command, read events,
 subscribe. That interface is the seam along which the host can move to its own
 process.
+
+- `api-v1.ts`: `/api/v1`, for other programs, with scoped tokens (`tokens.ts`).
+  What a token sends is an outside program's input, never the user's:
+  [docs/api-v1.md](docs/api-v1.md).
 
 - `server.ts`: the shell page, the bundled script, and one WebSocket per page.
   Nothing polls.

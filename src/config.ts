@@ -239,6 +239,13 @@ export interface HelmConfig {
    */
   profileColors: Record<string, number> | null;
   /**
+   * The email each profile signs in with, by the profile as configured:
+   * `{ "~/.claude-work": "alice@example.com" }`. Only for a sign-in prompt
+   * before helm has seen the profile signed in; once it has, it names the
+   * email the provider last reported.
+   */
+  profileEmails: Record<string, string> | null;
+  /**
    * Who this helm is, to tell it apart from the user's other helms: a name,
    * a mark (one emoji or a short glyph) and an accent colour, each optional
    * (`src/shared/instance.ts`). The page can set them over these.
@@ -828,6 +835,19 @@ function profileColors(raw: unknown): Record<string, number> | null {
     );
   }
   return raw as Record<string, number>;
+}
+
+function profileEmails(raw: unknown): Record<string, string> | null {
+  if (raw === undefined || raw === null) return null;
+  if (
+    typeof raw !== "object" || Array.isArray(raw) ||
+    Object.values(raw).some((email) => typeof email !== "string")
+  ) {
+    throw new Error(
+      "helm config: profileEmails must map profiles to email addresses",
+    );
+  }
+  return raw as Record<string, string>;
 }
 
 export function limitResumeConfig(raw: unknown): LimitResumeConfig {
@@ -1470,6 +1490,7 @@ export function resolveConfig(
     claims: claimsConfig(raw.claims),
     topTierModels: stringList(raw.topTierModels, "topTierModels") ?? null,
     profileColors: profileColors(raw.profileColors),
+    profileEmails: profileEmails(raw.profileEmails),
     instance: instanceIdentity(raw.instance, "helm config: instance"),
     lifecycle: lifecycleConfig(raw.lifecycle),
     redCi: redCiConfig(raw.redCi),

@@ -467,6 +467,9 @@ export class AccountPool {
           JSON.stringify(this.#accounts.get(profile))
       ) {
         this.#accounts.set(profile, account);
+        if (account.email) {
+          this.#port.store.rememberProfileEmail(profile, account.email);
+        }
         this.#port.notify({ type: "account", profile, account });
       }
       if (

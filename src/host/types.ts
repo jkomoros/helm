@@ -3499,6 +3499,12 @@ export interface HostDescription {
    * the profile, or when a session on it was refused for its login.
    */
   signedOut: string[];
+  /**
+   * The email to sign each profile in with, for its sign-in prompt: the one
+   * it was last seen signed in to, else the config's `profileEmails`. Left
+   * out, none known.
+   */
+  signInEmails?: Record<string, string>;
   defaultSandbox: boolean;
   /**
    * Folders offered for a new session, most recently used first: the

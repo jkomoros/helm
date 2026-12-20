@@ -779,6 +779,21 @@ export function loginCommand(
   }
 }
 
+/**
+ * The email to sign a profile in with: the one it is signed in to now, else
+ * the one helm last saw it signed in to, else the config's. Null when none.
+ */
+export function signInEmail(
+  profile: string,
+  description: {
+    accounts: Readonly<Record<string, { email: string | null }>>;
+    signInEmails?: Readonly<Record<string, string>>;
+  } | null,
+): string | null {
+  return description?.accounts[profile]?.email ??
+    description?.signInEmails?.[profile] ?? null;
+}
+
 /** A path as a shell reads it, `~` still expanded where it leads. */
 function shellPath(path: string): string {
   if (/^[\w~./+-]+$/.test(path)) return path;

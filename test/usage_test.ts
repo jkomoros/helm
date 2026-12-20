@@ -20,6 +20,7 @@ import {
   resetTime,
   shortProfile,
   shortWindowLabel,
+  signInEmail,
   tightest,
   usageBar,
   usageLevel,
@@ -837,4 +838,24 @@ Deno.test("top-tier work projects that model's own week too", () => {
       resetGlance(NOW / 1000 + 3 * DAY, NOW)
     })`,
   );
+});
+
+Deno.test("signInEmail: the live account, else the last seen, else none", () => {
+  const live = { email: "alice@example.com", plan: null, organization: null };
+  assertEquals(
+    signInEmail("~/.a", {
+      accounts: { "~/.a": live },
+      signInEmails: { "~/.a": "old@example.com" },
+    }),
+    "alice@example.com",
+  );
+  assertEquals(
+    signInEmail("~/.a", {
+      accounts: {},
+      signInEmails: { "~/.a": "old@example.com" },
+    }),
+    "old@example.com",
+  );
+  assertEquals(signInEmail("~/.a", { accounts: {} }), null);
+  assertEquals(signInEmail("~/.a", null), null);
 });

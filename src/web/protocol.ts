@@ -18,6 +18,7 @@ import {
 import type { AllowRule } from "../host/allow-rules.ts";
 import type { Dream } from "../host/dreams.ts";
 import type { BurnReport } from "../host/spend-types.ts";
+import type { IndicatorKey } from "../shared/indicator-key.ts";
 import type { Team } from "../host/teams.ts";
 import type { SpareOffer } from "../host/spare-offer.ts";
 import type { SpareRun } from "../host/spare-run.ts";
@@ -210,6 +211,9 @@ export type ServerMessage =
   | { type: "landing"; landing: FamilyLanding }
   /** The answer to `burn`. */
   | { type: "burn"; report: BurnReport }
+  /** The answer to `indicator-key`: the key, or why there is none. */
+  | { type: "indicator-key"; key: IndicatorKey }
+  | { type: "indicator-key"; error: string }
   /** The answer to `ping`. */
   | { type: "pong" }
   | { type: "error"; message: string };
@@ -245,6 +249,8 @@ export type ClientMessage =
   | { type: "landing"; sessionId: string; fresh?: boolean }
   /** Where each provider's quota went over the last day (docs/spend.md). */
   | { type: "burn" }
+  /** The status light's key (src/shared/indicator-key.ts). */
+  | { type: "indicator-key" }
   /**
    * Agrees to an update, or takes that back. With `now`, sessions at work are
    * cut off and resumed rather than waited for.
@@ -833,6 +839,7 @@ export const MESSAGE_SCHEMAS: { [T in MessageType]: Shape<MessageBody<T>> } = {
   "answers": { sessionId: SESSION_ID, before: optional(int()) },
   "landing": { sessionId: SESSION_ID, fresh: flag },
   "burn": {},
+  "indicator-key": {},
   "approve-update": {
     commit: text(100),
     approved: flag,

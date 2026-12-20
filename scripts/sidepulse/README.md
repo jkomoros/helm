@@ -15,6 +15,8 @@ design it follows.
   state and a short flourish per event.
 - `adapter.ts`: the program helm runs. It reads helm's pipe and drives the
   device.
+- `key.ts`: the strip's key for helm's page: every look, played through the same
+  patterns on the firmware engine, and which ones show now.
 - `demo.ts`, `tour.ts`, `engine.ts`, `preview.html`: a tour of every pattern,
   checked by SidePulse's own firmware parser, played on the device or rendered
   as an animated page.
@@ -26,6 +28,13 @@ In `helm.config.json`:
 ```json
 "indicator": { "command": ["deno", "run", "-A",
   "<helm checkout>/scripts/sidepulse/adapter.ts"] }
+```
+
+For helm's Status light key (the ⋯ menu), add the key command beside it, with
+the same `--flip` and `--night`:
+
+```json
+"key": ["deno", "run", "-A", "<helm checkout>/scripts/sidepulse/key.ts"]
 ```
 
 helm starts it when it starts, after a restart. Options, appended to the

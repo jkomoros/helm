@@ -2,8 +2,10 @@ import { assert, assertEquals } from "@std/assert";
 import {
   Indicator,
   type IndicatorChild,
+  type IndicatorConfig,
   indicatorEvents,
   type IndicatorInput,
+  indicatorKey,
   indicatorState,
   noticeSeqs,
 } from "../src/host/indicator.ts";
@@ -403,4 +405,90 @@ Deno.test("the real spawn closes the program's stdin when it exits by itself", a
     failed = true;
   }
   assert(failed);
+});
+
+Deno.test("indicator config: an optional key command, ~ expanded", () => {
+  const home = Deno.env.get("HOME");
+  assertEquals(
+    indicatorConfig({ command: ["strip"], key: ["deno", "~/key.ts"] }),
+    { command: ["strip"], key: ["deno", `${home}/key.ts`] },
+  );
+  let threw = false;
+  try {
+    indicatorConfig({ command: ["strip"], key: [] });
+  } catch {
+    threw = true;
+  }
+  assert(threw);
+});
+
+const KEY_JSON = {
+  v: 1,
+  device: "lamp",
+  lights: 1,
+  frameMs: 50,
+  entries: [{
+    id: "calm",
+    kind: "ambient",
+    title: "All is well",
+    look: "a steady blue",
+    trigger: "nothing waits on you",
+    frames: ["0000FF"],
+  }],
+  active: ["calm", "unknown"],
+};
+
+Deno.test("the key comes from the key command, given the picture, and is checked", async () => {
+  let given: Record<string, unknown> | null = null;
+  const key = await indicatorKey(
+    { command: ["strip"], key: ["key"] },
+    indicatorState(input()),
+    (_config, state) => {
+      given = state as unknown as Record<string, unknown>;
+      return Promise.resolve(JSON.stringify(KEY_JSON));
+    },
+  );
+  assertEquals(given!.type, "state");
+  assertEquals(key.entries[0].title, "All is well");
+  assertEquals(key.active, ["calm"], "an id it does not list is dropped");
+  for (
+    const [config, out] of [
+      [{ command: ["strip"] }, "{}"],
+      [{ command: ["strip"], key: ["key"] }, "not json"],
+      [
+        { command: ["strip"], key: ["key"] },
+        JSON.stringify({ ...KEY_JSON, lights: 2 }),
+      ],
+    ] as [IndicatorConfig, string][]
+  ) {
+    let threw = false;
+    try {
+      await indicatorKey(
+        config,
+        indicatorState(input()),
+        () => Promise.resolve(out),
+      );
+    } catch {
+      threw = true;
+    }
+    assert(threw, out);
+  }
+});
+
+Deno.test("a real key command runs with the picture on stdin", async () => {
+  const dir = Deno.makeTempDirSync();
+  const script = `${dir}/key.ts`;
+  Deno.writeTextFileSync(
+    script,
+    `const s = JSON.parse(await new Response(Deno.stdin.readable).text());
+     const k = ${JSON.stringify(KEY_JSON)};
+     k.active = s.sessions.working === 0 ? ["calm"] : [];
+     console.log(JSON.stringify(k));`,
+  );
+  const key = await indicatorKey(
+    { command: ["strip"], key: [Deno.execPath(), "run", script] },
+    indicatorState(input()),
+  );
+  assertEquals(key.active, ["calm"]);
+  Deno.removeSync(dir, { recursive: true });
 });

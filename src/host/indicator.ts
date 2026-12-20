@@ -34,10 +34,19 @@ import type {
   SessionRecord,
 } from "./types.ts";
 import type { SpareRun } from "./spare-run.ts";
+import {
+  type IndicatorKey,
+  parseIndicatorKey,
+} from "../shared/indicator-key.ts";
 
 export interface IndicatorConfig {
   /** The program and its arguments, run with no shell. */
   command: string[];
+  /**
+   * A command that prints the light's key as JSON (`IndicatorKey` in
+   * `src/shared/indicator-key.ts`), given the current picture on stdin.
+   */
+  key?: string[];
   cwd?: string;
 }
 
@@ -99,21 +108,27 @@ export interface IndicatorState {
   keepAwake: { on: boolean; holding: boolean; locked: boolean | null } | null;
 }
 
-export type IndicatorEventName =
-  | "needs-you"
-  /** A change merged (lifecycle stage `landed`). */
-  | "landed"
-  /** A change went further: deployed, active, or a stage of the user's. */
-  | "shipped"
-  | "ci-failed"
-  | "red-main"
-  | "red-main-claimed"
-  | "main-green"
-  | "update-offered"
-  | "burn"
-  | "session-error"
-  | "spare-start"
-  | "stopping";
+/**
+ * Every event the pipe tells. `landed`: a change merged (lifecycle stage
+ * `landed`). `shipped`: a change went further, deployed, active, or a stage
+ * of the user's. `stopping`: helm is shutting down.
+ */
+export const INDICATOR_EVENTS = [
+  "needs-you",
+  "landed",
+  "shipped",
+  "ci-failed",
+  "red-main",
+  "red-main-claimed",
+  "main-green",
+  "update-offered",
+  "burn",
+  "session-error",
+  "spare-start",
+  "stopping",
+] as const;
+
+export type IndicatorEventName = typeof INDICATOR_EVENTS[number];
 
 export interface IndicatorEvent {
   type: "event";
@@ -544,4 +559,72 @@ export class Indicator {
       this.#run();
     }, wait);
   }
+}
+
+/** Runs a key command: the picture on its stdin, the key from its stdout. */
+export type IndicatorKeyRun = (
+  config: IndicatorConfig,
+  state: IndicatorState,
+) => Promise<string>;
+
+const KEY_TIMEOUT_MS = 30_000;
+
+async function processKeyRun(
+  config: IndicatorConfig,
+  state: IndicatorState,
+): Promise<string> {
+  const [cmd, ...args] = config.key!;
+  const child = new Deno.Command(cmd, {
+    args,
+    ...(config.cwd ? { cwd: config.cwd } : {}),
+    stdin: "piped",
+    stdout: "piped",
+    stderr: "piped",
+  }).spawn();
+  // A program that hangs must not leave the page waiting, or a process behind.
+  const timer = setTimeout(() => {
+    try {
+      child.kill("SIGKILL");
+    } catch { /* gone */ }
+  }, KEY_TIMEOUT_MS);
+  try {
+    const writer = child.stdin.getWriter();
+    await writer.write(new TextEncoder().encode(JSON.stringify(state) + "\n"))
+      .catch(() => {});
+    await writer.close().catch(() => {});
+    const out = await child.output();
+    if (!out.success) {
+      const err = new TextDecoder().decode(out.stderr).trim().split("\n")
+        .at(-1);
+      throw new Error(
+        `the key command failed (exit ${out.code})${err ? `: ${err}` : ""}`,
+      );
+    }
+    return new TextDecoder().decode(out.stdout);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * The light's key, from the config's `indicator.key` command, with which of
+ * its entries the light shows now. Throws, saying why, when there is none or
+ * the command fails.
+ */
+export async function indicatorKey(
+  config: IndicatorConfig | null,
+  state: IndicatorState,
+  run: IndicatorKeyRun = processKeyRun,
+): Promise<IndicatorKey> {
+  if (!config?.key) {
+    throw new Error("The config's indicator names no key command.");
+  }
+  const text = await run(config, state);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new Error("The key command did not print JSON.");
+  }
+  return parseIndicatorKey(raw);
 }

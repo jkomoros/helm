@@ -815,6 +815,8 @@ export interface HeaderMenuContext {
   running?: number;
   /** Opens Quota spend (24h): what spent each provider's quota (docs/spend.md). */
   openSpend?: () => void;
+  /** Opens the Status light key, on a helm whose indicator has one. */
+  openIndicatorKey?: () => void;
   /** Runs the idle sweep now (docs/idle-sweep.md), where it is on. */
   tidy?: () => void;
   /** A sweep is running. */
@@ -951,6 +953,14 @@ export function headerMenu(context: HeaderMenuContext): MenuItem[] {
         title:
           "A name, mark and colour, to tell this helm from your others at a glance",
         run: context.nameHelm,
+      }]
+      : []),
+    ...(context.openIndicatorKey
+      ? [{
+        kind: "action" as const,
+        label: "Status light key",
+        title: "What each colour and pattern of your status light means",
+        run: context.openIndicatorKey,
       }]
       : []),
     {

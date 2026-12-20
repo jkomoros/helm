@@ -238,6 +238,7 @@ Deno.test("every other message type has a schema", () => {
     "answers": { sessionId: "s", before: 12 },
     "landing": { sessionId: "s", fresh: true },
     "burn": {},
+    "indicator-key": {},
     "approve-update": { commit: "abc", approved: true },
     "fix-update": { commit: "abc" },
     "claims": {},

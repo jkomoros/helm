@@ -407,8 +407,13 @@ import { shownDir } from "./real-dir.ts";
 import {
   Indicator,
   type IndicatorConfig,
+  type IndicatorInput,
+  indicatorKey,
+  type IndicatorKeyRun,
   type IndicatorSpawn,
+  indicatorState,
 } from "./indicator.ts";
+import type { IndicatorKey } from "../shared/indicator-key.ts";
 import { MAX_RELATED, relatedNote } from "./related-note.ts";
 import { realTimers, schedule, type Timers } from "./schedule.ts";
 import {
@@ -736,6 +741,8 @@ export interface HostOptions {
   updateStatus?: () => UpdateStatus | null;
   /** Starts the indicator program, in place of a process (tests). */
   indicatorSpawn?: IndicatorSpawn;
+  /** Runs the indicator's key command, in place of a process (tests). */
+  indicatorKeyRun?: IndicatorKeyRun;
   /** The commit helm's checkout is at, for `helm_status`. */
   checkoutHead?: () => string | null;
   /**
@@ -1532,6 +1539,7 @@ export class AgentHost implements HostApi {
   #indicator: Indicator | null = null;
   #indicatorConfig: IndicatorConfig | null;
   #indicatorSpawn: IndicatorSpawn | undefined;
+  #indicatorKeyRun: IndicatorKeyRun | undefined;
   #load: LoadWatch | null = null;
   /**
    * An Update when idle is pending (docs/deploy-dir.md, "Draining"): no turn
@@ -1759,6 +1767,7 @@ export class AgentHost implements HostApi {
       ? null
       : options.config.indicator ?? null;
     this.#indicatorSpawn = options.indicatorSpawn;
+    this.#indicatorKeyRun = options.indicatorKeyRun;
     this.#checkoutHead = options.checkoutHead ?? (() => null);
     this.#cli = options.config.trial ? null : options.cli ?? null;
     this.#upstream = options.upstream ?? (() => null);
@@ -2892,6 +2901,7 @@ export class AgentHost implements HostApi {
     return {
       ...(machines.length > 0 ? { machines } : {}),
       ...(this.#browser ? { browser: true } : {}),
+      ...(this.#indicatorConfig?.key ? { indicatorKey: true } : {}),
       providers: [...this.#drivers.keys()].map((id) => this.#describe(id)),
       models: this.#pool.allModels(),
       accounts: this.#pool.accounts(),
@@ -4247,6 +4257,14 @@ export class AgentHost implements HostApi {
     this.#lookUpstream();
   }
 
+  indicatorKey(): Promise<IndicatorKey> {
+    return indicatorKey(
+      this.#indicatorConfig,
+      indicatorState(this.#indicatorInput()),
+      this.#indicatorKeyRun,
+    );
+  }
+
   burn(): BurnReport {
     const now = this.#now();
     if (this.#burnCache && now - this.#burnCache.at < BURN_CACHE_MS) {
@@ -5413,27 +5431,32 @@ export class AgentHost implements HostApi {
     };
   }
 
+  /** What the indicator's picture is taken from. */
+  #indicatorInput(): IndicatorInput {
+    return {
+      // Archived ones count for nothing here, and each costs lookups.
+      sessions: this.#store.listSessions().filter((s) => !s.archived)
+        .map((s) => this.#report(s)),
+      held: this.pendingHeldActs(),
+      update: this.#updateStatus(),
+      draining: this.#draining,
+      quiet: this.#quiet.status(),
+      redCi: this.#redCi.status(),
+      // The stored figures, without the pace history `limits()` reads.
+      limits: this.#store.limits(),
+      spareRuns: this.#spare.recentRuns(20),
+      keepAwake: this.#keepAwake?.status() ?? null,
+      now: Date.now(),
+    };
+  }
+
   /** The indicator program, when the config names one (`indicator.ts`). */
   #startIndicator(): void {
     const config = this.#indicatorConfig;
     if (!config || this.#indicator) return;
     this.#indicator = new Indicator({
       config,
-      input: () => ({
-        // Archived ones count for nothing here, and each costs lookups.
-        sessions: this.#store.listSessions().filter((s) => !s.archived)
-          .map((s) => this.#report(s)),
-        held: this.pendingHeldActs(),
-        update: this.#updateStatus(),
-        draining: this.#draining,
-        quiet: this.#quiet.status(),
-        redCi: this.#redCi.status(),
-        // The stored figures, without the pace history `limits()` reads.
-        limits: this.#store.limits(),
-        spareRuns: this.#spare.recentRuns(20),
-        keepAwake: this.#keepAwake?.status() ?? null,
-        now: Date.now(),
-      }),
+      input: () => this.#indicatorInput(),
       ...(this.#indicatorSpawn ? { spawn: this.#indicatorSpawn } : {}),
       log: (line) => console.error(line),
     });

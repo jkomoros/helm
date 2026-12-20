@@ -7,6 +7,7 @@
 
 import type { BrowserView } from "../browser/view.ts";
 import type { InstanceIdentity } from "../shared/instance.ts";
+import type { IndicatorKey } from "../shared/indicator-key.ts";
 import type { AllowRule } from "./allow-rules.ts";
 import type { Dream } from "./dreams.ts";
 import type { PanelMediaFile } from "./panel-media.ts";
@@ -3488,6 +3489,8 @@ export interface ProviderDescription {
 export interface HostDescription {
   /** Whether this helm has a browser to let sessions use. */
   browser?: boolean;
+  /** Whether the config's indicator names a key command (Status light key). */
+  indicatorKey?: boolean;
   /** In the order the page offers them; the first is the default. */
   providers: ProviderDescription[];
   /** The models each profile's login may use, once its provider has said. */
@@ -3722,6 +3725,11 @@ export interface HostApi {
   limits(): ProfileLimit[];
   /** Where each provider's quota went over the last day (docs/spend.md). */
   burn(): BurnReport;
+  /**
+   * The status light's key, from the indicator's key command, with what the
+   * light shows now (`src/shared/indicator-key.ts`). Throws, saying why.
+   */
+  indicatorKey(): Promise<IndicatorKey>;
   /**
    * A page came to the front: look at origin's main now, so an update that
    * landed elsewhere shows at once. Throttled; does nothing when off.

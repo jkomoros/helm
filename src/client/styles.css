@@ -9266,6 +9266,146 @@ helm-browser-view {
   overflow-y: auto;
 }
 
+/* The Status light key: indicator-key-view.ts */
+.lkey-panel {
+  width: min(680px, 100%);
+}
+
+.lkey-device {
+  margin-left: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.lkey-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.lkey-body h3 {
+  margin: 10px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.lkey-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lkey-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 10px 8px;
+  border-top: 1px solid var(--line);
+}
+
+.lkey-row.now {
+  border-radius: var(--radius);
+  border-top-color: transparent;
+  background: var(--panel);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+.lkey-row.now + .lkey-row {
+  border-top-color: transparent;
+}
+
+/* A picture of the device: the same dark slot in either theme. */
+.lkey-strip {
+  display: flex;
+  flex: none;
+  gap: 6px;
+  margin-top: 2px;
+  padding: 7px 9px;
+  border-radius: 5px;
+  background: #050506;
+  box-shadow: inset 0 1px 4px #000;
+}
+
+.lkey-strip i {
+  display: block;
+  width: 14px;
+  height: 6px;
+  border-radius: 2px;
+  background: #1a1a1c;
+}
+
+.lkey-words {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.lkey-title {
+  font-weight: 600;
+}
+
+.lkey-now {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  vertical-align: 1px;
+}
+
+.lkey-look {
+  color: var(--text);
+}
+
+.lkey-trigger {
+  color: var(--muted);
+}
+
+.feedback p.lkey-showing {
+  color: var(--text);
+}
+
+.lkey-map {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+}
+
+.lkey-map-strip i.named {
+  background: #3a3a40;
+}
+
+/* One label per light, centred under it: as wide as a light and its gap. */
+.lkey-labels {
+  display: flex;
+  gap: 6px;
+  padding: 0 9px;
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.lkey-labels span {
+  display: flex;
+  justify-content: center;
+  width: 14px;
+  white-space: nowrap;
+}
+
+/* On a phone the strip goes above its words, the words full width. */
+@media (max-width: 520px) {
+  .lkey-row {
+    flex-direction: column;
+    gap: 6px;
+  }
+}
+
 .spend-panel .running-list {
   overflow: visible;
 }

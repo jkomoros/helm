@@ -346,7 +346,9 @@ export interface HelmConfig {
    *
    * `command` runs with no shell; a leading `~/` in any word is expanded.
    * helm writes newline-delimited JSON to its stdin and starts it again with
-   * a backoff when it ends. Null (left out): no indicator.
+   * a backoff when it ends. `key`, optional, is a command that prints what
+   * each of the light's looks means (`src/shared/indicator-key.ts`), for the
+   * page's Status light key. Null (left out): no indicator.
    */
   indicator: IndicatorConfig | null;
 }
@@ -733,9 +735,9 @@ export function indicatorConfig(raw: unknown): IndicatorConfig | null {
   if (typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`${where} must be an object`);
   }
-  const { command, cwd, ...rest } = raw as Record<string, unknown>;
-  for (const key of Object.keys(rest)) {
-    throw new Error(`${where}: unknown key ${key}`);
+  const { command, cwd, key, ...rest } = raw as Record<string, unknown>;
+  for (const name of Object.keys(rest)) {
+    throw new Error(`${where}: unknown key ${name}`);
   }
   if (
     !Array.isArray(command) || command.length === 0 ||
@@ -743,13 +745,22 @@ export function indicatorConfig(raw: unknown): IndicatorConfig | null {
   ) {
     throw new Error(`${where}.command must be a list of words`);
   }
+  if (
+    key !== undefined && (
+      !Array.isArray(key) || key.length === 0 ||
+      key.some((word) => typeof word !== "string" || !word)
+    )
+  ) {
+    throw new Error(`${where}.key must be a list of words`);
+  }
   if (cwd !== undefined && (typeof cwd !== "string" || !cwd.trim())) {
     throw new Error(`${where}.cwd must be a directory`);
   }
+  const words = (list: string[]) =>
+    list.map((word) => word.startsWith("~/") ? expandHome(word) : word);
   return {
-    command: (command as string[]).map((word) =>
-      word.startsWith("~/") ? expandHome(word) : word
-    ),
+    command: words(command as string[]),
+    ...(key ? { key: words(key as string[]) } : {}),
     ...(typeof cwd === "string" ? { cwd: expandHome(cwd.trim()) } : {}),
   };
 }

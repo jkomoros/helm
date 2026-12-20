@@ -37,6 +37,8 @@ const GIT_TIMEOUT_MS = 5 * 60 * 1000;
 const IGNORES = `# Written by helm's backup; edits are overwritten.
 # The key that lets a local page drive helm. A new one is made on first start.
 /local-key
+# Scoped API tokens for /api/v1 clients; local to this install.
+/tokens.json
 # The keeper's key and port, and helm's tool socket's port (docs/keeper.md):
 # made again as needed, and the key must not leave this Mac.
 /keeper-v*

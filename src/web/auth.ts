@@ -34,6 +34,14 @@ export const SOCKET_PROTOCOL = "helm";
  * cookies ignore ports, so every other server on 127.0.0.1 would be sent it.
  */
 export const KEY_PROTOCOL_PREFIX = "helm-key.";
+/**
+ * A browser client on another loopback origin (a second UI) presents its
+ * scoped `/api/v1` token on a WebSocket upgrade as a subprotocol with this
+ * prefix, just as helm's own page presents `helm-key.`.
+ */
+export const TOKEN_PROTOCOL_PREFIX = "helm-token.";
+/** The WebSocket subprotocol `/api/v1/ws` selects when offered. */
+export const API_V1_PROTOCOL = "helm-v1";
 
 /** Reads this install's local key, making one on first use. */
 export function loadLocalKey(dataDir: string): string {
@@ -58,6 +66,59 @@ export function socketKey(headers: Headers): string | null {
     .map((protocol) => protocol.trim());
   const carrier = offered.find((name) => name.startsWith(KEY_PROTOCOL_PREFIX));
   return carrier ? carrier.slice(KEY_PROTOCOL_PREFIX.length) : null;
+}
+
+/** The scoped API token offered via `Authorization: Bearer <token>`, if any. */
+export function bearerToken(headers: Headers): string | null {
+  const auth = headers.get("authorization");
+  if (!auth) return null;
+  const match = /^Bearer\s+(\S+)$/i.exec(auth.trim());
+  return match ? match[1] : null;
+}
+
+/** The scoped API token offered among a WebSocket upgrade's subprotocols, if any. */
+export function socketToken(headers: Headers): string | null {
+  const offered = (headers.get("sec-websocket-protocol") ?? "").split(",")
+    .map((protocol) => protocol.trim());
+  const carrier = offered.find((name) =>
+    name.startsWith(TOKEN_PROTOCOL_PREFIX)
+  );
+  return carrier ? carrier.slice(TOKEN_PROTOCOL_PREFIX.length) : null;
+}
+
+/**
+ * Whether `origin` is a valid loopback HTTP origin (`http://127.0.0.1:<port>`,
+ * `http://localhost:<port>`, or `http://[::1]:<port>`), suitable for
+ * `allowedOrigins` in `helm.config.json`. Never accepts wildcards, paths, or
+ * non-loopback hosts.
+ */
+export function isLoopbackOrigin(origin: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+  if (url.origin !== origin) return false;
+  return isLoopbackHost(url.host);
+}
+
+/**
+ * Whether a request's `Origin` header is allowed for `/api/v1`: absent (a
+ * non-browser HTTP client), `sameOrigin`, or an exact match in `allowedOrigins`.
+ */
+export function originAllowed(
+  headers: Headers,
+  allowedOrigins: readonly string[],
+): { ok: boolean; origin: string | null; crossOrigin: boolean } {
+  const origin = headers.get("origin");
+  if (!origin) return { ok: true, origin: null, crossOrigin: false };
+  if (sameOrigin(headers)) return { ok: true, origin, crossOrigin: false };
+  if (allowedOrigins.includes(origin)) {
+    return { ok: true, origin, crossOrigin: true };
+  }
+  return { ok: false, origin, crossOrigin: true };
 }
 
 export { keyMatches } from "../shared/keys.ts";

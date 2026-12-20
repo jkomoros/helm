@@ -26,6 +26,8 @@
     // Links another Mac to this helm, and is the program that Mac runs. See
     // docs/machines.md.
     "machine": "deno run --allow-net --allow-read --allow-write --allow-env --allow-sys --allow-run scripts/machine.ts",
+    // Mints, lists, and revokes scoped /api/v1 workspace tokens.
+    "token": "deno run --allow-read --allow-write --allow-env --allow-sys scripts/token.ts",
     "test": "deno test --allow-read --allow-write --allow-env --allow-sys --allow-net=127.0.0.1 --allow-run test/",
     "check": "deno fmt --check && deno lint && deno check main.ts src/client/main.ts scripts/*.ts test/*.ts"
   },

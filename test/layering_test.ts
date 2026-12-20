@@ -100,13 +100,19 @@ function walk(dir: string): string[] {
   return out;
 }
 
-Deno.test("the web half and shared layer import neither the store nor a driver", () => {
-  const found = violations(root, ["src/web", "src/client", "src/shared"]);
+Deno.test("the web half, api client and shared layer import neither the store nor a driver", () => {
+  const found = violations(root, [
+    "src/web",
+    "src/client",
+    "src/shared",
+    "src/api",
+  ]);
   assertEquals(
     found.map((chain) => chain.join(" -> ")),
     [],
-    "src/web, src/client and src/shared reach the host through HostApi only " +
-      "(CLAUDE.md). Move the type they need to a module both may import.",
+    "src/web, src/client, src/shared and src/api reach the host through " +
+      "HostApi only (CLAUDE.md). Move the type they need to a module both " +
+      "may import.",
   );
 });
 

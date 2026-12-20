@@ -32,3 +32,13 @@ export function autosizeAll(root: ParentNode): void {
   const max = formFieldMax();
   for (const box of root.querySelectorAll("textarea")) autosize(box, max);
 }
+
+/**
+ * The cap for a composer: 240px, but with the iOS keyboard up as tall as the
+ * window, since there its CSS caps it to the room above the keyboard.
+ */
+export function composerMax(): number {
+  return document.documentElement.dataset.softKeyboard === undefined
+    ? 240
+    : globalThis.innerHeight;
+}

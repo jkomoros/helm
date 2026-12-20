@@ -6,7 +6,7 @@
 import { foldedAsks } from "../host/folded-asks.ts";
 import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { HELD_WHY, PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
-import { autosize, formFieldMax } from "./autosize.ts";
+import { autosize, composerMax, formFieldMax } from "./autosize.ts";
 import type {
   CheckoutReport,
   DirectoryInfo,
@@ -4292,7 +4292,8 @@ export class HelmApp extends LitElement {
   }
 
   #autosize(box: HTMLTextAreaElement): void {
-    autosize(box, 240);
+    // Above the iOS keyboard the composer's CSS caps it to the room there is.
+    autosize(box, composerMax());
   }
 
   /**

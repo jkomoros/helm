@@ -593,8 +593,11 @@ Deno.test("a child on its parent's provider runs on the least used everyday prof
   // Picked afresh at each spawn: the parent's own, once it has more room.
   write("~/.claude", 0.1);
   assertEquals(await spawn(), "~/.claude");
-  // A tie goes to the configured default.
+  // Equal usage: while ~/.claude has two active turns and ~/.claude-second
+  // has one, the next spawn spreads to ~/.claude-second; once active load
+  // ties too (2 each), the tie goes to the configured default.
   write("~/.claude-second", 0.1);
+  assertEquals(await spawn(), "~/.claude-second");
   assertEquals(await spawn(), "~/.claude");
   await host.stop();
 });

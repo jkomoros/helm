@@ -45,6 +45,21 @@ export function workspaceOf(session: { workspace?: string }): string {
   return session.workspace || DEFAULT_WORKSPACE;
 }
 
+/**
+ * Per-workspace fairness and concurrency policy (`helm.config.json`'s
+ * `workspaces` map). Keeps background swarm workspaces from starving
+ * interactive work on the same machine's accounts.
+ */
+export interface WorkspacePolicy {
+  /** Maximum concurrent `working` sessions allowed in this workspace. */
+  maxWorking?: number;
+  /**
+   * Minimum projected/remaining headroom (`0 < value < 1`, e.g. `0.2` for 20%)
+   * an account must retain before this workspace starts work on it.
+   */
+  reserveHeadroom?: number;
+}
+
 /** Filter for listing sessions. */
 export interface SessionFilter {
   workspace?: string;
@@ -3363,6 +3378,8 @@ export interface HostDescription {
   quiet: QuietStatus;
   /** Keep awake, on a helm that can hold the Mac awake. */
   keepAwake?: KeepAwakeStatus;
+  /** Per-workspace concurrency and headroom policies, when configured. */
+  workspaces?: Record<string, WorkspacePolicy>;
   /** What helm and its sessions use of the CPU. */
   load?: LoadStatus;
   /** The remote machines' CPU (`cpuWatch` in config); left out, none. */

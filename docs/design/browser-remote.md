@@ -1,8 +1,7 @@
 # Design: the user's hands in helm's browser, from anywhere
 
-Status: slices 1, 2 and 4 built (`docs/browser.md`, "In the page" and "A step
-that is the user's"); slice 3 not yet. Builds on `docs/browser.md`, whose rules
-bind it.
+Status: slices 1 to 4 built (`docs/browser.md`, "In the page" and "A step that
+is the user's"). Builds on `docs/browser.md`, whose rules bind it.
 
 ## The ask
 
@@ -510,7 +509,34 @@ against the same fingerprinting page, Cloudflare challenge and Google sign-in.
    and the unattended reset; `snapshot()` dropping password values, with its
    outline and pixel tests; the no-bytes-anywhere test across errors,
    disconnects and restart. Checked on a real iPhone (Passwords, 1Password, SMS
-   code) and, if one is to hand, an Android phone.
+   code) and, if one is to hand, an Android phone. _As built:_ secret mode is
+   two messages of the view's socket, a `secret-mode` control and a `secret`
+   input, apart from ordinary typing, and the server drops a `secret` unless the
+   view holding the browser is in secret mode. The phone's one typing field
+   becomes the secure field in the tap that starts it, before it is focused (a
+   phone raises its keyboard only for a focus a tap makes). Which of key or fill
+   is decided on the host by the character count of one input event
+   (`secretCommands`); a typed key carries a code and key code only for letters
+   and digits. Beyond the design, the receiving origin is not only shown but
+   held to: the host reads the page's origin before each secret input and, if it
+   changed, ends secret mode and sends nothing more; a window switch, or the
+   window closing, ends it too. Taint starts when secret mode starts, not at the
+   first character. Hand back after a secret offers three answers: hand back
+   this page, clear it then hand back, or keep it; the server refuses a
+   hand-back of a tainted hold that carries neither yes nor clear. An unattended
+   end after a secret clears the tab whether or not a session was set aside (any
+   session could take the tab next), and a clearing that cannot be seen to land
+   leaves every tool but `browser_navigate` refused (`BrowserUnclean`). The
+   session's log notes a clearing. A snapshot asks every valued text field's
+   node at once, and also drops the value of one whose node cannot say. The
+   focus hint runs after every mouse release while held, desktop click or tap.
+   The sentinel test drives the host with a file-backed store through a secret
+   take-over, a fill Chrome refuses with the secret in its error, a malformed
+   message carrying it, a prompt's answer, a dropped and resumed view, Chrome
+   quitting and a restart, with console and stdout/stderr captured. Not done
+   here: the pixel test of a filled password field (the fake Chrome draws
+   nothing), and the real iPhone and Android checks (no phone here; proposed as
+   a live check).
 4. **Hand-over.** `browser_hand_over`, its need and its Take over action,
    `browser-returned` for `park_until`, and the new agent instructions. _As
    built (#235):_ the need is the hand-over's own `waiting_on_user` event,

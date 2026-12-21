@@ -9006,6 +9006,11 @@ helm-browser-view {
   }
 }
 
+/* A secret is typed in the field, on a desktop too. */
+.browser-type.secret-on {
+  display: flex;
+}
+
 .browser-note {
   margin: 8px 16px;
 }
@@ -9152,6 +9157,46 @@ helm-browser-view {
 
 .browser-hold.mine {
   border-color: var(--accent);
+}
+
+.browser-hold-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 0 1 auto;
+}
+
+/* Enter a secret, and while one is entered, where it goes. */
+.browser-secret {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 8px 16px 0;
+}
+
+.browser-secret.on {
+  padding: 8px 12px;
+  border: 1px solid var(--accent);
+  border-radius: 6px;
+}
+
+.browser-secret-where {
+  flex-basis: 100%;
+}
+
+.browser-secret-kind {
+  display: flex;
+  gap: 4px;
+}
+
+.browser-secret-limit {
+  flex: 1 1 16em;
+  font-size: 0.85em;
+}
+
+.browser-secret .suggested {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 35%, transparent);
 }
 
 .browser-controls {

@@ -4274,13 +4274,20 @@ export class AgentHost implements HostApi {
       : `The user's take-over of helm's browser ended (${
         HOLD_END_TEXT[change.reason]
       })${change.origin ? `, on ${change.origin}` : ""}`;
+    const said = change.type === "end" && change.cleared
+      ? `${text}, and the page was cleared: a secret was entered in it`
+      : text;
     this.#append(
       change.session,
-      helmEvent("helm.browser", "system", text, {
+      helmEvent("helm.browser", "system", said, {
         takeOver: change.type,
         by: change.by,
         ...(change.type === "end"
-          ? { reason: change.reason, origin: change.origin }
+          ? {
+            reason: change.reason,
+            origin: change.origin,
+            ...(change.cleared ? { cleared: true } : {}),
+          }
           : {}),
       }),
     );

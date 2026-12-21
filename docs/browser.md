@@ -84,7 +84,10 @@ As with another machine (`docs/machines.md`):
   the page, scrolling and taking a picture run unasked.
 - **Passwords are the user's to type.** `browser_type` refuses a password field,
   and the agent is told never to type a password or a one-time code, but to hand
-  the step to the user (below, "A step that is the user's").
+  the step to the user (below, "A step that is the user's"). A snapshot never
+  carries the value of a password or one-time-code field, nor of a field the
+  user entered a secret in, even after the page shows it as text. The user
+  enters one in a view of theirs, with **Enter a secret** ("In the page").
 - **One session holds the browser at a time.** A second is refused, and told
   which session has it, until the first calls `browser_release`, loses its grant
   or is archived. The page it was on is cleared when it lets go. A tool's act
@@ -124,9 +127,11 @@ Nor is anything sent that injects into a page or changes what it measures: never
 `Input.dispatchTouchEvent` (a touch on a desktop Chrome would itself be a tell).
 What the user's view adds is the screencast, input as the agent's tools already
 send it, a dialog's answer (the page sees the answer and when it came, as with
-any human answer), and attaching to a window a page opened while the user holds
-the browser, with `Page.enable` and a screencast on it. A test drives all of it
-and checks none of those commands is ever sent.
+any human answer), attaching to a window a page opened while the user holds the
+browser, with `Page.enable` and a screencast on it, and, after the user's tap,
+asking what has focus (`DOM.getDocument`, `DOM.querySelector`,
+`DOM.describeNode`, which inject nothing and need no `DOM.enable`). A test
+drives all of it and checks none of those commands is ever sent.
 
 helm does not go further than this. If a site comes to refuse a browser driven
 this way, the answer is that the site is not used through helm, not a patch that
@@ -206,6 +211,39 @@ work in the tab, then:
   has the browser. The session that held it keeps its hold, set aside;
 - no other view is sent a frame, and none is kept for a view that opens.
 
+**Enter a secret**, under the bar with Hand back, is for a password or a
+one-time code. Before the phone's typing field takes focus it becomes the
+phone's secure field (`type="password"`, with `autocomplete="current-password"`,
+or `"one-time-code"` by a toggle), so the phone neither learns nor shows what is
+typed, and its password manager, or a code from Messages, can fill it. Above the
+field is the site it goes to: the shown window's committed origin, read as
+secret mode starts. Each input event goes as it comes, and the field is cleared:
+one character typed is that key, pressed and let go (`Input.dispatchKeyEvent`,
+with its text), at the moment it is typed; a fill of several characters is one
+committed text (`Input.insertText`), never split into made-up keystrokes.
+Nothing is buffered. Before each, helm reads the page's origin again, and if the
+page went to another site secret mode ends and nothing more is sent. After a
+tap, helm asks Chrome what has focus (`DOM.getDocument` at depth 1,
+`DOM.querySelector(":focus")`, `DOM.describeNode`, with no `DOM.enable`), and a
+password or one-time-code field there highlights the button. That is a hint,
+never the gate: it misses a field in a frame or a shadow tree.
+
+Once secret mode is used, the hold is tainted. **Hand back** then asks, over the
+page as it is: "A secret was entered here. Hand back this page?" The user hands
+it back as it is, has it cleared first (`about:blank`), or keeps it. A tainted
+hold that ends without them (idle, its time, its view gone) clears the tab
+before the session it set aside can act, and the session is told the page was
+cleared; if the clearing cannot be seen to work, every tool but
+`browser_navigate` is refused until the tab has gone elsewhere. Windows the page
+opened are closed at the end anyway. No secret, and no prompt's answer, is
+written to a log, an event, the store, a transcript or an error: a CDP error on
+the way is dropped whole (`test/browser_test.ts` drives a secret through a CDP
+error, a dropped view and a restart, and finds none of its bytes in the data
+directory or in helm's output). This keeps a secret from agents using helm's
+tools, from other views and from helm's logs, not from an agent set on attacking
+helm: one that reads `data/local-key` can open the view as the user (README,
+"Permissions debt"). The view says so beside the button.
+
 It ends when the user taps **Hand back**, after 5 minutes with no input, after
 30 minutes in all, or 2 minutes after its view went away without coming back.
 Every window but the tab is then closed, and helm waits to see Chrome list none
@@ -247,8 +285,9 @@ Nothing that comes in is logged.
 
 What a picture of the tab cannot carry, and so needs the Mac itself (or a remote
 screen of it): a passkey or Touch ID prompt, a file picker, a permission prompt
-and Chrome's own bubbles, and a password manager's autofill. A password and a
-typed or pasted code work.
+and Chrome's own bubbles, and Chrome's own autofill or a password manager on the
+Mac. A password or a code typed, pasted, or filled by the phone's own password
+manager into **Enter a secret** works.
 
 Only the window cast is drawn, which is why the browser has one tab, and why a
 window a page opens is closed except while the user holds it.

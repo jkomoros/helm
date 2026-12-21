@@ -37,6 +37,13 @@ export type BrowserInput =
   }
   /** Text put in whole: a paste, or what a phone's keyboard composed. */
   | { kind: "text"; text: string }
+  /**
+   * What one input event of the secret field carried, while the view enters
+   * a secret: one character the user typed goes in as that key, more (a
+   * password manager's fill) as one committed text. Dropped unless the view
+   * is entering a secret. Never logged.
+   */
+  | { kind: "secret"; text: string }
   | { kind: "navigate"; url: string }
   | { kind: "back" }
   | { kind: "forward" }
@@ -46,7 +53,14 @@ export type BrowserInput =
 export type ViewControl =
   | { kind: "take-over" }
   | { kind: "resume"; secret: string }
-  | { kind: "hand-back" }
+  /**
+   * Gives the browser back. A hold a secret was entered in is given back
+   * only with the user's yes that the page is clean (`clean`), or cleared
+   * first (`clear`).
+   */
+  | { kind: "hand-back"; clean?: true; clear?: true }
+  /** Starts entering a secret into the window shown, or stops. */
+  | { kind: "secret-mode"; on: boolean }
   /** Answers dialog `id`, open in the window shown, as its OK or Cancel. */
   | { kind: "dialog"; id: number; accept: boolean; text?: string }
   /** Shows another of the windows open, and sends input there. */
@@ -66,6 +80,28 @@ export interface ViewHold {
   yours: boolean;
   /** No view holds it now: the one that did went away, and may come back. */
   away: boolean;
+  /**
+   * The holder's view is entering a secret: what it types goes to the page
+   * of this origin (scheme and host; `null`, a page with no web address),
+   * read as the mode began. Told only to that view.
+   */
+  secret: { origin: string | null } | null;
+  /**
+   * A secret was entered during this hold: handing it back needs the user's
+   * yes, and its end by itself clears the page. Told only to that view.
+   */
+  tainted: boolean;
+  /**
+   * What has focus in the page after the user's last tap, if it looks like a
+   * place for a secret: only a hint to offer secret mode, never its gate.
+   * Told only to that view.
+   */
+  focus: "password" | "one-time-code" | null;
+  /**
+   * Why secret mode ended without the view asking (the page went to another
+   * site, another window was shown), until it is started again.
+   */
+  secretEnded: string | null;
 }
 
 /** A dialog a page opened (`alert`, `confirm`, `prompt`, or leaving it). */
@@ -132,8 +168,14 @@ export interface Viewer {
    * `null`.
    */
   resume(secret: string): Promise<string | null>;
-  /** Gives the browser back, if this view holds it. */
-  handBack(): Promise<void>;
+  /**
+   * Gives the browser back, if this view holds it. A hold a secret was
+   * entered in is given back only with `clean` (the user's yes that the page
+   * may be handed back as it is) or `clear` (the page is cleared first).
+   */
+  handBack(answer?: { clean?: boolean; clear?: boolean }): Promise<void>;
+  /** Starts entering a secret into the window shown, or stops. */
+  secretMode(on: boolean): void;
   /**
    * Answers dialog `id`, if it is the one open in the window this view
    * shows and this view holds the browser; dropped otherwise. `text` is a
@@ -163,6 +205,8 @@ const MOUSE = new Set([
 ]);
 const BUTTONS = new Set(["none", "left", "middle", "right"]);
 const TEXT_MAX = 100_000;
+/** The longest one secret input: a password or a passphrase, not a file. */
+const SECRET_MAX = 4096;
 
 function number(value: unknown, most: number): number | null {
   return typeof value === "number" && Number.isFinite(value) &&
@@ -226,6 +270,11 @@ export function parseBrowserInput(raw: unknown): BrowserInput | null {
       return typeof given.text === "string" && given.text.length <= TEXT_MAX
         ? { kind: "text", text: given.text }
         : null;
+    case "secret":
+      return typeof given.text === "string" && given.text.length > 0 &&
+          given.text.length <= SECRET_MAX
+        ? { kind: "secret", text: given.text }
+        : null;
     case "navigate": {
       if (typeof given.url !== "string" || given.url.length > 4000) return null;
       try {
@@ -251,8 +300,17 @@ export function parseViewControl(raw: unknown): ViewControl | null {
   const given = raw as Record<string, unknown>;
   switch (given.kind) {
     case "take-over":
-    case "hand-back":
       return { kind: given.kind };
+    case "hand-back":
+      return {
+        kind: "hand-back",
+        ...(given.clean === true ? { clean: true as const } : {}),
+        ...(given.clear === true ? { clear: true as const } : {}),
+      };
+    case "secret-mode":
+      return typeof given.on === "boolean"
+        ? { kind: "secret-mode", on: given.on }
+        : null;
     case "resume":
       return typeof given.secret === "string" &&
           /^[0-9a-f]{64}$/.test(given.secret)
@@ -281,7 +339,7 @@ const COMMANDING = 0b0110;
 
 /** The CDP command that carries out one input, and its parameters. */
 export function inputCommand(
-  input: Exclude<BrowserInput, { kind: "back" | "forward" }>,
+  input: Exclude<BrowserInput, { kind: "back" | "forward" | "secret" }>,
 ): [string, Record<string, unknown>] {
   switch (input.kind) {
     case "text":
@@ -317,6 +375,37 @@ export function inputCommand(
       }];
     }
   }
+}
+
+/**
+ * The CDP commands that put one input event of the secret field in the page.
+ * One character the user typed goes in as that key, pressed and let go, as
+ * they type it: the page sees real keystrokes at their real times. More than
+ * one (a password manager's fill) goes in as one committed text, as an IME or
+ * Chrome's own autofill commits it, never split into made-up keystrokes.
+ */
+export function secretCommands(
+  text: string,
+): [string, Record<string, unknown>][] {
+  const characters = [...text];
+  if (characters.length !== 1) return [["Input.insertText", { text }]];
+  const upper = text.toUpperCase();
+  const keyCode = /^[A-Z0-9]$/.test(upper) ? upper.charCodeAt(0) : 0;
+  const code = /^[A-Z]$/.test(upper)
+    ? `Key${upper}`
+    : /^[0-9]$/.test(text)
+    ? `Digit${text}`
+    : "";
+  const key = {
+    key: text,
+    code,
+    windowsVirtualKeyCode: keyCode,
+    nativeVirtualKeyCode: keyCode,
+  };
+  return [
+    ["Input.dispatchKeyEvent", { type: "keyDown", ...key, text }],
+    ["Input.dispatchKeyEvent", { type: "keyUp", ...key }],
+  ];
 }
 
 /** What a tap of a finger at a point is to the tab: a click there. */

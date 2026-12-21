@@ -11,7 +11,7 @@ on Fable, so `blockedUntil()` rightly does not call it blocked. The row then
 shows the week's reset and a red `✦` tag; when Fable comes back appears only in
 the hover. Someone picking an account for a Fable session can't see it.
 
-## What the row shows today (main at 7fd45c8)
+## What the row shows today (main at 5f7c103c)
 
 | State                | Reset slot (`#resetGlance` etc.) | Tag    | Lift time      |
 | -------------------- | -------------------------------- | ------ | -------------- |
@@ -60,13 +60,27 @@ precedence in the slot: account blocked > ✦ refusing > 5h at risk > week reset
 
 ## Size
 
-Small, page only, about 40 lines and one test:
+Small, page only, about 30 lines and one test. Checked against main at 5f7c103c
+(2026-12-21): the usage rows have since moved out of `app.ts` into
+`src/client/limits-view.ts` (#151), and `blockedUntil` in `src/shared/usage.ts`
+already takes a `topTier` flag that counts the ✦ window, so no new shared helper
+is needed.
 
-- `usage.ts`: `scopeBlockedUntil(limits, now)`, the `SCOPE_WINDOW` half of
-  `blockedUntil()` (rejected with a future reset), and a unit test.
-- `app.ts`: `#scopeGlance(profile)` beside `#blockedGlance`, one more branch in
-  the row's ternary, and a first hover line ("Fable ✦ refusing until …; other
-  models work").
-- `styles.css`: reuse `.usage-when.blocked`.
+- `src/client/limits-view.ts`: `profileScopeBlocked(ctx, profile)`, which is
+  `blockedUntil(limits, now, true)` when `profileBlocked()` is null; a
+  `scopeGlance()` beside `blockedGlance()` rendering
+  `<span class="usage-when blocked">✦ back 9p</span>`; one more branch in the
+  row's reset-slot ternary, between the blocked and the risk branches; and a
+  `scopeTitle()` first hover line ("Fable ✦ refusing until …; other models
+  work"), beside `blockedTitle()`.
+- `src/shared/usage.ts`: nothing new. A unit test in `test/usage_test.ts` that
+  `blockedUntil` with `topTier` returns the ✦ reset while the plain call returns
+  null.
+- `styles.css`: nothing new; `.usage-when.blocked` is reused.
 
 No host change: the limits already carry the ✦ window's status and reset.
+
+## Where this stands
+
+Pitched at #130 and refreshed here. The dream is ask-first: the build waits for
+the user's OK on option 2.

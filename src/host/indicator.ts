@@ -26,6 +26,7 @@ import { redWaiting } from "../shared/red-ci.ts";
 import { foldedAsks } from "./folded-asks.ts";
 import type { UpdateStatus } from "../shared/update.ts";
 import type {
+  BrowserHold,
   HeldAct,
   KeepAwakeStatus,
   ProfileLimit,
@@ -106,6 +107,8 @@ export interface IndicatorState {
   /** Spare-quota runs going now. */
   spareRuns: number;
   keepAwake: { on: boolean; holding: boolean; locked: boolean | null } | null;
+  /** The user has taken helm's browser over (and since when, ISO), or null. */
+  browserHold: { since: string } | null;
 }
 
 /**
@@ -152,6 +155,8 @@ export interface IndicatorInput {
   limits: ProfileLimit[];
   spareRuns: SpareRun[];
   keepAwake: KeepAwakeStatus | null;
+  /** The user's take-over of the browser, if there is one. */
+  browserHold?: BrowserHold | null;
   now: number;
 }
 
@@ -237,6 +242,9 @@ export function indicatorState(input: IndicatorInput): IndicatorState {
         holding: input.keepAwake.holding,
         locked: input.keepAwake.locked ?? null,
       }
+      : null,
+    browserHold: input.browserHold
+      ? { since: new Date(input.browserHold.since).toISOString() }
       : null,
   };
 }

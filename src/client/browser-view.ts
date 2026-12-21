@@ -3,6 +3,13 @@
  * mouse and keys sent back to it. For watching what a session does there,
  * and for signing in to a site from wherever helm is open.
  *
+ * A view watches. Its mouse and keys reach the tab only once the user takes
+ * the browser over (`docs/design/browser-remote.md`): then no session acts
+ * there and no other view sees it, until they hand it back or it ends by
+ * itself. The secret that lets this tab pick its hold up again, after its
+ * socket drops (a phone switching to its password app), is kept in
+ * `sessionStorage`, which no other tab sees.
+ *
  * What does not come through: a passkey or Touch ID prompt, a file picker, a
  * permission prompt and other dialogs Chrome draws outside the page, and a
  * password manager's autofill (it cannot fill a picture). Those are done at
@@ -11,13 +18,43 @@
 
 import { html, LitElement, nothing } from "lit";
 import { icon } from "./icons.ts";
-import { dragInput, keyInputs, tapInputs } from "../browser/view.ts";
+import {
+  dragInput,
+  keyInputs,
+  tapInputs,
+  type ViewHold,
+} from "../browser/view.ts";
 import { socketProtocols } from "./connection.ts";
 
 const BUTTONS = ["left", "middle", "right"] as const;
 const RETRY_MS = 2000;
 /** How far a finger moves, in screen pixels, before it is a drag, not a tap. */
 const TAP_SLOP = 8;
+/** Where this tab keeps the secret that resumes its take-over. */
+const HOLD_KEY = "helm.browser-hold";
+
+function heldSecret(): string | null {
+  try {
+    return sessionStorage.getItem(HOLD_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function keepSecret(secret: string | null): void {
+  try {
+    if (secret) sessionStorage.setItem(HOLD_KEY, secret);
+    else sessionStorage.removeItem(HOLD_KEY);
+  } catch {
+    // Storage is off: a dropped socket ends the hold, after its grace.
+  }
+}
+
+/** Minutes and seconds left, as a countdown shows them. */
+export function timeLeft(ms: number): string {
+  const seconds = Math.max(0, Math.ceil(ms / 1000));
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+}
 
 /** CDP's modifier bits. */
 function modifiers(event: MouseEvent | KeyboardEvent): number {
@@ -34,6 +71,15 @@ export class BrowserViewElement extends LitElement {
   #drawn = false;
   /** The finger on the tab: where it is, and whether it has dragged. */
   #finger: { x: number; y: number; moved: number } | null = null;
+  /** Who has the browser in their hands, as the server last said. */
+  #hold: ViewHold | null = null;
+  /** Asked for, and not yet answered. */
+  #asking = false;
+  /** A resume is on its way: the secret it carries is not to be dropped. */
+  #resuming = false;
+  /** When this view last sent input, which pushes the idle end back. */
+  #lastSent = 0;
+  #tick: ReturnType<typeof setInterval> | undefined;
 
   protected override createRenderRoot() {
     return this;
@@ -47,6 +93,7 @@ export class BrowserViewElement extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     clearTimeout(this.#retry);
+    clearInterval(this.#tick);
     const socket = this.#socket;
     this.#socket = null;
     socket?.close();
@@ -62,21 +109,92 @@ export class BrowserViewElement extends LitElement {
     this.#socket = socket;
     socket.onopen = () => {
       this.#state = "live";
+      // This tab held the browser when its socket dropped: pick it up.
+      const secret = heldSecret();
+      if (secret) {
+        this.#resuming = true;
+        socket.send(JSON.stringify({ kind: "resume", secret }));
+      }
       this.requestUpdate();
     };
     socket.onmessage = (event) => {
       if (typeof event.data === "string") {
-        this.#size = JSON.parse(event.data);
+        this.#message(JSON.parse(event.data));
         return;
       }
       this.#draw(event.data as Blob);
     };
     socket.onclose = () => {
       if (this.#socket !== socket) return;
+      // Nothing asked on this socket will be answered.
+      this.#asking = false;
+      this.#resuming = false;
       this.#state = "lost";
       this.requestUpdate();
       this.#retry = setTimeout(() => this.#connect(), RETRY_MS);
     };
+  }
+
+  #message(message: Record<string, unknown>): void {
+    switch (message.type) {
+      case "size":
+        this.#size = {
+          width: Number(message.width) || 1,
+          height: Number(message.height) || 1,
+        };
+        return;
+      case "state": {
+        const hold = (message.hold ?? null) as ViewHold | null;
+        this.#hold = hold;
+        // Another view has it now, or it ended: this tab's secret is dead.
+        // Not while a resume is on its way: the state can still name this
+        // tab's old socket as the holder.
+        if (!this.#resuming && (!hold || (!hold.yours && !hold.away))) {
+          keepSecret(null);
+        }
+        clearInterval(this.#tick);
+        if (hold) this.#tick = setInterval(() => this.requestUpdate(), 1000);
+        this.requestUpdate();
+        return;
+      }
+      case "held":
+        this.#asking = false;
+        this.#resuming = false;
+        keepSecret(String(message.secret));
+        this.querySelector<HTMLElement>("canvas")?.focus();
+        this.requestUpdate();
+        return;
+      case "not-held":
+        this.#asking = false;
+        this.#resuming = false;
+        keepSecret(null);
+        this.requestUpdate();
+        return;
+    }
+  }
+
+  /** Whether this view's input reaches the tab. */
+  #holding(): boolean {
+    return this.#hold?.yours === true;
+  }
+
+  #takeOver(): void {
+    const hold = this.#hold;
+    if (
+      hold && !hold.yours &&
+      !confirm(
+        hold.away
+          ? "Your take-over of the browser is waiting for its view to come back. Take it here?"
+          : "Another view of yours has the browser. Take it here?",
+      )
+    ) return;
+    this.#asking = true;
+    this.#socket?.send(JSON.stringify({ kind: "take-over" }));
+    this.requestUpdate();
+  }
+
+  #handBack(): void {
+    this.#socket?.send(JSON.stringify({ kind: "hand-back" }));
   }
 
   async #draw(jpeg: Blob): Promise<void> {
@@ -96,6 +214,9 @@ export class BrowserViewElement extends LitElement {
   }
 
   #send(input: object): void {
+    // The server drops it too; this only spares the link.
+    if (!this.#holding()) return;
+    this.#lastSent = Date.now();
     if (this.#socket?.readyState === WebSocket.OPEN) {
       this.#socket.send(JSON.stringify(input));
     }
@@ -130,6 +251,8 @@ export class BrowserViewElement extends LitElement {
    * late and without the drag.
    */
   #touch(type: "start" | "move" | "end", event: TouchEvent): void {
+    // Watching, a finger scrolls helm's page as anywhere else.
+    if (!this.#holding()) return;
     event.preventDefault();
     const canvas = event.currentTarget as HTMLCanvasElement;
     const box = canvas.getBoundingClientRect();
@@ -177,6 +300,7 @@ export class BrowserViewElement extends LitElement {
   }
 
   #key(type: "keyDown" | "keyUp", event: KeyboardEvent): void {
+    if (!this.#holding()) return;
     // Paste is left to the browser, whose paste event carries the text.
     if ((event.metaKey || event.ctrlKey) && event.key === "v") return;
     this.#send({
@@ -205,9 +329,61 @@ export class BrowserViewElement extends LitElement {
     this.querySelector("canvas")?.focus();
   }
 
-  protected override render() {
+  /** Who has the browser, and the button that changes it. */
+  #holdBar() {
+    const hold = this.#hold;
+    if (hold?.yours) {
+      // The server says when it would end idle as of its last word; input
+      // sent since pushes that back.
+      const left = Math.min(
+        hold.endsAt,
+        Math.max(hold.idleEndsAt, this.#lastSent + hold.idleMs),
+      ) - Date.now();
+      return html`
+        <div class="browser-hold mine" role="status">
+          <span><strong>You have the browser.</strong> No session acts in it,
+            and no other view sees it, until you hand it back.
+            <span class="muted">Ends in ${timeLeft(left)} without input.</span>
+          </span>
+          <button class="primary" @click="${() => this.#handBack()}">
+            Hand back
+          </button>
+        </div>
+      `;
+    }
+    if (hold) {
+      return html`
+        <div class="browser-hold elsewhere" role="status">
+          <span>${hold.away
+            ? "Your take-over is waiting for its view to come back."
+            : "Another view of yours has the browser."} Nothing of it is shown
+            here meanwhile.</span>
+          <button ?disabled="${this.#asking}" @click="${() =>
+            this.#takeOver()}">
+            Take it here
+          </button>
+        </div>
+      `;
+    }
     return html`
-      <main class="pane browser">
+      <div class="browser-hold" role="status">
+        <span class="muted">Watching. Take the browser over to click and type
+          in it: sessions wait until you hand it back.</span>
+        <button
+          class="primary"
+          ?disabled="${this.#asking || this.#state !== "live"}"
+          @click="${() => this.#takeOver()}"
+        >
+          Take over
+        </button>
+      </div>
+    `;
+  }
+
+  protected override render() {
+    const holding = this.#holding();
+    return html`
+      <main class="pane browser ${holding ? "holding" : ""}">
         <header class="pane-head">
           <a class="back" href="#">Sessions</a>
           <h1>Browser</h1>
@@ -217,6 +393,8 @@ export class BrowserViewElement extends LitElement {
             ? "Not connected; trying again…"
             : "Connecting…"}</span>
         </header>
+        ${this.#holdBar()}
+        <fieldset class="browser-controls" ?disabled="${!holding}">
         <form class="browser-bar" @submit="${(event: Event) =>
           this.#go(event)}">
           <button
@@ -284,14 +462,15 @@ export class BrowserViewElement extends LitElement {
             ⇥
           </button>
         </form>
+        </fieldset>
         <p class="muted browser-note">
           This is helm's own Chrome. What you sign in to here, a session you let
-          use the browser can use as you. Click the page to type in it; paste
-          works. On a touch screen, tap to click, drag to scroll, and type in
+          use the browser can use as you. Take it over to act in it; then click
+          the page to type in it, and paste works. On a touch screen, tap to click, drag to scroll, and type in
           the field above. A passkey, Touch ID or a file picker needs the Mac helm runs
           on.
         </p>
-        <div class="browser-stage">
+        <div class="browser-stage ${this.#hold && !holding ? "hidden" : ""}">
           <canvas
             tabindex="0"
             @mousedown="${(event: MouseEvent) => {

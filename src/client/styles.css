@@ -8996,12 +8996,51 @@ helm-browser-view {
   border-radius: 6px;
   outline: none;
   cursor: default;
-  /* A finger on it is the tab's: a tap clicks, a drag scrolls the page. */
+}
+
+/* Held, a finger on it is the tab's: a tap clicks, a drag scrolls the page. */
+.pane.browser.holding .browser-stage canvas {
   touch-action: none;
+  border: 2px solid var(--accent);
 }
 
 .browser-stage canvas:focus {
   border-color: var(--accent);
+}
+
+.browser-stage.hidden {
+  display: none;
+}
+
+/* Who has the browser in their hands, and the button that changes it. */
+.browser-hold {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 16px 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.browser-hold > span {
+  flex: 1;
+  min-width: 0;
+}
+
+.browser-hold.mine {
+  border-color: var(--accent);
+}
+
+.browser-controls {
+  display: contents;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.browser-hold-pill {
+  white-space: nowrap;
 }
 
 /* "Find its session": the start row, and the router's answer above it. */

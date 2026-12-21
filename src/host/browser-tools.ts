@@ -4,7 +4,12 @@
  * holds the browser at a time. See `docs/browser.md`.
  */
 
-import { type Browser, BrowserBusy } from "../browser/browser.ts";
+import {
+  type Browser,
+  BrowserBusy,
+  BrowserOffSites,
+  BrowserTakenOver,
+} from "../browser/browser.ts";
 import { type Key, KEYS, type Page } from "../browser/page.ts";
 import { siteAllows, SITES_MAX, sitesOf } from "../browser/sites.ts";
 import type { SessionTool, ToolOutcome } from "./driver.ts";
@@ -57,10 +62,19 @@ export const BROWSER_INSTRUCTIONS =
   "password or a one-time " +
   "code: if a site asks the user to sign in, say so and ask them to do it. " +
   "One session holds the browser at a time; call browser_release when you " +
-  "are done with it.";
+  "are done with it. The user can take the browser over from you at any " +
+  "time; your tools are refused until they hand it back.";
 
 function refused(text: string): ToolOutcome {
   return { text, isError: true };
+}
+
+/** A time of day, as the agent is told when something began. */
+function clock(at: number): string {
+  const date = new Date(at);
+  return `${String(date.getHours()).padStart(2, "0")}:${
+    String(date.getMinutes()).padStart(2, "0")
+  }`;
 }
 
 const URL_MAX = 4000;
@@ -71,48 +85,63 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
   /** Runs `act` on the tab, or says why this session cannot. */
   async function onPage(
     act: (page: Page) => Promise<ToolOutcome>,
+    kind: "navigate" | "use" = "use",
   ): Promise<ToolOutcome> {
     const reason = refusal();
     if (reason !== null) return refused(reason);
     const note = await options.guiWork?.().catch(() => null) ?? null;
-    const outcome = await drive(act);
+    const outcome = await drive(act, kind);
     return note ? { ...outcome, text: `${outcome.text}\n\n${note}` } : outcome;
   }
 
   async function drive(
     act: (page: Page) => Promise<ToolOutcome>,
+    kind: "navigate" | "use",
   ): Promise<ToolOutcome> {
-    let page: Page;
+    // A take-over that ended since this session last acted is told first.
+    const returned = browser.takeReturned(sessionId);
+    const told = (outcome: ToolOutcome): ToolOutcome =>
+      returned
+        ? { ...outcome, text: `${returned}\n\n${outcome.text}` }
+        : outcome;
+    let outcome: ToolOutcome;
     try {
-      page = await browser.page(sessionId, sites());
+      outcome = await browser.act(sessionId, sites, kind, act);
     } catch (error) {
+      if (error instanceof BrowserTakenOver) {
+        return told(refused(
+          `The user has taken over the browser (since ${
+            clock(error.since)
+          }). Your hold on it is kept, and the tab will be where they leave ` +
+            "it. Go on without it, or tell the user you are waiting for it " +
+            "and end your turn.",
+        ));
+      }
       if (error instanceof BrowserBusy) {
-        return refused(
+        return told(refused(
           `The browser is in use by another session (${
             titleOf(error.holder)
           }). One session holds it at a time. Go on without it, or tell ` +
             "the user you are waiting for it.",
-        );
+        ));
       }
-      return refused(
-        `The browser could not be started. ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
-    try {
-      const outcome = await act(page);
-      // A click or a key may have sent the tab somewhere it may not go.
+      if (error instanceof BrowserOffSites) {
+        return told(refused(
+          `The tab is on ${error.where}, which is not one of the sites the ` +
+            `user lets this session use (${(sites() ?? []).join(", ")}). ` +
+            "Go back to one of them with browser_navigate.",
+        ));
+      }
       const stopped = browser.takeStopped();
-      return stopped
-        ? { ...outcome, text: `${outcome.text}\n\n${stopped}` }
-        : outcome;
-    } catch (error) {
-      const stopped = browser.takeStopped();
-      return refused(
+      return told(refused(
         stopped ?? (error instanceof Error ? error.message : String(error)),
-      );
+      ));
     }
+    // A click or a key may have sent the tab somewhere it may not go.
+    const stopped = browser.takeStopped();
+    return told(
+      stopped ? { ...outcome, text: `${outcome.text}\n\n${stopped}` } : outcome,
+    );
   }
 
   /** What an act that may have changed the page reports. */
@@ -199,7 +228,7 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
         return onPage(async (page) => {
           await page.navigate(parsed.href);
           return after(page, "Opened.");
-        });
+        }, "navigate");
       },
     },
     {

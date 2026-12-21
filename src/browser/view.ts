@@ -42,14 +42,70 @@ export type BrowserInput =
   | { kind: "forward" }
   | { kind: "reload" };
 
+/** What a view asks of the hold. */
+export type ViewControl =
+  | { kind: "take-over" }
+  | { kind: "resume"; secret: string }
+  | { kind: "hand-back" };
+
+/** Who has the browser in their hands, as a view is told it. */
+export interface ViewHold {
+  /** The authorized user who took it over. */
+  by: string;
+  since: number;
+  /** When it ends by itself: the time limit, or sooner with no input. */
+  endsAt: number;
+  idleEndsAt: number;
+  /** How long it may go with no input, in ms: a view counts its own down. */
+  idleMs: number;
+  /** This view holds it. */
+  yours: boolean;
+  /** No view holds it now: the one that did went away, and may come back. */
+  away: boolean;
+}
+
+/** What a view is told besides frames. */
+export interface ViewState {
+  hold: ViewHold | null;
+}
+
+export interface ViewerEvents {
+  frame(frame: BrowserFrame): void;
+  state(state: ViewState): void;
+}
+
+/**
+ * One open view of the browser. It watches; its input reaches the tab only
+ * while it holds a take-over (`docs/design/browser-remote.md`, layer 2).
+ */
+export interface Viewer {
+  /** Dropped unless this view holds the browser. */
+  input(input: BrowserInput): void;
+  /**
+   * Takes the browser over from any session, and from another view. Resolves
+   * with the secret that lets this user's view resume the hold after its
+   * socket drops; nothing else is given it.
+   */
+  takeOver(): Promise<string>;
+  /**
+   * Picks up a hold whose view went away, with the secret it was given, if
+   * the same user asks. Resolves with a new secret (the old one is dead), or
+   * `null`.
+   */
+  resume(secret: string): Promise<string | null>;
+  /** Gives the browser back, if this view holds it. */
+  handBack(): Promise<void>;
+  /** The view is gone. A hold it had waits a while for it to come back. */
+  close(): void;
+}
+
 /** The user's view of the browser, as the web half is given it. */
 export interface BrowserView {
   /**
-   * Starts Chrome if it is not running, and calls `onFrame` with each new
-   * picture of the tab until the function returned is called.
+   * Opens a view for `user` (as `authorize()` named them). Starts Chrome if
+   * it is not running; frames and state go to `events` until it is closed.
    */
-  watch(onFrame: (frame: BrowserFrame) => void): () => void;
-  input(input: BrowserInput): void;
+  open(user: string, events: ViewerEvents): Viewer;
 }
 
 const MOUSE = new Set([
@@ -138,6 +194,23 @@ export function parseBrowserInput(raw: unknown): BrowserInput | null {
     case "forward":
     case "reload":
       return { kind: given.kind };
+  }
+  return null;
+}
+
+/** What a page sent, if it asks something of the hold; else `null`. */
+export function parseViewControl(raw: unknown): ViewControl | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const given = raw as Record<string, unknown>;
+  switch (given.kind) {
+    case "take-over":
+    case "hand-back":
+      return { kind: given.kind };
+    case "resume":
+      return typeof given.secret === "string" &&
+          /^[0-9a-f]{64}$/.test(given.secret)
+        ? { kind: "resume", secret: given.secret }
+        : null;
   }
   return null;
 }

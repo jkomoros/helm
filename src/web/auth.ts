@@ -226,3 +226,33 @@ export function sameOrigin(headers: Headers): boolean {
   const bare = (host: string) => host.replace(/:(443|80)$/, "");
   return hosts.some((host) => bare(host) === bare(originHost));
 }
+
+/**
+ * Whether a WebSocket upgrade comes from helm's own page at exactly the
+ * address it is served on: the scheme as well as the host and port. A local
+ * page is served over plain HTTP on loopback; `tailscale serve` serves the
+ * tailnet over HTTPS. Stricter than `sameOrigin()`, which compares hosts
+ * alone; used where a socket acts as the user in their signed-in browser.
+ */
+export function exactOrigin(headers: Headers, user: string): boolean {
+  const origin = headers.get("origin");
+  if (!origin) return false;
+  let url: URL;
+  try {
+    url = new URL(origin);
+  } catch {
+    return false;
+  }
+  if (url.origin !== origin) return false;
+  const scheme = user === "local" ? "http:" : "https:";
+  if (url.protocol !== scheme) return false;
+  const hosts =
+    (user === "local"
+      ? [headers.get("host")]
+      : [headers.get("x-forwarded-host"), headers.get("host")])
+      .filter((host): host is string => host !== null)
+      .map((host) => host.toLowerCase());
+  const bare = (host: string) =>
+    host.replace(scheme === "https:" ? /:443$/ : /:80$/, "");
+  return hosts.some((host) => bare(host) === bare(url.host.toLowerCase()));
+}

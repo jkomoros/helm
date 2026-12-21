@@ -82,5 +82,6 @@ No host change: the limits already carry the ✦ window's status and reset.
 
 ## Where this stands
 
-Pitched at #130 and refreshed here. The dream is ask-first: the build waits for
-the user's OK on option 2.
+Pitched at #130, approved by the user on 2026-12-21, and built in #243 as option
+2: `profileScopeBlocked`, `scopeGlance` and `scopeTitle` in
+`src/client/limits-view.ts`, with a `blockedUntil` test.

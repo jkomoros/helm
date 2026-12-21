@@ -454,6 +454,11 @@ export interface WaitingOnUserEvent {
   /** An act the agent waits on the user's go for (`request_approval`). */
   approve?: ApprovalAsk;
   /**
+   * The agent took back its standing Approve card (`park_until` with no
+   * conditions): nothing waits on the user. `action` is empty.
+   */
+  withdrawn?: boolean;
+  /**
    * The id of a dream it waits on the user to accept or drop (a park on
    * `dream-accepted`): its card shows the item with Accept and Drop.
    */
@@ -2204,6 +2209,13 @@ export interface PromptCommand extends CommandBase {
    * (`src/client/tell-me.ts`): with `flagged`, a labelled example.
    */
   guessed?: boolean;
+  /**
+   * Sent from the session's standing Approve card (`request_approval`):
+   * its Approve, its Don't, or words from its box. This answers the card,
+   * which no other message does: it stands across a reply about something
+   * else.
+   */
+  answersApproval?: boolean;
 }
 
 /** A passage of the session the user points at, with their comment. */

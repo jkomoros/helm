@@ -8014,8 +8014,16 @@ export class HelmApp extends LitElement {
         this.#sendEditing.delete(key);
       },
       command: (command, busy) => this.#command(command, busy),
-      tell: (session, text, busy, quoted, files, quick) =>
-        this.#tell(session, text, busy, quoted, files, quick),
+      tell: (session, text, busy, quoted, files, quick, answersApproval) =>
+        this.#tell(
+          session,
+          text,
+          busy,
+          quoted,
+          files,
+          quick,
+          answersApproval,
+        ),
       archive: (session, busy) => this.#archive(session, true, busy),
       setRead: (session, state) => this.#setRead(session, state),
       note: (message) => this.#note(message),
@@ -8060,6 +8068,8 @@ export class HelmApp extends LitElement {
     files: Attachment[] = [],
     /** A button's words, not typed: its reply is no answer to keep. */
     quick = false,
+    /** Sent from a standing Approve card, which it answers. */
+    answersApproval = false,
   ): Promise<boolean> {
     // A reply box on the overview has no bell: its words are flagged as
     // the composer's guess would have them, and teach it nothing.
@@ -8071,6 +8081,7 @@ export class HelmApp extends LitElement {
       text,
       ...(files.length > 0 ? { files: sentFiles(files) } : {}),
       ...(quick ? { quick: true } : {}),
+      ...(answersApproval ? { answersApproval: true } : {}),
       ...(flagged ? { flagged: true } : {}),
       ...(quoted
         ? { comments: forHelm([{ ...quoted, who: "agent", text: "" }]) }

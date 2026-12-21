@@ -935,6 +935,10 @@ export function createApiV1Handler(options: ApiV1Options) {
               kind: "prompt",
               sessionId: need.sessionId,
               text: reply,
+              // An Approve card stands until answered from it.
+              ...(approve.guessed || approve.step
+                ? {}
+                : { answersApproval: true }),
             },
           };
         }
@@ -946,6 +950,7 @@ export function createApiV1Handler(options: ApiV1Options) {
               message: 'Action "reply" requires non-empty text.',
             };
           }
+          const approve = isRecord(data.approve) ? data.approve : {};
           return {
             ok: true,
             command: {
@@ -954,6 +959,9 @@ export function createApiV1Handler(options: ApiV1Options) {
               kind: "prompt",
               sessionId: need.sessionId,
               text: text.trim(),
+              ...(approve.guessed || approve.step
+                ? {}
+                : { answersApproval: true }),
             },
           };
         }

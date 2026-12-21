@@ -443,16 +443,19 @@ the code falls short of it.
   an act the agent stopped short of because it needs the user's go (merge,
   deploy, send): Needs you shows an **Approve** card for it, even for a child,
   and Approve gives the agent the user's words "Approved: <act>", which widen no
-  permission. A turn that ends saying it "needs your go" in prose alone gets the
-  same card, guessed from its words (`awaitingGo` in `attention.ts`). One that
-  hands the user a step to do by hand ("copy this brief to your agents", "run
-  this on your machine"; `awaitingStep`) gets a "Seems to wait for you" card:
-  **Done**, a box, **Not waiting on me**, and for a brief left to copy,
-  **Propose as a session**, which asks the agent to propose it with
-  `spawn_session` instead. `suggest_model` is one too, for a model the agent
-  thinks suits the work ahead better (stronger, cheaper, or the one the user
-  asked for): a "Switch to <model>?" card with its reason, where **Switch** does
-  what the header's model picker does and then tells the agent "Switched you to
+  permission. The card stands until answered from it, Done, or the agent
+  replaces or takes it back: a message about something else leaves it, and the
+  agent is told so (docs/self-park.md). A turn that ends saying it "needs your
+  go" in prose alone gets the same card, guessed from its words (`awaitingGo` in
+  `attention.ts`). One that hands the user a step to do by hand ("copy this
+  brief to your agents", "run this on your machine"; `awaitingStep`) gets a
+  "Seems to wait for you" card: **Done**, a box, **Not waiting on me**, and for
+  a brief left to copy, **Propose as a session**, which asks the agent to
+  propose it with `spawn_session` instead. `suggest_model` is one too, for a
+  model the agent thinks suits the work ahead better (stronger, cheaper, or the
+  one the user asked for): a "Switch to <model>?" card with its reason, where
+  **Switch** does what the header's model picker does and then tells the agent
+  "Switched you to
   <model>", and **Keep** tells it the user kept the one it is on. It never
   switches without the user's tap, and a newer suggestion replaces an older one.
   `propose_config_change` is one too, for a change to `helm.config.json` (below,

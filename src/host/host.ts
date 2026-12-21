@@ -366,7 +366,13 @@ import {
   type SubagentTarget,
   TASKS_STOPPED_KIND,
 } from "./tasks.ts";
-import { asksUser, type Attention, attentionOf, byWords } from "./attention.ts";
+import {
+  asksUser,
+  type Attention,
+  attentionOf,
+  byWords,
+  standingApproval,
+} from "./attention.ts";
 import { NOTES_INSTRUCTIONS } from "./notes.ts";
 import {
   KIND_GUIDANCE,
@@ -8063,7 +8069,8 @@ export class AgentHost implements HostApi {
     attached: SavedAttachment[] = [],
     rejects?: string,
     commented?: { comments: Quoted[]; said: string },
-    ask: PromptAsk = {},
+    /** With `answers`: the seq of the Approve card it answers. */
+    ask: PromptAsk & { answers?: number } = {},
   ): void {
     const human = origin.kind === "human";
     const external = origin.kind === "external";
@@ -8089,6 +8096,8 @@ export class AgentHost implements HostApi {
         // Words a button on the page sent: what answers them is no answer
         // the overview keeps (`answer-ack.ts`).
         ...(human && ask.quick ? { quick: true } : {}),
+        // It answers the session's Approve card, which takes it down.
+        ...(human && ask.answers !== undefined ? { answers: ask.answers } : {}),
         // The user asked to be told when it is answered ("Tell me when
         // answered"): its answer is listed in Needs you. `guessed` is what
         // the page's rules guessed, kept as a labelled example.
@@ -8987,14 +8996,40 @@ export class AgentHost implements HostApi {
     if (origin.kind === "human" && !issuedBy.startsWith("session:")) {
       this.#spare.acceptOnWord(sessionId, typed ?? text);
     }
+    // An Approve card stands until answered from its card: the agent is
+    // told when a message is not that answer, and when the user took the
+    // card down unanswered, so it never says a card stands that does not.
+    const attention = this.#store.attention(sessionId);
+    const approval = origin.kind === "human"
+      ? standingApproval(attention)
+      : null;
+    const answers = approval?.state === "open" && ask.answersApproval
+      ? approval.seq
+      : undefined;
+    const stands = approval?.state === "open" && answers === undefined;
     // The user's word ends the session's own wait, and the agent is told.
     const waited = origin.kind === "human"
       ? this.#waits.userSpoke(sessionId, issuedBy)
       : null;
-    if (waited !== null) {
+    if (waited !== null && !stands) {
       typed ??= text;
       text = `${text}\n\n(This ends your wait for: ${waited}. Call ` +
         `park_until again if still blocked.)`;
+    }
+    if (stands) {
+      typed ??= text;
+      text = `${text}\n\n(Your Approve card for “${approval!.act}” still ` +
+        `stands in Needs you: this message is not an answer to it. If it ` +
+        `is no longer needed, take it back with park_until and conditions ` +
+        `[].)`;
+    } else if (
+      approval?.state === "dismissed" && attention &&
+      attention.lastPromptSeq < attention.doneSeq
+    ) {
+      typed ??= text;
+      text = `${text}\n\n(The user took your Approve card for ` +
+        `“${approval.act}” down without answering it: it no longer stands. ` +
+        `Call request_approval again if you still need their go.)`;
     }
     this.#recordPrompt(
       session,
@@ -9005,7 +9040,7 @@ export class AgentHost implements HostApi {
       attached,
       rejects,
       commented,
-      ask,
+      { ...ask, ...(answers !== undefined ? { answers } : {}) },
     );
     if (session.archived) this.#archive(sessionId, false, issuedBy);
     // The user is here: the family's allowance is theirs to give back, and
@@ -13041,11 +13076,15 @@ function imagesOf(attached: SavedAttachment[]): { images?: string[] } {
 }
 
 /** What a prompt says of its own answer: a button's, or one to be told of. */
-type PromptAsk = Pick<PromptCommand, "quick" | "flagged" | "guessed">;
+type PromptAsk = Pick<
+  PromptCommand,
+  "quick" | "flagged" | "guessed" | "answersApproval"
+>;
 
 function promptAsk(command: PromptCommand): PromptAsk {
   return {
     ...(command.quick === true ? { quick: true } : {}),
+    ...(command.answersApproval === true ? { answersApproval: true } : {}),
     ...(command.flagged === true ? { flagged: true } : {}),
     ...(typeof command.guessed === "boolean"
       ? { guessed: command.guessed }

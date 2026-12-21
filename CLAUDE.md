@@ -70,6 +70,7 @@ debt section.
   `selfPark.refReaders` or `redCi.tracker`) with the personal part in config.
   Tests and docs use placeholders (`acme/app`, `~/Code/app`, alice).
   `test/no_personal_test.ts` checks against an untracked `.personal-strings`.
+  `LICENSE` alone names the owner, as the copyright holder.
 - `deno task check` and `deno task test` must pass before a commit.
 - A live session spends real subscription quota. Test against
   `test/fake-driver.ts` first; keep live prompts tiny and few.

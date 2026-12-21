@@ -27,9 +27,23 @@ import {
   panelFilesBase,
   panelFilesSources,
   parsePanelFilesPath,
+  sourcesFor,
   vendorSources,
 } from "./panel-files.ts";
 import { importMap, VENDOR, vendorResponse } from "./vendor.ts";
+import {
+  MODEL_FILES,
+  MODEL_VIEW,
+  modelDirectory,
+  wholeModelPath,
+} from "../host/model-paths.ts";
+import {
+  mintModelCap,
+  modelCapDirectory,
+  modelFilesBase,
+  modelViewHtml,
+  parseModelFilesPath,
+} from "./model-view.ts";
 import {
   type BrowserView,
   parseBrowserInput,
@@ -965,6 +979,78 @@ export function createHandler(options: WebServerOptions) {
   };
 
   /**
+   * helm's viewer of a model a session's message names (`model-view.ts`).
+   * Only helm's own page loads it, as a panel's page: it carries the right
+   * to read the model's directory.
+   */
+  const modelView = (request: Request, url: URL): Response => {
+    if (request.headers.get("sec-fetch-site") !== "same-origin") {
+      return new Response("The viewer loads only in helm's page", {
+        status: 403,
+      });
+    }
+    let sessionId: string;
+    try {
+      sessionId = decodeURIComponent(url.pathname.slice(MODEL_VIEW.length));
+    } catch {
+      return new Response("Not found", { status: 404 });
+    }
+    const path = wholeModelPath(url.searchParams.get("path") ?? "");
+    if (!sessionId || sessionId.includes("/") || !path) {
+      return new Response("Not found", { status: 404 });
+    }
+    const cap = mintModelCap(
+      panelMediaKey,
+      sessionId,
+      modelDirectory(path),
+      now(),
+    );
+    const map = importMap(assets.files.vendor);
+    const page = panelPage(
+      modelViewHtml(path),
+      {
+        base: "",
+        refreshMs: MEDIA_REFRESH_MS,
+        files: modelFilesBase(sessionId, cap),
+      },
+      map,
+    );
+    return new Response(page, {
+      headers: {
+        "content-type": "text/html; charset=utf-8",
+        "cache-control": "no-store",
+        "x-content-type-options": "nosniff",
+        "referrer-policy": "no-referrer",
+        "content-security-policy": panelCsp("", {
+          filesSources: /^[\w.-]+$/.test(sessionId)
+            ? sourcesFor(`${MODEL_FILES}${sessionId}/`, request.headers)
+            : "",
+          vendorSources: map ? vendorSources(request.headers) : "",
+        }),
+      },
+    });
+  };
+
+  /** A model, or a file beside it, its viewer reads. One answer for all refusals. */
+  const modelFile = async (request: Request, url: URL): Promise<Response> => {
+    const gone = () => new Response("Not found", { status: 404 });
+    const named = parseModelFilesPath(url.pathname);
+    if (!named) return gone();
+    const dir = modelCapDirectory(
+      panelMediaKey,
+      named.sessionId,
+      named.path,
+      named.cap,
+      now(),
+    );
+    if (!dir) return gone();
+    const file = await host.modelFile(named.sessionId, named.path, dir);
+    return file
+      ? mediaResponse(file, request.headers.get("range"), true)
+      : gone();
+  };
+
+  /**
    * An image attached to a message, for the transcript to show. Like a
    * panel, only helm's own page may load it: its address is unguessable,
    * and a request from another site is refused all the same.
@@ -1186,6 +1272,8 @@ export function createHandler(options: WebServerOptions) {
     if (url.pathname.startsWith("/panel/")) return panel(request, url);
     if (url.pathname.startsWith(PANEL_MEDIA)) return panelMedia(request, url);
     if (url.pathname.startsWith(PANEL_FILES)) return panelFile(request, url);
+    if (url.pathname.startsWith(MODEL_VIEW)) return modelView(request, url);
+    if (url.pathname.startsWith(MODEL_FILES)) return modelFile(request, url);
     if (url.pathname.startsWith(VENDOR)) {
       return vendorResponse(assets.files.vendor, url.pathname);
     }

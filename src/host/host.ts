@@ -45,7 +45,11 @@ import { readLocalImage } from "./local-images.ts";
 import { readLocalFile, tmpRoots } from "./local-files.ts";
 import { panelPagePath, readPanelFile } from "./panel-file.ts";
 import { openPanelMedia, type PanelMediaFile } from "./panel-media.ts";
-import { declarePanelFiles, openPanelFile } from "./panel-files.ts";
+import {
+  declarePanelFiles,
+  MODEL_KINDS,
+  openPanelFile,
+} from "./panel-files.ts";
 import { htmlPathsInSource } from "./html-files.ts";
 import {
   Bus,
@@ -3111,6 +3115,22 @@ export class AgentHost implements HostApi {
     return sessionId
       ? { sessionId, declared: this.#store.openPanelFiles(panelId) }
       : undefined;
+  }
+
+  modelFile(
+    sessionId: string,
+    path: string,
+    directory: string,
+  ): Promise<PanelMediaFile | undefined> {
+    const session = this.#store.session(sessionId);
+    if (!session || !path.startsWith("/")) return Promise.resolve(undefined);
+    return openPanelFile(
+      path,
+      session.cwd,
+      panelRoots(session),
+      [directory],
+      MODEL_KINDS,
+    );
   }
 
   panelReads(panelId: string): boolean {

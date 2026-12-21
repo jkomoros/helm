@@ -3,6 +3,7 @@ import type { ProfileLimit } from "../src/host/types.ts";
 import { TOP_TIER_MARK } from "../src/shared/top-tier.ts";
 import { claudeScopeLimit, SCOPE_WINDOW } from "../src/host/usage-scope.ts";
 import {
+  blockedUntil,
   chooseProfile,
   current,
   isExpired,
@@ -682,6 +683,27 @@ Deno.test("the form says when helm picked the profile, until one is chosen", () 
   assertEquals(pickedProfileLabel(false, 3, null), "Default");
   assertEquals(pickedProfileLabel(true, 3, "most-headroom"), null);
   assertEquals(pickedProfileLabel(false, 1, "most-headroom"), null);
+});
+
+Deno.test("the top-tier window refusing blocks only top-tier work, until its reset", () => {
+  const now = Date.parse("2026-12-15T12:00:00Z");
+  const reset = now / 1000 + 9 * 3600;
+  const limits = [
+    limit("five_hour", 0.2),
+    limit("seven_day", 0.48),
+    limit(SCOPE_WINDOW, 1, { status: "rejected", resetsAt: reset }),
+  ];
+  // The account works on other models: not blocked...
+  assertEquals(blockedUntil(limits, now), null);
+  // ...but a top-tier session waits for the window: what "✦ back 9p" shows.
+  assertEquals(blockedUntil(limits, now, true), reset * 1000);
+  // A 5-hour refusal blocks the account for everyone.
+  const five = [
+    limit("five_hour", 1, { status: "rejected", resetsAt: now / 1000 + 1800 }),
+    limit(SCOPE_WINDOW, 1, { status: "rejected", resetsAt: reset }),
+  ];
+  assertEquals(blockedUntil(five, now), now + 1800_000);
+  assertEquals(blockedUntil(five, now, true), reset * 1000);
 });
 
 Deno.test("the bar always fills with the week; Fable near full is a flag", () => {

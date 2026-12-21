@@ -155,6 +155,14 @@ helm-app {
   bottom: 0;
   height: var(--app-height, auto);
   overflow: clip;
+  /*
+   * Clear of what the phone draws at its sides: a notch held sideways, a
+   * folded phone's status strip. The page asks for the whole screen
+   * (viewport-fit=cover), so these insets are its to keep clear; the top and
+   * foot are kept by the parts drawn there.
+   */
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
 }
 
 .app {
@@ -180,6 +188,24 @@ select,
 textarea {
   font: inherit;
   color: inherit;
+}
+
+/*
+ * No field on a touch screen under 16px. iOS zooms the whole page in when one
+ * smaller takes focus (a 14px reply box: by 16/14), and does not zoom back
+ * out when it loses it; the page is pinned to the screen, so the zoomed page
+ * stays cut off at the right, composer's Send and all, until a pinch. This
+ * holds over every rule that sets a field's size, wherever it is, so a field
+ * added later cannot bring the zoom back. main.ts undoes a zoom a field brings
+ * all the same (one in a panel's frame, which this sheet does not reach).
+ */
+@media (pointer: coarse) {
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="button"], [type="submit"], [type="reset"], [type="image"]),
+  select,
+  textarea,
+  [contenteditable]:not([contenteditable="false"]) {
+    font-size: max(16px, 1em) !important;
+  }
 }
 
 /* A select is drawn as a default button is: see "Buttons" below. */
@@ -4987,6 +5013,8 @@ details.bus[open] .bus-who {
     width: min(340px, 100%);
     z-index: 6;
     box-shadow: -8px 0 24px rgb(0 0 0 / 18%);
+    /* Over the page's right inset, so clear of it itself (helm-app). */
+    padding-right: env(safe-area-inset-right, 0px);
   }
 }
 
@@ -9828,21 +9856,39 @@ helm-browser-view {
   font-size: 11.5px;
 }
 
-/* One line: the question shrinks to an ellipsis, the buttons never wrap. */
+/*
+ * One line: the question shrinks to an ellipsis, the buttons never wrap. On
+ * a screen too narrow for all of it (320px), the time gives way after the
+ * question, and never the label, which nothing is drawn over.
+ */
 .ov-card.answer-card > header {
   flex-wrap: nowrap;
 }
 
+/*
+ * The question takes what the line has left (a basis of 0), and never less
+ * than the label: a grid whose question column may shrink to nothing.
+ */
 .answer-card > header > .answer-fold {
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: auto;
   max-width: none;
+  display: inline-grid;
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.ov-card.answer-card > header > .muted {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .answer-card .answer-fold .mark-label {
   white-space: nowrap;
 }
 
-.answer-card > header > :not(.answer-fold) {
+.answer-card > header > :not(.answer-fold, .muted) {
   flex-shrink: 0;
 }
 

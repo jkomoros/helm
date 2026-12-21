@@ -87,6 +87,52 @@ if (viewport) {
   // come, so measure again.
   onResume(settle);
   follow();
+  undoFieldZoom(viewport);
+}
+
+/**
+ * iOS zooms the page in when a field under 16px takes focus, and leaves it
+ * zoomed once the field lets go: the page is pinned to the screen, so its
+ * right side, Send and all, stays cut off until a pinch. styles.css keeps
+ * helm's own fields at 16px on a touch screen; this undoes a zoom one brings
+ * all the same (a panel's frame, which helm's styles do not reach). Only a
+ * zoom that came while a field had focus: one the user pinched is theirs.
+ * The page asks for a scale of at most 1 for a moment, which brings iOS back
+ * to it, and then lets go, so a pinch works as before.
+ */
+function undoFieldZoom(viewport: VisualViewport): void {
+  const meta = document.querySelector<HTMLMetaElement>(
+    'meta[name="viewport"]',
+  );
+  if (!meta) return;
+  const typing = (el: Element | null) =>
+    el instanceof HTMLIFrameElement || el instanceof HTMLTextAreaElement ||
+    el instanceof HTMLSelectElement ||
+    (el instanceof HTMLInputElement &&
+      !/^(checkbox|radio|range|color|file|button|submit|reset|image)$/.test(
+        el.type,
+      )) ||
+    (el instanceof HTMLElement && el.isContentEditable);
+  // The scale before a field took focus, while one has it.
+  let before: number | undefined;
+  document.addEventListener("focusin", (event) => {
+    if (before === undefined && typing(event.target as Element)) {
+      before = viewport.scale;
+    }
+  });
+  const check = () =>
+    setTimeout(() => {
+      if (before === undefined || typing(document.activeElement)) return;
+      const was = before;
+      before = undefined;
+      if (viewport.scale <= was + 0.01) return;
+      const content = meta.content;
+      meta.content = `${content}, maximum-scale=1`;
+      setTimeout(() => meta.content = content, 300);
+    }, 0);
+  document.addEventListener("focusout", check);
+  // Back from a panel's frame: the frame's field lets go there, not here.
+  globalThis.addEventListener("focus", check);
 }
 
 // And have the page painted afresh then: WebKit may bring a Home Screen app

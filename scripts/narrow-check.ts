@@ -137,6 +137,14 @@ r.driver.emit(
   busy,
   claudeEvents.resultWithWindows({ "fake-large-1": 200_000 }),
 );
+// A long goal, and a long command at work: the overview a folded phone cut
+// off at its right edge.
+await r.driver.tool(busy, "set_goal", {
+  text: 'Get to the point of actually printing "cardboard screws" on the ' +
+    "user's AnkerMake printer: obtain a cardboard-screw model, slice it to " +
+    "AnkerMake-compatible gcode, and send it to the printer via " +
+    "ankermake-control CLI. Done when a cardboard screw print is started.",
+});
 await r.execute({ kind: "prompt", sessionId: busy, text: "and the camera?" });
 r.driver.emit(
   busy,
@@ -144,6 +152,13 @@ r.driver.emit(
     input: 2,
     cacheRead: 70_000,
     cacheWrite: 0,
+  }),
+);
+r.driver.emit(
+  busy,
+  claudeEvents.toolUse("Bash", "busy-run", {
+    command:
+      "sed -n 1,40p slicing/flatten.py | head -40; curl -s https://example.com/a-very-long-path/that-goes-on/and-on/model.stl -o /tmp/model.stl",
   }),
 );
 await settle();
@@ -235,15 +250,33 @@ const inspect = `(() => {
   };
   const inView = (r) => r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth;
   // Clipped by a scrolling or hiding ancestor that itself ends on screen.
-  const clipped = (el) => {
+  const clipped = (el, edge = innerWidth) => {
     for (let a = el.parentElement; a && a !== document.body; a = a.parentElement) {
       const s = getComputedStyle(a);
-      if (s.overflowX !== "visible") return a.getBoundingClientRect().right <= innerWidth + 1;
+      if (s.overflowX !== "visible") return a.getBoundingClientRect().right <= edge + 1;
     }
     return false;
   };
   const all = [...document.querySelectorAll("helm-app *")].filter(shown);
   const problems = [];
+  // A field under 16px: iOS zooms the page in when it takes focus.
+  for (const el of document.querySelectorAll("input, textarea, select")) {
+    if (/^(checkbox|radio|range|color|file|button|submit|reset|image|hidden)$/.test(el.type)) continue;
+    const size = parseFloat(getComputedStyle(el).fontSize);
+    if (size < 16) { problems.push("field under 16px (iOS zooms): " + name(el) + " " + size + "px"); break; }
+  }
+  // What the phone draws at the right side (a folded phone's status strip).
+  const edge = innerWidth - (globalThis.narrowInset ?? 0);
+  if (globalThis.narrowInset) {
+    for (const el of all) {
+      const r = el.getBoundingClientRect();
+      if (r.right > edge + 1 && r.left < innerWidth && getComputedStyle(el).position !== "fixed" &&
+          !el.closest("pre, table, .table-scroll") && inView(r) && !clipped(el, edge)) {
+        problems.push("under the right inset: " + name(el) + " right " + Math.round(r.right) + " > " + edge);
+        break;
+      }
+    }
+  }
   const root = document.scrollingElement;
   if (root.scrollWidth > innerWidth) problems.push("page scrollWidth " + root.scrollWidth + " > " + innerWidth);
   // Past the right edge.
@@ -398,24 +431,31 @@ const steps: [string, string][] = [
 ];
 
 const failures: string[] = [];
+// [width, height, right safe-area inset].
 const viewports = [
+  [320, 640],
   [360, 700],
   [382, 678],
+  [382, 678, 44],
   [382, 800],
   [400, 700],
   [382, 500],
   [669, 672],
 ];
 await touch(true);
-for (const [width, height] of viewports) {
+for (const [width, height, inset = 0] of viewports) {
   await call("Emulation.setDeviceMetricsOverride", {
     width,
     height,
     deviceScaleFactor: 2,
     mobile: true,
   });
+  await call("Emulation.setSafeAreaInsetsOverride", {
+    insets: { top: 0, left: 0, bottom: 0, right: inset },
+  });
   await call("Page.navigate", { url: `${base}/#key=${key}` });
   await sleep(1500);
+  await evaluate(`globalThis.narrowInset = ${inset}`);
   for (const [name, step] of steps) {
     // Whatever the step before left open (a menu, a popover) closes.
     await evaluate(
@@ -424,7 +464,8 @@ for (const [width, height] of viewports) {
     await evaluate(step);
     await sleep(900);
     const { problems, small } = await evaluate(inspect);
-    const tag = `${width}x${height} ${name}`;
+    const size = inset ? `${width}x${height}+${inset}` : `${width}x${height}`;
+    const tag = `${size} ${name}`;
     console.log(`${tag}: ${problems.length ? "" : "ok"}`);
     for (const p of problems) {
       console.log(`  FAIL ${p}`);
@@ -471,7 +512,7 @@ for (const [width, height] of viewports) {
     if (shots) {
       const { data } = await call("Page.captureScreenshot", {});
       await Deno.writeFile(
-        join(shots, `${width}x${height}-${name}.png`),
+        join(shots, `${size}-${name}.png`),
         Uint8Array.from(atob(data), (c) => c.charCodeAt(0)),
       );
     }
@@ -480,6 +521,9 @@ for (const [width, height] of viewports) {
 // The desktop, for a look by eye: nothing is checked there.
 if (shots) {
   await touch(false);
+  await call("Emulation.setSafeAreaInsetsOverride", {
+    insets: { top: 0, left: 0, bottom: 0, right: 0 },
+  });
   await call("Emulation.setDeviceMetricsOverride", {
     width: 1440,
     height: 900,

@@ -4,7 +4,14 @@ import { beneath, cwd, rig, settle, status } from "./bus-rig.ts";
 import { claudeEvents } from "./fake-driver.ts";
 
 /** helm's panel tools, which a Claude session has with or without the bus. */
-const PANEL_TOOLS = ["show_panel", "open_panel", "update_panel", "close_panel"];
+// helm's own tools that are not the bus's: offered with it or without.
+const PANEL_TOOLS = [
+  "show_panel",
+  "open_panel",
+  "update_panel",
+  "close_panel",
+  "publish_artifact",
+];
 
 Deno.test("a spawned child is a session of its own, no wider than its parent", async () => {
   const { host, driver, start, spawn, kinds } = await rig();
@@ -654,6 +661,7 @@ Deno.test("no bus tool answers a held act, and a child's goes to the human", asy
       "open_panel",
       "update_panel",
       "close_panel",
+      "publish_artifact",
       "spawn_session",
       "send_message",
       "owner_messages",

@@ -130,6 +130,8 @@ export interface DecisionsCtx {
     quoted?: { quote: string; seq?: number; mark?: number },
     files?: Attachment[],
     quick?: boolean,
+    /** Sent from a standing Approve card: it answers, and takes it down. */
+    answersApproval?: boolean,
   ): Promise<boolean>;
   archive(session: SessionRecord, busy: string): Promise<void>;
   setRead(session: SessionRecord, state: "read" | "unread" | "done"): void;
@@ -666,8 +668,11 @@ function approvalDecision(
   // A guessed act is the agent's sentence: quoted, not repeated. One it
   // asked for is named in the words themselves.
   const quoted = ask.guessed ? { quote: ask.act, seq: words.seq } : undefined;
+  // One it asked for stands until answered from here: whatever else the
+  // user tells it leaves the card up.
+  const answersCard = !ask.guessed && !ask.step;
   const say = (text: string) => () => {
-    ctx.tell(session, text, busy, quoted, [], true);
+    ctx.tell(session, text, busy, quoted, [], true, answersCard);
   };
   // A brief left for the user to copy belongs in a proposed session.
   const copy = ask.step === true && /\b(?:copy|paste)\b/i.test(ask.act);
@@ -736,7 +741,8 @@ function approvalDecision(
       send: "Send",
       title: "Send it these words",
       attach: ctx.replyFiles(`approve:${session.id}`),
-      run: (text, files) => ctx.tell(session, text, busy, quoted, files),
+      run: (text, files) =>
+        ctx.tell(session, text, busy, quoted, files, false, answersCard),
     },
     ...(ask.guessed
       ? {

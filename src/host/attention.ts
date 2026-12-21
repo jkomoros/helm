@@ -19,7 +19,11 @@
  *     the human's to do, not its parent's;
  *   - its agent asked, with `request_approval`, for the human's go on an
  *     act (a `waiting_on_user` with an act to approve). Any session may, as
- *     the go is the human's to give;
+ *     the go is the human's to give. Unlike the rest, a reply does not
+ *     clear it: it stands until the human answers it from its card
+ *     (Approve, Don't, or words from its box), says it is done, or the
+ *     agent replaces it with a newer card or takes it back
+ *     (`standingApproval`). A message about something else leaves it;
  *   - its last words say it waits on the human's go ("that needs your
  *     go"), and it called neither: a guessed approval, for any session;
  *   - its last words hand the human a step to do by hand ("copy this brief
@@ -115,7 +119,10 @@ function attentionOfWords(
   const open = (seq: number) =>
     seq > state.doneSeq && seq > state.lastPromptSeq;
   const waiting = state.waiting;
-  if (waiting && open(waiting.seq)) {
+  if (
+    waiting && !waiting.withdrawn &&
+    (isStanding(waiting) ? standsOpen(state, waiting.seq) : open(waiting.seq))
+  ) {
     return {
       unread,
       asks: true,
@@ -185,6 +192,46 @@ function attentionOfWords(
       action: "Do the step it gave you",
       approve: { act: step, guessed: true, step: true },
     },
+  };
+}
+
+type Waiting = NonNullable<AttentionState["waiting"]>;
+
+/**
+ * An Approve card the agent asked for with `request_approval`: not a
+ * hand-off, a model or a config change, whose cards have answers of their
+ * own, and not a guess from its words.
+ */
+function isStanding(waiting: Waiting): boolean {
+  const ask = waiting.approve;
+  return !!ask && !ask.guessed && !ask.step && !ask.handoff && !ask.model &&
+    !ask.config;
+}
+
+/** Not answered from its card, nor said done, since it was asked. */
+function standsOpen(state: AttentionState, seq: number): boolean {
+  return seq > state.doneSeq && seq > (state.answeredSeq ?? 0);
+}
+
+/**
+ * The session's Approve card (`request_approval`) and how it stands:
+ * "open", still waiting on the human, whatever else they have said since;
+ * "dismissed", taken down by the human's Done without an answer, so the
+ * agent must ask again if it still needs the go. Null when it has none, it
+ * was answered from its card, or the agent replaced or withdrew it.
+ */
+export function standingApproval(
+  state: AttentionState | undefined,
+): { seq: number; act: string; state: "open" | "dismissed" } | null {
+  const waiting = state?.waiting;
+  if (!state || !waiting || waiting.withdrawn || !isStanding(waiting)) {
+    return null;
+  }
+  if (waiting.seq <= (state.answeredSeq ?? 0)) return null;
+  return {
+    seq: waiting.seq,
+    act: waiting.approve!.act,
+    state: waiting.seq > state.doneSeq ? "open" : "dismissed",
   };
 }
 

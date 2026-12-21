@@ -36,6 +36,7 @@ import {
 } from "./types.ts";
 import type { NewEvent, Store } from "./store.ts";
 import { oneLine } from "../lines.ts";
+import { standingApproval } from "./attention.ts";
 import { providerLabel, resumePrompt } from "./limit-stop.ts";
 import { outdatedResumePrompt } from "./cli-update.ts";
 import { PROVIDERS } from "./providers.ts";
@@ -965,10 +966,34 @@ export class WaitWatch {
     }
     const now = this.#port.now();
     if (raw.length === 0) {
+      // A standing Approve card outlives its wait (a reply ends the wait,
+      // not the card), so stopping takes it back too.
+      const approval = standingApproval(
+        this.#port.store.attention(caller.id),
+      );
+      const tookBack = approval?.state === "open"
+        ? ` Took back your Approve card for “${approval.act}”: it is no ` +
+          `longer in Needs you.`
+        : "";
+      if (tookBack) {
+        this.#port.append(
+          caller.id,
+          helmEvent(
+            WAITING_ON_USER_KIND,
+            `Took back: Approve: ${approval!.act}`,
+            { action: "", withdrawn: true } satisfies WaitingOnUserEvent,
+          ),
+        );
+        this.#port.changed(caller.id);
+      }
       const open = this.#open.get(caller.id);
-      if (!open) return "You were not waiting on anything. Nothing changed.";
+      if (!open) {
+        return tookBack
+          ? tookBack.trim()
+          : "You were not waiting on anything. Nothing changed.";
+      }
       this.end(caller.id, "cleared", { issuedBy: `session:${caller.id}` });
-      return `Stopped waiting for: ${open.wait.summary}.`;
+      return `Stopped waiting for: ${open.wait.summary}.${tookBack}`;
     }
     if (raw.length > MAX_CONDITIONS) {
       throw new WaitError(`At most ${MAX_CONDITIONS} conditions.`);

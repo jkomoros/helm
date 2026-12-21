@@ -1,6 +1,11 @@
 import { assert, assertEquals, assertStringIncludes } from "@std/assert";
 import { asksLabel, waitsOnYou } from "../src/client/attention.ts";
-import { awaitingGo, awaitingStep } from "../src/host/attention.ts";
+import {
+  attentionOf,
+  awaitingGo,
+  awaitingStep,
+  standingApproval,
+} from "../src/host/attention.ts";
 import { busInstructions, DEFAULT_BUS_CONFIG } from "../src/host/bus.ts";
 import { rig, settle } from "./bus-rig.ts";
 
@@ -58,6 +63,20 @@ Deno.test("a child's request_approval is the user's to approve, in Needs you", a
   await r.host.stop();
 });
 
+/** The prompt the agent was given last, as the driver saw it. */
+function lastGiven(r: Awaited<ReturnType<typeof rig>>, id: string): string {
+  const given = r.driver.calls.filter((c) =>
+    c.id === id && c.method === "prompt"
+  )
+    .at(-1);
+  assert(given?.method === "prompt", "no prompt was given");
+  return given.input.text;
+}
+
+/** The session's approval items in Needs you. */
+const approvalNeeds = (r: Awaited<ReturnType<typeof rig>>, id: string) =>
+  r.host.needs().filter((n) => n.sessionId === id && n.kind === "approval");
+
 Deno.test("Approve gives the agent the user's words and clears the card", async () => {
   const r = await rig();
   const { child } = await approving(r);
@@ -66,30 +85,142 @@ Deno.test("Approve gives the agent the user's words and clears the card", async 
     kind: "prompt",
     sessionId: child,
     text: `Approved: ${ACT}`,
+    quick: true,
+    answersApproval: true,
   });
   assertEquals(receipt.status, "succeeded");
-  const given = r.driver.calls.find((c) => c.id === child)!;
-  assert(given.method === "prompt");
-  assertStringIncludes(given.input.text, `Approved: ${ACT}`);
+  const text = lastGiven(r, child);
+  assertStringIncludes(text, `Approved: ${ACT}`);
+  assertEquals(text.includes("still stands"), false, text);
   // While it works, and after, nothing waits on the user.
   r.finish(child, "Merged.");
   await settle();
   assertEquals(record(r, child).asks, false);
   assertEquals(record(r, child).awaits, undefined);
+  assertEquals(approvalNeeds(r, child).length, 0);
   await r.host.stop();
 });
 
-Deno.test("telling it something else clears the card too", async () => {
+Deno.test("an Approve card stands across unrelated messages, and Approve still delivers", async () => {
+  const r = await rig();
+  const { child } = await approving(r);
+  const card = record(r, child).awaits;
+  for (
+    const said of [
+      "Unrelated: which slicer profile do you use?",
+      "And could you add a 3D viewer?",
+    ]
+  ) {
+    r.driver.calls = [];
+    await r.execute({ kind: "prompt", sessionId: child, text: said });
+    // The agent is told the card stands, not that its wait is over.
+    const text = lastGiven(r, child);
+    assertStringIncludes(text, said);
+    assertStringIncludes(
+      text,
+      `Your Approve card for “${ACT}” still stands in Needs you`,
+    );
+    assertEquals(text.includes("This ends your wait"), false, text);
+    // Mid-turn it stands too.
+    assertEquals(record(r, child).awaits, card);
+    r.finish(child, "Answered that.");
+    await settle();
+    // On its overview and in Needs you.
+    assertEquals(record(r, child).asks, true);
+    assertEquals(record(r, child).awaits, card);
+    const needs = approvalNeeds(r, child);
+    assertEquals(needs.length, 1);
+    assertEquals(needs[0].title, ACT);
+  }
+  r.driver.calls = [];
+  await r.execute({
+    kind: "prompt",
+    sessionId: child,
+    text: `Approved: ${ACT}`,
+    quick: true,
+    answersApproval: true,
+  });
+  assertStringIncludes(lastGiven(r, child), `Approved: ${ACT}`);
+  r.finish(child, "Started the print.");
+  await settle();
+  assertEquals(record(r, child).asks, false);
+  assertEquals(approvalNeeds(r, child).length, 0);
+  await r.host.stop();
+});
+
+Deno.test("words from the card's box answer it, as Don't does", async () => {
   const r = await rig();
   const { child } = await approving(r);
   await r.execute({
     kind: "prompt",
     sessionId: child,
     text: "Not yet: rebase it first.",
+    answersApproval: true,
   });
   r.finish(child, "Rebased; tests pass.");
   await settle();
   assertEquals(record(r, child).asks, false);
+  await r.host.stop();
+});
+
+Deno.test("Done takes the card down, and the agent is told on its next message", async () => {
+  const r = await rig();
+  const { child } = await approving(r);
+  await r.execute({ kind: "set-read", sessionId: child, state: "done" });
+  await settle();
+  assertEquals(record(r, child).asks, false);
+  assertEquals(approvalNeeds(r, child).length, 0);
+  r.driver.calls = [];
+  await r.execute({ kind: "prompt", sessionId: child, text: "Status?" });
+  const text = lastGiven(r, child);
+  assertStringIncludes(
+    text,
+    `The user took your Approve card for “${ACT}” down without answering it`,
+  );
+  r.finish(child, "Nothing new.");
+  await settle();
+  // Told once.
+  r.driver.calls = [];
+  await r.execute({ kind: "prompt", sessionId: child, text: "Thanks." });
+  assertEquals(lastGiven(r, child).includes("took your Approve card"), false);
+  await r.host.stop();
+});
+
+Deno.test("the agent takes its card back with park_until and no conditions", async () => {
+  const r = await rig();
+  const { child } = await approving(r);
+  await r.execute({ kind: "prompt", sessionId: child, text: "Unrelated." });
+  // The user's message ended its wait, but the card stands: [] takes it.
+  const back = await r.driver.tool(child, "park_until", {
+    conditions: [],
+    summary: "",
+  });
+  assertEquals(back.isError, false, back.text);
+  assertStringIncludes(back.text, `Took back your Approve card for “${ACT}”`);
+  r.finish(child, "The bed was cleared another way; printed.");
+  await settle();
+  assertEquals(record(r, child).asks, false);
+  assertEquals(approvalNeeds(r, child).length, 0);
+  await r.host.stop();
+});
+
+Deno.test("a newer card replaces the Approve card, and the agent is told", async () => {
+  const r = await rig();
+  const { child } = await approving(r);
+  await r.execute({ kind: "prompt", sessionId: child, text: "Unrelated." });
+  const call = await r.driver.tool(child, "waiting_on_user", {
+    action: "Clear the print bed",
+  });
+  assertEquals(call.isError, false, call.text);
+  assertStringIncludes(
+    call.text,
+    `This replaces your Approve card for “${ACT}”`,
+  );
+  r.finish(child, "Waiting on the bed.");
+  await settle();
+  const after = record(r, child);
+  assertEquals(after.asks, true);
+  assertEquals(after.awaits, { kind: "action", action: "Clear the print bed" });
   await r.host.stop();
 });
 
@@ -228,4 +359,52 @@ Deno.test("agents are told to propose a brief for another repository, not hand i
       "spawn_session and that `cwd`; never hand it to the user to copy or " +
       "paste it into a session themselves.",
   );
+});
+
+Deno.test("only an answer from its card, Done, or the agent takes an Approve card down", () => {
+  const session = {
+    status: "idle",
+    archived: false,
+    role: null,
+    parentId: null,
+  } as const;
+  const approve = { act: ACT };
+  const base = {
+    seenSeq: 0,
+    doneSeq: 0,
+    lastWords: { seq: 9, text: "Answered that." },
+    // A later prompt of anyone's: the user's, a wake, the idle sweep's nudge.
+    lastPromptSeq: 8,
+    waiting: { seq: 5, action: `Approve: ${ACT}`, approve },
+    answeredSeq: 0,
+  };
+  assertEquals(attentionOf(session, base).awaits, {
+    kind: "action",
+    action: `Approve: ${ACT}`,
+    approve,
+  });
+  assertEquals(standingApproval(base), { seq: 5, act: ACT, state: "open" });
+  // Answered from its card.
+  assertEquals(attentionOf(session, { ...base, answeredSeq: 5 }).asks, false);
+  assertEquals(standingApproval({ ...base, answeredSeq: 5 }), null);
+  // Done: down, and the agent is yet to be told.
+  assertEquals(attentionOf(session, { ...base, doneSeq: 9 }).asks, false);
+  assertEquals(standingApproval({ ...base, doneSeq: 9 })?.state, "dismissed");
+  // Taken back.
+  const back = { ...base, waiting: { seq: 10, action: "", withdrawn: true } };
+  assertEquals(attentionOf(session, back).asks, false);
+  assertEquals(standingApproval(back), null);
+  // A plain action keeps its rule: a reply clears it.
+  const plain = { ...base, waiting: { seq: 5, action: "Clear the bed" } };
+  assertEquals(attentionOf(session, plain).asks, false);
+  // A hand-off's card has its own answers, and a reply clears it as before.
+  const handoff = {
+    ...base,
+    waiting: {
+      seq: 5,
+      action: "Hand this off",
+      approve: { act: "Hand this off", handoff: { to: "s2", toTitle: "B" } },
+    },
+  };
+  assertEquals(attentionOf(session, handoff).asks, false);
 });

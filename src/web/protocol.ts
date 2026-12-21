@@ -578,6 +578,7 @@ export const COMMAND_SCHEMAS: { [K in CommandKind]: CommandSchema<K> } = {
     quick: trueOrAbsent,
     flagged: trueOrAbsent,
     guessed: lenient(bool),
+    answersApproval: trueOrAbsent,
   },
   "feedback": {
     text: text(MAX_TEXT),

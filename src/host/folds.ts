@@ -26,8 +26,10 @@ export interface FoldAttentionState {
       approve?: ApprovalAsk;
       dream?: string;
       panel?: string;
+      withdrawn?: boolean;
     }
     | null;
+  answeredSeq?: number;
   marked?: {
     seq: number;
     label: string;
@@ -251,9 +253,16 @@ export class AttentionFold implements Fold<FoldAttentionState | undefined> {
         state.lastWords = { seq: record.seq, text: whole };
         return true;
       }
-      case "helm.prompt":
+      case "helm.prompt": {
         state.lastPromptSeq = record.seq;
+        const answers = isRecord(record.native)
+          ? record.native.answers
+          : undefined;
+        if (typeof answers === "number") {
+          state.answeredSeq = Math.max(state.answeredSeq ?? 0, answers);
+        }
         return true;
+      }
       case "helm.waiting-on-user": {
         const native = isRecord(record.native) ? record.native : null;
         const send = native && isRecord(native.send)
@@ -274,6 +283,7 @@ export class AttentionFold implements Fold<FoldAttentionState | undefined> {
           ...(native && typeof native.panel === "string"
             ? { panel: native.panel }
             : {}),
+          ...(native?.withdrawn ? { withdrawn: true } : {}),
         };
         return true;
       }

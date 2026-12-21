@@ -76,9 +76,18 @@ it something else. It is listed under Needs you for the user even when the
 session has a parent, as `waiting_on_user` is: the go is the user's to give. The
 parent's report of that turn says so, and tells it not to ask again; a parent
 that asks anyway is linked to it as a relayed question, so answering either
-settles both. A turn that ends idle with words that say it awaits the user's go
-("that needs your go", "waiting for your approval"), having called neither, is
-listed with the same card, guessed (`awaitingGo` in `attention.ts`).
+settles both. Unlike the other cards, a reply does not take it down: it stands
+until the user answers from the card (Approve, Don't or its box, whose prompt
+carries `answersApproval` and is recorded with `answers`, the card's seq), says
+Done, or the agent replaces it with a newer card or takes it back (`park_until`
+with `conditions: []`, which writes a `helm.waiting-on-user` with `withdrawn`).
+A message about something else leaves it standing, and helm adds a line to that
+message telling the agent so; the agent's next message after a Done that took it
+down unanswered says that too, and a newer card that replaces it says so in its
+tool result (`standingApproval` in `attention.ts`). A turn that ends idle with
+words that say it awaits the user's go ("that needs your go", "waiting for your
+approval"), having called neither, is listed with the same card, guessed
+(`awaitingGo` in `attention.ts`).
 
 A condition whose kind needs a shell command (`command`) is given only through
 `park_until_command`, the same tool with permission asked (section 4).

@@ -408,8 +408,15 @@ export interface AttentionState {
       approve?: ApprovalAsk;
       dream?: string;
       panel?: string;
+      withdrawn?: boolean;
     }
     | null;
+  /**
+   * The `waiting` seq the newest prompt that answered an Approve card
+   * answered (`PromptCommand.answersApproval`); 0 for none. Only such an
+   * answer, Done, or the agent's newer card or withdrawal takes one down.
+   */
+  answeredSeq?: number;
   /**
    * The newest mark of a pitch or a plan, and the newest decision on any
    * mark: a pitch or plan its agent marked waits on the user until either
@@ -1265,9 +1272,16 @@ export class Store {
          json_extract(native, '$.send') AS send,
          json_extract(native, '$.approve') AS approve,
          json_extract(native, '$.dream') AS dream,
-         json_extract(native, '$.panel') AS panel FROM ${EVENTS}
+         json_extract(native, '$.panel') AS panel,
+         json_extract(native, '$.withdrawn') AS withdrawn FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'helm.waiting-on-user'
        ORDER BY seq DESC LIMIT 1`,
+      id,
+    );
+    const answered = this.#get(
+      `SELECT MAX(json_extract(native, '$.answers')) AS answers
+       FROM ${EVENTS} WHERE session_id = ? AND kind = 'helm.prompt'
+         AND json_extract(native, '$.answers') IS NOT NULL`,
       id,
     );
     const marked = this.#get(
@@ -1338,8 +1352,10 @@ export class Store {
           ...(typeof waiting.panel === "string"
             ? { panel: waiting.panel }
             : {}),
+          ...(waiting.withdrawn ? { withdrawn: true } : {}),
         }
         : null,
+      answeredSeq: (answered?.answers as number | null | undefined) ?? 0,
       marked: marked && marked.op === "mark"
         ? {
           seq: marked.seq as number,

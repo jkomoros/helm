@@ -9017,23 +9017,117 @@ helm-browser-view {
   padding: 0 16px 16px;
 }
 
+/*
+ * The picture's frame: the canvas zooms inside it (browser-zoom.ts), with a
+ * transform from its top left, and never spills out of it.
+ */
+.browser-frame {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+/*
+ * Every touch on the picture is helm's own: one finger clicks and scrolls
+ * the tab while held, two pinch and pan the picture, and the browser zooms
+ * nothing of helm's page meanwhile.
+ */
 .browser-stage canvas {
   display: block;
   max-width: 100%;
-  border: 1px solid var(--line);
-  border-radius: 6px;
   outline: none;
   cursor: default;
+  touch-action: none;
+  transform-origin: 0 0;
 }
 
-/* Held, a finger on it is the tab's: a tap clicks, a drag scrolls the page. */
-.pane.browser.holding .browser-stage canvas {
-  touch-action: none;
+.pane.browser.holding .browser-frame {
   border: 2px solid var(--accent);
 }
 
-.browser-stage canvas:focus {
+.browser-frame:focus-within {
   border-color: var(--accent);
+}
+
+/* Where a tap landed, at once, before the frame that shows it comes. */
+.browser-tap {
+  position: absolute;
+  width: 36px;
+  height: 36px;
+  margin: -18px 0 0 -18px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  pointer-events: none;
+  animation: browser-tap 0.45s ease-out forwards;
+}
+
+@keyframes browser-tap {
+  from {
+    transform: scale(0.4);
+    opacity: 1;
+  }
+  to {
+    transform: scale(1.2);
+    opacity: 0;
+  }
+}
+
+/* A dialog the page opened, as a sheet over the picture. */
+.browser-dialog {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 16px;
+  background: color-mix(in srgb, var(--bg) 40%, transparent);
+}
+
+.browser-dialog-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(420px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  padding: 12px 14px;
+  background: var(--raised, var(--bg));
+  border: 1px solid var(--accent);
+  border-radius: 8px;
+}
+
+.browser-dialog-card p {
+  margin: 0;
+}
+
+.browser-dialog-message {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.browser-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* The windows open while held: the tab, and those a page opened. */
+.browser-windows {
+  display: flex;
+  gap: 6px;
+  margin: 8px 16px 0;
+  overflow-x: auto;
+}
+
+.browser-windows button {
+  flex: none;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .browser-stage.hidden {

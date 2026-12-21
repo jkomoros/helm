@@ -46,7 +46,11 @@ export type BrowserInput =
 export type ViewControl =
   | { kind: "take-over" }
   | { kind: "resume"; secret: string }
-  | { kind: "hand-back" };
+  | { kind: "hand-back" }
+  /** Answers dialog `id`, open in the window shown, as its OK or Cancel. */
+  | { kind: "dialog"; id: number; accept: boolean; text?: string }
+  /** Shows another of the windows open, and sends input there. */
+  | { kind: "window"; id: string };
 
 /** Who has the browser in their hands, as a view is told it. */
 export interface ViewHold {
@@ -64,10 +68,45 @@ export interface ViewHold {
   away: boolean;
 }
 
+/** A dialog a page opened (`alert`, `confirm`, `prompt`, or leaving it). */
+export interface ViewDialog {
+  /** Names it: an answer says which dialog it is for. */
+  id: number;
+  type: "alert" | "confirm" | "prompt" | "beforeunload";
+  /** What the page said, cut to `DIALOG_TEXT_MAX`. */
+  message: string;
+  /** What a prompt's field starts with. */
+  defaultPrompt: string;
+  /** The scheme and host of the page that opened it, or null. */
+  site: string | null;
+  /** This view may answer it: it holds the browser. */
+  answerable: boolean;
+}
+
+/** One of the windows open while the user holds the browser. */
+export interface ViewWindow {
+  id: string;
+  /** The tab helm keeps, rather than a window a page opened. */
+  tab: boolean;
+  /** Its title, else its site. */
+  label: string;
+  /** The view shows this one, and its input goes there. */
+  shown: boolean;
+}
+
 /** What a view is told besides frames. */
 export interface ViewState {
   hold: ViewHold | null;
+  /**
+   * The dialog open in the window shown. A view that does not hold the
+   * browser is told it only while nobody holds it.
+   */
+  dialog: ViewDialog | null;
+  /** The windows open, told only to the view that holds the browser. */
+  windows: ViewWindow[];
 }
+
+export const DIALOG_TEXT_MAX = 2000;
 
 export interface ViewerEvents {
   frame(frame: BrowserFrame): void;
@@ -95,6 +134,14 @@ export interface Viewer {
   resume(secret: string): Promise<string | null>;
   /** Gives the browser back, if this view holds it. */
   handBack(): Promise<void>;
+  /**
+   * Answers dialog `id`, if it is the one open in the window this view
+   * shows and this view holds the browser; dropped otherwise. `text` is a
+   * prompt's answer.
+   */
+  answerDialog(id: number, accept: boolean, text?: string): void;
+  /** Shows another window open during the hold, if this view holds it. */
+  showWindow(id: string): void;
   /** The view is gone. A hold it had waits a while for it to come back. */
   close(): void;
 }
@@ -210,6 +257,20 @@ export function parseViewControl(raw: unknown): ViewControl | null {
       return typeof given.secret === "string" &&
           /^[0-9a-f]{64}$/.test(given.secret)
         ? { kind: "resume", secret: given.secret }
+        : null;
+    case "dialog": {
+      const id = number(given.id, Number.MAX_SAFE_INTEGER);
+      if (typeof given.accept !== "boolean" || id === null) return null;
+      if (given.text === undefined) {
+        return { kind: "dialog", id, accept: given.accept };
+      }
+      return typeof given.text === "string" && given.text.length <= TEXT_MAX
+        ? { kind: "dialog", id, accept: given.accept, text: given.text }
+        : null;
+    }
+    case "window":
+      return typeof given.id === "string" && /^[\w-]{1,64}$/.test(given.id)
+        ? { kind: "window", id: given.id }
         : null;
   }
   return null;

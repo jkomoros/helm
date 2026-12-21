@@ -1661,15 +1661,18 @@ starts none another helm already has.
   `/panel-files/<id>/<capability>/` under the same capability, and import the
   pinned libraries helm carries in `vendor/` from `/vendor/` (three.js, by an
   import map helm writes); its policy names those two places and no other, and
-  only a page given files may `fetch` at all (`docs/rich-views.md`). The main
-  page's policy allows frames from itself and nothing else. What the panel sends
-  is shown to the human before it goes, and the agent is told the panel's script
-  reported it; only the text in helm's own box is passed on as the user's words.
-  helm does not yet vouch for what a panel reports. One open panel may be a
-  repository's **home** (`home: true`): the same frame and policy, reached from
-  that repository's place in the sidebar rather than from inside its session.
-  Only a session the user started, and typed to, may set one, so no sub-agent
-  puts a page there.
+  only a page given files may `fetch` at all (`docs/rich-views.md`). A model a
+  message names opens in helm's own viewer, `/model-view/`, under the same
+  policy and served only to helm's page; it reads from `/model-files/`, under a
+  capability for that session and the model's directory, models and textures
+  only, inside the session's directories. The main page's policy allows frames
+  from itself and nothing else. What the panel sends is shown to the human
+  before it goes, and the agent is told the panel's script reported it; only the
+  text in helm's own box is passed on as the user's words. helm does not yet
+  vouch for what a panel reports. One open panel may be a repository's **home**
+  (`home: true`): the same frame and policy, reached from that repository's
+  place in the sidebar rather than from inside its session. Only a session the
+  user started, and typed to, may set one, so no sub-agent puts a page there.
 - Codex's approval requests are held acts the same way: running a command,
   applying a file change (the card shows the change itself, from the item Codex
   announced), extra permissions, and an MCP server's request to the user. "Allow

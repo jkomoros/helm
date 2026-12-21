@@ -27,11 +27,15 @@ const RAW = {
   // A window with a pane on its right, for helm's side panel.
   "side-panel":
     '<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M9.5 3v10"/>',
+  // A cube, for a 3D model.
+  cube:
+    '<path d="M8 1.8 13.5 4.8v6.4L8 14.2 2.5 11.2V4.8Z"/><path d="M2.5 4.8 8 7.8l5.5-3M8 7.8v6.4"/>',
 };
 
 const PATHS = {
   external: svg`${unsafeSVG(RAW.external)}`,
   "side-panel": svg`${unsafeSVG(RAW["side-panel"])}`,
+  cube: svg`${unsafeSVG(RAW.cube)}`,
   x: svg`
     <path d="M4 4l8 8M12 4l-8 8" />
   `,

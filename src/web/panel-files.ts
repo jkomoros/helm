@@ -66,7 +66,7 @@ function hostsOf(headers: Headers): string[] {
 }
 
 /** Sources for a path prefix of helm's, under either scheme. */
-function sourcesFor(prefix: string, headers: Headers): string {
+export function sourcesFor(prefix: string, headers: Headers): string {
   return hostsOf(headers).flatMap((host) =>
     ["http", "https"].map((scheme) => `${scheme}://${host}${prefix}`)
   ).join(" ");

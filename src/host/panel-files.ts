@@ -77,11 +77,38 @@ const KINDS: Record<string, FileKind> = {
 
 /** The kind a file's name says it is, if a page may read that kind. */
 export function panelFileKind(path: string): FileKind | undefined {
+  const ext = extensionOf(path);
+  return ext === undefined ? undefined : KINDS[ext];
+}
+
+function extensionOf(path: string): string | undefined {
   const base = path.split("/").at(-1) ?? "";
   const dot = base.lastIndexOf(".");
-  if (dot <= 0) return undefined;
-  return KINDS[base.slice(dot + 1).toLowerCase()];
+  return dot <= 0 ? undefined : base.slice(dot + 1).toLowerCase();
 }
+
+/**
+ * The kinds a model and what it names beside it are: what helm's own
+ * viewer of a model in a message reads (`model-paths.ts`). No code, styles
+ * or data: that viewer runs nothing of the agent's.
+ */
+export const MODEL_KINDS: ReadonlySet<string> = new Set([
+  "stl",
+  "obj",
+  "mtl",
+  "ply",
+  "glb",
+  "gltf",
+  "bin",
+  "3mf",
+  "gcode",
+  "gco",
+  "pcd",
+  "png",
+  "jpg",
+  "jpeg",
+  "webp",
+]);
 
 /** Some segment of the path starts with a dot (`.env`, `.ssh`, `..`). */
 export function hasDotSegment(path: string): boolean {
@@ -157,13 +184,15 @@ async function real(path: string): Promise<string | undefined> {
 
 /**
  * Opens the file `path` names for a panel's page, if the rule above lets
- * it be read. A relative path is taken from `cwd`. The caller closes it.
+ * it be read. A relative path is taken from `cwd`. `kinds`, when given,
+ * narrows the kinds read to those extensions. The caller closes it.
  */
 export async function openPanelFile(
   path: string,
   cwd: string,
   roots: string[],
   declared: readonly string[],
+  kinds?: ReadonlySet<string>,
 ): Promise<PanelMediaFile | undefined> {
   if (path === "" || path.includes("\0") || hasDotSegment(path)) {
     return undefined;
@@ -172,6 +201,7 @@ export async function openPanelFile(
   const named = normalize(resolve(cwd, path));
   const kind = panelFileKind(named);
   if (!kind) return undefined;
+  if (kinds && !kinds.has(extensionOf(named)!)) return undefined;
   // Before the disk is asked about the path itself.
   const entries = declared.filter((entry) => inside(named, entry));
   if (entries.length === 0) return undefined;

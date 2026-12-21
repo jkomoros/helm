@@ -409,6 +409,12 @@ if (own.isError) throw new Error(own.text);
 r.finish(ownId, "Opened a panel.");
 r.finish(id, "Opened a panel.");
 r.finish(phoneId, "Opened a panel.");
+// A model a message names (slice 5): View 3D opens helm's own viewer.
+const messageId = await r.start("print the part");
+r.finish(
+  messageId,
+  `Sliced it. The part is \`${cwd}/out/part.stl\`, and the first draft is ${cwd}/secret.stl.`,
+);
 await settle();
 
 const key = loadLocalKey(keyDir);
@@ -668,6 +674,65 @@ try {
   expect(ownSeen?.undeclared === "refused", "but no module not declared");
   await sleep(800);
   await capture("own");
+
+  await evaluate(`window.__checks = {}; location.reload()`);
+  await sleep(1500);
+  await evaluate(`location.hash = "#/s/${messageId}"`);
+  let buttons = 0;
+  for (let tries = 0; tries < 40 && buttons < 2; tries++) {
+    await sleep(250);
+    buttons = await evaluate(
+      `new Set([...document.querySelectorAll("button.model-view")]
+        .map((b) => b.dataset.path)).size`,
+    );
+  }
+  expect(
+    buttons === 2,
+    `each model path in a message gets View 3D (${buttons})`,
+  );
+  await evaluate(`document.querySelector("button.model-view").click()`);
+  let src = "";
+  for (let tries = 0; tries < 40 && !src; tries++) {
+    await sleep(250);
+    src = await evaluate(
+      `document.querySelector(".html-panel iframe")?.getAttribute("src") ?? ""`,
+    );
+  }
+  expect(src.startsWith("/model-view/"), `View 3D opens the viewer (${src})`);
+  // Into the viewer's frame, which Chrome may run as a target of its own.
+  let viewer: any = null;
+  for (let tries = 0; tries < 60; tries++) {
+    await sleep(500);
+    const { targetInfos } = await send("Target.getTargets");
+    const target = targetInfos.find((t: any) => t.url.includes("/model-view/"));
+    if (!target) continue;
+    const { sessionId: frame } = await send("Target.attachToTarget", {
+      targetId: target.targetId,
+      flatten: true,
+    });
+    viewer = (await send("Runtime.evaluate", {
+      returnByValue: true,
+      expression: `(() => {
+        const m = document.querySelector("helm-model");
+        const c = m?.querySelector("canvas");
+        return {
+          canvas: !!c,
+          height: c?.getBoundingClientRect().height ?? 0,
+          frame: innerHeight,
+          buffer: c ? [c.width, c.height, c.clientWidth, c.clientHeight] : null,
+          note: m?.querySelector(".hk-model-note")?.textContent ?? null,
+        };
+      })()`,
+    }, frame)).result.value;
+    if (viewer?.canvas && viewer.height > 0) break;
+  }
+  console.log(JSON.stringify(viewer));
+  expect(
+    viewer?.canvas && viewer.height >= viewer.frame * 0.6,
+    "the viewer draws the model, filling its frame",
+  );
+  await sleep(1000);
+  await capture("message");
 } finally {
   ws.close();
   browser.kill();

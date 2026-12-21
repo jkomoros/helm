@@ -3916,6 +3916,16 @@ export interface HostApi {
   ): Promise<PanelMediaFile | undefined>;
   /** Whether a panel on show has files declared for its page to read. */
   panelReads(panelId: string): boolean;
+  /**
+   * A model, or a file it names beside it, for helm's own viewer of a model
+   * a session's message names (`model-paths.ts`): under `directory`, inside
+   * where the session works, models and textures only. Undefined otherwise.
+   */
+  modelFile(
+    sessionId: string,
+    path: string,
+    directory: string,
+  ): Promise<PanelMediaFile | undefined>;
   subscribe(listener: (notification: HostNotification) => void): () => void;
   stop(): Promise<void>;
 }

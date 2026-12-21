@@ -1,8 +1,41 @@
 # Rich views: interactive 3D and other heavy viewers in a panel
 
-Status: slices 1 to 4 built (see [Slice 1, as built](#slice-1-as-built),
-[Slices 2 and 3, as built](#slices-2-and-3-as-built) and
-[Slice 4, as built](#slice-4-as-built)); the rest is design.
+Status: all five slices built (see [Slice 1, as built](#slice-1-as-built),
+[Slices 2 and 3, as built](#slices-2-and-3-as-built),
+[Slice 4, as built](#slice-4-as-built) and
+[Slice 5, as built](#slice-5-as-built)). What follows them is the design they
+were built from.
+
+## Slice 5, as built
+
+A model an agent's message names opens in 3D beside the session, with no panel.
+
+- **Where.** An absolute path to a model (`stl`, `obj`, `ply`, `pcd`, `glb`,
+  `gltf`, `3mf`, `gcode`, `gco`) in a message gets a small cube button, View 3D:
+  in a code span, a link's address (the link then opens the viewer in a tab),
+  running text, or a markdown image (`![screw v3](/abs/out/screw_v3.stl)`),
+  which becomes a link. `src/host/model-paths.ts` finds them;
+  `src/client/markdown.ts` adds the button beside an HTML path's Open and Panel,
+  and it opens the side panel as Panel does. No WebGL runs in the transcript. A
+  plain button stands in for the design's card, which would have needed the
+  file's size from the server.
+- **The viewer.** `/model-view/<session>?path=` is a page of helm's own: the
+  panel's bridge, kit and import map, one `<helm-model fill>` that takes the
+  frame's height (Z up for STL, 3MF and G-code), under a panel's policy, and
+  served only to helm's own page (`sec-fetch-site`), as a panel is.
+- **What it reads.** `/model-files/<session>/<cap>/a/<path>`. The capability is
+  a MAC over the session and the model's directory, made with the key panels'
+  media use, for a day (`src/web/model-view.ts`). It reads that directory and
+  below it, models and textures only, inside the session's directories, so a
+  glTF's `.bin`, an OBJ's materials and textures load too. One answer, `404`,
+  for every refusal.
+- **Also.** A model fitted to a tall, narrow frame is fitted by its narrower
+  angle of view, so it is not cropped.
+- **Checked.** `test/model_view_test.ts` (the paths found, the capability, the
+  routes: only helm's page, the directory, models only, inside the session's
+  directories, not another session's); `scripts/panel-model-check.ts` gained a
+  message naming two models: each gets View 3D, which opens the viewer, and the
+  model draws filling its frame.
 
 ## Slice 4, as built
 

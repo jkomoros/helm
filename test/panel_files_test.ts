@@ -36,6 +36,10 @@ async function tempDir(prefix: string): Promise<string> {
 Deno.test("a page may read only model formats, and nothing behind a dot", () => {
   assertEquals(panelFileKind("/a/part.STL")?.type, "model/stl");
   assertEquals(panelFileKind("/a/part.glb")?.type, "model/gltf-binary");
+  // Textures beside a model, by their marks.
+  const png = panelFileKind("/a/skin.png")!;
+  assert(png.mark!(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 13, 10])));
+  assert(!png.mark!(new TextEncoder().encode("<svg>")));
   for (const name of ["/a/x.html", "/a/x.js", "/a/x.json", "/a/.stl", "/a/x"]) {
     assertEquals(panelFileKind(name), undefined, name);
   }

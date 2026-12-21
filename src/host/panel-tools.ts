@@ -105,11 +105,16 @@ const KIT = " Ready-made parts save you writing the common ones, and keep " +
   'comment at a timecode. An option of helm-choices takes "media": a path, ' +
   "to pick between takes. " +
   '<helm-model name="view" src="out/part.stl" up="z"> draws an ' +
-  "interactive 3D model (STL) the user can orbit and zoom, by touch too; " +
-  "name the file or its directory in `files`, or the page cannot read it. " +
-  "Its value is {camera, pick}: a tap on the model sets pick.point, so a " +
-  "note sent beside it is a comment at a point on the model. Set `src` " +
-  'from helm.on("data") to show a new revision in the same view. A page ' +
+  "interactive 3D model the user can orbit and zoom, by touch too: STL, " +
+  "OBJ (with its MTL), PLY or PCD (points if it has no faces), GLB or " +
+  "glTF, 3MF, or G-code, drawn as its toolpath with a slider over its " +
+  'layers (layers="0-42" shows those; push the layer a print is on). ' +
+  "Name the file or its directory in `files`, or the page cannot read it. " +
+  "Its value is {camera, pick, layers}: a tap on the model sets " +
+  "pick.point, in the file's own coordinates, so a note sent beside it is " +
+  "a comment at a point on the model. Set `src` or `layers` from " +
+  'helm.on("data") to show a new revision in the same view. An option of ' +
+  'helm-choices takes "model": a path, to pick between variants. A page ' +
   'may also import * as THREE from "three" (and "three/addons/...") and ' +
   "fetch(helm.file(path)) a declared file itself. " +
   "Each part has `value` and fires `change`. A panel can be just these, " +

@@ -58,8 +58,7 @@ desktop. Where this differs from the design below, this is what is true.
   two models in a scrolling page wait for a tap, a tap makes one live with Done,
   and Done gives the scroll back.
 - **Not built yet:** a real iPhone over Tailscale (the headless check emulates
-  touch); the other formats; `model` on `<helm-choices>`; releasing a context
-  scrolled away; G-code; models in messages.
+  touch).
 
 ## The problem
 

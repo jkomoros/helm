@@ -16,6 +16,7 @@
  */
 
 import { join } from "node:path";
+import { zipSync } from "../vendor/three@0.187.0/examples/jsm/libs/fflate.module.js";
 import { buildPage, PageAssets } from "../src/web/assets.ts";
 import { loadLocalKey } from "../src/web/auth.ts";
 import { serve } from "../src/web/server.ts";
@@ -91,6 +92,8 @@ const until = async (test) => {
 await until(() => model.querySelector(".hk-model-note")?.textContent === "Tap to turn and zoom" ||
   model.querySelector(".hk-model-note")?.textContent === "");
 state.note = model.querySelector(".hk-model-note")?.textContent;
+// The context is made when the model is first drawn in view.
+await until(() => model.querySelector("canvas"));
 state.canvas = !!model.querySelector("canvas");
 tap(0.5, 0.5);
 tap(0.5, 0.5);
@@ -121,6 +124,7 @@ const until = async (test) => {
   for (let i = 0; i < 100 && !test(); i++) await new Promise((r) => setTimeout(r, 100));
 };
 await until(() => models.every((m) => m.querySelector(".hk-model-note")?.textContent === "Tap to turn and zoom"));
+await until(() => models.every((m) => m.querySelector("canvas")));
 const canvas = models[0].querySelector("canvas");
 const state = {
   notes: models.map((m) => m.querySelector(".hk-model-note")?.textContent),
@@ -136,6 +140,182 @@ state.live = { touchAction: getComputedStyle(canvas).touchAction,
   done: !models[0].querySelector(".hk-model-done").hidden };
 models[0].querySelector(".hk-model-done").click();
 state.after = getComputedStyle(canvas).touchAction;
+parent.postMessage({ check: state }, "*");
+</script>`;
+
+/** A tetrahedron's corners and faces, for the formats made below. */
+const CORNERS = [[0, 0, 0], [20, 0, 0], [0, 20, 0], [0, 0, 20]];
+const FACES = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+const OBJ = CORNERS.map((c) => `v ${c.join(" ")}`).join("\n") + "\n" +
+  FACES.map((f) => `f ${f.map((i) => i + 1).join(" ")}`).join("\n") + "\n";
+/** A PLY point cloud with colours, and no faces. */
+function plyCloud(count: number): string {
+  const lines = [
+    "ply",
+    "format ascii 1.0",
+    `element vertex ${count}`,
+    "property float x",
+    "property float y",
+    "property float z",
+    "property uchar red",
+    "property uchar green",
+    "property uchar blue",
+    "end_header",
+  ];
+  for (let i = 0; i < count; i++) {
+    const a = i * 2.399, r = Math.sqrt(i / count) * 10;
+    lines.push(
+      `${r * Math.cos(a)} ${r * Math.sin(a)} ${Math.sin(i / 50) * 2} ` +
+        `${(i * 7) % 256} 120 ${255 - ((i * 7) % 256)}`,
+    );
+  }
+  return lines.join("\n") + "\n";
+}
+/** A GLB of the tetrahedron, made by hand: a JSON chunk and a BIN chunk. */
+function glb(): Uint8Array {
+  const positions = new Float32Array(
+    FACES.flatMap((f) => f.flatMap((i) => CORNERS[i])),
+  );
+  const bin = new Uint8Array(positions.buffer);
+  const json = JSON.stringify({
+    asset: { version: "2.0" },
+    buffers: [{ byteLength: bin.length }],
+    bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: bin.length }],
+    accessors: [{
+      bufferView: 0,
+      componentType: 5126,
+      count: positions.length / 3,
+      type: "VEC3",
+      min: [0, 0, 0],
+      max: [20, 20, 20],
+    }],
+    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+    nodes: [{ mesh: 0 }],
+    scenes: [{ nodes: [0] }],
+    scene: 0,
+  });
+  const jsonBytes = new TextEncoder().encode(
+    json + " ".repeat((4 - (json.length % 4)) % 4),
+  );
+  const total = 12 + 8 + jsonBytes.length + 8 + bin.length;
+  const out = new Uint8Array(total);
+  const view = new DataView(out.buffer);
+  out.set(new TextEncoder().encode("glTF"), 0);
+  view.setUint32(4, 2, true);
+  view.setUint32(8, total, true);
+  view.setUint32(12, jsonBytes.length, true);
+  out.set(new TextEncoder().encode("JSON"), 16);
+  out.set(jsonBytes, 20);
+  const at = 20 + jsonBytes.length;
+  view.setUint32(at, bin.length, true);
+  out.set([0x42, 0x49, 0x4e, 0x00], at + 4);
+  out.set(bin, at + 8);
+  return out;
+}
+/** A 3MF of the tetrahedron: a ZIP of its model and the part naming it. */
+function threeMf(): Uint8Array {
+  const text = (s: string) => new TextEncoder().encode(s);
+  return zipSync({
+    "[Content_Types].xml": text(
+      '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>',
+    ),
+    "_rels/.rels": text(
+      '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>',
+    ),
+    "3D/3dmodel.model": text(
+      '<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources><object id="1" type="model"><mesh><vertices>' +
+        CORNERS.map((c) => `<vertex x="${c[0]}" y="${c[1]}" z="${c[2]}"/>`)
+          .join("") +
+        "</vertices><triangles>" +
+        FACES.map((f) => `<triangle v1="${f[0]}" v2="${f[1]}" v3="${f[2]}"/>`)
+          .join("") +
+        '</triangles></mesh></object></resources><build><item objectid="1"/></build></model>',
+    ),
+  }, {});
+}
+/** G-code for a small cup: rings of extrusion, a layer each 0.2 mm. */
+function gcode(layers: number): string {
+  const lines = ["G90", "M82", "G28", "G92 E0"];
+  let e = 0;
+  for (let layer = 0; layer < layers; layer++) {
+    lines.push(`G1 Z${((layer + 1) * 0.2).toFixed(2)} F3000`);
+    lines.push("G0 X10 Y0");
+    for (let step = 1; step <= 36; step++) {
+      const a = (step / 36) * Math.PI * 2;
+      e += 0.05;
+      lines.push(
+        `G1 X${(10 * Math.cos(a)).toFixed(3)} Y${
+          (10 * Math.sin(a)).toFixed(3)
+        } E${e.toFixed(4)}`,
+      );
+    }
+  }
+  return lines.join("\n") + "\n";
+}
+await Deno.mkdir(`${cwd}/formats`, { recursive: true });
+await Deno.writeTextFile(`${cwd}/formats/tetra.obj`, OBJ);
+await Deno.writeTextFile(`${cwd}/formats/cloud.ply`, plyCloud(3000));
+await Deno.writeFile(`${cwd}/formats/tetra.glb`, glb());
+await Deno.writeFile(`${cwd}/formats/tetra.3mf`, threeMf());
+await Deno.writeTextFile(`${cwd}/formats/cup.gcode`, gcode(30));
+await Deno.writeFile(`${cwd}/formats/part.stl`, sphereStl(24, 12));
+
+const FORMATS_PAGE = `<p>Which variant?</p>
+<helm-choices name="pick" up="z" options='[
+  {"id":"a","label":"OBJ","model":"formats/tetra.obj"},
+  {"id":"b","label":"3MF","model":"formats/tetra.3mf"}]'></helm-choices>
+<div style="display:grid;grid-template-columns:repeat(3,1fr);gap:4px">
+  <helm-model src="formats/cloud.ply"></helm-model>
+  <helm-model src="formats/tetra.glb"></helm-model>
+  <helm-model name="cup" src="formats/cup.gcode"></helm-model>
+  <helm-model src="formats/part.stl" up="z"></helm-model>
+  <helm-model src="formats/part.stl" up="z" color="#c84"></helm-model>
+  <helm-model src="formats/tetra.obj"></helm-model>
+  <helm-model src="formats/tetra.glb" color="#8c4"></helm-model>
+  <helm-model src="formats/part.stl"></helm-model>
+</div>
+<script type="module">
+const models = [...document.querySelectorAll("helm-model")];
+const note = (m) => m.querySelector(".hk-model-note")?.textContent ?? "(none)";
+const settled = (m) => ["", "Tap to turn and zoom"].includes(note(m)) ||
+  /could not|not shared|not a format|cannot/.test(note(m));
+const until = async (test, ms = 15000) => {
+  for (let t = 0; t < ms && !test(); t += 100) await new Promise((r) => setTimeout(r, 100));
+};
+await until(() => models.every(settled));
+await new Promise((r) => setTimeout(r, 500));
+const state = {
+  key: "formats",
+  count: models.length,
+  notes: Object.fromEntries(models.map((m, i) => [i + " " + m.getAttribute("src"), note(m)])),
+  canvases: document.querySelectorAll("canvas").length,
+};
+const cup = document.querySelector("helm-model[name=cup]");
+state.layersBefore = cup.querySelector(".hk-model-layers span")?.textContent;
+cup.setAttribute("layers", "0-4");
+await new Promise((r) => setTimeout(r, 100));
+state.layersAfter = cup.querySelector(".hk-model-layers span")?.textContent;
+const slider = cup.querySelector(".hk-model-layers input");
+slider.value = "9";
+slider.dispatchEvent(new Event("input", { bubbles: true }));
+slider.dispatchEvent(new Event("change", { bubbles: true }));
+state.sliderLayers = cup.getAttribute("layers");
+state.cupValue = cup.value;
+const bare = models.find((m) => !m.querySelector("canvas"));
+state.bareFound = !!bare;
+if (bare) {
+  const stage = bare.querySelector(".hk-model-stage");
+  const box = stage.getBoundingClientRect();
+  const at = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2,
+    bubbles: true, pointerId: 1, isPrimary: true, button: 0, pointerType: "touch" };
+  stage.dispatchEvent(new PointerEvent("pointerdown", at));
+  stage.dispatchEvent(new PointerEvent("pointerup", at));
+  await new Promise((r) => setTimeout(r, 300));
+  state.bareRevived = !!bare.querySelector("canvas");
+  state.canvasesAfter = document.querySelectorAll("canvas").length;
+}
+document.querySelectorAll("helm-choices .hk-card")[1].click();
+state.collected = helmCollect();
 parent.postMessage({ check: state }, "*");
 </script>`;
 
@@ -155,6 +335,14 @@ const phone = await r.driver.tool(phoneId, "open_panel", {
   files: ["out"],
 });
 if (phone.isError) throw new Error(phone.text);
+const formatsId = await r.start("compare variants");
+const formats = await r.driver.tool(formatsId, "open_panel", {
+  title: "Every format",
+  html: FORMATS_PAGE,
+  files: ["formats"],
+});
+if (formats.isError) throw new Error(formats.text);
+r.finish(formatsId, "Opened a panel.");
 r.finish(id, "Opened a panel.");
 r.finish(phoneId, "Opened a panel.");
 await settle();
@@ -283,7 +471,9 @@ const report = async (title: string) => {
 };
 const listen = `addEventListener("message", (e) => {
   if (!e.data?.check) return;
-  (window.__checks ??= {})[e.data.check.notes ? "phone" : "desk"] = e.data.check;
+  (window.__checks ??= {})[
+    e.data.check.key ?? (e.data.check.notes ? "phone" : "desk")
+  ] = e.data.check;
 });`;
 
 try {
@@ -357,6 +547,47 @@ try {
   expect(phoneSeen?.after !== "none", "Done gives the page its scroll back");
   await sleep(1500);
   await capture("phone");
+
+  await call("Emulation.setTouchEmulationEnabled", { enabled: false });
+  await call("Emulation.setDeviceMetricsOverride", {
+    width: 1100,
+    height: 1600,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await evaluate(`window.__checks = {}; location.reload()`);
+  await sleep(1500);
+  await evaluate(`${listen} location.hash = "#/s/${formatsId}"`);
+  const formatsSeen: any = await report("formats");
+  console.log(JSON.stringify(formatsSeen));
+  const notes = Object.entries(formatsSeen?.notes ?? {});
+  expect(
+    notes.length === 10 &&
+      notes.every(([, note]) => note === "" || note === "Tap to turn and zoom"),
+    "OBJ, 3MF (as choices), PLY points, GLB, G-code and STL all load",
+  );
+  expect(
+    formatsSeen?.canvases <= 8,
+    `ten models keep at most eight contexts (${formatsSeen?.canvases})`,
+  );
+  expect(
+    !formatsSeen?.bareFound ||
+      (formatsSeen?.bareRevived && formatsSeen?.canvasesAfter <= 8),
+    "a model that gave its context up takes one back when tapped",
+  );
+  expect(
+    /^Layer 30 of 30/.test(formatsSeen?.layersBefore ?? "") &&
+      /^Layer 5 of 30/.test(formatsSeen?.layersAfter ?? ""),
+    "G-code shows every layer, then the layers the page sets",
+  );
+  expect(
+    formatsSeen?.sliderLayers === "0-9" &&
+      JSON.stringify(formatsSeen?.cupValue?.layers) === "[0,9]",
+    "the slider moves the top layer, and the value carries the layers",
+  );
+  expect(formatsSeen?.collected?.pick === "b", "a model option is picked");
+  await sleep(1500);
+  await capture("formats");
 } finally {
   ws.close();
   browser.kill();

@@ -1,7 +1,7 @@
 # Artifacts
 
-Status: slice 1 built (see [Slice 1, as built](#slice-1-as-built)). Slice 2
-(versions, and agents saying what they mean) is next; slice 3 is design.
+Status: slices 1 and 2 built (see [Slice 1, as built](#slice-1-as-built) and
+[Slice 2, as built](#slice-2-as-built)); slice 3 is design.
 
 ## The problem
 
@@ -27,6 +27,78 @@ opened. Three layers:
    a page only one its messages named.
 3. **Versions need storage of their own** (slice 2): the log never held the
    bytes.
+
+## Slice 2, as built
+
+What the agent means, and versions. Where this differs from the design further
+down, this is what is true.
+
+- **`publish_artifact {path | panel, title?, of?, note?}`**
+  (`src/host/artifact-tools.ts`), one of helm's own tools, so Claude, Codex and
+  ACP sessions all have it. Without `of`, a new artifact `a<n>` of the session;
+  with `of`, a new version of that one, whatever its path or format. Its answer
+  names the id to pass as `of` next time. A file is read under the rules its
+  viewer serves it by (`readArtifactFile` in `src/host/artifact-store.ts`): a
+  page, image or model by extension, inside the session's directories (a page
+  also strictly inside a temporary directory), no dot-segments, links resolved
+  and staying inside, at most 20 MB. A panel must be the session's own, open or
+  closed. Each call appends `helm.artifact.published` (artifact, version, path
+  or panel, title, note, hash, size): the log's one record of intent. The system
+  prompt's paragraph on showing the user things says when to call it.
+- **What is kept, and when** (`src/host/artifact-keeper.ts`):
+  - at the call, always (the agent said this is a version);
+  - when a message names a file, what it holds then (`named`);
+  - when a panel is opened, or its page replaced (`panel`);
+  - when the user views a file already kept (a page, image or model, by its
+    viewer's own route) and it changed since (`seen`), so what an agent
+    overwrote without a word is not lost.
+
+  Otherwise a version is added only when the bytes differ from its artifact's
+  newest, and a file whose size and time are as when last kept is not read
+  again. One session's captures run one at a time. A path's or panel's captures
+  go to the newest artifact the agent published of it, else to the path's or
+  panel's own (`path:<p>`, `panel:<id>`).
+- **Where the bytes go.** `<dataDir>/artifacts/<aa>/<sha256>`, once per content,
+  written beside and renamed. `artifact_versions` (session, artifact, version,
+  kind, path or panel, title, note, the log's place, origin, hash, size, type)
+  indexes them. Past `artifacts.maxBytes` in the config (default 2 GB) the
+  oldest versions go, archived sessions' first, never an artifact's newest, and
+  bytes no version holds any longer are deleted. The backup leaves `artifacts/`
+  out: local to the Mac.
+- **The list.** An artifact the agent published takes in every path and panel
+  its versions are of, with their mentions and earlier versions (a later
+  artifact wins a path two were of), under the agent's title; its row shows the
+  newest version's note in place of the folder. The same bytes twice in a row
+  are one version, the later (a file named, then published as it was). Each
+  artifact tells its newest 50 versions: number, when, the log's place, origin,
+  path, note, and for a named one the message's first line.
+- **Seeing a version.** A row with more than one version has **N versions**,
+  which opens the viewer with a picker in its header: "Now, on disk" (or "As it
+  closed" for a closed panel) and each version, newest first, labelled
+  `v3 · 2h ago · <note, or the message's first line, or "changed on disk">`. A
+  kept version is served through the same routes as the file, with a segment
+  before its name: `/local-files/<s>/dir/@helm-v12/page.html`, the image's
+  `?path=/dir/@helm-v12/x.png`, the model viewer's
+  `?path=/dir/@helm-v12/part.stl`. The named file comes from what was kept; what
+  a page loads beside it (`/dir/@helm-v12/style.css`) or a glTF names (`.bin`)
+  is read from `/dir/` as it is now, under the route's usual rules. A version of
+  another session, or a path that is not the version's, is not served. A panel's
+  versions are `/panel-past/<id>?v=<version>`, open or closed, read-only as in
+  slice 1; an open panel's row still goes to its card, and its **N versions** to
+  the viewer.
+- **Checked.** `test/artifact_versions_test.ts` (version addresses; the read
+  rules: dot-segments, kinds, a temporary directory's own files, images in one,
+  outside, links out, size; merging an agent's artifact with its paths' mentions
+  and versions; the viewer's picker and addresses; against the fake driver:
+  named captures once per change, old bytes with current siblings, another
+  session's or path's version refused, bytes kept once, a view of an overwritten
+  file kept as seen; `publish_artifact` new, `of`, refusals, log events, taking
+  a path in; panel versions, published panels; the budget; models).
+  `scripts/artifacts-check.ts` gained a page overwritten and named again: **2
+  versions**, a picker of three, v1 shows what the file held first; and a render
+  published with a title and note, which the row shows.
+- **Not yet** (slice 3): snapshotting a page's sibling assets; a repository's
+  Artifacts across its sessions.
 
 ## Slice 1, as built
 

@@ -10,6 +10,7 @@
   "defaultSandbox": false,
   "allowBypassPermissions": false,
   "nameSessions": true,
+  "artifacts": { "maxBytes": 2147483648 },
   "suggestTemplates": true,
   "idleReleaseMinutes": 30,
   "backupRemote": "git@github.com:you/helm-data.git",

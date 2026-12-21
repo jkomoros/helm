@@ -95,7 +95,7 @@ function row(
     title: "a.html",
     seq: 1,
     origin: "named",
-    sha256: "0".repeat(64),
+    sha256: String(fields.id).repeat(64).slice(0, 64),
     size: 10,
     type: "text/html",
     createdAt: "2026-12-20T10:00:00.000Z",
@@ -372,14 +372,15 @@ Deno.test("a panel's page is a version each time it is replaced, and a published
   const list = r.host.artifacts(r.id)!.artifacts;
   assertEquals(list.map((each) => each.key), ["a1"]);
   versions = list[0].versions!;
+  // Published as it was: one version with the agent's note, not two.
   assertEquals(versions.map((each) => each.origin), [
-    "panel",
     "panel",
     "published",
     "panel",
   ]);
+  assertEquals(versions[1].note, "the dial");
   assertEquals(list[0].panelStatus, "open");
-  assertEquals(await r.host.pastPanelHtml(panel, versions[3].id), "<p>v3</p>");
+  assertEquals(await r.host.pastPanelHtml(panel, versions[2].id), "<p>v3</p>");
   await r.stop();
 });
 

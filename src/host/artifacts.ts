@@ -235,8 +235,11 @@ export function artifactsFrom(
     if (artifact.mentions.length > MENTIONS_MAX) {
       artifact.mentions = artifact.mentions.slice(-MENTIONS_MAX);
     }
-    const rows = kept.get(artifact.key);
-    if (!rows?.length) continue;
+    const all = kept.get(artifact.key);
+    if (!all?.length) continue;
+    // The same bytes twice in a row are one version: the later, which may
+    // carry the agent's note (a file named, then published as it was).
+    const rows = all.filter((row, at) => all[at + 1]?.sha256 !== row.sha256);
     const told = rows.map((row, at): ArtifactVersion => ({
       id: row.id,
       version: at + 1,

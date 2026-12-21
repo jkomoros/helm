@@ -58,11 +58,28 @@ const opened = await r.driver.tool(id, "open_panel", {
 const panelId = /id (\S+)\./.exec(opened.text)![1];
 await r.driver.tool(id, "close_panel", { panel: panelId });
 r.finish(id, `Here are the finals.\n\n![Both, top view](${png})`);
+await r.host.artifactsSettled(id);
+// The agent says what the render is: an artifact of its own, with a note.
+await r.driver.tool(id, "publish_artifact", {
+  path: png,
+  title: "Both tickets",
+  note: "Two-tone render",
+});
 const live = await r.driver.tool(id, "open_panel", {
   title: "Steer the finals",
   html: "<p>Open for steering</p>",
 });
 const liveId = /id (\S+)\./.exec(live.text)![1];
+await r.host.artifactsSettled(id);
+// The page, overwritten in place and named again: a second version.
+await Deno.writeTextFile(
+  page,
+  `<!doctype html><html><head><meta charset="utf-8"></head>
+<body style="font: 20px system-ui; background: #e8f4ff; margin: 24px">
+<h1>Two designs</h1><p>Narrowed down.</p></body></html>`,
+);
+r.finish(id, `Narrowed to two: \`${page}\``);
+await r.host.artifactsSettled(id);
 await settle();
 
 const key = loadLocalKey(keyDir);
@@ -173,6 +190,7 @@ try {
       name: li.querySelector(".artifact-name")?.textContent.trim(),
       where: li.querySelector(".artifact-where")?.textContent.trim(),
       from: li.querySelector(".artifact-from")?.textContent.trim() ?? null,
+      versions: li.querySelector(".artifact-versions")?.textContent.trim() ?? null,
     }))`,
     );
   const listed = await rows();
@@ -180,11 +198,13 @@ try {
   expect(listed.length === 4, `four artifacts listed (${listed.length})`);
   expect(
     listed.map((row: any) => row.name).join("|") ===
-      "Steer the finals|top.png|Pick a design|index.html",
+      "index.html|Steer the finals|Both tickets|Pick a design",
     "newest first",
   );
-  expect(listed[1]?.from?.includes("Here are the finals"), "from its message");
-  expect(listed[2]?.where === "closed", "the closed panel says so");
+  expect(listed[0]?.versions === "2 versions", "the page has two versions");
+  expect(listed[2]?.where === "Two-tone render", "the agent's note");
+  expect(listed[2]?.from?.includes("Here are the finals"), "from its message");
+  expect(listed[3]?.where === "closed", "the closed panel says so");
   expect(
     await evaluate(
       `document.querySelector(".details-rail section.artifacts h3 .count")?.textContent`,
@@ -210,8 +230,37 @@ try {
   expect(viewer?.src === localFileHref(id, page), "the page opens again");
   expect(viewer?.sandbox === "allow-scripts", "sandboxed as before");
   expect(viewer?.rail === false, "in the rail's place");
+  const picker = await evaluate(`[...document.querySelectorAll(
+    ".html-panel select.artifact-version option")].map((o) => o.textContent.trim())`);
+  console.log(JSON.stringify(picker));
+  expect(picker?.length === 3, "a picker: now, and the two kept");
+  expect(picker?.[0] === "Now, on disk", "now first");
+  expect(
+    picker?.[2]?.includes("Four designs") === false,
+    "labelled by message",
+  );
+  expect(picker?.[2]?.startsWith("v1"), "the first version last");
   await sleep(800);
   await capture("page");
+  await evaluate(`(() => {
+    const select = document.querySelector(".html-panel select.artifact-version");
+    select.selectedIndex = 2;
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  })()`);
+  await sleep(1200);
+  const older = await evaluate(
+    `document.querySelector(".html-panel iframe")?.getAttribute("src")`,
+  );
+  expect(
+    typeof older === "string" && older.includes("%40helm-v"),
+    `the first version shows (${older})`,
+  );
+  const served = await fetch(`${base}${older}`);
+  expect(
+    (await served.text()).includes("Four designs"),
+    "as it was when first named",
+  );
+  await capture("page-v1");
   await evaluate(
     `document.querySelector(".html-panel button[aria-label=Close]").click()`,
   );
@@ -288,7 +337,7 @@ try {
   );
   expect(phoneRail?.rows === 4, "with the artifacts");
   await capture("phone-rail");
-  await tap("top.png");
+  await tap("Both tickets");
   await sleep(1200);
   const phoneViewer = await evaluate(`(() => {
     const p = document.querySelector(".html-panel");

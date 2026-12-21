@@ -5,7 +5,9 @@
  * session pane lays the box on a row of its own with its buttons under it
  * (styles.css, "Typing above the iOS keyboard"); a press that blurs the box
  * drops that layout, Send moves out from under the finger, and the tap is
- * lost (src/client/keep-typing.ts). It runs a throwaway host in a temporary
+ * lost (src/client/keep-typing.ts). Once sent, the box lets go of the focus
+ * so the keyboard goes away (src/client/dismiss-keyboard.ts); on a desktop
+ * it keeps the focus for the next message. It runs a throwaway host in a temporary
  * data directory with a fake provider (no agent, no quota), loads a session
  * in a headless Chrome emulating a touch phone, shrinks the visual viewport
  * as the keyboard would (and grows it back when the box loses the focus, as
@@ -230,12 +232,23 @@ for (const round of [1, 2]) {
   );
   const before = prompts();
   const send = await evaluate(sendBox);
+  // Where Send is when the finger lifts, before the send lets go of the box.
+  await evaluate(`(() => {
+    window.__sendAt = null;
+    const b = [...document.querySelectorAll(".pane.session > .composer button")]
+      .find((b) => b.textContent.trim().startsWith("Send"));
+    b.addEventListener("touchend", () => {
+      const r = b.getBoundingClientRect();
+      window.__sendAt = { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    }, { once: true });
+  })()`);
   await tap(send.x, send.y);
   await sleep(800);
   const after = await evaluate(`({
     text: document.querySelector(".pane.session > .composer textarea").value,
     focused: document.activeElement?.tagName,
-    send: ${sendBox},
+    soft: document.documentElement.dataset.softKeyboard !== undefined,
+    send: window.__sendAt,
   })`);
   check(
     prompts() === before + 1 && after.text === "",
@@ -250,8 +263,10 @@ for (const round of [1, 2]) {
     } -> ${Math.round(after.send.x)},${Math.round(after.send.y)})`,
   );
   check(
-    after.focused === "TEXTAREA",
-    `round ${round}: the keyboard stays up for the next message`,
+    after.focused !== "TEXTAREA" && !after.soft,
+    `round ${round}: once sent the box lets go, so the keyboard goes away (${
+      JSON.stringify({ focused: after.focused, soft: after.soft })
+    })`,
   );
   if (shot && round === 1) {
     const { data } = await call("Page.captureScreenshot", {});
@@ -277,6 +292,83 @@ const desktop = await evaluate(`(() => {
   return down.defaultPrevented;
 })()`);
 check(!desktop, "off the soft keyboard a press is left alone");
+
+// A desktop (a fine pointer, no touch): a send keeps the focus in the box,
+// for the next message.
+{
+  const { targetId: deskTarget } = await send("Target.createTarget", {
+    url: "about:blank",
+  });
+  const { sessionId: desk } = await send("Target.attachToTarget", {
+    targetId: deskTarget,
+    flatten: true,
+  });
+  const deskCall = (method: string, params = {}) => send(method, params, desk);
+  const deskEval = async (expression: string): Promise<any> =>
+    (await deskCall("Runtime.evaluate", {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    })).result.value;
+  await deskCall("Emulation.setDeviceMetricsOverride", {
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await deskCall("Page.navigate", { url: `${base}/#key=${key}` });
+  await sleep(1500);
+  await deskEval(`location.hash = "#/s/${id}"`);
+  await sleep(1000);
+  const coarse = await deskEval(`matchMedia("(pointer: coarse)").matches`);
+  await deskEval(
+    `document.querySelector(".pane.session > .composer textarea").focus()`,
+  );
+  await deskCall("Input.insertText", { text: "From a desk" });
+  const at = await deskEval(sendBox);
+  const before = prompts();
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await deskCall("Input.dispatchMouseEvent", {
+      type,
+      x: at.x,
+      y: at.y,
+      button: "left",
+      clickCount: 1,
+    });
+  }
+  await sleep(800);
+  const sentDesk = prompts() === before + 1;
+  // A click on a button moves the focus to it; Return is how a desk sends.
+  await deskEval(
+    `document.querySelector(".pane.session > .composer textarea").focus()`,
+  );
+  await deskCall("Input.insertText", { text: "By Return" });
+  await deskCall("Input.dispatchKeyEvent", {
+    type: "keyDown",
+    key: "Enter",
+    code: "Enter",
+    windowsVirtualKeyCode: 13,
+  });
+  await deskCall("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    key: "Enter",
+    code: "Enter",
+    windowsVirtualKeyCode: 13,
+  });
+  await sleep(800);
+  const deskAfter = await deskEval(`({
+    focused: document.activeElement?.tagName,
+    text: document.querySelector(".pane.session > .composer textarea").value,
+  })`);
+  check(
+    !coarse && sentDesk && prompts() === before + 2 && deskAfter.text === "",
+    `desktop: Send and Return both sent (prompts ${before} -> ${prompts()})`,
+  );
+  check(
+    deskAfter.focused === "TEXTAREA",
+    `desktop: the box keeps the focus after a send (${deskAfter.focused})`,
+  );
+}
 
 ws.close();
 browser.kill();

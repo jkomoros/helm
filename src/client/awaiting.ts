@@ -8,6 +8,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { dismissKeyboard } from "./dismiss-keyboard.ts";
 import type { AwaitingReply, SessionRecord } from "../host/types.ts";
 import { ago } from "./details.ts";
 import { plainInline } from "./inline-markdown.ts";
@@ -113,6 +114,7 @@ function rowView(row: AwaitingRow, ctx: AwaitingCtx): TemplateResult {
     const box = form?.querySelector("textarea");
     const reply = box?.value.trim() ?? "";
     if (!box || !reply) return void box?.focus();
+    dismissKeyboard(box);
     if (await ctx.pass(row, reply)) box.value = "";
   };
   return html`

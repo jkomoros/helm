@@ -1,5 +1,12 @@
 # helm
 
+helm is a harness built for exactly one person: its author. It isn't a product,
+and it isn't trying to work for anyone else. If it looks useful, take it as a
+departure point: fork it, point your agents at it, and turn it into your own.
+
+It drives each vendor's own CLI on your own accounts. Don't use it to share them
+or resell them.
+
 ## Why
 
 Its author runs several Claude Code sessions at once in the Claude desktop app.
@@ -1828,3 +1835,7 @@ starts none another helm already has.
   header. It is as trustworthy as the tailnet, and as the point above.
 - Every allowed login sees every session and may answer any held act; sessions
   have no owner.
+
+## License
+
+[MIT](LICENSE). The bundled three.js, under `vendor/`, keeps its own license.

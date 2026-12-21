@@ -8,6 +8,7 @@
  * this checkout or of the primary checkout it is a worktree of, or in the
  * file `HELM_PERSONAL_STRINGS` names. Each is matched as a whole word, in any
  * case. Without a list, only the home directory's path is looked for.
+ * `LICENSE` is left out: a copyright line has to name its holder.
  */
 
 import { assertEquals } from "@std/assert";
@@ -61,6 +62,7 @@ Deno.test("tracked files name nothing personal", async () => {
   const files = (await git("ls-files", "-z")).split("\0").filter(Boolean);
   const found: string[] = [];
   for (const file of files) {
+    if (file === "LICENSE") continue;
     let text: string;
     try {
       text = Deno.readTextFileSync(join(root, file));

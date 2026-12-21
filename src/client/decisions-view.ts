@@ -40,12 +40,7 @@ import {
   type DecisionAnswer,
   decisionCard,
 } from "./decision-view.ts";
-import {
-  cleanHtml,
-  inlineMarkdown,
-  markdown,
-  plainInline,
-} from "./markdown.ts";
+import { inlineMarkdown, markdown, plainInline } from "./markdown.ts";
 import type { NewCommand } from "./connection.ts";
 import {
   CONFIG_RESTART_NOTE,
@@ -69,7 +64,7 @@ import {
   draftRows,
   prefilledLink,
 } from "./session-model.ts";
-import { copyButton, writeClipboard } from "./copy.ts";
+import { copyButton, richFor, writeClipboard } from "./copy.ts";
 import { takeOverFromCard } from "./browser-take.ts";
 import { DECLINED_HAND_OVER_TEXT } from "../shared/browser-hand-over.ts";
 import { icon } from "./icons.ts";
@@ -1108,7 +1103,7 @@ function sendDecision(
     run: () =>
       // The markdown as written, for GitHub, chat or email; beside it the
       // same drawn as bare HTML, for an editor that pastes formatting.
-      writeClipboard(text(), cleanHtml(text())).then(
+      writeClipboard(text(), richFor(text())).then(
         () => ctx.note("Copied the message"),
         () => ctx.note("Could not copy: select the text and copy it"),
       ),

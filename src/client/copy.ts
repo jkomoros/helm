@@ -108,6 +108,21 @@ export function copiesRich(classes: Pick<DOMTokenList, "contains">): boolean {
 }
 
 /**
+ * The rich flavour as it goes on the clipboard. WebKit (Safari, and helm's
+ * Mac app) does not put HTML there as given: it draws it in a page of its
+ * own and writes it back with every computed style inlined, and that page
+ * takes the system's appearance, so in dark mode bare `<p>` comes out as
+ * `<p style="color: rgb(255, 255, 255)">` and pastes into a mail client as
+ * white text. A rule that the page is light makes the colour WebKit inlines
+ * black, a mail client's own; Chrome writes the HTML as given, and the rule
+ * styles nothing anywhere else. Exported for tests.
+ */
+export const LIGHT_SCHEME = "<style>:root{color-scheme:only light}</style>";
+export function clipboardHtml(html: string): string {
+  return LIGHT_SCHEME + html;
+}
+
+/**
  * Puts text on the clipboard, and with `html` a rich flavour beside it. The
  * clipboard API needs a secure context, which loopback and the tailnet's
  * https address both are; anywhere else, the old way of copying a selection
@@ -126,7 +141,9 @@ export async function writeClipboard(
         await navigator.clipboard.write([
           new ClipboardItem({
             "text/plain": new Blob([text], { type: "text/plain" }),
-            "text/html": new Blob([html], { type: "text/html" }),
+            "text/html": new Blob([clipboardHtml(html)], {
+              type: "text/html",
+            }),
           }),
         ]);
         return;
@@ -151,7 +168,7 @@ export async function writeClipboard(
   const both = (event: ClipboardEvent) => {
     if (html === undefined || !event.clipboardData) return;
     event.clipboardData.setData("text/plain", text);
-    event.clipboardData.setData("text/html", html);
+    event.clipboardData.setData("text/html", clipboardHtml(html));
     event.preventDefault();
     event.stopImmediatePropagation();
   };
@@ -194,6 +211,19 @@ export function setMessageHtml(draw: (text: string) => string): void {
   messageHtml = draw;
 }
 
+/**
+ * A message's markdown drawn as bare HTML, for the rich flavour beside it;
+ * undefined if drawing it fails, so that the markdown alone still copies.
+ */
+export function richFor(text: string): string | undefined {
+  if (!messageHtml) return undefined;
+  try {
+    return messageHtml(text);
+  } catch {
+    return undefined;
+  }
+}
+
 /** What a button copies: its block's text, or the text it was given. */
 function textFor(button: HTMLElement): string | undefined {
   if (button.classList.contains(COPY_MESSAGE)) {
@@ -217,14 +247,7 @@ if (typeof document !== "undefined") {
     event.stopPropagation();
     // A message goes as its markdown, with the same drawn as bare HTML
     // beside it for an editor that pastes formatting (see clean-copy.ts).
-    let rich: string | undefined;
-    if (copiesRich(button.classList) && messageHtml) {
-      try {
-        rich = messageHtml(text);
-      } catch {
-        // The plain flavour alone still copies.
-      }
-    }
+    const rich = copiesRich(button.classList) ? richFor(text) : undefined;
     writeClipboard(text, rich).then(
       () => flash(button, true),
       () => flash(button, false),

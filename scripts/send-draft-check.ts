@@ -2,7 +2,9 @@
 /**
  * Checks the card of a draft to send (`ask_user_to_send`): the draft shows
  * drawn from its markdown, Edit shows the markdown to change and Done draws
- * it again, Copy puts the markdown and HTML beside it on the clipboard, and
+ * it again, Copy puts the markdown and bare HTML beside it on Chrome's real
+ * clipboard (read back as written: no style, class or colour), ⌘C on the
+ * drawn draft does the same, and
  * Open fills in a new GitHub issue's title and body. A code block's own copy
  * icon shows faintly before any hover, copies just the block, says "Copied",
  * and still copies where the clipboard API is missing; an agent message's
@@ -215,31 +217,67 @@ try {
   })()`);
   expect(done.strong.includes("bob"), "Done draws the edit");
 
-  // Copy: stub the clipboard and read both flavours.
+  // Copy: the real clipboard, read back as written (unsanitized), so what
+  // a mail client would paste is what is checked.
+  await send("Browser.grantPermissions", {
+    permissions: ["clipboardReadWrite", "clipboardSanitizedWrite"],
+    origin: base,
+  });
+  await call("Page.bringToFront");
   await evaluate(`(() => {
-    window.__copied = null;
-    navigator.clipboard.write = async (items) => {
-      const item = items[0];
-      window.__copied = {
-        text: await (await item.getType("text/plain")).text(),
-        html: await (await item.getType("text/html")).text(),
-      };
-    };
     window.__opened = null;
     window.open = (url) => { window.__opened = url; return null; };
   })()`);
   await click("Copy");
   await sleep(500);
-  const copied = await evaluate(`window.__copied`);
+  const copied = await evaluate(`(async () => {
+    const [item] = await navigator.clipboard.read({ unsanitized: ["text/html"] });
+    return {
+      text: await (await item.getType("text/plain")).text(),
+      html: await (await item.getType("text/html")).text(),
+    };
+  })()`);
   expect(
-    copied?.text?.startsWith("**Title:**") &&
-      copied.text.includes("Thanks, **bob**!"),
-    "Copy gives the edited markdown",
+    copied?.text === DRAFT.replace("Thanks for looking!", "Thanks, **bob**!"),
+    "Copy's plain text is the edited markdown, exactly",
+  );
+  // Chrome writes a whole document: the light-page rule in its head.
+  const written = copied?.html ?? "";
+  const head = /<head>([\s\S]*)<\/head>/.exec(written)?.[1] ?? written;
+  const bare = /<body>([\s\S]*)<\/body>/.exec(written)?.[1] ?? written;
+  expect(
+    head.includes("<style>:root{color-scheme:only light}</style>"),
+    `the HTML asks for a light page (${written.slice(0, 80)})`,
   );
   expect(
-    copied?.html?.includes("<h3>") && copied.html.includes("<pre>") &&
-      !copied.html.includes("class="),
-    `Copy gives bare HTML too (${copied?.html?.slice(0, 80)})`,
+    bare.includes("<h3>") && bare.includes("<pre>") &&
+      bare.includes("<strong>bob</strong>") &&
+      !/style=|class=|color|<span/i.test(bare),
+    `Copy gives bare HTML, no style, class or colour (${bare.slice(0, 80)})`,
+  );
+  // A selection copied with ⌘C: the same two flavours, clean.
+  const selected = await evaluate(`(async () => {
+    const v = ${card}.querySelector(".send-draft-view");
+    const range = document.createRange();
+    range.selectNodeContents(v);
+    const sel = getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    const data = new DataTransfer();
+    const event = new ClipboardEvent("copy", { clipboardData: data, bubbles: true, cancelable: true });
+    v.dispatchEvent(event);
+    sel.removeAllRanges();
+    return { text: data.getData("text/plain"), html: data.getData("text/html"), prevented: event.defaultPrevented };
+  })()`);
+  expect(
+    selected.prevented && selected.text.includes("**workaround**") &&
+      selected.html.startsWith(
+        "<style>:root{color-scheme:only light}</style>",
+      ) &&
+      !/style=|class=|color:/i.test(selected.html),
+    `⌘C on a selection gives markdown and bare HTML (${
+      selected.html.slice(0, 80)
+    })`,
   );
 
   // A code block's own icon: shown before any hover, copies only the block.
@@ -326,16 +364,19 @@ try {
     .find((b) => b.textContent.trim() === "Chat")?.click()`);
   await sleep(800);
   const msg = await evaluate(`(async () => {
-    window.__copied = null;
     const b = [...document.querySelectorAll(".item .copy-msg.msg-corner")].at(-1);
     if (!b) return null;
     b.click();
-    await new Promise((r) => setTimeout(r, 200));
-    return window.__copied;
+    await new Promise((r) => setTimeout(r, 300));
+    const [item] = await navigator.clipboard.read({ unsanitized: ["text/html"] });
+    return {
+      text: await (await item.getType("text/plain")).text(),
+      html: await (await item.getType("text/html")).text(),
+    };
   })()`);
   expect(
-    !!msg?.text?.includes("Drafted the issue") &&
-      !!msg?.html?.includes("<p>") && !msg.html.includes("class="),
+    msg?.text === "Drafted the issue; it waits for you to file it." &&
+      !!msg?.html?.includes("<p>") && !/style=|class=|color:/.test(msg.html),
     `an agent message copies as markdown with bare HTML (${
       JSON.stringify(msg)
     })`,

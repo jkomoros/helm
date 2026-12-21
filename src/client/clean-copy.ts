@@ -12,7 +12,7 @@
  * chrome; `toMarkdown` and `toHtml` write that tree out.
  */
 
-import { writeClipboard } from "./copy.ts";
+import { clipboardHtml, writeClipboard } from "./copy.ts";
 
 /** A kept piece of the words: text, or a semantic element around more. */
 export type Clean = string | CleanElement;
@@ -535,8 +535,14 @@ function inEditable(range: Range): boolean {
 
 /** Copies a range's words, clean, as the popover's Copy does. */
 export async function copyRange(range: Range, fallback = ""): Promise<void> {
-  const { text, html } = cleanCopyRange(range);
-  await writeClipboard(text || fallback, text ? html : undefined);
+  let clean: { text: string; html: string } | undefined;
+  try {
+    clean = cleanCopyRange(range);
+  } catch {
+    // The words alone still copy.
+  }
+  const text = clean?.text ?? "";
+  await writeClipboard(text || fallback, text ? clean?.html : undefined);
 }
 
 if (typeof document !== "undefined") {
@@ -548,11 +554,21 @@ if (typeof document !== "undefined") {
     }
     const range = selection.getRangeAt(0);
     if (inEditable(range)) return;
-    const { text, html } = cleanCopyRange(range);
+    let text: string;
+    let html: string | undefined;
+    try {
+      ({ text, html } = cleanCopyRange(range));
+    } catch {
+      // The browser's own copy would carry the page's styles: words alone.
+      text = selection.toString();
+      html = undefined;
+    }
     // Only chrome selected: let the browser copy what it would.
     if (!text) return;
     event.clipboardData.setData("text/plain", text);
-    event.clipboardData.setData("text/html", html);
+    if (html !== undefined) {
+      event.clipboardData.setData("text/html", clipboardHtml(html));
+    }
     event.preventDefault();
   });
 }

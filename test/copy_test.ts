@@ -1,9 +1,11 @@
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import {
+  clipboardHtml,
   copiesRich,
   COPY_MESSAGE,
   COPY_PLAIN,
   copyText,
+  LIGHT_SCHEME,
   messageCopyText,
   plainCopyButton,
   splitCommand,
@@ -65,4 +67,13 @@ Deno.test("an id's copy button copies plain text, a message's rich", () => {
     ),
     true,
   );
+});
+
+Deno.test("the rich flavour goes on the clipboard asking for a light page", () => {
+  // WebKit inlines the colours it draws the HTML in; a light page's are a
+  // mail client's own, a dark one's paste as white text.
+  const html = "<p>Hi <strong>there</strong></p>";
+  assertEquals(clipboardHtml(html), LIGHT_SCHEME + html);
+  assertEquals(LIGHT_SCHEME, "<style>:root{color-scheme:only light}</style>");
+  assert(!/color:|class=|style=/.test(clipboardHtml(html)));
 });

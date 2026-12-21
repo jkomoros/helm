@@ -39,8 +39,9 @@ debt section.
   1. Claim the work as you start, so a helm on another machine does not do it
      too: `git commit --allow-empty -m "WIP: <feature>"`, push the branch (as in
      step 3), and `gh pr create --draft --base main`, titled with the feature,
-     its body quoting the request and naming which helm works on it (its name or
-     mark, else the host name). This is the PR that lands: open no other.
+     its body saying in your own words what is wanted, and which helm works on
+     it (its name or mark, if it has one; never the machine's name). This is the
+     PR that lands: open no other.
   2. Commit, `git fetch origin && git rebase origin/main`, and run the checks.
   3. `git push --force-with-lease -u origin <branch>`.
   4. Edit the PR's body: what the user asked for, what changed and why, how it
@@ -63,14 +64,21 @@ debt section.
   onto `<helm>`'s main instead of origin/main, so the PR carries them, and merge
   with `gh pr merge --merge`: a squash would leave the checkout's main diverged
   from origin.
-- helm's tracked code, tests and docs stay generic, so the repository could be
-  published as is: the owner's own projects, repositories, people, accounts and
-  machines live only in local config (`helm.config.json`, the data directory). A
-  personal integration is a generic mechanism in code (like
-  `selfPark.refReaders` or `redCi.tracker`) with the personal part in config.
-  Tests and docs use placeholders (`acme/app`, `~/Code/app`, alice).
-  `test/no_personal_test.ts` checks against an untracked `.personal-strings`.
-  `LICENSE` alone names the owner, as the copyright holder.
+- The repository is public. Anyone can read a branch, a commit message, a PR, a
+  comment or a screenshot the moment it is pushed or posted, and deleting it
+  later may not take it back. So give each a quick look first: say what was
+  asked in your own words rather than quoting the owner, and leave out other
+  projects, people, machines, accounts, home paths and what sessions say. Take
+  screenshots on the fake driver, never of the live helm. A security hole goes
+  to the owner, not into a public issue. This is ordinary care, not a reason to
+  stop and ask.
+- helm's tracked code, tests and docs stay generic: the owner's own projects,
+  repositories, people, accounts and machines live only in local config
+  (`helm.config.json`, the data directory). A personal integration is a generic
+  mechanism in code (like `selfPark.refReaders` or `redCi.tracker`) with the
+  personal part in config. Tests and docs use placeholders (`acme/app`,
+  `~/Code/app`, alice). `test/no_personal_test.ts` checks against an untracked
+  `.personal-strings`. `LICENSE` alone names the owner, as the copyright holder.
 - `deno task check` and `deno task test` must pass before a commit.
 - A live session spends real subscription quota. Test against
   `test/fake-driver.ts` first; keep live prompts tiny and few.

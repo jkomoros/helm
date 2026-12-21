@@ -16,7 +16,8 @@ Deno.test("the orchestrator checks open PRs, and its sub-agents claim with a dra
       '`git commit --allow-empty -m "WIP: <feature>"`',
     );
     assertStringIncludes(text, "`gh pr create --draft --base main`");
-    assertStringIncludes(text, 'says that the helm "work" is working on it');
+    assertStringIncludes(text, 'and that the helm "work" is working on it');
+    assertStringIncludes(text, "repository is public");
     assertStringIncludes(text, "Lands it through that same PR");
     // Ready before the squash, and no second PR.
     assert(
@@ -26,11 +27,11 @@ Deno.test("the orchestrator checks open PRs, and its sub-agents claim with a dra
   }
 });
 
-Deno.test("a draft PR names the helm by its mark and name, else its host", () => {
+Deno.test("a draft PR names the helm by its mark and name, never its host", () => {
   assertEquals(
-    helmWhoami({ name: "work", mark: "🌩" }, "box"),
-    'the helm "🌩 work" (on box)',
+    helmWhoami({ name: "work", mark: "🌩" }),
+    'the helm "🌩 work"',
   );
-  assertEquals(helmWhoami({ name: "work" }, "box"), 'the helm "work" (on box)');
-  assertEquals(helmWhoami({}, "box"), "the helm on box");
+  assertEquals(helmWhoami({ name: "work" }), 'the helm "work"');
+  assertEquals(helmWhoami({}), "a helm");
 });

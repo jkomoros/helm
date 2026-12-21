@@ -180,6 +180,11 @@ export interface PageOptions {
   casting?: () => boolean;
   stallMs?: number;
   limitMs?: number;
+  /**
+   * Elements (by backend id) whose value a snapshot never shows: fields the
+   * user entered a secret in, whatever they have become since.
+   */
+  secretRefs?: () => ReadonlySet<number>;
 }
 
 /** What a tab is driven through: the connection, or a narrower one. */
@@ -237,9 +242,11 @@ export class Page {
   }
 
   /**
-   * The page's outline. A text field's value is shown, but never a password
-   * field's: each field with a value is asked of its DOM node, all at once,
-   * and one that is a password field, or cannot say, is shown without it.
+   * The page's outline. A text field's value is shown, but never a secret's:
+   * each field with a value is asked of its DOM node, all at once, and one
+   * that is a password or one-time-code field, or cannot say, or that the
+   * user entered a secret in (`secretRefs`, though the page has since
+   * revealed it as text), is shown without it.
    */
   async snapshot(): Promise<string> {
     const { nodes } = await this.#send("Accessibility.getFullAXTree") as {
@@ -250,10 +257,11 @@ export class Page {
       FIELD_ROLES.has(String(node.role?.value ?? "")) &&
       node.value?.value !== undefined && node.value.value !== ""
     );
+    const secretRefs = this.options.secretRefs?.() ?? new Set<number>();
     const hidden = await Promise.all(
       valued.map((node) =>
-        node.backendDOMNodeId
-          ? this.isPassword(node.backendDOMNodeId).catch(() => true)
+        node.backendDOMNodeId && !secretRefs.has(node.backendDOMNodeId)
+          ? this.#isSecretField(node.backendDOMNodeId).catch(() => true)
           : Promise.resolve(true)
       ),
     );
@@ -300,6 +308,13 @@ export class Page {
     await this.clickAt(x, y);
   }
 
+  async #isSecretField(ref: number): Promise<boolean> {
+    const { node } = await this.#send("DOM.describeNode", {
+      backendNodeId: ref,
+    }) as { node: { nodeName: string; attributes?: string[] } };
+    return secretField(node.nodeName, node.attributes ?? []) !== null;
+  }
+
   /** Whether an element is a password field. */
   async isPassword(ref: number): Promise<boolean> {
     const { node } = await this.#send("DOM.describeNode", {
@@ -310,13 +325,15 @@ export class Page {
   }
 
   /**
-   * What has focus in the page, if it looks like a place for a secret: a
-   * password field, or a field for a one-time code. Asked of the document
+   * What has focus in the page: whether it looks like a place for a secret
+   * (a password field, or a field for a one-time code), and its backend id. Asked of the document
    * as it is, with nothing enabled: only the main document's own focus is
    * seen, not one inside a frame or a shadow tree, so it is a hint and
    * nothing more.
    */
-  async focusedSecretField(): Promise<SecretField | null> {
+  async focusedField(): Promise<
+    { field: SecretField | null; ref: number | null } | null
+  > {
     const { root } = await this.#send("DOM.getDocument", { depth: 1 }) as {
       root?: { nodeId?: number };
     };
@@ -327,11 +344,17 @@ export class Page {
     }) as { nodeId?: number };
     if (!nodeId) return null;
     const { node } = await this.#send("DOM.describeNode", { nodeId }) as {
-      node?: { nodeName?: string; attributes?: string[] };
+      node?: {
+        nodeName?: string;
+        attributes?: string[];
+        backendNodeId?: number;
+      };
     };
-    return node
-      ? secretField(node.nodeName ?? "", node.attributes ?? [])
-      : null;
+    if (!node) return null;
+    return {
+      field: secretField(node.nodeName ?? "", node.attributes ?? []),
+      ref: typeof node.backendNodeId === "number" ? node.backendNodeId : null,
+    };
   }
 
   /** Types into whatever has focus. */

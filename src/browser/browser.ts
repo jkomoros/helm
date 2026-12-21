@@ -217,6 +217,12 @@ function newSecret(): string {
     .map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** A URL without its fragment: a jump within a page is the same page. */
+function withoutFragment(url: string): string {
+  const at = url.indexOf("#");
+  return at === -1 ? url : url.slice(0, at);
+}
+
 /** A URL's scheme and host, which is all that is told of where it was. */
 export function originOf(url: string): string | null {
   try {
@@ -314,9 +320,15 @@ export class Browser implements BrowserView {
   #dialogListeners = new Set<(session: string) => void>();
   /**
    * A secret was entered in the tab and its page could not be cleared: no
-   * session reads or acts there until it has gone to another page.
+   * session reads or acts there until it has gone to another page. The
+   * page's address, without its fragment, so a jump within it does not count.
    */
-  #unclean = false;
+  #unclean: string | null = null;
+  /**
+   * Fields of the tab the user entered a secret in, by backend id: a
+   * snapshot never shows their value, even once the page shows it as text.
+   */
+  #secretRefs = new Set<number>();
 
   constructor(options: BrowserOptions) {
     this.#options = options;
@@ -461,7 +473,7 @@ export class Browser implements BrowserView {
       if (dialog) {
         throw new BrowserDialogOpen(dialog.type, originOf(dialog.url));
       }
-      if (this.#unclean && kind === "use") throw new BrowserUnclean();
+      if (this.#unclean !== null && kind === "use") throw new BrowserUnclean();
       if (sites !== null && kind === "use") {
         const url = await page.url();
         if (url !== "about:blank" && !siteAllows(sites, url)) {
@@ -486,7 +498,7 @@ export class Browser implements BrowserView {
           work(new Page(gated, page.session, page.options)),
         );
         // Gone to another page: what the user left there is gone with it.
-        if (kind === "navigate") this.#unclean = false;
+        if (kind === "navigate") await this.#leftUnclean(page);
         return result;
       } finally {
         over = true;
@@ -546,11 +558,17 @@ export class Browser implements BrowserView {
       // The user has the tab in their hands: it is theirs, not cleared.
       if (this.#hold) return;
       if (this.#page) await this.#keepTo(this.#page, null).catch(() => {});
-      await this.#page?.navigate("about:blank").then(
-        () => this.#unclean = false,
-        () => {},
-      );
+      await this.#page?.navigate("about:blank").catch(() => {});
+      if (this.#page) await this.#leftUnclean(this.#page);
     });
+  }
+
+  /** The page left unclean is gone once the tab is at another address. */
+  async #leftUnclean(page: Page): Promise<void> {
+    const unclean = this.#unclean;
+    if (unclean === null) return;
+    const url = await page.url().catch(() => null);
+    if (url !== null && withoutFragment(url) !== unclean) this.#unclean = null;
   }
 
   /**
@@ -699,6 +717,13 @@ export class Browser implements BrowserView {
   #close(view: OpenView): void {
     if (!this.#views.delete(view)) return;
     if (this.#hold?.view === view) {
+      // A view that comes back starts secret mode again, and is shown
+      // where it goes again.
+      this.#hold.focus = null;
+      this.#endSecretMode(
+        this.#hold,
+        "Your view went away, so secret mode ended: start it again.",
+      );
       this.#hold.view = null;
       this.#hold.awaySince = this.#now();
       this.#generation++;
@@ -842,6 +867,8 @@ export class Browser implements BrowserView {
           "so nothing typed as a secret is sent.";
       } else hold.secretMode = { origin: originOf(url), page };
       this.#tellViews();
+      // The field the user is about to fill, kept from snapshots for good.
+      if (hold.secretMode) await this.#lookAtFocus(page);
     }).catch(() => {});
   }
 
@@ -896,7 +923,12 @@ export class Browser implements BrowserView {
       return;
     }
     await send(...inputCommand(input));
-    if (input.kind === "mouse" && input.type === "mouseReleased") {
+    // Focus moves on a click, and on a key (Tab) while entering a secret.
+    if (
+      (input.kind === "mouse" && input.type === "mouseReleased") ||
+      (input.kind === "key" && input.type === "keyUp" &&
+        this.#hold?.secretMode)
+    ) {
       await this.#lookAtFocus(page);
     }
   }
@@ -947,8 +979,14 @@ export class Browser implements BrowserView {
   async #lookAtFocus(page: Page): Promise<void> {
     const hold = this.#hold;
     if (!hold) return;
-    const focus = await page.focusedSecretField().catch(() => null);
-    if (this.#hold !== hold || hold.focus === focus) return;
+    const found = await page.focusedField().catch(() => null);
+    if (this.#hold !== hold) return;
+    // What has focus while a secret is entered is where it goes.
+    if (
+      hold.secretMode?.page === page && page === this.#page && found?.ref
+    ) this.#secretRefs.add(found.ref);
+    const focus = found?.field ?? null;
+    if (hold.focus === focus) return;
     hold.focus = focus;
     this.#tellViews();
   }
@@ -1207,8 +1245,9 @@ export class Browser implements BrowserView {
         : await within(SETTLE_STEP_MS, page.url().catch(() => ""), "");
       // Before any session can take the tab: one the clearing did not
       // reach is left to be gone from first.
-      if (clear && page && url !== "about:blank") this.#unclean = true;
-      else if (clear) this.#unclean = false;
+      if (clear && page && url !== "about:blank") {
+        this.#unclean = withoutFragment(url);
+      } else if (clear) this.#unclean = null;
     } finally {
       this.#settling = false;
     }
@@ -1217,9 +1256,13 @@ export class Browser implements BrowserView {
     const where = clear
       ? cleared
         ? reason === "handed-back"
-          ? "They cleared the page first: the tab is blank."
+          ? `They cleared the page first: the tab is blank.${
+            closed ? "" : " A window opened during it would not close."
+          }`
           : "A secret was entered during it, so the page was cleared: the " +
-            "tab is blank."
+            `tab is blank.${
+              closed ? "" : " A window opened during it would not close."
+            }`
         : "A secret was entered during it, and the page could not be " +
           "cleared: go to a page with browser_navigate before anything else."
       : closed
@@ -1339,7 +1382,8 @@ export class Browser implements BrowserView {
       this.#shown = null;
       this.#dialogs.clear();
       // The page that was is gone with Chrome.
-      this.#unclean = false;
+      this.#unclean = null;
+      this.#secretRefs.clear();
       if (this.#hold) {
         this.#turn(() => this.#endHold("chrome")).catch(() => {});
       }
@@ -1348,6 +1392,7 @@ export class Browser implements BrowserView {
       const tab = await this.#attach(launched);
       const page: Page = new Page(launched.cdp, tab.sessionId, {
         casting: () => this.#castOn === page,
+        secretRefs: () => this.#secretRefs,
       });
       // Dialogs are told only with the Page domain on; it is what a view's
       // cast and a navigation turn on anyway.

@@ -221,11 +221,14 @@ secret mode starts. Each input event goes as it comes, and the field is cleared:
 one character typed is that key, pressed and let go (`Input.dispatchKeyEvent`,
 with its text), at the moment it is typed; a fill of several characters is one
 committed text (`Input.insertText`), never split into made-up keystrokes.
-Nothing is buffered. Before each, helm reads the page's origin again, and if the
-page went to another site secret mode ends and nothing more is sent. After a
-tap, helm asks Chrome what has focus (`DOM.getDocument` at depth 1,
-`DOM.querySelector(":focus")`, `DOM.describeNode`, with no `DOM.enable`), and a
-password or one-time-code field there highlights the button. That is a hint,
+Nothing is buffered, and nothing is sent until the view shows where it goes.
+Before each, helm reads the page's origin again, and if the page went to another
+site secret mode ends and nothing more is sent; so does showing another window,
+or the view going away. The origin is the window's own, not a frame's: on a page
+that takes a password in a frame of another site, what is typed goes to that
+frame. After a tap, helm asks Chrome what has focus (`DOM.getDocument` at depth
+1, `DOM.querySelector(":focus")`, `DOM.describeNode`, with no `DOM.enable`), and
+a password or one-time-code field there highlights the button. That is a hint,
 never the gate: it misses a field in a frame or a shadow tree.
 
 Once secret mode is used, the hold is tainted. **Hand back** then asks, over the

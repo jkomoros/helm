@@ -528,9 +528,17 @@ against the same fingerprinting page, Cloudflare challenge and Google sign-in.
    session could take the tab next), and a clearing that cannot be seen to land
    leaves every tool but `browser_navigate` refused (`BrowserUnclean`). The
    session's log notes a clearing. A snapshot asks every valued text field's
-   node at once, and also drops the value of one whose node cannot say. The
-   focus hint runs after every mouse release while held, desktop click or tap.
-   The sentinel test drives the host with a file-backed store through a secret
+   node at once, and also drops the value of one whose node cannot say. It drops
+   too the value of a one-time-code field, and of any field that had focus while
+   a secret was entered (kept by backend id, so a site's "show password" cannot
+   reveal it to a snapshot). The view sends nothing until it shows the origin,
+   and secret mode ends when the view goes away; a resumed view starts it again.
+   A clearing that failed is lifted only once the tab is at another address (a
+   jump within the page does not count). Whether `DOM.getDocument` turns on
+   Chrome's DOM tracking for the nodes it returns, and so sends DOM events over
+   the pipe, is to be checked live; they are not logged either way. The focus
+   hint runs after every mouse release while held, desktop click or tap. The
+   sentinel test drives the host with a file-backed store through a secret
    take-over, a fill Chrome refuses with the secret in its error, a malformed
    message carrying it, a prompt's answer, a dropped and resumed view, Chrome
    quitting and a restart, with console and stdout/stderr captured. Not done

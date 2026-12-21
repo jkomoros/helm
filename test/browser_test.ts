@@ -2563,6 +2563,13 @@ Deno.test("a hold that ends by itself after a secret clears the page before any 
   const still = await tools.get("browser_screenshot")!.run({});
   assert(still.isError);
   assert(still.text.includes("browser_navigate"), still.text);
+  // A jump within the page is not leaving it.
+  assert(
+    !(await tools.get("browser_navigate")!.run({
+      url: "https://example.com/login#top",
+    })).isError,
+  );
+  assert((await tools.get("browser_snapshot")!.run({})).isError);
   assert(
     !(await tools.get("browser_navigate")!.run({ url: "https://example.com/" }))
       .isError,
@@ -2607,7 +2614,7 @@ Deno.test("helm writes a secret nowhere: not in its data, nor its output, throug
   const decoder = new TextDecoder();
   for (const name of ["log", "info", "warn", "error", "debug"] as const) {
     console[name] = (...args: unknown[]) =>
-      captured.push(args.map((arg) => String(arg)).join(" "));
+      captured.push(args.map((arg) => Deno.inspect(arg)).join(" "));
   }
   Deno.stdout.write = (bytes: Uint8Array) => {
     captured.push(decoder.decode(bytes));
@@ -2622,11 +2629,12 @@ Deno.test("helm writes a secret nowhere: not in its data, nor its output, throug
 
   // The page holds the secret in a password field once it is filled.
   let filled = "";
+  let fills = 0;
   const { chrome } = secretChrome({
     // Chrome refuses one fill, and says what it was given.
     "Input.insertText": (params) => {
       filled += String(params.text);
-      if (String(params.text).startsWith("!")) {
+      if (fills++ === 0) {
         throw new Error(`Cannot insert ${params.text}`);
       }
       return {};
@@ -2729,7 +2737,7 @@ Deno.test("helm writes a secret nowhere: not in its data, nor its output, throug
           m.type === "state" && m.hold !== null
         )
       );
-      // Typed, key by key; one fill Chrome refuses, naming it; the rest.
+      // Typed, key by key; then a fill Chrome refuses, naming it.
       for (const character of SECRET.slice(0, 2)) {
         first.socket.send(JSON.stringify({ kind: "secret", text: character }));
       }
@@ -2774,6 +2782,14 @@ Deno.test("helm writes a secret nowhere: not in its data, nor its output, throug
       const second = await open();
       second.socket.send(JSON.stringify({ kind: "resume", secret: held }));
       await until(() => second.got.some((m) => m.type === "held"));
+      // Secret mode ended with the view: it is started again.
+      second.socket.send(JSON.stringify({ kind: "secret-mode", on: true }));
+      await until(() =>
+        second.got.some((m) =>
+          m.type === "state" &&
+          (m.hold as { secret?: unknown } | null)?.secret
+        )
+      );
       second.socket.send(
         JSON.stringify({ kind: "secret", text: "!" + SECRET }),
       );
@@ -2817,4 +2833,68 @@ Deno.test("helm writes a secret nowhere: not in its data, nor its output, throug
     assert(!files.some((file) => holds(file, bytes)), `${needle} in a file`);
     assert(!captured.some((text) => text.includes(needle)), `${needle} output`);
   }
+});
+
+Deno.test("a field a secret was entered in is never shown in a snapshot, even revealed, nor a code field", async () => {
+  const { chrome, state } = secretChrome({
+    "Accessibility.getFullAXTree": () => ({
+      nodes: [
+        { nodeId: "1", role: { value: "RootWebArea" }, childIds: ["2", "3"] },
+        {
+          nodeId: "2",
+          role: { value: "textbox" },
+          name: { value: "Password" },
+          value: { value: "hunter2" },
+          backendDOMNodeId: 21,
+        },
+        {
+          nodeId: "3",
+          role: { value: "textbox" },
+          name: { value: "Code" },
+          value: { value: "424242" },
+          backendDOMNodeId: 22,
+        },
+      ],
+    }),
+    // The page revealed the password as text; the code field is text too.
+    "DOM.describeNode": (params) =>
+      params.nodeId === 9
+        ? {
+          node: {
+            nodeName: "INPUT",
+            attributes: ["type", "password"],
+            backendNodeId: 21,
+          },
+        }
+        : {
+          node: {
+            nodeName: "INPUT",
+            attributes: params.backendNodeId === 22
+              ? ["type", "text", "autocomplete", "one-time-code"]
+              : ["type", "text"],
+          },
+        },
+  });
+  state.focus = ["type", "password"];
+  const browser = browserOn(chrome);
+  const tools = toolsFor(browser, "one");
+  assert(!(await tools.get("browser_snapshot")!.run({})).isError);
+  const view = viewOf(browser);
+  await view.viewer.takeOver();
+  view.viewer.secretMode(true);
+  await until(() => view.hold?.secret !== null);
+  await until(() => view.hold?.focus === "password");
+  // The view goes and comes back: its secret mode does not come with it.
+  const secret = await view.viewer.takeOver();
+  view.viewer.close();
+  const back = viewOf(browser);
+  assert(await back.viewer.resume(secret));
+  assertEquals(back.hold?.secret, null);
+  assert(back.hold?.secretEnded?.includes("went away"));
+  await back.viewer.handBack({ clean: true });
+  const read = await tools.get("browser_snapshot")!.run({});
+  assert(!read.isError, read.text);
+  assert(!read.text.includes("hunter2"), read.text);
+  assert(!read.text.includes("424242"), read.text);
+  await browser.close();
 });

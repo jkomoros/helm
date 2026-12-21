@@ -368,7 +368,9 @@ export class BrowserViewElement extends LitElement {
     const field = event.currentTarget as HTMLInputElement;
     const text = field.value;
     field.value = "";
-    if (!text) return;
+    // Nothing goes before the user is shown where it goes: it is dropped,
+    // not kept for later.
+    if (!text || !this.#hold?.secret) return;
     this.#secretSent += [...text].length;
     this.#send({ kind: "secret", text });
     this.requestUpdate();
@@ -843,8 +845,9 @@ export class BrowserViewElement extends LitElement {
       return html`
         <div class="browser-hold mine confirming" role="alertdialog">
           <span><strong>A secret was entered here. Hand back this page?</strong>
-            The session gets the page as you see it below. If anything of the
-            secret still shows, clear it instead.</span>
+            The session gets the page as you see it below, and can read
+            anything the page can show, a password it reveals too. If in doubt,
+            clear it.</span>
           <span class="browser-hold-actions">
             <button @click="${() => this.#handBack("clear")}">
               Clear it, then hand back

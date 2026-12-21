@@ -75,6 +75,10 @@ export class BrowserViewElement extends LitElement {
   #hold: ViewHold | null = null;
   /** Asked for, and not yet answered. */
   #asking = false;
+  /** A resume is on its way: the secret it carries is not to be dropped. */
+  #resuming = false;
+  /** When this view last sent input, which pushes the idle end back. */
+  #lastSent = 0;
   #tick: ReturnType<typeof setInterval> | undefined;
 
   protected override createRenderRoot() {
@@ -107,7 +111,10 @@ export class BrowserViewElement extends LitElement {
       this.#state = "live";
       // This tab held the browser when its socket dropped: pick it up.
       const secret = heldSecret();
-      if (secret) socket.send(JSON.stringify({ kind: "resume", secret }));
+      if (secret) {
+        this.#resuming = true;
+        socket.send(JSON.stringify({ kind: "resume", secret }));
+      }
       this.requestUpdate();
     };
     socket.onmessage = (event) => {
@@ -119,6 +126,9 @@ export class BrowserViewElement extends LitElement {
     };
     socket.onclose = () => {
       if (this.#socket !== socket) return;
+      // Nothing asked on this socket will be answered.
+      this.#asking = false;
+      this.#resuming = false;
       this.#state = "lost";
       this.requestUpdate();
       this.#retry = setTimeout(() => this.#connect(), RETRY_MS);
@@ -137,7 +147,11 @@ export class BrowserViewElement extends LitElement {
         const hold = (message.hold ?? null) as ViewHold | null;
         this.#hold = hold;
         // Another view has it now, or it ended: this tab's secret is dead.
-        if (!hold || (!hold.yours && !hold.away)) keepSecret(null);
+        // Not while a resume is on its way: the state can still name this
+        // tab's old socket as the holder.
+        if (!this.#resuming && (!hold || (!hold.yours && !hold.away))) {
+          keepSecret(null);
+        }
         clearInterval(this.#tick);
         if (hold) this.#tick = setInterval(() => this.requestUpdate(), 1000);
         this.requestUpdate();
@@ -145,12 +159,14 @@ export class BrowserViewElement extends LitElement {
       }
       case "held":
         this.#asking = false;
+        this.#resuming = false;
         keepSecret(String(message.secret));
         this.querySelector<HTMLElement>("canvas")?.focus();
         this.requestUpdate();
         return;
       case "not-held":
         this.#asking = false;
+        this.#resuming = false;
         keepSecret(null);
         this.requestUpdate();
         return;
@@ -200,6 +216,7 @@ export class BrowserViewElement extends LitElement {
   #send(input: object): void {
     // The server drops it too; this only spares the link.
     if (!this.#holding()) return;
+    this.#lastSent = Date.now();
     if (this.#socket?.readyState === WebSocket.OPEN) {
       this.#socket.send(JSON.stringify(input));
     }
@@ -316,7 +333,12 @@ export class BrowserViewElement extends LitElement {
   #holdBar() {
     const hold = this.#hold;
     if (hold?.yours) {
-      const left = Math.min(hold.endsAt, hold.idleEndsAt) - Date.now();
+      // The server says when it would end idle as of its last word; input
+      // sent since pushes that back.
+      const left = Math.min(
+        hold.endsAt,
+        Math.max(hold.idleEndsAt, this.#lastSent + hold.idleMs),
+      ) - Date.now();
       return html`
         <div class="browser-hold mine" role="status">
           <span><strong>You have the browser.</strong> No session acts in it,

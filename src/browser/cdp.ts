@@ -11,6 +11,14 @@ import { type ChildProcess, spawn } from "node:child_process";
 import type { Readable, Writable } from "node:stream";
 
 type Json = Record<string, unknown>;
+
+/**
+ * How long a command waits for an answer. Longer than any act waits on
+ * purpose (a screenshot gives up at 20 s), shorter than the browser's ceiling
+ * on one operation (`TURN_MAX_MS`), so a stuck act has failed before anyone
+ * else's turn comes.
+ */
+export const COMMAND_MS = 25_000;
 type Listener = (params: Json, sessionId?: string) => void;
 
 /** One connection to a browser. `sessionId` is CDP's, naming a tab. */
@@ -18,14 +26,26 @@ export class Cdp {
   #nextId = 1;
   #pending = new Map<
     number,
-    { resolve(value: Json): void; reject(error: Error): void }
+    {
+      resolve(value: Json): void;
+      reject(error: Error): void;
+      timer: ReturnType<typeof setTimeout>;
+    }
   >();
+  #timeoutMs: number;
   #listeners = new Map<string, Set<Listener>>();
   #write: (text: string) => void;
   #closed = false;
 
-  constructor(write: (text: string) => void) {
+  /**
+   * `timeoutMs`: how long a command waits for Chrome's answer before it
+   * fails. A tab whose renderer hangs never answers; without a deadline the
+   * act that sent it would wait forever, and could go on to act much later,
+   * when someone else has the browser.
+   */
+  constructor(write: (text: string) => void, timeoutMs = COMMAND_MS) {
     this.#write = write;
+    this.#timeoutMs = timeoutMs;
   }
 
   /** Takes one whole message from Chrome. */
@@ -34,6 +54,7 @@ export class Cdp {
     if (typeof message.id === "number") {
       const waiting = this.#pending.get(message.id);
       this.#pending.delete(message.id);
+      clearTimeout(waiting?.timer);
       if (message.error) {
         waiting?.reject(
           new Error(String(message.error.message ?? "Chrome refused it")),
@@ -50,7 +71,11 @@ export class Cdp {
     if (this.#closed) return Promise.reject(new Error("Chrome has gone"));
     const id = this.#nextId++;
     return new Promise((resolve, reject) => {
-      this.#pending.set(id, { resolve, reject });
+      const timer = setTimeout(() => {
+        if (!this.#pending.delete(id)) return;
+        reject(new Error(`Chrome did not answer ${method}`));
+      }, this.#timeoutMs);
+      this.#pending.set(id, { resolve, reject, timer });
       this.#write(JSON.stringify({
         id,
         method,
@@ -71,6 +96,7 @@ export class Cdp {
   close(): void {
     this.#closed = true;
     for (const waiting of this.#pending.values()) {
+      clearTimeout(waiting.timer);
       waiting.reject(new Error("Chrome has gone"));
     }
     this.#pending.clear();

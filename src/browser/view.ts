@@ -56,6 +56,8 @@ export interface ViewHold {
   /** When it ends by itself: the time limit, or sooner with no input. */
   endsAt: number;
   idleEndsAt: number;
+  /** How long it may go with no input, in ms: a view counts its own down. */
+  idleMs: number;
   /** This view holds it. */
   yours: boolean;
   /** No view holds it now: the one that did went away, and may come back. */

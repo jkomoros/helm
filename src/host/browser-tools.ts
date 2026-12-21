@@ -106,7 +106,7 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
         : outcome;
     let outcome: ToolOutcome;
     try {
-      outcome = await browser.act(sessionId, sites(), kind, act);
+      outcome = await browser.act(sessionId, sites, kind, act);
     } catch (error) {
       if (error instanceof BrowserTakenOver) {
         return told(refused(

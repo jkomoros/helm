@@ -1,5 +1,9 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
-import { Browser, BrowserBusy } from "../src/browser/browser.ts";
+import {
+  Browser,
+  BrowserBusy,
+  BrowserTakenOver,
+} from "../src/browser/browser.ts";
 import { Cdp, chromeArgs, type Launched } from "../src/browser/cdp.ts";
 import {
   type AxNode,
@@ -617,7 +621,7 @@ Deno.test("a take-over waits for the tool at work, then sessions are refused unt
   let finish = () => {};
   const working = browser.act(
     "one",
-    null,
+    () => null,
     "use",
     () =>
       new Promise<string>((resolve) => {
@@ -768,6 +772,112 @@ Deno.test("input queued by a view is dropped if the view goes before its turn, a
   await new Promise((resolve) => setTimeout(resolve, 10));
   assert(!chrome.methods().includes("Input.insertText"));
   await browser.close();
+});
+
+Deno.test("a Chrome that never answers holds up its caller, not the user's take-over", async () => {
+  const chrome = fakeChrome();
+  const browser = new Browser({
+    executable: "chrome",
+    profileDir: Deno.makeTempDirSync({ prefix: "helm-browser-" }),
+    launch: chrome.launch,
+    settleMs: 0,
+    turnMaxMs: 30,
+  });
+  await browser.page("one");
+  let release = () => {};
+  const stuck = browser.act(
+    "one",
+    () => null,
+    "use",
+    () => new Promise<void>((resolve) => release = resolve),
+  );
+  const view = viewOf(browser);
+  await view.viewer.takeOver();
+  assertEquals(view.hold?.yours, true);
+  release();
+  await stuck;
+  await browser.close();
+});
+
+Deno.test("a session's call made while the user holds the browser is refused, not run once they hand it back", async () => {
+  const chrome = fakeChrome();
+  const browser = browserOn(chrome);
+  await browser.page("one");
+  const view = viewOf(browser);
+  await view.viewer.takeOver();
+  const handing = view.viewer.handBack();
+  let ran = false;
+  await assertRejects(
+    () =>
+      browser.act("one", () => null, "use", () => {
+        ran = true;
+        return Promise.resolve();
+      }),
+    BrowserTakenOver,
+  );
+  await handing;
+  assert(!ran);
+  await browser.close();
+});
+
+Deno.test("frames of the cast a take-over ran under go to nobody as it ends", async () => {
+  let late = () => {};
+  const chrome = fakeChrome({
+    // A frame of the old cast slips in while the hold is ending.
+    // (helm reads where the tab is as the hold ends).
+    "Page.getFrameTree": () => {
+      late();
+      return {
+        frameTree: { frame: { id: "main", url: "https://example.com/" } },
+      };
+    },
+  });
+  const browser = browserOn(chrome);
+  const mine = viewOf(browser);
+  const other = viewOf(browser);
+  await until(() => chrome.methods().includes("Page.startScreencast"));
+  await mine.viewer.takeOver();
+  late = () => frame(chrome, "late");
+  await mine.viewer.handBack();
+  assert(chrome.methods().includes("Page.stopScreencast"));
+  assert(!other.frames.some(({ data }) => data === "late"));
+  assert(!mine.frames.some(({ data }) => data === "late"));
+  late = () => {};
+  await browser.close();
+});
+
+Deno.test("a hold past its time is not resumed: it ends", async () => {
+  let now = 1_000_000;
+  const chrome = fakeChrome();
+  const browser = new Browser({
+    executable: "chrome",
+    profileDir: Deno.makeTempDirSync({ prefix: "helm-browser-" }),
+    launch: chrome.launch,
+    settleMs: 0,
+    now: () => now,
+    takeOver: { idleMs: 60_000, totalMs: 60_000, graceMs: 60_000 },
+  });
+  const first = viewOf(browser);
+  const secret = await first.viewer.takeOver();
+  first.viewer.close();
+  now += 61_000;
+  const back = viewOf(browser);
+  assertEquals(await back.viewer.resume(secret), null);
+  assertEquals(browser.hold(), null);
+  await browser.close();
+});
+
+Deno.test("a command Chrome never answers fails, so the act that sent it ends", async () => {
+  const sent: string[] = [];
+  const cdp = new Cdp((text) => sent.push(text), 20);
+  await assertRejects(
+    () => cdp.send("Accessibility.getFullAXTree"),
+    Error,
+    "Chrome did not answer Accessibility.getFullAXTree",
+  );
+  // An answer that comes after is dropped.
+  cdp.receive(JSON.stringify({ id: 1, result: {} }));
+  cdp.close();
 });
 
 Deno.test("a take-over ends by itself: with no input, after its time, or when its view stays away", async () => {

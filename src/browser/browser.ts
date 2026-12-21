@@ -43,6 +43,8 @@ export interface BrowserOptions extends LaunchOptions {
   /** How a take-over ends by itself; a test gives shorter times. */
   takeOver?: Partial<TakeOverLimits>;
   now?: () => number;
+  /** The longest one operation holds the others up, in ms. */
+  turnMaxMs?: number;
 }
 
 export interface TakeOverLimits {
@@ -145,6 +147,12 @@ export function originOf(url: string): string | null {
   }
 }
 
+/**
+ * The longest one operation holds the others up. Longer than any act takes
+ * when Chrome answers: a navigation waits 15 s for its load, a screenshot 20 s.
+ */
+const TURN_MAX_MS = 30_000;
+
 /** How often Chrome is asked again to start the screencast, and how many times. */
 const CAST_RETRY_MS = 250;
 const CAST_TRIES = 20;
@@ -167,6 +175,11 @@ export class Browser implements BrowserView {
   #returned = new Map<string, string>();
   /** Chrome being started, so a view and a tool start it once. */
   #starting: Promise<Page> | null = null;
+  /**
+   * A take-over is ending: frames of the cast it ran under go to nobody,
+   * until that cast is stopped and a fresh one started.
+   */
+  #retiring = false;
   /** The newest frame, for a view that opens on a still page. */
   #lastFrame: BrowserFrame | null = null;
   /** The tab Chrome is sending frames of now. */
@@ -227,10 +240,20 @@ export class Browser implements BrowserView {
       : null;
   }
 
-  /** Runs `work` when every operation before it has finished. */
+  /**
+   * Runs `work` when every operation before it has finished, or has had
+   * `TURN_MAX_MS`: a Chrome that never answers holds up one caller, not
+   * the user's take-over and every tool after it.
+   */
   #turn<T>(work: () => Promise<T>): Promise<T> {
     const turn = this.#queue.then(work);
-    this.#queue = turn.catch(() => {});
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ceiling = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, this.#options.turnMaxMs ?? TURN_MAX_MS);
+    });
+    const done = turn.then(() => {}, () => {});
+    done.then(() => clearTimeout(timer));
+    this.#queue = Promise.race([done, ceiling]);
     return turn;
   }
 
@@ -281,11 +304,18 @@ export class Browser implements BrowserView {
    */
   act<T>(
     sessionId: string,
-    sites: readonly string[] | null,
+    sitesNow: () => readonly string[] | null,
     kind: "navigate" | "use",
     work: (page: Page) => Promise<T>,
   ): Promise<T> {
+    // Asked while the user holds the browser: refused now, not run once
+    // they hand it back.
+    if (this.#hold) {
+      return Promise.reject(new BrowserTakenOver(this.#hold.since));
+    }
     return this.#turn(async () => {
+      // The grant as it is when the act's turn comes, not when it was asked.
+      const sites = sitesNow();
       const page = await this.#take(sessionId, sites);
       if (sites !== null && kind === "use") {
         const url = await page.url();
@@ -390,6 +420,7 @@ export class Browser implements BrowserView {
         since: hold.since,
         endsAt,
         idleEndsAt: Math.min(endsAt, hold.lastInput + this.#limits.idleMs),
+        idleMs: this.#limits.idleMs,
         yours: hold.view === view,
         away: hold.view === null,
       },
@@ -446,7 +477,9 @@ export class Browser implements BrowserView {
       // A frame another view was sent before is the last it gets.
       this.#lastFrame = null;
       // The user goes where they like; a session's sites are put back
-      // before it acts again.
+      // before it acts again. Should Chrome refuse to stop holding the
+      // tab's navigations, each is still let through: with no sites kept,
+      // the handler continues every one.
       await this.#keepTo(page, null).catch(() => {});
       this.#schedule();
       this.#tellViews();
@@ -459,12 +492,18 @@ export class Browser implements BrowserView {
   }
 
   #resume(view: OpenView, secret: string): Promise<string | null> {
-    return this.#turn(() => {
+    return this.#turn(async () => {
       const hold = this.#hold;
       if (
         !hold || !this.#views.has(view) || hold.user !== view.user ||
         !keyMatches(secret, hold.secret)
-      ) return Promise.resolve(null);
+      ) return null;
+      // Past its time, or its grace: it ends rather than coming back.
+      const overdue = this.#overdue();
+      if (overdue) {
+        await this.#endHold(overdue);
+        return null;
+      }
       hold.view = view;
       hold.secret = newSecret();
       hold.awaySince = null;
@@ -472,7 +511,7 @@ export class Browser implements BrowserView {
       this.#generation++;
       this.#schedule();
       this.#tellViews();
-      return Promise.resolve(hold.secret);
+      return hold.secret;
     });
   }
 
@@ -529,24 +568,28 @@ export class Browser implements BrowserView {
         : hold.awaySince + this.#limits.graceMs,
     );
     this.#holdTimer = setTimeout(() => {
-      const hold = this.#hold;
-      if (!hold) return;
-      const now = this.#now();
-      const reason: HoldEnd | null = now >= hold.since + this.#limits.totalMs
-        ? "time"
-        : hold.awaySince !== null &&
-            now >= hold.awaySince + this.#limits.graceMs
-        ? "away"
-        : now >= hold.lastInput + this.#limits.idleMs
-        ? "idle"
-        : null;
-      if (reason === null) {
-        this.#schedule();
-        return;
-      }
-      this.#turn(() => this.#hold ? this.#endHold(reason) : Promise.resolve())
-        .catch(() => {});
+      // Judged in its turn: a resume or input queued before it counts.
+      this.#turn(async () => {
+        const reason = this.#overdue();
+        if (reason) await this.#endHold(reason);
+        else this.#schedule();
+      }).catch(() => {});
     }, Math.max(0, due - this.#now()));
+  }
+
+  /** Why the take-over is over now, if it is. */
+  #overdue(): HoldEnd | null {
+    const hold = this.#hold;
+    if (!hold) return null;
+    const now = this.#now();
+    return now >= hold.since + this.#limits.totalMs
+      ? "time"
+      : hold.awaySince !== null &&
+          now >= hold.awaySince + this.#limits.graceMs
+      ? "away"
+      : now >= hold.lastInput + this.#limits.idleMs
+      ? "idle"
+      : null;
   }
 
   /**
@@ -558,6 +601,7 @@ export class Browser implements BrowserView {
   async #endHold(reason: HoldEnd): Promise<void> {
     const hold = this.#hold;
     if (!hold) return;
+    this.#retiring = true;
     this.#hold = null;
     this.#generation++;
     clearTimeout(this.#holdTimer);
@@ -592,8 +636,10 @@ export class Browser implements BrowserView {
       this.#castOn = null;
       await page.cdp.send("Page.stopScreencast", {}, page.session)
         .catch(() => {});
+      this.#retiring = false;
       if (this.#views.size > 0) await this.#cast(page).catch(() => {});
     }
+    this.#retiring = false;
     this.#changed();
     this.#emit({
       type: "end",
@@ -656,6 +702,9 @@ export class Browser implements BrowserView {
       this.#launched = null;
       this.#page = null;
       this.#guarded = null;
+      // Nothing of the tab that was is shown again.
+      this.#castOn = null;
+      this.#lastFrame = null;
       if (this.#hold) {
         this.#turn(() => this.#endHold("chrome")).catch(() => {});
       }
@@ -689,6 +738,7 @@ export class Browser implements BrowserView {
           hold.view?.events.frame(frame);
           return;
         }
+        if (this.#retiring) return;
         this.#lastFrame = frame;
         for (const view of this.#views) view.events.frame(frame);
       });

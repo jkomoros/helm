@@ -73,12 +73,17 @@ From the top:
    family below stands ("below: 2 working, 3 done, 1 failed"). Deterministic, no
    model (`statusLine`, `activityOf`). A session listening on a background task
    says what it waits on instead of "Listening": "Waiting on CI · PR #123" for a
-   `gh pr checks` or `gh run watch`, else the command, short (`backgroundWait`).
-   Hovering the status, here or on the sidebar row, shows that and the command
-   whole, and what it parked on (`waitingOnTitle`). Under it, the session's own
-   **lifecycle** line (see Lifecycle below). **Progress**, under that, only
-   while the session works: how far the turn it is running has got
-   (`src/host/turn-progress.ts`, `progressSection`). Its own plan, as its
+   `gh pr checks` or `gh run watch`, "Waiting on CI · acme/app#123" for a
+   `prwatch` or a watch by the PR's URL, else the command, short
+   (`backgroundWait`). When the landing already fetched knows that pull request
+   (the session's own, a child's, or another repository's), its checks replace
+   the watch's word, so a stale watch hides no red CI: "Listening · PR #123
+   checks failing", "… checks passing", "… merged" (`withChecks`,
+   `landingPulls`). Hovering the status, here or on the sidebar row, shows that
+   and the command whole, and what it parked on (`waitingOnTitle`). Under it,
+   the session's own **lifecycle** line (see Lifecycle below). **Progress**,
+   under that, only while the session works: how far the turn it is running has
+   got (`src/host/turn-progress.ts`, `progressSection`). Its own plan, as its
    provider's todo list last set it this turn (Claude's `TodoWrite`, Codex's
    `turn/plan/updated`, Antigravity's `update_steps`, ACP's `plan` update),
    drawn as a checklist (✓ done, ● under way, ○ to do); the last six steps of

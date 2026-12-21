@@ -5,6 +5,7 @@ import {
   backgroundWait,
   foldedMembers,
   heldStart,
+  landingPulls,
   landingSummary,
   lastSaid,
   liftedMark,
@@ -573,6 +574,77 @@ Deno.test("the status line says when a watched pull request's checks fail or pas
       with_("failing"),
     ),
     ["Listening", "PR #123 checks failing", "and 1 more background task"],
+  );
+});
+
+Deno.test("a prwatch-style watch, or a PR's URL, names the pull request by repository", () => {
+  const listening = overview({ status: "listening" });
+  const prwatch =
+    "Waiting on a background task: ~/Code/usable-git/prwatch acme/app#12 --expect HEAD --once --for 7000";
+  assertEquals(statusLine(listening, prwatch), [
+    "Waiting on CI",
+    "acme/app#12",
+  ]);
+  assertEquals(
+    backgroundWait(
+      "Waiting on a background task: gh pr checks https://github.com/acme/app/pull/12 --watch",
+    ),
+    ["Waiting on CI", "acme/app#12"],
+  );
+  assertEquals(
+    backgroundWait("Waiting on a background task: prwatch #12 --once"),
+    ["Waiting on CI", "PR #12"],
+  );
+  // A watch by branch name is CI, of no pull request the page can name.
+  assertEquals(
+    backgroundWait(
+      "Waiting on a background task: gh pr checks feature --watch",
+    ),
+    ["Waiting on CI"],
+  );
+  // The landing's word on that repository's pull request, and no other's.
+  const failing = { ...pull(12, "open", ""), checks: "failing" as const };
+  assertEquals(statusLine(listening, prwatch, [failing]), [
+    "Listening",
+    "acme/app#12 checks failing",
+  ]);
+  assertEquals(
+    statusLine(listening, prwatch, [{ ...failing, repo: "acme/other" }]),
+    ["Waiting on CI", "acme/app#12"],
+  );
+});
+
+Deno.test("the status line's pull requests are the whole landing's, the session's own first", () => {
+  const landing = {
+    sessionId: "s",
+    checkedAt: "2026-01-01T00:00:00Z",
+    members: [{
+      sessionId: "child",
+      branch: null,
+      state: "nothing" as const,
+      ahead: 0,
+      pulls: [pull(4, "open", "")],
+    }, {
+      sessionId: "s",
+      branch: null,
+      state: "shared" as const,
+      ahead: 0,
+      pulls: [pull(1, "open", "")],
+    }],
+  };
+  assertEquals(landingPulls(landing, "s").map((each) => each.number), [1, 4]);
+  assertEquals(landingPulls(null, "s"), []);
+  // So a watch on a child's pull request reads its checks too.
+  const listening = overview({ status: "listening" });
+  assertEquals(
+    statusLine(
+      listening,
+      "Waiting on a background task: gh pr checks 4 --watch",
+      landingPulls(landing, "s").map((each) =>
+        each.number === 4 ? { ...each, checks: "passing" as const } : each
+      ),
+    ),
+    ["Listening", "PR #4 checks passing"],
   );
 });
 

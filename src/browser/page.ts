@@ -150,9 +150,12 @@ export interface PageOptions {
   limitMs?: number;
 }
 
+/** What a tab is driven through: the connection, or a narrower one. */
+export type Connection = Pick<Cdp, "send" | "on">;
+
 export class Page {
   constructor(
-    readonly cdp: Cdp,
+    readonly cdp: Connection,
     readonly session: string,
     readonly options: PageOptions = {},
   ) {}

@@ -1,7 +1,7 @@
 # Design: the user's hands in helm's browser, from anywhere
 
-Status: slice 1 built (`docs/browser.md`, "In the page"); slices 2 to 4 not yet.
-Builds on `docs/browser.md`, whose rules bind it.
+Status: slices 1 and 2 built (`docs/browser.md`, "In the page"); slices 3 and 4
+not yet. Builds on `docs/browser.md`, whose rules bind it.
 
 ## The ask
 
@@ -479,7 +479,26 @@ against the same fingerprinting page, Cloudflare challenge and Google sign-in.
    before (the cast is stopped and started, as when a view opens).
 2. **Phone comfort.** Pinch and pan, double-tap zoom, a tap ring. JS dialogs as
    sheets. Popups kept, attached and switchable while the human holds. Each
-   tested on controlled pages.
+   tested on controlled pages. _As built:_ the zoom math is
+   `src/client/browser-zoom.ts`, pure and unit-tested; a double tap's second tap
+   zooms and is not sent as a click (the first is, at once: no tap waits to see
+   if a second comes); a wheel with Control (a trackpad's pinch) zooms the
+   picture too, where before it reached Chrome as a page zoom. A dialog that
+   opens mid-act ends the act's turn at once, and the rest of the act is refused
+   at the pipe (a gated `Page`), so it cannot act later; the human's input that
+   opened one ends its turn the same way, and input is dropped while a dialog
+   waits, so a modal dialog cannot hold the operation lock. The Page domain is
+   now enabled on the tab when Chrome starts, so a dialog is seen with no view
+   open. Watchers are told a dialog's text while nobody holds the browser (they
+   see the page then anyway), and see it without the buttons. Any new page
+   target is kept during a hold, not only one with an opener (a `noopener`
+   sign-in window too). At hand-back, helm closes every page target Chrome lists
+   but the tab (`Target.getTargets`, not only those it attached) and looks again
+   until none is left, for at most 2 s; failing that, the tab goes to
+   `about:blank` and the session is told, whether or not one was set aside.
+   "Each tested on controlled pages" is against the fake Chrome only: no live
+   fingerprint re-run, since nothing new reaches a page but a dialog's answer
+   and a popup kept alive, as in any Chrome.
 3. **Secrets.** **Enter a secret** with the secure phone field and the receiving
    origin shown; the focus hint; per-key versus fill delivery; the taint rule
    and the unattended reset; `snapshot()` dropping password values, with its

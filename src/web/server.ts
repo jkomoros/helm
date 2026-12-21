@@ -768,10 +768,11 @@ export function createHandler(options: WebServerOptions) {
   /**
    * The user's view of helm's browser. Each frame goes out as two messages:
    * its size as JSON, then the JPEG itself as bytes. The view is told who
-   * has the browser in their hands as it changes. What comes back is a
-   * take-over, a resume or a hand-back, and the user's own mouse and keys,
-   * which reach the tab only while this view holds it; anything else is
-   * dropped. Nothing that comes in is logged: it can be a password.
+   * has the browser in their hands as it changes, a dialog a page opened,
+   * and the windows open. What comes back is a take-over, a resume or a
+   * hand-back, and the user's own mouse and keys, a dialog's answer and a
+   * window to show, which reach the tab only while this view holds it;
+   * anything else is dropped. Nothing that comes in is logged: it can be a password.
    */
   const browser = (
     request: Request,
@@ -825,6 +826,14 @@ export function createHandler(options: WebServerOptions) {
         return;
       }
       const control = parseViewControl(raw);
+      if (control?.kind === "dialog") {
+        viewer.answerDialog(control.accept, control.text);
+        return;
+      }
+      if (control?.kind === "window") {
+        viewer.showWindow(control.id);
+        return;
+      }
       if (control) {
         const held = (secret: string | null) =>
           say(secret ? { type: "held", secret } : { type: "not-held" });

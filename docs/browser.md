@@ -66,7 +66,12 @@ As with another machine (`docs/machines.md`):
   or loads is the page's. A later request adds sites; it never narrows a session
   the human let onto every site.
 - **A window a page opens is closed** while a session holds the browser: nobody
-  would keep it to the sites, and it would cover the one tab.
+  would keep it to the sites, and it would cover the one tab. While the user
+  holds it, a window is theirs, and kept ("In the page"); every window but the
+  tab is closed before a session acts again.
+- **A dialog a page opens is the user's to answer.** An agent's tool is told
+  that a JavaScript dialog waits, and that the user can answer it in the Browser
+  view, rather than waiting on it; no tool answers one.
 - **The tools are there either way.** A live process cannot be given tools
   later, so every session has them; one the human has not let in is refused, and
   told to ask.
@@ -113,6 +118,15 @@ Three things follow, and are kept by tests:
   an automation library is recognised even in an ordinary Chrome.
 - No headless mode, and no user-agent override to hide one.
 
+Nor is anything sent that injects into a page or changes what it measures: never
+`Emulation.*`, `Page.addScriptToEvaluateOnNewDocument` or
+`Input.dispatchTouchEvent` (a touch on a desktop Chrome would itself be a tell).
+What the user's view adds is the screencast, input as the agent's tools already
+send it, a dialog's answer (the page sees the answer and when it came, as with
+any human answer), and attaching to a window a page opened while the user holds
+the browser, with `Page.enable` and a screencast on it. A test drives all of it
+and checks none of those commands is ever sent.
+
 helm does not go further than this. If a site comes to refuse a browser driven
 this way, the answer is that the site is not used through helm, not a patch that
 hides more.
@@ -148,46 +162,71 @@ holding.
 work in the tab, then:
 
 - the user's mouse, keys and pasted text reach the tab. On a touch screen a tap
-  is a click and a drag scrolls, and a field under the address bar takes what is
-  typed, since a picture raises no keyboard. A view that has not taken over
-  sends nothing, and the server drops it if it did;
+  is a click (a ring shows where it landed at once) and a drag scrolls, and a
+  field under the address bar takes what is typed, since a picture raises no
+  keyboard. A view that has not taken over sends nothing, and the server drops
+  it if it did;
+- a JavaScript dialog the page opens (`alert`, `confirm`, `prompt`, or asking
+  whether to leave) is shown as a sheet over the picture, and the user answers
+  it there (`Page.handleJavaScriptDialog`), in its turn. Input to the page is
+  dropped while one waits, as Chrome's own dialog would block it;
+- a window a page opens (a "Sign in with Google" popup) is kept, attached and
+  shown: the view casts it and sends input there, a strip above the picture
+  switches between the windows open, and the view goes back to the tab when the
+  window closes itself;
 - every session's browser tools are refused, reads included, and told the user
   has the browser. The session that held it keeps its hold, set aside;
 - no other view is sent a frame, and none is kept for a view that opens.
 
 It ends when the user taps **Hand back**, after 5 minutes with no input, after
 30 minutes in all, or 2 minutes after its view went away without coming back.
-The session it set aside then holds the tab again, on the page the user left it,
-and is told once the site (scheme and host only) it is on. A session kept to
-sites whose tab was left elsewhere may only navigate back to one of its own
-until it is there. While the user holds it, every page of theirs shows a
-**Browser: yours** pill, the indicator program is told, and the session it set
-aside has the start and end in its log: who and the site, never what was typed
-or seen.
+Every window but the tab is then closed, and helm waits to see Chrome list none
+(2 s) before a session acts again; if one will not close, the tab is cleared to
+`about:blank` instead, and the session told. The session it set aside then holds
+the tab again, on the page the user left it, and is told once the site (scheme
+and host only) it is on. A session kept to sites whose tab was left elsewhere
+may only navigate back to one of its own until it is there. While the user holds
+it, every page of theirs shows a **Browser: yours** pill, the indicator program
+is told, and the session it set aside has the start and end in its log: who and
+the site, never what was typed or seen.
 
 A phone that switches to another app drops its socket. The view keeps, in
 `sessionStorage`, a secret the server gave it as it took over, and a view of the
 same user that presents it picks the hold up; the secret is replaced each time.
 Another view of the user's can take the hold over too, after asking.
 
+**The picture zooms in the page only** (`src/client/browser-zoom.ts`), held or
+watching: two fingers pinch and pan it, a double tap zooms to 2× about the point
+and the next back to fit, and a trackpad's pinch (a wheel with Control) zooms it
+on a desktop. A double tap's second tap is the zoom's, not a second click. It is
+a CSS transform on the canvas, and the point under a finger is mapped to the tab
+through it by the one formula. Chrome's window, viewport and scale never change:
+helm sends no `Emulation.*`, and the screencast's size and quality are as
+before. Watching, one finger pans a zoomed picture, or scrolls helm's page.
+
+A view that does not hold the browser is told a dialog's text only while nobody
+holds it, and is told nothing of the windows; it cannot answer or switch.
+
 It goes over a WebSocket of its own, `/browser`, which passes `authorize()` and
 the local key as the page's own socket does, and an exact origin check (scheme,
 host and port: HTTP on loopback, HTTPS through `tailscale serve`). It reaches
 the browser through `HostApi.browserView()`. Out of it come frames and who holds
-the browser; into it go a take-over, a resume, a hand-back and input, and
-nothing else (`parseViewControl`, `parseBrowserInput`): there is no way to run
-script in the tab from the page. Nothing that comes in is logged.
+the browser; into it go a take-over, a resume, a hand-back, a dialog's answer, a
+window to show and input, and nothing else (`parseViewControl`,
+`parseBrowserInput`): there is no way to run script in the tab from the page.
+Nothing that comes in is logged.
 
 What a picture of the tab cannot carry, and so needs the Mac itself (or a remote
 screen of it): a passkey or Touch ID prompt, a file picker, a permission prompt
-and other dialogs Chrome draws outside the page, and a password manager's
-autofill. A password and a typed or pasted code work.
+and Chrome's own bubbles, and a password manager's autofill. A password and a
+typed or pasted code work.
 
-Only the tab in front is drawn, which is why the browser has one tab.
+Only the window cast is drawn, which is why the browser has one tab, and why a
+window a page opens is closed except while the user holds it.
 
 ## Not built yet
 
 - **Sites from the menu.** The menu's grant is every site; only a session's own
   request names them.
-- **Pinch and long press.** A finger taps and drags; it does not zoom or open a
+- **Long press.** A finger taps, drags and zooms the picture; it does not open a
   context menu.

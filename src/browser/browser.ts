@@ -22,16 +22,19 @@
  */
 
 import { launch, type Launched, type LaunchOptions } from "./cdp.ts";
-import { Page } from "./page.ts";
+import { type Connection, Page } from "./page.ts";
 import { siteAllows } from "./sites.ts";
 import {
   type BrowserFrame,
   type BrowserInput,
   type BrowserView,
+  DIALOG_TEXT_MAX,
   inputCommand,
+  type ViewDialog,
   type Viewer,
   type ViewerEvents,
   type ViewState,
+  type ViewWindow,
 } from "./view.ts";
 import { keyMatches } from "../shared/keys.ts";
 
@@ -45,6 +48,11 @@ export interface BrowserOptions extends LaunchOptions {
   now?: () => number;
   /** The longest one operation holds the others up, in ms. */
   turnMaxMs?: number;
+  /**
+   * How long a hand-back waits to see the windows it closed gone, in ms,
+   * before it clears the tab instead.
+   */
+  closeWaitMs?: number;
 }
 
 export interface TakeOverLimits {
@@ -94,6 +102,24 @@ export class BrowserOffSites extends Error {
   }
 }
 
+/**
+ * A dialog the page opened waits for an answer, which only the user gives:
+ * an agent is told so, rather than its tool waiting on it.
+ */
+export class BrowserDialogOpen extends Error {
+  constructor(readonly type: string, readonly site: string | null) {
+    super(
+      `The page${site ? ` on ${site}` : ""} opened ${
+        type === "beforeunload"
+          ? "a dialog asking whether to leave it"
+          : `a JavaScript ${type} dialog`
+      }, which waits for an answer. Agents may not answer one: the user ` +
+        "can, in the Browser view of helm's page. Tell them it is waiting, " +
+        "and go on without the browser or end your turn.",
+    );
+  }
+}
+
 /** Another session holds the browser. */
 export class BrowserBusy extends Error {
   constructor(readonly holder: string) {
@@ -107,7 +133,28 @@ interface Target {
   targetId: string;
   type: string;
   url: string;
+  title?: string;
+  subtype?: string;
 }
+
+/** A window a page opened while the user held the browser. */
+interface Popup {
+  targetId: string;
+  /** Attached, once it is. */
+  page: Page | null;
+  title: string;
+  url: string;
+}
+
+/** A dialog a page opened, until it is answered. */
+interface OpenDialog {
+  type: ViewDialog["type"];
+  message: string;
+  defaultPrompt: string;
+  url: string;
+}
+
+const DIALOG_TYPES = new Set(["alert", "confirm", "prompt", "beforeunload"]);
 
 /** One of the user's views, as the browser keeps it. */
 interface OpenView {
@@ -157,6 +204,10 @@ const TURN_MAX_MS = 30_000;
 const CAST_RETRY_MS = 250;
 const CAST_TRIES = 20;
 
+/** How long a hand-back waits to see the windows it closed gone, and how often it looks. */
+const CLOSE_WAIT_MS = 2000;
+const CLOSE_LOOK_MS = 100;
+
 export class Browser implements BrowserView {
   #options: BrowserOptions;
   #limits: TakeOverLimits;
@@ -198,6 +249,16 @@ export class Browser implements BrowserView {
   #topFrame: string | null = null;
   /** What was last kept from the holder, until a tool reports it. */
   #stopped: string | null = null;
+  /** The tab's own target: the one window a hand-back leaves open. */
+  #tabTarget: string | null = null;
+  /** Windows a page opened while the user held the browser, by target. */
+  #popups = new Map<string, Popup>();
+  /** The window the holder's view shows and acts in; `null` is the tab. */
+  #shown: string | null = null;
+  /** Dialogs open, by the CDP session of the window that opened them. */
+  #dialogs = new Map<string, OpenDialog>();
+  /** Told the session of each dialog that opens. */
+  #dialogListeners = new Set<(session: string) => void>();
 
   constructor(options: BrowserOptions) {
     this.#options = options;
@@ -317,14 +378,63 @@ export class Browser implements BrowserView {
       // The grant as it is when the act's turn comes, not when it was asked.
       const sites = sitesNow();
       const page = await this.#take(sessionId, sites);
+      const dialog = this.#dialogs.get(page.session);
+      if (dialog) {
+        throw new BrowserDialogOpen(dialog.type, originOf(dialog.url));
+      }
       if (sites !== null && kind === "use") {
         const url = await page.url();
         if (url !== "about:blank" && !siteAllows(sites, url)) {
           throw new BrowserOffSites(originOf(url) ?? "a page it cannot name");
         }
       }
-      return await work(page);
+      // A dialog that opens mid-act ends the act's turn (what it sent waits
+      // on the dialog); whatever of the act was still to come is refused,
+      // so it cannot act later, when someone else has the tab. Stopping a
+      // screencast it started is let through.
+      let over = false;
+      const gated: Connection = {
+        send: (method, params, session) =>
+          over && method !== "Page.stopScreencast"
+            ? Promise.reject(new Error("The act was cut short"))
+            : page.cdp.send(method, params, session),
+        on: (method, listener) => page.cdp.on(method, listener),
+      };
+      try {
+        return await this.#unlessDialog(
+          page.session,
+          work(new Page(gated, page.session, page.options)),
+        );
+      } finally {
+        over = true;
+      }
     });
+  }
+
+  /**
+   * `work`, or as soon as a dialog opens in the window of CDP session
+   * `session`, a `BrowserDialogOpen`: Chrome answers nothing sent to a page
+   * whose dialog waits.
+   */
+  #unlessDialog<T>(session: string, work: Promise<T>): Promise<T> {
+    work.catch(() => {});
+    let stop = () => {};
+    const opened = new Promise<never>((_resolve, reject) => {
+      const listener = (from: string) => {
+        if (from !== session) return;
+        const dialog = this.#dialogs.get(session);
+        reject(
+          new BrowserDialogOpen(
+            dialog?.type ?? "alert",
+            originOf(dialog?.url ?? ""),
+          ),
+        );
+      };
+      this.#dialogListeners.add(listener);
+      stop = () => this.#dialogListeners.delete(listener);
+    });
+    opened.catch(() => {});
+    return Promise.race([work, opened]).finally(stop);
   }
 
   /**
@@ -399,22 +509,37 @@ export class Browser implements BrowserView {
     events.state(this.#stateFor(view));
     if (this.#lastFrame && !this.#hold) events.frame(this.#lastFrame);
     this.#ensurePage().then((page) => {
-      if (this.#views.has(view)) return this.#cast(page);
+      // While the user holds it, the cast is of the window they look at.
+      if (this.#views.has(view)) {
+        return this.#cast(this.#hold ? this.#shownPage() ?? page : page);
+      }
     }).catch(() => {});
     return {
       input: (input) => this.#input(view, input),
       takeOver: () => this.#takeOver(view),
       resume: (secret) => this.#resume(view, secret),
       handBack: () => this.#handBack(view),
+      answerDialog: (accept, text) => this.#answerDialog(view, accept, text),
+      showWindow: (id) => this.#showWindow(view, id),
       close: () => this.#close(view),
     };
   }
 
+  /** The window the holder's view shows and acts in: a popup, or the tab. */
+  #shownPage(): Page | null {
+    const popup = this.#shown === null ? null : this.#popups.get(this.#shown);
+    return popup?.page ?? this.#page;
+  }
+
   #stateFor(view: OpenView): ViewState {
     const hold = this.#hold;
-    if (!hold) return { hold: null };
+    if (!hold) {
+      return { hold: null, dialog: this.#dialogFor(view), windows: [] };
+    }
     const endsAt = hold.since + this.#limits.totalMs;
     return {
+      dialog: this.#dialogFor(view),
+      windows: this.#windowsFor(view),
       hold: {
         by: hold.user,
         since: hold.since,
@@ -425,6 +550,48 @@ export class Browser implements BrowserView {
         away: hold.view === null,
       },
     };
+  }
+
+  /**
+   * The dialog open in the window `view` shows. Told to the holder's view,
+   * which answers it; to other views only while nobody holds the browser,
+   * since what they see then is what any watcher sees.
+   */
+  #dialogFor(view: OpenView): ViewDialog | null {
+    const hold = this.#hold;
+    const yours = hold?.view === view;
+    if (hold && !yours) return null;
+    const page = yours ? this.#shownPage() : this.#page;
+    const dialog = page ? this.#dialogs.get(page.session) : undefined;
+    if (!dialog) return null;
+    return {
+      type: dialog.type,
+      message: dialog.message,
+      defaultPrompt: dialog.defaultPrompt,
+      site: originOf(dialog.url),
+      answerable: yours,
+    };
+  }
+
+  /** The windows open, for the holder's view, if a page opened any. */
+  #windowsFor(view: OpenView): ViewWindow[] {
+    const popups = [...this.#popups.values()].filter((popup) => popup.page);
+    if (this.#hold?.view !== view || popups.length === 0) return [];
+    return [
+      {
+        id: this.#tabTarget ?? "tab",
+        tab: true,
+        label: "Tab",
+        shown: this.#shown === null,
+      },
+      ...popups.map((popup) => ({
+        id: popup.targetId,
+        tab: false,
+        label: popup.title.trim().slice(0, 80) || originOf(popup.url) ||
+          "A window",
+        shown: this.#shown === popup.targetId,
+      })),
+    ];
   }
 
   #tellViews(): void {
@@ -442,8 +609,9 @@ export class Browser implements BrowserView {
     }
     if (this.#views.size > 0) return;
     // Nobody is looking: Chrome need not encode what nobody sees.
+    const casting = this.#castOn;
     this.#castOn = null;
-    this.#page?.cdp.send("Page.stopScreencast", {}, this.#page.session)
+    casting?.cdp.send("Page.stopScreencast", {}, casting.session)
       .catch(() => {});
   }
 
@@ -531,9 +699,13 @@ export class Browser implements BrowserView {
     this.#turn(async () => {
       // Taken from this view, or handed back, since it was sent.
       if (this.#hold?.view !== view || this.#generation !== generation) return;
-      const page = this.#page;
+      const page = this.#shownPage();
       if (!page) return;
-      await this.#carryOut(page, input);
+      // A dialog is modal, as in Chrome: until it is answered, input to the
+      // page would only wait on it.
+      if (this.#dialogs.has(page.session)) return;
+      await this.#unlessDialog(page.session, this.#carryOut(page, input))
+        .catch(() => {});
     }).catch(() => {});
   }
 
@@ -541,18 +713,170 @@ export class Browser implements BrowserView {
     const send = (method: string, params: Record<string, unknown> = {}) =>
       page.cdp.send(method, params, page.session);
     if (input.kind === "back" || input.kind === "forward") {
+      const generation = this.#generation;
       const step = input.kind === "back" ? -1 : 1;
       const history = await send("Page.getNavigationHistory") as {
         currentIndex: number;
         entries: { id: number }[];
       };
       const entry = history.entries[history.currentIndex + step];
-      if (entry) {
+      if (
+        entry && this.#generation === generation &&
+        !this.#dialogs.has(page.session)
+      ) {
         await send("Page.navigateToHistoryEntry", { entryId: entry.id });
       }
       return;
     }
     await send(...inputCommand(input));
+  }
+
+  /**
+   * The user's answer to the dialog in the window their view shows: theirs
+   * alone, in its turn, as a click on Chrome's own dialog would be.
+   */
+  #answerDialog(view: OpenView, accept: boolean, text?: string): void {
+    const hold = this.#hold;
+    if (!hold || hold.view !== view) return;
+    hold.lastInput = this.#now();
+    const generation = this.#generation;
+    this.#turn(async () => {
+      if (this.#hold?.view !== view || this.#generation !== generation) return;
+      const page = this.#shownPage();
+      const dialog = page ? this.#dialogs.get(page.session) : undefined;
+      if (!page || !dialog) return;
+      await page.cdp.send("Page.handleJavaScriptDialog", {
+        accept,
+        ...(dialog.type === "prompt" && accept && text !== undefined
+          ? { promptText: text }
+          : {}),
+      }, page.session);
+      if (this.#dialogs.get(page.session) === dialog) {
+        this.#dialogs.delete(page.session);
+        this.#tellViews();
+      }
+    }).catch(() => {});
+  }
+
+  /** The holder's view shows another window open, and acts there. */
+  #showWindow(view: OpenView, id: string): void {
+    const hold = this.#hold;
+    if (!hold || hold.view !== view) return;
+    const generation = this.#generation;
+    this.#turn(async () => {
+      if (this.#hold?.view !== view || this.#generation !== generation) return;
+      const target = id === this.#tabTarget ? null : id;
+      if (target !== null && !this.#popups.get(target)?.page) return;
+      await this.#showOn(target);
+    }).catch(() => {});
+  }
+
+  /** Shows the holder `target` (`null`, the tab); run in its turn. */
+  async #showOn(target: string | null): Promise<void> {
+    if (!this.#hold) return;
+    this.#shown = target;
+    this.#tellViews();
+    const page = this.#shownPage();
+    if (page && this.#views.size > 0) await this.#cast(page).catch(() => {});
+  }
+
+  /**
+   * A window a page opened while the user holds the browser: kept, since a
+   * sign-in often happens in one, attached, and shown to them. Run in its
+   * turn. Nothing is sent to it that a page could tell from Chrome's own.
+   */
+  async #adopt(launched: Launched, info: Target): Promise<void> {
+    if (this.#launched !== launched || this.#popups.has(info.targetId)) return;
+    if (!this.#hold) {
+      // The hold ended before its turn came: its windows go with it.
+      await launched.cdp.send("Target.closeTarget", {
+        targetId: info.targetId,
+      }).catch(() => {});
+      return;
+    }
+    const popup: Popup = {
+      targetId: info.targetId,
+      page: null,
+      title: info.title ?? "",
+      url: info.url ?? "",
+    };
+    this.#popups.set(info.targetId, popup);
+    try {
+      const { sessionId } = await launched.cdp.send("Target.attachToTarget", {
+        targetId: info.targetId,
+        flatten: true,
+      });
+      const page = new Page(launched.cdp, String(sessionId));
+      await launched.cdp.send("Page.enable", {}, page.session);
+      if (this.#popups.get(info.targetId) !== popup) return;
+      popup.page = page;
+    } catch {
+      // Not shown, but still closed at the hand-back.
+      return;
+    }
+    await this.#showOn(info.targetId);
+  }
+
+  /** A window closed, by itself or by helm. */
+  #gone(targetId: string): void {
+    const popup = this.#popups.get(targetId);
+    if (!popup) return;
+    this.#popups.delete(targetId);
+    if (popup.page) this.#dialogs.delete(popup.page.session);
+    const wasCast = popup.page !== null && this.#castOn === popup.page;
+    if (wasCast) this.#castOn = null;
+    // The view goes back to the tab, as Chrome does when a popup closes.
+    if (this.#shown === targetId) this.#shown = null;
+    this.#tellViews();
+    if (wasCast && this.#views.size > 0) {
+      this.#turn(async () => {
+        const page = this.#hold ? this.#shownPage() : this.#page;
+        if (page && this.#views.size > 0) await this.#cast(page);
+      }).catch(() => {});
+    }
+  }
+
+  /**
+   * Closes every window but the tab, and sees them gone: true once Chrome
+   * lists none, false if it still does after `closeWaitMs` or cannot say.
+   */
+  async #closeWindows(): Promise<boolean> {
+    const launched = this.#launched;
+    const tab = this.#tabTarget;
+    if (!launched) return true;
+    if (tab === null) return false;
+    const others = async () => {
+      const { targetInfos } = await launched.cdp.send("Target.getTargets") as {
+        targetInfos: Target[];
+      };
+      return targetInfos.filter((target) =>
+        target.type === "page" && !target.subtype && target.targetId !== tab
+      ).map((target) => target.targetId);
+    };
+    try {
+      const open = await others();
+      if (open.length === 0) return true;
+      await Promise.all(
+        open.map((targetId) =>
+          launched.cdp.send("Target.closeTarget", { targetId }).catch(() => {})
+        ),
+      );
+      const until = this.#now() + (this.#options.closeWaitMs ?? CLOSE_WAIT_MS);
+      for (;;) {
+        const left = (await others()).filter((id) => open.includes(id));
+        if (left.length === 0) return true;
+        if (this.#now() >= until) return false;
+        await new Promise((resolve) => setTimeout(resolve, CLOSE_LOOK_MS));
+      }
+    } catch {
+      return false;
+    } finally {
+      for (const popup of this.#popups.values()) {
+        if (popup.page) this.#dialogs.delete(popup.page.session);
+      }
+      this.#popups.clear();
+      this.#shown = null;
+    }
   }
 
   /** Arranges for the take-over to be looked at when it next could end. */
@@ -607,17 +931,26 @@ export class Browser implements BrowserView {
     clearTimeout(this.#holdTimer);
     this.#lastFrame = null;
     const page = this.#page;
+    // Every window but the tab is closed, and seen gone, before the session
+    // it set aside can act again: it knows one tab, kept to its sites. If
+    // one will not close, the tab is cleared instead.
+    const closed = reason === "chrome" || !page || await this.#closeWindows();
+    if (!closed && page) {
+      await page.cdp.send("Page.navigate", { url: "about:blank" }, page.session)
+        .catch(() => {});
+    }
     const url = reason === "chrome" || !page
       ? ""
       : await page.url().catch(() => "");
     const origin = originOf(url);
+    const where = closed
+      ? `The tab is on ${origin ?? "a page with no web address"}.`
+      : "A window opened during it would not close, so the tab was cleared.";
     if (hold.session !== null && this.#holder === hold.session) {
       this.#returned.set(
         hold.session,
         reason === "handed-back"
-          ? `The user handed the browser back. The tab is on ${
-            origin ?? "a page with no web address"
-          }.`
+          ? `The user handed the browser back. ${where}`
           : `The user's take-over of the browser ended (${
             reason === "idle"
               ? "no input for a while"
@@ -626,20 +959,20 @@ export class Browser implements BrowserView {
               : reason === "away"
               ? "their view went away"
               : "Chrome stopped"
-          }). The tab is on ${origin ?? "a page with no web address"}.`,
+          }). ${where}`,
       );
     }
     this.#tellViews();
     // The other views were sent nothing while the user held it: a cast
     // started afresh sends them the page as it is now.
-    if (page && this.#castOn === page) {
-      this.#castOn = null;
-      await page.cdp.send("Page.stopScreencast", {}, page.session)
+    const casting = this.#castOn;
+    this.#castOn = null;
+    if (casting) {
+      await casting.cdp.send("Page.stopScreencast", {}, casting.session)
         .catch(() => {});
-      this.#retiring = false;
-      if (this.#views.size > 0) await this.#cast(page).catch(() => {});
     }
     this.#retiring = false;
+    if (page && this.#views.size > 0) await this.#cast(page).catch(() => {});
     this.#changed();
     this.#emit({
       type: "end",
@@ -661,6 +994,13 @@ export class Browser implements BrowserView {
    */
   async #cast(page: Page): Promise<void> {
     if (this.#castOn === page) return;
+    // One window is cast at a time: the one the user looks at.
+    const before = this.#castOn;
+    if (before) {
+      this.#castOn = null;
+      await before.cdp.send("Page.stopScreencast", {}, before.session)
+        .catch(() => {});
+    }
     await page.cdp.send("Page.enable", {}, page.session);
     for (let attempt = 0;; attempt++) {
       try {
@@ -673,10 +1013,16 @@ export class Browser implements BrowserView {
         this.#castOn = page;
         return;
       } catch (error) {
-        if (attempt >= CAST_TRIES || this.#page !== page) throw error;
+        if (attempt >= CAST_TRIES || !this.#alive(page)) throw error;
         await new Promise((resolve) => setTimeout(resolve, CAST_RETRY_MS));
       }
     }
+  }
+
+  /** `page` is the tab, or a window still open. */
+  #alive(page: Page): boolean {
+    return page === this.#page ||
+      [...this.#popups.values()].some((popup) => popup.page === page);
   }
 
   /** Quits Chrome. The profile, and so the sign-ins, are kept. */
@@ -705,25 +1051,35 @@ export class Browser implements BrowserView {
       // Nothing of the tab that was is shown again.
       this.#castOn = null;
       this.#lastFrame = null;
+      this.#tabTarget = null;
+      this.#popups.clear();
+      this.#shown = null;
+      this.#dialogs.clear();
       if (this.#hold) {
         this.#turn(() => this.#endHold("chrome")).catch(() => {});
       }
     });
     try {
-      const page: Page = new Page(launched.cdp, await this.#attach(launched), {
+      const tab = await this.#attach(launched);
+      const page: Page = new Page(launched.cdp, tab.sessionId, {
         casting: () => this.#castOn === page,
       });
+      // Dialogs are told only with the Page domain on; it is what a view's
+      // cast and a navigation turn on anyway.
+      await launched.cdp.send("Page.enable", {}, page.session);
+      this.#tabTarget = tab.targetId;
       this.#page = page;
       this.#lastFrame = null;
       launched.cdp.on("Page.screencastFrame", (params, from) => {
         // Frames of no view's cast are a screenshot's (`Page.screenshot`),
         // which acknowledges them itself.
-        if (from !== page.session || this.#castOn !== page) return;
+        const on = this.#castOn;
+        if (!on || from !== on.session) return;
         // Chrome sends the next frame only once this one is acknowledged.
         launched.cdp.send(
           "Page.screencastFrameAck",
           { sessionId: params.sessionId },
-          page.session,
+          on.session,
         ).catch(() => {});
         const metadata = params.metadata as Record<string, number>;
         const frame = {
@@ -738,7 +1094,8 @@ export class Browser implements BrowserView {
           hold.view?.events.frame(frame);
           return;
         }
-        if (this.#retiring) return;
+        // A window of a hold's is cast to nobody once it ends.
+        if (this.#retiring || on !== page) return;
         this.#lastFrame = frame;
         for (const view of this.#views) view.events.frame(frame);
       });
@@ -768,23 +1125,66 @@ export class Browser implements BrowserView {
           page.session,
         ).catch(() => {});
       });
+      launched.cdp.on("Page.javascriptDialogOpening", (params, from) => {
+        const popup = [...this.#popups.values()].find((each) =>
+          each.page?.session === from
+        );
+        if (!from || (from !== page.session && !popup)) return;
+        const type = String(params.type);
+        this.#dialogs.set(from, {
+          type: (DIALOG_TYPES.has(type) ? type : "alert") as OpenDialog["type"],
+          message: String(params.message ?? "").slice(0, DIALOG_TEXT_MAX),
+          defaultPrompt: String(params.defaultPrompt ?? "").slice(
+            0,
+            DIALOG_TEXT_MAX,
+          ),
+          url: String(params.url ?? ""),
+        });
+        for (const listener of this.#dialogListeners) listener(from);
+        // The holder is shown the window that asks, as Chrome would.
+        if (this.#hold && from !== this.#shownPage()?.session) {
+          const target = popup ? popup.targetId : null;
+          this.#turn(() => this.#showOn(target)).catch(() => {});
+        }
+        this.#tellViews();
+      });
+      launched.cdp.on("Page.javascriptDialogClosed", (_params, from) => {
+        if (from && this.#dialogs.delete(from)) this.#tellViews();
+      });
       // The browser has one tab. A window a page opens while a session
       // holds the browser would be one nobody keeps to its sites, and it
-      // would cover the tab, which Chrome then stops drawing.
+      // would cover the tab, which Chrome then stops drawing. While the user
+      // holds it, a window is theirs: kept, and shown to them.
       await launched.cdp.send("Target.setDiscoverTargets", { discover: true });
       launched.cdp.on("Target.targetCreated", (params) => {
-        const info = params.targetInfo as {
-          targetId: string;
-          type: string;
-          openerId?: string;
-        };
-        if (info.type !== "page" || !info.openerId || this.#holder === null) {
+        const info = params.targetInfo as Target & { openerId?: string };
+        if (
+          info.type !== "page" || info.subtype ||
+          info.targetId === this.#tabTarget
+        ) return;
+        if (this.#hold) {
+          this.#turn(() => this.#adopt(launched, info)).catch(() => {});
           return;
         }
+        if (!info.openerId || this.#holder === null) return;
         this.#stopped = "The page opened a new window, which was closed: " +
           "helm's browser has one tab.";
         launched.cdp.send("Target.closeTarget", { targetId: info.targetId })
           .catch(() => {});
+      });
+      launched.cdp.on("Target.targetInfoChanged", (params) => {
+        const info = params.targetInfo as Target;
+        const popup = this.#popups.get(info.targetId);
+        if (!popup) return;
+        popup.title = info.title ?? popup.title;
+        popup.url = info.url ?? popup.url;
+        this.#tellViews();
+      });
+      launched.cdp.on("Target.targetDestroyed", (params) => {
+        this.#gone(String(params.targetId));
+      });
+      launched.cdp.on("Target.detachedFromTarget", (params) => {
+        if (typeof params.targetId === "string") this.#gone(params.targetId);
       });
       // A view left open across a restart of Chrome goes on showing it.
       if (this.#views.size > 0) await this.#cast(page).catch(() => {});
@@ -797,7 +1197,9 @@ export class Browser implements BrowserView {
   }
 
   /** Attaches to the window's own first tab: the one in front is painted. */
-  async #attach(launched: Launched): Promise<string> {
+  async #attach(
+    launched: Launched,
+  ): Promise<{ targetId: string; sessionId: string }> {
     // Chrome is started with no window (`chromeArgs`), so the tab is one
     // helm opens: in the background, which leaves the Mac's front app as it
     // was. A Chrome that did open a tab of its own is given a moment, since
@@ -821,6 +1223,6 @@ export class Browser implements BrowserView {
       "Target.attachToTarget",
       { targetId, flatten: true },
     );
-    return String(sessionId);
+    return { targetId, sessionId: String(sessionId) };
   }
 }

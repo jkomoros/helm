@@ -2,8 +2,19 @@ import { assert, assertEquals, assertRejects } from "@std/assert";
 import {
   Browser,
   BrowserBusy,
+  BrowserDialogOpen,
   BrowserTakenOver,
 } from "../src/browser/browser.ts";
+import {
+  clampZoom,
+  doubleTap,
+  FIT,
+  pinch,
+  toTab,
+  zoomAt,
+  zoomedBox,
+  zoomTransform,
+} from "../src/client/browser-zoom.ts";
 import { Cdp, chromeArgs, type Launched } from "../src/browser/cdp.ts";
 import {
   type AxNode,
@@ -38,18 +49,23 @@ import { FakeDriver } from "./fake-driver.ts";
 
 type Json = Record<string, unknown>;
 
+/** What an answer gives for a command Chrome never answers. */
+const HANG: Json = Object.freeze({});
+
 /** A Chrome that answers what a test tells it to, and records what it is sent. */
-function fakeChrome(answers: Record<string, (params: Json) => Json> = {}) {
-  const sent: { method: string; params: Json }[] = [];
+function fakeChrome(
+  answers: Record<string, (params: Json, sessionId?: string) => Json> = {},
+) {
+  const sent: { method: string; params: Json; sessionId?: string }[] = [];
   let launches = 0;
   let exit = () => {};
   let current: Cdp | null = null;
   const launch = (): Launched => {
     launches++;
     const cdp: Cdp = current = new Cdp((text) => {
-      const { id, method, params } = JSON.parse(text);
-      sent.push({ method, params });
-      const base: Record<string, (params: Json) => Json> = {
+      const { id, method, params, sessionId } = JSON.parse(text);
+      sent.push({ method, params, sessionId });
+      const base: Record<string, (params: Json, sessionId?: string) => Json> = {
         "Target.getTargets": () => ({
           targetInfos: [
             { targetId: "worker", type: "service_worker", url: "x" },
@@ -74,7 +90,9 @@ function fakeChrome(answers: Record<string, (params: Json) => Json> = {}) {
       const answer = answers[method] ?? base[method] ?? (() => ({}));
       queueMicrotask(() => {
         try {
-          cdp.receive(JSON.stringify({ id, result: answer(params ?? {}) }));
+          const result = answer(params ?? {}, sessionId);
+          if (result === HANG) return;
+          cdp.receive(JSON.stringify({ id, result }));
         } catch (error) {
           cdp.receive(JSON.stringify({
             id,
@@ -106,11 +124,9 @@ function fakeChrome(answers: Record<string, (params: Json) => Json> = {}) {
     },
     /** As the user closing the window. */
     quit: () => exit(),
-    /** An event from the tab. */
-    emit: (method: string, params: Json) =>
-      current?.receive(
-        JSON.stringify({ method, params, sessionId: "tab-session" }),
-      ),
+    /** An event from the tab, or from the session named. */
+    emit: (method: string, params: Json, sessionId = "tab-session") =>
+      current?.receive(JSON.stringify({ method, params, sessionId })),
     methods: () => sent.map(({ method }) => method),
   };
 }
@@ -1353,7 +1369,12 @@ Deno.test("the page's view of the browser: frames out as size then picture, inpu
       got.filter((each): each is string => typeof each === "string")
         .map((each) => JSON.parse(each));
     await until(() => helm.chrome.methods().includes("Page.startScreencast"));
-    assertEquals(json()[0], { type: "state", hold: null });
+    assertEquals(json()[0], {
+      type: "state",
+      hold: null,
+      dialog: null,
+      windows: [],
+    });
     helm.chrome.emit("Page.screencastFrame", {
       data: btoa("jpeg"),
       sessionId: 1,
@@ -1388,6 +1409,20 @@ Deno.test("the page's view of the browser: frames out as size then picture, inpu
     await until(() => helm.chrome.methods().includes("Input.insertText"));
     assert(
       !helm.chrome.methods().some((method) => method.startsWith("Runtime")),
+    );
+
+    // A dialog the page opens is told to the holder, who answers it.
+    helm.chrome.emit("Page.javascriptDialogOpening", {
+      url: "https://example.com/",
+      message: "Sure?",
+      type: "confirm",
+    });
+    await until(() =>
+      json().findLast((m) => m.type === "state").dialog?.message === "Sure?"
+    );
+    socket.send(JSON.stringify({ kind: "dialog", accept: true }));
+    await until(() =>
+      helm.chrome.methods().includes("Page.handleJavaScriptDialog")
     );
 
     socket.send(JSON.stringify({ kind: "hand-back" }));
@@ -1691,5 +1726,438 @@ Deno.test("a finger's tap is a click and its drag a scroll, as input the server 
   assertEquals(drag.deltaY, 30, "the page follows the finger");
   for (const input of [...tap, drag, ...keyInputs("Enter", "Enter", 13)]) {
     assertEquals(parseBrowserInput(JSON.parse(JSON.stringify(input))), input);
+  }
+});
+
+/** What helm never sends Chrome: each is something a page could notice. */
+function assertNothingForbidden(chrome: ReturnType<typeof fakeChrome>) {
+  const forbidden = chrome.methods().filter((method) =>
+    method.startsWith("Runtime.") || method.startsWith("Emulation.") ||
+    method === "Page.addScriptToEvaluateOnNewDocument" ||
+    method === "Input.dispatchTouchEvent" || method.startsWith("WebAuthn.")
+  );
+  assertEquals(forbidden, []);
+}
+
+/** What was sent last of `method`, and to which session. */
+function lastSent(chrome: ReturnType<typeof fakeChrome>, method: string) {
+  return chrome.sent.findLast((each) => each.method === method);
+}
+
+Deno.test("zooming the picture keeps the point under the fingers, and its edges", () => {
+  // In about a point: what was under it stays under it.
+  const zoomed = zoomAt(FIT, 2, 100, 50);
+  assertEquals(zoomed, { scale: 2, x: -100, y: -50 });
+  const base = { left: 10, top: 20, width: 400, height: 300 };
+  const size = { width: 1600, height: 1200 };
+  // A finger at the same place on screen lands on the same place in the tab.
+  assertEquals(
+    toTab(110, 70, zoomedBox(base, zoomed), size),
+    toTab(110, 70, base, size),
+  );
+  // Elsewhere, the zoomed picture maps to half as far in the tab.
+  assertEquals(toTab(10, 20, base, size), [0, 0]);
+  assertEquals(toTab(10, 20, zoomedBox(base, zoomed), size), [200, 100]);
+  assertEquals(toTab(410, 320, base, size), [1600, 1200]);
+  assertEquals(toTab(410, 320, zoomedBox(base, zoomed), size), [1000, 700]);
+
+  // Never smaller than it fits, never past five times, never off an edge.
+  assertEquals(clampZoom({ scale: 0.5, x: 30, y: 30 }, 400, 300), FIT);
+  assertEquals(clampZoom({ scale: 9, x: 0, y: 0 }, 400, 300).scale, 5);
+  assertEquals(clampZoom({ scale: 2, x: 50, y: -900 }, 400, 300), {
+    scale: 2,
+    x: 0,
+    y: -300,
+  });
+
+  // A pinch: fingers twice as far apart, the midpoint moved 10 px right.
+  assertEquals(
+    pinch(FIT, 100, 200, 150, 200, 210, 150, 400, 300),
+    { scale: 2, x: -190, y: -150 },
+  );
+  // Fingers that have not moved leave it as it was.
+  const kept = { scale: 2, x: -40, y: -60 };
+  assertEquals(pinch(kept, 80, 100, 100, 80, 100, 100, 400, 300), kept);
+
+  // A double tap zooms in about the point, and the next goes back to fit.
+  const tapped = doubleTap(FIT, 100, 50, 400, 300);
+  assertEquals(tapped, { scale: 2, x: -100, y: -50 });
+  assertEquals(doubleTap(tapped, 100, 50, 400, 300), FIT);
+  // Near a corner, the point stays under the finger, inside the picture.
+  assertEquals(doubleTap(FIT, 395, 295, 400, 300), {
+    scale: 2,
+    x: -395,
+    y: -295,
+  });
+  assertEquals(zoomTransform(FIT), "");
+  assertEquals(zoomTransform(tapped), "translate(-100px, -50px) scale(2)");
+});
+
+Deno.test("a view answers a dialog, or shows a window, with only well-formed asks", () => {
+  assertEquals(parseViewControl({ kind: "dialog", accept: true }), {
+    kind: "dialog",
+    accept: true,
+  });
+  assertEquals(
+    parseViewControl({ kind: "dialog", accept: true, text: "tea" }),
+    { kind: "dialog", accept: true, text: "tea" },
+  );
+  assertEquals(parseViewControl({ kind: "dialog", accept: "yes" }), null);
+  assertEquals(
+    parseViewControl({ kind: "dialog", accept: true, text: 3 }),
+    null,
+  );
+  assertEquals(
+    parseViewControl({
+      kind: "dialog",
+      accept: true,
+      text: "x".repeat(200_000),
+    }),
+    null,
+  );
+  assertEquals(parseViewControl({ kind: "window", id: "ABC123" }), {
+    kind: "window",
+    id: "ABC123",
+  });
+  assertEquals(parseViewControl({ kind: "window", id: "../tab" }), null);
+  assertEquals(parseViewControl({ kind: "window" }), null);
+});
+
+Deno.test("a dialog stops an agent's act at once, and only the view that holds the browser answers it", async () => {
+  const chrome = fakeChrome({
+    // A click whose page opens a dialog: Chrome answers it only once the
+    // dialog is.
+    "Input.dispatchMouseEvent": () => HANG,
+  });
+  const browser = browserOn(chrome);
+  try {
+    const tools = toolsFor(browser, "one");
+    await tools.get("browser_snapshot")!.run({});
+    const watcher = viewOf(browser);
+    await until(() => chrome.methods().includes("Page.startScreencast"));
+
+    let more = false;
+    const acting = browser.act("one", () => null, "use", async (page) => {
+      await page.clickAt(5, 5);
+      more = true;
+      await page.url();
+      return "done";
+    });
+    await until(() => chrome.methods().includes("Input.dispatchMouseEvent"));
+    chrome.emit("Page.javascriptDialogOpening", {
+      url: "https://example.com/form?code=secret",
+      message: "Are you sure?",
+      type: "confirm",
+      defaultPrompt: "",
+      hasBrowserHandler: false,
+    });
+    const error = await assertRejects(() => acting, BrowserDialogOpen);
+    assert(error.message.includes("https://example.com"), error.message);
+    assert(!error.message.includes("secret"), "the site, not the address");
+    assert(error.message.includes("Agents may not answer one"));
+    assert(!more);
+
+    // A watcher sees it, and cannot answer it.
+    assertEquals(watcher.states.at(-1)?.dialog, {
+      type: "confirm",
+      message: "Are you sure?",
+      defaultPrompt: "",
+      site: "https://example.com",
+      answerable: false,
+    });
+    watcher.viewer.answerDialog(true);
+
+    // The next tool is told, plainly, and nothing reaches the tab.
+    const sent = chrome.sent.length;
+    const told = await tools.get("browser_snapshot")!.run({});
+    assert(told.isError);
+    assert(told.text.includes("opened a JavaScript confirm dialog"), told.text);
+    assert(told.text.includes("Browser view"), told.text);
+    assert(
+      !chrome.sent.slice(sent).some(({ method }) =>
+        method === "Accessibility.getFullAXTree"
+      ),
+    );
+
+    // The user takes over; another view is told nothing of the dialog.
+    const other = viewOf(browser);
+    await watcher.viewer.takeOver();
+    assertEquals(watcher.states.at(-1)?.dialog?.answerable, true);
+    assertEquals(other.states.at(-1)?.dialog, null);
+    other.viewer.answerDialog(true);
+    // Input to the page waits for the dialog, as in Chrome: it is dropped.
+    watcher.viewer.input({ kind: "text", text: "dropped" });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert(!chrome.methods().includes("Page.handleJavaScriptDialog"));
+    assert(!chrome.methods().includes("Input.insertText"));
+
+    watcher.viewer.answerDialog(false);
+    await until(() => chrome.methods().includes("Page.handleJavaScriptDialog"));
+    assertEquals(lastSent(chrome, "Page.handleJavaScriptDialog"), {
+      method: "Page.handleJavaScriptDialog",
+      params: { accept: false },
+      sessionId: "tab-session",
+    });
+    assertEquals(watcher.states.at(-1)?.dialog, null);
+    // What was left of the agent's act stays stopped.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert(!more);
+
+    // A prompt's answer carries its text, from the holder only.
+    chrome.emit("Page.javascriptDialogOpening", {
+      url: "https://example.com/",
+      message: "Your name?",
+      type: "prompt",
+      defaultPrompt: "alice",
+    });
+    assertEquals(watcher.states.at(-1)?.dialog?.defaultPrompt, "alice");
+    watcher.viewer.answerDialog(true, "bob");
+    await until(() =>
+      lastSent(chrome, "Page.handleJavaScriptDialog")?.params.promptText ===
+        "bob"
+    );
+    // One the page closes itself goes from the view.
+    chrome.emit("Page.javascriptDialogOpening", {
+      url: "https://example.com/",
+      message: "",
+      type: "beforeunload",
+    });
+    assertEquals(watcher.states.at(-1)?.dialog?.type, "beforeunload");
+    chrome.emit("Page.javascriptDialogClosed", { result: true, userInput: "" });
+    assertEquals(watcher.states.at(-1)?.dialog, null);
+
+    await watcher.viewer.handBack();
+    assert(!(await tools.get("browser_snapshot")!.run({})).isError);
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
+  }
+});
+
+/** A Chrome whose windows are listed as a test opens and closes them. */
+function windowedChrome(options: { stuck?: boolean } = {}) {
+  const windows = new Set<string>();
+  const chrome = fakeChrome({
+    "Target.getTargets": () => ({
+      targetInfos: [
+        { targetId: "tab", type: "page", url: "https://example.com/" },
+        ...[...windows].map((targetId) => ({
+          targetId,
+          type: "page",
+          url: "https://accounts.example/",
+        })),
+      ],
+    }),
+    "Target.attachToTarget": (params) => ({
+      sessionId: params.targetId === "tab"
+        ? "tab-session"
+        : `${params.targetId}-session`,
+    }),
+    "Target.closeTarget": (params) => {
+      if (!options.stuck) windows.delete(String(params.targetId));
+      return { success: true };
+    },
+  });
+  return {
+    chrome,
+    windows,
+    open(targetId: string) {
+      windows.add(targetId);
+      chrome.emit("Target.targetCreated", {
+        targetInfo: {
+          targetId,
+          type: "page",
+          openerId: "tab",
+          url: "https://accounts.example/",
+          title: "Sign in",
+        },
+      });
+    },
+  };
+}
+
+Deno.test("a window a page opens while the user holds the browser is kept, shown, and closed at the hand-back", async () => {
+  const { chrome, windows, open } = windowedChrome();
+  const browser = browserOn(chrome);
+  try {
+    const tools = toolsFor(browser, "one");
+    await tools.get("browser_snapshot")!.run({});
+    const view = viewOf(browser);
+    await until(() => chrome.methods().includes("Page.startScreencast"));
+    await view.viewer.takeOver();
+
+    open("popup");
+    await until(() =>
+      lastSent(chrome, "Page.startScreencast")?.sessionId === "popup-session"
+    );
+    assert(!chrome.methods().includes("Target.closeTarget"), "kept");
+    assertEquals(lastSent(chrome, "Target.attachToTarget")?.params, {
+      targetId: "popup",
+      flatten: true,
+    });
+    assert(
+      chrome.sent.some(({ method, sessionId }) =>
+        method === "Page.enable" && sessionId === "popup-session"
+      ),
+    );
+    assertEquals(
+      lastSent(chrome, "Page.stopScreencast")?.sessionId,
+      "tab-session",
+    );
+    assertEquals(view.states.at(-1)?.windows, [
+      { id: "tab", tab: true, label: "Tab", shown: false },
+      { id: "popup", tab: false, label: "Sign in", shown: true },
+    ]);
+
+    // Its frames reach the holder, and are acknowledged on its session.
+    chrome.emit("Page.screencastFrame", {
+      data: "popup",
+      sessionId: 3,
+      metadata: { deviceWidth: 500, deviceHeight: 600 },
+    }, "popup-session");
+    assertEquals(view.frames.at(-1), {
+      data: "popup",
+      width: 500,
+      height: 600,
+    });
+    await until(() =>
+      lastSent(chrome, "Page.screencastFrameAck")?.sessionId === "popup-session"
+    );
+    // Its input goes to it.
+    view.viewer.input({ kind: "text", text: "alice" });
+    await until(() => chrome.methods().includes("Input.insertText"));
+    assertEquals(
+      lastSent(chrome, "Input.insertText")?.sessionId,
+      "popup-session",
+    );
+
+    // The strip switches back to the tab, and to the window again.
+    view.viewer.showWindow("tab");
+    await until(() =>
+      lastSent(chrome, "Page.startScreencast")?.sessionId === "tab-session"
+    );
+    assertEquals(view.states.at(-1)?.windows.find((w) => w.shown)?.id, "tab");
+    view.viewer.showWindow("nonsense");
+    view.viewer.showWindow("popup");
+    await until(() =>
+      lastSent(chrome, "Page.startScreencast")?.sessionId === "popup-session"
+    );
+    // A dialog in the tab brings the holder back to it.
+    chrome.emit("Page.javascriptDialogOpening", {
+      url: "https://example.com/",
+      message: "Hi",
+      type: "alert",
+    });
+    await until(() =>
+      view.states.at(-1)?.windows.find((w) => w.shown)?.id === "tab"
+    );
+    assertEquals(view.states.at(-1)?.dialog?.message, "Hi");
+    view.viewer.answerDialog(true);
+    await until(() => chrome.methods().includes("Page.handleJavaScriptDialog"));
+    view.viewer.showWindow("popup");
+    await until(() =>
+      lastSent(chrome, "Page.startScreencast")?.sessionId === "popup-session"
+    );
+
+    // It closes itself: the view goes back to the tab.
+    windows.delete("popup");
+    chrome.emit("Target.targetDestroyed", { targetId: "popup" });
+    assertEquals(view.states.at(-1)?.windows, []);
+    await until(() =>
+      lastSent(chrome, "Page.startScreencast")?.sessionId === "tab-session"
+    );
+
+    // One still open at the hand-back is closed, and seen gone, first.
+    open("second");
+    await until(() =>
+      view.states.at(-1)?.windows.some((w) => w.id === "second") ?? false
+    );
+    await view.viewer.handBack();
+    assertEquals(lastSent(chrome, "Target.closeTarget")?.params, {
+      targetId: "second",
+    });
+    assertEquals(windows.size, 0);
+    assert(
+      !chrome.sent.some(({ method, params }) =>
+        method === "Page.navigate" && params.url === "about:blank"
+      ),
+    );
+    const after = await tools.get("browser_snapshot")!.run({});
+    assert(
+      after.text.startsWith(
+        "The user handed the browser back. The tab is on https://example.com.",
+      ),
+      after.text,
+    );
+    // Once the user has let go, a window the page opens is closed again.
+    open("third");
+    await until(() =>
+      chrome.sent.some(({ method, params }) =>
+        method === "Target.closeTarget" && params.targetId === "third"
+      )
+    );
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("a window that will not close at the hand-back clears the tab, and the session is told", async () => {
+  const { chrome, open } = windowedChrome({ stuck: true });
+  const browser = new Browser({
+    executable: "chrome",
+    profileDir: Deno.makeTempDirSync({ prefix: "helm-browser-" }),
+    launch: chrome.launch,
+    settleMs: 0,
+    closeWaitMs: 30,
+  });
+  try {
+    const tools = toolsFor(browser, "one");
+    await tools.get("browser_snapshot")!.run({});
+    const view = viewOf(browser);
+    await view.viewer.takeOver();
+    open("popup");
+    await until(() => view.states.at(-1)?.windows.length === 2);
+    const holds: unknown[] = [];
+    browser.onHold((change) => holds.push(change));
+    await view.viewer.handBack();
+    const cleared = chrome.sent.findIndex(({ method, params }) =>
+      method === "Page.navigate" && params.url === "about:blank"
+    );
+    assert(cleared > -1, "the tab is cleared");
+    assertEquals(chrome.sent[cleared].sessionId, "tab-session");
+    const after = await tools.get("browser_snapshot")!.run({});
+    assert(
+      after.text.startsWith(
+        "The user handed the browser back. A window opened during it would " +
+          "not close, so the tab was cleared.",
+      ),
+      after.text,
+    );
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("a window a page opens while the user holds the browser with no session set aside is shown too", async () => {
+  const { chrome, open } = windowedChrome();
+  const browser = browserOn(chrome);
+  try {
+    const view = viewOf(browser);
+    await view.viewer.takeOver();
+    open("popup");
+    await until(() => view.states.at(-1)?.windows.length === 2);
+    // A second view is told nothing of the windows.
+    const other = viewOf(browser);
+    assertEquals(other.states.at(-1)?.windows, []);
+    other.viewer.showWindow("tab");
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assertEquals(view.states.at(-1)?.windows.find((w) => w.shown)?.id, "popup");
+    await view.viewer.handBack();
+    assert(chrome.methods().includes("Target.closeTarget"));
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
   }
 });

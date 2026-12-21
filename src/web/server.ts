@@ -827,7 +827,7 @@ export function createHandler(options: WebServerOptions) {
       }
       const control = parseViewControl(raw);
       if (control?.kind === "dialog") {
-        viewer.answerDialog(control.accept, control.text);
+        viewer.answerDialog(control.id, control.accept, control.text);
         return;
       }
       if (control?.kind === "window") {

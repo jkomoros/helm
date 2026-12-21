@@ -9130,11 +9130,6 @@ helm-browser-view {
   white-space: nowrap;
 }
 
-.browser-windows button.shown {
-  border-color: var(--accent);
-  font-weight: 600;
-}
-
 .browser-stage.hidden {
   display: none;
 }

@@ -1420,7 +1420,8 @@ Deno.test("the page's view of the browser: frames out as size then picture, inpu
     await until(() =>
       json().findLast((m) => m.type === "state").dialog?.message === "Sure?"
     );
-    socket.send(JSON.stringify({ kind: "dialog", accept: true }));
+    const { id } = json().findLast((m) => m.type === "state").dialog;
+    socket.send(JSON.stringify({ kind: "dialog", id, accept: true }));
     await until(() =>
       helm.chrome.methods().includes("Page.handleJavaScriptDialog")
     );
@@ -1794,22 +1795,32 @@ Deno.test("zooming the picture keeps the point under the fingers, and its edges"
 });
 
 Deno.test("a view answers a dialog, or shows a window, with only well-formed asks", () => {
-  assertEquals(parseViewControl({ kind: "dialog", accept: true }), {
+  assertEquals(parseViewControl({ kind: "dialog", id: 1, accept: true }), {
     kind: "dialog",
+    id: 1,
     accept: true,
   });
   assertEquals(
-    parseViewControl({ kind: "dialog", accept: true, text: "tea" }),
-    { kind: "dialog", accept: true, text: "tea" },
+    parseViewControl({ kind: "dialog", id: 2, accept: true, text: "tea" }),
+    { kind: "dialog", id: 2, accept: true, text: "tea" },
   );
-  assertEquals(parseViewControl({ kind: "dialog", accept: "yes" }), null);
+  assertEquals(parseViewControl({ kind: "dialog", accept: true }), null);
   assertEquals(
-    parseViewControl({ kind: "dialog", accept: true, text: 3 }),
+    parseViewControl({ kind: "dialog", id: "1", accept: true }),
+    null,
+  );
+  assertEquals(
+    parseViewControl({ kind: "dialog", id: 1, accept: "yes" }),
+    null,
+  );
+  assertEquals(
+    parseViewControl({ kind: "dialog", id: 1, accept: true, text: 3 }),
     null,
   );
   assertEquals(
     parseViewControl({
       kind: "dialog",
+      id: 1,
       accept: true,
       text: "x".repeat(200_000),
     }),
@@ -1858,14 +1869,16 @@ Deno.test("a dialog stops an agent's act at once, and only the view that holds t
     assert(!more);
 
     // A watcher sees it, and cannot answer it.
+    const confirmId = watcher.states.at(-1)?.dialog?.id ?? -1;
     assertEquals(watcher.states.at(-1)?.dialog, {
+      id: confirmId,
       type: "confirm",
       message: "Are you sure?",
       defaultPrompt: "",
       site: "https://example.com",
       answerable: false,
     });
-    watcher.viewer.answerDialog(true);
+    watcher.viewer.answerDialog(confirmId, true);
 
     // The next tool is told, plainly, and nothing reaches the tab.
     const sent = chrome.sent.length;
@@ -1884,14 +1897,16 @@ Deno.test("a dialog stops an agent's act at once, and only the view that holds t
     await watcher.viewer.takeOver();
     assertEquals(watcher.states.at(-1)?.dialog?.answerable, true);
     assertEquals(other.states.at(-1)?.dialog, null);
-    other.viewer.answerDialog(true);
+    other.viewer.answerDialog(confirmId, true);
+    // An answer meant for another dialog is not given to this one.
+    watcher.viewer.answerDialog(confirmId + 1, true);
     // Input to the page waits for the dialog, as in Chrome: it is dropped.
     watcher.viewer.input({ kind: "text", text: "dropped" });
     await new Promise((resolve) => setTimeout(resolve, 10));
     assert(!chrome.methods().includes("Page.handleJavaScriptDialog"));
     assert(!chrome.methods().includes("Input.insertText"));
 
-    watcher.viewer.answerDialog(false);
+    watcher.viewer.answerDialog(confirmId, false);
     await until(() => chrome.methods().includes("Page.handleJavaScriptDialog"));
     assertEquals(lastSent(chrome, "Page.handleJavaScriptDialog"), {
       method: "Page.handleJavaScriptDialog",
@@ -1911,7 +1926,11 @@ Deno.test("a dialog stops an agent's act at once, and only the view that holds t
       defaultPrompt: "alice",
     });
     assertEquals(watcher.states.at(-1)?.dialog?.defaultPrompt, "alice");
-    watcher.viewer.answerDialog(true, "bob");
+    watcher.viewer.answerDialog(
+      watcher.states.at(-1)?.dialog?.id ?? -1,
+      true,
+      "bob",
+    );
     await until(() =>
       lastSent(chrome, "Page.handleJavaScriptDialog")?.params.promptText ===
         "bob"
@@ -1935,9 +1954,15 @@ Deno.test("a dialog stops an agent's act at once, and only the view that holds t
 });
 
 /** A Chrome whose windows are listed as a test opens and closes them. */
-function windowedChrome(options: { stuck?: boolean } = {}) {
+function windowedChrome(
+  options: {
+    stuck?: boolean;
+    answers?: Record<string, (params: Json, sessionId?: string) => Json>;
+  } = {},
+) {
   const windows = new Set<string>();
   const chrome = fakeChrome({
+    ...options.answers,
     "Target.getTargets": () => ({
       targetInfos: [
         { targetId: "tab", type: "page", url: "https://example.com/" },
@@ -2052,7 +2077,7 @@ Deno.test("a window a page opens while the user holds the browser is kept, shown
       view.states.at(-1)?.windows.find((w) => w.shown)?.id === "tab"
     );
     assertEquals(view.states.at(-1)?.dialog?.message, "Hi");
-    view.viewer.answerDialog(true);
+    view.viewer.answerDialog(view.states.at(-1)?.dialog?.id ?? -1, true);
     await until(() => chrome.methods().includes("Page.handleJavaScriptDialog"));
     view.viewer.showWindow("popup");
     await until(() =>
@@ -2141,7 +2166,7 @@ Deno.test("a window that will not close at the hand-back clears the tab, and the
 });
 
 Deno.test("a window a page opens while the user holds the browser with no session set aside is shown too", async () => {
-  const { chrome, open } = windowedChrome();
+  const { chrome, windows, open } = windowedChrome();
   const browser = browserOn(chrome);
   try {
     const view = viewOf(browser);
@@ -2154,8 +2179,53 @@ Deno.test("a window a page opens while the user holds the browser with no sessio
     other.viewer.showWindow("tab");
     await new Promise((resolve) => setTimeout(resolve, 10));
     assertEquals(view.states.at(-1)?.windows.find((w) => w.shown)?.id, "popup");
-    await view.viewer.handBack();
-    assert(chrome.methods().includes("Target.closeTarget"));
+    // A window that opens as the hand-back closes the others is closed, and
+    // seen gone, too: no session is there to close it later.
+    const closing = view.viewer.handBack();
+    await until(() => chrome.methods().includes("Target.closeTarget"));
+    windows.add("late");
+    await closing;
+    assertEquals(windows.size, 0);
+    assert(
+      chrome.sent.some(({ method, params }) =>
+        method === "Target.closeTarget" && params.targetId === "late"
+      ),
+    );
+    assertNothingForbidden(chrome);
+  } finally {
+    await browser.close();
+  }
+});
+
+Deno.test("a dialog in the tab does not leave the user's input to a window of the same site holding everything up", async () => {
+  const { chrome, open } = windowedChrome({
+    answers: {
+      // The window shares the tab's process: what it is sent waits on the
+      // tab's dialog.
+      "Input.insertText": () => HANG,
+    },
+  });
+  const browser = browserOn(chrome);
+  try {
+    const view = viewOf(browser);
+    await view.viewer.takeOver();
+    open("popup");
+    await until(() =>
+      view.states.at(-1)?.windows.find((w) => w.shown)?.id === "popup"
+    );
+    view.viewer.input({ kind: "text", text: "alice" });
+    await until(() => chrome.methods().includes("Input.insertText"));
+    chrome.emit("Page.javascriptDialogOpening", {
+      url: "https://example.com/",
+      message: "Hi",
+      type: "alert",
+    });
+    // Shown, and answered, at once: not after the input's 25 s.
+    await until(() =>
+      view.states.at(-1)?.windows.find((w) => w.shown)?.id === "tab"
+    );
+    view.viewer.answerDialog(view.states.at(-1)?.dialog?.id ?? -1, true);
+    await until(() => chrome.methods().includes("Page.handleJavaScriptDialog"));
     assertNothingForbidden(chrome);
   } finally {
     await browser.close();

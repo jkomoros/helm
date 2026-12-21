@@ -107,13 +107,18 @@ export class BrowserOffSites extends Error {
  * an agent is told so, rather than its tool waiting on it.
  */
 export class BrowserDialogOpen extends Error {
-  constructor(readonly type: string, readonly site: string | null) {
+  constructor(
+    readonly type: string,
+    readonly site: string | null,
+    note: string | null = null,
+  ) {
     super(
-      `The page${site ? ` on ${site}` : ""} opened ${
-        type === "beforeunload"
-          ? "a dialog asking whether to leave it"
-          : `a JavaScript ${type} dialog`
-      }, which waits for an answer. Agents may not answer one: the user ` +
+      (note ? `${note}\n\n` : "") +
+        `The page${site ? ` on ${site}` : ""} opened ${
+          type === "beforeunload"
+            ? "a dialog asking whether to leave it"
+            : `a JavaScript ${type} dialog`
+        }, which waits for an answer. Agents may not answer one: the user ` +
         "can, in the Browser view of helm's page. Tell them it is waiting, " +
         "and go on without the browser or end your turn.",
     );
@@ -148,6 +153,8 @@ interface Popup {
 
 /** A dialog a page opened, until it is answered. */
 interface OpenDialog {
+  /** Names it, so an answer meant for another is not given to it. */
+  id: number;
   type: ViewDialog["type"];
   message: string;
   defaultPrompt: string;
@@ -207,6 +214,17 @@ const CAST_TRIES = 20;
 /** How long a hand-back waits to see the windows it closed gone, and how often it looks. */
 const CLOSE_WAIT_MS = 2000;
 const CLOSE_LOOK_MS = 100;
+/** The longest each further step of a hand-back waits on Chrome. */
+const SETTLE_STEP_MS = 3000;
+
+/** `work`, or `fallback` if it has not settled within `ms`. */
+function within<T>(ms: number, work: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<T>((resolve) => {
+    timer = setTimeout(resolve, ms, fallback);
+  });
+  return Promise.race([work, late]).finally(() => clearTimeout(timer));
+}
 
 export class Browser implements BrowserView {
   #options: BrowserOptions;
@@ -257,6 +275,13 @@ export class Browser implements BrowserView {
   #shown: string | null = null;
   /** Dialogs open, by the CDP session of the window that opened them. */
   #dialogs = new Map<string, OpenDialog>();
+  /** Dialogs opened so far, which names each. */
+  #dialogCount = 0;
+  /**
+   * A take-over is ending: its windows are being closed, or the tab
+   * cleared. No session takes the tab meanwhile, however long Chrome takes.
+   */
+  #settling = false;
   /** Told the session of each dialog that opens. */
   #dialogListeners = new Set<(session: string) => void>();
 
@@ -347,6 +372,11 @@ export class Browser implements BrowserView {
     sites: readonly string[] | null,
   ): Promise<Page> {
     if (this.#hold) throw new BrowserTakenOver(this.#hold.since);
+    if (this.#settling) {
+      throw new Error(
+        "The user is handing the browser back; try again in a moment.",
+      );
+    }
     if (this.#holder !== null && this.#holder !== sessionId) {
       throw new BrowserBusy(this.#holder);
     }
@@ -364,6 +394,22 @@ export class Browser implements BrowserView {
    * a tab that cannot say where it is is refused.
    */
   act<T>(
+    sessionId: string,
+    sitesNow: () => readonly string[] | null,
+    kind: "navigate" | "use",
+    work: (page: Page) => Promise<T>,
+  ): Promise<T> {
+    return this.#act(sessionId, sitesNow, kind, work).catch((error) => {
+      // A note kept from the holder goes with the dialog's, not instead of
+      // it: the tool tells one or the other.
+      const note = this.#stopped;
+      if (!(error instanceof BrowserDialogOpen) || note === null) throw error;
+      this.#stopped = null;
+      throw new BrowserDialogOpen(error.type, error.site, note);
+    });
+  }
+
+  #act<T>(
     sessionId: string,
     sitesNow: () => readonly string[] | null,
     kind: "navigate" | "use",
@@ -413,16 +459,17 @@ export class Browser implements BrowserView {
 
   /**
    * `work`, or as soon as a dialog opens in the window of CDP session
-   * `session`, a `BrowserDialogOpen`: Chrome answers nothing sent to a page
-   * whose dialog waits.
+   * `session` (`null`: in any window), a `BrowserDialogOpen`: Chrome answers
+   * nothing sent to a page whose dialog waits, nor, often, to a window of
+   * the same site.
    */
-  #unlessDialog<T>(session: string, work: Promise<T>): Promise<T> {
+  #unlessDialog<T>(session: string | null, work: Promise<T>): Promise<T> {
     work.catch(() => {});
     let stop = () => {};
     const opened = new Promise<never>((_resolve, reject) => {
       const listener = (from: string) => {
-        if (from !== session) return;
-        const dialog = this.#dialogs.get(session);
+        if (session !== null && from !== session) return;
+        const dialog = this.#dialogs.get(from);
         reject(
           new BrowserDialogOpen(
             dialog?.type ?? "alert",
@@ -519,7 +566,8 @@ export class Browser implements BrowserView {
       takeOver: () => this.#takeOver(view),
       resume: (secret) => this.#resume(view, secret),
       handBack: () => this.#handBack(view),
-      answerDialog: (accept, text) => this.#answerDialog(view, accept, text),
+      answerDialog: (id, accept, text) =>
+        this.#answerDialog(view, id, accept, text),
       showWindow: (id) => this.#showWindow(view, id),
       close: () => this.#close(view),
     };
@@ -565,6 +613,7 @@ export class Browser implements BrowserView {
     const dialog = page ? this.#dialogs.get(page.session) : undefined;
     if (!dialog) return null;
     return {
+      id: dialog.id,
       type: dialog.type,
       message: dialog.message,
       defaultPrompt: dialog.defaultPrompt,
@@ -702,9 +751,10 @@ export class Browser implements BrowserView {
       const page = this.#shownPage();
       if (!page) return;
       // A dialog is modal, as in Chrome: until it is answered, input to the
-      // page would only wait on it.
-      if (this.#dialogs.has(page.session)) return;
-      await this.#unlessDialog(page.session, this.#carryOut(page, input))
+      // page would only wait on it. One in any window ends the turn: a
+      // window of the same site shares the page's process, and waits too.
+      if (this.#dialogs.size > 0) return;
+      await this.#unlessDialog(null, this.#carryOut(page, input))
         .catch(() => {});
     }).catch(() => {});
   }
@@ -721,8 +771,7 @@ export class Browser implements BrowserView {
       };
       const entry = history.entries[history.currentIndex + step];
       if (
-        entry && this.#generation === generation &&
-        !this.#dialogs.has(page.session)
+        entry && this.#generation === generation && this.#dialogs.size === 0
       ) {
         await send("Page.navigateToHistoryEntry", { entryId: entry.id });
       }
@@ -735,7 +784,12 @@ export class Browser implements BrowserView {
    * The user's answer to the dialog in the window their view shows: theirs
    * alone, in its turn, as a click on Chrome's own dialog would be.
    */
-  #answerDialog(view: OpenView, accept: boolean, text?: string): void {
+  #answerDialog(
+    view: OpenView,
+    id: number,
+    accept: boolean,
+    text?: string,
+  ): void {
     const hold = this.#hold;
     if (!hold || hold.view !== view) return;
     hold.lastInput = this.#now();
@@ -744,7 +798,8 @@ export class Browser implements BrowserView {
       if (this.#hold?.view !== view || this.#generation !== generation) return;
       const page = this.#shownPage();
       const dialog = page ? this.#dialogs.get(page.session) : undefined;
-      if (!page || !dialog) return;
+      // Only the dialog the user read: another may have taken its place.
+      if (!page || !dialog || dialog.id !== id) return;
       await page.cdp.send("Page.handleJavaScriptDialog", {
         accept,
         ...(dialog.type === "prompt" && accept && text !== undefined
@@ -854,18 +909,19 @@ export class Browser implements BrowserView {
       ).map((target) => target.targetId);
     };
     try {
-      const open = await others();
-      if (open.length === 0) return true;
-      await Promise.all(
-        open.map((targetId) =>
-          launched.cdp.send("Target.closeTarget", { targetId }).catch(() => {})
-        ),
-      );
+      // Each look lists every window anew: one opened meanwhile is closed,
+      // and seen gone, too.
+      const asked = new Set<string>();
       const until = this.#now() + (this.#options.closeWaitMs ?? CLOSE_WAIT_MS);
       for (;;) {
-        const left = (await others()).filter((id) => open.includes(id));
-        if (left.length === 0) return true;
+        const open = await others();
+        if (open.length === 0) return true;
         if (this.#now() >= until) return false;
+        for (const targetId of open) {
+          if (asked.has(targetId)) continue;
+          asked.add(targetId);
+          launched.cdp.send("Target.closeTarget", { targetId }).catch(() => {});
+        }
         await new Promise((resolve) => setTimeout(resolve, CLOSE_LOOK_MS));
       }
     } catch {
@@ -931,17 +987,33 @@ export class Browser implements BrowserView {
     clearTimeout(this.#holdTimer);
     this.#lastFrame = null;
     const page = this.#page;
+    const generation = this.#generation;
     // Every window but the tab is closed, and seen gone, before the session
     // it set aside can act again: it knows one tab, kept to its sites. If
-    // one will not close, the tab is cleared instead.
-    const closed = reason === "chrome" || !page || await this.#closeWindows();
-    if (!closed && page) {
-      await page.cdp.send("Page.navigate", { url: "about:blank" }, page.session)
-        .catch(() => {});
+    // one will not close, the tab is cleared instead. Each step has a
+    // deadline well inside one turn's, and no session takes the tab until
+    // they are done.
+    this.#settling = true;
+    let closed = true;
+    let url = "";
+    try {
+      const closeWaitMs = this.#options.closeWaitMs ?? CLOSE_WAIT_MS;
+      closed = reason === "chrome" || !page ||
+        await within(closeWaitMs + SETTLE_STEP_MS, this.#closeWindows(), false);
+      if (!closed && page) {
+        await within(
+          SETTLE_STEP_MS,
+          page.cdp.send("Page.navigate", { url: "about:blank" }, page.session)
+            .catch(() => {}),
+          undefined,
+        );
+      }
+      url = reason === "chrome" || !page
+        ? ""
+        : await within(SETTLE_STEP_MS, page.url().catch(() => ""), "");
+    } finally {
+      this.#settling = false;
     }
-    const url = reason === "chrome" || !page
-      ? ""
-      : await page.url().catch(() => "");
     const origin = originOf(url);
     const where = closed
       ? `The tab is on ${origin ?? "a page with no web address"}.`
@@ -965,14 +1037,17 @@ export class Browser implements BrowserView {
     this.#tellViews();
     // The other views were sent nothing while the user held it: a cast
     // started afresh sends them the page as it is now.
-    const casting = this.#castOn;
-    this.#castOn = null;
-    if (casting) {
-      await casting.cdp.send("Page.stopScreencast", {}, casting.session)
-        .catch(() => {});
+    // Not if another take-over began meanwhile: its cast is its own.
+    if (this.#generation === generation) {
+      const casting = this.#castOn;
+      this.#castOn = null;
+      if (casting) {
+        await casting.cdp.send("Page.stopScreencast", {}, casting.session)
+          .catch(() => {});
+      }
+      this.#retiring = false;
+      if (page && this.#views.size > 0) await this.#cast(page).catch(() => {});
     }
-    this.#retiring = false;
-    if (page && this.#views.size > 0) await this.#cast(page).catch(() => {});
     this.#changed();
     this.#emit({
       type: "end",
@@ -1132,6 +1207,7 @@ export class Browser implements BrowserView {
         if (!from || (from !== page.session && !popup)) return;
         const type = String(params.type);
         this.#dialogs.set(from, {
+          id: ++this.#dialogCount,
           type: (DIALOG_TYPES.has(type) ? type : "alert") as OpenDialog["type"],
           message: String(params.message ?? "").slice(0, DIALOG_TEXT_MAX),
           defaultPrompt: String(params.defaultPrompt ?? "").slice(

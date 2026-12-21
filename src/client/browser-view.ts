@@ -251,8 +251,11 @@ export class BrowserViewElement extends LitElement {
 
   #answer(accept: boolean): void {
     const field = this.querySelector<HTMLInputElement>(".browser-dialog-text");
+    const dialog = this.#dialog;
+    if (!dialog) return;
     this.#control({
       kind: "dialog",
+      id: dialog.id,
       accept,
       ...(field && accept ? { text: field.value } : {}),
     });
@@ -552,7 +555,7 @@ export class BrowserViewElement extends LitElement {
         ${this.#windows.map((each) =>
           html`
             <button
-              class="${each.shown ? "shown" : ""}"
+              class="${each.shown ? "primary" : ""}"
               aria-pressed="${each.shown}"
               title="${each.tab
                 ? "The tab sessions use"

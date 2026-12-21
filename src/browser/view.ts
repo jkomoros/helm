@@ -47,8 +47,8 @@ export type ViewControl =
   | { kind: "take-over" }
   | { kind: "resume"; secret: string }
   | { kind: "hand-back" }
-  /** Answers the dialog open in the window shown, as its OK or Cancel. */
-  | { kind: "dialog"; accept: boolean; text?: string }
+  /** Answers dialog `id`, open in the window shown, as its OK or Cancel. */
+  | { kind: "dialog"; id: number; accept: boolean; text?: string }
   /** Shows another of the windows open, and sends input there. */
   | { kind: "window"; id: string };
 
@@ -70,6 +70,8 @@ export interface ViewHold {
 
 /** A dialog a page opened (`alert`, `confirm`, `prompt`, or leaving it). */
 export interface ViewDialog {
+  /** Names it: an answer says which dialog it is for. */
+  id: number;
   type: "alert" | "confirm" | "prompt" | "beforeunload";
   /** What the page said, cut to `DIALOG_TEXT_MAX`. */
   message: string;
@@ -133,10 +135,11 @@ export interface Viewer {
   /** Gives the browser back, if this view holds it. */
   handBack(): Promise<void>;
   /**
-   * Answers the dialog open in the window this view shows, if it holds the
-   * browser; dropped otherwise. `text` is a prompt's answer.
+   * Answers dialog `id`, if it is the one open in the window this view
+   * shows and this view holds the browser; dropped otherwise. `text` is a
+   * prompt's answer.
    */
-  answerDialog(accept: boolean, text?: string): void;
+  answerDialog(id: number, accept: boolean, text?: string): void;
   /** Shows another window open during the hold, if this view holds it. */
   showWindow(id: string): void;
   /** The view is gone. A hold it had waits a while for it to come back. */
@@ -255,14 +258,16 @@ export function parseViewControl(raw: unknown): ViewControl | null {
           /^[0-9a-f]{64}$/.test(given.secret)
         ? { kind: "resume", secret: given.secret }
         : null;
-    case "dialog":
-      if (typeof given.accept !== "boolean") return null;
+    case "dialog": {
+      const id = number(given.id, Number.MAX_SAFE_INTEGER);
+      if (typeof given.accept !== "boolean" || id === null) return null;
       if (given.text === undefined) {
-        return { kind: "dialog", accept: given.accept };
+        return { kind: "dialog", id, accept: given.accept };
       }
       return typeof given.text === "string" && given.text.length <= TEXT_MAX
-        ? { kind: "dialog", accept: given.accept, text: given.text }
+        ? { kind: "dialog", id, accept: given.accept, text: given.text }
         : null;
+    }
     case "window":
       return typeof given.id === "string" && /^[\w-]{1,64}$/.test(given.id)
         ? { kind: "window", id: given.id }

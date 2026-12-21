@@ -203,7 +203,9 @@ then uses as you: for the sites a fetch sees signed out. It is off until the
 config has `"browser": { "enabled": true }`.
 
 **Browser**, in the header's menu, shows it in helm's page, where you sign in to
-sites and can watch a session at work, from wherever you have helm open.
+sites and can watch a session at work, from wherever you have helm open. Take it
+over to act there; **Enter a secret** types or fills a password or one-time code
+from your phone's own password manager, unseen by sessions and unkept by helm.
 
 No session may use it until you say so. A session that needs it asks, with a
 card naming the sites it wants and why; your yes keeps it to those sites. Or
@@ -1452,11 +1454,17 @@ A session the human allows acts in a Chrome they are signed in to
   no other view is sent a frame. A session hands a step over to the user
   (`browser_hand_over`); only the user's own tap in helm's page takes the
   browser over, never a token or another agent, and the session is told only the
-  site the tab was left on.
+  site the tab was left on. A secret entered with **Enter a secret** goes key by
+  key (or as one fill) to the site the view showed, and only while the page is
+  still there; it is written to no log, event, store or error, no snapshot
+  carries a password field's value, and a page it was entered in goes back to a
+  session only on the user's yes, or cleared.
 - **Not enforced:** an agent running as the same user can start a Chrome of its
-  own on the profile directory, as it can read `data/local-key`. The grant stops
-  an agent that does not go looking. Sign in there only to accounts you would
-  let these agents use.
+  own on the profile directory, as it can read `data/local-key` and so open the
+  Browser view as the user and take it over. The grant stops an agent that does
+  not go looking, and secret mode keeps a secret from agents using helm's tools,
+  from other views and from helm's logs, not from an agent set on attacking
+  helm. Sign in there only to accounts you would let these agents use.
 - **Known gaps:** the menu's grant is for every site. Named sites bound where
   the tab goes, not what a page there loads or sends to. An allowed site is
   itself somewhere to send things, and a page the agent reads can try to talk it

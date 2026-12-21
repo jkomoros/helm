@@ -21,6 +21,7 @@ import {
   outline,
   OUTLINE_MAX,
   Page,
+  secretField,
 } from "../src/browser/page.ts";
 import {
   dragInput,
@@ -28,6 +29,7 @@ import {
   keyInputs,
   parseBrowserInput,
   parseViewControl,
+  secretCommands,
   tapInputs,
   type ViewState,
 } from "../src/browser/view.ts";
@@ -685,6 +687,7 @@ Deno.test("a take-over waits for the tool at work, then sessions are refused unt
     session: "one",
     reason: "handed-back",
     origin: "https://example.com",
+    cleared: false,
   }]);
   const after = await tools.get("browser_snapshot")!.run({});
   assert(!after.isError, after.text);
@@ -2230,4 +2233,668 @@ Deno.test("a dialog in the tab does not leave the user's input to a window of th
   } finally {
     await browser.close();
   }
+});
+
+// Slice 3: secrets (`docs/design/browser-remote.md`, layer 4).
+
+Deno.test("a view sends a secret only as the secret kind, and asks secret mode and a hand-back's answer plainly", () => {
+  assertEquals(parseBrowserInput({ kind: "secret", text: "h" }), {
+    kind: "secret",
+    text: "h",
+  });
+  assertEquals(parseBrowserInput({ kind: "secret", text: "" }), null);
+  assertEquals(
+    parseBrowserInput({ kind: "secret", text: "x".repeat(5000) }),
+    null,
+  );
+  assertEquals(parseBrowserInput({ kind: "secret", text: 7 }), null);
+  assertEquals(parseViewControl({ kind: "secret-mode", on: true }), {
+    kind: "secret-mode",
+    on: true,
+  });
+  assertEquals(parseViewControl({ kind: "secret-mode", on: "yes" }), null);
+  assertEquals(parseViewControl({ kind: "hand-back", clean: true }), {
+    kind: "hand-back",
+    clean: true,
+  });
+  assertEquals(parseViewControl({ kind: "hand-back", clear: true }), {
+    kind: "hand-back",
+    clear: true,
+  });
+  assertEquals(parseViewControl({ kind: "hand-back", clean: "yes" }), {
+    kind: "hand-back",
+  });
+});
+
+Deno.test("a typed character goes in as that key; a fill as one committed text, never split", () => {
+  assertEquals(secretCommands("h"), [
+    ["Input.dispatchKeyEvent", {
+      type: "keyDown",
+      key: "h",
+      code: "KeyH",
+      windowsVirtualKeyCode: 72,
+      nativeVirtualKeyCode: 72,
+      text: "h",
+    }],
+    ["Input.dispatchKeyEvent", {
+      type: "keyUp",
+      key: "h",
+      code: "KeyH",
+      windowsVirtualKeyCode: 72,
+      nativeVirtualKeyCode: 72,
+    }],
+  ]);
+  assertEquals(secretCommands("7")[0][1].code, "Digit7");
+  // One character however many UTF-16 units: still one key.
+  assertEquals(secretCommands("😀").length, 2);
+  assertEquals(secretCommands("😀")[0][1].text, "😀");
+  assertEquals(secretCommands("hunter2"), [
+    ["Input.insertText", { text: "hunter2" }],
+  ]);
+});
+
+Deno.test("a password field, or a field for a one-time code, is a place for a secret", () => {
+  assertEquals(secretField("INPUT", ["type", "password"]), "password");
+  assertEquals(secretField("input", ["TYPE", "Password"]), "password");
+  assertEquals(
+    secretField("INPUT", ["type", "text", "autocomplete", "one-time-code"]),
+    "one-time-code",
+  );
+  assertEquals(
+    secretField("INPUT", ["autocomplete", "username current-password"]),
+    "password",
+  );
+  assertEquals(secretField("INPUT", ["type", "email"]), null);
+  assertEquals(secretField("TEXTAREA", ["type", "password"]), null);
+});
+
+Deno.test("a snapshot never carries a password field's value, nor one whose field cannot say", async () => {
+  const nodes: AxNode[] = [
+    { nodeId: "1", role: { value: "RootWebArea" }, childIds: ["2", "3", "4"] },
+    {
+      nodeId: "2",
+      role: { value: "textbox" },
+      name: { value: "Email" },
+      value: { value: "alice@example.com" },
+      backendDOMNodeId: 11,
+    },
+    {
+      nodeId: "3",
+      role: { value: "textbox" },
+      name: { value: "Password" },
+      value: { value: "hunter2" },
+      backendDOMNodeId: 12,
+    },
+    {
+      nodeId: "4",
+      role: { value: "textbox" },
+      name: { value: "Gone" },
+      value: { value: "s3cret-gone" },
+      backendDOMNodeId: 13,
+    },
+  ];
+  const asked: number[] = [];
+  const cdp: Cdp = new Cdp((text) => {
+    const { id, method, params } = JSON.parse(text);
+    const reply = (message: Json) =>
+      queueMicrotask(() => cdp.receive(JSON.stringify({ id, ...message })));
+    if (method === "Accessibility.getFullAXTree") reply({ result: { nodes } });
+    else if (method === "DOM.describeNode") {
+      asked.push(params.backendNodeId);
+      if (params.backendNodeId === 13) {
+        reply({ error: { message: "No node with given id found" } });
+      } else {
+        reply({
+          result: {
+            node: {
+              nodeName: "INPUT",
+              attributes: params.backendNodeId === 12
+                ? ["type", "password", "value", "hunter2"]
+                : ["type", "email"],
+            },
+          },
+        });
+      }
+    } else reply({ result: {} });
+  });
+  const text = await new Page(cdp, "tab").snapshot();
+  assert(text.includes('textbox "Email" value="alice@example.com"'), text);
+  assert(text.includes('textbox "Password" [ref=12]'), text);
+  assert(!text.includes("hunter2"), text);
+  assert(!text.includes("s3cret-gone"), text);
+  assertEquals(asked.sort(), [11, 12, 13], "every valued field, at once");
+  cdp.close();
+});
+
+/**
+ * A Chrome whose tab is at `state.url`, which a navigation changes, and
+ * whose focused element is `state.focus` after a tap.
+ */
+function secretChrome(more: Record<string, (params: Json) => Json> = {}) {
+  const state = {
+    url: "https://example.com/login",
+    focus: null as string[] | null,
+    blankWorks: true,
+  };
+  const chrome: ReturnType<typeof fakeChrome> = fakeChrome({
+    "Page.getFrameTree": () => ({
+      frameTree: { frame: { id: "main", url: state.url } },
+    }),
+    "Page.navigate": (params) => {
+      if (params.url !== "about:blank" || state.blankWorks) {
+        state.url = String(params.url);
+      }
+      queueMicrotask(() => chrome.emit("Page.loadEventFired", {}));
+      return {};
+    },
+    "DOM.getDocument": () => ({ root: { nodeId: 1 } }),
+    "DOM.querySelector": () => ({ nodeId: state.focus ? 9 : 0 }),
+    "DOM.describeNode": (params) => ({
+      node: {
+        nodeName: "INPUT",
+        attributes: params.nodeId === 9 ? state.focus ?? [] : [],
+      },
+    }),
+    ...more,
+  });
+  return { chrome, state };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
+
+Deno.test("a secret goes only to the site shown as secret mode began, key by key or as one fill, told to no other view", async () => {
+  const { chrome, state } = secretChrome();
+  const browser = browserOn(chrome);
+  const view = viewOf(browser);
+  const other = viewOf(browser);
+  await view.viewer.takeOver();
+
+  // Before secret mode, a secret is dropped.
+  view.viewer.input({ kind: "secret", text: "x" });
+  await settle();
+  assert(!chrome.methods().includes("Input.dispatchKeyEvent"));
+
+  view.viewer.secretMode(true);
+  await until(() => view.hold?.secret !== null);
+  assertEquals(view.hold?.secret, { origin: "https://example.com" });
+  assertEquals(view.hold?.tainted, true);
+  assertEquals(other.hold?.secret, null, "no other view is told");
+  assertEquals(other.hold?.tainted, false);
+
+  // Another view, even the user's own, sends nothing.
+  other.viewer.input({ kind: "secret", text: "z" });
+  view.viewer.input({ kind: "secret", text: "h" });
+  view.viewer.input({ kind: "secret", text: "unter2" });
+  await until(() => chrome.methods().includes("Input.insertText"));
+  const put = chrome.sent.filter(({ method }) =>
+    method === "Input.dispatchKeyEvent" || method === "Input.insertText"
+  ).map(({ method, params }) => [method, params.type ?? "", params.text]);
+  assertEquals(put, [
+    ["Input.dispatchKeyEvent", "keyDown", "h"],
+    ["Input.dispatchKeyEvent", "keyUp", undefined],
+    ["Input.insertText", "", "unter2"],
+  ]);
+
+  // The page went elsewhere: nothing more is sent, and the view is told.
+  state.url = "https://evil.example.net/";
+  const before = chrome.sent.length;
+  view.viewer.input({ kind: "secret", text: "more" });
+  await until(() => view.hold?.secret === null);
+  assert(view.hold?.secretEnded?.includes("https://evil.example.net"));
+  assert(
+    !chrome.sent.slice(before).some(({ method }) =>
+      method === "Input.insertText"
+    ),
+  );
+  view.viewer.input({ kind: "secret", text: "again" });
+  await settle();
+  assert(
+    !chrome.sent.slice(before).some(({ method }) =>
+      method === "Input.insertText"
+    ),
+  );
+  await browser.close();
+});
+
+Deno.test("after a tap, a focused password or code field is a hint, asked with nothing enabled", async () => {
+  const { chrome, state } = secretChrome();
+  const browser = browserOn(chrome);
+  const view = viewOf(browser);
+  await view.viewer.takeOver();
+  state.focus = ["type", "password"];
+  for (const input of tapInputs(10, 10)) view.viewer.input(input);
+  await until(() => view.hold?.focus === "password");
+  state.focus = ["autocomplete", "one-time-code"];
+  for (const input of tapInputs(10, 20)) view.viewer.input(input);
+  await until(() => view.hold?.focus === "one-time-code");
+  state.focus = null;
+  for (const input of tapInputs(10, 30)) view.viewer.input(input);
+  await until(() => view.hold?.focus === null);
+  assert(chrome.methods().includes("DOM.querySelector"));
+  assert(!chrome.methods().includes("DOM.enable"));
+  assert(!chrome.methods().some((method) => method.startsWith("Runtime")));
+  // A hint, never a gate: secret mode starts with no such field focused.
+  view.viewer.secretMode(true);
+  await until(() => view.hold?.secret !== null);
+  await browser.close();
+});
+
+Deno.test("a hold a secret was entered in goes back only with the user's yes, or cleared", async () => {
+  const { chrome, state } = secretChrome();
+  const browser = browserOn(chrome);
+  await browser.page("one");
+  const ends: unknown[] = [];
+  browser.onHold((change) => {
+    if (change.type === "end") ends.push(change);
+  });
+  const view = viewOf(browser);
+  await view.viewer.takeOver();
+  view.viewer.secretMode(true);
+  await until(() => view.hold?.tainted === true);
+
+  // Hand back with no answer: still held.
+  await view.viewer.handBack();
+  assert(browser.hold() !== null, "a tainted page needs the user's yes");
+  await view.viewer.handBack({ clean: true });
+  assertEquals(browser.hold(), null);
+  assertEquals(
+    browser.takeReturned("one"),
+    "The user handed the browser back. The tab is on https://example.com.",
+  );
+  assertEquals((ends[0] as { cleared: boolean }).cleared, false);
+
+  // Again, cleared first at the user's word.
+  await view.viewer.takeOver();
+  assertEquals(view.hold?.tainted, false, "a new hold starts clean");
+  view.viewer.secretMode(true);
+  await until(() => view.hold?.tainted === true);
+  await view.viewer.handBack({ clear: true });
+  assertEquals(state.url, "about:blank");
+  assert(browser.takeReturned("one")?.includes("cleared the page"));
+  assertEquals((ends[1] as { cleared: boolean }).cleared, true);
+  await browser.close();
+});
+
+Deno.test("a hold that ends by itself after a secret clears the page before any session acts", async () => {
+  let now = 1_000_000;
+  const { chrome, state } = secretChrome();
+  const browser = new Browser({
+    executable: "chrome",
+    profileDir: Deno.makeTempDirSync({ prefix: "helm-browser-" }),
+    launch: chrome.launch,
+    settleMs: 0,
+    now: () => now,
+    takeOver: { idleMs: 40, totalMs: 10_000, graceMs: 20 },
+  });
+  const tools = toolsFor(browser, "one");
+  assert(!(await tools.get("browser_snapshot")!.run({})).isError);
+  const view = viewOf(browser);
+  await view.viewer.takeOver();
+  view.viewer.secretMode(true);
+  await until(() => view.hold?.tainted === true);
+  // The view goes away (the phone locked) and never comes back.
+  view.viewer.close();
+  now += 30;
+  await until(() => browser.hold() === null);
+  assertEquals(state.url, "about:blank");
+  const after = await tools.get("browser_snapshot")!.run({});
+  assert(!after.isError, after.text);
+  assert(
+    after.text.startsWith(
+      "The user's take-over of the browser ended (their view went away). " +
+        "A secret was entered during it, so the page was cleared",
+    ),
+    after.text,
+  );
+
+  // A clearing that does not take leaves the tab to be gone from first.
+  state.url = "https://example.com/login";
+  state.blankWorks = false;
+  const again = viewOf(browser);
+  await again.viewer.takeOver();
+  again.viewer.secretMode(true);
+  await until(() => again.hold?.tainted === true);
+  again.viewer.close();
+  now += 30;
+  await until(() => browser.hold() === null);
+  const told = await tools.get("browser_snapshot")!.run({});
+  assert(told.isError);
+  assert(told.text.includes("could not be cleared"), told.text);
+  const still = await tools.get("browser_screenshot")!.run({});
+  assert(still.isError);
+  assert(still.text.includes("browser_navigate"), still.text);
+  // A jump within the page is not leaving it.
+  assert(
+    !(await tools.get("browser_navigate")!.run({
+      url: "https://example.com/login#top",
+    })).isError,
+  );
+  assert((await tools.get("browser_snapshot")!.run({})).isError);
+  assert(
+    !(await tools.get("browser_navigate")!.run({ url: "https://example.com/" }))
+      .isError,
+  );
+  assert(!(await tools.get("browser_snapshot")!.run({})).isError);
+  await browser.close();
+});
+
+/** Every file under `dir`, whole. */
+function filesUnder(dir: string): Uint8Array[] {
+  const files: Uint8Array[] = [];
+  for (const entry of Deno.readDirSync(dir)) {
+    const path = `${dir}/${entry.name}`;
+    if (entry.isDirectory) files.push(...filesUnder(path));
+    else if (entry.isFile) files.push(Deno.readFileSync(path));
+  }
+  return files;
+}
+
+function holds(haystack: Uint8Array, needle: Uint8Array): boolean {
+  outer: for (let at = 0; at + needle.length <= haystack.length; at++) {
+    for (let k = 0; k < needle.length; k++) {
+      if (haystack[at + k] !== needle[k]) continue outer;
+    }
+    return true;
+  }
+  return false;
+}
+
+Deno.test("helm writes a secret nowhere: not in its data, nor its output, through errors, a dropped view and a restart", async () => {
+  const SECRET = "Zq7!sentinel-Pw-41x";
+  const PROMPT = "prompt-sentinel-9Kd";
+  const data = Deno.makeTempDirSync({ prefix: "helm-secret-" });
+  const captured: string[] = [];
+  const console_ = { ...console };
+  const writes = {
+    out: Deno.stdout.write,
+    outSync: Deno.stdout.writeSync,
+    err: Deno.stderr.write,
+    errSync: Deno.stderr.writeSync,
+  };
+  const decoder = new TextDecoder();
+  for (const name of ["log", "info", "warn", "error", "debug"] as const) {
+    console[name] = (...args: unknown[]) =>
+      captured.push(args.map((arg) => Deno.inspect(arg)).join(" "));
+  }
+  Deno.stdout.write = (bytes: Uint8Array) => {
+    captured.push(decoder.decode(bytes));
+    return Promise.resolve(bytes.length);
+  };
+  Deno.stdout.writeSync = (bytes: Uint8Array) => {
+    captured.push(decoder.decode(bytes));
+    return bytes.length;
+  };
+  Deno.stderr.write = Deno.stdout.write;
+  Deno.stderr.writeSync = Deno.stdout.writeSync;
+
+  // The page holds the secret in a password field once it is filled.
+  let filled = "";
+  let fills = 0;
+  const { chrome } = secretChrome({
+    // Chrome refuses one fill, and says what it was given.
+    "Input.insertText": (params) => {
+      filled += String(params.text);
+      if (fills++ === 0) {
+        throw new Error(`Cannot insert ${params.text}`);
+      }
+      return {};
+    },
+    "Input.dispatchKeyEvent": (params) => {
+      if (params.type === "keyDown") filled += String(params.text ?? "");
+      return {};
+    },
+    "Accessibility.getFullAXTree": () => ({
+      nodes: [{
+        nodeId: "1",
+        role: { value: "textbox" },
+        name: { value: "Password" },
+        value: { value: filled },
+        backendDOMNodeId: 5,
+      }],
+    }),
+    "DOM.describeNode": () => ({
+      node: { nodeName: "INPUT", attributes: ["type", "password"] },
+    }),
+  });
+  const browserOf = (launch: () => Launched) =>
+    new Browser({
+      executable: "chrome",
+      profileDir: `${data}/profile`,
+      launch,
+      settleMs: 0,
+    });
+  let browser = browserOf(chrome.launch);
+  const driver = new FakeDriver();
+  const config = {
+    profiles: ["~/.claude"],
+    defaultProfile: "~/.claude",
+    defaultMode: "auto",
+    defaultSandbox: false,
+    idleReleaseMinutes: 0,
+    dataDir: data,
+  };
+  const hostOn = (store: Store) =>
+    new AgentHost({
+      store,
+      browser,
+      drivers: [driver],
+      config,
+      resolveRepo: (cwd) => ({ repoRoot: cwd, externalGitDir: null }),
+    });
+  let store = new Store(`${data}/helm.db`);
+  let host = hostOn(store);
+  try {
+    await host.start();
+    const command = (body: Record<string, unknown>) => {
+      const message = parseClientMessage(
+        JSON.stringify({
+          type: "command",
+          command: { id: crypto.randomUUID(), ...body },
+        }),
+        "alice@example.com",
+      );
+      assert(message.type === "command");
+      return host.execute(message.command);
+    };
+    const started = await command({
+      kind: "start",
+      cwd: data,
+      prompt: "hi",
+      trustDirectory: true,
+    });
+    const sessionId = started.sessionId!;
+    await command({ kind: "set-browser", sessionId, allowed: true });
+    const call = driver.calls.findLast((each) =>
+      each.method === "startSession" && each.id === sessionId
+    );
+    assert(call?.method === "startSession");
+    const tools = new Map(
+      (call.input.tools ?? []).map((tool): [string, SessionTool] => [
+        tool.name,
+        tool,
+      ]),
+    );
+    assert(!(await tools.get("browser_snapshot")!.run({})).isError);
+
+    const web = served(host);
+    try {
+      const open = async () => {
+        const socket = await web.open();
+        const got: Record<string, unknown>[] = [];
+        socket.onmessage = (event) => {
+          if (typeof event.data === "string") got.push(JSON.parse(event.data));
+        };
+        return { socket, got };
+      };
+      const first = await open();
+      first.socket.send(JSON.stringify({ kind: "take-over" }));
+      await until(() => first.got.some((m) => m.type === "held"));
+      const held = String(first.got.find((m) => m.type === "held")!.secret);
+      first.socket.send(JSON.stringify({ kind: "secret-mode", on: true }));
+      await until(() =>
+        first.got.some((m) =>
+          (m.hold as { secret?: unknown } | null)?.secret !== null &&
+          m.type === "state" && m.hold !== null
+        )
+      );
+      // Typed, key by key; then a fill Chrome refuses, naming it.
+      for (const character of SECRET.slice(0, 2)) {
+        first.socket.send(JSON.stringify({ kind: "secret", text: character }));
+      }
+      first.socket.send(
+        JSON.stringify({ kind: "secret", text: SECRET.slice(2) }),
+      );
+      // A malformed message carrying it is dropped, unlogged.
+      first.socket.send(`{"kind":"secret","text":"${SECRET}`);
+      first.socket.send(
+        JSON.stringify({ kind: "secret", text: SECRET + "x".repeat(5000) }),
+      );
+      await until(() => filled.includes(SECRET.slice(2)));
+      // A prompt answered with text of its own.
+      chrome.emit("Page.javascriptDialogOpening", {
+        url: "https://example.com/login",
+        message: "Name?",
+        type: "prompt",
+      });
+      await until(() =>
+        first.got.some((m) =>
+          (m.dialog as { type?: string } | null)?.type === "prompt"
+        )
+      );
+      const dialog = first.got.findLast((m) => m.dialog)!.dialog as {
+        id: number;
+      };
+      first.socket.send(
+        JSON.stringify({
+          kind: "dialog",
+          id: dialog.id,
+          accept: true,
+          text: PROMPT,
+        }),
+      );
+      await until(() =>
+        chrome.methods().includes("Page.handleJavaScriptDialog")
+      );
+
+      // The phone drops its socket, comes back, and resumes.
+      first.socket.close();
+      await until(() => browser.hold()?.by === "local" && true);
+      const second = await open();
+      second.socket.send(JSON.stringify({ kind: "resume", secret: held }));
+      await until(() => second.got.some((m) => m.type === "held"));
+      // Secret mode ended with the view: it is started again.
+      second.socket.send(JSON.stringify({ kind: "secret-mode", on: true }));
+      await until(() =>
+        second.got.some((m) =>
+          m.type === "state" &&
+          (m.hold as { secret?: unknown } | null)?.secret
+        )
+      );
+      second.socket.send(
+        JSON.stringify({ kind: "secret", text: "!" + SECRET }),
+      );
+      await until(() => filled.includes("!" + SECRET));
+      second.socket.send(JSON.stringify({ kind: "hand-back", clean: true }));
+      await until(() => browser.hold() === null);
+      second.socket.close();
+    } finally {
+      await web.stop();
+    }
+    // The session reads the page: the password's value is not in it.
+    const read = await tools.get("browser_snapshot")!.run({});
+    assert(!read.isError, read.text);
+    assert(!read.text.includes(SECRET), read.text);
+
+    // Chrome goes, and helm restarts on the same data.
+    chrome.quit();
+    await browser.close();
+    await host.stop();
+    store.close();
+    store = new Store(`${data}/helm.db`);
+    browser = browserOf(fakeChrome().launch);
+    host = hostOn(store);
+    await host.start();
+  } finally {
+    await browser.close();
+    await host.stop();
+    store.close();
+    Object.assign(console, console_);
+    Deno.stdout.write = writes.out;
+    Deno.stdout.writeSync = writes.outSync;
+    Deno.stderr.write = writes.err;
+    Deno.stderr.writeSync = writes.errSync;
+  }
+  assert(filled.includes(SECRET), "the secret did reach the page");
+  const encoder = new TextEncoder();
+  const files = filesUnder(data);
+  assert(files.length > 0);
+  for (const needle of [SECRET, SECRET.slice(2), PROMPT]) {
+    const bytes = encoder.encode(needle);
+    assert(!files.some((file) => holds(file, bytes)), `${needle} in a file`);
+    assert(!captured.some((text) => text.includes(needle)), `${needle} output`);
+  }
+});
+
+Deno.test("a field a secret was entered in is never shown in a snapshot, even revealed, nor a code field", async () => {
+  const { chrome, state } = secretChrome({
+    "Accessibility.getFullAXTree": () => ({
+      nodes: [
+        { nodeId: "1", role: { value: "RootWebArea" }, childIds: ["2", "3"] },
+        {
+          nodeId: "2",
+          role: { value: "textbox" },
+          name: { value: "Password" },
+          value: { value: "hunter2" },
+          backendDOMNodeId: 21,
+        },
+        {
+          nodeId: "3",
+          role: { value: "textbox" },
+          name: { value: "Code" },
+          value: { value: "424242" },
+          backendDOMNodeId: 22,
+        },
+      ],
+    }),
+    // The page revealed the password as text; the code field is text too.
+    "DOM.describeNode": (params) =>
+      params.nodeId === 9
+        ? {
+          node: {
+            nodeName: "INPUT",
+            attributes: ["type", "password"],
+            backendNodeId: 21,
+          },
+        }
+        : {
+          node: {
+            nodeName: "INPUT",
+            attributes: params.backendNodeId === 22
+              ? ["type", "text", "autocomplete", "one-time-code"]
+              : ["type", "text"],
+          },
+        },
+  });
+  state.focus = ["type", "password"];
+  const browser = browserOn(chrome);
+  const tools = toolsFor(browser, "one");
+  assert(!(await tools.get("browser_snapshot")!.run({})).isError);
+  const view = viewOf(browser);
+  await view.viewer.takeOver();
+  view.viewer.secretMode(true);
+  await until(() => view.hold?.secret !== null);
+  await until(() => view.hold?.focus === "password");
+  // The view goes and comes back: its secret mode does not come with it.
+  const secret = await view.viewer.takeOver();
+  view.viewer.close();
+  const back = viewOf(browser);
+  assert(await back.viewer.resume(secret));
+  assertEquals(back.hold?.secret, null);
+  assert(back.hold?.secretEnded?.includes("went away"));
+  await back.viewer.handBack({ clean: true });
+  const read = await tools.get("browser_snapshot")!.run({});
+  assert(!read.isError, read.text);
+  assert(!read.text.includes("hunter2"), read.text);
+  assert(!read.text.includes("424242"), read.text);
+  await browser.close();
 });

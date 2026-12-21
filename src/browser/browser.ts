@@ -22,7 +22,7 @@
  */
 
 import { launch, type Launched, type LaunchOptions } from "./cdp.ts";
-import { type Connection, Page } from "./page.ts";
+import { type Connection, Page, type SecretField } from "./page.ts";
 import { siteAllows } from "./sites.ts";
 import {
   type BrowserFrame,
@@ -30,6 +30,7 @@ import {
   type BrowserView,
   DIALOG_TEXT_MAX,
   inputCommand,
+  secretCommands,
   type ViewDialog,
   type Viewer,
   type ViewerEvents,
@@ -83,6 +84,8 @@ export type HoldChange =
     reason: HoldEnd;
     /** The scheme and host the tab was left on, or null. */
     origin: string | null;
+    /** The page was cleared as it ended: a secret was entered in it. */
+    cleared: boolean;
   };
 
 /** The user has the browser in their hands. */
@@ -121,6 +124,20 @@ export class BrowserDialogOpen extends Error {
         }, which waits for an answer. Agents may not answer one: the user ` +
         "can, in the Browser view of helm's page. Tell them it is waiting, " +
         "and go on without the browser or end your turn.",
+    );
+  }
+}
+
+/**
+ * The user entered a secret in the tab, and its page could not be cleared
+ * when their take-over ended without them: only a way off it is let through.
+ */
+export class BrowserUnclean extends Error {
+  constructor() {
+    super(
+      "The user entered a secret in the browser, and the page could not be " +
+        "cleared when their take-over ended. Go to a page with " +
+        "browser_navigate before anything else.",
     );
   }
 }
@@ -182,11 +199,28 @@ interface Hold {
   awaySince: number | null;
   /** The session it set aside, if one held the browser. */
   session: string | null;
+  /**
+   * The holder's view is entering a secret into `page`, which was on
+   * `origin` as it began: what it types goes there and nowhere else.
+   */
+  secretMode: { origin: string | null; page: Page } | null;
+  /** A secret was entered during the hold (`docs/browser.md`, "Secrets"). */
+  tainted: boolean;
+  /** What had focus after the user's last tap, if a place for a secret. */
+  focus: SecretField | null;
+  /** Why secret mode ended without the view asking, until it starts again. */
+  secretEnded: string | null;
 }
 
 function newSecret(): string {
   return [...crypto.getRandomValues(new Uint8Array(32))]
     .map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+/** A URL without its fragment: a jump within a page is the same page. */
+function withoutFragment(url: string): string {
+  const at = url.indexOf("#");
+  return at === -1 ? url : url.slice(0, at);
 }
 
 /** A URL's scheme and host, which is all that is told of where it was. */
@@ -284,6 +318,17 @@ export class Browser implements BrowserView {
   #settling = false;
   /** Told the session of each dialog that opens. */
   #dialogListeners = new Set<(session: string) => void>();
+  /**
+   * A secret was entered in the tab and its page could not be cleared: no
+   * session reads or acts there until it has gone to another page. The
+   * page's address, without its fragment, so a jump within it does not count.
+   */
+  #unclean: string | null = null;
+  /**
+   * Fields of the tab the user entered a secret in, by backend id: a
+   * snapshot never shows their value, even once the page shows it as text.
+   */
+  #secretRefs = new Set<number>();
 
   constructor(options: BrowserOptions) {
     this.#options = options;
@@ -428,6 +473,7 @@ export class Browser implements BrowserView {
       if (dialog) {
         throw new BrowserDialogOpen(dialog.type, originOf(dialog.url));
       }
+      if (this.#unclean !== null && kind === "use") throw new BrowserUnclean();
       if (sites !== null && kind === "use") {
         const url = await page.url();
         if (url !== "about:blank" && !siteAllows(sites, url)) {
@@ -447,10 +493,13 @@ export class Browser implements BrowserView {
         on: (method, listener) => page.cdp.on(method, listener),
       };
       try {
-        return await this.#unlessDialog(
+        const result = await this.#unlessDialog(
           page.session,
           work(new Page(gated, page.session, page.options)),
         );
+        // Gone to another page: what the user left there is gone with it.
+        if (kind === "navigate") await this.#leftUnclean(page);
+        return result;
       } finally {
         over = true;
       }
@@ -510,7 +559,16 @@ export class Browser implements BrowserView {
       if (this.#hold) return;
       if (this.#page) await this.#keepTo(this.#page, null).catch(() => {});
       await this.#page?.navigate("about:blank").catch(() => {});
+      if (this.#page) await this.#leftUnclean(this.#page);
     });
+  }
+
+  /** The page left unclean is gone once the tab is at another address. */
+  async #leftUnclean(page: Page): Promise<void> {
+    const unclean = this.#unclean;
+    if (unclean === null) return;
+    const url = await page.url().catch(() => null);
+    if (url !== null && withoutFragment(url) !== unclean) this.#unclean = null;
   }
 
   /**
@@ -565,7 +623,8 @@ export class Browser implements BrowserView {
       input: (input) => this.#input(view, input),
       takeOver: () => this.#takeOver(view),
       resume: (secret) => this.#resume(view, secret),
-      handBack: () => this.#handBack(view),
+      handBack: (answer) => this.#handBack(view, answer ?? {}),
+      secretMode: (on) => this.#secretMode(view, on),
       answerDialog: (id, accept, text) =>
         this.#answerDialog(view, id, accept, text),
       showWindow: (id) => this.#showWindow(view, id),
@@ -585,6 +644,7 @@ export class Browser implements BrowserView {
       return { hold: null, dialog: this.#dialogFor(view), windows: [] };
     }
     const endsAt = hold.since + this.#limits.totalMs;
+    const yours = hold.view === view;
     return {
       dialog: this.#dialogFor(view),
       windows: this.#windowsFor(view),
@@ -594,8 +654,15 @@ export class Browser implements BrowserView {
         endsAt,
         idleEndsAt: Math.min(endsAt, hold.lastInput + this.#limits.idleMs),
         idleMs: this.#limits.idleMs,
-        yours: hold.view === view,
+        yours,
         away: hold.view === null,
+        // Of a secret, only the view entering it is told anything.
+        secret: yours && hold.secretMode
+          ? { origin: hold.secretMode.origin }
+          : null,
+        tainted: yours && hold.tainted,
+        focus: yours ? hold.focus : null,
+        secretEnded: yours ? hold.secretEnded : null,
       },
     };
   }
@@ -650,6 +717,13 @@ export class Browser implements BrowserView {
   #close(view: OpenView): void {
     if (!this.#views.delete(view)) return;
     if (this.#hold?.view === view) {
+      // A view that comes back starts secret mode again, and is shown
+      // where it goes again.
+      this.#hold.focus = null;
+      this.#endSecretMode(
+        this.#hold,
+        "Your view went away, so secret mode ended: start it again.",
+      );
       this.#hold.view = null;
       this.#hold.awaySince = this.#now();
       this.#generation++;
@@ -683,7 +757,16 @@ export class Browser implements BrowserView {
         lastInput: now,
         awaySince: null,
         session: this.#holder,
+        secretMode: null,
+        tainted: false,
+        focus: null,
+        secretEnded: null,
       };
+      // Another view's secret entry is not this one's.
+      if (had && had.view !== view) {
+        had.secretMode = null;
+        had.focus = null;
+      }
       hold.view = view;
       hold.user = view.user;
       hold.secret = newSecret();
@@ -732,11 +815,69 @@ export class Browser implements BrowserView {
     });
   }
 
-  #handBack(view: OpenView): Promise<void> {
+  /**
+   * The user hands the browser back. After a secret, only with their yes
+   * that the page may be handed back as it is, or with it cleared first.
+   */
+  #handBack(
+    view: OpenView,
+    answer: { clean?: boolean; clear?: boolean },
+  ): Promise<void> {
     return this.#turn(async () => {
-      if (this.#hold?.view !== view) return;
-      await this.#endHold("handed-back");
+      const hold = this.#hold;
+      if (hold?.view !== view) return;
+      if (hold.tainted && !answer.clean && !answer.clear) return;
+      await this.#endHold("handed-back", answer.clear === true);
     });
+  }
+
+  /**
+   * The holder's view starts entering a secret into the window it shows, or
+   * stops. The site it goes to is read now, told to the view, and held to:
+   * a secret is sent only while the page is still on that site.
+   */
+  #secretMode(view: OpenView, on: boolean): void {
+    const hold = this.#hold;
+    if (!hold || hold.view !== view) return;
+    hold.lastInput = this.#now();
+    const generation = this.#generation;
+    this.#turn(async () => {
+      if (this.#hold !== hold || hold.view !== view) return;
+      if (this.#generation !== generation) return;
+      if (!on) {
+        hold.secretMode = null;
+        this.#tellViews();
+        return;
+      }
+      const page = this.#shownPage();
+      if (!page) return;
+      // Asked to begin: the hold is held to the taint rule from now on,
+      // whatever is typed, and even if the page cannot say where it is.
+      hold.tainted = true;
+      hold.secretEnded = null;
+      const url = await within(
+        SETTLE_STEP_MS,
+        page.url().catch(() => null),
+        null,
+      );
+      if (this.#hold !== hold || hold.view !== view) return;
+      if (url === null) {
+        hold.secretMode = null;
+        hold.secretEnded = "helm could not tell which site the page is on, " +
+          "so nothing typed as a secret is sent.";
+      } else hold.secretMode = { origin: originOf(url), page };
+      this.#tellViews();
+      // The field the user is about to fill, kept from snapshots for good.
+      if (hold.secretMode) await this.#lookAtFocus(page);
+    }).catch(() => {});
+  }
+
+  /** Secret mode ends without the view asking, and the view is told why. */
+  #endSecretMode(hold: Hold, why: string): void {
+    if (!hold.secretMode) return;
+    hold.secretMode = null;
+    hold.secretEnded = why;
+    this.#tellViews();
   }
 
   /** The user's own mouse and keys, carried out only while their view holds. */
@@ -762,6 +903,10 @@ export class Browser implements BrowserView {
   async #carryOut(page: Page, input: BrowserInput): Promise<void> {
     const send = (method: string, params: Record<string, unknown> = {}) =>
       page.cdp.send(method, params, page.session);
+    if (input.kind === "secret") {
+      await this.#putSecret(page, input.text);
+      return;
+    }
     if (input.kind === "back" || input.kind === "forward") {
       const generation = this.#generation;
       const step = input.kind === "back" ? -1 : 1;
@@ -778,6 +923,72 @@ export class Browser implements BrowserView {
       return;
     }
     await send(...inputCommand(input));
+    // Focus moves on a click, and on a key (Tab) while entering a secret.
+    if (
+      (input.kind === "mouse" && input.type === "mouseReleased") ||
+      (input.kind === "key" && input.type === "keyUp" &&
+        this.#hold?.secretMode)
+    ) {
+      await this.#lookAtFocus(page);
+    }
+  }
+
+  /**
+   * One input event of the secret field, put in the page as it came, if
+   * the view is entering a secret into this page and the page is still on
+   * the site it was on as that began; dropped otherwise, and nothing kept.
+   * What goes wrong is not said: a CDP error is dropped whole, since its
+   * message is not helm's to vouch for.
+   */
+  async #putSecret(page: Page, text: string): Promise<void> {
+    const hold = this.#hold;
+    const mode = hold?.secretMode;
+    if (!hold || !mode || mode.page !== page) return;
+    hold.tainted = true;
+    let url: string | null;
+    try {
+      url = await page.url();
+    } catch {
+      url = null;
+    }
+    if (url === null || originOf(url) !== mode.origin) {
+      this.#endSecretMode(
+        hold,
+        url === null
+          ? "helm could not tell which site the page is on, so secret mode " +
+            "ended: nothing more was sent."
+          : `The page went to ${
+            originOf(url) ?? "a page with no web address"
+          }, so secret mode ended: nothing more was sent.`,
+      );
+      return;
+    }
+    try {
+      for (const [method, params] of secretCommands(text)) {
+        await page.cdp.send(method, params, page.session);
+      }
+    } catch {
+      throw new Error("A secret's input did not reach the page");
+    }
+  }
+
+  /**
+   * After the user's tap, what has focus in the page: a password or code
+   * field there is a hint for the view to offer secret mode. Never a gate.
+   */
+  async #lookAtFocus(page: Page): Promise<void> {
+    const hold = this.#hold;
+    if (!hold) return;
+    const found = await page.focusedField().catch(() => null);
+    if (this.#hold !== hold) return;
+    // What has focus while a secret is entered is where it goes.
+    if (
+      hold.secretMode?.page === page && page === this.#page && found?.ref
+    ) this.#secretRefs.add(found.ref);
+    const focus = found?.field ?? null;
+    if (hold.focus === focus) return;
+    hold.focus = focus;
+    this.#tellViews();
   }
 
   /**
@@ -828,7 +1039,15 @@ export class Browser implements BrowserView {
 
   /** Shows the holder `target` (`null`, the tab); run in its turn. */
   async #showOn(target: string | null): Promise<void> {
-    if (!this.#hold) return;
+    const hold = this.#hold;
+    if (!hold) return;
+    if (target !== this.#shown) {
+      hold.focus = null;
+      this.#endSecretMode(
+        hold,
+        "Another window is shown, so secret mode ended: start it again there.",
+      );
+    }
     this.#shown = target;
     this.#tellViews();
     const page = this.#shownPage();
@@ -882,6 +1101,11 @@ export class Browser implements BrowserView {
     if (wasCast) this.#castOn = null;
     // The view goes back to the tab, as Chrome does when a popup closes.
     if (this.#shown === targetId) this.#shown = null;
+    const hold = this.#hold;
+    if (hold && popup.page && hold.secretMode?.page === popup.page) {
+      hold.focus = null;
+      this.#endSecretMode(hold, "The window closed, so secret mode ended.");
+    }
     this.#tellViews();
     if (wasCast && this.#views.size > 0) {
       this.#turn(async () => {
@@ -977,10 +1201,18 @@ export class Browser implements BrowserView {
    * tab again, on the page the user left, and is told only the site it is
    * on. Its sites are put back at its next act, which also refuses a tab left
    * on another site but a way back to its own.
+   *
+   * A hold a secret was entered in that ends without the user (idle, its
+   * time, its view gone) cannot ask whether the page is clean: the tab is
+   * cleared before any session can act again, as it is when the user asks
+   * (`clear`). A clearing that cannot be seen to work leaves the tab
+   * refusing every session but a way off it.
    */
-  async #endHold(reason: HoldEnd): Promise<void> {
+  async #endHold(reason: HoldEnd, clearAsked = false): Promise<void> {
     const hold = this.#hold;
     if (!hold) return;
+    const clear = reason !== "chrome" &&
+      (clearAsked || (hold.tainted && reason !== "handed-back"));
     this.#retiring = true;
     this.#hold = null;
     this.#generation++;
@@ -1000,7 +1232,7 @@ export class Browser implements BrowserView {
       const closeWaitMs = this.#options.closeWaitMs ?? CLOSE_WAIT_MS;
       closed = reason === "chrome" || !page ||
         await within(closeWaitMs + SETTLE_STEP_MS, this.#closeWindows(), false);
-      if (!closed && page) {
+      if ((clear || !closed) && page) {
         await within(
           SETTLE_STEP_MS,
           page.cdp.send("Page.navigate", { url: "about:blank" }, page.session)
@@ -1011,11 +1243,29 @@ export class Browser implements BrowserView {
       url = reason === "chrome" || !page
         ? ""
         : await within(SETTLE_STEP_MS, page.url().catch(() => ""), "");
+      // Before any session can take the tab: one the clearing did not
+      // reach is left to be gone from first.
+      if (clear && page && url !== "about:blank") {
+        this.#unclean = withoutFragment(url);
+      } else if (clear) this.#unclean = null;
     } finally {
       this.#settling = false;
     }
     const origin = originOf(url);
-    const where = closed
+    const cleared = clear && url === "about:blank";
+    const where = clear
+      ? cleared
+        ? reason === "handed-back"
+          ? `They cleared the page first: the tab is blank.${
+            closed ? "" : " A window opened during it would not close."
+          }`
+          : "A secret was entered during it, so the page was cleared: the " +
+            `tab is blank.${
+              closed ? "" : " A window opened during it would not close."
+            }`
+        : "A secret was entered during it, and the page could not be " +
+          "cleared: go to a page with browser_navigate before anything else."
+      : closed
       ? `The tab is on ${origin ?? "a page with no web address"}.`
       : "A window opened during it would not close, so the tab was cleared.";
     if (hold.session !== null && this.#holder === hold.session) {
@@ -1055,6 +1305,7 @@ export class Browser implements BrowserView {
       session: hold.session,
       reason,
       origin,
+      cleared,
     });
   }
 
@@ -1130,6 +1381,9 @@ export class Browser implements BrowserView {
       this.#popups.clear();
       this.#shown = null;
       this.#dialogs.clear();
+      // The page that was is gone with Chrome.
+      this.#unclean = null;
+      this.#secretRefs.clear();
       if (this.#hold) {
         this.#turn(() => this.#endHold("chrome")).catch(() => {});
       }
@@ -1138,6 +1392,7 @@ export class Browser implements BrowserView {
       const tab = await this.#attach(launched);
       const page: Page = new Page(launched.cdp, tab.sessionId, {
         casting: () => this.#castOn === page,
+        secretRefs: () => this.#secretRefs,
       });
       // Dialogs are told only with the Page domain on; it is what a view's
       // cast and a navigation turn on anyway.

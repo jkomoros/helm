@@ -4274,13 +4274,20 @@ export class AgentHost implements HostApi {
       : `The user's take-over of helm's browser ended (${
         HOLD_END_TEXT[change.reason]
       })${change.origin ? `, on ${change.origin}` : ""}`;
+    const said = change.type === "end" && change.cleared
+      ? `${text}, and the page was cleared: a secret was entered in it`
+      : text;
     this.#append(
       change.session,
-      helmEvent("helm.browser", "system", text, {
+      helmEvent("helm.browser", "system", said, {
         takeOver: change.type,
         by: change.by,
         ...(change.type === "end"
-          ? { reason: change.reason, origin: change.origin }
+          ? {
+            reason: change.reason,
+            origin: change.origin,
+            ...(change.cleared ? { cleared: true } : {}),
+          }
           : {}),
       }),
     );
@@ -4368,15 +4375,23 @@ export class AgentHost implements HostApi {
         (event.native as { takeOver?: unknown } | null)?.takeOver === "end"
       );
     if (!ended) return null;
-    const native = ended.native as { reason?: unknown; origin?: unknown };
+    const native = ended.native as {
+      reason?: unknown;
+      origin?: unknown;
+      cleared?: unknown;
+    };
     const reason = String(native.reason ?? "");
     return {
-      why: reason === "handed-back"
-        ? "the user handed the browser back"
-        : `the user's take-over of the browser ended (${
-          HOLD_END_TEXT[reason as Exclude<HoldEnd, "handed-back">] ??
-            "it ended"
-        })`,
+      why:
+        (reason === "handed-back"
+          ? "the user handed the browser back"
+          : `the user's take-over of the browser ended (${
+            HOLD_END_TEXT[reason as Exclude<HoldEnd, "handed-back">] ??
+              "it ended"
+          })`) +
+        (native.cleared === true
+          ? ", and the page was cleared: a secret was entered in it"
+          : ""),
       origin: typeof native.origin === "string" ? native.origin : null,
     };
   }

@@ -48,6 +48,38 @@ const ACTIONABLE = new Set([
   "spinbutton",
 ]);
 
+/** Roles whose value is what was typed in them. */
+const FIELD_ROLES = new Set(["textbox", "searchbox", "combobox", "spinbutton"]);
+
+/** A place for a secret, as the focus hint names it. */
+export type SecretField = "password" | "one-time-code";
+
+/** An attribute's value from CDP's flat list of names and values. */
+function attributeOf(attributes: string[], name: string): string | null {
+  for (let at = 0; at + 1 < attributes.length; at += 2) {
+    if (attributes[at].toLowerCase() === name) return attributes[at + 1];
+  }
+  return null;
+}
+
+/** Whether a DOM node, by its name and attributes, is a place for a secret. */
+export function secretField(
+  nodeName: string,
+  attributes: string[],
+): SecretField | null {
+  if (nodeName.toUpperCase() !== "INPUT") return null;
+  const autocomplete = (attributeOf(attributes, "autocomplete") ?? "")
+    .toLowerCase().split(/\s+/);
+  if (autocomplete.includes("one-time-code")) return "one-time-code";
+  if (attributeOf(attributes, "type")?.toLowerCase() === "password") {
+    return "password";
+  }
+  return autocomplete.includes("current-password") ||
+      autocomplete.includes("new-password")
+    ? "password"
+    : null;
+}
+
 /** The longest outline given whole; a longer one is cut, and says so. */
 export const OUTLINE_MAX = 60_000;
 
@@ -148,6 +180,11 @@ export interface PageOptions {
   casting?: () => boolean;
   stallMs?: number;
   limitMs?: number;
+  /**
+   * Elements (by backend id) whose value a snapshot never shows: fields the
+   * user entered a secret in, whatever they have become since.
+   */
+  secretRefs?: () => ReadonlySet<number>;
 }
 
 /** What a tab is driven through: the connection, or a narrower one. */
@@ -204,11 +241,38 @@ export class Page {
     return frameTree.frame.url;
   }
 
+  /**
+   * The page's outline. A text field's value is shown, but never a secret's:
+   * each field with a value is asked of its DOM node, all at once, and one
+   * that is a password or one-time-code field, or cannot say, or that the
+   * user entered a secret in (`secretRefs`, though the page has since
+   * revealed it as text), is shown without it.
+   */
   async snapshot(): Promise<string> {
     const { nodes } = await this.#send("Accessibility.getFullAXTree") as {
       nodes?: AxNode[];
     };
-    return outline(nodes ?? []);
+    const all = nodes ?? [];
+    const valued = all.filter((node) =>
+      FIELD_ROLES.has(String(node.role?.value ?? "")) &&
+      node.value?.value !== undefined && node.value.value !== ""
+    );
+    const secretRefs = this.options.secretRefs?.() ?? new Set<number>();
+    const hidden = await Promise.all(
+      valued.map((node) =>
+        node.backendDOMNodeId && !secretRefs.has(node.backendDOMNodeId)
+          ? this.#isSecretField(node.backendDOMNodeId).catch(() => true)
+          : Promise.resolve(true)
+      ),
+    );
+    const drop = new Set(valued.filter((_node, at) => hidden[at]));
+    return outline(
+      drop.size === 0 ? all : all.map((node) => {
+        if (!drop.has(node)) return node;
+        const { value: _value, ...rest } = node;
+        return rest;
+      }),
+    );
   }
 
   /** The centre of an element, scrolled into view, in viewport pixels. */
@@ -244,19 +308,53 @@ export class Page {
     await this.clickAt(x, y);
   }
 
+  async #isSecretField(ref: number): Promise<boolean> {
+    const { node } = await this.#send("DOM.describeNode", {
+      backendNodeId: ref,
+    }) as { node: { nodeName: string; attributes?: string[] } };
+    return secretField(node.nodeName, node.attributes ?? []) !== null;
+  }
+
   /** Whether an element is a password field. */
   async isPassword(ref: number): Promise<boolean> {
     const { node } = await this.#send("DOM.describeNode", {
       backendNodeId: ref,
     }) as { node: { nodeName: string; attributes?: string[] } };
-    const attributes = node.attributes ?? [];
-    for (let at = 0; at + 1 < attributes.length; at += 2) {
-      if (
-        attributes[at].toLowerCase() === "type" &&
-        attributes[at + 1].toLowerCase() === "password"
-      ) return true;
-    }
-    return false;
+    return attributeOf(node.attributes ?? [], "type")?.toLowerCase() ===
+      "password";
+  }
+
+  /**
+   * What has focus in the page: whether it looks like a place for a secret
+   * (a password field, or a field for a one-time code), and its backend id. Asked of the document
+   * as it is, with nothing enabled: only the main document's own focus is
+   * seen, not one inside a frame or a shadow tree, so it is a hint and
+   * nothing more.
+   */
+  async focusedField(): Promise<
+    { field: SecretField | null; ref: number | null } | null
+  > {
+    const { root } = await this.#send("DOM.getDocument", { depth: 1 }) as {
+      root?: { nodeId?: number };
+    };
+    if (!root?.nodeId) return null;
+    const { nodeId } = await this.#send("DOM.querySelector", {
+      nodeId: root.nodeId,
+      selector: ":focus",
+    }) as { nodeId?: number };
+    if (!nodeId) return null;
+    const { node } = await this.#send("DOM.describeNode", { nodeId }) as {
+      node?: {
+        nodeName?: string;
+        attributes?: string[];
+        backendNodeId?: number;
+      };
+    };
+    if (!node) return null;
+    return {
+      field: secretField(node.nodeName ?? "", node.attributes ?? []),
+      ref: typeof node.backendNodeId === "number" ? node.backendNodeId : null,
+    };
   }
 
   /** Types into whatever has focus. */

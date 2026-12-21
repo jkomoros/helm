@@ -786,7 +786,8 @@ export function createHandler(options: WebServerOptions) {
    * and the windows open. What comes back is a take-over, a resume or a
    * hand-back, and the user's own mouse and keys, a dialog's answer and a
    * window to show, which reach the tab only while this view holds it;
-   * anything else is dropped. Nothing that comes in is logged: it can be a password.
+   * anything else is dropped. Nothing that comes in is logged, nor any
+   * error it leads to: it can be a password, typed in secret mode or not.
    */
   const browser = (
     request: Request,
@@ -848,6 +849,10 @@ export function createHandler(options: WebServerOptions) {
         viewer.showWindow(control.id);
         return;
       }
+      if (control?.kind === "secret-mode") {
+        viewer.secretMode(control.on);
+        return;
+      }
       if (control) {
         const held = (secret: string | null) =>
           say(secret ? { type: "held", secret } : { type: "not-held" });
@@ -855,7 +860,12 @@ export function createHandler(options: WebServerOptions) {
           viewer.takeOver().then(held, () => held(null));
         } else if (control.kind === "resume") {
           viewer.resume(control.secret).then(held, () => held(null));
-        } else viewer.handBack().catch(() => {});
+        } else {
+          viewer.handBack({
+            clean: control.clean === true,
+            clear: control.clear === true,
+          }).catch(() => {});
+        }
         return;
       }
       const input = parseBrowserInput(raw);

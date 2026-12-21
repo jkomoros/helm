@@ -17,10 +17,18 @@
  * view that holds the browser; a window a page opens while it is held is
  * shown, with a strip to switch between the windows open.
  *
+ * **Enter a secret** turns the typing field into the phone's secure form
+ * before it takes focus (`type="password"`, and `autocomplete` for a password
+ * or a one-time code), so the phone neither learns nor shows what is typed,
+ * and its password manager or a code from Messages can fill it. Each input
+ * event goes to the server as it comes, and the field is cleared: nothing is
+ * kept here. Above it, the site it goes to, as the server read it. A hold a
+ * secret was entered in is handed back only after the user says the page may
+ * go back as it is, or has it cleared.
+ *
  * What does not come through: a passkey or Touch ID prompt, a file picker, a
- * permission prompt and Chrome's own bubbles, and a password manager's
- * autofill (it cannot fill a picture). Those are done at the Mac helm runs
- * on.
+ * permission prompt and Chrome's own bubbles, and Chrome's own autofill (it
+ * cannot fill a picture). Those are done at the Mac helm runs on.
  */
 
 import { html, LitElement, nothing } from "lit";
@@ -114,6 +122,16 @@ export class BrowserViewElement extends LitElement {
   #resuming = false;
   /** When this view last sent input, which pushes the idle end back. */
   #lastSent = 0;
+  /** The typing field is in its secure form: the user is entering a secret. */
+  #secret = false;
+  /** The server has said where this secret goes since it was started. */
+  #secretSeen = false;
+  /** What the secure field asks the phone for. */
+  #secretKind: "password" | "one-time-code" = "password";
+  /** Characters sent in secret mode, shown as dots; the text is not kept. */
+  #secretSent = 0;
+  /** Hand back was asked after a secret: the user is asked about the page. */
+  #confirming = false;
   #tick: ReturnType<typeof setInterval> | undefined;
   /** Opened from a hand-over's Take over: take over once the state comes. */
   #takeOnOpen = false;
@@ -193,6 +211,13 @@ export class BrowserViewElement extends LitElement {
         if (this.#windows.find((each) => each.shown)?.id !== shown) {
           this.#setZoom(FIT);
         }
+        // Secret mode ends with the hold, or when the server ended it (the
+        // page went to another site), once it had said where it went.
+        if (!hold?.yours) {
+          this.#leaveSecret();
+          this.#confirming = false;
+        } else if (hold.secret) this.#secretSeen = true;
+        else if (this.#secretSeen) this.#leaveSecret();
         // Another view has it now, or it ended: this tab's secret is dead.
         // Not while a resume is on its way: the state can still name this
         // tab's old socket as the holder.
@@ -254,8 +279,118 @@ export class BrowserViewElement extends LitElement {
     this.requestUpdate();
   }
 
-  #handBack(): void {
-    this.#socket?.send(JSON.stringify({ kind: "hand-back" }));
+  /**
+   * Hands the browser back. After a secret, the user is first asked whether
+   * the page, as they see it one last time, may go back as it is.
+   */
+  #handBack(answer: "clean" | "clear" | null = null): void {
+    if (this.#hold?.tainted && answer === null) {
+      this.#confirming = true;
+      this.requestUpdate();
+      return;
+    }
+    this.#confirming = false;
+    this.#leaveSecret();
+    this.#socket?.send(JSON.stringify({
+      kind: "hand-back",
+      ...(answer === "clean" ? { clean: true } : {}),
+      ...(answer === "clear" ? { clear: true } : {}),
+    }));
+    this.requestUpdate();
+  }
+
+  /**
+   * Starts entering a secret. The field is made secure, then focused, in
+   * the tap itself: a phone raises its keyboard only for a focus a tap
+   * makes, and the field must be secure before then, so that no character
+   * of the secret is ever typed into it in its ordinary form.
+   */
+  #enterSecret(): void {
+    if (!this.#holding()) return;
+    const field = this.querySelector<HTMLInputElement>(".browser-typed");
+    if (!field) return;
+    // A field focused in its ordinary form keeps that keyboard: it is let go
+    // of first, and focused again once secure.
+    field.blur();
+    field.value = "";
+    field.type = "password";
+    field.autocomplete = this.#secretAutocomplete();
+    this.#secret = true;
+    this.#secretSeen = false;
+    this.#secretSent = 0;
+    field.focus();
+    this.#control({ kind: "secret-mode", on: true });
+    this.requestUpdate();
+    // A desktop shows the field only in secret mode: it is focused once
+    // shown, with no keyboard to raise.
+    this.updateComplete.then(() => {
+      if (this.#secret && document.activeElement !== field) field.focus();
+    });
+  }
+
+  #secretAutocomplete(): AutoFill {
+    return this.#secretKind === "one-time-code"
+      ? "one-time-code"
+      : "current-password";
+  }
+
+  /** Stops entering a secret; the field goes back to its ordinary form. */
+  #leaveSecret(tell = false): void {
+    if (!this.#secret) return;
+    const field = this.querySelector<HTMLInputElement>(".browser-typed");
+    if (field) {
+      field.blur();
+      field.value = "";
+    }
+    this.#secret = false;
+    this.#secretSeen = false;
+    this.#secretSent = 0;
+    if (tell) this.#control({ kind: "secret-mode", on: false });
+    this.requestUpdate();
+  }
+
+  /** A password, or a one-time code: what the phone is asked to fill. */
+  #setSecretKind(kind: "password" | "one-time-code"): void {
+    this.#secretKind = kind;
+    const field = this.querySelector<HTMLInputElement>(".browser-typed");
+    if (field && this.#secret) field.autocomplete = this.#secretAutocomplete();
+    this.requestUpdate();
+    field?.focus();
+  }
+
+  /**
+   * One input event of the secure field, sent as it comes: one character
+   * typed, or a password manager's whole fill. The field is cleared at once,
+   * so nothing of the secret stays in the page.
+   */
+  #secretInput(event: Event): void {
+    if (!this.#secret) return;
+    const field = event.currentTarget as HTMLInputElement;
+    const text = field.value;
+    field.value = "";
+    // Nothing goes before the user is shown where it goes: it is dropped,
+    // not kept for later.
+    if (!text || !this.#hold?.secret) return;
+    this.#secretSent += [...text].length;
+    this.#send({ kind: "secret", text });
+    this.requestUpdate();
+  }
+
+  /** Keys in the secure field that type nothing go to the page as keys. */
+  #secretKey(event: KeyboardEvent): void {
+    // helm's own shortcuts never see a key typed here.
+    event.stopPropagation();
+    if (!this.#secret) return;
+    const named: Record<string, [string, number]> = {
+      Enter: ["Enter", 13],
+      Tab: ["Tab", 9],
+      Backspace: ["Backspace", 8],
+    };
+    const key = named[event.key];
+    if (!key) return;
+    // The field is always empty: a deletion is the page's.
+    event.preventDefault();
+    this.#press(event.key, key[0], key[1]);
   }
 
   /** Asks something of the hold: a dialog's answer, a window to show. */
@@ -591,6 +726,8 @@ export class BrowserViewElement extends LitElement {
   /** What was typed in the field under the bar goes to the tab, whole. */
   #type(event: Event): void {
     event.preventDefault();
+    // A secret goes key by key as typed, never as a submitted whole.
+    if (this.#secret) return;
     const field = this.querySelector<HTMLInputElement>(".browser-typed")!;
     if (field.value) this.#send({ kind: "text", text: field.value });
     field.value = "";
@@ -630,9 +767,102 @@ export class BrowserViewElement extends LitElement {
     this.querySelector("canvas")?.focus();
   }
 
+  /**
+   * Enter a secret, and while one is entered, where it goes. The button is
+   * highlighted when the page's focus looks like a password or code field;
+   * that is a hint only, and the button is always there.
+   */
+  #secretBar(hold: ViewHold) {
+    const suggested = hold.focus !== null && !this.#secret;
+    const where = hold.secret
+      ? html`Goes to <strong class="browser-secret-origin">${
+        hold.secret
+          .origin ?? "a page with no web address"
+      }</strong>`
+      : hold.secretEnded
+      ? html`<span class="browser-secret-ended">${hold.secretEnded}</span>`
+      : "Reading which site it goes to…";
+    return html`
+      <div class="browser-secret ${this.#secret ? "on" : ""}" role="group">
+        ${this.#secret
+          ? html`
+            <span class="browser-secret-where">${where}</span>
+            <span class="browser-secret-kind" role="radiogroup">
+              ${(["password", "one-time-code"] as const).map((kind) =>
+                html`
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked="${this.#secretKind === kind}"
+                    class="${this.#secretKind === kind ? "primary" : ""}"
+                    @click="${() => this.#setSecretKind(kind)}"
+                  >
+                    ${kind === "password" ? "Password" : "Code"}
+                  </button>
+                `
+              )}
+            </span>
+            <span class="muted">${this.#secretSent > 0
+              ? `${"•".repeat(Math.min(this.#secretSent, 24))} sent`
+              : "Type it, or fill it from your password manager, below."}</span>
+            <button type="button" @click="${() => this.#leaveSecret(true)}">
+              Done
+            </button>
+          `
+          : html`
+            <button
+              type="button"
+              class="${suggested ? "primary suggested" : ""}"
+              title="${suggested
+                ? hold.focus === "one-time-code"
+                  ? "The page seems to ask for a code"
+                  : "The page seems to ask for a password"
+                : "Type or fill a password or code, unseen and unkept"}"
+              @click="${() => {
+                if (hold.focus === "one-time-code") {
+                  this.#secretKind = "one-time-code";
+                } else if (hold.focus === "password") {
+                  this.#secretKind = "password";
+                }
+                this.#enterSecret();
+              }}"
+            >
+              ${icon("lock")} Enter a secret
+            </button>
+          `}
+        <span class="muted browser-secret-limit">Kept from agents using helm's
+          tools, from other views and from helm's logs; not from an agent set
+          on attacking helm, which could read helm's local key and act as
+          you.</span>
+      </div>
+    `;
+  }
+
   /** Who has the browser, and the button that changes it. */
   #holdBar() {
     const hold = this.#hold;
+    if (hold?.yours && this.#confirming) {
+      return html`
+        <div class="browser-hold mine confirming" role="alertdialog">
+          <span><strong>A secret was entered here. Hand back this page?</strong>
+            The session gets the page as you see it below, and can read
+            anything the page can show, a password it reveals too. If in doubt,
+            clear it.</span>
+          <span class="browser-hold-actions">
+            <button @click="${() => this.#handBack("clear")}">
+              Clear it, then hand back
+            </button>
+            <button class="primary" @click="${() => this.#handBack("clean")}">
+              Hand back this page
+            </button>
+            <button @click="${() => {
+              this.#confirming = false;
+              this.requestUpdate();
+            }}">Keep it</button>
+          </span>
+        </div>
+      `;
+    }
     if (hold?.yours) {
       // The server says when it would end idle as of its last word; input
       // sent since pushes that back.
@@ -650,6 +880,7 @@ export class BrowserViewElement extends LitElement {
             Hand back
           </button>
         </div>
+        ${this.#secretBar(hold)}
       `;
     }
     if (hold) {
@@ -729,18 +960,28 @@ export class BrowserViewElement extends LitElement {
             placeholder="Go to an address"
           >
         </form>
-        <form class="browser-bar browser-type" @submit="${(event: Event) =>
-          this.#type(event)}">
+        <form
+          class="browser-bar browser-type ${this.#secret ? "secret-on" : ""}"
+          @submit="${(event: Event) => this.#type(event)}"
+        >
           <input
-            class="browser-typed"
-            type="text"
+            class="browser-typed ${this.#secret ? "secret" : ""}"
+            type="${this.#secret ? "password" : "text"}"
             autocapitalize="off"
-            autocomplete="off"
+            autocomplete="${this.#secret ? this.#secretAutocomplete() : "off"}"
             autocorrect="off"
             spellcheck="false"
-            placeholder="Type into the page"
+            placeholder="${this.#secret
+              ? this.#secretKind === "one-time-code"
+                ? "The code: sent as you type"
+                : "The password: sent as you type"
+              : "Type into the page"}"
+            @input="${(event: Event) => this.#secretInput(event)}"
+            @keydown="${(event: KeyboardEvent) => this.#secretKey(event)}"
           >
-          <button type="submit" title="Put the text in the page">Type</button>
+          ${this.#secret ? nothing : html`
+            <button type="submit" title="Put the text in the page">Type</button>
+          `}
           <button
             type="button"
             title="Delete"

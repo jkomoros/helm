@@ -4,6 +4,7 @@
  */
 
 import { keepTyping } from "./keep-typing.ts";
+import { dismissKeyboard } from "./dismiss-keyboard.ts";
 import { foldedAsks } from "../host/folded-asks.ts";
 import { html, LitElement, nothing, type TemplateResult } from "lit";
 import { HELD_WHY, PANEL_DATA_MAX, PROVIDER_IDS } from "../host/types.ts";
@@ -3638,6 +3639,7 @@ export class HelmApp extends LitElement {
     // Taken off the form while it starts, and put back if it does not.
     const files = await this.#newFiles.take();
     if (files.length > 0) command.files = sentFiles(files);
+    dismissKeyboard();
     const receipt = await this.#startWith(command, provider);
     if (receipt?.status === "succeeded") {
       this.#newFiles.sent();
@@ -3805,6 +3807,7 @@ export class HelmApp extends LitElement {
     // Emptied before anything is awaited, so a second Return sends nothing.
     box.value = "";
     this.#autosize(box);
+    dismissKeyboard(box);
     // Taken off the composer now, and stored until helm has them.
     const files = await attachments.take();
     // A second Return while the first was waiting took them already.
@@ -3989,6 +3992,7 @@ export class HelmApp extends LitElement {
     const spot = this.#commenting;
     const box = this.querySelector<HTMLInputElement>(".comment-pop input");
     if (!spot || !box || this.#busy.has("comment-send")) return;
+    dismissKeyboard(box);
     const receipt = await this.#command({
       kind: "prompt",
       sessionId: spot.sessionId,
@@ -4159,6 +4163,7 @@ export class HelmApp extends LitElement {
     const text = String(this.#drafts.get("feedback") ?? "");
     const files = this.#attachments.files;
     if (!text.trim() && files.length === 0) return;
+    dismissKeyboard();
     const outgoing: Outgoing = {
       id: crypto.randomUUID(),
       text,
@@ -4455,6 +4460,7 @@ export class HelmApp extends LitElement {
     );
     const text = box?.value.trim() ?? "";
     const session = this.#sessions.get(sessionId);
+    dismissKeyboard(box);
     const receipt = await this.#command({
       kind: "interrupt",
       sessionId,
@@ -9756,6 +9762,7 @@ export class HelmApp extends LitElement {
     const draft = `subagent:${sessionId}:${subagentId}`;
     box.value = "";
     this.#autosize(box);
+    dismissKeyboard(box);
     this.#views()[1]?.scrollToEnd();
     const receipt = await this.#command({
       kind: "message-subagent",

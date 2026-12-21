@@ -7,6 +7,7 @@
  */
 
 import { html, nothing, type TemplateResult } from "lit";
+import { dismissKeyboard } from "./dismiss-keyboard.ts";
 import { icon } from "./icons.ts";
 import {
   type Attachment,
@@ -167,6 +168,8 @@ export async function sendAttached(
   const files = into ? await into.take() : [];
   // A second press while the first was waiting took them already.
   if (!text && !bare && files.length === 0) return "nothing";
+  // On a touch screen the keyboard closes as it goes.
+  dismissKeyboard();
   if (await run(files)) {
     into?.sent();
     return "sent";

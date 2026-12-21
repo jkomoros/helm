@@ -181,14 +181,15 @@ work in the tab, then:
 It ends when the user taps **Hand back**, after 5 minutes with no input, after
 30 minutes in all, or 2 minutes after its view went away without coming back.
 Every window but the tab is then closed, and helm waits to see Chrome list none
-(2 s) before a session acts again; if one will not close, the tab is cleared to
-`about:blank` instead, and the session told. The session it set aside then holds
-the tab again, on the page the user left it, and is told once the site (scheme
-and host only) it is on. A session kept to sites whose tab was left elsewhere
-may only navigate back to one of its own until it is there. While the user holds
-it, every page of theirs shows a **Browser: yours** pill, the indicator program
-is told, and the session it set aside has the start and end in its log: who and
-the site, never what was typed or seen.
+(2 s, looking again for any opened meanwhile) before a session acts again; if
+one will not close, the tab is cleared to `about:blank` instead, and the session
+told. The session it set aside then holds the tab again, on the page the user
+left it, and is told once the site (scheme and host only) it is on. A session
+kept to sites whose tab was left elsewhere may only navigate back to one of its
+own until it is there. While the user holds it, every page of theirs shows a
+**Browser: yours** pill, the indicator program is told, and the session it set
+aside has the start and end in its log: who and the site, never what was typed
+or seen.
 
 A phone that switches to another app drops its socket. The view keeps, in
 `sessionStorage`, a secret the server gave it as it took over, and a view of the

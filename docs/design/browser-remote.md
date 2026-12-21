@@ -495,10 +495,15 @@ against the same fingerprinting page, Cloudflare challenge and Google sign-in.
    sign-in window too). At hand-back, helm closes every page target Chrome lists
    but the tab (`Target.getTargets`, not only those it attached) and looks again
    until none is left, for at most 2 s; failing that, the tab goes to
-   `about:blank` and the session is told, whether or not one was set aside.
-   "Each tested on controlled pages" is against the fake Chrome only: no live
-   fingerprint re-run, since nothing new reaches a page but a dialog's answer
-   and a popup kept alive, as in any Chrome.
+   `about:blank` and the session is told, whether or not one was set aside. Each
+   look lists every window anew, so one opened during the closure is closed too;
+   the whole settling has deadlines well inside one turn's, and no session takes
+   the tab until it is done. A dialog carries an id, and an answer is given only
+   to the dialog it names. A dialog in any window ends the human's input turn,
+   since a window of the same site shares the tab's process. "Each tested on
+   controlled pages" is against the fake Chrome only: no live fingerprint
+   re-run, since nothing new reaches a page but a dialog's answer and a popup
+   kept alive, as in any Chrome.
 3. **Secrets.** **Enter a secret** with the secure phone field and the receiving
    origin shown; the focus hint; per-key versus fill delivery; the taint rule
    and the unattended reset; `snapshot()` dropping password values, with its

@@ -752,16 +752,20 @@ commit's check runs pending or failing (or none yet, where the pull request had
 checks). A merge commit whose checks failed does not block once main has gone
 green past it: each workflow that failed on it ran again later on main and
 passed, and main is green now as the red CI watch reads it (`assessRuns`), so
-the red was another change's, fixed after. A closed one does not block, nor a
-merged one last updated more than a day ago. `request_archive` refuses a blocked
-request, naming what blocks and the `park_until` (`pr` merged, then `ci-green`)
-to use instead. Where all that blocks is merged pull requests whose CI on main
-is failing, the user may judge that red for themselves: the refused request is
-kept for the user anyway, with why helm refused it (`archiveRequest.refused`),
-and the page offers "Archive anyway" with that line; once main is green it
-stands as an ordinary request. An open pull request or pending CI offers
-nothing. Where gh cannot say (not installed, offline), nothing blocks, and the
-reply says so.
+the red was another change's, fixed after. Nor does one whose workflow runs
+GitHub cancelled or skipped as newer commits superseded them (concurrency's
+cancel-in-progress), leaving its checks pending or absent for good, once each
+such workflow passed on a later commit of main that contains it
+(`gh api
+compare`). A closed one does not block, nor a merged one last updated
+more than a day ago. `request_archive` refuses a blocked request, naming what
+blocks and the `park_until` (`pr` merged, then `ci-green`) to use instead. Where
+all that blocks is merged pull requests whose CI on main is failing, the user
+may judge that red for themselves: the refused request is kept for the user
+anyway, with why helm refused it (`archiveRequest.refused`), and the page offers
+"Archive anyway" with that line; once main is green it stands as an ordinary
+request. An open pull request or pending CI offers nothing. Where gh cannot say
+(not installed, offline), nothing blocks, and the reply says so.
 
 A message the session drafted for the user to send (`ask_user_to_send`) that
 still waits on them (not marked Sent or done, not answered) holds a request too,

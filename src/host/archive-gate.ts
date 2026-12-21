@@ -8,7 +8,11 @@
  * merge commit whose checks failed does not block once main has gone green
  * past it: every workflow that failed on it has run again on a later commit
  * of main and passed, and main is green now as the red CI watch reads it
- * (`assessRuns`). That red was another change's, fixed after. A closed
+ * (`assessRuns`). That red was another change's, fixed after. Nor does one
+ * whose runs GitHub cancelled or skipped, as newer commits on main
+ * superseded them (concurrency's cancel-in-progress), once each such
+ * workflow passed on a later commit of main that contains the merge commit:
+ * that run checked its change too. A closed
  * one does not block, nor does a merged one last touched more than
  * `SETTLED_MS` ago, whose CI is long settled one way or the other. Where gh
  * cannot say, nothing blocks: the gate falls back to asking nothing, and says
@@ -48,6 +52,7 @@ export class MergeChecks {
   #now: () => number;
   #cache = new Map<string, { at: number; checks: ChecksState }>();
   #past = new Map<string, { at: number; green: boolean }>();
+  #superseded = new Map<string, { at: number; green: boolean }>();
   #branches = new Map<string, string>();
 
   constructor(run: Runner, now: () => number = Date.now) {
@@ -110,7 +115,8 @@ export class MergeChecks {
     return green;
   }
 
-  async #greenPast(repo: string, sha: string, cwd: string): Promise<boolean> {
+  /** The default branch's recent workflow runs; null when gh cannot say. */
+  async #branchRuns(repo: string, cwd: string): Promise<RunRow[] | null> {
     let branch = this.#branches.get(repo);
     if (!branch) {
       const view = await this.#run("gh", [
@@ -123,7 +129,7 @@ export class MergeChecks {
         ".defaultBranchRef.name",
       ], cwd);
       branch = view.ok ? view.stdout.trim() : "";
-      if (!branch) return false;
+      if (!branch) return null;
       this.#branches.set(repo, branch);
     }
     const list = await this.#run("gh", [
@@ -138,15 +144,18 @@ export class MergeChecks {
       "--json",
       RUN_FIELDS,
     ], cwd);
-    if (!list.ok) return false;
-    let runs: RunRow[];
+    if (!list.ok) return null;
     try {
       const parsed = JSON.parse(list.stdout);
-      if (!Array.isArray(parsed)) return false;
-      runs = parsed as RunRow[];
+      return Array.isArray(parsed) ? parsed as RunRow[] : null;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  async #greenPast(repo: string, sha: string, cwd: string): Promise<boolean> {
+    const runs = await this.#branchRuns(repo, cwd);
+    if (!runs) return false;
     // Its own failed runs must be in sight: a failure from a check that is
     // not a workflow, or one too far back, is not judged here.
     const failed = runs.filter((run) =>
@@ -158,7 +167,71 @@ export class MergeChecks {
     // failed on the merge commit therefore passed on a later run.
     return assessRuns(runs).state === "green";
   }
+
+  /**
+   * Whether a merge commit whose checks read pending was in fact superseded:
+   * its workflow runs on main all finished, none failed, some were
+   * cancelled or skipped, and each such workflow later passed on a commit of
+   * main that contains it. A yes is kept for good; false when gh cannot say.
+   */
+  async supersededPast(
+    repo: string,
+    sha: string,
+    cwd: string,
+  ): Promise<boolean> {
+    const key = `${repo}@${sha}`;
+    const known = this.#superseded.get(key);
+    if (known && (known.green || this.#now() - known.at < CHECKS_REUSE_MS)) {
+      return known.green;
+    }
+    const green = await this.#supersededPast(repo, sha, cwd);
+    this.#superseded.set(key, { at: this.#now(), green });
+    return green;
+  }
+
+  async #supersededPast(
+    repo: string,
+    sha: string,
+    cwd: string,
+  ): Promise<boolean> {
+    const runs = await this.#branchRuns(repo, cwd);
+    if (!runs) return false;
+    const own = runs.filter((run) => run.headSha === sha);
+    // Its own runs must be in sight, all done, and none failed: a failure
+    // is greenPast's to judge, a run still going is pending indeed.
+    if (
+      own.length === 0 ||
+      own.some((run) =>
+        run.status !== "completed" || FAILED.has(run.conclusion)
+      )
+    ) return false;
+    const dropped = own.filter((run) => SUPERSEDED.has(run.conclusion));
+    if (dropped.length === 0) return false;
+    for (const run of dropped) {
+      // The newest pass of that workflow after it, on a commit holding it.
+      const later = runs
+        .filter((each) =>
+          each.workflowName === run.workflowName &&
+          each.headSha !== sha && each.status === "completed" &&
+          each.conclusion === "success" && each.createdAt > run.createdAt
+        )
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+      if (!later) return false;
+      const compared = await this.#run("gh", [
+        "api",
+        `repos/${repo}/compare/${sha}...${later.headSha}?per_page=1`,
+        "--jq",
+        ".status",
+      ], cwd);
+      const status = compared.ok ? compared.stdout.trim() : "";
+      if (status !== "ahead" && status !== "identical") return false;
+    }
+    return true;
+  }
 }
+
+/** Conclusions of a run that did not judge its commit: dropped, not failed. */
+const SUPERSEDED = new Set(["cancelled", "skipped", "stale"]);
 
 /** Which of a session's pull requests keep it from asking to be archived. */
 export async function archiveGate(
@@ -192,6 +265,10 @@ export async function archiveGate(
     if (
       ci === "failing" &&
       await checks.greenPast(pull.repo, pull.mergeCommit, cwd)
+    ) continue;
+    if (
+      ci === "pending" &&
+      await checks.supersededPast(pull.repo, pull.mergeCommit, cwd)
     ) continue;
     if (ci === "pending" || ci === "failing") {
       unfinished.push({

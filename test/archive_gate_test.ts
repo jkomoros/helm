@@ -25,6 +25,8 @@ function fakeGh() {
     mergeRuns: [] as Record<string, unknown>[] | null,
     /** main's workflow runs, newest first, as `gh run list` gives them. */
     mainRuns: [] as Record<string, unknown>[],
+    /** Commits of main that do not contain the merge commit. */
+    behind: new Set<string>(),
     ghBroken: false,
   };
   const ok = (stdout: string) =>
@@ -68,6 +70,13 @@ function fakeGh() {
     if (line.startsWith("repo view acme/app")) return ok("main\n");
     if (line.startsWith("run list -R acme/app --branch main")) {
       return ok(JSON.stringify(state.mainRuns));
+    }
+    const compare = new RegExp(
+      `^api repos/acme/app/compare/${SHA}\\.\\.\\.(\\w+)`,
+    )
+      .exec(line);
+    if (compare) {
+      return ok(state.behind.has(compare[1]) ? "behind\n" : "ahead\n");
     }
     return Promise.resolve({ ok: false, stdout: "", stderr: "unexpected" });
   };
@@ -172,6 +181,52 @@ Deno.test("a red merge commit that main has since gone green past: accepted", as
   outcome = await ask();
   assertEquals(outcome.isError, false, outcome.text);
   assertEquals(request()?.reason, "the fix landed");
+  await r.host.stop();
+});
+
+Deno.test("a merge commit whose run was cancelled as superseded: accepted once a later commit holding it passes", async () => {
+  const { r, gh, ask, request } = await setUp();
+  gh.state.pulls = [{ state: "MERGED" }];
+  // Cancelled before any job started: no check runs on it at all.
+  gh.state.mergeRuns = [];
+  gh.state.mainRuns = [
+    mainRun(20, "fff0000", "", "in_progress"),
+    mainRun(10, SHA, "cancelled"),
+  ];
+  let outcome = await ask();
+  assertEquals(outcome.isError, true);
+  assertStringIncludes(outcome.text, "is pending");
+  // A later commit passed, but it does not hold the merge commit: refused.
+  r.clock.now += 60_000;
+  gh.state.mainRuns = [
+    mainRun(20, "fff0000", "success"),
+    mainRun(10, SHA, "cancelled"),
+  ];
+  gh.state.behind.add("fff0000");
+  outcome = await ask();
+  assertEquals(outcome.isError, true);
+  assertStringIncludes(outcome.text, "is pending");
+  // It does hold it: the change was checked there.
+  r.clock.now += 60_000;
+  gh.state.behind.clear();
+  outcome = await ask();
+  assertEquals(outcome.isError, false, outcome.text);
+  assertEquals(request()?.reason, "the fix landed");
+  await r.host.stop();
+});
+
+Deno.test("a merge commit whose run is cancelled but another of its runs failed: still refused", async () => {
+  const { r, gh, ask } = await setUp();
+  gh.state.pulls = [{ state: "MERGED" }];
+  gh.state.mergeRuns = [];
+  gh.state.mainRuns = [
+    mainRun(30, "fff0000", "success"),
+    { ...mainRun(11, SHA, "failure"), workflowName: "lint" },
+    mainRun(10, SHA, "cancelled"),
+  ];
+  const outcome = await ask();
+  assertEquals(outcome.isError, true);
+  assertStringIncludes(outcome.text, "is pending");
   await r.host.stop();
 });
 

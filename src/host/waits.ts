@@ -1004,6 +1004,24 @@ export class WaitWatch {
         await this.#condition(caller, each, index, now, options),
       );
     }
+    // A hand-over's park keeps the hand-over's card, with its Take over: a
+    // condition that writes a card of its own would replace it.
+    if (
+      conditions.some((each) =>
+        each.kind === "helm" && each.action === "browser-returned" &&
+        each.subject
+      ) &&
+      conditions.some((each) =>
+        waitsOnUser(each) &&
+        !(each.kind === "helm" && each.action === "browser-returned")
+      )
+    ) {
+      throw new WaitError(
+        "browser-returned already waits on the user, with the Take over " +
+          "card of your hand-over. Park on it alone, or beside conditions " +
+          "that do not ask the user.",
+      );
+    }
     const gate = conditions.some((each) => each.kind !== "user");
     if (
       !gate && conditions.some((each) => each.kind === "user" && each.after)
@@ -1064,9 +1082,11 @@ export class WaitWatch {
     const [inHelm] = conditions.flatMap((each) =>
       each.kind === "helm" && waitsOnUser(each) ? [each] : []
     );
-    // Needs you lists it with the action, as `waiting_on_user` does.
+    // Needs you lists it with the action, as `waiting_on_user` does. A
+    // hand-over of the browser (`browser_hand_over`) wrote its own, with
+    // its Take over, which a card of the park's would replace.
     const action = user?.action ??
-      (inHelm
+      (inHelm && inHelm.action !== "browser-returned"
         ? capital(helmActionText(inHelm, titleOf, this.#dreamTitle))
         : null);
     if (action) {

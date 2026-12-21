@@ -85,7 +85,8 @@ export type NeedKind =
   | "deadline"
   | "question"
   | "burn"
-  | "ci-failed";
+  | "ci-failed"
+  | "browser";
 
 /** One action a UI or API caller can take to resolve a `NeedItem`. */
 export interface NeedAction {
@@ -468,6 +469,22 @@ export interface WaitingOnUserEvent {
    * `panel-sent`): a question whose body is a page.
    */
   panel?: string;
+  /**
+   * The agent handed helm's browser to the user for a step of theirs
+   * (`browser_hand_over`): its card's Take over opens the Browser view and
+   * takes it over.
+   */
+  browser?: BrowserHandOver;
+}
+
+/**
+ * A step in helm's browser an agent hands to the user (`browser_hand_over`):
+ * the site the tab is on (scheme and host only) and why, in its words.
+ */
+export interface BrowserHandOver {
+  /** The tab's scheme and host when it was handed over, or null. */
+  origin: string | null;
+  why: string;
 }
 
 /**
@@ -592,6 +609,8 @@ export type Awaits =
     dream?: string;
     /** An open panel to answer, by id (`WaitingOnUserEvent.panel`). */
     panel?: string;
+    /** A step in the browser to take over (`WaitingOnUserEvent.browser`). */
+    browser?: BrowserHandOver;
   }
   | { kind: "pitch" | "plan"; mark: number }
   | { kind: "deadline"; summary: string; days: number };
@@ -703,6 +722,7 @@ export type WaitCondition =
       | "update-applied"
       | "quiet-ended"
       | "panel-sent"
+      | "browser-returned"
       | "cli-updated";
     subject?: string;
     was?: string;

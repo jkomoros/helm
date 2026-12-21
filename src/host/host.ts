@@ -202,6 +202,7 @@ const HOLD_END_TEXT: Record<Exclude<HoldEnd, "handed-back">, string> = {
   chrome: "Chrome stopped",
 };
 import { siteAllows, SITES_MAX } from "../browser/sites.ts";
+import { handOverAction } from "../shared/browser-hand-over.ts";
 import type { BrowserView } from "../browser/view.ts";
 import {
   type OpenedPanel,
@@ -1634,7 +1635,7 @@ export class AgentHost implements HostApi {
       this.#notify({ type: "machines", machines: this.#machines!.list() })
     );
     this.#browser = options.browser ?? null;
-    this.#browser?.subscribe(() => {
+    const offHolder = this.#browser?.subscribe(() => {
       // Both the session that let go and the one that took hold look
       // different to a page now.
       const before = this.#browserHolder;
@@ -1642,8 +1643,17 @@ export class AgentHost implements HostApi {
       for (const sessionId of [before, this.#browserHolder]) {
         if (sessionId) this.#updateSession(sessionId, {}, false);
       }
+      // A session parked on `browser-returned` that let go wakes. Looked at
+      // once the change is told whole: a take-over's end reaches the log
+      // just after this.
+      queueMicrotask(() => this.#waits?.helmMoved());
     });
-    this.#browser?.onHold((change) => this.#browserHoldChanged(change));
+    const offHold = this.#browser?.onHold((change) =>
+      this.#browserHoldChanged(change)
+    );
+    // A stopped host hears nothing more of a browser that outlives it.
+    if (offHolder) this.#stopTimers.push(offHolder);
+    if (offHold) this.#stopTimers.push(offHold);
     this.#newId = options.newId ?? (() => crypto.randomUUID());
     this.#now = options.now ?? Date.now;
     this.#pool = new AccountPool(
@@ -2097,6 +2107,13 @@ export class AgentHost implements HostApi {
         live: () => this.#liveCommit(),
         quiet: () => this.#quiet.demo(),
         panel: (id) => this.#store.panelStanding(id),
+        ...(options.browser
+          ? {
+            browser: (sessionId: string) => this.#browserFor(sessionId),
+            browserReturned: (sessionId: string, sinceSeq: number) =>
+              this.#browserReturned(sessionId, sinceSeq),
+          }
+          : {}),
         cli: (provider) => this.#clis.get(provider as ProviderId) ?? null,
         includes: async (commit, live) => {
           const { helmDir } = this.#config;
@@ -2260,6 +2277,19 @@ export class AgentHost implements HostApi {
       state,
       this.#parentIdle(session),
     );
+    // A step in the browser handed to the user is over once a take-over
+    // ended after it, or the session no longer holds the browser: there is
+    // nothing left to take over for it.
+    if (
+      base.awaits?.kind === "action" && base.awaits.browser &&
+      this.#handOverSeq(session.id) === null
+    ) {
+      return {
+        unread: base.unread,
+        asks: false,
+        ...(base.lifecycle ? { lifecycle: base.lifecycle } : {}),
+      };
+    }
     // A question by its last words while a session it proposed waits for
     // the user's tap is that same decision ("can you start it?"): the
     // proposal's own row carries it, so Needs you shows it once.
@@ -4234,6 +4264,125 @@ export class AgentHost implements HostApi {
           : {}),
       }),
     );
+    // Its hand-over's card, if it had one, is answered; a park on
+    // `browser-returned` wakes.
+    this.#updateSession(change.session, {}, false);
+    if (change.type === "end") this.#waits?.helmMoved();
+  }
+
+  /**
+   * The seq of a session's open hand-over of the browser
+   * (`browser_hand_over`), or null: its newest `waiting_on_user` is one,
+   * the user has not answered it or marked it done, it still holds the
+   * browser, and no take-over has ended since. Worked out from the log and
+   * the browser's lease, so a restart, which ends the lease, ends it too.
+   */
+  #handOverSeq(sessionId: string): number | null {
+    if (!this.#browser || this.#browser.holder() !== sessionId) return null;
+    const since = this.#handOverSince(sessionId);
+    return since === null || this.#browserReturned(sessionId, since)
+      ? null
+      : since;
+  }
+
+  /**
+   * helm's browser as a park on `browser-returned` sees it (`HelmState`).
+   * A take-over's end answers a park from `since`: the start of the
+   * take-over under way, if the user holds the browser now with this session
+   * set aside; else its newest hand-over, if nothing was said to it since,
+   * so a take-over that ended before the park still counts.
+   */
+  #browserFor(sessionId: string): {
+    holds: boolean;
+    handOver: number | null;
+    taken: boolean;
+    since: number;
+  } {
+    const hold = this.#browser?.hold();
+    const taken = !!hold && hold.session === sessionId;
+    const started = taken
+      ? this.#store.eventsOfKinds(sessionId, ["helm.browser"], 0)
+        .findLast((event) =>
+          (event.native as { takeOver?: unknown } | null)?.takeOver ===
+            "start"
+        )?.seq
+      : undefined;
+    return {
+      holds: this.#browser?.holder() === sessionId,
+      handOver: this.#handOverSeq(sessionId),
+      taken,
+      since: started ?? this.#handOverSince(sessionId) ??
+        this.#store.session(sessionId)?.lastSeq ?? 0,
+    };
+  }
+
+  /**
+   * The seq of a session's newest hand-over of the browser, if nothing has
+   * been said to it since (no prompt, no Done): answered or not, a park
+   * after it counts a take-over that ended since.
+   */
+  #handOverSince(sessionId: string): number | null {
+    const state = this.#store.attention(sessionId);
+    const waiting = state?.waiting;
+    return !state || !waiting?.browser || waiting.withdrawn ||
+        waiting.seq <= state.doneSeq ||
+        waiting.seq <= state.lastPromptSeq
+      ? null
+      : waiting.seq;
+  }
+
+  /**
+   * The first take-over that ended after `sinceSeq` with this session set
+   * aside, as its log has it: why, and the site the tab was left on.
+   */
+  #browserReturned(
+    sessionId: string,
+    sinceSeq: number,
+  ): { why: string; origin: string | null } | null {
+    const ended = this.#store.eventsOfKinds(
+      sessionId,
+      ["helm.browser"],
+      sinceSeq,
+    )
+      .find((event) =>
+        (event.native as { takeOver?: unknown } | null)?.takeOver === "end"
+      );
+    if (!ended) return null;
+    const native = ended.native as { reason?: unknown; origin?: unknown };
+    const reason = String(native.reason ?? "");
+    return {
+      why: reason === "handed-back"
+        ? "the user handed the browser back"
+        : `the user's take-over of the browser ended (${
+          HOLD_END_TEXT[reason as Exclude<HoldEnd, "handed-back">] ??
+            "it ended"
+        })`,
+      origin: typeof native.origin === "string" ? native.origin : null,
+    };
+  }
+
+  /**
+   * A session hands the browser to the user for a step of theirs
+   * (`browser_hand_over`): a `waiting_on_user` of its own, which Needs you
+   * lists with Take over. Its lease is kept.
+   */
+  #handOverBrowser(
+    sessionId: string,
+    origin: string | null,
+    why: string,
+  ): string {
+    const action = handOverAction(origin, why);
+    this.#append(
+      sessionId,
+      helmEvent(
+        WAITING_ON_USER_KIND,
+        "system",
+        `Waiting on you: ${action}`,
+        { action, browser: { origin, why } } satisfies WaitingOnUserEvent,
+      ),
+    );
+    this.#updateSession(sessionId, {}, false);
+    return action;
   }
 
   panelHtml(id: string): string | undefined {
@@ -7522,6 +7671,8 @@ export class AgentHost implements HostApi {
           request: (sites, why, signal) =>
             this.#holdBrowserRequest(session.id, sites, why, signal),
           titleOf: (id) => this.#store.session(id)?.title || "untitled",
+          handOver: (origin, why) =>
+            this.#handOverBrowser(session.id, origin, why),
           guiWork: async () => {
             const keepAwake = this.#keepAwake;
             if (!keepAwake) return null;

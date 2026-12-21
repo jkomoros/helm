@@ -95,6 +95,8 @@ export interface Options {
   configChange?: HostOptions["configChange"];
   /** Per-repository settings, as the config's `repos`. */
   repos?: Record<string, { worktree?: boolean; kind?: "code" | "notes" }>;
+  /** helm's browser. Left out, none. */
+  browser?: HostOptions["browser"];
 }
 
 export async function rig(options: Options = {}) {
@@ -156,6 +158,7 @@ export async function rig(options: Options = {}) {
     ...(options.load ? { load: options.load } : {}),
     ...(options.cli ? { cli: options.cli } : {}),
     ...(options.configChange ? { configChange: options.configChange } : {}),
+    ...(options.browser ? { browser: options.browser } : {}),
   });
   await host.start();
   // Unlike across rigs on one store: a receipt answers a repeated command id.

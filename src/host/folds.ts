@@ -10,7 +10,12 @@
 
 import { spokenText } from "./dialect.ts";
 import { DELTA_KIND } from "./normalize.ts";
-import type { ApprovalAsk, EventRecord, SendDraft } from "./types.ts";
+import type {
+  ApprovalAsk,
+  BrowserHandOver,
+  EventRecord,
+  SendDraft,
+} from "./types.ts";
 
 /** Mirrors `Store`'s attention projection (defined here to avoid cycles). */
 export interface FoldAttentionState {
@@ -27,6 +32,7 @@ export interface FoldAttentionState {
       dream?: string;
       panel?: string;
       withdrawn?: boolean;
+      browser?: BrowserHandOver;
     }
     | null;
   answeredSeq?: number;
@@ -284,6 +290,9 @@ export class AttentionFold implements Fold<FoldAttentionState | undefined> {
             ? { panel: native.panel }
             : {}),
           ...(native?.withdrawn ? { withdrawn: true } : {}),
+          ...(native && isRecord(native.browser)
+            ? { browser: native.browser as unknown as BrowserHandOver }
+            : {}),
         };
         return true;
       }

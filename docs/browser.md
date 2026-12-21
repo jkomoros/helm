@@ -83,7 +83,8 @@ As with another machine (`docs/machines.md`):
   key are held for the human as the session's permission mode has it; reading
   the page, scrolling and taking a picture run unasked.
 - **Passwords are the user's to type.** `browser_type` refuses a password field,
-  and the agent is told never to type a password or a one-time code.
+  and the agent is told never to type a password or a one-time code, but to hand
+  the step to the user (below, "A step that is the user's").
 - **One session holds the browser at a time.** A second is refused, and told
   which session has it, until the first calls `browser_release`, loses its grant
   or is archived. The page it was on is cleared when it lets go. A tool's act
@@ -135,7 +136,7 @@ hides more.
 
 `browser_request`, `browser_navigate`, `browser_snapshot`, `browser_click`,
 `browser_type`, `browser_key`, `browser_scroll`, `browser_screenshot`,
-`browser_click_at`, `browser_release`.
+`browser_click_at`, `browser_hand_over`, `browser_release`.
 
 A snapshot is the page's accessibility tree as an indented outline. A control
 ends in `[ref=N]`, which `browser_click` and `browser_type` take; any model can
@@ -148,6 +149,33 @@ awake holds (README, `keep-awake.ts`), a browser tool's use also keeps the
 display on, for the same grace as agents' work. A tool used while the screen is
 locked still runs, and its result ends with a note that GUI apps, screen capture
 and computer use won't work until the user unlocks it.
+
+## A step that is the user's
+
+A sign-in, a password, a one-time code or a captcha is the user's to do. A
+session that holds the browser calls `browser_hand_over` with why, and is
+refused if it holds no grant or does not hold the browser: it must open the page
+first. The call:
+
+- lists a need under Needs you, "Take over the browser on github.com: _why_"
+  (the tab's host only), whose **Take over** opens the Browser view and takes it
+  over at once, as the user's own tap. The wish to take over is kept in the
+  page's memory, not its address, so no link can take the browser over. **Not
+  now** tells the session so. Through `/api/v1`, a token may decline it but
+  never take over: the take-over goes over the Browser view's socket, which a
+  token does not reach;
+- keeps the session's hold and the page: nothing is cleared;
+- returns at once, telling the agent to park on the helm condition
+  `browser-returned` and end its turn (`docs/self-park.md`). That park adds no
+  card of its own: the hand-over's is the one.
+
+When the take-over that answered it ends (handed back, or by itself), the
+session's log has the end, the need clears, and the park wakes with why it ended
+and the site the tab was left on: scheme and host, never the path, the query or
+the title. It clears too, and the park wakes, if the session lets go of the
+browser or loses it (the grant taken back, archived, or a restart of helm, which
+ends Chrome and the lease). The need is worked out from the session's log and
+the browser's lease, never held in memory alone (`docs/primitives.md`, 1).
 
 ## In the page
 

@@ -70,6 +70,8 @@ import {
   prefilledLink,
 } from "./session-model.ts";
 import { copyButton, writeClipboard } from "./copy.ts";
+import { takeOverFromCard } from "./browser-take.ts";
+import { DECLINED_HAND_OVER_TEXT } from "../shared/browser-hand-over.ts";
 import { icon } from "./icons.ts";
 
 /**
@@ -524,6 +526,9 @@ function actionDecision(
   if (session.awaits.approve) {
     return approvalDecision(ctx, session, session.awaits.approve);
   }
+  if (session.awaits.browser) {
+    return handOverDecision(ctx, session, session.awaits.action);
+  }
   const dream = session.awaits.dream
     ? ctx.description?.dreams.find((each) =>
       each.id === (session.awaits as { dream?: string }).dream
@@ -573,6 +578,67 @@ function actionDecision(
       send: "Send",
       title: "Send, with what it asked quoted",
       attach: ctx.replyFiles(`action:${session.id}`),
+      run: (text, files) =>
+        ctx.tell(
+          session,
+          text,
+          busy,
+          { quote: action, seq: words.seq },
+          files,
+        ),
+    },
+    busy: ctx.busy.has(busy),
+  };
+}
+
+/**
+ * A step in helm's browser the session handed the user
+ * (`browser_hand_over`): Take over opens the Browser view and takes it over
+ * at once, as the user's own tap. Handing it back wakes the session; Not now
+ * tells it so.
+ */
+function handOverDecision(
+  ctx: DecisionsCtx,
+  session: SessionRecord,
+  action: string,
+): Decision {
+  const busy = `hand-over:${session.id}`;
+  const words = newestWords(ctx, session);
+  return {
+    key: `hand-over:${session.id}:${action}`,
+    tone: "action",
+    label: "Hands you the browser",
+    ask: html`
+      <p>${inlineMarkdown(action)}</p>
+      <p class="muted">Its hold and the page are kept. Hand the browser back
+              when you are done, and it carries on from there.</p>
+    `,
+    answers: [{
+      label: "Take over",
+      title: "Open the browser and take it over",
+      primary: true,
+      key: "y",
+      run: () => takeOverFromCard(),
+    }, {
+      label: "Not now",
+      title: "Tell it you won't do this step now",
+      key: "x",
+      run: () =>
+        void ctx.command(
+          {
+            kind: "prompt",
+            sessionId: session.id,
+            text: DECLINED_HAND_OVER_TEXT,
+            quick: true,
+          },
+          busy,
+        ),
+    }],
+    box: {
+      placeholder: "Tell it something different…",
+      send: "Send",
+      title: "Send, with what it asked quoted",
+      attach: ctx.replyFiles(`hand-over:${session.id}`),
       run: (text, files) =>
         ctx.tell(
           session,

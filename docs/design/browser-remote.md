@@ -1,7 +1,8 @@
 # Design: the user's hands in helm's browser, from anywhere
 
-Status: slices 1 and 2 built (`docs/browser.md`, "In the page"); slices 3 and 4
-not yet. Builds on `docs/browser.md`, whose rules bind it.
+Status: slices 1, 2 and 4 built (`docs/browser.md`, "In the page" and "A step
+that is the user's"); slice 3 not yet. Builds on `docs/browser.md`, whose rules
+bind it.
 
 ## The ask
 
@@ -511,7 +512,19 @@ against the same fingerprinting page, Cloudflare challenge and Google sign-in.
    disconnects and restart. Checked on a real iPhone (Passwords, 1Password, SMS
    code) and, if one is to hand, an Android phone.
 4. **Hand-over.** `browser_hand_over`, its need and its Take over action,
-   `browser-returned` for `park_until`, and the new agent instructions.
+   `browser-returned` for `park_until`, and the new agent instructions. _As
+   built (#235):_ the need is the hand-over's own `waiting_on_user` event,
+   carrying the origin and why, so the page's Needs you and `NeedItem` (kind
+   `browser`) read one record; it is open while the session holds the browser,
+   nothing has been said to it since, and no take-over has ended after it. Its
+   line reads "Take over the browser on _site_: _why_" rather than "Sign in to
+   …", since the step may be a code or a captcha. Besides Take over it has **Not
+   now**, which a token may also send; Take over has no command at all, so
+   nothing but the page's own tap reaches it. A park on `browser-returned` also
+   wakes when the session no longer holds the browser (released, taken back, or
+   a restart of helm, which ends the lease), and is a wait on the user only when
+   a hand-over is open: parked after a take-over of the user's own, it lists
+   nothing.
 5. **Later, each on its own and with its own detectability test:** screencast
    size and quality following the view; file upload through the phone's picker;
    an opt-in read-only window capture for Chrome's own dialogs.

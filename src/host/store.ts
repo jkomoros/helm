@@ -38,6 +38,7 @@ import type { WatchEntry } from "./lifecycle-watch.ts";
 import {
   type ApprovalAsk,
   type ArchiveRequest,
+  type BrowserHandOver,
   type Command,
   DEFAULT_WORKSPACE,
   type EventPage,
@@ -409,6 +410,7 @@ export interface AttentionState {
       dream?: string;
       panel?: string;
       withdrawn?: boolean;
+      browser?: BrowserHandOver;
     }
     | null;
   /**
@@ -1273,7 +1275,8 @@ export class Store {
          json_extract(native, '$.approve') AS approve,
          json_extract(native, '$.dream') AS dream,
          json_extract(native, '$.panel') AS panel,
-         json_extract(native, '$.withdrawn') AS withdrawn FROM ${EVENTS}
+         json_extract(native, '$.withdrawn') AS withdrawn,
+         json_extract(native, '$.browser') AS browser FROM ${EVENTS}
        WHERE session_id = ? AND kind = 'helm.waiting-on-user'
        ORDER BY seq DESC LIMIT 1`,
       id,
@@ -1353,6 +1356,9 @@ export class Store {
             ? { panel: waiting.panel }
             : {}),
           ...(waiting.withdrawn ? { withdrawn: true } : {}),
+          ...(typeof waiting.browser === "string"
+            ? { browser: JSON.parse(waiting.browser) as BrowserHandOver }
+            : {}),
         }
         : null,
       answeredSeq: (answered?.answers as number | null | undefined) ?? 0,

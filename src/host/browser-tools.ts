@@ -9,6 +9,7 @@ import {
   BrowserBusy,
   BrowserOffSites,
   BrowserTakenOver,
+  originOf,
 } from "../browser/browser.ts";
 import { type Key, KEYS, type Page } from "../browser/page.ts";
 import { siteAllows, SITES_MAX, sitesOf } from "../browser/sites.ts";
@@ -40,6 +41,12 @@ export interface BrowserToolsOptions {
   /** What to call another session, in a refusal. */
   titleOf(sessionId: string): string;
   /**
+   * Lists, under Needs you, a step in the browser this session hands to the
+   * user, with Take over, and returns the line it shows. Left out, the tool
+   * is refused.
+   */
+  handOver?(origin: string | null, why: string): string;
+  /**
    * Called as the agent drives the browser: it marks GUI work (keep awake
    * holds the display on for it), and resolves with a note for the agent
    * when the Mac's screen is locked, or null.
@@ -59,11 +66,13 @@ export const BROWSER_INSTRUCTIONS =
   "that needs their sign-in or real interaction; for a public page your " +
   "own fetch and search are quicker. The user says which sites you may " +
   "use: ask with browser_request, naming the sites and why. Never type a " +
-  "password or a one-time " +
-  "code: if a site asks the user to sign in, say so and ask them to do it. " +
-  "One session holds the browser at a time; call browser_release when you " +
-  "are done with it. The user can take the browser over from you at any " +
-  "time; your tools are refused until they hand it back.";
+  "password or a one-time code: when a step is the user's (a sign-in, a " +
+  "code, a captcha), call browser_hand_over with why, then park_until on " +
+  'the helm condition "browser-returned" and end your turn; helm wakes you ' +
+  "when they hand it back, with the site the tab is on. One session holds " +
+  "the browser at a time; call browser_release when you are done with it. " +
+  "The user can take the browser over from you at any time; your tools are " +
+  "refused until they hand it back.";
 
 function refused(text: string): ToolOutcome {
   return { text, isError: true };
@@ -113,8 +122,8 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
           `The user has taken over the browser (since ${
             clock(error.since)
           }). Your hold on it is kept, and the tab will be where they leave ` +
-            "it. Go on without it, or tell the user you are waiting for it " +
-            "and end your turn.",
+            "it. To wait for them, park_until on the helm condition " +
+            '"browser-returned" and end your turn; or go on without it.',
         ));
       }
       if (error instanceof BrowserBusy) {
@@ -265,7 +274,8 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
       description:
         "Clicks a field, by its ref from browser_snapshot, and types text " +
         "into it. It does not press Enter: use browser_key. A password " +
-        "field is refused: the user signs in themselves.",
+        "field is refused: hand the sign-in to the user with " +
+        "browser_hand_over.",
       parameters: {
         ref: { type: "number", description: "The field's ref" },
         text: { type: "string", description: "What to type" },
@@ -276,7 +286,8 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
           if (await page.isPassword(ref)) {
             return refused(
               "That is a password field, and helm does not type passwords. " +
-                "Ask the user to sign in themselves, in helm's browser.",
+                "Hand the step to the user with browser_hand_over, then " +
+                'park_until on the helm condition "browser-returned".',
             );
           }
           await page.click(ref);
@@ -350,6 +361,91 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
           await page.clickAt(Number(args.x), Number(args.y));
           return after(page, "Clicked.");
         });
+      },
+    },
+    {
+      name: "browser_hand_over",
+      description:
+        "Hands helm's browser to the user for a step that is theirs: a " +
+        "sign-in, a password, a one-time code, a captcha. For a session " +
+        "that holds the browser (open the page with browser_navigate " +
+        "first). The user sees it under Needs you, with the site and your " +
+        "reason, and taps Take over to do it in the Browser view; your hold " +
+        "and the page are kept. It returns at once: then park_until on " +
+        '{"kind": "helm", "action": "browser-returned"} and end your turn. ' +
+        "helm wakes you when they hand the browser back, with the site the " +
+        "tab is on.",
+      parameters: {
+        why: {
+          type: "string",
+          description:
+            "One sentence for the user: the step to do, and what you will " +
+            "do after it",
+        },
+      },
+      async run(args) {
+        const why = String(args.why ?? "").replace(/\s+/g, " ").trim()
+          .slice(0, 300);
+        if (!why) return refused("Say why, for the user, in `why`.");
+        const reason = refusal();
+        if (reason !== null) return refused(reason);
+        if (!options.handOver) {
+          return refused("This helm cannot hand its browser over.");
+        }
+        const holder = browser.holder();
+        if (holder !== sessionId) {
+          return refused(
+            holder === null
+              ? "You do not hold the browser, so there is no step of yours " +
+                "to hand over. Open the page with browser_navigate first, " +
+                "then hand it over."
+              : `The browser is in use by another session (${
+                titleOf(holder)
+              }), not this one. Get it first, then hand it over.`,
+          );
+        }
+        const hold = browser.hold();
+        if (hold) {
+          return refused(
+            `The user has the browser already (since ${clock(hold.since)}). ` +
+              "To wait for them, park_until on the helm condition " +
+              '"browser-returned" and end your turn.',
+          );
+        }
+        // Where the tab is, read in its turn: only its scheme and host are
+        // told. Read as a way back is, so a tab a sign-in left on another
+        // site can still be handed over.
+        let origin: string | null;
+        try {
+          origin = originOf(
+            await browser.act(
+              sessionId,
+              sites,
+              "navigate",
+              (page) => page.url(),
+            ),
+          );
+        } catch (error) {
+          if (error instanceof BrowserTakenOver) {
+            return refused(
+              "The user has just taken the browser over. To wait for " +
+                'them, park_until on the helm condition "browser-returned" ' +
+                "and end your turn.",
+            );
+          }
+          return refused(
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+        const line = options.handOver(origin, why);
+        return {
+          text: `Handed over. Needs you shows the user “${line}”, with ` +
+            "Take over. Your hold on the browser and the page are kept. " +
+            'Now park_until with {"kind": "helm", "action": ' +
+            '"browser-returned"} and end your turn: helm wakes you when ' +
+            "they hand it back, with the site the tab is on. Do not use the " +
+            "browser meanwhile.",
+        };
       },
     },
     {

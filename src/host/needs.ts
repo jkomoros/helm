@@ -313,6 +313,24 @@ export function needsFor(
             ],
             data: { approve: awaits.approve },
           });
+        } else if (awaits.browser) {
+          // A step in helm's browser (`browser_hand_over`). Take over is
+          // done in helm's own page, where the Browser view is: no command
+          // carries it, so no token can (`buildResolveCommand`).
+          items.push({
+            id: `action:${session.id}`,
+            workspace: ws,
+            sessionId: session.id,
+            sessionTitle: session.title,
+            kind: "browser",
+            title: awaits.action,
+            createdAt: session.updatedAt,
+            actions: [
+              { id: "take-over", label: "Take over", primary: true },
+              { id: "decline", label: "Not now" },
+            ],
+            data: { browser: awaits.browser },
+          });
         } else {
           items.push({
             id: `action:${session.id}`,

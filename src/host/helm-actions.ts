@@ -6,7 +6,8 @@
  * wait on one is woken by the user doing it and by nothing else
  * (docs/self-park.md, `helm`). The one exception is `panel-sent`, whose
  * panel the agent may close itself: then nothing is left to answer, and its
- * wait fires saying so.
+ * wait fires saying so; and `browser-returned`, which also fires when the
+ * session no longer holds helm's browser, since nothing is then to come back.
  *
  * A condition is checked against that state, not against an event: so one
  * already true when the agent parks is not parked on, and a restart (an
@@ -28,6 +29,7 @@ export const HELM_ACTIONS = [
   "update-applied",
   "quiet-ended",
   "panel-sent",
+  "browser-returned",
 ] as const;
 
 export type HelmAction = typeof HELM_ACTIONS[number];
@@ -67,6 +69,30 @@ export interface HelmState {
     | undefined;
   /** A provider's binary, as last looked at; null if not looked at. */
   cli?(provider: string): { version: string | null; identity: string } | null;
+  /**
+   * helm's browser, as a session sees it: whether it holds it (a hold the
+   * user's take-over set aside counts); the seq of its open hand-over
+   * (`browser_hand_over`), if one is; whether the user has it in hand now;
+   * and from which seq a take-over's end answers a park: that take-over's
+   * start, else its newest hand-over's if nothing was said to it since.
+   * Left out, helm has no browser.
+   */
+  browser?(sessionId: string): {
+    holds: boolean;
+    handOver: number | null;
+    /** The user holds the browser now, with this session set aside. */
+    taken: boolean;
+    since: number;
+  };
+  /**
+   * The first take-over of the browser that ended, after `sinceSeq`, with
+   * this session set aside: why it ended, in words, and the scheme and host
+   * the tab was left on. Null if none has.
+   */
+  browserReturned?(
+    sessionId: string,
+    sinceSeq: number,
+  ): { why: string; origin: string | null } | null;
 }
 
 /**
@@ -80,6 +106,9 @@ export function waitsOnUser(condition: WaitCondition): boolean {
   return (condition.kind === "user" && !condition.after) ||
     (condition.kind === "helm" && condition.action !== "quiet-ended" &&
       condition.action !== "update-applied" &&
+      // On the user's hand-back only after a hand-over asked them for it:
+      // a take-over of their own needs no card.
+      (condition.action !== "browser-returned" || !!condition.subject) &&
       // One banner asks for the update, not each session paused on it.
       condition.action !== CLI_UPDATED);
 }
@@ -184,6 +213,25 @@ export function helmCondition(
       }
       return { kind: "helm", action, subject: id };
     }
+    case "browser-returned": {
+      const browser = state.browser?.(caller.id);
+      if (!browser?.holds) {
+        return {
+          refused: `${where}: you do not hold helm's browser, so nothing ` +
+            "is to come back to you. Get it first (browser_navigate), and " +
+            "hand it to the user with browser_hand_over.",
+        };
+      }
+      // A take-over that ends after the hand-over counts, though it began
+      // (or even ended) before the park; with none, one from now on.
+      const { handOver, since } = browser;
+      return {
+        kind: "helm",
+        action,
+        was: String(since),
+        ...(handOver !== null ? { subject: String(handOver) } : {}),
+      };
+    }
     default:
       return {
         refused: `${where}: action must be one of ${HELM_ACTIONS.join(", ")}.`,
@@ -226,6 +274,11 @@ export function helmActionText(
       return "end quiet mode, or let it run out";
     case "panel-sent":
       return `answer the panel “${dreamTitle(subject!)}”`;
+    case "browser-returned":
+      return subject
+        ? "take helm's browser over for the step it handed you, and hand " +
+          "it back"
+        : "hand helm's browser back";
     case "cli-updated":
       return `${
         PROVIDERS[subject as ProviderId]?.agent ?? subject
@@ -299,6 +352,25 @@ export async function helmHolds(
       return state.panel?.(subject!)?.open
         ? null
         : "the panel was closed, with nothing sent from it";
+    case "browser-returned": {
+      const returned = state.browserReturned?.(session.id, Number(was ?? 0));
+      if (returned) {
+        return `${returned.why}; the tab is on ${
+          returned.origin ?? "a page with no web address"
+        }`;
+      }
+      const browser = state.browser?.(session.id);
+      if (!browser) return null;
+      if (!browser.holds) {
+        return "you no longer hold helm's browser (released, taken back, " +
+          "or helm restarted)";
+      }
+      // Nothing handed over and nothing in the user's hands: the browser is
+      // yours now, so there is nothing to wait for.
+      return !browser.handOver && !browser.taken
+        ? "the user does not have the browser; it is yours"
+        : null;
+    }
     case "cli-updated": {
       // An identity is never a bare version, so either changing is seen.
       const now = state.cli?.(subject!);

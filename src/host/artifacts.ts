@@ -11,6 +11,8 @@
 import type {
   ArtifactKind,
   ArtifactMention,
+  ArtifactVersion,
+  ArtifactVersionRow,
   SessionArtifact,
 } from "./types.ts";
 
@@ -98,15 +100,23 @@ export interface ArtifactPanel {
   seq?: number;
 }
 
+/** The versions told per artifact: the newest. */
+export const VERSIONS_MAX = 50;
+
 /**
- * The session's artifacts, the most lately shown first, by the log's order. A path named in
- * many messages is one artifact, with each message a mention.
+ * The session's artifacts, the most lately shown first, by the log's order.
+ * A path named in many messages is one artifact, with each message a
+ * mention. An artifact the agent published (`publish_artifact`) takes in the
+ * paths and panels its versions are of, with their mentions and versions:
+ * the agent's word on what belongs together wins over the path.
  */
 export function artifactsFrom(
   messages: readonly ArtifactMessage[],
   panels: readonly ArtifactPanel[],
+  versions: readonly ArtifactVersionRow[] = [],
 ): SessionArtifact[] {
-  const byPath = new Map<string, SessionArtifact>();
+  const byKey = new Map<string, SessionArtifact>();
+  const excerpts = new Map<number, string>();
   const ordered = [...messages].sort((a, b) => a.seq - b.seq);
   for (const message of ordered) {
     const found = artifactPathsIn(message.text);
@@ -116,16 +126,16 @@ export function artifactsFrom(
       at: message.ts,
       excerpt: excerpt(message.text),
     };
+    excerpts.set(message.seq, mention.excerpt);
     for (const { kind, path } of found) {
       const key = `path:${path}`;
-      const known = byPath.get(key);
+      const known = byKey.get(key);
       if (known) {
         known.mentions.push(mention);
-        if (known.mentions.length > MENTIONS_MAX) known.mentions.shift();
         known.at = message.ts;
         known.seq = message.seq;
       } else {
-        byPath.set(key, {
+        byKey.set(key, {
           key,
           kind,
           title: path.split("/").at(-1)!,
@@ -137,9 +147,9 @@ export function artifactsFrom(
       }
     }
   }
-  const all: SessionArtifact[] = [...byPath.values()];
+  const panelOf = new Map(panels.map((panel) => [panel.id, panel]));
   for (const panel of panels) {
-    all.push({
+    byKey.set(`panel:${panel.id}`, {
       key: `panel:${panel.id}`,
       kind: "panel",
       title: panel.title,
@@ -153,8 +163,99 @@ export function artifactsFrom(
       mentions: [],
     });
   }
+
+  // Each artifact's kept versions, by its key.
+  const kept = new Map<string, ArtifactVersionRow[]>();
+  for (const row of versions) {
+    kept.set(row.artifact, [...(kept.get(row.artifact) ?? []), row]);
+  }
+  for (const [key, rows] of kept) {
+    if (/^a\d+$/.test(key) || byKey.has(key)) continue;
+    // Kept, though nothing lists it any longer (a message since cut off).
+    const last = rows.at(-1)!;
+    byKey.set(key, {
+      key,
+      kind: last.kind,
+      title: last.title,
+      ...(last.path ? { path: last.path } : {}),
+      ...(last.panelId ? { panelId: last.panelId } : {}),
+      at: last.createdAt,
+      seq: last.seq,
+      mentions: [],
+    });
+  }
+
+  // The agent's artifacts, the earliest published first, so that a path
+  // two of them were of goes to the later.
+  const published = [...kept.entries()]
+    .filter(([key]) => /^a\d+$/.test(key))
+    .sort(([a], [b]) => Number(a.slice(1)) - Number(b.slice(1)));
+  const claimed = new Map<string, string>();
+  for (const [key, rows] of published) {
+    for (const row of rows) {
+      if (row.path) claimed.set(`path:${row.path}`, key);
+      if (row.panelId) claimed.set(`panel:${row.panelId}`, key);
+    }
+  }
+  for (const [key, rows] of published) {
+    const last = rows.at(-1)!;
+    const panel = last.panelId ? panelOf.get(last.panelId) : undefined;
+    const merged: SessionArtifact = {
+      key,
+      kind: last.kind,
+      title: last.title,
+      ...(last.path ? { path: last.path } : {}),
+      ...(last.panelId ? { panelId: last.panelId } : {}),
+      ...(panel ? { panelStatus: panel.status } : {}),
+      ...(panel?.home ? { home: true } : {}),
+      at: last.createdAt,
+      seq: Math.max(...rows.map((row) => row.seq)),
+      mentions: [],
+      published: key,
+    };
+    const all = [...rows];
+    for (const [from, to] of claimed) {
+      if (to !== key) continue;
+      const taken = byKey.get(from);
+      if (!taken) continue;
+      byKey.delete(from);
+      merged.mentions.push(...taken.mentions);
+      all.push(...(kept.get(from) ?? []));
+      if (taken.seq > merged.seq) {
+        merged.seq = taken.seq;
+        merged.at = taken.at;
+      }
+    }
+    merged.mentions.sort((a, b) => a.seq - b.seq);
+    byKey.set(key, merged);
+    kept.set(key, all.sort((a, b) => a.seq - b.seq || a.id - b.id));
+  }
+
+  for (const artifact of byKey.values()) {
+    if (artifact.mentions.length > MENTIONS_MAX) {
+      artifact.mentions = artifact.mentions.slice(-MENTIONS_MAX);
+    }
+    const rows = kept.get(artifact.key);
+    if (!rows?.length) continue;
+    const told = rows.map((row, at): ArtifactVersion => ({
+      id: row.id,
+      version: at + 1,
+      at: row.createdAt,
+      seq: row.seq,
+      origin: row.origin,
+      ...(row.path ? { path: row.path } : {}),
+      ...(row.note ? { note: row.note } : {}),
+      ...(row.origin === "named" && excerpts.has(row.seq)
+        ? { excerpt: excerpts.get(row.seq) }
+        : {}),
+      size: row.size,
+    }));
+    artifact.versions = told.slice(-VERSIONS_MAX);
+  }
   // Newest first, by the log; ties keep a stable order by key.
-  return all.sort((a, b) => b.seq - a.seq || a.key.localeCompare(b.key));
+  return [...byKey.values()].sort((a, b) =>
+    b.seq - a.seq || a.key.localeCompare(b.key)
+  );
 }
 
 /**
@@ -163,9 +264,11 @@ export function artifactsFrom(
  */
 export const PANEL_PAST = "/panel-past/";
 
-/** The read-only view of a closed panel. */
-export function pastPanelHref(panelId: string): string {
-  return `${PANEL_PAST}${encodeURIComponent(panelId)}`;
+/** The read-only view of a closed panel, or of a kept version of its page. */
+export function pastPanelHref(panelId: string, version?: number): string {
+  return `${PANEL_PAST}${encodeURIComponent(panelId)}${
+    version === undefined ? "" : `?v=${version}`
+  }`;
 }
 
 /** The panel a read-only view's address names, if it is such an address. */

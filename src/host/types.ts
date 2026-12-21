@@ -1590,6 +1590,58 @@ export interface SessionArtifact {
   seq: number;
   /** The messages that named it, oldest first; the newest few. */
   mentions: ArtifactMention[];
+  /** The id the agent published it under (`publish_artifact`), if it did. */
+  published?: string;
+  /** Its kept versions, oldest first. Left out, none kept yet. */
+  versions?: ArtifactVersion[];
+}
+
+/** How a version of an artifact came to be kept. */
+export type ArtifactOrigin =
+  /** The agent published it with `publish_artifact`. */
+  | "published"
+  /** A message named the file, and helm kept what it held then. */
+  | "named"
+  /** A panel's page, as opened or replaced. */
+  | "panel"
+  /** The user viewed it, and it had changed since it was last kept. */
+  | "seen";
+
+/** A version as the store keeps it (`artifact_versions`). */
+export interface ArtifactVersionRow {
+  id: number;
+  sessionId: string;
+  /** "a<n>" for one the agent published, else `path:<path>`, `panel:<id>`. */
+  artifact: string;
+  version: number;
+  kind: ArtifactKind;
+  path?: string;
+  panelId?: string;
+  title: string;
+  note?: string;
+  seq: number;
+  origin: ArtifactOrigin;
+  sha256: string;
+  size: number;
+  type: string;
+  createdAt: string;
+}
+
+/** A version of an artifact, as the page is told of it. */
+export interface ArtifactVersion {
+  id: number;
+  version: number;
+  at: string;
+  /** The log's place of what brought it: what "from" goes to. */
+  seq: number;
+  origin: ArtifactOrigin;
+  /** The file it was read from, for a page, image or model. */
+  path?: string;
+  /** The agent's line on what changed, when it published it. */
+  note?: string;
+  /** The first line of the message that named it, when one did. */
+  excerpt?: string;
+  size: number;
 }
 
 /** A session's artifacts, the most lately shown first. */
@@ -3863,10 +3915,11 @@ export interface HostApi {
    */
   artifacts(sessionId: string): SessionArtifacts | undefined;
   /**
-   * The html a closed panel last showed, to view again read-only: helm's
-   * own page only, with no sends. Undefined unless it is closed.
+   * A panel's page to view again read-only, helm's own page only, with no
+   * sends: the one a closed panel last showed, or with `version` a kept
+   * version of an open or closed panel's page. Undefined otherwise.
    */
-  closedPanelHtml(id: string): string | undefined;
+  pastPanelHtml(id: string, version?: number): Promise<string | undefined>;
   /**
    * What the details rail shows beyond the session's record. A recent answer
    * is reused unless `fresh`. Undefined for a session that does not exist.

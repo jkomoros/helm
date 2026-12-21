@@ -463,3 +463,123 @@ Deno.test("a token may decline a hand-over, never take the browser over", async 
     Deno.removeSync(dataDir, { recursive: true });
   }
 });
+
+Deno.test("a park after the user's own take-over waits for its end, and one with the browser free is met at once", async () => {
+  const { r, browser } = await withBrowser();
+  try {
+    const id = await grantedSession(r);
+    await r.driver.tool(id, "browser_snapshot");
+    // The browser is free and nothing is handed over: nothing to wait for.
+    const free = await r.driver.tool(id, "park_until", PARK);
+    assertStringIncludes(free.text, "Not parked");
+
+    // The user takes it over on their own; the agent is refused and told
+    // to park, but they hand it back before it does.
+    const view = viewOf(browser);
+    await view.viewer.takeOver();
+    const refused = await r.driver.tool(id, "browser_snapshot");
+    assert(refused.isError);
+    assertStringIncludes(refused.text, "browser-returned");
+    await view.viewer.handBack();
+    await until(() => browser.hold() === null);
+    const late = await r.driver.tool(id, "park_until", PARK);
+    assertStringIncludes(late.text, "Not parked");
+
+    // Taken over again: the park waits for that take-over's end, lists
+    // nothing, and wakes on it.
+    await view.viewer.takeOver();
+    const parked = await r.driver.tool(id, "park_until", PARK);
+    assertEquals(parked.isError, false, parked.text);
+    assert(!parked.text.includes("Not parked"), parked.text);
+    r.finish(id, "Waiting for the browser.");
+    await settle();
+    assertEquals(needsOf(r, id), []);
+    await view.viewer.handBack();
+    await until(() => browser.hold() === null);
+    await r.host.waitWatch.tick();
+    await settle();
+    const got = given(r, id);
+    assertEquals(got.length, 1, JSON.stringify(got));
+    assertStringIncludes(got[0].text, "the user handed the browser back");
+    view.viewer.close();
+  } finally {
+    await browser.close();
+    await r.host.stop();
+  }
+});
+
+Deno.test("a hand-over answered before the park does not answer a later take-over's park", async () => {
+  const { r, browser } = await withBrowser();
+  try {
+    const id = await grantedSession(r);
+    await r.driver.tool(id, "browser_snapshot");
+    await r.driver.tool(id, "browser_hand_over", { why: WHY });
+    const view = viewOf(browser);
+    await view.viewer.takeOver();
+    await view.viewer.handBack();
+    await until(() => browser.hold() === null);
+    // Answered before it parked, all in one turn.
+    const first = await r.driver.tool(id, "park_until", PARK);
+    assertStringIncludes(first.text, "Not parked");
+    assertEquals(
+      (await r.driver.tool(id, "browser_snapshot")).isError,
+      false,
+    );
+    // The user takes it again: this park waits for this take-over.
+    await view.viewer.takeOver();
+    const second = await r.driver.tool(id, "park_until", PARK);
+    assert(!second.text.includes("Not parked"), second.text);
+    view.viewer.close();
+  } finally {
+    await browser.close();
+    await r.host.stop();
+  }
+});
+
+Deno.test("a hand-over's park keeps its card: a condition with a card of its own is refused beside it", async () => {
+  const { r, browser } = await withBrowser();
+  try {
+    const id = await grantedSession(r);
+    await r.driver.tool(id, "browser_snapshot");
+    await r.driver.tool(id, "browser_hand_over", { why: WHY });
+    const parked = await r.driver.tool(id, "park_until", {
+      conditions: [
+        { kind: "helm", action: "browser-returned" },
+        { kind: "user", action: "tell me when you are signed in" },
+      ],
+      summary: "the browser back",
+    });
+    assert(parked.isError);
+    assertStringIncludes(parked.text, "Park on it alone");
+    assertEquals(needsOf(r, id).map((need) => need.kind), ["browser"]);
+    // Beside a time, it is fine.
+    const timed = await r.driver.tool(id, "park_until", {
+      conditions: [
+        { kind: "helm", action: "browser-returned" },
+        { kind: "time", at: "2h" },
+      ],
+      summary: "the browser back",
+    });
+    assertEquals(timed.isError, false, timed.text);
+    assertEquals(needsOf(r, id).map((need) => need.kind), ["browser"]);
+  } finally {
+    await browser.close();
+    await r.host.stop();
+  }
+});
+
+Deno.test("a session without the browser is told to get it, even while the user holds it", async () => {
+  const { r, browser } = await withBrowser();
+  try {
+    const id = await grantedSession(r);
+    const view = viewOf(browser);
+    await view.viewer.takeOver();
+    const handed = await r.driver.tool(id, "browser_hand_over", { why: WHY });
+    assert(handed.isError);
+    assertStringIncludes(handed.text, "You do not hold the browser");
+    view.viewer.close();
+  } finally {
+    await browser.close();
+    await r.host.stop();
+  }
+});

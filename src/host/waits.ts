@@ -1004,6 +1004,24 @@ export class WaitWatch {
         await this.#condition(caller, each, index, now, options),
       );
     }
+    // A hand-over's park keeps the hand-over's card, with its Take over: a
+    // condition that writes a card of its own would replace it.
+    if (
+      conditions.some((each) =>
+        each.kind === "helm" && each.action === "browser-returned" &&
+        each.subject
+      ) &&
+      conditions.some((each) =>
+        waitsOnUser(each) &&
+        !(each.kind === "helm" && each.action === "browser-returned")
+      )
+    ) {
+      throw new WaitError(
+        "browser-returned already waits on the user, with the Take over " +
+          "card of your hand-over. Park on it alone, or beside conditions " +
+          "that do not ask the user.",
+      );
+    }
     const gate = conditions.some((each) => each.kind !== "user");
     if (
       !gate && conditions.some((each) => each.kind === "user" && each.after)

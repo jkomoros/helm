@@ -1643,8 +1643,10 @@ export class AgentHost implements HostApi {
       for (const sessionId of [before, this.#browserHolder]) {
         if (sessionId) this.#updateSession(sessionId, {}, false);
       }
-      // A session parked on `browser-returned` that let go wakes.
-      this.#waits?.helmMoved();
+      // A session parked on `browser-returned` that let go wakes. Looked at
+      // once the change is told whole: a take-over's end reaches the log
+      // just after this.
+      queueMicrotask(() => this.#waits?.helmMoved());
     });
     const offHold = this.#browser?.onHold((change) =>
       this.#browserHoldChanged(change)
@@ -2107,12 +2109,7 @@ export class AgentHost implements HostApi {
         panel: (id) => this.#store.panelStanding(id),
         ...(options.browser
           ? {
-            browser: (sessionId: string) => ({
-              holds: this.#browser?.holder() === sessionId,
-              handOver: this.#handOverSeq(sessionId),
-              since: this.#handOverSince(sessionId) ??
-                this.#store.session(sessionId)?.lastSeq ?? 0,
-            }),
+            browser: (sessionId: string) => this.#browserFor(sessionId),
             browserReturned: (sessionId: string, sinceSeq: number) =>
               this.#browserReturned(sessionId, sinceSeq),
           }
@@ -4289,6 +4286,37 @@ export class AgentHost implements HostApi {
   }
 
   /**
+   * helm's browser as a park on `browser-returned` sees it (`HelmState`).
+   * A take-over's end answers a park from `since`: the start of the
+   * take-over under way, if the user holds the browser now with this session
+   * set aside; else its newest hand-over, if nothing was said to it since,
+   * so a take-over that ended before the park still counts.
+   */
+  #browserFor(sessionId: string): {
+    holds: boolean;
+    handOver: number | null;
+    taken: boolean;
+    since: number;
+  } {
+    const hold = this.#browser?.hold();
+    const taken = !!hold && hold.session === sessionId;
+    const started = taken
+      ? this.#store.eventsOfKinds(sessionId, ["helm.browser"], 0)
+        .findLast((event) =>
+          (event.native as { takeOver?: unknown } | null)?.takeOver ===
+            "start"
+        )?.seq
+      : undefined;
+    return {
+      holds: this.#browser?.holder() === sessionId,
+      handOver: this.#handOverSeq(sessionId),
+      taken,
+      since: started ?? this.#handOverSince(sessionId) ??
+        this.#store.session(sessionId)?.lastSeq ?? 0,
+    };
+  }
+
+  /**
    * The seq of a session's newest hand-over of the browser, if nothing has
    * been said to it since (no prompt, no Done): answered or not, a park
    * after it counts a take-over that ended since.
@@ -4296,7 +4324,8 @@ export class AgentHost implements HostApi {
   #handOverSince(sessionId: string): number | null {
     const state = this.#store.attention(sessionId);
     const waiting = state?.waiting;
-    return !state || !waiting?.browser || waiting.seq <= state.doneSeq ||
+    return !state || !waiting?.browser || waiting.withdrawn ||
+        waiting.seq <= state.doneSeq ||
         waiting.seq <= state.lastPromptSeq
       ? null
       : waiting.seq;

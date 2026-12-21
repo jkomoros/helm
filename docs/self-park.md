@@ -155,8 +155,13 @@ saying so. A wait on `browser-returned` follows `browser_hand_over`
 and the wake says why the take-over ended and the site (scheme and host) the tab
 was left on. Parked with no hand-over open (the user took the browser over on
 their own), it is not a wait on the user. It is read from the session's log (the
-take-over's end) and the browser's lease, and fires too when the session no
-longer holds the browser, as after a restart.
+take-over's end) and the browser's lease. It counts a take-over that ended after
+the hand-over, or after the start of the take-over under way, so one that ended
+before the park is met at once; it is met at once too when nothing is handed
+over and the user does not have the browser, and fires when the session no
+longer holds the browser, as after a restart. Beside it, while a hand-over is
+open, a condition with a card of its own (`user`, another helm action) is
+refused, since that card would replace the hand-over's Take over.
 
 `repo` is `owner/name`; left out, it is the session's own repository's origin.
 `deployed` waits for a deployment to run a version that includes a commit (see

@@ -72,13 +72,16 @@ export interface HelmState {
   /**
    * helm's browser, as a session sees it: whether it holds it (a hold the
    * user's take-over set aside counts); the seq of its open hand-over
-   * (`browser_hand_over`), if one is; and from which seq a take-over's end
-   * answers a park: its newest hand-over's, if nothing was said to it since,
-   * else its newest event's. Left out, helm has no browser.
+   * (`browser_hand_over`), if one is; whether the user has it in hand now;
+   * and from which seq a take-over's end answers a park: that take-over's
+   * start, else its newest hand-over's if nothing was said to it since.
+   * Left out, helm has no browser.
    */
   browser?(sessionId: string): {
     holds: boolean;
     handOver: number | null;
+    /** The user holds the browser now, with this session set aside. */
+    taken: boolean;
     since: number;
   };
   /**
@@ -356,9 +359,16 @@ export async function helmHolds(
           returned.origin ?? "a page with no web address"
         }`;
       }
-      return state.browser?.(session.id).holds === false
-        ? "you no longer hold helm's browser (released, taken back, or " +
-          "helm restarted)"
+      const browser = state.browser?.(session.id);
+      if (!browser) return null;
+      if (!browser.holds) {
+        return "you no longer hold helm's browser (released, taken back, " +
+          "or helm restarted)";
+      }
+      // Nothing handed over and nothing in the user's hands: the browser is
+      // yours now, so there is nothing to wait for.
+      return !browser.handOver && !browser.taken
+        ? "the user does not have the browser; it is yours"
         : null;
     }
     case "cli-updated": {

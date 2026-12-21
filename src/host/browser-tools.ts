@@ -392,14 +392,6 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
         if (!options.handOver) {
           return refused("This helm cannot hand its browser over.");
         }
-        const hold = browser.hold();
-        if (hold) {
-          return refused(
-            `The user has the browser already (since ${clock(hold.since)}). ` +
-              "To wait for them, park_until on the helm condition " +
-              '"browser-returned" and end your turn.',
-          );
-        }
         const holder = browser.holder();
         if (holder !== sessionId) {
           return refused(
@@ -410,6 +402,14 @@ export function browserTools(options: BrowserToolsOptions): SessionTool[] {
               : `The browser is in use by another session (${
                 titleOf(holder)
               }), not this one. Get it first, then hand it over.`,
+          );
+        }
+        const hold = browser.hold();
+        if (hold) {
+          return refused(
+            `The user has the browser already (since ${clock(hold.since)}). ` +
+              "To wait for them, park_until on the helm condition " +
+              '"browser-returned" and end your turn.',
           );
         }
         // Where the tab is, read in its turn: only its scheme and host are

@@ -203,14 +203,17 @@ export class BrowserViewElement extends LitElement {
         if (hold) this.#tick = setInterval(() => this.requestUpdate(), 1000);
         // Opened from a hand-over's Take over, the user's tap: taken now,
         // unless this tab is picking up a hold of its own.
-        if (this.#takeOnOpen) {
+        // A resume under way answers first: "not-held" takes over then.
+        if (this.#takeOnOpen && !this.#resuming) {
           this.#takeOnOpen = false;
-          if (!this.#resuming && !hold?.yours) this.#takeOver();
+          if (!hold?.yours) this.#takeOver();
         }
         this.requestUpdate();
         return;
       }
       case "held":
+        // Picked up a hold of this tab's own: nothing more to take.
+        this.#takeOnOpen = false;
         this.#asking = false;
         this.#resuming = false;
         keepSecret(String(message.secret));
@@ -221,6 +224,11 @@ export class BrowserViewElement extends LitElement {
         this.#asking = false;
         this.#resuming = false;
         keepSecret(null);
+        // The tab's old hold was gone: the user's tap still takes over.
+        if (this.#takeOnOpen) {
+          this.#takeOnOpen = false;
+          this.#takeOver();
+        }
         this.requestUpdate();
         return;
     }

@@ -23,7 +23,7 @@ const WHOLE = new RegExp(`^/[^\\s<>"'\`]*\\.(?:${EXTENSIONS})$`, "i");
 
 /** Absolute paths to models in running text, as `imagePathsIn` finds images. */
 const IN_TEXT = new RegExp(
-  `(?:^|(?<=[\\s(\\[]))/[^\\s<>"'\`()\\[\\]]*\\.(?:${EXTENSIONS})(?=$|[\\s.,;:!?)\\]])`,
+  `(?:^|(?<=[\\s(\\[]))/[^\\s<>"'\`()\\[\\]]*\\.(?:${EXTENSIONS})(?=$|[\\s,;:!?)\\]]|\\.(?:$|\\s))`,
   "gi",
 );
 

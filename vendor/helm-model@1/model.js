@@ -379,7 +379,11 @@ export function mount(element, { save, initial }) {
       new Sphere(),
     );
     const radius = sphere.radius || 1;
-    const distance = radius / Math.sin((camera.fov * Math.PI) / 360) * 1.15;
+    // The narrower of the two angles of view: a tall frame is narrow.
+    const half = Math.atan(
+      Math.tan((camera.fov * Math.PI) / 360) * Math.min(1, camera.aspect || 1),
+    );
+    const distance = radius / Math.sin(half) * 1.15;
     camera.near = radius / 100;
     camera.far = radius * 100;
     camera.updateProjectionMatrix();
@@ -584,6 +588,8 @@ export function mount(element, { save, initial }) {
     // view was kept from before a reload.
     if (!fitted) {
       fitted = true;
+      sizeTo(); // fitted to the frame's shape
+
       if (!applyCamera(state && state.camera)) fit();
     }
     placeMarker(state && state.pick);

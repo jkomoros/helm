@@ -31,6 +31,11 @@ import {
   localFileHref,
   wholeHtmlPath,
 } from "../host/html-files.ts";
+import {
+  modelPathsIn,
+  modelViewHref,
+  wholeModelPath,
+} from "../host/model-paths.ts";
 import { iconMarkup } from "./icons.ts";
 
 marked.setOptions({ gfm: true, breaks: true });
@@ -50,6 +55,12 @@ const escape = (text: string) =>
 marked.use({
   renderer: {
     image({ href, text }) {
+      // A markdown image of a model is a link to it, which
+      // `addModelLinks` gives its View 3D control.
+      const model = wholeModelPath(href);
+      if (model) {
+        return `<a href="${escape(model)}">${escape(text || model)}</a>`;
+      }
       const path = wholeImagePath(href);
       if (!path) return false;
       return `<a href="${escape(path)}" ${IMAGE_MARK}>${escape(text)}</a>`;
@@ -150,6 +161,8 @@ function addImages(root: Element, session: string, doc: Document) {
 /** The class of the controls beside an HTML path, and of its Panel button. */
 export const HTML_OPEN = "html-open";
 export const HTML_PANEL = "html-open-panel";
+/** The class of a View 3D button, which is also a Panel button. */
+export const MODEL_VIEW_BUTTON = "model-view";
 /** The event a Panel button sends up, for the app to open its panel. */
 export const HTML_PANEL_EVENT = "helm-html-panel";
 
@@ -241,6 +254,60 @@ function addHtmlLinks(root: Element, session: string, doc: Document) {
   }
 }
 
+/**
+ * Puts View 3D beside each absolute path to a 3D model a message names
+ * (`docs/rich-views.md`, slice 5): in a link's address (which then opens the
+ * viewer too), a code span or running text. It opens helm's own viewer of
+ * the model (`src/web/model-view.ts`) in the side panel, as a Panel button
+ * opens an HTML page.
+ */
+function addModelLinks(root: Element, session: string, doc: Document) {
+  const controls = (path: string) => {
+    const href = modelViewHref(session, path);
+    const box = doc.createElement("span");
+    box.className = HTML_OPEN;
+    const view = doc.createElement("button");
+    view.type = "button";
+    view.className = `${HTML_PANEL} ${MODEL_VIEW_BUTTON}`;
+    view.title = "View in 3D";
+    view.setAttribute("aria-label", `View ${path} in 3D`);
+    view.dataset.session = session;
+    view.dataset.path = path;
+    view.dataset.href = href;
+    view.innerHTML = iconMarkup("cube");
+    box.append(view);
+    return box;
+  };
+  const links = [...root.querySelectorAll("a[href]")];
+  const codes = [...root.querySelectorAll("code")]
+    .filter((code) => !code.closest("pre, a"));
+  const texts: Text[] = [];
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (!node.parentElement?.closest("code, pre, a")) texts.push(node as Text);
+  }
+  for (const link of links) {
+    const path = wholeModelPath(link.getAttribute("href") ?? "");
+    if (!path) continue;
+    link.setAttribute("href", modelViewHref(session, path));
+    link.after(controls(path));
+  }
+  for (const code of codes) {
+    const path = wholeModelPath(code.textContent ?? "");
+    if (path) code.after(controls(path));
+  }
+  for (const text of texts) {
+    let rest: Text = text;
+    for (const path of modelPathsIn(text.data)) {
+      const at = rest.data.indexOf(path);
+      if (at < 0) continue;
+      const after = rest.splitText(at + path.length);
+      rest.after(controls(path));
+      rest = after;
+    }
+  }
+}
+
 /** A document that loads nothing, to build in. */
 let inert: Document | undefined;
 
@@ -287,6 +354,7 @@ export function renderMarkdown(
     if (session) {
       addImages(box, session, inert);
       addHtmlLinks(box, session, inert);
+      addModelLinks(box, session, inert);
     }
   }
   const html = box.innerHTML;

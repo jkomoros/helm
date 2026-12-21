@@ -1743,6 +1743,28 @@ export class Store {
     ).map((row) => row.text as string);
   }
 
+  /**
+   * A session's agent messages that hold an absolute path, the newest
+   * `limit`, with their place and time: what its artifacts are read from.
+   */
+  messagesWithPaths(
+    sessionId: string,
+    limit = 2000,
+  ): { seq: number; ts: string; text: string }[] {
+    return this.#all(
+      `SELECT seq, ts, text FROM events
+       WHERE session_id = ? AND kind = 'assistant' AND text IS NOT NULL
+         AND instr(text, '/') > 0 AND instr(text, '.') > 0
+       ORDER BY seq DESC LIMIT ?`,
+      sessionId,
+      limit,
+    ).map((row) => ({
+      seq: row.seq as number,
+      ts: row.ts as string,
+      text: row.text as string,
+    }));
+  }
+
   /** How many events of a kind a session has after `afterSeq`. */
   countEventsOfKind(sessionId: string, kind: string, afterSeq: number): number {
     return this.#get(
@@ -2391,6 +2413,52 @@ export class Store {
       id,
     );
     return row ? row.html as string : undefined;
+  }
+
+  /** A closed panel's last html; undefined unless it is closed. */
+  closedPanelHtml(id: string): string | undefined {
+    const row = this.#get(
+      "SELECT html FROM panels WHERE id = ? AND status = 'closed'",
+      id,
+    );
+    return row ? row.html as string : undefined;
+  }
+
+  /** Every panel a session opened, open or closed, oldest first. */
+  sessionPanels(sessionId: string): {
+    id: string;
+    title: string;
+    status: "open" | "closed";
+    createdAt: string;
+    updatedAt: string;
+    closedAt?: string;
+    home: boolean;
+    seq: number;
+  }[] {
+    // Each panel's newest event in the log, read from the event's body.
+    return this.#all(
+      `SELECT p.id, p.title, p.status, p.created_at, p.updated_at,
+         p.closed_at, p.home, last.seq
+       FROM panels p LEFT JOIN (
+         SELECT json_extract(b.native, '$.panelId') AS panel_id,
+           max(e.seq) AS seq
+         FROM events e JOIN event_bodies b ON b.id = e.body
+         WHERE e.session_id = ? AND e.kind LIKE 'helm.panel.%'
+         GROUP BY panel_id
+       ) last ON last.panel_id = p.id
+       WHERE p.session_id = ? ORDER BY p.created_at`,
+      sessionId,
+      sessionId,
+    ).map((row) => ({
+      id: row.id as string,
+      title: row.title as string,
+      status: row.status === "open" ? "open" : "closed",
+      createdAt: row.created_at as string,
+      updatedAt: (row.updated_at ?? row.created_at) as string,
+      ...(row.closed_at ? { closedAt: row.closed_at as string } : {}),
+      home: row.home !== null,
+      seq: (row.seq ?? 0) as number,
+    }));
   }
 
   openPanels(sessionId?: string): OpenPanel[] {

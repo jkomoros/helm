@@ -238,6 +238,7 @@ Deno.test("every other message type has a schema", () => {
     "panel-check": { panelId: "p", page: "docs/two.html" },
     "overview": { sessionId: "s" },
     "details": { sessionId: "s" },
+    "artifacts": { sessionId: "s" },
     "answers": { sessionId: "s", before: 12 },
     "landing": { sessionId: "s", fresh: true },
     "burn": {},

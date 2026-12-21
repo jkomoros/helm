@@ -33,6 +33,8 @@ import type {
   RedCiCard,
   RedCiStatus,
   RemoteCpuStatus,
+  SessionArtifact,
+  SessionArtifacts,
   SessionDetails,
   SessionOverview,
   SessionRecord,
@@ -178,6 +180,7 @@ import {
   refreshPlan,
 } from "./panel-refresh.ts";
 import { openPanelNote, panelState } from "./panel-view.ts";
+import { artifactsSection, artifactView, flash } from "./artifacts-view.ts";
 import {
   parseShown,
   readOffer,
@@ -569,6 +572,14 @@ export class HelmApp extends LitElement {
    * place of the details rail, while its session is open.
    */
   #htmlPanel: HtmlPanelRequest | null = null;
+  /** Each session's artifacts, as helm last sent them (`artifacts-view.ts`). */
+  #artifacts = new Map<string, SessionArtifacts>();
+  /** The log's place each session's artifacts were last asked for at. */
+  #artifactsAsked = new Map<string, number>();
+  /** A wait before asking again, so a streaming turn asks once a while. */
+  #artifactsTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Sessions whose every artifact is listed, not the newest few. */
+  #artifactsAll = new Set<string>();
   /** Whether the details rail beside an open session is shown. */
   #detailsRail = new DetailsPreference(
     browserStorage(),
@@ -1435,6 +1446,9 @@ export class HelmApp extends LitElement {
         }
         break;
       }
+      case "artifacts":
+        this.#artifacts.set(message.artifacts.sessionId, message.artifacts);
+        break;
       case "details":
         this.#details.set(message.details.sessionId, message.details);
         this.#detailsPending.delete(message.details.sessionId);
@@ -2746,12 +2760,37 @@ export class HelmApp extends LitElement {
     });
   }
 
+  /** helm's colours, as a panel's page is given them. */
+  #themeVars(): Record<string, string> {
+    const style = getComputedStyle(this);
+    return Object.fromEntries(
+      ["--bg", "--text", "--muted", "--accent", "--line", "--raised"].map(
+        (name) => [name, style.getPropertyValue(name).trim()],
+      ),
+    );
+  }
+
   /**
    * A message from a panel's frame. Only a frame of this page's own panels
    * is heard, matched by its window; anything else, or anything malformed,
    * is dropped.
    */
   #panelMessage(event: MessageEvent): void {
+    // A page of helm's kit in the side viewer (a closed panel, a model) is
+    // given helm's colours, and nothing else.
+    const viewer = this.querySelector<HTMLIFrameElement>(
+      ".html-panel iframe[data-viewer]",
+    );
+    if (viewer && viewer.contentWindow === event.source) {
+      const message = event.data as Record<string, unknown> | null;
+      if (message && typeof message === "object" && message.helm === "ready") {
+        viewer.contentWindow?.postMessage(
+          { helm: "theme", vars: this.#themeVars() },
+          "*",
+        );
+      }
+      return;
+    }
     const frame = [
       ...this.querySelectorAll<HTMLIFrameElement>("iframe[data-panel]"),
     ].find((frame) => frame.contentWindow === event.source);
@@ -2761,12 +2800,7 @@ export class HelmApp extends LitElement {
     if (message.helm === "size" && typeof message.height === "number") {
       frame.style.height = `${Math.min(Math.max(message.height, 40), 4000)}px`;
     } else if (message.helm === "ready") {
-      const style = getComputedStyle(this);
-      const vars = Object.fromEntries(
-        ["--bg", "--text", "--muted", "--accent", "--line", "--raised"].map(
-          (name) => [name, style.getPropertyValue(name).trim()],
-        ),
-      );
+      const vars = this.#themeVars();
       // The frame's origin is opaque, so it can only be addressed as any.
       frame.contentWindow?.postMessage({ helm: "theme", vars }, "*");
       // A page that loaded, or reloaded, is given what it saved, then the
@@ -9367,7 +9401,7 @@ export class HelmApp extends LitElement {
    * opaque origin, as its own headers sandbox it too (`LOCAL_FILE_CSP`).
    */
   #htmlPanelView(panel: HtmlPanelRequest): TemplateResult {
-    const name = panel.path.split("/").at(-1)!;
+    const name = panel.title ?? panel.path.split("/").at(-1)!;
     return html`
       <aside class="html-panel" aria-label="Page ${name}">
         <header>
@@ -9405,9 +9439,113 @@ export class HelmApp extends LitElement {
           sandbox="allow-scripts"
           referrerpolicy="no-referrer"
           title="${name}"
+          ?data-viewer="${panel.themed === true}"
         ></iframe>
       </aside>
     `;
+  }
+
+  /**
+   * The open session's artifacts in its rail, asked for again (after a
+   * short wait) once its log has moved since they were last asked for.
+   */
+  #artifactsView(session: SessionRecord): TemplateResult {
+    this.#wantArtifacts(session);
+    const shown = this.#htmlPanel?.session === session.id
+      ? this.#htmlPanel.artifact
+      : undefined;
+    return artifactsSection(this.#artifacts.get(session.id), {
+      all: this.#artifactsAll.has(session.id),
+      showAll: () => {
+        this.#artifactsAll.add(session.id);
+        this.requestUpdate();
+      },
+      open: (artifact) => this.#openArtifact(session.id, artifact),
+      goTo: (seq) => this.#goToMessage(session.id, seq),
+      ago,
+      ...(shown ? { showing: shown } : {}),
+    });
+  }
+
+  #wantArtifacts(session: SessionRecord): void {
+    if (!this.#connected) return;
+    if (this.#artifactsAsked.get(session.id) === session.lastSeq) return;
+    const first = !this.#artifacts.has(session.id);
+    if (this.#artifactsTimer !== null && !first) return;
+    const ask = () => {
+      this.#artifactsTimer = null;
+      const current = this.#currentId === null
+        ? undefined
+        : this.#sessions.get(this.#currentId);
+      if (!current || !this.#connected) return;
+      this.#artifactsAsked.set(current.id, current.lastSeq);
+      this.#connection.send({ type: "artifacts", sessionId: current.id });
+    };
+    if (first) {
+      if (this.#artifactsTimer !== null) clearTimeout(this.#artifactsTimer);
+      this.#artifactsTimer = null;
+      queueMicrotask(ask);
+      this.#artifactsAsked.set(session.id, session.lastSeq);
+      return;
+    }
+    this.#artifactsTimer = setTimeout(ask, 1500);
+  }
+
+  /** Opens an artifact again where it first opened. */
+  #openArtifact(sessionId: string, artifact: SessionArtifact): void {
+    const view = artifactView(sessionId, artifact);
+    if (view) {
+      this.#htmlPanel = { ...view, artifact: artifact.key };
+      this.requestUpdate();
+      return;
+    }
+    // An open panel: its card is in the session's chat and overview.
+    const find = () =>
+      this.querySelector<HTMLElement>(
+        `[data-open-panel="${CSS.escape(artifact.panelId ?? "")}"]`,
+      );
+    const reveal = (card: HTMLElement) => {
+      if (innerWidth < RAIL_BESIDE_MIN_WIDTH && this.#detailsRail.open) {
+        this.#detailsRail.toggle();
+        this.requestUpdate();
+      }
+      card.scrollIntoView({ block: "start", behavior: "smooth" });
+      flash(card);
+    };
+    const card = find();
+    if (card) return reveal(card);
+    this.#setView(sessionId, "chat");
+    this.updateComplete.then(() => {
+      const later = find();
+      if (later) reveal(later);
+    });
+  }
+
+  /** Shows a message of the open session in its chat, and flashes it. */
+  #goToMessage(sessionId: string, seq: number): void {
+    const find = () =>
+      this.querySelector<HTMLElement>(
+        `helm-transcript [data-quote-seq="${seq}"]`,
+      );
+    const reveal = (found: HTMLElement | null) => {
+      if (!found) {
+        this.#note(
+          "That message is further back than the chat has loaded: " +
+            "scroll up to load it.",
+        );
+        return;
+      }
+      if (innerWidth < RAIL_BESIDE_MIN_WIDTH && this.#detailsRail.open) {
+        this.#detailsRail.toggle();
+        this.requestUpdate();
+      }
+      found.scrollIntoView({ block: "center", behavior: "smooth" });
+      flash(found);
+    };
+    const found = find();
+    if (found) return reveal(found);
+    this.#setView(sessionId, "chat");
+    this.updateComplete.then(() => requestAnimationFrame(() => reveal(find())));
   }
 
   /** The rail beside the open session: what is not in its header. */
@@ -9488,6 +9626,8 @@ export class HelmApp extends LitElement {
             `
             : nothing}
         </section>
+
+        ${this.#artifactsView(session)}
 
         ${contextSection(session)} ${this.#redCiOffLine(session)}
 

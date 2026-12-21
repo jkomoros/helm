@@ -35,9 +35,10 @@ const startsWith = (head: Uint8Array, text: string) =>
   [...text].every((char, index) => head[index] === char.charCodeAt(0));
 
 /**
- * The model formats a viewer reads, and the textures beside them. Text
- * formats and STL (binary or text, with no reliable mark) go by name; GLB,
- * PLY, 3MF and images must carry their mark.
+ * The model formats a viewer reads, the textures beside them, and the
+ * code, styles, fonts and data of a viewer the agent brings. Text formats
+ * and STL (binary or text, with no reliable mark) go by name; GLB, PLY,
+ * 3MF, images and fonts must carry their mark.
  */
 const KINDS: Record<string, FileKind> = {
   stl: { type: "model/stl" },
@@ -49,6 +50,7 @@ const KINDS: Record<string, FileKind> = {
   bin: { type: "application/octet-stream" },
   "3mf": { type: "model/3mf", mark: (h) => startsWith(h, "PK\x03\x04") },
   gcode: { type: "text/plain; charset=utf-8" },
+  gco: { type: "text/plain; charset=utf-8" },
   pcd: { type: "application/octet-stream" },
   // The textures a glTF or an OBJ's materials name beside them.
   png: { type: "image/png", mark: (h) => startsWith(h, "\x89PNG") },
@@ -58,6 +60,19 @@ const KINDS: Record<string, FileKind> = {
     type: "image/webp",
     mark: (h) => startsWith(h, "RIFF") && startsWith(h.subarray(8), "WEBP"),
   },
+  // A viewer the agent brings: its code, its styles and fonts, its data
+  // (docs/rich-views.md, slice 4). As every kind here, only what was
+  // declared, and the agent could read all of it already.
+  js: { type: "text/javascript; charset=utf-8" },
+  mjs: { type: "text/javascript; charset=utf-8" },
+  css: { type: "text/css; charset=utf-8" },
+  json: { type: "application/json" },
+  geojson: { type: "application/geo+json" },
+  csv: { type: "text/csv; charset=utf-8" },
+  tsv: { type: "text/tab-separated-values; charset=utf-8" },
+  txt: { type: "text/plain; charset=utf-8" },
+  woff: { type: "font/woff", mark: (h) => startsWith(h, "wOFF") },
+  woff2: { type: "font/woff2", mark: (h) => startsWith(h, "wOF2") },
 };
 
 /** The kind a file's name says it is, if a page may read that kind. */

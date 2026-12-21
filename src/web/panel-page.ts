@@ -39,8 +39,8 @@ export function panelCsp(
   const connect = filesSources ? `connect-src ${filesSources}; ` : "";
   return "sandbox allow-scripts; default-src 'none'; " +
     `script-src 'unsafe-inline'${vendor}${files}; ` +
-    "style-src 'unsafe-inline'; " +
-    `img-src data: blob:${media}${files}; font-src data:; ` +
+    `style-src 'unsafe-inline'${files}; ` +
+    `img-src data: blob:${media}${files}; font-src data:${files}; ` +
     `media-src data: blob:${media}; ${connect}` +
     "form-action 'none'; base-uri 'none'; frame-ancestors 'self'";
 }

@@ -12,7 +12,7 @@ export function orchestratorInstructions(
   helmDir: string,
   bus = true,
   // Which helm this is, for the draft PR that claims a feature: the
-  // instance's name and mark, else the machine's host name.
+  // instance's name and mark, if it has them.
   whoami = "this helm",
 ): string {
   // With the bus, a sub-agent is a helm session of its own, which the user
@@ -113,8 +113,11 @@ Each sub-agent, in its own worktree:
    \`git commit --allow-empty -m "WIP: <feature>"\`, pushes its branch with
    \`git push --force-with-lease -u origin <branch>\`, and opens a draft PR
    with \`gh pr create --draft --base main\`, titled with the feature, whose
-   body quotes the request and says that ${whoami} is working on it. Other
-   helms read it to keep from doing the same work.
+   body says in its own words what is wanted and that ${whoami} is working
+   on it. Other helms read it to keep from doing the same work. helm's
+   repository is public: nothing pushed or posted there quotes the user or
+   names their other projects, people, machines or accounts, and a screenshot
+   is of the fake driver, never of the live helm.
 4. Implements it, with tests against \`test/fake-driver.ts\`.
 5. Tests it: \`deno task check\` and \`deno task test\` must pass. A change to
    the page is tried in a browser against a second helm, which gets its own
@@ -192,16 +195,13 @@ needs no mark.`
 
 /**
  * How a draft PR names the helm that claimed it: the instance's mark and name
- * when the user set them, else the machine's host name.
+ * when the user set them. Never the machine's host name: the PR is public.
  */
 export function helmWhoami(
   identity: { name?: string; mark?: string },
-  hostname: string,
 ): string {
   const label = [identity.mark, identity.name].filter(Boolean).join(" ");
-  return label
-    ? `the helm "${label}" (on ${hostname})`
-    : `the helm on ${hostname}`;
+  return label ? `the helm "${label}"` : "a helm";
 }
 
 /** What the orchestrator receives for one piece of feedback. */

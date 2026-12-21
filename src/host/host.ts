@@ -8381,7 +8381,7 @@ export class AgentHost implements HostApi {
         ? orchestratorInstructions(
           this.#config.helmDir,
           this.#bus !== null,
-          helmWhoami(this.#instance.identity(), Deno.hostname()),
+          helmWhoami(this.#instance.identity()),
         )
         : "",
       // Which kind of sub-agent to use, and how to read what the bus brings;
